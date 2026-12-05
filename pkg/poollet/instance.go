@@ -363,9 +363,24 @@ func readyAt(grant metav1.Object, phase runtimev1alpha1.GrantPhase, grantEpoch, 
 // volumeReadyFor is readyAt for a volume grant copy. Its epoch is the
 // volume's, taken from the Volume's counter in central, not the instance's,
 // so the copy is matched to inst by its instanceName instead, which names
-// inst at its epoch.
+// inst at its epoch. A Machine re-created under its name reuses that name,
+// so the copy must also belong to inst: be owned by it, or carry its
+// Machine's UID.
 func volumeReadyFor(va *runtimev1alpha1.VolumeAttachment, inst *runtimev1alpha1.MachineInstance) bool {
-	return va.DeletionTimestamp.IsZero() && va.Status.Phase == runtimev1alpha1.GrantPhaseReady && va.Spec.InstanceName == inst.Name
+	return va.DeletionTimestamp.IsZero() && va.Status.Phase == runtimev1alpha1.GrantPhaseReady &&
+		va.Spec.InstanceName == inst.Name && grantOf(va, inst)
+}
+
+// grantOf reports whether the grant copy belongs to inst: inst owns it, or it
+// carries the UID of inst's Machine.
+func grantOf(grant metav1.Object, inst *runtimev1alpha1.MachineInstance) bool {
+	for _, ref := range grant.GetOwnerReferences() {
+		if ref.UID == inst.UID {
+			return true
+		}
+	}
+	uid := grant.GetLabels()[runtimev1alpha1.LabelMachineUID]
+	return uid != "" && uid == string(inst.Spec.MachineRef.UID)
 }
 
 func (r *instanceReconciler) lookup(ctx context.Context, key client.ObjectKey, obj client.Object) (bool, error) {

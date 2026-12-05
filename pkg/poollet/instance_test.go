@@ -100,6 +100,7 @@ var _ = Describe("instance reconciler", func() {
 			va := &runtimev1alpha1.VolumeAttachment{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: vol.AttachmentName, Labels: map[string]string{
 					runtimev1alpha1.LabelCentralUID: "cv-" + volume,
+					runtimev1alpha1.LabelMachineUID: string(inst.Spec.MachineRef.UID),
 				}},
 				Spec: runtimev1alpha1.VolumeAttachmentSpec{
 					VolumeRef:    runtimev1alpha1.LocalObjectReference{Name: volume},
@@ -203,12 +204,18 @@ var _ = Describe("instance reconciler", func() {
 		h := newFakeHost()
 		inst := newInstance("web", h.name)
 		newGrants(inst, fakes.VolumeContext)
-		Eventually(func(g Gomega) {
-			va := &runtimev1alpha1.VolumeAttachment{}
-			g.Expect(pool.Get(ctx, key("web.root"), va)).To(Succeed())
-			va.Spec.Epoch = 7
-			g.Expect(pool.Update(ctx, va)).To(Succeed())
-		}).Should(Succeed())
+		By("replacing the volume grant copy with one at the volume's epoch 7, as an epoch is immutable")
+		va := &runtimev1alpha1.VolumeAttachment{}
+		Expect(pool.Get(ctx, key("web.root"), va)).To(Succeed())
+		Expect(pool.Delete(ctx, va)).To(Succeed())
+		replaced := &runtimev1alpha1.VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: va.Namespace, Name: va.Name, Labels: va.Labels},
+			Spec:       va.Spec,
+		}
+		replaced.Spec.Epoch = 7
+		Expect(pool.Create(ctx, replaced)).To(Succeed())
+		replaced.Status = va.Status
+		Expect(pool.Status().Update(ctx, replaced)).To(Succeed())
 
 		By("starting the poollet only now, so it never sees the grant at the instance's epoch")
 		h.start()
