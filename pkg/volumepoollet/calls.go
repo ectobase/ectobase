@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -27,10 +28,11 @@ import (
 // backend's endpoint is not ready.
 const endpointsRetry = time.Second
 
-// errGone stops a reconcile that found its Volume or grant deleted (or
-// replaced) while adding the finalizer to it. Nothing may be created or
-// published then: without the finalizer nothing would release it. The event
-// that deleted or replaced the object enqueues it again.
+// errGone stops a reconcile that found its Volume or grant gone (deleted, or
+// re-created under its name with another UID) while adding the finalizer to
+// it: the reconcile read a stale cache. Nothing may be created or published
+// then: without the finalizer nothing would release it. The cache catching
+// up enqueues the name again, and the next reconcile sees what is there now.
 var errGone = errors.New("the object is gone")
 
 // ignoreErrGone ends a reconcile stopped by errGone without an error.
@@ -42,9 +44,31 @@ func ignoreErrGone(err error) error {
 }
 
 // isGone reports whether an apply guarded by a UID failed because its object
-// was deleted, or replaced by one of another UID.
+// is gone. The apiserver answers such an apply:
+//   - 409 Conflict, "uid mismatch", when no object of the name exists: the
+//     apply would create one, and the UID precondition refuses that
+//   - 422 Invalid on metadata.uid alone ("field is immutable"), when the
+//     object was re-created under the name with another UID
+//   - 404 NotFound, which a delete racing the apply may still produce
+//
+// Any other conflict (a stale resourceVersion, a field manager conflict)
+// or invalid field is not a gone object.
 func isGone(err error) bool {
-	return apierrors.IsNotFound(err) || apierrors.IsConflict(err)
+	switch {
+	case apierrors.IsNotFound(err):
+		return true
+	case apierrors.IsConflict(err):
+		return strings.Contains(err.Error(), "uid mismatch")
+	case apierrors.IsInvalid(err):
+		var status apierrors.APIStatus
+		if !errors.As(err, &status) || status.Status().Details == nil {
+			return false
+		}
+		causes := status.Status().Details.Causes
+		return len(causes) == 1 && causes[0].Field == "metadata.uid"
+	default:
+		return false
+	}
 }
 
 // ignoreGone drops the errors of an apply whose object is gone.

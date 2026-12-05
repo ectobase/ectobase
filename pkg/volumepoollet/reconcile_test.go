@@ -5,17 +5,14 @@ package volumepoollet
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"testing"
 
 	"google.golang.org/grpc"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -158,25 +155,29 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	return h
 }
 
-// gone answers every apply as the apiserver answers one guarded by the UID
-// of an object that was deleted.
-func gone(runtime.ApplyConfiguration) error {
-	return apierrors.NewConflict(schema.GroupResource{Group: storagev1alpha1.GroupName, Resource: "volumes"}, "data",
-		errors.New("uid mismatch: no existing object was found"))
+// goneAnswers are the apiserver's answers to an apply guarded by the UID of
+// an object that is gone: deleted, or re-created under its name.
+var goneAnswers = map[string]func(runtime.ApplyConfiguration) error{
+	"deleted":    func(runtime.ApplyConfiguration) error { return errDeleted },
+	"re-created": func(runtime.ApplyConfiguration) error { return errRecreated },
 }
 
 func TestVolumeGoneBeforeItsFinalizerCreatesNothing(t *testing.T) {
-	h := newHarness(t, placedVolume(), standardClass())
-	h.applyErr = gone
+	for name, answer := range goneAnswers {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, placedVolume(), standardClass())
+			h.applyErr = answer
 
-	if _, err := h.volumes.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "data"}}); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_CreateVolume_FullMethodName); n != 0 {
-		t.Fatalf("%d CreateVolume calls, want none: nothing would delete the volume", n)
-	}
-	if ids := h.backend.VolumeIDs(); len(ids) != 0 {
-		t.Fatalf("the backend holds %v", ids)
+			if _, err := h.volumes.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "data"}}); err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_CreateVolume_FullMethodName); n != 0 {
+				t.Fatalf("%d CreateVolume calls, want none: nothing would delete the volume", n)
+			}
+			if ids := h.backend.VolumeIDs(); len(ids) != 0 {
+				t.Fatalf("the backend holds %v", ids)
+			}
+		})
 	}
 }
 
@@ -238,22 +239,26 @@ func placedGrant() *runtimev1alpha1.VolumeAttachment {
 }
 
 func TestGrantGoneBeforeItsFinalizerPublishesNothing(t *testing.T) {
-	vol := placedVolume()
-	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
-	h := newHarness(t, vol, placedGrant())
-	if _, err := h.backend.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
-		t.Fatal(err)
-	}
-	h.applyErr = gone
+	for name, answer := range goneAnswers {
+		t.Run(name, func(t *testing.T) {
+			vol := placedVolume()
+			vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
+			h := newHarness(t, vol, placedGrant())
+			if _, err := h.backend.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
+				t.Fatal(err)
+			}
+			h.applyErr = answer
 
-	if _, err := h.grants.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "web.e1.root"}}); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName); n != 0 {
-		t.Fatalf("%d Publish calls, want none: nothing would unpublish it", n)
-	}
-	if ids := h.backend.AttachmentIDs(); len(ids) != 0 {
-		t.Fatalf("the backend publishes %v", ids)
+			if _, err := h.grants.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "web.e1.root"}}); err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName); n != 0 {
+				t.Fatalf("%d Publish calls, want none: nothing would unpublish it", n)
+			}
+			if ids := h.backend.AttachmentIDs(); len(ids) != 0 {
+				t.Fatalf("the backend publishes %v", ids)
+			}
+		})
 	}
 }
 

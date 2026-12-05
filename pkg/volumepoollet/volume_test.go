@@ -4,6 +4,7 @@
 package volumepoollet_test
 
 import (
+	"context"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -12,11 +13,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/volumepoollet"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -164,6 +168,42 @@ var _ = Describe("volume reconciler", func() {
 			g.Expect(readyOf(g, vol).Reason).To(Equal(storagev1alpha1.ReasonConflict))
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 		Expect(b.calls.count(createVolume)).To(BeNumerically(">", before), "the transient failures were retried")
+	})
+
+	It("stops at a cached Volume that is gone or re-created, with no ERI call", func() {
+		b := newBackend()
+		ns := newNamespace()
+		stale := newVolume(ns, "data", b.class, "10Gi", b.pool)
+		key := client.ObjectKeyFromObject(stale)
+		Expect(central.Get(ctx, key, stale)).To(Succeed())
+		Expect(central.Delete(ctx, stale)).To(Succeed())
+		Eventually(central.Get).WithArguments(ctx, key, &storagev1alpha1.Volume{}).Should(Satisfy(apierrors.IsNotFound))
+
+		By("reconciling with a cache that still holds the deleted Volume")
+		live, err := client.NewWithWatch(centralCfg, client.Options{Scheme: central.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		cached := interceptor.NewClient(live, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if v, ok := obj.(*storagev1alpha1.Volume); ok && k == key {
+					stale.DeepCopyInto(v)
+					return nil
+				}
+				return c.Get(ctx, k, obj, opts...)
+			},
+		})
+		r := volumepoollet.NewVolumeReconciler(cached, b.pool, b.calls)
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(b.calls.count(createVolume)).To(BeZero())
+
+		By("re-creating the Volume under its name, which the cache does not show yet")
+		fresh := newVolume(ns, "data", b.class, "10Gi", b.pool)
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred(), "an apply guarded by the old UID is refused as invalid: the Volume is gone")
+		Expect(b.calls.count(createVolume)).To(BeZero())
+		Expect(central.Get(ctx, key, fresh)).To(Succeed())
+		Expect(fresh.Finalizers).To(BeEmpty())
+		Expect(fresh.Status.Phase).To(BeEmpty())
 	})
 
 	It("deletes a Volume on its backend only once no attachment of it is left", func() {
