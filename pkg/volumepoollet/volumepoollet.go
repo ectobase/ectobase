@@ -84,6 +84,17 @@ func New(opts Options) (*VolumePoollet, error) {
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the volume reconciler: %w", err)
 	}
+	if err := (&grantReconciler{
+		Client:        mgr.GetClient(),
+		pool:          opts.Pool,
+		reachableFrom: *opts.ReachableFrom,
+		resync:        opts.ResyncInterval,
+		callTimeout:   opts.CallTimeout,
+		eps:           eps,
+		volumes:       backend,
+	}).SetupWithManager(mgr); err != nil {
+		return nil, fmt.Errorf("setting up the grant reconciler: %w", err)
+	}
 	return &VolumePoollet{mgr: mgr}, nil
 }
 

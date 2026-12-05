@@ -1,0 +1,185 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package volumepoollet
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/poollet"
+)
+
+// grantReconciler constrains, publishes and unpublishes the VolumeAttachments
+// of the Volumes placed on its pool.
+type grantReconciler struct {
+	client.Client
+	pool string
+	// reachableFrom is the grants' allowed topology.
+	reachableFrom metav1.LabelSelector
+	resync        time.Duration
+	callTimeout   time.Duration
+	eps           *endpoints
+	volumes       volumeruntimev1alpha1.VolumeRuntimeClient
+}
+
+// Reconcile drives one VolumeAttachment (spec §5):
+//   - wait while its Volume is not Available, or is another incarnation
+//     than the one its volume-uid label names
+//   - constrain it to the pool's reachability while it is not placed
+//   - once placed: add the finalizer, Publish, and write the connection as
+//     its context with phase Ready. Every reconcile publishes again; ERI
+//     calls are idempotent.
+//   - on delete: Unpublish with the same ids and epoch, then drop the finalizer
+func (r *grantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	va := &runtimev1alpha1.VolumeAttachment{}
+	if err := r.Get(ctx, req.NamespacedName, va); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if va.Labels[storagev1alpha1.LabelVolumePool] != r.pool {
+		return ctrl.Result{}, nil
+	}
+	if !r.eps.Ready() {
+		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
+	}
+	if !va.DeletionTimestamp.IsZero() {
+		if !controllerutil.ContainsFinalizer(va, storagev1alpha1.FinalizerVolumePoollet) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, r.release(ctx, va)
+	}
+
+	vol := &storagev1alpha1.Volume{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: va.Namespace, Name: va.Spec.VolumeRef.Name}, vol); err != nil {
+		// The Volume's events enqueue its grants.
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if string(vol.UID) != va.Labels[storagev1alpha1.LabelVolumeUID] || vol.Status.Phase != storagev1alpha1.VolumePhaseAvailable {
+		return ctrl.Result{}, nil
+	}
+	if HeldGrant(va) {
+		return ctrl.Result{}, nil
+	}
+
+	if va.Spec.PoolRef == nil {
+		// Constrain, without overwriting a later phase.
+		phase := runtimev1alpha1.GrantPhaseConstrained
+		if va.Status.Phase == runtimev1alpha1.GrantPhaseReady {
+			phase = runtimev1alpha1.GrantPhaseReady
+		}
+		return ctrl.Result{}, r.setStatus(ctx, va, phase, va.Status.Context, pendingPlacement())
+	}
+
+	// The finalizer keeps the grant until it is unpublished: it must be on
+	// before the first Publish, so a grant that is gone stops here with
+	// nothing published.
+	if err := setFinalizer(ctx, r.Client, va, true); err != nil {
+		return ctrl.Result{}, ignoreErrGone(err)
+	}
+	pub, err := PublishRequest(va)
+	if err != nil {
+		return r.fail(ctx, va, err)
+	}
+	published, err := eriCall(ctx, r.callTimeout, r.volumes.Publish, pub)
+	if err != nil {
+		return r.fail(ctx, va, fmt.Errorf("publishing: %w", err))
+	}
+	grantContext, err := GrantContext(published.GetConnection())
+	if err != nil {
+		return r.fail(ctx, va, err)
+	}
+	// The ERI has no watch: publish again after the resync interval.
+	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, runtimev1alpha1.GrantPhaseReady, grantContext, granted())
+}
+
+// fail reacts to a failed Publish as its outcome says (spec §6):
+//   - transient: requeue with backoff, conditions unchanged
+//   - Superseded: Ready=False/Superseded, and no more Publish (recovery is
+//     the next slice's); Unpublish still runs on delete
+//   - Conflict: Ready=False/Conflict, retried after the resync interval
+//   - Invalid: Ready=False/Invalid, held until the generation changes
+//
+// The phase and the context stay as they are.
+func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, err error) (ctrl.Result, error) {
+	outcome := poollet.Classify(err)
+	if outcome == poollet.Transient {
+		return ctrl.Result{}, err
+	}
+	var result ctrl.Result
+	if outcome == poollet.Conflict {
+		result.RequeueAfter = r.resync
+	}
+	phase := va.Status.Phase
+	if phase == "" {
+		phase = runtimev1alpha1.GrantPhaseConstrained
+	}
+	return result, r.setStatus(ctx, va, phase, va.Status.Context, notReady(outcome.Reason(), err.Error()))
+}
+
+// release unpublishes va with the ids and epoch it was published with, then
+// drops the finalizer. Cleanup verbs never fail on staleness, so a
+// superseded grant is released too; ERI NotFound counts as done. A grant
+// whose ids are missing had nothing published under them: it is logged and
+// let go.
+func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) error {
+	unpub, err := UnpublishRequest(va)
+	switch {
+	case errors.Is(err, poollet.ErrInvalid):
+		ctrl.LoggerFrom(ctx).Info("releasing no publication: the attachment has no ids", "reason", err.Error())
+	case err != nil:
+		return err
+	default:
+		if _, err := eriCall(ctx, r.callTimeout, r.volumes.Unpublish, unpub); ignoreERINotFound(err) != nil {
+			return fmt.Errorf("unpublishing: %w", err)
+		}
+	}
+	return setFinalizer(ctx, r.Client, va, false)
+}
+
+// setStatus applies the status the volumepoollet owns on va (see
+// GrantStatus), with the pool's reachability as its allowed topology.
+func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.GrantPhase, grantContext []byte, ready metav1.Condition) error {
+	obj := GrantStatus(va, phase, r.reachableFrom, grantContext, ready, metav1.Now())
+	if obj == nil {
+		return nil
+	}
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return ignoreGone(fmt.Errorf("writing attachment status: %w", err))
+	}
+	va.Status.Phase = phase
+	return nil
+}
+
+// SetupWithManager registers the reconciler. A Volume maps to its grants,
+// those labelled with its UID, so they move on once it is Available.
+func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	volumeToGrants := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		grants := &runtimev1alpha1.VolumeAttachmentList{}
+		if err := r.List(ctx, grants, client.InNamespace(obj.GetNamespace()),
+			client.MatchingLabels{storagev1alpha1.LabelVolumeUID: string(obj.GetUID())}); err != nil {
+			return nil
+		}
+		reqs := make([]reconcile.Request, 0, len(grants.Items))
+		for i := range grants.Items {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&grants.Items[i])})
+		}
+		return reqs
+	})
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("volumepoollet-grant").
+		For(&runtimev1alpha1.VolumeAttachment{}).
+		Watches(&storagev1alpha1.Volume{}, volumeToGrants).
+		Complete(r)
+}

@@ -82,6 +82,7 @@ func (c *countingConn) count(method string) int {
 // apply's answer.
 type harness struct {
 	volumes *volumeReconciler
+	grants  *grantReconciler
 	backend *fake.VolumeRuntime
 	calls   *countingConn
 
@@ -123,6 +124,10 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	h.volumes = &volumeReconciler{
 		Client: c, reader: c, pool: testPool, resync: DefaultResyncInterval, callTimeout: DefaultCallTimeout,
 		eps: eps, volumes: backend,
+	}
+	h.grants = &grantReconciler{
+		Client: c, pool: testPool, reachableFrom: metav1.LabelSelector{}, resync: DefaultResyncInterval,
+		callTimeout: DefaultCallTimeout, eps: eps, volumes: backend,
 	}
 	return h
 }
@@ -188,5 +193,40 @@ func TestVolumeWaitsForItsEndpoint(t *testing.T) {
 	}
 	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_CreateVolume_FullMethodName); n != 0 {
 		t.Fatalf("%d CreateVolume calls while the endpoint is not ready", n)
+	}
+}
+
+// placedGrant is a VolumeAttachment of placedVolume at epoch 1, placed by
+// the machine scheduler, with no finalizer yet.
+func placedGrant() *runtimev1alpha1.VolumeAttachment {
+	return &runtimev1alpha1.VolumeAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1.root", UID: "va-uid", Generation: 1, Labels: map[string]string{
+			storagev1alpha1.LabelVolumePool: testPool,
+			storagev1alpha1.LabelVolumeUID:  "v-uid",
+		}},
+		Spec: runtimev1alpha1.VolumeAttachmentSpec{
+			VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: "web.e1", Volume: "root",
+			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+		},
+	}
+}
+
+func TestGrantGoneBeforeItsFinalizerPublishesNothing(t *testing.T) {
+	vol := placedVolume()
+	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
+	h := newHarness(t, vol, placedGrant())
+	if _, err := h.backend.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
+		t.Fatal(err)
+	}
+	h.applyErr = gone
+
+	if _, err := h.grants.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "web.e1.root"}}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName); n != 0 {
+		t.Fatalf("%d Publish calls, want none: nothing would unpublish it", n)
+	}
+	if ids := h.backend.AttachmentIDs(); len(ids) != 0 {
+		t.Fatalf("the backend publishes %v", ids)
 	}
 }

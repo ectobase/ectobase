@@ -1,0 +1,183 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package volumepoollet_test
+
+import (
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/poollet"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+const (
+	publish   = volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName
+	unpublish = volumeruntimev1alpha1.VolumeRuntime_Unpublish_FullMethodName
+)
+
+var _ = Describe("grant reconciler", func() {
+	// availableVolume creates a 10Gi Volume of b placed on b's pool, and waits
+	// until it is Available.
+	availableVolume := func(b *backend, ns string) *storagev1alpha1.Volume {
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+			g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+		}).Should(Succeed())
+		return vol
+	}
+
+	It("leaves a grant Pending while its Volume is not Available", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.calls.failWith(createVolume, status.Error(codes.Unavailable, "backend busy"))
+		b.start()
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+		va := newGrant(vol, "web.e1.root", 1, true)
+
+		Consistently(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed())
+			g.Expect(va.Status.Phase).To(BeEmpty())
+			g.Expect(va.Finalizers).To(BeEmpty())
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		Expect(b.calls.count(publish)).To(BeZero())
+
+		By("letting the backend create the Volume")
+		b.calls.failWith(createVolume, nil)
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed())
+			g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
+		}).Should(Succeed())
+	})
+
+	It("constrains an unplaced grant to where its pool is reachable from", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := availableVolume(b, ns)
+		va := newGrant(vol, "web.e1.root", 1, false)
+
+		Eventually(func(g Gomega) {
+			c := readyOf(g, va)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonPending))
+			g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseConstrained))
+			g.Expect(va.Status.AllowedTopology).To(Equal([]metav1.LabelSelector{{MatchLabels: map[string]string{"zone": "a"}}}))
+		}).Should(Succeed())
+		Expect(va.Finalizers).To(BeEmpty(), "nothing is published before the grant is placed")
+		Expect(b.calls.count(publish)).To(BeZero())
+	})
+
+	It("publishes a placed grant and writes its connection", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := availableVolume(b, ns)
+		va := newGrant(vol, "web.e1.root", 3, true)
+
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, va).Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
+		}).Should(Succeed())
+		Expect(va.Finalizers).To(ContainElement(storagev1alpha1.FinalizerVolumePoollet))
+		conn, err := poollet.VolumeConnection(va)
+		Expect(err).NotTo(HaveOccurred(), "the poollet decodes the context")
+		Expect(conn.GetDriver()).To(Equal("fake"))
+		Expect(conn.GetHandle()).To(Equal(string(vol.UID)), "volume_id is the Volume's UID")
+		Expect(string(conn.GetCredential())).To(Equal(string(va.UID)), "attachment_id is the VolumeAttachment's UID")
+		Expect(b.volumes.AttachmentIDs()).To(Equal([]string{string(va.UID)}))
+	})
+
+	It("unpublishes a deleted grant before it lets it go", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := availableVolume(b, ns)
+		va := newGrant(vol, "web.e1.root", 1, true)
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed())
+			g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
+		}).Should(Succeed())
+
+		Expect(central.Delete(ctx, va)).To(Succeed())
+		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(va), &runtimev1alpha1.VolumeAttachment{}).
+			Should(Satisfy(apierrors.IsNotFound))
+		Expect(b.calls.count(unpublish)).To(BeNumerically(">=", 1))
+		Expect(b.volumes.AttachmentIDs()).To(BeEmpty())
+	})
+
+	It("marks a grant Superseded on a stale epoch, publishes it no more, and still unpublishes it", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := availableVolume(b, ns)
+
+		By("letting a newer holder publish the Volume at epoch 9, outside the volumepoollet")
+		_, err := b.raw.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{
+			AttachmentId: "newer", VolumeId: string(vol.UID), Epoch: 9, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		va := newGrant(vol, "web.e1.root", 1, true)
+		Eventually(func(g Gomega) {
+			c := readyOf(g, va)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonSuperseded))
+		}).Should(Succeed())
+
+		By("waiting for reconciles of events from before the Superseded write to settle")
+		var publishes int
+		Eventually(func() bool {
+			before := b.calls.count(publish)
+			time.Sleep(time.Second)
+			publishes = b.calls.count(publish)
+			return publishes == before
+		}).Should(BeTrue())
+
+		By("touching the grant, which publishes nothing")
+		touched := va.DeepCopy()
+		touched.Annotations = map[string]string{"test/touch": "1"}
+		Expect(central.Patch(ctx, touched, client.MergeFrom(va))).To(Succeed())
+		Consistently(b.calls.count).WithArguments(publish).WithTimeout(3 * time.Second).Should(Equal(publishes))
+
+		By("deleting it, which unpublishes it all the same")
+		Expect(central.Delete(ctx, va)).To(Succeed())
+		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(va), &runtimev1alpha1.VolumeAttachment{}).
+			Should(Satisfy(apierrors.IsNotFound))
+		Expect(b.calls.count(unpublish)).To(BeNumerically(">=", 1))
+	})
+
+	It("lets a Volume go once its last grant is unpublished", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := availableVolume(b, ns)
+		va := newGrant(vol, "web.e1.root", 1, true)
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed())
+			g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
+		}).Should(Succeed())
+
+		Expect(central.Delete(ctx, vol)).To(Succeed())
+		Consistently(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(vol), &storagev1alpha1.Volume{}).
+			WithTimeout(2 * time.Second).Should(Succeed())
+
+		Expect(central.Delete(ctx, va)).To(Succeed())
+		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(vol), &storagev1alpha1.Volume{}).
+			Should(Satisfy(apierrors.IsNotFound))
+		Expect(b.volumes.AttachmentIDs()).To(BeEmpty())
+		Expect(b.volumes.VolumeIDs()).To(BeEmpty())
+	})
+})
