@@ -221,9 +221,11 @@ func TestBindable(t *testing.T) {
 			Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: phase},
 		}}
 	}
-	va := func(phase runtimev1alpha1.GrantPhase, epoch int64) map[string]*runtimev1alpha1.VolumeAttachment {
+	// va is the root volume grant copy, Ready or not, for the named instance.
+	// Its epoch is the volume's own (7), not the instance's (1).
+	va := func(phase runtimev1alpha1.GrantPhase, instance string) map[string]*runtimev1alpha1.VolumeAttachment {
 		return map[string]*runtimev1alpha1.VolumeAttachment{"web.root": {
-			Spec:   runtimev1alpha1.VolumeAttachmentSpec{Epoch: epoch},
+			Spec:   runtimev1alpha1.VolumeAttachmentSpec{InstanceName: instance, Epoch: 7},
 			Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: phase},
 		}}
 	}
@@ -236,19 +238,21 @@ func TestBindable(t *testing.T) {
 		vols   map[string]*runtimev1alpha1.VolumeAttachment
 		want   bool
 	}{
-		{"every grant Ready at the epoch", nil, na(ready, 1), va(ready, 1), true},
-		{"a grant copy missing", nil, nil, va(ready, 1), false},
-		{"a grant not Ready", nil, na(runtimev1alpha1.GrantPhaseConstrained, 1), va(ready, 1), false},
-		{"a grant of another epoch", nil, na(ready, 1), va(ready, 2), false},
+		{"every grant Ready for the instance", nil, na(ready, 1), va(ready, "web"), true},
+		{"a grant copy missing", nil, nil, va(ready, "web"), false},
+		{"a grant not Ready", nil, na(runtimev1alpha1.GrantPhaseConstrained, 1), va(ready, "web"), false},
+		{"a network grant of another epoch", nil, na(ready, 2), va(ready, "web"), false},
+		{"a volume grant of another instance", nil, na(ready, 1), va(ready, "web-old"), false},
+		{"a volume grant not Ready", nil, na(ready, 1), va(runtimev1alpha1.GrantPhaseConstrained, "web"), false},
 		{"already bound", func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: "h"}
-		}, na(ready, 1), va(ready, 1), false},
+		}, na(ready, 1), va(ready, "web"), false},
 		{"a migration target", func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget
-		}, na(ready, 1), va(ready, 1), false},
+		}, na(ready, 1), va(ready, "web"), false},
 		{"terminating", func(i *runtimev1alpha1.MachineInstance) {
 			*i = terminating(*i)
-		}, na(ready, 1), va(ready, 1), false},
+		}, na(ready, 1), va(ready, "web"), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

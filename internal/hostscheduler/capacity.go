@@ -154,9 +154,9 @@ func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv
 }
 
 // Bindable reports whether inst may be bound to a host. It must be unbound,
-// Active, and not terminating, and every grant it names must have a copy that
-// is Ready at the instance's epoch. nets and vols hold the grant copies by
-// name.
+// Active, and not terminating, and every grant it names must have a Ready
+// copy: a network grant at the instance's epoch, a volume grant for this
+// instance (see volumeReadyFor). nets and vols hold the grant copies by name.
 func Bindable(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) bool {
 	if inst.Spec.HostRef != nil || inst.Spec.Role != runtimev1alpha1.RoleActive || !inst.DeletionTimestamp.IsZero() {
 		return false
@@ -172,11 +172,19 @@ func Bindable(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1a
 			continue
 		}
 		va, ok := vols[vol.AttachmentName]
-		if !ok || !readyAt(va.Status.Phase, va.Spec.Epoch, inst.Spec.Epoch) {
+		if !ok || !volumeReadyFor(va, inst) {
 			return false
 		}
 	}
 	return true
+}
+
+// volumeReadyFor reports whether a volume grant copy is Ready for inst. Its
+// epoch is the volume's, taken from the Volume's counter in central, not the
+// instance's, so the copy is matched to inst by its instanceName instead,
+// which names inst at its epoch.
+func volumeReadyFor(va *runtimev1alpha1.VolumeAttachment, inst *runtimev1alpha1.MachineInstance) bool {
+	return va.Status.Phase == runtimev1alpha1.GrantPhaseReady && va.Spec.InstanceName == inst.Name
 }
 
 func readyAt(phase runtimev1alpha1.GrantPhase, grantEpoch, epoch int64) bool {

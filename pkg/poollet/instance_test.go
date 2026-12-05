@@ -199,6 +199,22 @@ var _ = Describe("instance reconciler", func() {
 		Expect(na.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
 	})
 
+	It("runs an instance whose volume grant carries its Volume's epoch, not the instance's", func() {
+		h := newFakeHost()
+		inst := newInstance("web", h.name)
+		newGrants(inst, fakes.VolumeContext)
+		Eventually(func(g Gomega) {
+			va := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(pool.Get(ctx, key("web.root"), va)).To(Succeed())
+			va.Spec.Epoch = 7
+			g.Expect(pool.Update(ctx, va)).To(Succeed())
+		}).Should(Succeed())
+
+		By("starting the poollet only now, so it never sees the grant at the instance's epoch")
+		h.start()
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+	})
+
 	It("waits for every grant copy to be Ready before calling the host", func() {
 		h := newFakeHost()
 		h.start()

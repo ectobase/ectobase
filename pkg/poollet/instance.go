@@ -319,7 +319,8 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 }
 
 // grants loads the grant copies inst names, by name. ready is false while
-// any is missing, being deleted, not Ready, or of another epoch.
+// any is missing, being deleted or not Ready, or is a network copy of another
+// epoch or a volume copy of another instance.
 func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (map[string]*runtimev1alpha1.NetworkAttachment, map[string]*runtimev1alpha1.VolumeAttachment, bool, error) {
 	nets := map[string]*runtimev1alpha1.NetworkAttachment{}
 	for _, iface := range inst.Spec.Interfaces {
@@ -343,7 +344,7 @@ func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.M
 		if err != nil {
 			return nil, nil, false, err
 		}
-		if !found || !readyAt(va, va.Status.Phase, va.Spec.Epoch, inst.Spec.Epoch) {
+		if !found || !volumeReadyFor(va, inst) {
 			return nil, nil, false, nil
 		}
 		vols[va.Name] = va
@@ -357,6 +358,14 @@ func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.M
 // machine's interface would be a hot-unplug.
 func readyAt(grant metav1.Object, phase runtimev1alpha1.GrantPhase, grantEpoch, epoch int64) bool {
 	return grant.GetDeletionTimestamp().IsZero() && phase == runtimev1alpha1.GrantPhaseReady && grantEpoch == epoch
+}
+
+// volumeReadyFor is readyAt for a volume grant copy. Its epoch is the
+// volume's, taken from the Volume's counter in central, not the instance's,
+// so the copy is matched to inst by its instanceName instead, which names
+// inst at its epoch.
+func volumeReadyFor(va *runtimev1alpha1.VolumeAttachment, inst *runtimev1alpha1.MachineInstance) bool {
+	return va.DeletionTimestamp.IsZero() && va.Status.Phase == runtimev1alpha1.GrantPhaseReady && va.Spec.InstanceName == inst.Name
 }
 
 func (r *instanceReconciler) lookup(ctx context.Context, key client.ObjectKey, obj client.Object) (bool, error) {
