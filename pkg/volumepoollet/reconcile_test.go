@@ -460,3 +460,40 @@ func TestGrantOfATerminatingVolumeWaits(t *testing.T) {
 		t.Fatalf("applied %v to a grant of a Volume being deleted", h.applies())
 	}
 }
+
+func TestGrantWaitsForItsEndpoint(t *testing.T) {
+	vol := placedVolume()
+	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
+	h := newHarness(t, vol, placedGrant())
+	h.grants.eps.set(false)
+
+	res, err := h.grants.Reconcile(t.Context(), grantKey)
+	if err != nil || res.RequeueAfter != endpointsRetry {
+		t.Fatalf("Reconcile = %+v, %v; want a requeue after %v", res, err, endpointsRetry)
+	}
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName); n != 0 {
+		t.Fatalf("%d Publish calls while the endpoint is not ready", n)
+	}
+	if len(h.applies()) != 0 {
+		t.Fatalf("applied %v while the endpoint is not ready", h.applies())
+	}
+}
+
+func TestTerminatingGrantWithoutTheFinalizerIsLeftAlone(t *testing.T) {
+	// Another controller's finalizer keeps the grant; the volumepoollet never
+	// published it.
+	va := deletingGrant()
+	va.Finalizers = []string{"example.com/other"}
+	h := newHarness(t, va)
+
+	res, err := h.grants.Reconcile(t.Context(), grantKey)
+	if err != nil || res != (ctrl.Result{}) {
+		t.Fatalf("Reconcile = %+v, %v; want nothing to do", res, err)
+	}
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Unpublish_FullMethodName); n != 0 {
+		t.Fatalf("%d Unpublish calls for a grant the volumepoollet never published", n)
+	}
+	if len(h.applies()) != 0 {
+		t.Fatalf("applied %v to a grant the volumepoollet never published", h.applies())
+	}
+}
