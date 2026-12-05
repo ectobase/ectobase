@@ -45,7 +45,7 @@ func TestCentralStatusFirstDelivery(t *testing.T) {
 		"kind": "MachineInstance",
 		"apiVersion": "runtime.ectobase.dev/v1alpha1",
 		"metadata": {"name": "web.e1", "namespace": "tenant-a", "uid": "c-uid"},
-		"status": {"conditions": [{
+		"status": {"host": "", "state": "", "conditions": [{
 			"type": "Delivered", "status": "True", "reason": "Delivered",
 			"message": "delivered to its pool cluster", "observedGeneration": 2,
 			"lastTransitionTime": "2026-12-05T11:00:00Z"
@@ -117,5 +117,78 @@ func TestCentralStatusUnchanged(t *testing.T) {
 	}
 	if meta.FindStatusCondition(central.Status.Conditions, runtimev1alpha1.ConditionHostScheduled) != nil {
 		t.Fatal("test setup: central must not show HostScheduled")
+	}
+}
+
+// shownCentral returns a central instance that shows everything the broker
+// would reflect from copied, which reports Ready at its generation 7.
+func shownCentral(host string, state runtimev1alpha1.InstanceState) (*runtimev1alpha1.MachineInstance, *runtimev1alpha1.MachineInstance) {
+	central := centralInstance(3,
+		metav1.Condition{Type: runtimev1alpha1.ConditionDelivered, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDelivered,
+			Message: "delivered to its pool cluster", ObservedGeneration: 3, LastTransitionTime: earlier},
+		cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 3, earlier))
+	central.Status.Host, central.Status.State = host, state
+	copied := poolCopy(7, cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 7, earlier))
+	return central, copied
+}
+
+func TestCentralStatusReflectsAChangeOfHostOrStateAlone(t *testing.T) {
+	running := runtimev1alpha1.InstanceStateRunning
+	tests := []struct {
+		name                    string
+		centralHost, copyHost   string
+		centralState, copyState runtimev1alpha1.InstanceState
+	}{
+		{"only the host differs", "host-2", "host-1", running, running},
+		{"only the state differs", "host-1", "host-1", runtimev1alpha1.InstanceStatePending, running},
+		{"the copy clears its host", "host-1", "", running, running},
+		{"the copy clears its state", "host-1", "host-1", running, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			central, copied := shownCentral(tc.centralHost, tc.centralState)
+			copied.Status.Host, copied.Status.State = tc.copyHost, tc.copyState
+			got := CentralStatus(central, copied, later)
+			if got == nil {
+				t.Fatal("CentralStatus = nil, want the copy's host and state reflected")
+			}
+			// A status apply removes nothing it leaves out, so both are
+			// always written, empty ones included.
+			if got.Status.Host == nil || *got.Status.Host != tc.copyHost {
+				t.Errorf("host = %v, want %q written", got.Status.Host, tc.copyHost)
+			}
+			if got.Status.State == nil || *got.Status.State != tc.copyState {
+				t.Errorf("state = %v, want %q written", got.Status.State, tc.copyState)
+			}
+		})
+	}
+}
+
+func TestCentralStatusReflectsAChangedConditionMessageOrTransition(t *testing.T) {
+	tests := map[string]func(c *metav1.Condition){
+		"message":            func(c *metav1.Condition) { c.Message = "changed" },
+		"lastTransitionTime": func(c *metav1.Condition) { c.LastTransitionTime = later },
+	}
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
+			if CentralStatus(central, copied, later) != nil {
+				t.Fatal("test setup: central must already show the copy")
+			}
+			mutate(&copied.Status.Conditions[0])
+			got := CentralStatus(central, copied, later)
+			if got == nil {
+				t.Fatalf("CentralStatus = nil, want Ready reflected with its new %s", name)
+			}
+			for _, c := range got.Status.Conditions {
+				if *c.Type == runtimev1alpha1.ConditionReady {
+					if *c.Message != copied.Status.Conditions[0].Message || !c.LastTransitionTime.Equal(&copied.Status.Conditions[0].LastTransitionTime) {
+						t.Fatalf("Ready = %+v, want the copy's", c)
+					}
+					return
+				}
+			}
+			t.Fatal("Ready not reflected")
+		})
 	}
 }

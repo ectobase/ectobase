@@ -66,13 +66,9 @@ func CentralStatus(central, copied *runtimev1alpha1.MachineInstance, now metav1.
 	if host == central.Status.Host && state == central.Status.State && shows(central.Status.Conditions, conditions) {
 		return nil
 	}
-	status := runtimeac.MachineInstanceStatus()
-	if host != "" {
-		status.WithHost(host)
-	}
-	if state != "" {
-		status.WithState(state)
-	}
+	// Host and state are written even when empty: a status apply removes
+	// nothing it leaves out, so a cleared host would otherwise stay.
+	status := runtimeac.MachineInstanceStatus().WithHost(host).WithState(state)
 	for _, c := range conditions {
 		status.WithConditions(metav1ac.Condition().
 			WithType(c.Type).
