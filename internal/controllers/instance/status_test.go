@@ -93,6 +93,40 @@ func TestProjectStatus(t *testing.T) {
 		}
 	})
 
+	// Each case changes one thing the Machine shows; the projection must
+	// write it back, whatever else is current.
+	differs := []struct {
+		name  string
+		shown func(*computev1alpha1.Machine)
+	}{
+		{"only the state differs", func(m *computev1alpha1.Machine) { m.Status.State = computev1alpha1.MachineStateStopped }},
+		{"only the host differs", func(m *computev1alpha1.Machine) { m.Status.Host = "host-2" }},
+		{"only the host differs, shown empty", func(m *computev1alpha1.Machine) { m.Status.Host = "" }},
+		{"only the epoch differs", func(m *computev1alpha1.Machine) { m.Status.Epoch = 2 }},
+		{"only the condition's reason differs", func(m *computev1alpha1.Machine) {
+			m.Status.Conditions[0].Reason = computev1alpha1.ReasonVolumeInUse
+		}},
+		{"only the condition's message differs", func(m *computev1alpha1.Machine) { m.Status.Conditions[0].Message = "stale" }},
+		{"only the condition's observedGeneration differs", func(m *computev1alpha1.Machine) { m.Status.Conditions[0].ObservedGeneration = 3 }},
+	}
+	for _, tc := range differs {
+		t.Run(tc.name, func(t *testing.T) {
+			shown := shows()
+			tc.shown(shown)
+			got := ProjectStatus(shown, 1, running, volumesReady, now)
+			if got == nil {
+				t.Fatal("ProjectStatus = nil, want the instance's status projected")
+			}
+			if *got.Status.State != computev1alpha1.MachineStateRunning || got.Status.Host == nil || *got.Status.Host != "host-1" || *got.Status.Epoch != 1 {
+				t.Fatalf("got %+v, want Running on host-1 at epoch 1", got.Status)
+			}
+			c := got.Status.Conditions[0]
+			if *c.Reason != computev1alpha1.ReasonVolumesReady || *c.Message != volumesReady.Message || *c.ObservedGeneration != 0 || !c.LastTransitionTime.Equal(&earlier) {
+				t.Fatalf("got condition %+v, want VolumesReady at generation 0 since %v", c, earlier)
+			}
+		})
+	}
+
 	t.Run("nothing when the Machine already shows it", func(t *testing.T) {
 		if got := ProjectStatus(shows(), 1, running, volumesReady, now); got != nil {
 			t.Fatalf("an unchanged status was projected again: %+v", got)
