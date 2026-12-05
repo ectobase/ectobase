@@ -130,3 +130,5 @@ require (
 )
 
 replace github.com/ectobase/ectobase/eri => ./eri
+
+replace go.opendefense.cloud/kit => ../apiserver-kit
