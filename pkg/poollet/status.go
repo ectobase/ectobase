@@ -1,0 +1,92 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package poollet
+
+import (
+	"fmt"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+)
+
+// ReadyFor is an instance's Ready condition for a machine observed in state:
+// True once the state matches the desired power (Running for On, Stopped for Off).
+func ReadyFor(power runtimev1alpha1.Power, state runtimev1alpha1.InstanceState) metav1.Condition {
+	want := runtimev1alpha1.InstanceStateRunning
+	if power == runtimev1alpha1.PowerOff {
+		want = runtimev1alpha1.InstanceStateStopped
+	}
+	if state == want {
+		return metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue,
+			Reason: runtimev1alpha1.ReasonReady, Message: fmt.Sprintf("machine is %s", state)}
+	}
+	return metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse,
+		Reason: runtimev1alpha1.ReasonPending, Message: fmt.Sprintf("machine is %s, want %s", state, want)}
+}
+
+// HostReady is a Host's Ready condition after an endpoint check that returned err.
+func HostReady(err error) metav1.Condition {
+	if err != nil {
+		return metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse,
+			Reason: runtimev1alpha1.ReasonEndpointsUnavailable, Message: err.Error()}
+	}
+	return metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue,
+		Reason: runtimev1alpha1.ReasonReady, Message: "every ERI endpoint passed its probe and contract check"}
+}
+
+// InstanceStatus returns the status the poollet owns on inst: its host, its
+// state (left out while empty), and its Ready condition, all in one apply. A
+// field manager that leaves out a field it owns removes it.
+//
+// Ready is stamped with inst's generation. It keeps its lastTransitionTime
+// unless its status flips, in which case it becomes now. InstanceStatus
+// returns nil when inst already shows exactly that.
+func InstanceStatus(inst *runtimev1alpha1.MachineInstance, host string, state runtimev1alpha1.InstanceState, ready metav1.Condition, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
+	ready.Type = runtimev1alpha1.ConditionReady
+	ready.ObservedGeneration = inst.Generation
+	ready.LastTransitionTime = now
+	if prev := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady); prev != nil && prev.Status == ready.Status {
+		ready.LastTransitionTime = prev.LastTransitionTime
+		if prev.Reason == ready.Reason && prev.Message == ready.Message && prev.ObservedGeneration == ready.ObservedGeneration &&
+			inst.Status.Host == host && inst.Status.State == state {
+			return nil
+		}
+	}
+	status := runtimeac.MachineInstanceStatus().
+		WithHost(host).
+		WithConditions(metav1ac.Condition().
+			WithType(ready.Type).
+			WithStatus(ready.Status).
+			WithReason(ready.Reason).
+			WithMessage(ready.Message).
+			WithObservedGeneration(ready.ObservedGeneration).
+			WithLastTransitionTime(ready.LastTransitionTime))
+	if state != "" {
+		status.WithState(state)
+	}
+	return runtimeac.MachineInstance(inst.Name, inst.Namespace).
+		WithUID(inst.UID).
+		WithStatus(status)
+}
+
+// Held reports whether an earlier outcome stops the poollet from calling ERI
+// for inst: it was superseded, or found invalid at its current generation.
+func Held(inst *runtimev1alpha1.MachineInstance) bool {
+	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
+	if c == nil || c.Status != metav1.ConditionFalse {
+		return false
+	}
+	switch c.Reason {
+	case runtimev1alpha1.ReasonSuperseded:
+		return true
+	case runtimev1alpha1.ReasonInvalid:
+		return c.ObservedGeneration == inst.Generation
+	default:
+		return false
+	}
+}
