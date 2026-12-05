@@ -20,6 +20,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
+	"github.com/ectobase/ectobase/internal/controllers/volumescheduler"
 )
 
 func main() {
@@ -65,6 +66,10 @@ func main() {
 	}
 	if err := (&scheduler.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up scheduler")
+		os.Exit(1)
+	}
+	if err := (&volumescheduler.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		log.Error(err, "setting up volume scheduler")
 		os.Exit(1)
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
