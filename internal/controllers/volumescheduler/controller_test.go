@@ -11,12 +11,17 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/volumescheduler"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -355,5 +360,73 @@ var _ = Describe("volume scheduler", func() {
 		newVolume("other", "15Gi")
 		reconcile("other")
 		Expect(poolOf("other")).To(Equal(poolName("a")))
+	})
+
+	Describe("with a running manager", func() {
+		// run starts a manager running the volume scheduler on this spec's
+		// namespace; it stops when the spec ends.
+		run := func() {
+			mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+				Scheme:     testenv.Scheme(),
+				Metrics:    metricsserver.Options{BindAddress: "0"},
+				Cache:      cache.Options{DefaultNamespaces: map[string]cache.Config{ns.Name: {}}},
+				Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect((&volumescheduler.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())
+			testenv.RunManager(mgr)
+		}
+		eventuallyPlaced := func(name, pool string) {
+			Eventually(func(g Gomega) {
+				vol := &storagev1alpha1.Volume{}
+				g.Expect(k8sClient.Get(ctx, key(name), vol)).To(Succeed())
+				g.Expect(vol.Status.VolumePoolRef).NotTo(BeNil())
+				g.Expect(vol.Status.VolumePoolRef.Name).To(Equal(poolName(pool)))
+			}).Should(Succeed())
+		}
+		eventuallyNoFit := func(name string) {
+			Eventually(func(g Gomega) {
+				vol := &storagev1alpha1.Volume{}
+				g.Expect(k8sClient.Get(ctx, key(name), vol)).To(Succeed())
+				c := meta.FindStatusCondition(vol.Status.Conditions, storagev1alpha1.ConditionScheduled)
+				g.Expect(c).NotTo(BeNil())
+				g.Expect(c.Reason).To(Equal(storagev1alpha1.ReasonNoFit))
+			}).Should(Succeed())
+		}
+		// waitBehind places an 8Gi Volume "big" on pool a (10Gi, which has
+		// not accounted for it), then a 5Gi Volume "waiting" that no longer fits.
+		waitBehind := func() *storagev1alpha1.Volume {
+			newPool("a", "10Gi", true)
+			big := newVolume("big", "8Gi")
+			eventuallyPlaced("big", "a")
+			newVolume("waiting", "5Gi")
+			eventuallyNoFit("waiting")
+			return big
+		}
+
+		BeforeEach(run)
+
+		It("retries a Volume in NoFit when a pool reports room", func() {
+			newPool("a", "5Gi", true)
+			newVolume("data", "10Gi")
+			eventuallyNoFit("data")
+
+			report("a", "50Gi", true)
+			eventuallyPlaced("data", "a")
+		})
+
+		It("retries a Volume in NoFit when a placed Volume is deleted", func() {
+			big := waitBehind()
+			Expect(k8sClient.Delete(ctx, big)).To(Succeed())
+			eventuallyPlaced("waiting", "a")
+		})
+
+		It("retries a Volume in NoFit when a placed Volume fails", func() {
+			waitBehind()
+			failed := storageac.Volume("big", ns.Name).WithStatus(storageac.VolumeStatus().
+				WithPhase(storagev1alpha1.VolumePhaseFailed))
+			Expect(k8sClient.Status().Apply(ctx, failed, client.FieldOwner("test-volumepoollet"), client.ForceOwnership)).To(Succeed())
+			eventuallyPlaced("waiting", "a")
+		})
 	})
 })

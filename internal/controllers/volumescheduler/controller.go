@@ -80,7 +80,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	candidates, rejections := Feasible(request, pools.Items, placed)
 	choice, ok := Choose(candidates)
 	if !ok {
-		// VolumePool changes and Volume deletions re-enqueue unplaced Volumes.
+		// VolumePool changes, and Volume deletions and failures, re-enqueue
+		// unplaced Volumes.
 		return retryStale(r.setScheduled(ctx, vol, metav1.ConditionFalse, storagev1alpha1.ReasonNoFit, rejections.String()))
 	}
 	if err := r.bind(ctx, vol, choice.Pool); err != nil {
@@ -297,11 +298,16 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named("volumescheduler").
 		For(&storagev1alpha1.Volume{}).
 		Watches(&storagev1alpha1.VolumePool{}, toUnplaced).
-		// A deleted Volume frees its bytes even if its pool never accounted
-		// for it, in which case no pool status change would follow.
+		// A Volume deleted, or one that stops counting against its pool (it
+		// failed), frees its bytes even if its pool never accounted for it,
+		// in which case no pool status change would follow.
 		Watches(&storagev1alpha1.Volume{}, toUnplaced, builder.WithPredicates(predicate.Funcs{
-			CreateFunc:  func(event.CreateEvent) bool { return false },
-			UpdateFunc:  func(event.UpdateEvent) bool { return false },
+			CreateFunc: func(event.CreateEvent) bool { return false },
+			UpdateFunc: func(e event.UpdateEvent) bool {
+				old, oldOK := e.ObjectOld.(*storagev1alpha1.Volume)
+				vol, newOK := e.ObjectNew.(*storagev1alpha1.Volume)
+				return oldOK && newOK && Counts(old) != Counts(vol)
+			},
 			DeleteFunc:  func(event.DeleteEvent) bool { return true },
 			GenericFunc: func(event.GenericEvent) bool { return false },
 		})).
