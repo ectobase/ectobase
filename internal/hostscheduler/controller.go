@@ -62,11 +62,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	// Binding is sticky: a set hostRef, or one this scheduler assumed, is
-	// never changed. Re-applying it restores a lost host label, and an
-	// unchanged apply writes nothing.
+	// never changed. Once the cache shows the binding, with its host label,
+	// it is not applied again; only a lost label, or a binding the cache
+	// does not show yet, is.
 	if host, ok := r.binding(inst); ok {
-		if err := r.bind(ctx, inst, host); err != nil {
-			return ctrl.Result{}, ignoreGone(err)
+		if inst.Spec.HostRef == nil || inst.Labels[runtimev1alpha1.LabelHost] != host {
+			if err := r.bind(ctx, inst, host); err != nil {
+				return ctrl.Result{}, ignoreGone(err)
+			}
 		}
 		return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, "bound to host "+host)
 	}

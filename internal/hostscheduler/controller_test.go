@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -242,6 +243,34 @@ var _ = Describe("host scheduler", func() {
 		reconcile(b)
 		Expect(hostOf("b")).To(Equal(h))
 	})
+
+	It("does not re-apply the binding of an instance its cache shows bound", func() {
+		inst := newInstance("web", "1", "1Gi")
+		inst.Labels[runtimev1alpha1.LabelHost] = hostName("a")
+		inst.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: hostName("a")}
+		Expect(pool.Update(ctx, inst)).To(Succeed())
+
+		applies := &applyCountingClient{Client: pool}
+		r := &hostscheduler.Reconciler{Client: applies, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}
+		for range 2 {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(applies.n).To(BeZero(), "a bound instance's hostRef and label were applied again")
+		Expect(hostScheduledReason("web")).To(Equal(runtimev1alpha1.ReasonHostScheduled))
+	})
+
+	It("restores the host label of a bound instance", func() {
+		inst := newInstance("web", "1", "1Gi")
+		inst.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: hostName("a")}
+		Expect(pool.Update(ctx, inst)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			g.Expect(got.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, hostName("a")))
+		}).Should(Succeed())
+	})
 })
 
 // hostRefHidingClient lists instances as a cache that has not caught up with
@@ -258,4 +287,15 @@ func (c hostRefHidingClient) List(ctx context.Context, list client.ObjectList, o
 		}
 	}
 	return nil
+}
+
+// applyCountingClient counts the applies to objects, not to their status.
+type applyCountingClient struct {
+	client.Client
+	n int
+}
+
+func (c *applyCountingClient) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	c.n++
+	return c.Client.Apply(ctx, obj, opts...)
 }
