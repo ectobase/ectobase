@@ -251,7 +251,7 @@ var _ = Describe("instance reconciler", func() {
 		Expect(na.Finalizers).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
 	})
 
-	It("releases an instance without a central UID, which acquired nothing, without calling the host", func() {
+	It("releases an instance without a central UID, which acquired nothing, with nothing but cleanup calls", func() {
 		h := newFakeHost()
 		h.start()
 		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
@@ -264,7 +264,11 @@ var _ = Describe("instance reconciler", func() {
 
 		Expect(pool.Delete(ctx, inst)).To(Succeed())
 		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
-		Expect(h.calls.all()).To(BeEmpty())
+		// Its grant copy carries an attachment id, so release detaches it
+		// anyway: an extra Detach is safe, a missed one leaks.
+		Expect(h.calls.methods()).To(HaveEach(networknodev1alpha1.NetworkNode_Detach_FullMethodName))
+		Expect(h.machineCount()).To(BeZero())
+		Expect(h.network.AttachmentIDs()).To(BeEmpty())
 	})
 
 	It("drops its finalizer from a grant copy that lost its central UID, rather than holding it forever", func() {

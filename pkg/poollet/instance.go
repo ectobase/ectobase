@@ -30,6 +30,8 @@ import (
 // instanceReconciler drives the host's ERI services for the instances bound to it.
 type instanceReconciler struct {
 	client.Client
+	// reader reads from the apiserver, past the cache.
+	reader   client.Reader
 	host     string
 	resync   time.Duration
 	eps      *endpoints
@@ -168,8 +170,8 @@ func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.Mac
 
 // release undoes the create sequence (spec §6, Delete):
 //  1. DeleteMachine
-//  2. Detach for every interface whose grant copy this poollet attached
-//     (those carrying its finalizer), dropping that finalizer
+//  2. Detach for every interface whose grant copy carries an attachment id,
+//     dropping the copy's finalizer (see detach)
 //  3. drop the instance's own finalizer
 //
 // Cleanup verbs never fail on staleness, so release runs for a superseded
@@ -192,35 +194,49 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 		}
 	}
 	for _, iface := range inst.Spec.Interfaces {
-		na := &runtimev1alpha1.NetworkAttachment{}
-		found, err := r.lookup(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: iface.AttachmentName}, na)
-		if err != nil {
-			return err
-		}
-		if !found || na.Spec.InstanceName != inst.Name || !controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerPoollet) {
-			continue // never attached by this poollet
-		}
-		if r.network == nil {
-			return fmt.Errorf("interface %s was attached, but this host has no NetworkNode endpoint", iface.Name)
-		}
-		detach, err := DetachRequest(inst, iface.Name, na)
-		switch {
-		case errors.Is(err, ErrInvalid):
-			// The attachment id is gone, so nothing can be detached under
-			// it; holding the finalizer would hold it forever.
-			log.Info("releasing no attachment: the grant copy has no attachment id", "interface", iface.Name, "reason", err.Error())
-		case err != nil:
-			return err
-		default:
-			if _, err := r.network.Detach(ctx, detach); ignoreERINotFound(err) != nil {
-				return fmt.Errorf("detaching interface %s: %w", iface.Name, err)
-			}
-		}
-		if err := r.setFinalizer(ctx, na, false); err != nil {
+		if err := r.detach(ctx, inst, iface.Name, iface.AttachmentName); err != nil {
 			return err
 		}
 	}
 	return r.setFinalizer(ctx, inst, false)
+}
+
+// detach releases inst's interface iface, attached through the grant copy
+// named grant, then drops the copy's finalizer.
+//
+// The copy is read past the cache, which can lag behind the finalizer this
+// poollet applied before it attached. Detach runs whenever the copy carries
+// an attachment id, and is this instance's or carries the finalizer: an
+// extra Detach is safe (NotFound counts as done), a missed one leaks the
+// attachment.
+func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.MachineInstance, iface, grant string) error {
+	na := &runtimev1alpha1.NetworkAttachment{}
+	if err := r.reader.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: grant}, na); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	held := controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerPoollet)
+	if na.Spec.InstanceName != inst.Name && !held {
+		return nil // another instance's grant, never attached by this one
+	}
+	detach, err := DetachRequest(inst, iface, na)
+	switch {
+	case errors.Is(err, ErrInvalid):
+		// The attachment id is gone, so nothing can be detached under it;
+		// holding the finalizer would hold it forever.
+		ctrl.LoggerFrom(ctx).Info("releasing no attachment: the grant copy has no attachment id", "interface", iface, "reason", err.Error())
+	case err != nil:
+		return err
+	case r.network == nil:
+		if held {
+			return fmt.Errorf("interface %s was attached, but this host has no NetworkNode endpoint", iface)
+		}
+		// Without a NetworkNode endpoint nothing was attached.
+	default:
+		if _, err := r.network.Detach(ctx, detach); ignoreERINotFound(err) != nil {
+			return fmt.Errorf("detaching interface %s: %w", iface, err)
+		}
+	}
+	return r.setFinalizer(ctx, na, false)
 }
 
 // grants loads the grant copies inst names, by name. ready is false while

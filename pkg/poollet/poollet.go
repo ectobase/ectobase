@@ -70,6 +70,7 @@ func New(opts Options) (*Poollet, error) {
 	}
 	if err := (&instanceReconciler{
 		Client:   mgr.GetClient(),
+		reader:   mgr.GetAPIReader(),
 		host:     opts.HostName,
 		resync:   opts.ResyncInterval,
 		eps:      eps,

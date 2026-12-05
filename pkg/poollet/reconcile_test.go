@@ -5,8 +5,10 @@ package poollet
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -85,6 +87,7 @@ type harness struct {
 	machines *fake.MachineRuntime
 	network  *fake.NetworkNode
 	machineC machinev1alpha1.MachineRuntimeClient
+	networkC networknodev1alpha1.NetworkNodeClient
 
 	mu       sync.Mutex
 	applyErr func(obj runtime.ApplyConfiguration) error
@@ -122,15 +125,41 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	eps := &endpoints{}
 	eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP})
 	h.machineC = machinev1alpha1.NewMachineRuntimeClient(fake.Serve(t, h.machines.Register))
+	h.networkC = networknodev1alpha1.NewNetworkNodeClient(fake.Serve(t, h.network.Register))
 	h.r = &instanceReconciler{
 		Client:   c,
+		reader:   c,
 		host:     testHost,
 		resync:   DefaultResyncInterval,
 		eps:      eps,
 		machines: h.machineC,
-		network:  networknodev1alpha1.NewNetworkNodeClient(fake.Serve(t, h.network.Register)),
+		network:  h.networkC,
 	}
 	return h
+}
+
+// apiserver makes the reconciler's uncached reads see objs, while its cache
+// keeps the objects newHarness was given: a cache that lags.
+func (h *harness) apiserver(t *testing.T, objs ...client.Object) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	h.r.reader = crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+}
+
+// finalizerApplied reports whether the last finalizer apply to the grant
+// copy named name set the poollet's finalizer (want) or dropped it.
+func (h *harness) finalizerApplied(name string) (applied, set bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, obj := range h.applied {
+		if na, ok := obj.(*runtimeac.NetworkAttachmentApplyConfiguration); ok && na.Name != nil && *na.Name == name {
+			applied, set = true, slices.Contains(na.Finalizers, runtimev1alpha1.FinalizerPoollet)
+		}
+	}
+	return applied, set
 }
 
 func (h *harness) reconcile(t *testing.T) (ctrl.Result, error) {
@@ -191,5 +220,77 @@ func TestReconcileStopsWhenAFinalizerTargetIsGone(t *testing.T) {
 				h.expectEmpty(t)
 			})
 		}
+	}
+}
+
+// acquire makes the fake host hold what realize acquires for boundInstance:
+// the attachment of web.eth0 and the machine.
+func (h *harness) acquire(t *testing.T) {
+	t.Helper()
+	inst, na := boundInstance(), boundGrant()
+	attach, err := AttachRequest(inst, "eth0", na, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached, err := h.networkC.Attach(context.Background(), attach)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attached)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.machineC.CreateMachine(context.Background(), create); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func deleting(inst *runtimev1alpha1.MachineInstance) {
+	inst.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	inst.Finalizers = []string{runtimev1alpha1.FinalizerPoollet}
+}
+
+func withFinalizer(na *runtimev1alpha1.NetworkAttachment) {
+	na.Finalizers = []string{runtimev1alpha1.FinalizerPoollet}
+}
+
+func TestReleaseDetachesByTheUncachedGrantCopy(t *testing.T) {
+	tests := []struct {
+		name string
+		// cached is what the cache holds of web.eth0 (nil: nothing yet);
+		// uncached is what the apiserver holds.
+		cached, uncached *runtimev1alpha1.NetworkAttachment
+		wantDropped      bool
+	}{{
+		name:     "the cache lags the grant finalizer",
+		cached:   boundGrant(),
+		uncached: boundGrant(withFinalizer), wantDropped: true,
+	}, {
+		name:     "the cache lags the grant copy",
+		uncached: boundGrant(withFinalizer), wantDropped: true,
+	}, {
+		name:     "the grant copy has an id but no finalizer",
+		cached:   boundGrant(),
+		uncached: boundGrant(),
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			objs := []client.Object{boundInstance(deleting)}
+			if tt.cached != nil {
+				objs = append(objs, tt.cached)
+			}
+			h := newHarness(t, objs...)
+			h.apiserver(t, boundInstance(deleting), tt.uncached)
+			h.acquire(t)
+
+			if _, err := h.reconcile(t); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			h.expectEmpty(t)
+			applied, set := h.finalizerApplied("web.eth0")
+			if applied != tt.wantDropped || set {
+				t.Errorf("grant finalizer applied=%v set=%v, want it dropped=%v", applied, set, tt.wantDropped)
+			}
+		})
 	}
 }
