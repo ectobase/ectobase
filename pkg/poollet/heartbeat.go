@@ -6,6 +6,7 @@ package poollet
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -23,11 +24,68 @@ import (
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
 )
 
-// endpoints is what the heartbeat last learned about the host's ERI endpoints.
+// stalledAfter is how many ERI calls of the instance reconciler must time out
+// in a row before the heartbeat reports the host's endpoints unusable.
+const stalledAfter = 3
+
+// The host's endpoints, as stalled names them.
+const (
+	endpointMachineRuntime = "MachineRuntime"
+	endpointNetworkNode    = "NetworkNode"
+)
+
+// endpoints is what the heartbeat last learned about the host's ERI
+// endpoints, and how the instance reconciler's calls to them fared.
 type endpoints struct {
 	mu          sync.RWMutex
 	ready       bool
 	deviceKinds []corev1alpha1.DeviceKind
+	// timeouts counts, per endpoint, the instance reconciler's ERI calls that
+	// timed out since the last one that returned.
+	timeouts map[string]timeouts
+}
+
+// timeouts are an endpoint's ERI calls that timed out in a row, and when the
+// last one did.
+type timeouts struct {
+	n    int
+	last time.Time
+}
+
+// called records how an ERI call of the instance reconciler to endpoint
+// ended: timedOut if its own deadline expired. Any other end, an error
+// included, shows the endpoint answers.
+func (e *endpoints) called(endpoint string, timedOut bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !timedOut {
+		delete(e.timeouts, endpoint)
+		return
+	}
+	if e.timeouts == nil {
+		e.timeouts = map[string]timeouts{}
+	}
+	t := e.timeouts[endpoint]
+	e.timeouts[endpoint] = timeouts{n: t.n + 1, last: time.Now()}
+}
+
+// stalled returns an error while the last stalledAfter ERI calls of the
+// instance reconciler to one endpoint have all timed out, the last of them
+// within ttl before now. A probe can pass while every real call hangs; the
+// heartbeat then reports the host not Ready and stops renewing its Lease.
+// The reconciler keeps calling, so the first call to that endpoint that
+// returns clears the stall. So does ttl passing without another timeout: a
+// host that is not Ready gets no new instances, and might make no more calls
+// that could clear it.
+func (e *endpoints) stalled(now time.Time, ttl time.Duration) error {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, endpoint := range slices.Sorted(maps.Keys(e.timeouts)) {
+		if t := e.timeouts[endpoint]; t.n >= stalledAfter && now.Sub(t.last) < ttl {
+			return fmt.Errorf("%s endpoint: the last %d ERI calls timed out", endpoint, t.n)
+		}
+	}
+	return nil
 }
 
 func (e *endpoints) set(ready bool, kinds []corev1alpha1.DeviceKind) {
@@ -54,7 +112,8 @@ func (e *endpoints) DeviceKinds() []corev1alpha1.DeviceKind {
 // the Lease duration) it:
 //   - checks every endpoint
 //   - applies the Host and its Ready condition
-//   - renews the Lease, but only while the endpoints are usable
+//   - renews the Lease, but only while the endpoints are usable: they pass
+//     their check, and the instance reconciler's calls are not stalled
 //
 // A host whose endpoints fail therefore goes stale, and the host scheduler
 // stops binding instances to it.
@@ -88,14 +147,20 @@ func (h *heartbeat) NeedLeaderElection() bool { return false }
 func (h *heartbeat) beat(ctx context.Context) {
 	log := ctrl.LoggerFrom(ctx).WithName("heartbeat").WithValues("host", h.opts.HostName)
 	kinds, checkErr := h.check(ctx)
-	if err := h.applyHost(ctx, HostReady(checkErr)); err != nil {
+	usableErr := checkErr
+	if usableErr == nil {
+		usableErr = h.eps.stalled(time.Now(), h.opts.LeaseDuration)
+	}
+	if err := h.applyHost(ctx, HostReady(usableErr)); err != nil {
 		h.eps.set(false, nil)
 		log.Error(err, "registering the host")
 		return
 	}
+	// Only the check gates the instance reconciler: stalled calls do not, so
+	// it keeps calling, and the first call that returns clears the stall.
 	h.eps.set(checkErr == nil, kinds)
-	if checkErr != nil {
-		log.Info("the host's ERI endpoints are not usable", "reason", checkErr.Error())
+	if usableErr != nil {
+		log.Info("the host's ERI endpoints are not usable", "reason", usableErr.Error())
 		return
 	}
 	if err := h.renew(ctx); err != nil {

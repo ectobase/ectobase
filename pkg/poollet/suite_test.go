@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -145,6 +146,25 @@ type callLog struct {
 	calls []call
 	// faults answer calls to a method with an error instead of the fake.
 	faults map[string]error
+	// hangs make calls to a method block until their context is done.
+	hangs map[string]bool
+}
+
+// hang makes every later call to method block until its context is done, as
+// a wedged endpoint's would (on), or lets the calls through again (off).
+func (l *callLog) hang(method string, on bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hangs == nil {
+		l.hangs = map[string]bool{}
+	}
+	l.hangs[method] = on
+}
+
+func (l *callLog) hanging(method string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.hangs[method]
 }
 
 // failWith makes every later call to method fail with err, without reaching
@@ -226,6 +246,10 @@ func (r *recorder) Invoke(ctx context.Context, method string, args, reply any, o
 	}
 	if err := r.log.fault(method); err != nil {
 		return err
+	}
+	if r.log.hanging(method) {
+		<-ctx.Done()
+		return status.FromContextError(ctx.Err()).Err()
 	}
 	return r.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
 }

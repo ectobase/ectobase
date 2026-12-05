@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -36,11 +37,13 @@ const endpointsRetry = time.Second
 type instanceReconciler struct {
 	client.Client
 	// reader reads from the apiserver, past the cache.
-	reader   client.Reader
-	host     string
-	resync   time.Duration
-	eps      *endpoints
-	machines machinev1alpha1.MachineRuntimeClient
+	reader client.Reader
+	host   string
+	resync time.Duration
+	// callTimeout bounds every ERI call (see eriCall).
+	callTimeout time.Duration
+	eps         *endpoints
+	machines    machinev1alpha1.MachineRuntimeClient
 	// network is nil when the host has no NetworkNode endpoint.
 	network networknodev1alpha1.NetworkNodeClient
 }
@@ -149,20 +152,20 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	}
 
 	for i, iface := range inst.Spec.Interfaces {
-		attached, err := r.network.Attach(ctx, attaches[i])
+		attached, err := eriCall(ctx, r, endpointNetworkNode, r.network.Attach, attaches[i])
 		if err != nil {
 			return nil, fmt.Errorf("attaching interface %s: %w", iface.Name, err)
 		}
 		create.Spec.Interfaces = append(create.Spec.Interfaces, Interface(iface.Name, attached))
 	}
 
-	created, err := r.machines.CreateMachine(ctx, create)
+	created, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CreateMachine, create)
 	if err != nil {
 		return nil, fmt.Errorf("creating machine: %w", err)
 	}
 	machine := created.GetMachine()
 	if want := Power(inst.Spec.Power); machine.GetPower() != want {
-		updated, err := r.machines.UpdatePower(ctx, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: want})
+		updated, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.UpdatePower, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: want})
 		if err != nil {
 			return nil, fmt.Errorf("updating power: %w", err)
 		}
@@ -210,7 +213,7 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 	case err != nil:
 		return err
 	default:
-		if _, err := r.machines.DeleteMachine(ctx, del); ignoreERINotFound(err) != nil {
+		if _, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.DeleteMachine, del); ignoreERINotFound(err) != nil {
 			return fmt.Errorf("deleting machine: %w", err)
 		}
 	}
@@ -308,7 +311,7 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 		}
 		// Without a NetworkNode endpoint nothing was attached.
 	default:
-		if _, err := r.network.Detach(ctx, detach); ignoreERINotFound(err) != nil {
+		if _, err := eriCall(ctx, r, endpointNetworkNode, r.network.Detach, detach); ignoreERINotFound(err) != nil {
 			return fmt.Errorf("detaching interface %s: %w", iface, err)
 		}
 	}
@@ -444,6 +447,27 @@ func ignoreGone(err error) error {
 // was deleted, or replaced by one of another UID.
 func isGone(err error) bool {
 	return apierrors.IsNotFound(err) || apierrors.IsConflict(err)
+}
+
+// eriCall makes one ERI call of the instance reconciler, bounded by its
+// callTimeout, so a wedged endpoint cannot hold a reconcile (and with one
+// worker, every instance of the host) forever. A call that timed out is
+// DeadlineExceeded, which is Transient. Each call's end is recorded on the
+// endpoints, whose heartbeat reports the host not Ready once calls keep
+// timing out (see endpoints.stalled).
+func eriCall[Req, Resp any](ctx context.Context, r *instanceReconciler, endpoint string, call func(context.Context, Req, ...grpc.CallOption) (Resp, error), req Req) (Resp, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.callTimeout)
+	defer cancel()
+	resp, err := call(ctx, req)
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		r.eps.called(endpoint, true)
+	case ctx.Err() == nil:
+		r.eps.called(endpoint, false)
+	}
+	// A call cancelled with the reconcile's own context says nothing about
+	// the endpoint.
+	return resp, err
 }
 
 // ignoreERINotFound treats an ERI NotFound as done, as releases do.

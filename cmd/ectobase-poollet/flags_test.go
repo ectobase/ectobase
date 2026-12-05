@@ -18,6 +18,7 @@ func TestParseFlags(t *testing.T) {
 		"--host-labels=zone=a,rack=r1",
 		"--network-node-endpoint=unix:///run/ectobase/network-node.sock",
 		"--lease-duration=20s",
+		"--call-timeout=5s",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -34,6 +35,9 @@ func TestParseFlags(t *testing.T) {
 	}
 	if o.LeaseDuration != 20*time.Second || o.ResyncInterval != poollet.DefaultResyncInterval {
 		t.Errorf("lease duration %v, resync %v", o.LeaseDuration, o.ResyncInterval)
+	}
+	if o.CallTimeout != 5*time.Second {
+		t.Errorf("call timeout %v", o.CallTimeout)
 	}
 	if o.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace {
 		t.Errorf("lease namespace = %q", o.LeaseNamespace)

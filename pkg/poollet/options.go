@@ -23,6 +23,8 @@ const (
 	// DefaultLeaseDuration is how long a Host stays live without a renewal.
 	// The poollet renews every quarter of it.
 	DefaultLeaseDuration = 40 * time.Second
+	// DefaultCallTimeout is how long one ERI call of the instance reconciler may take.
+	DefaultCallTimeout = 30 * time.Second
 )
 
 // Options configure one poollet, the agent of one host.
@@ -49,6 +51,10 @@ type Options struct {
 	ResyncInterval time.Duration
 	// LeaseDuration is the Host's Lease duration. Default DefaultLeaseDuration.
 	LeaseDuration time.Duration
+	// CallTimeout bounds every ERI call the instance reconciler makes, so a
+	// wedged endpoint cannot hold a reconcile forever. Default
+	// DefaultCallTimeout.
+	CallTimeout time.Duration
 	// LeaseNamespace holds the Host's Lease. Default
 	// runtimev1alpha1.DefaultHostLeaseNamespace.
 	LeaseNamespace string
@@ -88,6 +94,12 @@ func (o *Options) complete() error {
 	}
 	if o.LeaseDuration < time.Second {
 		return errors.New("poollet options: LeaseDuration must be at least a second")
+	}
+	if o.CallTimeout < 0 {
+		return errors.New("poollet options: CallTimeout must not be negative")
+	}
+	if o.CallTimeout == 0 {
+		o.CallTimeout = DefaultCallTimeout
 	}
 	if o.LeaseNamespace == "" {
 		o.LeaseNamespace = runtimev1alpha1.DefaultHostLeaseNamespace

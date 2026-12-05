@@ -69,13 +69,14 @@ func New(opts Options) (*Poollet, error) {
 		network = networknodev1alpha1.NewNetworkNodeClient(opts.NetworkNode)
 	}
 	if err := (&instanceReconciler{
-		Client:   mgr.GetClient(),
-		reader:   mgr.GetAPIReader(),
-		host:     opts.HostName,
-		resync:   opts.ResyncInterval,
-		eps:      eps,
-		machines: machinev1alpha1.NewMachineRuntimeClient(opts.MachineRuntime),
-		network:  network,
+		Client:      mgr.GetClient(),
+		reader:      mgr.GetAPIReader(),
+		host:        opts.HostName,
+		resync:      opts.ResyncInterval,
+		callTimeout: opts.CallTimeout,
+		eps:         eps,
+		machines:    machinev1alpha1.NewMachineRuntimeClient(opts.MachineRuntime),
+		network:     network,
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the instance reconciler: %w", err)
 	}

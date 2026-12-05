@@ -430,6 +430,35 @@ var _ = Describe("instance reconciler", func() {
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
 
+	It("gives up a hanging ERI call after CallTimeout, and reports its Host not Ready while its calls keep timing out", func() {
+		h := newFakeHost()
+		create := machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName
+		h.calls.hang(create, true)
+		h.start(func(o *poollet.Options) { o.CallTimeout = 200 * time.Millisecond })
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+
+		Eventually(func() int { return h.calls.count(create) }).Should(BeNumerically(">=", 3), "each hanging call is given up")
+		hostReady := func(g Gomega) *metav1.Condition {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(c).NotTo(BeNil())
+			return c
+		}
+		Eventually(func(g Gomega) {
+			c := hostReady(g)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonEndpointsUnavailable))
+			g.Expect(c.Message).To(ContainSubstring("timed out"))
+		}).Should(Succeed())
+
+		h.calls.hang(create, false)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+		Eventually(func(g Gomega) {
+			g.Expect(hostReady(g).Status).To(Equal(metav1.ConditionTrue))
+		}).Should(Succeed())
+	})
+
 	It("observes the machine again every resync interval", func() {
 		h, _ := running(func(h *fakeHost) { h.machines.StateDelay = 2 * time.Second })
 

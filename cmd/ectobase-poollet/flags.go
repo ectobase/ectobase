@@ -44,6 +44,7 @@ func parseFlags(args []string) (*config, error) {
 	fs.StringVar(&c.networkNode, "network-node-endpoint", "", "NetworkNode ERI endpoint; required for instances with interfaces.")
 	fs.DurationVar(&c.options.ResyncInterval, "resync-interval", poollet.DefaultResyncInterval, "How often a bound instance's machine is observed.")
 	fs.DurationVar(&c.options.LeaseDuration, "lease-duration", poollet.DefaultLeaseDuration, "Duration of the Host's Lease; it is renewed every quarter of it.")
+	fs.DurationVar(&c.options.CallTimeout, "call-timeout", poollet.DefaultCallTimeout, "How long one ERI call of the instance reconciler may take.")
 	fs.StringVar(&c.options.LeaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the Host's Lease.")
 	fs.StringVar(&c.options.MetricsBindAddress, "metrics-bind-address", "0", "Address the metrics endpoint binds to; 0 disables it.")
 	c.zap.BindFlags(fs)

@@ -39,7 +39,8 @@ func TestOptionsDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if o.ResyncInterval != 10*time.Second || o.LeaseDuration != 40*time.Second ||
-		o.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace || o.MetricsBindAddress != "0" {
+		o.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace || o.MetricsBindAddress != "0" ||
+		o.CallTimeout != 30*time.Second {
 		t.Fatalf("defaults not applied: %+v", o)
 	}
 	labels := o.hostLabels()
@@ -50,13 +51,14 @@ func TestOptionsDefaults(t *testing.T) {
 
 func TestOptionsValidation(t *testing.T) {
 	tests := map[string]func(*Options){
-		"no host name":      func(o *Options) { o.HostName = "" },
-		"no pool":           func(o *Options) { o.Pool = "" },
-		"no config":         func(o *Options) { o.Config = nil },
-		"no MachineRuntime": func(o *Options) { o.MachineRuntime = nil },
-		"no cpu":            func(o *Options) { delete(o.Resources, corev1.ResourceCPU) },
-		"zero memory":       func(o *Options) { o.Resources[corev1.ResourceMemory] = resource.MustParse("0") },
-		"sub-second lease":  func(o *Options) { o.LeaseDuration = 500 * time.Millisecond },
+		"no host name":          func(o *Options) { o.HostName = "" },
+		"no pool":               func(o *Options) { o.Pool = "" },
+		"no config":             func(o *Options) { o.Config = nil },
+		"no MachineRuntime":     func(o *Options) { o.MachineRuntime = nil },
+		"no cpu":                func(o *Options) { delete(o.Resources, corev1.ResourceCPU) },
+		"zero memory":           func(o *Options) { o.Resources[corev1.ResourceMemory] = resource.MustParse("0") },
+		"sub-second lease":      func(o *Options) { o.LeaseDuration = 500 * time.Millisecond },
+		"negative call timeout": func(o *Options) { o.CallTimeout = -time.Second },
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {

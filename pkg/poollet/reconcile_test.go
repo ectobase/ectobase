@@ -7,9 +7,13 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -127,13 +131,14 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	h.machineC = machinev1alpha1.NewMachineRuntimeClient(fake.Serve(t, h.machines.Register))
 	h.networkC = networknodev1alpha1.NewNetworkNodeClient(fake.Serve(t, h.network.Register))
 	h.r = &instanceReconciler{
-		Client:   c,
-		reader:   c,
-		host:     testHost,
-		resync:   DefaultResyncInterval,
-		eps:      eps,
-		machines: h.machineC,
-		network:  h.networkC,
+		Client:      c,
+		reader:      c,
+		host:        testHost,
+		resync:      DefaultResyncInterval,
+		callTimeout: DefaultCallTimeout,
+		eps:         eps,
+		machines:    h.machineC,
+		network:     h.networkC,
 	}
 	return h
 }
@@ -317,5 +322,57 @@ func TestReleaseDetachesAHeldGrantCopyTheInstanceNoLongerNames(t *testing.T) {
 	}
 	if applied, _ := h.finalizerApplied("db.eth0"); applied {
 		t.Error("the finalizer of another instance's grant copy was applied")
+	}
+}
+
+// hangingConn is a client connection whose calls, while hang is set, never
+// reach the host: they block until their context is done, as a wedged
+// endpoint's would.
+type hangingConn struct {
+	grpc.ClientConnInterface
+	hang atomic.Bool
+}
+
+func (c *hangingConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	if c.hang.Load() {
+		<-ctx.Done()
+		return status.FromContextError(ctx.Err()).Err()
+	}
+	return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+}
+
+func TestEveryERICallHasADeadline(t *testing.T) {
+	h := newHarness(t, boundInstance(), boundGrant())
+	conn := &hangingConn{ClientConnInterface: fake.Serve(t, h.network.Register)}
+	conn.hang.Store(true)
+	h.r.network = networknodev1alpha1.NewNetworkNodeClient(conn)
+	h.r.callTimeout = 100 * time.Millisecond
+
+	for i := range stalledAfter {
+		if err := h.r.eps.stalled(time.Now(), time.Hour); err != nil {
+			t.Fatalf("after %d timed-out calls the endpoints are stalled already: %v", i, err)
+		}
+		start := time.Now()
+		_, err := h.reconcile(t)
+		if status.Code(err) != codes.DeadlineExceeded {
+			t.Fatalf("reconcile: %v, want DeadlineExceeded", err)
+		}
+		if took := time.Since(start); took > 5*time.Second {
+			t.Fatalf("a hanging Attach held the reconcile for %v", took)
+		}
+	}
+	if err := h.r.eps.stalled(time.Now(), time.Hour); err == nil {
+		t.Fatalf("after %d timed-out calls in a row the endpoints are not stalled", stalledAfter)
+	}
+	if err := h.r.eps.stalled(time.Now().Add(2*time.Hour), time.Hour); err != nil {
+		t.Errorf("a stall outlived its ttl without another timeout: %v", err)
+	}
+
+	conn.hang.Store(false)
+	if _, err := h.reconcile(t); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if err := h.r.eps.stalled(time.Now(), time.Hour); err != nil {
+		t.Errorf("a call that returned did not clear the stall: %v", err)
 	}
 }
