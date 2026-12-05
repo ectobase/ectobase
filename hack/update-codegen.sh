@@ -13,6 +13,11 @@ CODEGEN_PKG=$(go list -m -f '{{.Dir}}' k8s.io/code-generator)
 # shellcheck disable=SC1091 # we trust kube_codegen.sh
 source "${CODEGEN_PKG}/kube_codegen.sh"
 
+# k8s.io/api/core/v1 is only ever used via --extra-pkgs below; it lives in the
+# (read-only) Go module cache, so openapi-gen must not try to write a
+# zz_generated.model_name.go file into it.
+KUBE_CODEGEN_READONLY_PKGS+=("k8s.io/api/core/v1")
+
 # deepcopy + defaults + conversion for everything under ./api
 kube::codegen::gen_helpers \
     --boilerplate "${SCRIPT_DIR}/boilerplate.go.txt" \
@@ -24,6 +29,7 @@ kube::codegen::gen_openapi \
     --output-pkg "${THIS_PKG}/client-go/openapi" \
     --update-report \
     --report-filename "${PROJECT_DIR}/client-go/openapi/api_violations.report" \
+    --output-model-name-file "zz_generated.model_name.go" \
     --boilerplate "${SCRIPT_DIR}/boilerplate.go.txt" \
     --extra-pkgs "k8s.io/api/core/v1" \
     "${PROJECT_DIR}/api"
