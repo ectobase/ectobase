@@ -1,0 +1,136 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package instance implements the instance controller, which expands a
+// Machine into its MachineInstance and grants for the current epoch.
+package instance
+
+import (
+	"fmt"
+	"strconv"
+
+	"k8s.io/apimachinery/pkg/types"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+)
+
+// InstanceName is the deterministic name of a Machine's MachineInstance at an epoch.
+func InstanceName(m *computev1alpha1.Machine, epoch int64) string {
+	return fmt.Sprintf("%s-e%d", m.Name, epoch)
+}
+
+// GrantName is the deterministic name of the grant for one of a Machine's
+// interfaces or volumes at an epoch.
+func GrantName(m *computev1alpha1.Machine, epoch int64, child string) string {
+	return fmt.Sprintf("%s-e%d-%s", m.Name, epoch, child)
+}
+
+// Labels returns the labels shared by every runtime object of a Machine at an epoch.
+func Labels(m *computev1alpha1.Machine, epoch int64) map[string]string {
+	return map[string]string{
+		runtimev1alpha1.LabelMachineUID: string(m.UID),
+		runtimev1alpha1.LabelMachine:    m.Name,
+		runtimev1alpha1.LabelEpoch:      strconv.FormatInt(epoch, 10),
+	}
+}
+
+// ExpandInstance returns the MachineInstance fields the instance controller
+// owns for m at epoch.
+func ExpandInstance(m *computev1alpha1.Machine, epoch int64) *runtimeac.MachineInstanceApplyConfiguration {
+	spec := runtimeac.MachineInstanceSpec().
+		WithMachineRef(runtimeac.MachineReference().WithName(m.Name).WithUID(m.UID)).
+		WithEpoch(epoch).
+		WithRole(runtimev1alpha1.RoleActive)
+
+	for _, iface := range m.Spec.Interfaces {
+		spec.WithInterfaces(runtimeac.InstanceInterface().
+			WithName(iface.Name).
+			WithAttachmentName(GrantName(m, epoch, iface.Name)))
+	}
+	for _, vol := range m.Spec.Volumes {
+		v := runtimeac.InstanceVolume().WithName(vol.Name)
+		switch {
+		case vol.VolumeRef != nil:
+			v.WithAttachmentName(GrantName(m, epoch, vol.Name))
+		case vol.EmptyDisk != nil:
+			disk := runtimeac.EmptyDiskSource()
+			if vol.EmptyDisk.Size != nil {
+				disk.WithSize(*vol.EmptyDisk.Size)
+			}
+			v.WithEmptyDisk(disk)
+		}
+		spec.WithVolumes(v)
+	}
+
+	return runtimeac.MachineInstance(InstanceName(m, epoch), m.Namespace).
+		WithLabels(Labels(m, epoch)).
+		WithOwnerReferences(controllerRef(computev1alpha1.SchemeGroupVersion.String(), "Machine", m.Name, m.UID)).
+		WithSpec(spec)
+}
+
+// ExpandGrants returns the NetworkAttachments and VolumeAttachments the
+// instance controller owns for m at epoch. Grants are owned by the
+// MachineInstance, so its UID must be known. emptyDisk volumes are host-local
+// and get no grant.
+func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
+	instance := InstanceName(m, epoch)
+	owner := controllerRef(runtimev1alpha1.SchemeGroupVersion.String(), "MachineInstance", instance, instanceUID)
+
+	var nets []*runtimeac.NetworkAttachmentApplyConfiguration
+	for _, iface := range m.Spec.Interfaces {
+		spec := runtimeac.NetworkAttachmentSpec().
+			WithClassName(iface.Attachment.ClassName).
+			WithInstanceName(instance).
+			WithInterface(iface.Name).
+			WithEpoch(epoch).
+			WithMode(runtimev1alpha1.GrantModeActive)
+		if ref := iface.Attachment.Ref; ref != nil {
+			spec.WithBackendRef(runtimeac.TypedObjectReference().
+				WithAPIGroup(ref.APIGroup).
+				WithKind(ref.Kind).
+				WithName(ref.Name))
+		}
+		if params := iface.Attachment.Parameters; params != nil {
+			spec.WithParameters(*params.DeepCopy())
+		}
+
+		labels := Labels(m, epoch)
+		labels[runtimev1alpha1.LabelProvider] = iface.Attachment.ClassName
+		nets = append(nets, runtimeac.NetworkAttachment(GrantName(m, epoch, iface.Name), m.Namespace).
+			WithLabels(labels).
+			WithOwnerReferences(owner).
+			WithSpec(spec))
+	}
+
+	var vols []*runtimeac.VolumeAttachmentApplyConfiguration
+	for _, vol := range m.Spec.Volumes {
+		if vol.VolumeRef == nil {
+			continue
+		}
+		spec := runtimeac.VolumeAttachmentSpec().
+			WithVolumeRef(runtimeac.LocalObjectReference().WithName(vol.VolumeRef.Name)).
+			WithInstanceName(instance).
+			WithVolume(vol.Name).
+			WithEpoch(epoch).
+			WithMode(runtimev1alpha1.GrantModeActive)
+		vols = append(vols, runtimeac.VolumeAttachment(GrantName(m, epoch, vol.Name), m.Namespace).
+			WithLabels(Labels(m, epoch)).
+			WithOwnerReferences(owner).
+			WithSpec(spec))
+	}
+
+	return nets, vols
+}
+
+func controllerRef(apiVersion, kind, name string, uid types.UID) *metav1ac.OwnerReferenceApplyConfiguration {
+	return metav1ac.OwnerReference().
+		WithAPIVersion(apiVersion).
+		WithKind(kind).
+		WithName(name).
+		WithUID(uid).
+		WithController(true).
+		WithBlockOwnerDeletion(true)
+}

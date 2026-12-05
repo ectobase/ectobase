@@ -1,0 +1,191 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package instance
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+)
+
+func testMachine() *computev1alpha1.Machine {
+	size := resource.MustParse("10Gi")
+	return &computev1alpha1.Machine{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-0", Namespace: "tenant-a", UID: "m-uid"},
+		Spec: computev1alpha1.MachineSpec{
+			Interfaces: []computev1alpha1.MachineInterface{
+				{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{
+					ClassName: "evpn",
+					Ref:       &computev1alpha1.TypedObjectReference{APIGroup: "evpn.ectobase.dev", Kind: "FabricNIC", Name: "web-0-eth0"},
+				}},
+				{Name: "eth1", Attachment: computev1alpha1.NetworkAttachmentSource{
+					ClassName:  "evpn",
+					Parameters: &runtime.RawExtension{Raw: []byte(`{"vni":42}`)},
+				}},
+			},
+			Volumes: []computev1alpha1.MachineVolume{
+				{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "web-0-root"}},
+				{Name: "scratch", EmptyDisk: &computev1alpha1.EmptyDiskSource{Size: &size}},
+			},
+		},
+	}
+}
+
+// assertJSON compares the JSON encoding of got with the want document.
+func assertJSON(t *testing.T, got any, want string) {
+	t.Helper()
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var g, w any
+	if err := json.Unmarshal(raw, &g); err != nil {
+		t.Fatalf("unmarshal got: %v", err)
+	}
+	if err := json.Unmarshal([]byte(want), &w); err != nil {
+		t.Fatalf("bad want JSON: %v", err)
+	}
+	if !reflect.DeepEqual(g, w) {
+		t.Fatalf("mismatch\n got: %s\nwant: %s", raw, want)
+	}
+}
+
+func TestNames(t *testing.T) {
+	m := testMachine()
+	if got := InstanceName(m, 1); got != "web-0-e1" {
+		t.Fatalf("InstanceName = %q", got)
+	}
+	if got := GrantName(m, 3, "eth0"); got != "web-0-e3-eth0" {
+		t.Fatalf("GrantName = %q", got)
+	}
+}
+
+func TestExpandInstance(t *testing.T) {
+	assertJSON(t, ExpandInstance(testMachine(), 2), `{
+		"kind": "MachineInstance",
+		"apiVersion": "runtime.ectobase.dev/v1alpha1",
+		"metadata": {
+			"name": "web-0-e2",
+			"namespace": "tenant-a",
+			"labels": {
+				"runtime.ectobase.dev/machine-uid": "m-uid",
+				"runtime.ectobase.dev/machine": "web-0",
+				"runtime.ectobase.dev/epoch": "2"
+			},
+			"ownerReferences": [{
+				"apiVersion": "compute.ectobase.dev/v1alpha1",
+				"kind": "Machine",
+				"name": "web-0",
+				"uid": "m-uid",
+				"controller": true,
+				"blockOwnerDeletion": true
+			}]
+		},
+		"spec": {
+			"machineRef": {"name": "web-0", "uid": "m-uid"},
+			"epoch": 2,
+			"role": "Active",
+			"interfaces": [
+				{"name": "eth0", "attachmentName": "web-0-e2-eth0"},
+				{"name": "eth1", "attachmentName": "web-0-e2-eth1"}
+			],
+			"volumes": [
+				{"name": "root", "attachmentName": "web-0-e2-root"},
+				{"name": "scratch", "emptyDisk": {"size": "10Gi"}}
+			]
+		}
+	}`)
+}
+
+func TestExpandGrants(t *testing.T) {
+	nets, vols := ExpandGrants(testMachine(), 2, "i-uid")
+	if len(nets) != 2 || len(vols) != 1 {
+		t.Fatalf("got %d network and %d volume grants, want 2 and 1 (emptyDisk has no grant)", len(nets), len(vols))
+	}
+
+	owner := `[{
+		"apiVersion": "runtime.ectobase.dev/v1alpha1",
+		"kind": "MachineInstance",
+		"name": "web-0-e2",
+		"uid": "i-uid",
+		"controller": true,
+		"blockOwnerDeletion": true
+	}]`
+
+	assertJSON(t, nets[0], `{
+		"kind": "NetworkAttachment",
+		"apiVersion": "runtime.ectobase.dev/v1alpha1",
+		"metadata": {
+			"name": "web-0-e2-eth0",
+			"namespace": "tenant-a",
+			"labels": {
+				"runtime.ectobase.dev/machine-uid": "m-uid",
+				"runtime.ectobase.dev/machine": "web-0",
+				"runtime.ectobase.dev/epoch": "2",
+				"runtime.ectobase.dev/provider": "evpn"
+			},
+			"ownerReferences": `+owner+`
+		},
+		"spec": {
+			"className": "evpn",
+			"instanceName": "web-0-e2",
+			"interface": "eth0",
+			"backendRef": {"apiGroup": "evpn.ectobase.dev", "kind": "FabricNIC", "name": "web-0-eth0"},
+			"epoch": 2,
+			"mode": "Active"
+		}
+	}`)
+
+	assertJSON(t, nets[1].Spec, `{
+		"className": "evpn",
+		"instanceName": "web-0-e2",
+		"interface": "eth1",
+		"parameters": {"vni": 42},
+		"epoch": 2,
+		"mode": "Active"
+	}`)
+
+	assertJSON(t, vols[0], `{
+		"kind": "VolumeAttachment",
+		"apiVersion": "runtime.ectobase.dev/v1alpha1",
+		"metadata": {
+			"name": "web-0-e2-root",
+			"namespace": "tenant-a",
+			"labels": {
+				"runtime.ectobase.dev/machine-uid": "m-uid",
+				"runtime.ectobase.dev/machine": "web-0",
+				"runtime.ectobase.dev/epoch": "2"
+			},
+			"ownerReferences": `+owner+`
+		},
+		"spec": {
+			"volumeRef": {"name": "web-0-root"},
+			"instanceName": "web-0-e2",
+			"volume": "root",
+			"epoch": 2,
+			"mode": "Active"
+		}
+	}`)
+}
+
+func TestExpandIsDeterministic(t *testing.T) {
+	a, _ := json.Marshal(ExpandInstance(testMachine(), 1))
+	b, _ := json.Marshal(ExpandInstance(testMachine(), 1))
+	if string(a) != string(b) {
+		t.Fatalf("ExpandInstance is not deterministic:\n%s\n%s", a, b)
+	}
+	n1, v1 := ExpandGrants(testMachine(), 1, "i")
+	n2, v2 := ExpandGrants(testMachine(), 1, "i")
+	ga, _ := json.Marshal([]any{n1, v1})
+	gb, _ := json.Marshal([]any{n2, v2})
+	if string(ga) != string(gb) {
+		t.Fatalf("ExpandGrants is not deterministic:\n%s\n%s", ga, gb)
+	}
+}
