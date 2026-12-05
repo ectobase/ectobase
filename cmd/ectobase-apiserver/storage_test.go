@@ -192,4 +192,36 @@ var _ = Describe("storage", func() {
 		Expect(got.Generation).To(Equal(int64(2)))
 		Expect(got.Status.Conditions).To(HaveLen(1), "a spec update keeps the status")
 	})
+
+	It("keeps a VolumeAttachment's epoch and Volume immutable, also under apply", func() {
+		va := &runtimev1alpha1.VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.root"},
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{
+				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: "web.e1",
+				Volume: "root", Epoch: 4, Mode: runtimev1alpha1.GrantModeActive,
+			},
+		}
+		Expect(k8sClient.Create(ctx, va)).To(Succeed())
+
+		reEpoched := va.DeepCopy()
+		reEpoched.Spec.Epoch = 5
+		err := k8sClient.Update(ctx, reEpoched)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a new epoch: expected Invalid, got %v", err)
+
+		reVolumed := va.DeepCopy()
+		reVolumed.Spec.VolumeRef.Name = "other"
+		err = k8sClient.Update(ctx, reVolumed)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "another Volume: expected Invalid, got %v", err)
+
+		apply := runtimeac.VolumeAttachment(va.Name, ns.Name).WithSpec(runtimeac.VolumeAttachmentSpec().
+			WithVolumeRef(runtimeac.LocalObjectReference().WithName("data")).WithInstanceName("web.e1").
+			WithVolume("root").WithEpoch(6).WithMode(runtimev1alpha1.GrantModeActive))
+		err = k8sClient.Apply(ctx, apply, client.FieldOwner("test-instance-controller"), client.ForceOwnership)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a new epoch by apply: expected Invalid, got %v", err)
+
+		got := &runtimev1alpha1.VolumeAttachment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(va), got)).To(Succeed())
+		Expect(got.Spec.Epoch).To(Equal(int64(4)))
+		Expect(got.Spec.VolumeRef.Name).To(Equal("data"))
+	})
 })

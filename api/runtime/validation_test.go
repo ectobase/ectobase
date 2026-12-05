@@ -171,3 +171,44 @@ func TestValidateMachineInstance(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateVolumeAttachmentUpdate(t *testing.T) {
+	valid := func() *VolumeAttachment {
+		return &VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1.root"},
+			Spec: VolumeAttachmentSpec{
+				VolumeRef:    LocalObjectReference{Name: "data"},
+				InstanceName: "web.e1",
+				Volume:       "root",
+				Epoch:        4,
+				Mode:         GrantModeActive,
+			},
+		}
+	}
+	tests := []struct {
+		name    string
+		mutate  func(va *VolumeAttachment)
+		wantErr string
+	}{
+		{name: "unchanged", mutate: func(*VolumeAttachment) {}},
+		{name: "placed on a pool", mutate: func(va *VolumeAttachment) { va.Spec.PoolRef = &LocalObjectReference{Name: "pool-a"} }},
+		{
+			name:    "epoch changed",
+			mutate:  func(va *VolumeAttachment) { va.Spec.Epoch = 5 },
+			wantErr: "spec.epoch: Invalid value",
+		},
+		{
+			name:    "another Volume",
+			mutate:  func(va *VolumeAttachment) { va.Spec.VolumeRef.Name = "other" },
+			wantErr: "spec.volumeRef: Invalid value",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			va := valid()
+			tt.mutate(va)
+			errs := va.ValidateUpdate(context.Background(), valid())
+			checkValidation(t, errs, errs, tt.wantErr)
+		})
+	}
+}
