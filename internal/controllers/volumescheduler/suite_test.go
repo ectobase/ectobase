@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -20,7 +22,10 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var k8sClient client.Client
+var (
+	k8sClient client.Client
+	cfg       *rest.Config
+)
 
 func TestVolumeScheduler(t *testing.T) {
 	SetDefaultEventuallyPollingInterval(100 * time.Millisecond)
@@ -31,17 +36,20 @@ func TestVolumeScheduler(t *testing.T) {
 
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
-	k8sClient, _ = testenv.Start(testenv.Scheme())
+	k8sClient, cfg = testenv.Start(testenv.Scheme())
 })
 
 // staleClient reads through to the apiserver, except for Volumes frozen with
 // Freeze: Get and List return the frozen copy, even after the Volume has
-// changed or been deleted on the server. Writes always go to the server.
+// changed or been deleted on the server. Writes always go to the server; it
+// counts the applies to Volumes and to their status.
 type staleClient struct {
 	client.Client
 
-	mu     sync.Mutex
-	frozen map[client.ObjectKey]*storagev1alpha1.Volume
+	mu            sync.Mutex
+	frozen        map[client.ObjectKey]*storagev1alpha1.Volume
+	applies       int
+	statusApplies int
 }
 
 func newStaleClient(c client.Client) *staleClient {
@@ -60,6 +68,16 @@ func (c *staleClient) Thaw() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.frozen = map[client.ObjectKey]*storagev1alpha1.Volume{}
+}
+
+// Writes returns how many applies to Volumes, and to their status, were
+// attempted since the last call, successful or not.
+func (c *staleClient) Writes() (applies, statusApplies int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	applies, statusApplies = c.applies, c.statusApplies
+	c.applies, c.statusApplies = 0, 0
+	return applies, statusApplies
 }
 
 func (c *staleClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -100,4 +118,27 @@ func (c *staleClient) List(ctx context.Context, list client.ObjectList, opts ...
 		}
 	}
 	return nil
+}
+
+func (c *staleClient) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	c.mu.Lock()
+	c.applies++
+	c.mu.Unlock()
+	return c.Client.Apply(ctx, obj, opts...)
+}
+
+func (c *staleClient) Status() client.SubResourceWriter {
+	return &countingStatus{SubResourceWriter: c.Client.Status(), c: c}
+}
+
+type countingStatus struct {
+	client.SubResourceWriter
+	c *staleClient
+}
+
+func (s *countingStatus) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+	s.c.mu.Lock()
+	s.c.statusApplies++
+	s.c.mu.Unlock()
+	return s.SubResourceWriter.Apply(ctx, obj, opts...)
 }

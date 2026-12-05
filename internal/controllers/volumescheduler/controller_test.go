@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/volumescheduler"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -33,9 +34,10 @@ var _ = Describe("volume scheduler", func() {
 	// poolName scopes cluster-scoped pools to this spec's namespace.
 	poolName := func(name string) string { return ns.Name + "-" + name }
 
-	// report writes the pool's status as its volumepoollet would: class
-	// standard, available bytes (nothing allocated), and Ready.
-	report := func(name, available string, ready bool) {
+	// reportCapacity writes the pool's status as its volumepoollet would:
+	// class standard, total and allocated bytes, and Ready or not, at the
+	// pool's generation.
+	reportCapacity := func(name, total, allocated string, ready bool) {
 		status := metav1.ConditionTrue
 		if !ready {
 			status = metav1.ConditionFalse
@@ -43,12 +45,14 @@ var _ = Describe("volume scheduler", func() {
 		Eventually(func(g Gomega) {
 			p := &storagev1alpha1.VolumePool{}
 			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: poolName(name)}, p)).To(Succeed())
+			available := resource.MustParse(total)
+			available.Sub(resource.MustParse(allocated))
 			p.Status = storagev1alpha1.VolumePoolStatus{
 				Classes: []storagev1alpha1.VolumePoolClassStatus{{Name: "standard"}},
 				Capacity: storagev1alpha1.VolumePoolCapacity{
-					Total:     resource.MustParse(available),
-					Allocated: resource.MustParse("0"),
-					Available: resource.MustParse(available),
+					Total:     resource.MustParse(total),
+					Allocated: resource.MustParse(allocated),
+					Available: available,
 				},
 				Conditions: []metav1.Condition{{
 					Type: storagev1alpha1.ConditionReady, Status: status, Reason: storagev1alpha1.ReasonReady,
@@ -57,6 +61,10 @@ var _ = Describe("volume scheduler", func() {
 			}
 			g.Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
 		}).Should(Succeed())
+	}
+	// report is reportCapacity with nothing allocated.
+	report := func(name, available string, ready bool) {
+		reportCapacity(name, available, "0", ready)
 	}
 
 	// newPool creates a pool labelled for this spec and reports its status.
@@ -83,10 +91,12 @@ var _ = Describe("volume scheduler", func() {
 		return vol
 	}
 
-	reconcile := func(name string) {
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key(name)})
+	reconcileResult := func(name string) ctrl.Result {
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key(name)})
 		Expect(err).NotTo(HaveOccurred())
+		return res
 	}
+	reconcile := func(name string) { reconcileResult(name) }
 
 	get := func(name string) *storagev1alpha1.Volume {
 		vol := &storagev1alpha1.Volume{}
@@ -103,6 +113,22 @@ var _ = Describe("volume scheduler", func() {
 
 	scheduled := func(name string) *metav1.Condition {
 		return meta.FindStatusCondition(get(name).Status.Conditions, storagev1alpha1.ConditionScheduled)
+	}
+
+	// hold puts a finalizer on the Volume, removed again after the spec, so
+	// that deleting it leaves it terminating.
+	hold := func(name string) {
+		vol := get(name)
+		vol.Finalizers = append(vol.Finalizers, "test.ectobase.dev/hold")
+		Expect(k8sClient.Update(ctx, vol)).To(Succeed())
+		DeferCleanup(func() {
+			vol := &storagev1alpha1.Volume{}
+			if err := k8sClient.Get(ctx, key(name), vol); apierrors.IsNotFound(err) {
+				return
+			}
+			vol.Finalizers = nil
+			Expect(k8sClient.Update(ctx, vol)).To(Succeed())
+		})
 	}
 
 	BeforeEach(func() {
@@ -156,6 +182,21 @@ var _ = Describe("volume scheduler", func() {
 		Expect(scheduled("data").Status).To(Equal(metav1.ConditionTrue))
 	})
 
+	It("stamps NoFit with the generation it was computed for", func() {
+		newPool("a", "5Gi", true)
+		vol := newVolume("data", "10Gi")
+		reconcile("data")
+		Expect(scheduled("data").ObservedGeneration).To(Equal(int64(1)))
+
+		vol = get(vol.Name)
+		vol.Spec.Size = resource.MustParse("20Gi")
+		Expect(k8sClient.Update(ctx, vol)).To(Succeed())
+		reconcile("data")
+		c := scheduled("data")
+		Expect(c.Reason).To(Equal(storagev1alpha1.ReasonNoFit))
+		Expect(c.ObservedGeneration).To(Equal(int64(2)), "the same NoFit, for the new generation")
+	})
+
 	It("skips a pool that is not Ready", func() {
 		newPool("a", "100Gi", false)
 		newVolume("data", "10Gi")
@@ -163,6 +204,19 @@ var _ = Describe("volume scheduler", func() {
 		reconcile("data")
 		Expect(poolOf("data")).To(BeEmpty())
 		Expect(scheduled("data").Message).To(ContainSubstring("1 not Ready"))
+	})
+
+	It("does not place a Volume that is being deleted", func() {
+		newPool("a", "100Gi", true)
+		vol := newVolume("data", "10Gi")
+		hold("data")
+		Expect(k8sClient.Delete(ctx, vol)).To(Succeed())
+
+		reconcile("data")
+		Expect(poolOf("data")).To(BeEmpty())
+		Expect(get("data").Labels).NotTo(HaveKey(storagev1alpha1.LabelVolumePool))
+		applies, statusApplies := reader.Writes()
+		Expect(applies + statusApplies).To(BeZero())
 	})
 
 	It("does not double-book a pool while the cache has not seen a placement", func() {
@@ -183,6 +237,35 @@ var _ = Describe("volume scheduler", func() {
 		reader.Thaw()
 		reconcile("second")
 		Expect(poolOf("second")).To(BeEmpty())
+	})
+
+	It("drops an assumption once the cache shows the placement and the pool has absorbed it", func() {
+		newPool("a", "10Gi", true)
+		first := newVolume("first", "8Gi")
+		reader.Freeze(first)
+		reconcile("first")
+		Expect(poolOf("first")).To(Equal(poolName("a")))
+
+		By("letting the cache catch up and the pool account for the first")
+		reader.Thaw()
+		reportCapacity("a", "10Gi", "8Gi", true)
+		newVolume("second", "2Gi")
+		reconcile("second")
+		Expect(poolOf("second")).To(Equal(poolName("a")), "the first counts once, not as placed and assumed")
+	})
+
+	It("keeps a Volume on the pool it assumed while the cache shows it unplaced", func() {
+		newPool("a", "10Gi", true)
+		newPool("b", "100Gi", true)
+		first := newVolume("first", "8Gi")
+		reader.Freeze(first)
+		reconcile("first")
+		Expect(poolOf("first")).To(Equal(poolName("a")))
+
+		By("reconciling it again before the cache has caught up")
+		reconcile("first")
+		Expect(poolOf("first")).To(Equal(poolName("a")), "its own assumption must not push it to another pool")
+		Expect(get("first").Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumePool, poolName("a")))
 	})
 
 	It("keeps a placement sticky and restores a lost pool label", func() {
@@ -207,10 +290,14 @@ var _ = Describe("volume scheduler", func() {
 		newPool("a", "100Gi", true)
 		newVolume("data", "10Gi")
 		reconcile("data")
-		settled := get("data").ResourceVersion
+		applies, statusApplies := reader.Writes()
+		Expect(applies).To(Equal(1), "the pool label")
+		Expect(statusApplies).To(Equal(1), "the placement")
 
 		reconcile("data")
-		Expect(get("data").ResourceVersion).To(Equal(settled))
+		applies, statusApplies = reader.Writes()
+		Expect(applies).To(BeZero())
+		Expect(statusApplies).To(BeZero())
 	})
 
 	It("does not unplace a Volume whose placement neither the cache nor an assumption shows", func() {
@@ -223,7 +310,8 @@ var _ = Describe("volume scheduler", func() {
 		By("reconciling with a scheduler that has no assumption, a stale cache and a pool reporting the volume")
 		report("a", "2Gi", true)
 		r = &volumescheduler.Reconciler{Client: reader}
-		reconcile("data")
+		res := reconcileResult("data")
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "the conflict of the stale write is retried")
 		Expect(poolOf("data")).To(Equal(poolName("a")), "a status apply that omits volumePoolRef must not remove it")
 		Expect(scheduled("data").Status).To(Equal(metav1.ConditionTrue))
 	})
@@ -237,5 +325,35 @@ var _ = Describe("volume scheduler", func() {
 		reconcile("data")
 		err := k8sClient.Get(ctx, key("data"), &storagev1alpha1.Volume{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
+	})
+
+	It("does not place a Volume re-created under the name of the one the cache shows", func() {
+		newPool("a", "20Gi", true)
+		old := newVolume("data", "10Gi")
+		By("labelling the old Volume for pool a, as a bind interrupted after its label would")
+		labelled := storageac.Volume(old.Name, ns.Name).WithUID(old.UID).
+			WithLabels(map[string]string{storagev1alpha1.LabelVolumePool: poolName("a")})
+		Expect(k8sClient.Apply(ctx, labelled, client.FieldOwner(volumescheduler.FieldManager), client.ForceOwnership)).To(Succeed())
+		reader.Freeze(get("data"))
+
+		By("re-creating it, too large for pool a")
+		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, key("data"), &storagev1alpha1.Volume{}))
+		}).Should(BeTrue())
+		newVolume("data", "50Gi")
+		reader.Writes()
+
+		res := reconcileResult("data")
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "the Volume is looked at again once the cache shows it")
+		Expect(poolOf("data")).To(BeEmpty())
+		Expect(get("data").Labels).NotTo(HaveKey(storagev1alpha1.LabelVolumePool))
+		_, statusApplies := reader.Writes()
+		Expect(statusApplies).To(BeZero(), "the UID-guarded label apply stops the bind before the status")
+
+		By("placing another Volume while the cache still shows the old one: nothing was assumed for it")
+		newVolume("other", "15Gi")
+		reconcile("other")
+		Expect(poolOf("other")).To(Equal(poolName("a")))
 	})
 })

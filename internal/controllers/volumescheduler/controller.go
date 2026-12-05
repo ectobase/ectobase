@@ -5,8 +5,11 @@ package volumescheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -58,12 +61,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// restores a lost pool label, and writes nothing when everything is
 	// current. Scheduling it again would count its own assumption against it.
 	if pool, ok := r.placement(vol); ok {
-		return ctrl.Result{}, r.bind(ctx, vol, pool)
+		return retryStale(r.bind(ctx, vol, pool))
 	}
 
 	request, err := BuildRequest(vol)
 	if err != nil {
-		return ctrl.Result{}, r.setScheduled(ctx, vol, metav1.ConditionFalse, storagev1alpha1.ReasonNoFit, err.Error())
+		return retryStale(r.setScheduled(ctx, vol, metav1.ConditionFalse, storagev1alpha1.ReasonNoFit, err.Error()))
 	}
 	pools := &storagev1alpha1.VolumePoolList{}
 	if err := r.List(ctx, pools); err != nil {
@@ -78,13 +81,33 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	choice, ok := Choose(candidates)
 	if !ok {
 		// VolumePool changes and Volume deletions re-enqueue unplaced Volumes.
-		return ctrl.Result{}, r.setScheduled(ctx, vol, metav1.ConditionFalse, storagev1alpha1.ReasonNoFit, rejections.String())
+		return retryStale(r.setScheduled(ctx, vol, metav1.ConditionFalse, storagev1alpha1.ReasonNoFit, rejections.String()))
 	}
 	if err := r.bind(ctx, vol, choice.Pool); err != nil {
-		return ctrl.Result{}, err
+		// Nothing is assumed for a Volume the bind found gone or re-created:
+		// it was not placed.
+		return retryStale(err)
 	}
 	r.assume(vol.UID, choice.Pool, request.Bytes)
 	return ctrl.Result{}, nil
+}
+
+// staleRetry is how soon a Volume is reconciled again after a write found
+// that it changed, was deleted or was re-created since the cache read it.
+const staleRetry = time.Second
+
+// errGone ends a bind or a condition write whose Volume was deleted, or
+// re-created under its name, since the cache read it.
+var errGone = errors.New("the Volume is gone or was re-created")
+
+// retryStale turns the end of a reconcile into its result. A write that met
+// a Volume gone, re-created or changed since the cache read it is retried
+// shortly, once the cache has caught up; any other error is returned.
+func retryStale(err error) (ctrl.Result, error) {
+	if errors.Is(err, errGone) || apierrors.IsConflict(err) {
+		return ctrl.Result{RequeueAfter: staleRetry}, nil
+	}
+	return ctrl.Result{}, err
 }
 
 // bind places vol on pool:
@@ -93,22 +116,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 //   - then status.volumePoolRef and Scheduled=True in one status apply, the
 //     commit point the volumepoollet acts on
 //
-// It writes nothing vol already shows. A Volume that is gone ends the
-// binding without an error: its deletion re-enqueues the unplaced Volumes.
+// It writes nothing vol already shows. Whenever the status is written, the
+// label apply goes first even if vol shows the label: its UID guard stops a
+// bind onto a Volume re-created under vol's name, which the cache has not
+// seen. A Volume that is gone or re-created returns errGone.
 func (r *Reconciler) bind(ctx context.Context, vol *storagev1alpha1.Volume, pool string) error {
-	if vol.Labels[storagev1alpha1.LabelVolumePool] != pool {
-		label := storageac.Volume(vol.Name, vol.Namespace).
-			WithUID(vol.UID).
-			WithLabels(map[string]string{storagev1alpha1.LabelVolumePool: pool})
-		if err := r.Apply(ctx, label, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-			if isGone(err) {
-				return nil
-			}
-			return fmt.Errorf("labelling volume: %w", err)
-		}
-	}
 	condition, changed := scheduled(vol, metav1.ConditionTrue, storagev1alpha1.ReasonScheduled, fmt.Sprintf("placed on volume pool %s", pool))
-	if ref := vol.Status.VolumePoolRef; ref != nil && ref.Name == pool && !changed {
+	placed := !changed && vol.Status.VolumePoolRef != nil && vol.Status.VolumePoolRef.Name == pool
+	if placed && vol.Labels[storagev1alpha1.LabelVolumePool] == pool {
+		return nil
+	}
+	label := storageac.Volume(vol.Name, vol.Namespace).
+		WithUID(vol.UID).
+		WithLabels(map[string]string{storagev1alpha1.LabelVolumePool: pool})
+	if err := r.Apply(ctx, label, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return gone(fmt.Errorf("labelling volume: %w", err))
+	}
+	if placed {
 		return nil
 	}
 	status := storageac.Volume(vol.Name, vol.Namespace).
@@ -117,7 +141,7 @@ func (r *Reconciler) bind(ctx context.Context, vol *storagev1alpha1.Volume, pool
 			WithVolumePoolRef(storageac.LocalObjectReference().WithName(pool)).
 			WithConditions(condition))
 	if err := r.Status().Apply(ctx, status, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return ignoreGone(fmt.Errorf("placing volume: %w", err))
+		return gone(fmt.Errorf("placing volume: %w", err))
 	}
 	return nil
 }
@@ -129,8 +153,8 @@ func (r *Reconciler) bind(ctx context.Context, vol *storagev1alpha1.Volume, pool
 // this field manager owns once it has bound the Volume, so on a Volume placed
 // after vol was read (a stale cache with no assumption to cover it, as after a
 // leader change) it would remove the placement. The guard turns that into a
-// conflict, dropped like the other gone cases: the cache catching up
-// re-enqueues the Volume, and the next reconcile sees its placement.
+// conflict, which is returned and retried: the next reconcile, once the
+// cache has caught up, sees the placement.
 func (r *Reconciler) setScheduled(ctx context.Context, vol *storagev1alpha1.Volume, status metav1.ConditionStatus, reason, message string) error {
 	condition, changed := scheduled(vol, status, reason, message)
 	if !changed {
@@ -141,7 +165,7 @@ func (r *Reconciler) setScheduled(ctx context.Context, vol *storagev1alpha1.Volu
 		WithResourceVersion(vol.ResourceVersion).
 		WithStatus(storageac.VolumeStatus().WithConditions(condition))
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return ignoreGone(fmt.Errorf("setting %s condition: %w", storagev1alpha1.ConditionScheduled, err))
+		return gone(fmt.Errorf("setting %s condition: %w", storagev1alpha1.ConditionScheduled, err))
 	}
 	return nil
 }
@@ -215,19 +239,38 @@ func (r *Reconciler) placement(vol *storagev1alpha1.Volume) (string, bool) {
 	return a.pool, ok
 }
 
-// isGone reports whether an apply guarded by a UID failed because its object
-// was deleted: 404, or 409 for the UID precondition ("uid mismatch … no
-// existing object was found"). As in the machine scheduler, a Volume deleted
-// and re-created under the same name answers 422 instead, which is returned,
-// so the reconcile backs off until the cache shows the new Volume.
+// isGone reports whether an apply guarded by vol's UID failed because the
+// Volume was deleted, or re-created under its name, since it was read:
+//   - 404
+//   - 409 from the UID precondition ("uid mismatch … no existing object was
+//     found", or "Precondition failed: UID …")
+//   - 422 for an immutable metadata.uid: the apply met a Volume of another UID
+//
+// Any other 409 is a real conflict, such as a stale resourceVersion, and is
+// not a gone Volume.
 func isGone(err error) bool {
-	return apierrors.IsNotFound(err) || apierrors.IsConflict(err)
+	var status apierrors.APIStatus
+	switch {
+	case apierrors.IsNotFound(err):
+		return true
+	case apierrors.IsConflict(err):
+		msg := err.Error()
+		return strings.Contains(msg, "uid mismatch") || strings.Contains(msg, "Precondition failed: UID")
+	case apierrors.IsInvalid(err) && errors.As(err, &status) && status.Status().Details != nil:
+		for _, cause := range status.Status().Details.Causes {
+			if cause.Field == "metadata.uid" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
-// ignoreGone drops the errors isGone recognizes.
-func ignoreGone(err error) error {
+// gone wraps errGone around an error isGone recognizes, and returns any
+// other unchanged.
+func gone(err error) error {
 	if isGone(err) {
-		return nil
+		return fmt.Errorf("%w: %w", errGone, err)
 	}
 	return err
 }
