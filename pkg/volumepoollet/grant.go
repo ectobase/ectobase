@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -149,16 +150,23 @@ func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.Volum
 }
 
 // setStatus applies the status the volumepoollet owns on va (see
-// GrantStatus), with the pool's reachability as its allowed topology.
+// GrantStatus), with the pool's reachability as its allowed topology, and
+// records what it wrote on va, Ready included.
 func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.GrantPhase, grantContext []byte, ready metav1.Condition) error {
 	obj := GrantStatus(va, phase, r.reachableFrom, grantContext, ready, metav1.Now())
 	if obj == nil {
 		return nil
 	}
+	written := conditionOf(obj.Status.Conditions[0])
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return ignoreGone(fmt.Errorf("writing attachment status: %w", err))
 	}
 	va.Status.Phase = phase
+	va.Status.AllowedTopology = []metav1.LabelSelector{*r.reachableFrom.DeepCopy()}
+	if len(grantContext) > 0 {
+		va.Status.Context = grantContext
+	}
+	meta.SetStatusCondition(&va.Status.Conditions, written)
 	return nil
 }
 

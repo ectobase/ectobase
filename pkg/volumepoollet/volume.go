@@ -9,6 +9,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -90,14 +91,21 @@ func (r *volumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 // CreateVolume, then Available with the handle and capacity the backend
 // returns. CreateVolume is idempotent, so a reconcile after a failure, or
 // after a restart, repeats it.
+//
+// Provisioning is written once, on entering the phase. A retry leaves Ready
+// as the last outcome set it: rewriting it on every pass would flip a
+// Conflict back and forth, and each write would enqueue the Volume at once,
+// defeating the resync interval.
 func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.Volume, class *storagev1alpha1.VolumeClass) (ctrl.Result, error) {
 	create, err := CreateVolumeRequest(vol, class)
 	if err != nil {
 		return r.fail(ctx, vol, err)
 	}
-	if err := r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseProvisioning, CurrentCapacity(vol), vol.Status.Handle,
-		notReady(storagev1alpha1.ReasonProvisioning, "the volume is being created")); err != nil {
-		return ctrl.Result{}, err
+	if vol.Status.Phase != storagev1alpha1.VolumePhaseProvisioning {
+		if err := r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseProvisioning, CurrentCapacity(vol), vol.Status.Handle,
+			notReady(storagev1alpha1.ReasonProvisioning, "the volume is being created")); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	created, err := eriCall(ctx, r.callTimeout, r.volumes.CreateVolume, create)
 	if err != nil {
@@ -174,16 +182,19 @@ func (r *volumeReconciler) delete(ctx context.Context, vol *storagev1alpha1.Volu
 }
 
 // setStatus applies the status the volumepoollet owns (see VolumeStatus),
-// and records what it wrote on vol.
+// and records what it wrote on vol, Ready included, so a later write of the
+// same pass compares against it.
 func (r *volumeReconciler) setStatus(ctx context.Context, vol *storagev1alpha1.Volume, phase storagev1alpha1.VolumePhase, capacity resource.Quantity, handle string, ready metav1.Condition) error {
 	obj := VolumeStatus(vol, phase, capacity, handle, ready, metav1.Now())
 	if obj == nil {
 		return nil
 	}
+	written := conditionOf(obj.Status.Conditions[0])
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return ignoreGone(fmt.Errorf("writing volume status: %w", err))
 	}
 	vol.Status.Phase, vol.Status.Handle, vol.Status.Capacity = phase, handle, &capacity
+	meta.SetStatusCondition(&vol.Status.Conditions, written)
 	return nil
 }
 

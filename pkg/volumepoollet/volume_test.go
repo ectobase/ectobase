@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 
@@ -125,6 +126,44 @@ var _ = Describe("volume reconciler", func() {
 		b.calls.failWith(createVolume, nil)
 		grow(vol, "20Gi")
 		expectAvailable(vol, "20Gi")
+	})
+
+	It("retries a CONFLICT at the resync interval, without flapping Ready", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.calls.failWith(createVolume, eristatus.Conflict("volume exists with other parameters"))
+		b.start()
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+
+		expectConflict := func(g Gomega) {
+			c := readyOf(g, vol)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(storagev1alpha1.ReasonConflict))
+			g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseProvisioning))
+		}
+		Eventually(expectConflict).Should(Succeed())
+		before := b.calls.count(createVolume)
+		Consistently(expectConflict).WithTimeout(4 * time.Second).Should(Succeed())
+		// The resync interval is 1s: about four retries, not thousands.
+		Expect(b.calls.count(createVolume) - before).To(BeNumerically("<=", 8))
+	})
+
+	It("keeps a Conflict while the backend fails transiently", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.calls.failWith(createVolume, eristatus.Conflict("volume exists with other parameters"))
+		b.start()
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, vol).Reason).To(Equal(storagev1alpha1.ReasonConflict))
+		}).Should(Succeed())
+
+		b.calls.failWith(createVolume, status.Error(codes.Unavailable, "backend busy"))
+		before := b.calls.count(createVolume)
+		Consistently(func(g Gomega) {
+			g.Expect(readyOf(g, vol).Reason).To(Equal(storagev1alpha1.ReasonConflict))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		Expect(b.calls.count(createVolume)).To(BeNumerically(">", before), "the transient failures were retried")
 	})
 
 	It("deletes a Volume on its backend only once no attachment of it is left", func() {

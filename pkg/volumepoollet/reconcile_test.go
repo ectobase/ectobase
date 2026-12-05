@@ -6,6 +6,7 @@ package volumepoollet
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -50,19 +51,35 @@ func standardClass() *storagev1alpha1.VolumeClass {
 	}
 }
 
-// countingConn is a client connection that counts the calls of each method.
+// countingConn is a client connection that counts the calls of each method,
+// and fails the calls it has a fault for without reaching the fake.
 type countingConn struct {
 	grpc.ClientConnInterface
 
 	mu      sync.Mutex
 	methods []string
+	faults  map[string]error
 }
 
 func (c *countingConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
 	c.mu.Lock()
 	c.methods = append(c.methods, method)
+	err := c.faults[method]
 	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+}
+
+// failWith makes every later call to method fail with err.
+func (c *countingConn) failWith(method string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.faults == nil {
+		c.faults = map[string]error{}
+	}
+	c.faults[method] = err
 }
 
 func (c *countingConn) count(method string) int {
@@ -78,8 +95,8 @@ func (c *countingConn) count(method string) int {
 }
 
 // harness is the volumepoollet's reconcilers on a fake client and a fake
-// backend. Applies never reach the fake client: applyErr decides each
-// apply's answer.
+// backend. Applies never reach the fake client: they are recorded, and
+// applyErr decides each apply's answer.
 type harness struct {
 	volumes *volumeReconciler
 	grants  *grantReconciler
@@ -88,6 +105,14 @@ type harness struct {
 
 	mu       sync.Mutex
 	applyErr func(obj runtime.ApplyConfiguration) error
+	applied  []runtime.ApplyConfiguration
+}
+
+// applies returns the applies made so far.
+func (h *harness) applies() []runtime.ApplyConfiguration {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.applied)
 }
 
 func newHarness(t *testing.T, objs ...client.Object) *harness {
@@ -102,6 +127,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	apply := func(obj runtime.ApplyConfiguration) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		h.applied = append(h.applied, obj)
 		if h.applyErr != nil {
 			return h.applyErr(obj)
 		}
@@ -228,5 +254,51 @@ func TestGrantGoneBeforeItsFinalizerPublishesNothing(t *testing.T) {
 	}
 	if ids := h.backend.AttachmentIDs(); len(ids) != 0 {
 		t.Fatalf("the backend publishes %v", ids)
+	}
+}
+
+// TestSetStatusRecordsWhatItWrote checks that a status write is remembered
+// on the object, Ready included, so a later write of the same pass compares
+// against it: a pass that writes Provisioning and then the Conflict the
+// cache still shows must write both.
+func TestSetStatusRecordsWhatItWrote(t *testing.T) {
+	conflict := notReady(storagev1alpha1.ReasonConflict, "creating volume: taken")
+	vol := placedVolume()
+	vol.Status.Phase = storagev1alpha1.VolumePhaseProvisioning
+	vol.Status.Conditions = []metav1.Condition{{
+		Type: storagev1alpha1.ConditionReady, Status: conflict.Status, Reason: conflict.Reason, Message: conflict.Message, ObservedGeneration: 1,
+	}}
+	h := newHarness(t, vol)
+	capacity := CurrentCapacity(vol)
+	if err := h.volumes.setStatus(t.Context(), vol, storagev1alpha1.VolumePhaseProvisioning, capacity, "",
+		notReady(storagev1alpha1.ReasonProvisioning, "the volume is being created")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.volumes.setStatus(t.Context(), vol, storagev1alpha1.VolumePhaseProvisioning, capacity, "", conflict); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.applies()); n != 2 {
+		t.Fatalf("%d Volume status applies, want 2: the second compared against a Ready the first had replaced", n)
+	}
+
+	va := placedGrant()
+	va.Status.Phase = runtimev1alpha1.GrantPhaseReady
+	va.Status.Context = []byte("ctx")
+	conflict = notReady(runtimev1alpha1.ReasonConflict, "publishing: taken")
+	va.Status.Conditions = []metav1.Condition{{
+		Type: runtimev1alpha1.ConditionReady, Status: conflict.Status, Reason: conflict.Reason, Message: conflict.Message, ObservedGeneration: 1,
+	}}
+	h = newHarness(t, va)
+	if err := h.grants.setStatus(t.Context(), va, runtimev1alpha1.GrantPhaseReady, []byte("ctx2"), granted()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.grants.setStatus(t.Context(), va, runtimev1alpha1.GrantPhaseReady, []byte("ctx2"), conflict); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.applies()); n != 2 {
+		t.Fatalf("%d grant status applies, want 2: the second compared against a Ready the first had replaced", n)
+	}
+	if string(va.Status.Context) != "ctx2" {
+		t.Fatalf("context %q, want the one written", va.Status.Context)
 	}
 }

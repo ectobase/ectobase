@@ -55,6 +55,15 @@ func stamp(ready *metav1.Condition, prev *metav1.Condition, generation int64, no
 	return prev.Reason == ready.Reason && prev.Message == ready.Message && prev.ObservedGeneration == ready.ObservedGeneration
 }
 
+// conditionOf is the condition c applies. Read it before the apply: the
+// apply's response overwrites c.
+func conditionOf(c metav1ac.ConditionApplyConfiguration) metav1.Condition {
+	return metav1.Condition{
+		Type: *c.Type, Status: *c.Status, Reason: *c.Reason, Message: *c.Message,
+		ObservedGeneration: *c.ObservedGeneration, LastTransitionTime: *c.LastTransitionTime,
+	}
+}
+
 func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 	return metav1ac.Condition().
 		WithType(c.Type).
