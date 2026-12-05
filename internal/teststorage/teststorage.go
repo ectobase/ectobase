@@ -1,0 +1,106 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package teststorage runs central's storage for controller test suites: the
+// volume scheduler, and a volumepoollet serving one VolumePool on a fake
+// VolumeRuntime. Call Start from a Ginkgo BeforeSuite.
+package teststorage
+
+import (
+	"context"
+	"time"
+
+	"github.com/onsi/ginkgo/v2"
+	"github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
+	"github.com/ectobase/ectobase/internal/controllers/volumescheduler"
+	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/pkg/volumepoollet"
+)
+
+const (
+	// Class is the VolumeClass Start creates; its provisioner is Provisioner.
+	Class = "standard"
+	// Provisioner is the provisioner of Class, which the volumepoollet serves.
+	Provisioner = "fake.storage.ectobase.dev"
+)
+
+// Storage is the storage Start runs.
+type Storage struct {
+	// Pool is the VolumePool the volumepoollet serves: 1Ti, reachable from every MachinePool.
+	Pool string
+	// Backend is the fake VolumeRuntime the volumepoollet drives.
+	Backend *fake.VolumeRuntime
+}
+
+// Start runs, against central at cfg until the suite ends:
+//   - the volume scheduler, in its own manager
+//   - a volumepoollet serving pool, without leader election and with a 1s resync
+//
+// It also creates the VolumeClass Class, unless it exists. scheme must hold
+// the storage and runtime types (testenv.Scheme does).
+//
+// A volumepoollet's finalizer holds every Volume and VolumeAttachment it
+// served until it released them on the backend, so a suite that deletes
+// either needs it running.
+func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme *runtime.Scheme, pool string) *Storage {
+	class := &storagev1alpha1.VolumeClass{
+		ObjectMeta: metav1.ObjectMeta{Name: Class},
+		Spec:       storagev1alpha1.VolumeClassSpec{Provisioner: Provisioner, AllowExpansion: true},
+	}
+	if err := central.Create(ctx, class); err != nil && !apierrors.IsAlreadyExists(err) {
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	}
+
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	gomega.Expect((&volumescheduler.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(gomega.Succeed())
+	testenv.RunManager(mgr)
+
+	backend := fake.NewVolumeRuntime()
+	p, err := volumepoollet.New(volumepoollet.Options{
+		Pool:                  pool,
+		Provisioner:           Provisioner,
+		Capacity:              resource.MustParse("1Ti"),
+		Config:                cfg,
+		VolumeRuntime:         fake.Serve(ginkgo.GinkgoT(), backend.Register),
+		ResyncInterval:        time.Second,
+		DisableLeaderElection: true,
+	})
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	pctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer ginkgo.GinkgoRecover()
+		defer close(done)
+		gomega.Expect(p.Start(pctx)).To(gomega.Succeed())
+	}()
+	ginkgo.DeferCleanup(func() {
+		cancel()
+		<-done
+	})
+	return &Storage{Pool: pool, Backend: backend}
+}
+
+// NewVolume creates a 1Gi Volume of Class named name in namespace.
+func NewVolume(ctx context.Context, c client.Client, namespace, name string) *storagev1alpha1.Volume {
+	vol := &storagev1alpha1.Volume{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec: storagev1alpha1.VolumeSpec{
+			VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: Class},
+			Size:           resource.MustParse("1Gi"),
+		},
+	}
+	gomega.Expect(c.Create(ctx, vol)).To(gomega.Succeed())
+	return vol
+}

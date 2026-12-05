@@ -23,9 +23,11 @@ import (
 // ProviderFieldManager is the field manager the fake provider writes grant status with.
 const ProviderFieldManager = "fake-provider"
 
-// Provider stands in for a network and a storage provider. It marks every
-// grant Constrained, allowing the topology configured for that grant (any
-// pool by default). Held grants stay Pending.
+// Provider stands in for a network provider. It marks every NetworkAttachment
+// Constrained, allowing the topology configured for that grant (any pool by
+// default), and Ready once placed. Held grants stay Pending.
+// VolumeAttachments are not its business: a volumepoollet drives them
+// (internal/teststorage runs one for controller suites).
 type Provider struct {
 	client.Client
 
@@ -77,18 +79,12 @@ func (p *Provider) Release(key client.ObjectKey) {
 	p.heldReady.Delete(key)
 }
 
-// SetupWithManager registers one controller per grant kind.
+// SetupWithManager registers the fake network provider.
 func (p *Provider) SetupWithManager(mgr ctrl.Manager) error {
-	if err := ctrl.NewControllerManagedBy(mgr).
+	return ctrl.NewControllerManagedBy(mgr).
 		Named("fake-network-provider").
 		For(&runtimev1alpha1.NetworkAttachment{}).
-		Complete(reconcile.Func(p.reconcileNetwork)); err != nil {
-		return err
-	}
-	return ctrl.NewControllerManagedBy(mgr).
-		Named("fake-volume-provider").
-		For(&runtimev1alpha1.VolumeAttachment{}).
-		Complete(reconcile.Func(p.reconcileVolume))
+		Complete(reconcile.Func(p.reconcileNetwork))
 }
 
 // constraint returns whether the grant is held, whether it is held at
@@ -126,30 +122,6 @@ func (p *Provider) reconcileNetwork(ctx context.Context, req reconcile.Request) 
 			WithContext([]byte("fake-context:" + na.Spec.PoolRef.Name)...)
 	}
 	err := p.Status().Apply(ctx, runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).WithStatus(status),
-		client.FieldOwner(ProviderFieldManager), client.ForceOwnership)
-	return reconcile.Result{}, client.IgnoreNotFound(err)
-}
-
-// reconcileVolume reads the grant, and if the grant is placed and not held,
-// writes Ready plus context. It always re-applies the topology, because the
-// same field manager must keep owning it.
-func (p *Provider) reconcileVolume(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	va := &runtimev1alpha1.VolumeAttachment{}
-	if err := p.Get(ctx, req.NamespacedName, va); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(err)
-	}
-	held, heldReady, topology := p.constraint(req.NamespacedName)
-	if held {
-		return reconcile.Result{}, nil
-	}
-	status := runtimeac.VolumeAttachmentStatus().
-		WithPhase(runtimev1alpha1.GrantPhaseConstrained).
-		WithAllowedTopology(topology...)
-	if va.Spec.PoolRef != nil && !heldReady {
-		status.WithPhase(runtimev1alpha1.GrantPhaseReady).
-			WithContext(VolumeContext(va.Spec.VolumeRef.Name)...)
-	}
-	err := p.Status().Apply(ctx, runtimeac.VolumeAttachment(va.Name, va.Namespace).WithUID(va.UID).WithStatus(status),
 		client.FieldOwner(ProviderFieldManager), client.ForceOwnership)
 	return reconcile.Result{}, client.IgnoreNotFound(err)
 }

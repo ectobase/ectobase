@@ -4,6 +4,7 @@
 package broker_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
 	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/internal/teststorage"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -59,7 +61,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	scheme = testenv.Scheme()
 
-	By("starting central with the instance controller, scheduler, and a fake provider")
+	By("starting central with the instance controller, the scheduler, a fake network provider and storage")
 	centralCfg = startCentral(scheme)
 
 	By("creating a machine class and two pools in central")
@@ -105,6 +107,7 @@ func startCentral(scheme *runtime.Scheme) *rest.Config {
 	provider = &fakes.Provider{Client: mgr.GetClient()}
 	Expect(provider.SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
+	teststorage.Start(context.Background(), c, cfg, scheme, "vpool-broker")
 	return cfg
 }
 

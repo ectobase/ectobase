@@ -117,10 +117,19 @@ var _ = Describe("broker", func() {
 			g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
 		}).Should(Succeed())
 		Expect(metav1.IsControlledBy(va, replica)).To(BeTrue())
+		centralVA := &runtimev1alpha1.VolumeAttachment{}
+		Expect(central.Get(ctx, key("web.e1.root"), centralVA)).To(Succeed())
+		Expect(centralVA.Finalizers).To(ContainElement(storagev1alpha1.FinalizerVolumePoollet))
+		vol := &storagev1alpha1.Volume{}
+		Expect(central.Get(ctx, key("web-root"), vol)).To(Succeed())
+		Expect(centralVA.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(vol.UID)))
+		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, centralVA.Labels[storagev1alpha1.LabelVolumeUID]))
+		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumePool, "vpool-broker"))
+		Expect(va.Finalizers).To(BeEmpty(), "the volumepoollet's finalizer stays in central")
 		conn := &corev1alpha1.VolumeConnection{}
 		Expect(proto.Unmarshal(va.Status.Context, conn)).To(Succeed(), "a volume context is an encoded ERI VolumeConnection")
 		Expect(conn.GetDriver()).To(Equal("fake"))
-		Expect(conn.GetHandle()).To(Equal("web-root"))
+		Expect(conn.GetHandle()).To(Equal(centralVA.Labels[storagev1alpha1.LabelVolumeUID]), "the published handle is the Volume's UID")
 
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, key("web.e1"), centralInst)).To(Succeed())

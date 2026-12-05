@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package envtest_test runs the whole of core against fake ERI hosts:
-//   - central runs the instance controller, the scheduler and the fake provider
+//   - central runs the instance controller, the scheduler, the fake network
+//     provider, the volume scheduler and a volumepoollet on a fake
+//     VolumeRuntime
 //   - the pool cluster runs the broker, with the host scheduler and the
 //     capacity reporter, and two poollets on fake hosts
 package envtest_test
@@ -34,6 +36,7 @@ import (
 	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/internal/teststorage"
 	"github.com/ectobase/ectobase/pkg/poollet"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -52,6 +55,7 @@ type fakeHost struct {
 var (
 	central, pool client.Client
 	hosts         []fakeHost
+	storage       *teststorage.Storage
 )
 
 func TestGoldenPath(t *testing.T) {
@@ -65,7 +69,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	scheme := testenv.Scheme()
 
-	By("starting central with the instance controller, the scheduler and the fake provider")
+	By("starting central with the instance controller, the scheduler and the fake network provider")
 	c, centralCfg := testenv.Start(scheme)
 	central = c
 	centralMgr, err := ctrl.NewManager(centralCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
@@ -74,6 +78,9 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect((&scheduler.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&fakes.Provider{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
 	testenv.RunManager(centralMgr)
+
+	By("starting central's storage: the volume scheduler and a volumepoollet on a fake VolumeRuntime")
+	storage = teststorage.Start(ctx, central, centralCfg, scheme, "vpool-golden")
 
 	Expect(central.Create(ctx, &computev1alpha1.MachineClass{
 		ObjectMeta: metav1.ObjectMeta{Name: "small"},
