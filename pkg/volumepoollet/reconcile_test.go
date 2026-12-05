@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -20,6 +22,9 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
@@ -306,4 +311,135 @@ func TestSetStatusRecordsWhatItWrote(t *testing.T) {
 	if string(va.Status.Context) != "ctx2" {
 		t.Fatalf("context %q, want the one written", va.Status.Context)
 	}
+}
+
+// deletingVolume is placedVolume, Available, with the finalizer, being deleted.
+func deletingVolume() *storagev1alpha1.Volume {
+	vol := placedVolume()
+	vol.Finalizers = []string{storagev1alpha1.FinalizerVolumePoollet}
+	vol.DeletionTimestamp = &now
+	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
+	return vol
+}
+
+// deletingGrant is placedGrant, published, with the finalizer, being deleted.
+func deletingGrant() *runtimev1alpha1.VolumeAttachment {
+	va := placedGrant()
+	va.Finalizers = []string{storagev1alpha1.FinalizerVolumePoollet}
+	va.DeletionTimestamp = &now
+	va.Status.Phase = runtimev1alpha1.GrantPhaseReady
+	return va
+}
+
+// droppedFinalizer reports whether h applied obj's metadata with no finalizer.
+func (h *harness) droppedFinalizer(obj client.Object) bool {
+	for _, a := range h.applies() {
+		switch ac := a.(type) {
+		case *storageac.VolumeApplyConfiguration:
+			if _, ok := obj.(*storagev1alpha1.Volume); ok && ac.Status == nil && len(ac.Finalizers) == 0 {
+				return true
+			}
+		case *runtimeac.VolumeAttachmentApplyConfiguration:
+			if _, ok := obj.(*runtimev1alpha1.VolumeAttachment); ok && ac.Status == nil && len(ac.Finalizers) == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var (
+	volumeKey = ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "data"}}
+	grantKey  = ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "web.e1.root"}}
+)
+
+func TestVolumeDeleteCountsNotFoundAsDone(t *testing.T) {
+	vol := deletingVolume()
+	h := newHarness(t, vol)
+	h.calls.failWith(volumeruntimev1alpha1.VolumeRuntime_DeleteVolume_FullMethodName, status.Error(codes.NotFound, "no volume v-uid"))
+
+	if _, err := h.volumes.Reconcile(t.Context(), volumeKey); err != nil {
+		t.Fatalf("Reconcile: %v, want the NotFound counted as deleted", err)
+	}
+	if !h.droppedFinalizer(vol) {
+		t.Fatal("the finalizer was not dropped after DeleteVolume answered NotFound")
+	}
+}
+
+func TestVolumeDeleteRequeuesInUse(t *testing.T) {
+	vol := deletingVolume()
+	h := newHarness(t, vol)
+	h.calls.failWith(volumeruntimev1alpha1.VolumeRuntime_DeleteVolume_FullMethodName, eristatus.InUse("still published to a"))
+
+	res, err := h.volumes.Reconcile(t.Context(), volumeKey)
+	if err != nil || res.RequeueAfter != DefaultResyncInterval {
+		t.Fatalf("Reconcile = %+v, %v; want a requeue after the resync interval, and no error", res, err)
+	}
+	if h.droppedFinalizer(vol) {
+		t.Fatal("the finalizer was dropped from a volume the backend still holds")
+	}
+}
+
+func TestVolumeDeleteWaitsForAttachmentsReadPastTheCache(t *testing.T) {
+	vol := deletingVolume()
+	h := newHarness(t, vol)
+	// The cache shows no attachment of the volume; the apiserver does.
+	live := placedGrant()
+	h.volumes.reader = newFakeReader(t, live)
+
+	res, err := h.volumes.Reconcile(t.Context(), volumeKey)
+	if err != nil || res.RequeueAfter != DefaultResyncInterval {
+		t.Fatalf("Reconcile = %+v, %v; want a requeue after the resync interval", res, err)
+	}
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_DeleteVolume_FullMethodName); n != 0 {
+		t.Fatalf("%d DeleteVolume calls while an attachment of the volume exists", n)
+	}
+	if h.droppedFinalizer(vol) {
+		t.Fatal("the finalizer was dropped while an attachment of the volume exists")
+	}
+}
+
+func TestGrantReleaseCountsNotFoundAsDone(t *testing.T) {
+	va := deletingGrant()
+	h := newHarness(t, va)
+	h.calls.failWith(volumeruntimev1alpha1.VolumeRuntime_Unpublish_FullMethodName, status.Error(codes.NotFound, "no attachment va-uid"))
+
+	if _, err := h.grants.Reconcile(t.Context(), grantKey); err != nil {
+		t.Fatalf("Reconcile: %v, want the NotFound counted as unpublished", err)
+	}
+	if !h.droppedFinalizer(va) {
+		t.Fatal("the finalizer was not dropped after Unpublish answered NotFound")
+	}
+}
+
+func TestGrantOfAnEarlierVolumeIncarnationIsNotPublished(t *testing.T) {
+	vol := placedVolume()
+	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
+	// The grant names the UID of a Volume deleted and re-created under its name.
+	va := placedGrant()
+	va.Labels[storagev1alpha1.LabelVolumeUID] = "v-earlier-uid"
+	h := newHarness(t, vol, va)
+
+	if _, err := h.grants.Reconcile(t.Context(), grantKey); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName); n != 0 {
+		t.Fatalf("%d Publish calls for a grant of an earlier incarnation of its Volume", n)
+	}
+	if len(h.applies()) != 0 {
+		t.Fatalf("applied %v to a grant of an earlier incarnation of its Volume", h.applies())
+	}
+}
+
+// newFakeReader is a reader of objs alone, standing for the apiserver behind
+// a cache that does not show them.
+func newFakeReader(t *testing.T, objs ...client.Object) client.Reader {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{storagev1alpha1.AddToScheme, runtimev1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 }
