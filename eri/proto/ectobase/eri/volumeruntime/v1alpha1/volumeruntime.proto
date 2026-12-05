@@ -8,7 +8,9 @@ package ectobase.eri.volumeruntime.v1alpha1;
 import "ectobase/eri/core/v1alpha1/core.proto";
 
 // VolumeRuntime manages volumes on a storage backend. Backend tier: fencing
-// happens here, never on a host.
+// happens here, never on a host. Its subject is the volume_id, its epochs are
+// volume epochs (a per-volume monotonic counter allocated by central, ERI
+// spec §7.2), and its holders are attachment ids.
 service VolumeRuntime {
   rpc CreateVolume(CreateVolumeRequest) returns (CreateVolumeResponse);
   rpc ExpandVolume(ExpandVolumeRequest) returns (ExpandVolumeResponse);
@@ -55,6 +57,7 @@ message DeleteVolumeResponse {}
 message PublishRequest {
   string attachment_id = 1;
   string volume_id = 2;
+  // epoch is the volume epoch (ERI spec §7.2).
   int64 epoch = 3;
   ectobase.eri.core.v1alpha1.GrantMode mode = 4;
   bool read_only = 5;
@@ -66,6 +69,7 @@ message PublishResponse {
 message UnpublishRequest {
   string attachment_id = 1;
   string volume_id = 2;
+  // epoch is the volume epoch (ERI spec §7.2).
   int64 epoch = 3;
 }
 message UnpublishResponse {}
@@ -73,12 +77,14 @@ message UnpublishResponse {}
 message PromoteRequest {
   string attachment_id = 1;
   string volume_id = 2;
+  // epoch is the volume epoch (ERI spec §7.2).
   int64 epoch = 3;
 }
 message PromoteResponse {}
 
 message FenceRequest {
   string volume_id = 1;
+  // up_to_epoch is a volume epoch (ERI spec §7.2).
   int64 up_to_epoch = 2;
   string reason = 3;
 }

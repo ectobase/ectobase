@@ -32,6 +32,9 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // VolumeNode stages a published volume on a host. Node tier: it never fences.
+// Its subject is the volume_id, its epochs are volume epochs (a per-volume
+// monotonic counter allocated by central, ERI spec §7.2), and its holders are
+// attachment ids.
 type VolumeNodeClient interface {
 	Stage(ctx context.Context, in *StageRequest, opts ...grpc.CallOption) (*StageResponse, error)
 	// Promote switches a MIGRATION_TARGET staging to active.
@@ -82,6 +85,9 @@ func (c *volumeNodeClient) Unstage(ctx context.Context, in *UnstageRequest, opts
 // for forward compatibility.
 //
 // VolumeNode stages a published volume on a host. Node tier: it never fences.
+// Its subject is the volume_id, its epochs are volume epochs (a per-volume
+// monotonic counter allocated by central, ERI spec §7.2), and its holders are
+// attachment ids.
 type VolumeNodeServer interface {
 	Stage(context.Context, *StageRequest) (*StageResponse, error)
 	// Promote switches a MIGRATION_TARGET staging to active.

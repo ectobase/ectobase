@@ -37,7 +37,9 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // VolumeRuntime manages volumes on a storage backend. Backend tier: fencing
-// happens here, never on a host.
+// happens here, never on a host. Its subject is the volume_id, its epochs are
+// volume epochs (a per-volume monotonic counter allocated by central, ERI
+// spec §7.2), and its holders are attachment ids.
 type VolumeRuntimeClient interface {
 	CreateVolume(ctx context.Context, in *CreateVolumeRequest, opts ...grpc.CallOption) (*CreateVolumeResponse, error)
 	ExpandVolume(ctx context.Context, in *ExpandVolumeRequest, opts ...grpc.CallOption) (*ExpandVolumeResponse, error)
@@ -146,7 +148,9 @@ func (c *volumeRuntimeClient) Unfence(ctx context.Context, in *UnfenceRequest, o
 // for forward compatibility.
 //
 // VolumeRuntime manages volumes on a storage backend. Backend tier: fencing
-// happens here, never on a host.
+// happens here, never on a host. Its subject is the volume_id, its epochs are
+// volume epochs (a per-volume monotonic counter allocated by central, ERI
+// spec §7.2), and its holders are attachment ids.
 type VolumeRuntimeServer interface {
 	CreateVolume(context.Context, *CreateVolumeRequest) (*CreateVolumeResponse, error)
 	ExpandVolume(context.Context, *ExpandVolumeRequest) (*ExpandVolumeResponse, error)
