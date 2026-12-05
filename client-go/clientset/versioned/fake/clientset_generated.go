@@ -10,6 +10,8 @@ import (
 	clientset "github.com/ectobase/ectobase/client-go/clientset/versioned"
 	computev1alpha1 "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/compute/v1alpha1"
 	fakecomputev1alpha1 "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/compute/v1alpha1/fake"
+	runtimev1alpha1 "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/runtime/v1alpha1"
+	fakeruntimev1alpha1 "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/runtime/v1alpha1/fake"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
@@ -126,4 +128,9 @@ var (
 // ComputeV1alpha1 retrieves the ComputeV1alpha1Client
 func (c *Clientset) ComputeV1alpha1() computev1alpha1.ComputeV1alpha1Interface {
 	return &fakecomputev1alpha1.FakeComputeV1alpha1{Fake: &c.Fake}
+}
+
+// RuntimeV1alpha1 retrieves the RuntimeV1alpha1Client
+func (c *Clientset) RuntimeV1alpha1() runtimev1alpha1.RuntimeV1alpha1Interface {
+	return &fakeruntimev1alpha1.FakeRuntimeV1alpha1{Fake: &c.Fake}
 }

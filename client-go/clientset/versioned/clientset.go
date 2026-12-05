@@ -10,6 +10,7 @@ import (
 	http "net/http"
 
 	computev1alpha1 "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/runtime/v1alpha1"
 	discovery "k8s.io/client-go/discovery"
 	rest "k8s.io/client-go/rest"
 	flowcontrol "k8s.io/client-go/util/flowcontrol"
@@ -18,17 +19,24 @@ import (
 type Interface interface {
 	Discovery() discovery.DiscoveryInterfaces
 	ComputeV1alpha1() computev1alpha1.ComputeV1alpha1Interface
+	RuntimeV1alpha1() runtimev1alpha1.RuntimeV1alpha1Interface
 }
 
 // Clientset contains the clients for groups.
 type Clientset struct {
 	*discovery.DiscoveryClient
 	computeV1alpha1 *computev1alpha1.ComputeV1alpha1Client
+	runtimeV1alpha1 *runtimev1alpha1.RuntimeV1alpha1Client
 }
 
 // ComputeV1alpha1 retrieves the ComputeV1alpha1Client
 func (c *Clientset) ComputeV1alpha1() computev1alpha1.ComputeV1alpha1Interface {
 	return c.computeV1alpha1
+}
+
+// RuntimeV1alpha1 retrieves the RuntimeV1alpha1Client
+func (c *Clientset) RuntimeV1alpha1() runtimev1alpha1.RuntimeV1alpha1Interface {
+	return c.runtimeV1alpha1
 }
 
 // Discovery retrieves the DiscoveryClient
@@ -79,6 +87,10 @@ func NewForConfigAndClient(c *rest.Config, httpClient *http.Client) (*Clientset,
 	if err != nil {
 		return nil, err
 	}
+	cs.runtimeV1alpha1, err = runtimev1alpha1.NewForConfigAndClient(&configShallowCopy, httpClient)
+	if err != nil {
+		return nil, err
+	}
 
 	cs.DiscoveryClient, err = discovery.NewDiscoveryClientForConfigAndClient(&configShallowCopy, httpClient)
 	if err != nil {
@@ -101,6 +113,7 @@ func NewForConfigOrDie(c *rest.Config) *Clientset {
 func New(c rest.Interface) *Clientset {
 	var cs Clientset
 	cs.computeV1alpha1 = computev1alpha1.New(c)
+	cs.runtimeV1alpha1 = runtimev1alpha1.New(c)
 
 	cs.DiscoveryClient = discovery.NewDiscoveryClient(c)
 	return &cs

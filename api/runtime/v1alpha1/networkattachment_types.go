@@ -1,0 +1,52 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+)
+
+// NetworkAttachmentSpec is a grant of network access for one interface of one instance.
+type NetworkAttachmentSpec struct {
+	// ClassName selects the network provider.
+	ClassName    string `json:"className"`
+	InstanceName string `json:"instanceName"`
+	Interface    string `json:"interface"`
+	// BackendRef is the user-owned provider object, copied verbatim from the Machine.
+	// +optional
+	BackendRef *TypedObjectReference `json:"backendRef,omitempty"`
+	// Parameters is opaque provider input, copied verbatim from the Machine.
+	// +optional
+	Parameters *runtime.RawExtension `json:"parameters,omitempty"`
+	// +optional
+	PoolRef *LocalObjectReference `json:"poolRef,omitempty"`
+	Epoch   int64                 `json:"epoch"`
+	Mode    GrantMode             `json:"mode"`
+}
+
+// NetworkAttachmentStatus is filled by the network provider in later slices.
+type NetworkAttachmentStatus struct{}
+
+// +genclient
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// NetworkAttachment grants an instance's interface access to a network provider.
+type NetworkAttachment struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   NetworkAttachmentSpec   `json:"spec,omitempty"`
+	Status NetworkAttachmentStatus `json:"status,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// NetworkAttachmentList is a list of NetworkAttachment objects.
+type NetworkAttachmentList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []NetworkAttachment `json:"items"`
+}

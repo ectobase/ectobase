@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/managedfields"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	apiopenapi "k8s.io/apiserver/pkg/endpoints/openapi"
@@ -15,38 +16,51 @@ import (
 	kubeopenapiutil "k8s.io/kube-openapi/pkg/util"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/client-go/openapi"
 )
 
-// TestMachineTypeConverter proves typed SSA works: the apiserver's OpenAPI
-// typeConverter must resolve the Machine GVK. If it cannot, managedfields logs
-// "[SHOULD NOT HAPPEN] ... no corresponding type" and silently uses untyped SSA.
-func TestMachineTypeConverter(t *testing.T) {
+// TestTypeConverterResolvesServedKinds proves typed SSA works for every served
+// kind: the apiserver's OpenAPI typeConverter must resolve each GVK. If it
+// cannot (e.g. a versioned package lacks +k8s:openapi-model-package),
+// managedfields logs "[SHOULD NOT HAPPEN] ... no corresponding type" and
+// silently falls back to untyped SSA.
+func TestTypeConverterResolvesServedKinds(t *testing.T) {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(computev1alpha1.AddToScheme(scheme))
+	utilruntime.Must(runtimev1alpha1.AddToScheme(scheme))
 
-	gvk := computev1alpha1.SchemeGroupVersion.WithKind("Machine")
-	sample, err := scheme.New(gvk)
-	if err != nil {
-		t.Fatalf("scheme.New(%v): %v", gvk, err)
+	served := []struct {
+		gvk       schema.GroupVersionKind
+		obj, list runtime.Object
+	}{
+		{computev1alpha1.SchemeGroupVersion.WithKind("Machine"), &computev1alpha1.Machine{}, &computev1alpha1.MachineList{}},
+		{runtimev1alpha1.SchemeGroupVersion.WithKind("MachineInstance"), &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.MachineInstanceList{}},
+		{runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkAttachment"), &runtimev1alpha1.NetworkAttachment{}, &runtimev1alpha1.NetworkAttachmentList{}},
+		{runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachment"), &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.VolumeAttachmentList{}},
 	}
-	machineName := kubeopenapiutil.GetCanonicalTypeName(sample)
-	listName := kubeopenapiutil.GetCanonicalTypeName(&computev1alpha1.MachineList{})
 
+	var names []string
+	for _, s := range served {
+		names = append(names, kubeopenapiutil.GetCanonicalTypeName(s.obj), kubeopenapiutil.GetCanonicalTypeName(s.list))
+	}
 	cfg := genericapiserver.DefaultOpenAPIV3Config(openapi.GetOpenAPIDefinitions, apiopenapi.NewDefinitionNamer(scheme))
-	specs, err := builder3.BuildOpenAPIDefinitionsForResources(cfg, machineName, listName)
+	specs, err := builder3.BuildOpenAPIDefinitionsForResources(cfg, names...)
 	if err != nil {
 		t.Fatalf("BuildOpenAPIDefinitionsForResources: %v", err)
 	}
-
 	tc, err := managedfields.NewTypeConverter(specs, false)
 	if err != nil {
 		t.Fatalf("NewTypeConverter: %v", err)
 	}
 
-	m := &computev1alpha1.Machine{}
-	m.GetObjectKind().SetGroupVersionKind(gvk)
-	if _, err := tc.ObjectToTyped(m); err != nil {
-		t.Fatalf("typed SSA unavailable for Machine (OpenAPI model-package/GVK extension missing?): %v", err)
+	for _, s := range served {
+		t.Run(s.gvk.Kind, func(t *testing.T) {
+			obj := s.obj.DeepCopyObject()
+			obj.GetObjectKind().SetGroupVersionKind(s.gvk)
+			if _, err := tc.ObjectToTyped(obj); err != nil {
+				t.Fatalf("typed SSA unavailable for %s (OpenAPI model-package/GVK extension missing?): %v", s.gvk, err)
+			}
+		})
 	}
 }

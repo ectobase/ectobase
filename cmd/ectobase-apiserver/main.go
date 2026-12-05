@@ -14,8 +14,11 @@ import (
 	"go.opendefense.cloud/kit/apiserver"
 
 	"github.com/ectobase/ectobase/api/compute"
-	"github.com/ectobase/ectobase/api/compute/install"
+	computeinstall "github.com/ectobase/ectobase/api/compute/install"
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimeinstall "github.com/ectobase/ectobase/api/runtime/install"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/client-go/openapi"
 )
 
@@ -24,7 +27,8 @@ const componentName = "ectobase"
 var scheme = runtime.NewScheme()
 
 func init() {
-	install.Install(scheme)
+	computeinstall.Install(scheme)
+	runtimeinstall.Install(scheme)
 
 	metav1.AddToGroupVersion(scheme, schema.GroupVersion{Version: "v1"})
 
@@ -43,6 +47,9 @@ func main() {
 		WithComponentName(componentName).
 		WithOpenAPIDefinitions(componentName, "v0.1.0", openapi.GetOpenAPIDefinitions).
 		With(apiserver.Resource(&compute.Machine{}, computev1alpha1.SchemeGroupVersion)).
+		With(apiserver.Resource(&runtimeapi.MachineInstance{}, runtimev1alpha1.SchemeGroupVersion)).
+		With(apiserver.Resource(&runtimeapi.NetworkAttachment{}, runtimev1alpha1.SchemeGroupVersion)).
+		With(apiserver.Resource(&runtimeapi.VolumeAttachment{}, runtimev1alpha1.SchemeGroupVersion)).
 		// The MutatingAdmissionPolicy and ValidatingAdmissionPolicy admission
 		// plugins are enabled by default by the generic apiserver library, but
 		// rely on watching the admissionregistration.k8s.io/v1alpha1 resources

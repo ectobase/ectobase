@@ -14,6 +14,7 @@ import (
 	versioned "github.com/ectobase/ectobase/client-go/clientset/versioned"
 	compute "github.com/ectobase/ectobase/client-go/informers/externalversions/compute"
 	internalinterfaces "github.com/ectobase/ectobase/client-go/informers/externalversions/internalinterfaces"
+	externalversionsruntime "github.com/ectobase/ectobase/client-go/informers/externalversions/runtime"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
 	schema "k8s.io/apimachinery/pkg/runtime/schema"
@@ -313,8 +314,13 @@ type SharedInformerFactory interface {
 	InformerFor(obj runtime.Object, newFunc internalinterfaces.NewInformerFunc) cache.SharedIndexInformer
 
 	Compute() compute.Interface
+	Runtime() externalversionsruntime.Interface
 }
 
 func (f *sharedInformerFactory) Compute() compute.Interface {
 	return compute.New(f, f.namespace, f.tweakListOptions)
+}
+
+func (f *sharedInformerFactory) Runtime() externalversionsruntime.Interface {
+	return externalversionsruntime.New(f, f.namespace, f.tweakListOptions)
 }

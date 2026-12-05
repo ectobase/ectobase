@@ -9,6 +9,7 @@ import (
 	fmt "fmt"
 
 	v1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	cache "k8s.io/client-go/tools/cache"
 )
@@ -42,6 +43,14 @@ func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource
 	// Group=compute.ectobase.dev, Version=v1alpha1
 	case v1alpha1.SchemeGroupVersion.WithResource("machines"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Compute().V1alpha1().Machines().Informer()}, nil
+
+		// Group=runtime.ectobase.dev, Version=v1alpha1
+	case runtimev1alpha1.SchemeGroupVersion.WithResource("machineinstances"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Runtime().V1alpha1().MachineInstances().Informer()}, nil
+	case runtimev1alpha1.SchemeGroupVersion.WithResource("networkattachments"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Runtime().V1alpha1().NetworkAttachments().Informer()}, nil
+	case runtimev1alpha1.SchemeGroupVersion.WithResource("volumeattachments"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Runtime().V1alpha1().VolumeAttachments().Informer()}, nil
 
 	}
 

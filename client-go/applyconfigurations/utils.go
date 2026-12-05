@@ -7,8 +7,10 @@ package applyconfigurations
 
 import (
 	v1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computev1alpha1 "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	internal "github.com/ectobase/ectobase/client-go/applyconfigurations/internal"
+	applyconfigurationsruntimev1alpha1 "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
 	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	managedfields "k8s.io/apimachinery/pkg/util/managedfields"
@@ -37,6 +39,32 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.NetworkAttachmentSourceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("TypedObjectReference"):
 		return &computev1alpha1.TypedObjectReferenceApplyConfiguration{}
+
+		// Group=runtime.ectobase.dev, Version=v1alpha1
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("EmptyDiskSource"):
+		return &applyconfigurationsruntimev1alpha1.EmptyDiskSourceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceInterface"):
+		return &applyconfigurationsruntimev1alpha1.InstanceInterfaceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceVolume"):
+		return &applyconfigurationsruntimev1alpha1.InstanceVolumeApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("LocalObjectReference"):
+		return &applyconfigurationsruntimev1alpha1.LocalObjectReferenceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("MachineInstance"):
+		return &applyconfigurationsruntimev1alpha1.MachineInstanceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("MachineInstanceSpec"):
+		return &applyconfigurationsruntimev1alpha1.MachineInstanceSpecApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("MachineReference"):
+		return &applyconfigurationsruntimev1alpha1.MachineReferenceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkAttachment"):
+		return &applyconfigurationsruntimev1alpha1.NetworkAttachmentApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkAttachmentSpec"):
+		return &applyconfigurationsruntimev1alpha1.NetworkAttachmentSpecApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("TypedObjectReference"):
+		return &applyconfigurationsruntimev1alpha1.TypedObjectReferenceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachment"):
+		return &applyconfigurationsruntimev1alpha1.VolumeAttachmentApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachmentSpec"):
+		return &applyconfigurationsruntimev1alpha1.VolumeAttachmentSpecApplyConfiguration{}
 
 	}
 	return nil
