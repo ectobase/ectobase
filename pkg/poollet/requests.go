@@ -216,6 +216,8 @@ func State(s machinev1alpha1.MachineState) runtimev1alpha1.InstanceState {
 }
 
 // DeviceKinds parses the device-kinds capability. Unknown names are skipped.
+// The kinds are sorted and deduplicated, so a provider that reorders or
+// repeats its capability string cannot make a re-Attach conflict.
 func DeviceKinds(capabilities map[string]string) []corev1alpha1.DeviceKind {
 	var kinds []corev1alpha1.DeviceKind
 	for _, name := range strings.Split(capabilities[CapabilityDeviceKinds], ",") {
@@ -223,5 +225,6 @@ func DeviceKinds(capabilities map[string]string) []corev1alpha1.DeviceKind {
 			kinds = append(kinds, corev1alpha1.DeviceKind(v))
 		}
 	}
-	return kinds
+	slices.Sort(kinds)
+	return slices.Compact(kinds)
 }

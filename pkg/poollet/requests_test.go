@@ -5,6 +5,7 @@ package poollet
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -232,6 +233,11 @@ func TestDeviceKinds(t *testing.T) {
 	want := []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP, corev1alpha1.DeviceKind_DEVICE_KIND_VF}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("DeviceKinds = %v, want %v", got, want)
+	}
+	// A provider that reorders or repeats its capability string must yield the
+	// same accepted kinds, or a re-Attach would CONFLICT.
+	if got := DeviceKinds(map[string]string{CapabilityDeviceKinds: "DEVICE_KIND_VF,DEVICE_KIND_TAP,DEVICE_KIND_VF"}); !slices.Equal(got, want) {
+		t.Fatalf("DeviceKinds of a reordered, repeated capability = %v, want %v", got, want)
 	}
 	if got := DeviceKinds(nil); len(got) != 0 {
 		t.Fatalf("DeviceKinds without the capability = %v, want none", got)
