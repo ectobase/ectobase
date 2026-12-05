@@ -17,6 +17,8 @@ import (
 	"testing"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/ectobase/ectobase/eri/eristatus"
 )
@@ -25,8 +27,6 @@ import (
 type Dialer func(t *testing.T) grpc.ClientConnInterface
 
 // unique returns an id no other subtest uses.
-//
-//nolint:unused // consumed by the node- and backend-tier conformance suites added in later tasks
 func unique(prefix string) string {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
@@ -34,8 +34,6 @@ func unique(prefix string) string {
 }
 
 // expectReason fails the test unless err carries the ERI reason want.
-//
-//nolint:unused // consumed by the node- and backend-tier conformance suites added in later tasks
 func expectReason(t *testing.T, err error, want string) {
 	t.Helper()
 	if got := eristatus.Reason(err); got != want {
@@ -48,5 +46,13 @@ func expectOK(t *testing.T, err error, what string) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf("%s: unexpected error: %v", what, err)
+	}
+}
+
+// expectCode fails the test unless err has the gRPC code want.
+func expectCode(t *testing.T, err error, want codes.Code, what string) {
+	t.Helper()
+	if got := status.Code(err); got != want {
+		t.Fatalf("%s: expected gRPC code %v, got %v (err: %v)", what, want, got, err)
 	}
 }

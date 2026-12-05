@@ -1,0 +1,47 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package ectobase.eri.networknode.v1alpha1;
+
+import "ectobase/eri/core/v1alpha1/core.proto";
+
+// NetworkNode plumbs a network grant into a host device. Node tier: it never fences.
+service NetworkNode {
+  rpc Attach(AttachRequest) returns (AttachResponse);
+  // Promote switches a MIGRATION_TARGET attachment to active.
+  rpc Promote(PromoteRequest) returns (PromoteResponse);
+  rpc Detach(DetachRequest) returns (DetachResponse);
+}
+
+message AttachRequest {
+  string attachment_id = 1;
+  ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
+  int64 epoch = 3;
+  ectobase.eri.core.v1alpha1.GrantMode mode = 4;
+  // context is the provider's opaque grant context.
+  bytes context = 5;
+  repeated ectobase.eri.core.v1alpha1.DeviceKind accepted_device_kinds = 6;
+  // mac requests a MAC address; empty lets the provider choose.
+  string mac = 7;
+}
+message AttachResponse {
+  ectobase.eri.core.v1alpha1.NetworkDevice device = 1;
+  string mac = 2;
+  uint32 mtu = 3;
+}
+
+message PromoteRequest {
+  string attachment_id = 1;
+  ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
+  int64 epoch = 3;
+}
+message PromoteResponse {}
+
+message DetachRequest {
+  string attachment_id = 1;
+  ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
+  int64 epoch = 3;
+}
+message DetachResponse {}

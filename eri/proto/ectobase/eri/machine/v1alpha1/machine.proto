@@ -1,0 +1,200 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package ectobase.eri.machine.v1alpha1;
+
+import "ectobase/eri/core/v1alpha1/core.proto";
+
+// MachineRuntime runs VMs on a host. It receives concrete devices and never
+// interprets another provider's context. Node tier: it never fences.
+service MachineRuntime {
+  rpc CreateMachine(CreateMachineRequest) returns (CreateMachineResponse);
+  rpc DeleteMachine(DeleteMachineRequest) returns (DeleteMachineResponse);
+  rpc GetMachine(GetMachineRequest) returns (GetMachineResponse);
+  rpc ListMachines(ListMachinesRequest) returns (ListMachinesResponse);
+  rpc UpdatePower(UpdatePowerRequest) returns (UpdatePowerResponse);
+  rpc AttachInterface(AttachInterfaceRequest) returns (AttachInterfaceResponse);
+  rpc DetachInterface(DetachInterfaceRequest) returns (DetachInterfaceResponse);
+  rpc AttachVolume(AttachVolumeRequest) returns (AttachVolumeResponse);
+  rpc DetachVolume(DetachVolumeRequest) returns (DetachVolumeResponse);
+  // PrepareMigration readies a MIGRATION_TARGET machine to receive and returns its endpoint.
+  rpc PrepareMigration(PrepareMigrationRequest) returns (PrepareMigrationResponse);
+  // Migrate starts (idempotently) transferring an active machine to a target
+  // endpoint; progress is reported by GetMachine.
+  rpc Migrate(MigrateRequest) returns (MigrateResponse);
+  // Promote finalizes a completed migration on the target.
+  rpc Promote(PromoteRequest) returns (PromoteResponse);
+  // Exec attaches to the machine's serial console.
+  rpc Exec(stream ExecRequest) returns (stream ExecResponse);
+}
+
+// MachineRef names a machine: id is the instance UID (one epoch), machine_id
+// the stable subject.
+message MachineRef {
+  string id = 1;
+  string machine_id = 2;
+  int64 epoch = 3;
+}
+
+enum Power {
+  POWER_UNSPECIFIED = 0;
+  POWER_ON = 1;
+  POWER_OFF = 2;
+}
+
+message Resources {
+  int64 cpu_millis = 1;
+  int64 memory_bytes = 2;
+}
+
+message Interface {
+  string name = 1;
+  // model is the guest-facing device model, e.g. "virtio".
+  string model = 2;
+  string mac = 3;
+  uint32 mtu = 4;
+  ectobase.eri.core.v1alpha1.NetworkDevice device = 5;
+}
+
+message Volume {
+  string name = 1;
+  string bus = 2;
+  uint32 boot_order = 3;
+  bool read_only = 4;
+  ectobase.eri.core.v1alpha1.VolumeDevice device = 5;
+  // encryption is set when the hypervisor itself decrypts (native connections).
+  ectobase.eri.core.v1alpha1.AtRestKey encryption = 6;
+}
+
+message MachineSpec {
+  Resources resources = 1;
+  Power power = 2;
+  bytes ignition = 3;
+  repeated Interface interfaces = 4;
+  repeated Volume volumes = 5;
+}
+
+enum MachineState {
+  MACHINE_STATE_UNSPECIFIED = 0;
+  MACHINE_STATE_PENDING = 1;
+  MACHINE_STATE_RUNNING = 2;
+  MACHINE_STATE_STOPPED = 3;
+  MACHINE_STATE_AWAITING_MIGRATION = 4;
+  MACHINE_STATE_TERMINATED = 5;
+}
+
+enum MigrationPhase {
+  MIGRATION_PHASE_UNSPECIFIED = 0;
+  MIGRATION_PHASE_RUNNING = 1;
+  MIGRATION_PHASE_SUCCEEDED = 2;
+  MIGRATION_PHASE_FAILED = 3;
+}
+
+message MigrationStatus {
+  MigrationPhase phase = 1;
+  string target_endpoint = 2;
+  string message = 3;
+}
+
+message Machine {
+  MachineRef ref = 1;
+  ectobase.eri.core.v1alpha1.GrantMode mode = 2;
+  MachineState state = 3;
+  MigrationStatus migration = 4;
+}
+
+message CreateMachineRequest {
+  MachineRef ref = 1;
+  ectobase.eri.core.v1alpha1.GrantMode mode = 2;
+  MachineSpec spec = 3;
+}
+message CreateMachineResponse {
+  Machine machine = 1;
+}
+
+message DeleteMachineRequest {
+  MachineRef ref = 1;
+}
+message DeleteMachineResponse {}
+
+message GetMachineRequest {
+  string id = 1;
+}
+message GetMachineResponse {
+  Machine machine = 1;
+}
+
+message ListMachinesRequest {}
+message ListMachinesResponse {
+  repeated Machine machines = 1;
+}
+
+message UpdatePowerRequest {
+  MachineRef ref = 1;
+  Power power = 2;
+}
+message UpdatePowerResponse {
+  Machine machine = 1;
+}
+
+message AttachInterfaceRequest {
+  MachineRef ref = 1;
+  Interface interface = 2;
+}
+message AttachInterfaceResponse {}
+
+message DetachInterfaceRequest {
+  MachineRef ref = 1;
+  string name = 2;
+}
+message DetachInterfaceResponse {}
+
+message AttachVolumeRequest {
+  MachineRef ref = 1;
+  Volume volume = 2;
+}
+message AttachVolumeResponse {}
+
+message DetachVolumeRequest {
+  MachineRef ref = 1;
+  string name = 2;
+}
+message DetachVolumeResponse {}
+
+message PrepareMigrationRequest {
+  MachineRef ref = 1;
+}
+message PrepareMigrationResponse {
+  string endpoint = 1;
+}
+
+message MigrateRequest {
+  MachineRef ref = 1;
+  string target_endpoint = 2;
+}
+message MigrateResponse {
+  MigrationStatus migration = 1;
+}
+
+message PromoteRequest {
+  MachineRef ref = 1;
+}
+message PromoteResponse {
+  Machine machine = 1;
+}
+
+message ExecRequest {
+  oneof input {
+    // start must be the first message, naming the machine.
+    ExecStart start = 1;
+    bytes stdin = 2;
+  }
+}
+message ExecStart {
+  string id = 1;
+}
+message ExecResponse {
+  bytes stdout = 1;
+}
