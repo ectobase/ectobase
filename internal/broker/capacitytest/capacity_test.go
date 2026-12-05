@@ -135,6 +135,35 @@ var _ = Describe("capacity reporter", func() {
 			"one fits, one is queued for it")
 	})
 
+	It("drops a class once nothing names it any more", func() {
+		h := newHost("2", "2Gi")
+		renew(h, 0)
+		obsolete := newCopy("obsolete", "obsolete", resources("2", "2Gi"), "")
+		Eventually(capacity).WithArguments("obsolete").Should(Equal(report("obsolete", 0, 1)))
+
+		Expect(pool.Delete(ctx, obsolete)).To(Succeed())
+		Eventually(func(g Gomega) []string {
+			mp := &computev1alpha1.MachinePool{}
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: reportedPool}, mp)).To(Succeed())
+			var names []string
+			for _, c := range mp.Status.Classes {
+				names = append(names, c.Name)
+			}
+			return names
+		}).ShouldNot(ContainElement("obsolete"), "earlier specs leave other classes named")
+
+		By("writing nothing more while nothing changes")
+		mp := &computev1alpha1.MachinePool{}
+		Expect(central.Get(ctx, client.ObjectKey{Name: reportedPool}, mp)).To(Succeed())
+		Consistently(func() string {
+			got := &computev1alpha1.MachinePool{}
+			if err := central.Get(ctx, client.ObjectKey{Name: reportedPool}, got); err != nil {
+				return ""
+			}
+			return got.ResourceVersion
+		}).WithTimeout(2 * time.Second).Should(Equal(mp.ResourceVersion))
+	})
+
 	It("drops a host's capacity when its Lease expires, with no event to say so", func() {
 		h := newHost("2", "2Gi")
 		// Renewed 35 seconds ago with a 40-second duration: live for 5 more

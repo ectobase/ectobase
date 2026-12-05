@@ -22,7 +22,6 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 )
 
@@ -94,17 +93,23 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if sameCapacity(mp.Status.Classes, report) {
 		return result, nil
 	}
-	status := computeac.MachinePoolStatus()
+	// The report replaces the whole list, so a class nothing names any more
+	// is dropped. A status apply cannot do that here: this apiserver records
+	// no managed fields for status applies, so it never removes an entry an
+	// apply omits. The update carries the pool's UID and resourceVersion, so
+	// it fails rather than overwrite a pool that was replaced or changed
+	// since it was read. The reporter is the only writer of MachinePool
+	// status.
+	mp.Status.Classes = make([]computev1alpha1.MachinePoolClassStatus, 0, len(report))
 	for _, c := range report {
-		status.WithClasses(computeac.MachinePoolClassStatus().
-			WithName(c.Name).
-			WithAllocatable(c.Allocatable).
-			WithAllocated(c.Allocated))
+		mp.Status.Classes = append(mp.Status.Classes, computev1alpha1.MachinePoolClassStatus{
+			Name: c.Name, Allocatable: c.Allocatable, Allocated: c.Allocated,
+		})
 	}
-	obj := computeac.MachinePool(name).WithUID(mp.UID).WithStatus(status)
-	if err := r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+	if err := r.Central.Status().Update(ctx, mp, client.FieldOwner(FieldManager)); err != nil {
 		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
-			return ctrl.Result{}, nil // the pool is gone; its deletion re-enqueues it
+			// The pool is gone or changed; its deletion or change re-enqueues it.
+			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("reporting the capacity of pool %s: %w", name, err)
 	}
