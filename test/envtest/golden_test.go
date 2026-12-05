@@ -9,11 +9,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -87,6 +89,13 @@ var _ = Describe("golden path", Ordered, func() {
 				},
 			},
 		}
+		Expect(central.Create(ctx, &storagev1alpha1.Volume{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web-root"},
+			Spec: storagev1alpha1.VolumeSpec{
+				VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"},
+				Size:           resource.MustParse("1Gi"),
+			},
+		})).To(Succeed())
 		Expect(central.Create(ctx, m)).To(Succeed())
 
 		Eventually(func(g Gomega) {

@@ -14,6 +14,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 )
@@ -87,7 +88,14 @@ func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alph
 // instance controller owns for m at epoch. Grants are owned by the
 // MachineInstance, so its UID must be known. emptyDisk volumes are host-local
 // and get no grant.
-func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
+//
+// volumes holds, by machine volume name, the grant each volumeRef volume
+// gets. A volume without an entry gets no VolumeAttachment this time. A
+// VolumeAttachment's spec.epoch is the volume's epoch from that entry. Its
+// runtime.ectobase.dev/epoch label stays the Machine's, so prune finds it.
+// It also carries the Volume's UID and, once the Volume is placed, its
+// VolumePool, by which the pool's volumepoollet selects it.
+func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
 	instance := InstanceName(m, epoch)
 	owner := controllerRef(runtimev1alpha1.SchemeGroupVersion.String(), "MachineInstance", instance, instanceUID)
 
@@ -119,17 +127,23 @@ func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID
 
 	var vols []*runtimeac.VolumeAttachmentApplyConfiguration
 	for _, vol := range m.Spec.Volumes {
-		if vol.VolumeRef == nil {
+		g, ok := volumes[vol.Name]
+		if vol.VolumeRef == nil || !ok {
 			continue
 		}
 		spec := runtimeac.VolumeAttachmentSpec().
 			WithVolumeRef(runtimeac.LocalObjectReference().WithName(vol.VolumeRef.Name)).
 			WithInstanceName(instance).
 			WithVolume(vol.Name).
-			WithEpoch(epoch).
+			WithEpoch(g.Epoch).
 			WithMode(runtimev1alpha1.GrantModeActive)
+		labels := Labels(m, epoch)
+		labels[storagev1alpha1.LabelVolumeUID] = string(g.VolumeUID)
+		if g.Pool != "" {
+			labels[storagev1alpha1.LabelVolumePool] = g.Pool
+		}
 		vols = append(vols, runtimeac.VolumeAttachment(GrantName(m, epoch, vol.Name), m.Namespace).
-			WithLabels(Labels(m, epoch)).
+			WithLabels(labels).
 			WithOwnerReferences(owner).
 			WithSpec(spec))
 	}

@@ -4,23 +4,29 @@
 package instance
 
 import (
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 )
 
-// ProjectStatus returns the Machine status the instance controller owns, as
-// the current-epoch instance (nil while it does not exist) shows it:
-// - its state, Pending until the instance reports one
-// - its host
-// - the epoch
+// ProjectStatus returns the Machine status the instance controller owns:
+//   - the state of the current-epoch instance (nil while it does not
+//     exist), Pending until the instance reports one
+//   - its host
+//   - the epoch
+//   - volumesReady, stamped with m's generation, keeping its
+//     lastTransitionTime unless its status flips (then it is now)
 //
 // It returns nil when m already shows exactly that. The apply carries m's
 // resourceVersion, so a stale read of the Machine never overwrites a newer
 // epoch. Every field is written, empty ones included: a status apply removes
 // nothing it leaves out, so a host the instance no longer reports would
 // otherwise stay on the Machine.
-func ProjectStatus(m *computev1alpha1.Machine, epoch int64, inst *runtimev1alpha1.MachineInstance) *computeac.MachineApplyConfiguration {
+func ProjectStatus(m *computev1alpha1.Machine, epoch int64, inst *runtimev1alpha1.MachineInstance, volumesReady metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
 	state, host := computev1alpha1.MachineStatePending, ""
 	if inst != nil {
 		if inst.Status.State != "" {
@@ -28,10 +34,30 @@ func ProjectStatus(m *computev1alpha1.Machine, epoch int64, inst *runtimev1alpha
 		}
 		host = inst.Status.Host
 	}
-	if m.Status.Epoch == epoch && m.Status.State == state && m.Status.Host == host {
-		return nil
+
+	volumesReady.Type = computev1alpha1.ConditionVolumesReady
+	volumesReady.ObservedGeneration = m.Generation
+	volumesReady.LastTransitionTime = now
+	prev := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionVolumesReady)
+	if prev != nil && prev.Status == volumesReady.Status {
+		volumesReady.LastTransitionTime = prev.LastTransitionTime
+		if prev.Reason == volumesReady.Reason && prev.Message == volumesReady.Message && prev.ObservedGeneration == volumesReady.ObservedGeneration &&
+			m.Status.Epoch == epoch && m.Status.State == state && m.Status.Host == host {
+			return nil
+		}
 	}
-	status := computeac.MachineStatus().WithState(state).WithHost(host).WithEpoch(epoch)
+
+	status := computeac.MachineStatus().
+		WithState(state).
+		WithHost(host).
+		WithEpoch(epoch).
+		WithConditions(metav1ac.Condition().
+			WithType(volumesReady.Type).
+			WithStatus(volumesReady.Status).
+			WithReason(volumesReady.Reason).
+			WithMessage(volumesReady.Message).
+			WithObservedGeneration(volumesReady.ObservedGeneration).
+			WithLastTransitionTime(volumesReady.LastTransitionTime))
 	return computeac.Machine(m.Name, m.Namespace).
 		WithResourceVersion(m.ResourceVersion).
 		WithStatus(status)

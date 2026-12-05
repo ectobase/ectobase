@@ -5,11 +5,13 @@ package instance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -19,6 +21,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
 
 // FieldManager is the server-side-apply field manager of the instance controller.
@@ -28,11 +31,19 @@ const FieldManager = "ectobase-instance-controller"
 // belongs to another Machine incarnation.
 const foreignRetry = 5 * time.Second
 
+// epochRetry is how soon a Machine is reconciled again after a Volume changed
+// while its next attachment epoch was taken.
+const epochRetry = time.Second
+
 // Reconciler expands a Machine into its MachineInstance and grants for the
 // current epoch. It writes only the fields it owns, so fields written by
 // other controllers (e.g. the scheduler's poolRef) are never touched.
 type Reconciler struct {
 	client.Client
+	// APIReader reads past the cache: the SingleWriter check and the Volume's
+	// epoch counter must see the apiserver's current state. SetupWithManager
+	// defaults it to the manager's.
+	APIReader client.Reader
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -71,8 +82,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("applying machine instance: %w", err)
 	}
 
+	volumes, err := r.volumeGrants(ctx, m, epoch)
+	if errors.Is(err, errEpochRace) {
+		return ctrl.Result{RequeueAfter: epochRetry}, nil
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Apply decodes the server response into inst, so its UID is now known.
-	nets, vols := ExpandGrants(m, epoch, *inst.UID)
+	nets, vols := ExpandGrants(m, epoch, *inst.UID, volumes.grants)
 	keepNets, keepVols := sets.New[string](), sets.New[string]()
 	for _, na := range nets {
 		if foreign, err := r.belongsToOther(ctx, &runtimev1alpha1.NetworkAttachment{}, client.ObjectKey{Namespace: m.Namespace, Name: *na.Name}, m.UID); err != nil {
@@ -110,7 +129,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if found {
 		current = existing
 	}
-	if status := ProjectStatus(m, epoch, current); status != nil {
+	if status := ProjectStatus(m, epoch, current, VolumesReady(volumes.issues), metav1.Now()); status != nil {
 		if err := r.Status().Apply(ctx, status, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 			if apierrors.IsConflict(err) {
 				// Stale read of the Machine; retry quietly once the cache
@@ -121,6 +140,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
+	if volumes.foreign {
+		return ctrl.Result{RequeueAfter: foreignRetry}, nil
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -202,14 +224,52 @@ func (r *Reconciler) prune(ctx context.Context, m *computev1alpha1.Machine, epoc
 
 // SetupWithManager registers the controller. Runtime objects map back to
 // their Machine through the runtime.ectobase.dev/machine label, so deleted
-// or drifted objects are re-converged.
+// or drifted objects are re-converged. A Volume, and every VolumeAttachment
+// of it, also maps to every Machine in its namespace that names the Volume:
+//   - a placement re-labels their attachments
+//   - a Volume created late clears VolumeNotFound
+//   - the holder's attachment being deleted lets a waiting Machine attach
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	toMachine := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+	if r.APIReader == nil {
+		r.APIReader = mgr.GetAPIReader()
+	}
+
+	machineOf := func(obj client.Object) []reconcile.Request {
 		name, ok := obj.GetLabels()[runtimev1alpha1.LabelMachine]
 		if !ok {
 			return nil
 		}
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: name}}}
+	}
+	toMachine := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+		return machineOf(obj)
+	})
+
+	volumeUsers := func(ctx context.Context, namespace, volume string) []reconcile.Request {
+		machines := &computev1alpha1.MachineList{}
+		if err := r.List(ctx, machines, client.InNamespace(namespace)); err != nil {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for i := range machines.Items {
+			for _, v := range machines.Items[i].Spec.Volumes {
+				if v.VolumeRef != nil && v.VolumeRef.Name == volume {
+					reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&machines.Items[i])})
+					break
+				}
+			}
+		}
+		return reqs
+	}
+	volumeToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		return volumeUsers(ctx, obj.GetNamespace(), obj.GetName())
+	})
+	volumeGrantToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		reqs := machineOf(obj)
+		if va, ok := obj.(*runtimev1alpha1.VolumeAttachment); ok {
+			reqs = append(reqs, volumeUsers(ctx, va.Namespace, va.Spec.VolumeRef.Name)...)
+		}
+		return reqs
 	})
 
 	classToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -231,7 +291,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&computev1alpha1.Machine{}).
 		Watches(&runtimev1alpha1.MachineInstance{}, toMachine).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, toMachine).
-		Watches(&runtimev1alpha1.VolumeAttachment{}, toMachine).
+		Watches(&runtimev1alpha1.VolumeAttachment{}, volumeGrantToMachines).
+		Watches(&storagev1alpha1.Volume{}, volumeToMachines).
 		Watches(&computev1alpha1.MachineClass{}, classToMachines).
 		Complete(r)
 }

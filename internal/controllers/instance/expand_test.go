@@ -15,6 +15,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
 
 func testMachine() *computev1alpha1.Machine {
@@ -126,8 +127,14 @@ func TestExpandInstance(t *testing.T) {
 	}`)
 }
 
+// testVolumes is the grant the root volume of testMachine gets: an epoch
+// from its Volume's counter, the Volume's UID, and its pool.
+func testVolumes() map[string]VolumeGrant {
+	return map[string]VolumeGrant{"root": {Epoch: 7, VolumeUID: "v-uid", Pool: "vpool-a"}}
+}
+
 func TestExpandGrants(t *testing.T) {
-	nets, vols := ExpandGrants(testMachine(), 2, "i-uid")
+	nets, vols := ExpandGrants(testMachine(), 2, "i-uid", testVolumes())
 	if len(nets) != 2 || len(vols) != 1 {
 		t.Fatalf("got %d network and %d volume grants, want 2 and 1 (emptyDisk has no grant)", len(nets), len(vols))
 	}
@@ -183,7 +190,9 @@ func TestExpandGrants(t *testing.T) {
 			"labels": {
 				"runtime.ectobase.dev/machine-uid": "m-uid",
 				"runtime.ectobase.dev/machine": "web-0",
-				"runtime.ectobase.dev/epoch": "2"
+				"runtime.ectobase.dev/epoch": "2",
+				"storage.ectobase.dev/volume-uid": "v-uid",
+				"storage.ectobase.dev/volume-pool": "vpool-a"
 			},
 			"ownerReferences": `+owner+`
 		},
@@ -191,10 +200,23 @@ func TestExpandGrants(t *testing.T) {
 			"volumeRef": {"name": "web-0-root"},
 			"instanceName": "web-0.e2",
 			"volume": "root",
-			"epoch": 2,
+			"epoch": 7,
 			"mode": "Active"
 		}
 	}`)
+}
+
+func TestExpandGrantsVolumes(t *testing.T) {
+	if _, vols := ExpandGrants(testMachine(), 2, "i-uid", nil); len(vols) != 0 {
+		t.Fatalf("a volume without a grant got an attachment: %+v", vols)
+	}
+	_, vols := ExpandGrants(testMachine(), 2, "i-uid", map[string]VolumeGrant{"root": {Epoch: 1, VolumeUID: "v-uid"}})
+	if len(vols) != 1 {
+		t.Fatalf("got %d volume grants, want 1", len(vols))
+	}
+	if _, ok := vols[0].Labels[storagev1alpha1.LabelVolumePool]; ok {
+		t.Fatalf("an unplaced Volume's attachment got a pool label: %v", vols[0].Labels)
+	}
 }
 
 func TestExpandIsDeterministic(t *testing.T) {
@@ -203,8 +225,8 @@ func TestExpandIsDeterministic(t *testing.T) {
 	if string(a) != string(b) {
 		t.Fatalf("ExpandInstance is not deterministic:\n%s\n%s", a, b)
 	}
-	n1, v1 := ExpandGrants(testMachine(), 1, "i")
-	n2, v2 := ExpandGrants(testMachine(), 1, "i")
+	n1, v1 := ExpandGrants(testMachine(), 1, "i", testVolumes())
+	n2, v2 := ExpandGrants(testMachine(), 1, "i", testVolumes())
 	ga, _ := json.Marshal([]any{n1, v1})
 	gb, _ := json.Marshal([]any{n2, v2})
 	if string(ga) != string(gb) {

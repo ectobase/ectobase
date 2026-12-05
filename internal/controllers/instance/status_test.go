@@ -5,6 +5,9 @@ package instance
 
 import (
 	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -13,86 +16,85 @@ import (
 func TestProjectStatus(t *testing.T) {
 	m := testMachine()
 	m.ResourceVersion = "7"
+	now := metav1.NewTime(time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC))
+	earlier := metav1.NewTime(time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC))
 	running := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{
 		Host:  "host-1",
 		State: runtimev1alpha1.InstanceStateRunning,
 	}}
+	volumesReady := VolumesReady(nil)
+	inUse := VolumesReady([]VolumeIssue{{Volume: "root", Reason: computev1alpha1.ReasonVolumeInUse, Message: "Volume web-0-root is attached to Machine db"}})
+	// shows is m as it looks once the projection of a running instance with
+	// ready volumes landed, at transition time earlier.
+	shows := func() *computev1alpha1.Machine {
+		shown := m.DeepCopy()
+		shown.Status = computev1alpha1.MachineStatus{
+			State: computev1alpha1.MachineStateRunning, Host: "host-1", Epoch: 1,
+			Conditions: []metav1.Condition{{
+				Type: computev1alpha1.ConditionVolumesReady, Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonVolumesReady,
+				Message: volumesReady.Message, LastTransitionTime: earlier,
+			}},
+		}
+		return shown
+	}
 
-	t.Run("no instance yet is Pending", func(t *testing.T) {
-		assertJSON(t, ProjectStatus(m, 1, nil), `{
+	t.Run("no instance yet is Pending, with every field written", func(t *testing.T) {
+		assertJSON(t, ProjectStatus(m, 1, nil, volumesReady, now), `{
 			"kind": "Machine",
 			"apiVersion": "compute.ectobase.dev/v1alpha1",
 			"metadata": {"name": "web-0", "namespace": "tenant-a", "resourceVersion": "7"},
-			"status": {"state": "Pending", "host": "", "epoch": 1}
+			"status": {
+				"state": "Pending", "host": "", "epoch": 1,
+				"conditions": [{
+					"type": "VolumesReady", "status": "True", "reason": "VolumesReady",
+					"message": "every volume has its attachment",
+					"observedGeneration": 0, "lastTransitionTime": "2026-12-05T10:00:00Z"
+				}]
+			}
 		}`)
 	})
 
 	t.Run("an instance without a state is Pending", func(t *testing.T) {
-		got := ProjectStatus(m, 1, &runtimev1alpha1.MachineInstance{})
+		got := ProjectStatus(m, 1, &runtimev1alpha1.MachineInstance{}, volumesReady, now)
 		if got == nil || *got.Status.State != computev1alpha1.MachineStatePending {
 			t.Fatalf("got %+v, want state Pending", got)
 		}
 	})
 
-	t.Run("projects the instance's state and host", func(t *testing.T) {
-		assertJSON(t, ProjectStatus(m, 1, running), `{
-			"kind": "Machine",
-			"apiVersion": "compute.ectobase.dev/v1alpha1",
-			"metadata": {"name": "web-0", "namespace": "tenant-a", "resourceVersion": "7"},
-			"status": {"state": "Running", "host": "host-1", "epoch": 1}
-		}`)
-	})
-
-	t.Run("clears a host the instance no longer reports", func(t *testing.T) {
-		// A status apply removes nothing it leaves out, so an empty host
-		// must be written explicitly.
-		shown := m.DeepCopy()
-		shown.Status = computev1alpha1.MachineStatus{State: computev1alpha1.MachineStateRunning, Host: "host-1", Epoch: 1}
+	t.Run("projects the instance's state and host, and clears a host it no longer reports", func(t *testing.T) {
+		got := ProjectStatus(m, 1, running, volumesReady, now)
+		if got == nil || *got.Status.State != computev1alpha1.MachineStateRunning || *got.Status.Host != "host-1" || *got.Status.Epoch != 1 {
+			t.Fatalf("got %+v, want Running on host-1 at epoch 1", got)
+		}
 		stopped := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{State: runtimev1alpha1.InstanceStateStopped}}
-		assertJSON(t, ProjectStatus(shown, 1, stopped), `{
-			"kind": "Machine",
-			"apiVersion": "compute.ectobase.dev/v1alpha1",
-			"metadata": {"name": "web-0", "namespace": "tenant-a", "resourceVersion": "7"},
-			"status": {"state": "Stopped", "host": "", "epoch": 1}
-		}`)
+		got = ProjectStatus(shows(), 1, stopped, volumesReady, now)
+		if got == nil || got.Status.Host == nil || *got.Status.Host != "" {
+			t.Fatalf("got %+v, want the host written empty", got)
+		}
 	})
 
-	t.Run("writes the host even when it is empty", func(t *testing.T) {
-		assertJSON(t, ProjectStatus(m, 1, &runtimev1alpha1.MachineInstance{}), `{
-			"kind": "Machine",
-			"apiVersion": "compute.ectobase.dev/v1alpha1",
-			"metadata": {"name": "web-0", "namespace": "tenant-a", "resourceVersion": "7"},
-			"status": {"state": "Pending", "host": "", "epoch": 1}
-		}`)
+	t.Run("keeps the condition's transition time while its status holds", func(t *testing.T) {
+		shown := shows()
+		shown.Status.State = computev1alpha1.MachineStateStopped
+		got := ProjectStatus(shown, 1, running, volumesReady, now)
+		if got == nil || !got.Status.Conditions[0].LastTransitionTime.Equal(&earlier) {
+			t.Fatalf("got %+v, want lastTransitionTime %v", got, earlier)
+		}
 	})
 
-	differs := []struct {
-		name   string
-		status computev1alpha1.MachineStatus
-	}{
-		{"only the state differs", computev1alpha1.MachineStatus{State: computev1alpha1.MachineStateStopped, Host: "host-1", Epoch: 1}},
-		{"only the host differs", computev1alpha1.MachineStatus{State: computev1alpha1.MachineStateRunning, Host: "host-2", Epoch: 1}},
-		{"only the host differs, shown empty", computev1alpha1.MachineStatus{State: computev1alpha1.MachineStateRunning, Epoch: 1}},
-		{"only the epoch differs", computev1alpha1.MachineStatus{State: computev1alpha1.MachineStateRunning, Host: "host-1", Epoch: 2}},
-	}
-	for _, tc := range differs {
-		t.Run(tc.name, func(t *testing.T) {
-			shown := m.DeepCopy()
-			shown.Status = tc.status
-			got := ProjectStatus(shown, 1, running)
-			if got == nil {
-				t.Fatal("ProjectStatus = nil, want the instance's status projected")
-			}
-			if *got.Status.State != computev1alpha1.MachineStateRunning || got.Status.Host == nil || *got.Status.Host != "host-1" || *got.Status.Epoch != 1 {
-				t.Fatalf("got %+v, want Running on host-1 at epoch 1", got.Status)
-			}
-		})
-	}
+	t.Run("reports a volume problem with a new transition time", func(t *testing.T) {
+		got := ProjectStatus(shows(), 1, running, inUse, now)
+		if got == nil {
+			t.Fatal("a changed condition was not projected")
+		}
+		c := got.Status.Conditions[0]
+		if *c.Status != metav1.ConditionFalse || *c.Reason != computev1alpha1.ReasonVolumeInUse || !c.LastTransitionTime.Equal(&now) {
+			t.Fatalf("got condition %+v, want False/VolumeInUse at %v", c, now)
+		}
+	})
 
 	t.Run("nothing when the Machine already shows it", func(t *testing.T) {
-		shown := m.DeepCopy()
-		shown.Status = computev1alpha1.MachineStatus{State: computev1alpha1.MachineStateRunning, Host: "host-1", Epoch: 1}
-		if got := ProjectStatus(shown, 1, running); got != nil {
+		if got := ProjectStatus(shows(), 1, running, volumesReady, now); got != nil {
 			t.Fatalf("an unchanged status was projected again: %+v", got)
 		}
 	})

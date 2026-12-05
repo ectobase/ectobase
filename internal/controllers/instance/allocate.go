@@ -1,0 +1,151 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package instance
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
+)
+
+// errEpochRace ends a reconcile whose Volume changed between the read and
+// the apply of its next attachment epoch. The Machine is reconciled again
+// shortly; the epoch, had it been taken, would have been a gap.
+var errEpochRace = errors.New("the Volume changed while its next attachment epoch was taken")
+
+// machineVolumes is what the instance controller decided for a Machine's
+// volumeRef volumes.
+type machineVolumes struct {
+	// grants are the VolumeAttachments to apply, by machine volume name.
+	grants map[string]VolumeGrant
+	// issues are why the other volumes have no attachment yet, in volume order.
+	issues []VolumeIssue
+	// foreign is set while an attachment of an earlier incarnation of the
+	// Machine holds a name; the Machine is reconciled again after foreignRetry.
+	foreign bool
+}
+
+// volumeGrants decides the VolumeAttachment of epoch for each of m's
+// volumeRef volumes:
+//   - an existing attachment of this Machine keeps its epoch and Volume UID,
+//     and its pool label follows the Volume's placement
+//   - an attachment being deleted, naming another Volume, or of an earlier
+//     incarnation of the Machine, is waited for (VolumeReleasing). prune
+//     deletes one that names another Volume.
+//   - otherwise the Volume must exist (VolumeNotFound) and no other Machine
+//     may hold it (VolumeInUse); the attachment then takes the Volume's next
+//     epoch (see allocate)
+func (r *Reconciler) volumeGrants(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (machineVolumes, error) {
+	out := machineVolumes{grants: map[string]VolumeGrant{}}
+	for _, mv := range m.Spec.Volumes {
+		if mv.VolumeRef == nil {
+			continue
+		}
+		volumeKey := client.ObjectKey{Namespace: m.Namespace, Name: mv.VolumeRef.Name}
+		name := GrantName(m, epoch, mv.Name)
+		va := &runtimev1alpha1.VolumeAttachment{}
+		found, err := r.lookup(ctx, va, client.ObjectKey{Namespace: m.Namespace, Name: name})
+		if err != nil {
+			return out, err
+		}
+		switch {
+		case found && !ownedBy(va, m.UID):
+			out.foreign = true
+			out.issues = append(out.issues, VolumeIssue{Volume: mv.Name, Reason: computev1alpha1.ReasonVolumeReleasing,
+				Message: fmt.Sprintf("attachment %s belongs to an earlier incarnation of this Machine", name)})
+			continue
+		case found && (!va.DeletionTimestamp.IsZero() || va.Spec.VolumeRef.Name != mv.VolumeRef.Name):
+			out.issues = append(out.issues, VolumeIssue{Volume: mv.Name, Reason: computev1alpha1.ReasonVolumeReleasing,
+				Message: fmt.Sprintf("attachment %s is being released", name)})
+			continue
+		case found:
+			g := VolumeGrant{
+				Epoch:     va.Spec.Epoch,
+				VolumeUID: types.UID(va.Labels[storagev1alpha1.LabelVolumeUID]),
+				Pool:      va.Labels[storagev1alpha1.LabelVolumePool],
+			}
+			vol := &storagev1alpha1.Volume{}
+			placed, err := r.lookup(ctx, vol, volumeKey)
+			if err != nil {
+				return out, err
+			}
+			if placed && vol.UID == g.VolumeUID && PlacedPool(vol) != "" {
+				g.Pool = PlacedPool(vol)
+			}
+			out.grants[mv.Name] = g
+			continue
+		}
+
+		g, issue, err := r.allocate(ctx, m, volumeKey)
+		if err != nil {
+			return out, err
+		}
+		if issue != nil {
+			issue.Volume = mv.Name
+			out.issues = append(out.issues, *issue)
+			continue
+		}
+		out.grants[mv.Name] = g
+	}
+	return out, nil
+}
+
+// allocate gives m a new attachment of the Volume at key. Past the cache, it
+// checks that the Volume exists, is not being deleted, and is held by no
+// other Machine (SingleWriter). Then it takes the Volume's next attachment
+// epoch by a status apply guarded by the resourceVersion it read.
+//
+// A Volume that changed in between returns errEpochRace. An epoch whose
+// attachment is never created stays a gap, which ERI §7.2 allows: the
+// counter only has to be monotonic. The single worker of the instance
+// controller serializes the check and the create within one process. The
+// backend's epoch rules are the net behind it.
+func (r *Reconciler) allocate(ctx context.Context, m *computev1alpha1.Machine, key client.ObjectKey) (VolumeGrant, *VolumeIssue, error) {
+	vol := &storagev1alpha1.Volume{}
+	if err := r.APIReader.Get(ctx, key, vol); err != nil {
+		if apierrors.IsNotFound(err) {
+			return VolumeGrant{}, volumeNotFound(key.Name), nil
+		}
+		return VolumeGrant{}, nil, fmt.Errorf("reading volume %s: %w", key.Name, err)
+	}
+	if !vol.DeletionTimestamp.IsZero() {
+		return VolumeGrant{}, volumeNotFound(key.Name), nil
+	}
+
+	attached := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.APIReader.List(ctx, attached, client.InNamespace(m.Namespace),
+		client.MatchingLabels{storagev1alpha1.LabelVolumeUID: string(vol.UID)}); err != nil {
+		return VolumeGrant{}, nil, fmt.Errorf("listing the attachments of volume %s: %w", key.Name, err)
+	}
+	if holders := Holders(attached.Items, m.UID); len(holders) > 0 {
+		return VolumeGrant{}, &VolumeIssue{Reason: computev1alpha1.ReasonVolumeInUse,
+			Message: fmt.Sprintf("Volume %s is attached to Machine %s", key.Name, strings.Join(holders, ", "))}, nil
+	}
+
+	next := vol.Status.AttachmentEpoch + 1
+	counter := storageac.Volume(vol.Name, vol.Namespace).
+		WithResourceVersion(vol.ResourceVersion).
+		WithStatus(storageac.VolumeStatus().WithAttachmentEpoch(next))
+	if err := r.Status().Apply(ctx, counter, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+			return VolumeGrant{}, nil, fmt.Errorf("volume %s: %w", key.Name, errEpochRace)
+		}
+		return VolumeGrant{}, nil, fmt.Errorf("taking the next attachment epoch of volume %s: %w", key.Name, err)
+	}
+	return VolumeGrant{Epoch: next, VolumeUID: vol.UID, Pool: PlacedPool(vol)}, nil, nil
+}
+
+func volumeNotFound(volume string) *VolumeIssue {
+	return &VolumeIssue{Reason: computev1alpha1.ReasonVolumeNotFound, Message: fmt.Sprintf("Volume %s does not exist", volume)}
+}

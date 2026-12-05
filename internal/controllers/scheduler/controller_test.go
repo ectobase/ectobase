@@ -16,6 +16,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/fakes"
@@ -72,6 +73,13 @@ var _ = Describe("scheduler", func() {
 				Name: i, Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"},
 			})
 		}
+		Expect(k8sClient.Create(ctx, &storagev1alpha1.Volume{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name + "-root"},
+			Spec: storagev1alpha1.VolumeSpec{
+				VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"},
+				Size:           resource.MustParse("1Gi"),
+			},
+		})).To(Succeed())
 		Expect(k8sClient.Create(ctx, m)).To(Succeed())
 		return m
 	}

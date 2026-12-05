@@ -9,13 +9,16 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -55,12 +58,59 @@ var _ = Describe("instance controller", func() {
 		}
 	}
 
+	newVolume := func(name string) *storagev1alpha1.Volume {
+		vol := &storagev1alpha1.Volume{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			Spec: storagev1alpha1.VolumeSpec{
+				VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"},
+				Size:           resource.MustParse("1Gi"),
+			},
+		}
+		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
+		return vol
+	}
+
+	// newMachineWithVolume creates a Machine of class small whose only volume,
+	// "data", names the given Volume.
+	newMachineWithVolume := func(name, volume string) *computev1alpha1.Machine {
+		machine := &computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			Spec: computev1alpha1.MachineSpec{
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+				Volumes: []computev1alpha1.MachineVolume{
+					{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: volume}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, machine)).To(Succeed())
+		return machine
+	}
+
+	volumesReady := func(g Gomega, machine string) *metav1.Condition {
+		got := &computev1alpha1.Machine{}
+		g.Expect(k8sClient.Get(ctx, key(machine), got)).To(Succeed())
+		c := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionVolumesReady)
+		g.Expect(c).NotTo(BeNil())
+		return c
+	}
+
+	volumeEpoch := func(name string) int64 {
+		vol := &storagev1alpha1.Volume{}
+		Expect(k8sClient.Get(ctx, key(name), vol)).To(Succeed())
+		return vol.Status.AttachmentEpoch
+	}
+
+	hasAttachment := func(name string) bool {
+		return k8sClient.Get(ctx, key(name), &runtimev1alpha1.VolumeAttachment{}) == nil
+	}
+
 	BeforeEach(func() {
 		ensureClass("small", "1")
 
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "instance-"}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, ns)
+		newVolume("web-0-root")
 
 		m = &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web-0"},
@@ -101,6 +151,15 @@ var _ = Describe("instance controller", func() {
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web-0.e1.root"), va).Should(Succeed())
 		Expect(va.Spec.VolumeRef.Name).To(Equal("web-0-root"))
 		Expect(metav1.IsControlledBy(va, inst)).To(BeTrue())
+		vol := &storagev1alpha1.Volume{}
+		Expect(k8sClient.Get(ctx, key("web-0-root"), vol)).To(Succeed())
+		Expect(va.Spec.Epoch).To(Equal(int64(1)), "a fresh Volume's first epoch")
+		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(vol.UID)))
+		Expect(va.Labels).NotTo(HaveKey(storagev1alpha1.LabelVolumePool), "the Volume is not placed")
+		Expect(vol.Status.AttachmentEpoch).To(Equal(int64(1)))
+		Eventually(func(g Gomega) {
+			g.Expect(volumesReady(g, "web-0").Status).To(Equal(metav1.ConditionTrue))
+		}).Should(Succeed())
 		Expect(k8sClient.Get(ctx, key("web-0.e1.scratch"), &runtimev1alpha1.VolumeAttachment{})).
 			To(Satisfy(apierrors.IsNotFound), "emptyDisk volumes get no grant")
 
@@ -314,6 +373,131 @@ var _ = Describe("instance controller", func() {
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
 			g.Expect(m.Status.State).To(Equal(computev1alpha1.MachineStateStopped))
 			g.Expect(m.Status.Host).To(BeEmpty(), "a host the instance no longer reports is cleared")
+		}).Should(Succeed())
+	})
+
+	It("takes each attachment's epoch from its Volume's counter, keeps it, and never reuses one", func() {
+		vol := newVolume("db-data")
+		counter := storageac.Volume(vol.Name, ns.Name).WithStatus(storageac.VolumeStatus().WithAttachmentEpoch(4))
+		Expect(k8sClient.Status().Apply(ctx, counter, client.FieldOwner("test"), client.ForceOwnership)).To(Succeed())
+		db := newMachineWithVolume("db", vol.Name)
+
+		va := &runtimev1alpha1.VolumeAttachment{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("db.e1.data"), va).Should(Succeed())
+		Expect(va.Spec.Epoch).To(Equal(int64(5)), "the Volume's next epoch, not the Machine's")
+		Expect(volumeEpoch(vol.Name)).To(Equal(int64(5)))
+
+		By("reconciling the Machine again, which keeps the attachment's epoch")
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			db.Spec.Power = computev1alpha1.PowerOff
+			g.Expect(k8sClient.Update(ctx, db)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(k8sClient.Get(ctx, key("db.e1"), inst)).To(Succeed())
+			g.Expect(inst.Spec.Power).To(Equal(runtimev1alpha1.PowerOff))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			got := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("db.e1.data"), got)).To(Succeed())
+			g.Expect(got.Spec.Epoch).To(Equal(int64(5)))
+			g.Expect(volumeEpoch(vol.Name)).To(Equal(int64(5)))
+		}, 2*time.Second, 200*time.Millisecond).Should(Succeed())
+
+		By("deleting the attachment, whose re-creation takes the next epoch")
+		Expect(k8sClient.Delete(ctx, va)).To(Succeed())
+		Eventually(func(g Gomega) {
+			fresh := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("db.e1.data"), fresh)).To(Succeed())
+			g.Expect(fresh.UID).NotTo(Equal(va.UID))
+			g.Expect(fresh.Spec.Epoch).To(Equal(int64(6)))
+		}).Should(Succeed())
+	})
+
+	It("lets only one Machine attach a Volume, and the other once the holder is gone", func() {
+		vol := newVolume("shared")
+		a := newMachineWithVolume("a", vol.Name)
+		b := newMachineWithVolume("b", vol.Name)
+
+		var winner, loser *computev1alpha1.Machine
+		Eventually(func(g Gomega) {
+			aHas, bHas := hasAttachment("a.e1.data"), hasAttachment("b.e1.data")
+			g.Expect(aHas || bHas).To(BeTrue())
+			g.Expect(aHas && bHas).To(BeFalse(), "two Machines attach one Volume")
+			winner, loser = a, b
+			if bHas {
+				winner, loser = b, a
+			}
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			c := volumesReady(g, loser.Name)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeInUse))
+			g.Expect(c.Message).To(ContainSubstring("Machine " + winner.Name))
+		}).Should(Succeed())
+		Consistently(hasAttachment).WithArguments(loser.Name + ".e1.data").WithTimeout(2 * time.Second).Should(BeFalse())
+
+		By("deleting the holder and, as envtest runs no garbage collector, its attachment")
+		Expect(k8sClient.Delete(ctx, winner)).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(winner), &computev1alpha1.Machine{}).
+			Should(Satisfy(apierrors.IsNotFound))
+		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{
+			Namespace: ns.Name, Name: winner.Name + ".e1.data",
+		}})).To(Succeed())
+
+		va := &runtimev1alpha1.VolumeAttachment{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key(loser.Name+".e1.data"), va).Should(Succeed())
+		Expect(va.Spec.Epoch).To(Equal(int64(2)), "the next holder takes the next epoch")
+		Eventually(func(g Gomega) {
+			g.Expect(volumesReady(g, loser.Name).Status).To(Equal(metav1.ConditionTrue))
+		}).Should(Succeed())
+	})
+
+	It("reports a missing Volume, expands the rest, and attaches the Volume once it exists", func() {
+		late := &computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "late"},
+			Spec: computev1alpha1.MachineSpec{
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+				Interfaces: []computev1alpha1.MachineInterface{
+					{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}},
+				},
+				Volumes: []computev1alpha1.MachineVolume{
+					{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "late-data"}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, late)).To(Succeed())
+
+		Eventually(k8sClient.Get).WithArguments(ctx, key("late.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			c := volumesReady(g, "late")
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeNotFound))
+		}).Should(Succeed())
+		Consistently(hasAttachment).WithArguments("late.e1.data").WithTimeout(2 * time.Second).Should(BeFalse())
+
+		newVolume("late-data")
+		Eventually(hasAttachment).WithArguments("late.e1.data").Should(BeTrue())
+		Eventually(func(g Gomega) {
+			g.Expect(volumesReady(g, "late").Status).To(Equal(metav1.ConditionTrue))
+		}).Should(Succeed())
+	})
+
+	It("labels the attachment with its Volume's pool once the Volume is placed", func() {
+		va := &runtimev1alpha1.VolumeAttachment{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web-0.e1.root"), va).Should(Succeed())
+		Expect(va.Labels).NotTo(HaveKey(storagev1alpha1.LabelVolumePool))
+
+		By("placing the Volume, as the volume scheduler would")
+		place := storageac.Volume("web-0-root", ns.Name).WithStatus(storageac.VolumeStatus().
+			WithVolumePoolRef(storageac.LocalObjectReference().WithName("vpool-a")))
+		Expect(k8sClient.Status().Apply(ctx, place, client.FieldOwner("test-volume-scheduler"), client.ForceOwnership)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("web-0.e1.root"), va)).To(Succeed())
+			g.Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumePool, "vpool-a"))
+			g.Expect(va.Spec.Epoch).To(Equal(int64(1)))
 		}).Should(Succeed())
 	})
 })
