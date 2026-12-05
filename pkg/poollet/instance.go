@@ -68,7 +68,7 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil
 	}
 	if err := r.setFinalizer(ctx, inst, true); err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, ignoreErrGone(err)
 	}
 
 	nets, vols, ready, err := r.grants(ctx, inst)
@@ -84,6 +84,9 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	machine, err := r.realize(ctx, inst, nets, vols)
+	if errors.Is(err, errGone) {
+		return ctrl.Result{}, nil
+	}
 	if err != nil {
 		return r.fail(ctx, inst, err)
 	}
@@ -268,10 +271,27 @@ func (r *instanceReconciler) lookup(ctx context.Context, key client.ObjectKey, o
 	return true, nil
 }
 
+// errGone stops a reconcile that found its instance or a grant copy deleted
+// (or replaced) while adding a finalizer to it. Nothing may be acquired then:
+// without the finalizer nothing would release it. The event that deleted or
+// replaced the object enqueues the instance again.
+var errGone = errors.New("the object is gone")
+
+// ignoreErrGone ends a reconcile stopped by errGone without an error.
+func ignoreErrGone(err error) error {
+	if errors.Is(err, errGone) {
+		return nil
+	}
+	return err
+}
+
 // setFinalizer adds (want) or drops the poollet's finalizer on an instance or
 // network grant copy, by a server-side apply guarded by the object's UID. The
 // finalizer is the only field the poollet applies on these objects, so
 // dropping it is applying none.
+//
+// Adding it to an object that is gone returns an error wrapping errGone, so
+// the caller acquires nothing. Dropping it from one that is gone is done.
 func (r *instanceReconciler) setFinalizer(ctx context.Context, obj client.Object, want bool) error {
 	if controllerutil.ContainsFinalizer(obj, runtimev1alpha1.FinalizerPoollet) == want {
 		return nil
@@ -290,6 +310,9 @@ func (r *instanceReconciler) setFinalizer(ctx context.Context, obj client.Object
 		return fmt.Errorf("the poollet puts no finalizer on %T", obj)
 	}
 	if err := r.Apply(ctx, apply, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		if want && isGone(err) {
+			return fmt.Errorf("adding the finalizer to %s: %w: %w", obj.GetName(), errGone, err)
+		}
 		return ignoreGone(fmt.Errorf("applying the finalizer of %s: %w", obj.GetName(), err))
 	}
 	if want {
@@ -316,10 +339,16 @@ func (r *instanceReconciler) setStatus(ctx context.Context, inst *runtimev1alpha
 // was read: the UID precondition makes the apiserver answer 409 Conflict (or
 // 404) instead of creating an orphan.
 func ignoreGone(err error) error {
-	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+	if isGone(err) {
 		return nil
 	}
 	return err
+}
+
+// isGone reports whether an apply guarded by a UID failed because its object
+// was deleted, or replaced by one of another UID.
+func isGone(err error) bool {
+	return apierrors.IsNotFound(err) || apierrors.IsConflict(err)
 }
 
 // ignoreERINotFound treats an ERI NotFound as done, as releases do.
