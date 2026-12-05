@@ -9,8 +9,23 @@
 package v1alpha1
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in EmptyDiskSource) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.EmptyDiskSource"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in LocalObjectReference) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.LocalObjectReference"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Machine) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.Machine"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachineInterface) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachineInterface"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -26,4 +41,19 @@ func (in MachineSpec) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in MachineStatus) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.MachineStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachineVolume) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachineVolume"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkAttachmentSource) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.NetworkAttachmentSource"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in TypedObjectReference) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.TypedObjectReference"
 }

@@ -19,12 +19,24 @@ import (
 func ForKind(kind schema.GroupVersionKind) interface{} {
 	switch kind {
 	// Group=compute.ectobase.dev, Version=v1alpha1
+	case v1alpha1.SchemeGroupVersion.WithKind("EmptyDiskSource"):
+		return &computev1alpha1.EmptyDiskSourceApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("LocalObjectReference"):
+		return &computev1alpha1.LocalObjectReferenceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("Machine"):
 		return &computev1alpha1.MachineApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachineInterface"):
+		return &computev1alpha1.MachineInterfaceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineSpec"):
 		return &computev1alpha1.MachineSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineStatus"):
 		return &computev1alpha1.MachineStatusApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachineVolume"):
+		return &computev1alpha1.MachineVolumeApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("NetworkAttachmentSource"):
+		return &computev1alpha1.NetworkAttachmentSourceApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("TypedObjectReference"):
+		return &computev1alpha1.TypedObjectReferenceApplyConfiguration{}
 
 	}
 	return nil

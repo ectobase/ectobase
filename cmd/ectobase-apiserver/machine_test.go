@@ -5,6 +5,7 @@ package main_test
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.opendefense.cloud/kit/envtest"
@@ -53,5 +54,17 @@ var _ = Describe("Machine", func() {
 		Expect(k8sClient.Delete(ctx, after)).To(Succeed())
 		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(m), &computev1alpha1.Machine{})
 		Expect(err).To(HaveOccurred())
+	})
+
+	It("rejects an invalid Machine", func() {
+		m := &computev1alpha1.Machine{}
+		m.Namespace = ns.Name
+		m.GenerateName = "invalid-"
+		m.Spec.Interfaces = []computev1alpha1.MachineInterface{
+			{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}},
+			{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}},
+		}
+		err := k8sClient.Create(ctx, m)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
 	})
 })

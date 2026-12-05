@@ -4,7 +4,9 @@
 package compute
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
 // Power is the desired power state of a Machine.
@@ -18,6 +20,52 @@ const (
 type MachineSpec struct {
 	// Power is the desired power state.
 	Power Power
+	// Interfaces are the network interfaces; each is realized by a NetworkAttachment.
+	Interfaces []MachineInterface
+	// Volumes are the disks; each volumeRef volume is realized by a VolumeAttachment.
+	Volumes []MachineVolume
+}
+
+// MachineInterface is one network interface of a Machine.
+type MachineInterface struct {
+	Name       string
+	Attachment NetworkAttachmentSource
+}
+
+// NetworkAttachmentSource selects the network provider and what it attaches.
+// Core copies it verbatim into the NetworkAttachment and never interprets
+// Ref or Parameters.
+type NetworkAttachmentSource struct {
+	// ClassName names the NetworkAttachmentClass, which selects the provider.
+	ClassName string
+	// Ref points at a user-owned provider object in the Machine's namespace.
+	Ref *TypedObjectReference
+	// Parameters is opaque provider input for ephemeral attachments.
+	Parameters *runtime.RawExtension
+}
+
+// TypedObjectReference references an object of any group in the same namespace.
+type TypedObjectReference struct {
+	APIGroup string
+	Kind     string
+	Name     string
+}
+
+// MachineVolume is one disk of a Machine. Exactly one source is set.
+type MachineVolume struct {
+	Name      string
+	VolumeRef *LocalObjectReference
+	EmptyDisk *EmptyDiskSource
+}
+
+// LocalObjectReference references an object by name in the same namespace.
+type LocalObjectReference struct {
+	Name string
+}
+
+// EmptyDiskSource is host-local scratch space that lives as long as the instance.
+type EmptyDiskSource struct {
+	Size *resource.Quantity
 }
 
 type MachineState string
@@ -30,6 +78,8 @@ const (
 type MachineStatus struct {
 	// State is the observed lifecycle state.
 	State MachineState
+	// Epoch is the current realization epoch; 0 means not yet expanded.
+	Epoch int64
 }
 
 // +genclient

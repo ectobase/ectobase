@@ -23,6 +23,26 @@ func init() {
 // RegisterConversions adds conversion functions to the given scheme.
 // Public to allow building arbitrary schemes.
 func RegisterConversions(s *runtime.Scheme) error {
+	if err := s.AddGeneratedConversionFunc((*EmptyDiskSource)(nil), (*compute.EmptyDiskSource)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_EmptyDiskSource_To_compute_EmptyDiskSource(a.(*EmptyDiskSource), b.(*compute.EmptyDiskSource), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.EmptyDiskSource)(nil), (*EmptyDiskSource)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_EmptyDiskSource_To_v1alpha1_EmptyDiskSource(a.(*compute.EmptyDiskSource), b.(*EmptyDiskSource), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*LocalObjectReference)(nil), (*compute.LocalObjectReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_LocalObjectReference_To_compute_LocalObjectReference(a.(*LocalObjectReference), b.(*compute.LocalObjectReference), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.LocalObjectReference)(nil), (*LocalObjectReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_LocalObjectReference_To_v1alpha1_LocalObjectReference(a.(*compute.LocalObjectReference), b.(*LocalObjectReference), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*Machine)(nil), (*compute.Machine)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_Machine_To_compute_Machine(a.(*Machine), b.(*compute.Machine), scope)
 	}); err != nil {
@@ -30,6 +50,16 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}
 	if err := s.AddGeneratedConversionFunc((*compute.Machine)(nil), (*Machine)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_compute_Machine_To_v1alpha1_Machine(a.(*compute.Machine), b.(*Machine), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*MachineInterface)(nil), (*compute.MachineInterface)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_MachineInterface_To_compute_MachineInterface(a.(*MachineInterface), b.(*compute.MachineInterface), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.MachineInterface)(nil), (*MachineInterface)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_MachineInterface_To_v1alpha1_MachineInterface(a.(*compute.MachineInterface), b.(*MachineInterface), scope)
 	}); err != nil {
 		return err
 	}
@@ -63,7 +93,77 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.AddGeneratedConversionFunc((*MachineVolume)(nil), (*compute.MachineVolume)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_MachineVolume_To_compute_MachineVolume(a.(*MachineVolume), b.(*compute.MachineVolume), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.MachineVolume)(nil), (*MachineVolume)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_MachineVolume_To_v1alpha1_MachineVolume(a.(*compute.MachineVolume), b.(*MachineVolume), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*NetworkAttachmentSource)(nil), (*compute.NetworkAttachmentSource)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_NetworkAttachmentSource_To_compute_NetworkAttachmentSource(a.(*NetworkAttachmentSource), b.(*compute.NetworkAttachmentSource), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.NetworkAttachmentSource)(nil), (*NetworkAttachmentSource)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_NetworkAttachmentSource_To_v1alpha1_NetworkAttachmentSource(a.(*compute.NetworkAttachmentSource), b.(*NetworkAttachmentSource), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*TypedObjectReference)(nil), (*compute.TypedObjectReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_TypedObjectReference_To_compute_TypedObjectReference(a.(*TypedObjectReference), b.(*compute.TypedObjectReference), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.TypedObjectReference)(nil), (*TypedObjectReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_TypedObjectReference_To_v1alpha1_TypedObjectReference(a.(*compute.TypedObjectReference), b.(*TypedObjectReference), scope)
+	}); err != nil {
+		return err
+	}
 	return nil
+}
+
+func autoConvert_v1alpha1_EmptyDiskSource_To_compute_EmptyDiskSource(in *EmptyDiskSource, out *compute.EmptyDiskSource, s conversion.Scope) error {
+	*out = *(*compute.EmptyDiskSource)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_EmptyDiskSource_To_compute_EmptyDiskSource is an autogenerated conversion function.
+func Convert_v1alpha1_EmptyDiskSource_To_compute_EmptyDiskSource(in *EmptyDiskSource, out *compute.EmptyDiskSource, s conversion.Scope) error {
+	return autoConvert_v1alpha1_EmptyDiskSource_To_compute_EmptyDiskSource(in, out, s)
+}
+
+func autoConvert_compute_EmptyDiskSource_To_v1alpha1_EmptyDiskSource(in *compute.EmptyDiskSource, out *EmptyDiskSource, s conversion.Scope) error {
+	*out = *(*EmptyDiskSource)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_EmptyDiskSource_To_v1alpha1_EmptyDiskSource is an autogenerated conversion function.
+func Convert_compute_EmptyDiskSource_To_v1alpha1_EmptyDiskSource(in *compute.EmptyDiskSource, out *EmptyDiskSource, s conversion.Scope) error {
+	return autoConvert_compute_EmptyDiskSource_To_v1alpha1_EmptyDiskSource(in, out, s)
+}
+
+func autoConvert_v1alpha1_LocalObjectReference_To_compute_LocalObjectReference(in *LocalObjectReference, out *compute.LocalObjectReference, s conversion.Scope) error {
+	*out = *(*compute.LocalObjectReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_LocalObjectReference_To_compute_LocalObjectReference is an autogenerated conversion function.
+func Convert_v1alpha1_LocalObjectReference_To_compute_LocalObjectReference(in *LocalObjectReference, out *compute.LocalObjectReference, s conversion.Scope) error {
+	return autoConvert_v1alpha1_LocalObjectReference_To_compute_LocalObjectReference(in, out, s)
+}
+
+func autoConvert_compute_LocalObjectReference_To_v1alpha1_LocalObjectReference(in *compute.LocalObjectReference, out *LocalObjectReference, s conversion.Scope) error {
+	*out = *(*LocalObjectReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_LocalObjectReference_To_v1alpha1_LocalObjectReference is an autogenerated conversion function.
+func Convert_compute_LocalObjectReference_To_v1alpha1_LocalObjectReference(in *compute.LocalObjectReference, out *LocalObjectReference, s conversion.Scope) error {
+	return autoConvert_compute_LocalObjectReference_To_v1alpha1_LocalObjectReference(in, out, s)
 }
 
 func autoConvert_v1alpha1_Machine_To_compute_Machine(in *Machine, out *compute.Machine, s conversion.Scope) error {
@@ -96,6 +196,26 @@ func autoConvert_compute_Machine_To_v1alpha1_Machine(in *compute.Machine, out *M
 // Convert_compute_Machine_To_v1alpha1_Machine is an autogenerated conversion function.
 func Convert_compute_Machine_To_v1alpha1_Machine(in *compute.Machine, out *Machine, s conversion.Scope) error {
 	return autoConvert_compute_Machine_To_v1alpha1_Machine(in, out, s)
+}
+
+func autoConvert_v1alpha1_MachineInterface_To_compute_MachineInterface(in *MachineInterface, out *compute.MachineInterface, s conversion.Scope) error {
+	*out = *(*compute.MachineInterface)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_MachineInterface_To_compute_MachineInterface is an autogenerated conversion function.
+func Convert_v1alpha1_MachineInterface_To_compute_MachineInterface(in *MachineInterface, out *compute.MachineInterface, s conversion.Scope) error {
+	return autoConvert_v1alpha1_MachineInterface_To_compute_MachineInterface(in, out, s)
+}
+
+func autoConvert_compute_MachineInterface_To_v1alpha1_MachineInterface(in *compute.MachineInterface, out *MachineInterface, s conversion.Scope) error {
+	*out = *(*MachineInterface)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_MachineInterface_To_v1alpha1_MachineInterface is an autogenerated conversion function.
+func Convert_compute_MachineInterface_To_v1alpha1_MachineInterface(in *compute.MachineInterface, out *MachineInterface, s conversion.Scope) error {
+	return autoConvert_compute_MachineInterface_To_v1alpha1_MachineInterface(in, out, s)
 }
 
 func autoConvert_v1alpha1_MachineList_To_compute_MachineList(in *MachineList, out *compute.MachineList, s conversion.Scope) error {
@@ -158,4 +278,64 @@ func autoConvert_compute_MachineStatus_To_v1alpha1_MachineStatus(in *compute.Mac
 // Convert_compute_MachineStatus_To_v1alpha1_MachineStatus is an autogenerated conversion function.
 func Convert_compute_MachineStatus_To_v1alpha1_MachineStatus(in *compute.MachineStatus, out *MachineStatus, s conversion.Scope) error {
 	return autoConvert_compute_MachineStatus_To_v1alpha1_MachineStatus(in, out, s)
+}
+
+func autoConvert_v1alpha1_MachineVolume_To_compute_MachineVolume(in *MachineVolume, out *compute.MachineVolume, s conversion.Scope) error {
+	*out = *(*compute.MachineVolume)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_MachineVolume_To_compute_MachineVolume is an autogenerated conversion function.
+func Convert_v1alpha1_MachineVolume_To_compute_MachineVolume(in *MachineVolume, out *compute.MachineVolume, s conversion.Scope) error {
+	return autoConvert_v1alpha1_MachineVolume_To_compute_MachineVolume(in, out, s)
+}
+
+func autoConvert_compute_MachineVolume_To_v1alpha1_MachineVolume(in *compute.MachineVolume, out *MachineVolume, s conversion.Scope) error {
+	*out = *(*MachineVolume)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_MachineVolume_To_v1alpha1_MachineVolume is an autogenerated conversion function.
+func Convert_compute_MachineVolume_To_v1alpha1_MachineVolume(in *compute.MachineVolume, out *MachineVolume, s conversion.Scope) error {
+	return autoConvert_compute_MachineVolume_To_v1alpha1_MachineVolume(in, out, s)
+}
+
+func autoConvert_v1alpha1_NetworkAttachmentSource_To_compute_NetworkAttachmentSource(in *NetworkAttachmentSource, out *compute.NetworkAttachmentSource, s conversion.Scope) error {
+	*out = *(*compute.NetworkAttachmentSource)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_NetworkAttachmentSource_To_compute_NetworkAttachmentSource is an autogenerated conversion function.
+func Convert_v1alpha1_NetworkAttachmentSource_To_compute_NetworkAttachmentSource(in *NetworkAttachmentSource, out *compute.NetworkAttachmentSource, s conversion.Scope) error {
+	return autoConvert_v1alpha1_NetworkAttachmentSource_To_compute_NetworkAttachmentSource(in, out, s)
+}
+
+func autoConvert_compute_NetworkAttachmentSource_To_v1alpha1_NetworkAttachmentSource(in *compute.NetworkAttachmentSource, out *NetworkAttachmentSource, s conversion.Scope) error {
+	*out = *(*NetworkAttachmentSource)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_NetworkAttachmentSource_To_v1alpha1_NetworkAttachmentSource is an autogenerated conversion function.
+func Convert_compute_NetworkAttachmentSource_To_v1alpha1_NetworkAttachmentSource(in *compute.NetworkAttachmentSource, out *NetworkAttachmentSource, s conversion.Scope) error {
+	return autoConvert_compute_NetworkAttachmentSource_To_v1alpha1_NetworkAttachmentSource(in, out, s)
+}
+
+func autoConvert_v1alpha1_TypedObjectReference_To_compute_TypedObjectReference(in *TypedObjectReference, out *compute.TypedObjectReference, s conversion.Scope) error {
+	*out = *(*compute.TypedObjectReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_TypedObjectReference_To_compute_TypedObjectReference is an autogenerated conversion function.
+func Convert_v1alpha1_TypedObjectReference_To_compute_TypedObjectReference(in *TypedObjectReference, out *compute.TypedObjectReference, s conversion.Scope) error {
+	return autoConvert_v1alpha1_TypedObjectReference_To_compute_TypedObjectReference(in, out, s)
+}
+
+func autoConvert_compute_TypedObjectReference_To_v1alpha1_TypedObjectReference(in *compute.TypedObjectReference, out *TypedObjectReference, s conversion.Scope) error {
+	*out = *(*TypedObjectReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_TypedObjectReference_To_v1alpha1_TypedObjectReference is an autogenerated conversion function.
+func Convert_compute_TypedObjectReference_To_v1alpha1_TypedObjectReference(in *compute.TypedObjectReference, out *TypedObjectReference, s conversion.Scope) error {
+	return autoConvert_compute_TypedObjectReference_To_v1alpha1_TypedObjectReference(in, out, s)
 }

@@ -4,7 +4,9 @@
 package v1alpha1
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
 type Power string
@@ -15,7 +17,66 @@ const (
 )
 
 type MachineSpec struct {
+	// +optional
 	Power Power `json:"power,omitempty" protobuf:"bytes,1,opt,name=power,casttype=Power"`
+	// Interfaces are the network interfaces; each is realized by a NetworkAttachment.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Interfaces []MachineInterface `json:"interfaces,omitempty"`
+	// Volumes are the disks; each volumeRef volume is realized by a VolumeAttachment.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Volumes []MachineVolume `json:"volumes,omitempty"`
+}
+
+// MachineInterface is one network interface of a Machine.
+type MachineInterface struct {
+	Name       string                  `json:"name"`
+	Attachment NetworkAttachmentSource `json:"attachment"`
+}
+
+// NetworkAttachmentSource selects the network provider and what it attaches.
+// Core copies it verbatim into the NetworkAttachment and never interprets
+// Ref or Parameters.
+type NetworkAttachmentSource struct {
+	// ClassName names the NetworkAttachmentClass, which selects the provider.
+	ClassName string `json:"className"`
+	// Ref points at a user-owned provider object in the Machine's namespace.
+	// +optional
+	Ref *TypedObjectReference `json:"ref,omitempty"`
+	// Parameters is opaque provider input for ephemeral attachments.
+	// +optional
+	Parameters *runtime.RawExtension `json:"parameters,omitempty"`
+}
+
+// TypedObjectReference references an object of any group in the same namespace.
+type TypedObjectReference struct {
+	// +optional
+	APIGroup string `json:"apiGroup,omitempty"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+}
+
+// MachineVolume is one disk of a Machine. Exactly one source is set.
+type MachineVolume struct {
+	Name string `json:"name"`
+	// +optional
+	VolumeRef *LocalObjectReference `json:"volumeRef,omitempty"`
+	// +optional
+	EmptyDisk *EmptyDiskSource `json:"emptyDisk,omitempty"`
+}
+
+// LocalObjectReference references an object by name in the same namespace.
+type LocalObjectReference struct {
+	Name string `json:"name"`
+}
+
+// EmptyDiskSource is host-local scratch space that lives as long as the instance.
+type EmptyDiskSource struct {
+	// +optional
+	Size *resource.Quantity `json:"size,omitempty"`
 }
 
 type MachineState string
@@ -26,7 +87,11 @@ const (
 )
 
 type MachineStatus struct {
+	// +optional
 	State MachineState `json:"state,omitempty" protobuf:"bytes,1,opt,name=state,casttype=MachineState"`
+	// Epoch is the current realization epoch; 0 means not yet expanded.
+	// +optional
+	Epoch int64 `json:"epoch,omitempty"`
 }
 
 // +genclient

@@ -13,6 +13,8 @@ import (
 // with apply.
 type MachineStatusApplyConfiguration struct {
 	State *computev1alpha1.MachineState `json:"state,omitempty"`
+	// Epoch is the current realization epoch; 0 means not yet expanded.
+	Epoch *int64 `json:"epoch,omitempty"`
 }
 
 // MachineStatusApplyConfiguration constructs a declarative configuration of the MachineStatus type for use with
@@ -26,5 +28,13 @@ func MachineStatus() *MachineStatusApplyConfiguration {
 // If called multiple times, the State field is set to the value of the last call.
 func (b *MachineStatusApplyConfiguration) WithState(value computev1alpha1.MachineState) *MachineStatusApplyConfiguration {
 	b.State = &value
+	return b
+}
+
+// WithEpoch sets the Epoch field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Epoch field is set to the value of the last call.
+func (b *MachineStatusApplyConfiguration) WithEpoch(value int64) *MachineStatusApplyConfiguration {
+	b.Epoch = &value
 	return b
 }

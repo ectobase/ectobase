@@ -13,6 +13,10 @@ import (
 // with apply.
 type MachineSpecApplyConfiguration struct {
 	Power *computev1alpha1.Power `json:"power,omitempty"`
+	// Interfaces are the network interfaces; each is realized by a NetworkAttachment.
+	Interfaces []MachineInterfaceApplyConfiguration `json:"interfaces,omitempty"`
+	// Volumes are the disks; each volumeRef volume is realized by a VolumeAttachment.
+	Volumes []MachineVolumeApplyConfiguration `json:"volumes,omitempty"`
 }
 
 // MachineSpecApplyConfiguration constructs a declarative configuration of the MachineSpec type for use with
@@ -26,5 +30,31 @@ func MachineSpec() *MachineSpecApplyConfiguration {
 // If called multiple times, the Power field is set to the value of the last call.
 func (b *MachineSpecApplyConfiguration) WithPower(value computev1alpha1.Power) *MachineSpecApplyConfiguration {
 	b.Power = &value
+	return b
+}
+
+// WithInterfaces adds the given value to the Interfaces field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Interfaces field.
+func (b *MachineSpecApplyConfiguration) WithInterfaces(values ...*MachineInterfaceApplyConfiguration) *MachineSpecApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithInterfaces")
+		}
+		b.Interfaces = append(b.Interfaces, *values[i])
+	}
+	return b
+}
+
+// WithVolumes adds the given value to the Volumes field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Volumes field.
+func (b *MachineSpecApplyConfiguration) WithVolumes(values ...*MachineVolumeApplyConfiguration) *MachineSpecApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithVolumes")
+		}
+		b.Volumes = append(b.Volumes, *values[i])
+	}
 	return b
 }
