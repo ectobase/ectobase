@@ -352,13 +352,18 @@ func TestEveryERICallHasADeadline(t *testing.T) {
 		if err := h.r.eps.stalled(time.Now(), time.Hour); err != nil {
 			t.Fatalf("after %d timed-out calls the endpoints are stalled already: %v", i, err)
 		}
-		start := time.Now()
-		_, err := h.reconcile(t)
-		if status.Code(err) != codes.DeadlineExceeded {
-			t.Fatalf("reconcile: %v, want DeadlineExceeded", err)
-		}
-		if took := time.Since(start); took > 5*time.Second {
-			t.Fatalf("a hanging Attach held the reconcile for %v", took)
+		done := make(chan error, 1)
+		go func() {
+			_, err := h.reconcile(t)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if status.Code(err) != codes.DeadlineExceeded {
+				t.Fatalf("reconcile: %v, want DeadlineExceeded", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("a hanging Attach held the reconcile for more than 5s")
 		}
 	}
 	if err := h.r.eps.stalled(time.Now(), time.Hour); err == nil {
