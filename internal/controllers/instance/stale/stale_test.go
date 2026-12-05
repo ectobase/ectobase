@@ -247,4 +247,34 @@ var _ = Describe("instance controller under a stale cache", func() {
 		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(other.UID)))
 		Expect(getVolume("data").Status.AttachmentEpoch).To(Equal(int64(1)))
 	})
+
+	It("takes no epoch while a network grant of an earlier incarnation holds its name", func() {
+		newVolume("data")
+		newMachine("web", "data", "eth0")
+		foreign := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.eth0", Labels: map[string]string{
+				runtimev1alpha1.LabelMachineUID: "earlier-incarnation",
+				runtimev1alpha1.LabelMachine:    "web",
+			}},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{
+				ClassName: "evpn", InstanceName: "web.e1", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			},
+		}
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+
+		r := &instance.Reconciler{Client: k8sClient, APIReader: k8sClient}
+		for range 3 {
+			res, err := reconcile(r, "web")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+		}
+		Expect(getVolume("data").Status.AttachmentEpoch).To(BeZero(), "no pass burns an epoch")
+
+		By("attaching under the first epoch once the grant is gone")
+		Expect(k8sClient.Delete(ctx, foreign)).To(Succeed())
+		settle("web")
+		va, err := getGrant("web.e1.root")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(va.Spec.Epoch).To(Equal(int64(1)))
+	})
 })

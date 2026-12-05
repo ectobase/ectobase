@@ -82,6 +82,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("applying machine instance: %w", err)
 	}
 
+	// A network grant of an earlier incarnation stops the pass before any
+	// volume epoch is taken: an epoch taken for a pass that applies no
+	// attachment would be a gap, one per retry.
+	for _, iface := range m.Spec.Interfaces {
+		name := GrantName(m, epoch, iface.Name)
+		if foreign, err := r.belongsToOther(ctx, &runtimev1alpha1.NetworkAttachment{}, client.ObjectKey{Namespace: m.Namespace, Name: name}, m.UID); err != nil {
+			return ctrl.Result{}, err
+		} else if foreign {
+			ctrl.LoggerFrom(ctx).Info("grant belongs to an earlier incarnation of this Machine; waiting for its removal", "grant", name)
+			return ctrl.Result{RequeueAfter: foreignRetry}, nil
+		}
+	}
+
 	volumes, err := r.volumeGrants(ctx, m, epoch)
 	if errors.Is(err, errEpochRace) {
 		return ctrl.Result{RequeueAfter: epochRetry}, nil
@@ -94,12 +107,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	nets, vols := ExpandGrants(m, epoch, *inst.UID, volumes.grants)
 	keepNets, keepVols := sets.New[string](), sets.New[string]()
 	for _, na := range nets {
-		if foreign, err := r.belongsToOther(ctx, &runtimev1alpha1.NetworkAttachment{}, client.ObjectKey{Namespace: m.Namespace, Name: *na.Name}, m.UID); err != nil {
-			return ctrl.Result{}, err
-		} else if foreign {
-			ctrl.LoggerFrom(ctx).Info("grant belongs to an earlier incarnation of this Machine; waiting for its removal", "grant", *na.Name)
-			return ctrl.Result{RequeueAfter: foreignRetry}, nil
-		}
 		if err := r.Apply(ctx, na, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 			return ctrl.Result{}, fmt.Errorf("applying network attachment %s: %w", *na.Name, err)
 		}
