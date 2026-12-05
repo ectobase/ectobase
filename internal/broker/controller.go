@@ -141,6 +141,13 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 
 	keepNets, keepVols := sets.New[string](), sets.New[string]()
 	for _, na := range grants.Network {
+		keepNets.Insert(na.Name)
+		if stale, err := r.replaceStaleGrant(ctx, na, &runtimev1alpha1.NetworkAttachment{}); err != nil || stale {
+			if err != nil {
+				return err
+			}
+			continue
+		}
 		obj, status, err := NetworkAttachmentReplica(na, replicaUID)
 		if err != nil {
 			return err
@@ -148,9 +155,15 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 		if err := r.applyNetworkGrant(ctx, obj, status); err != nil {
 			return fmt.Errorf("delivering network attachment %s: %w", na.Name, err)
 		}
-		keepNets.Insert(na.Name)
 	}
 	for _, va := range grants.Volume {
+		keepVols.Insert(va.Name)
+		if stale, err := r.replaceStaleGrant(ctx, va, &runtimev1alpha1.VolumeAttachment{}); err != nil || stale {
+			if err != nil {
+				return err
+			}
+			continue
+		}
 		obj, status, err := VolumeAttachmentReplica(va, replicaUID)
 		if err != nil {
 			return err
@@ -158,13 +171,38 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 		if err := r.applyVolumeGrant(ctx, obj, status); err != nil {
 			return fmt.Errorf("delivering volume attachment %s: %w", va.Name, err)
 		}
-		keepVols.Insert(va.Name)
 	}
 	if err := r.pruneGrants(ctx, inst.Namespace, inst.Name, keepNets, keepVols, r.pruneUnwanted); err != nil {
 		return err
 	}
 
 	return r.setStatus(ctx, inst, copied)
+}
+
+// replaceStaleGrant reads the pool copy of the central grant original into
+// copied, and reports whether it is the copy of an earlier incarnation: its
+// central-uid label is not the original's UID. Such a copy is never adopted,
+// as an instance's copy is not: applying onto it would relabel a copy the
+// poollet may still hold by its finalizer, attached under the old id. It is
+// deleted instead (guarded by its UID), and nothing is applied while it
+// exists. Its deletion, once its finalizers are gone, re-enqueues the
+// instance, and the next sync delivers the new incarnation.
+func (r *Reconciler) replaceStaleGrant(ctx context.Context, original, copied client.Object) (bool, error) {
+	if err := r.Pool.Get(ctx, client.ObjectKeyFromObject(original), copied); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("reading the copy of %s: %w", original.GetName(), err)
+	}
+	if copied.GetLabels()[runtimev1alpha1.LabelCentralUID] == string(original.GetUID()) {
+		return false, nil
+	}
+	if copied.GetDeletionTimestamp().IsZero() {
+		if err := deleteExact(ctx, r.Pool, copied); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // applyNetworkGrant applies a NetworkAttachment copy, then its status. The

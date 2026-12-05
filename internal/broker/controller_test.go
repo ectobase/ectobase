@@ -192,6 +192,63 @@ var _ = Describe("broker", func() {
 		}).WithTimeout(30 * time.Second).Should(Succeed())
 	})
 
+	DescribeTable("never adopts the held copy of a grant's earlier incarnation, and delivers the new one once it is gone",
+		func(name string, newObj func() client.Object) {
+			newMachine("web", servedPool)
+			copied := newObj()
+			Eventually(pool.Get).WithArguments(ctx, key(name), copied).Should(Succeed())
+			oldUID := copied.GetLabels()[runtimev1alpha1.LabelCentralUID]
+			Expect(oldUID).NotTo(BeEmpty())
+
+			By("holding the copy with a finalizer, as the poollet does")
+			const hold = "broker-test/hold"
+			Eventually(func(g Gomega) {
+				g.Expect(pool.Get(ctx, key(name), copied)).To(Succeed())
+				copied.SetFinalizers(append(copied.GetFinalizers(), hold))
+				g.Expect(pool.Update(ctx, copied)).To(Succeed())
+			}).Should(Succeed())
+
+			By("deleting the central grant, which the instance controller re-creates under the same name")
+			original := newObj()
+			Expect(central.Get(ctx, key(name), original)).To(Succeed())
+			Expect(central.Delete(ctx, original)).To(Succeed())
+			Eventually(func(g Gomega) {
+				fresh := newObj()
+				g.Expect(central.Get(ctx, key(name), fresh)).To(Succeed())
+				g.Expect(string(fresh.GetUID())).NotTo(Equal(oldUID))
+			}).Should(Succeed())
+
+			By("deleting the old copy, and keeping its label while the finalizer holds it")
+			Eventually(func(g Gomega) {
+				g.Expect(pool.Get(ctx, key(name), copied)).To(Succeed())
+				g.Expect(copied.GetDeletionTimestamp()).NotTo(BeNil())
+			}).Should(Succeed())
+			Consistently(func(g Gomega) {
+				got := newObj()
+				g.Expect(pool.Get(ctx, key(name), got)).To(Succeed())
+				g.Expect(got.GetUID()).To(Equal(copied.GetUID()))
+				g.Expect(got.GetLabels()).To(HaveKeyWithValue(runtimev1alpha1.LabelCentralUID, oldUID))
+			}).WithTimeout(3 * time.Second).Should(Succeed())
+
+			By("releasing the old copy, after which the new incarnation is delivered")
+			Eventually(func(g Gomega) {
+				g.Expect(pool.Get(ctx, key(name), copied)).To(Succeed())
+				copied.SetFinalizers(nil)
+				g.Expect(pool.Update(ctx, copied)).To(Succeed())
+			}).Should(Succeed())
+			Eventually(func(g Gomega) {
+				fresh, got := newObj(), newObj()
+				g.Expect(central.Get(ctx, key(name), fresh)).To(Succeed())
+				g.Expect(pool.Get(ctx, key(name), got)).To(Succeed())
+				g.Expect(got.GetUID()).NotTo(Equal(copied.GetUID()))
+				g.Expect(got.GetDeletionTimestamp()).To(BeNil())
+				g.Expect(got.GetLabels()).To(HaveKeyWithValue(runtimev1alpha1.LabelCentralUID, string(fresh.GetUID())))
+			}).Should(Succeed())
+		},
+		Entry("NetworkAttachment", "web.e1.eth0", func() client.Object { return &runtimev1alpha1.NetworkAttachment{} }),
+		Entry("VolumeAttachment", "web.e1.root", func() client.Object { return &runtimev1alpha1.VolumeAttachment{} }),
+	)
+
 	It("re-creates a copy deleted in the pool cluster", func() {
 		newMachine("web", servedPool)
 		replica := &runtimev1alpha1.MachineInstance{}
