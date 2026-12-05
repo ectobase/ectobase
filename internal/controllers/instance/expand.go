@@ -94,7 +94,8 @@ func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alph
 // VolumeAttachment's spec.epoch is the volume's epoch from that entry. Its
 // runtime.ectobase.dev/epoch label stays the Machine's, so prune finds it.
 // It also carries the Volume's UID and, once the Volume is placed, its
-// VolumePool, by which the pool's volumepoollet selects it.
+// VolumePool, by which the pool's volumepoollet selects it. An entry with a
+// UID keeps an existing attachment, and its apply is guarded by that UID.
 func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
 	instance := InstanceName(m, epoch)
 	owner := controllerRef(runtimev1alpha1.SchemeGroupVersion.String(), "MachineInstance", instance, instanceUID)
@@ -142,10 +143,14 @@ func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID
 		if g.Pool != "" {
 			labels[storagev1alpha1.LabelVolumePool] = g.Pool
 		}
-		vols = append(vols, runtimeac.VolumeAttachment(GrantName(m, epoch, vol.Name), m.Namespace).
+		va := runtimeac.VolumeAttachment(GrantName(m, epoch, vol.Name), m.Namespace).
 			WithLabels(labels).
 			WithOwnerReferences(owner).
-			WithSpec(spec))
+			WithSpec(spec)
+		if g.UID != "" {
+			va.WithUID(g.UID)
+		}
+		vols = append(vols, va)
 	}
 
 	return nets, vols

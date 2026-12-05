@@ -113,6 +113,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{RequeueAfter: foreignRetry}, nil
 		}
 		if err := r.Apply(ctx, va, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+			if va.UID != nil && (apierrors.IsConflict(err) || apierrors.IsNotFound(err)) {
+				// The attachment the cache showed is gone; the cache catching
+				// up gives its volume a new one, under the next epoch.
+				return ctrl.Result{RequeueAfter: epochRetry}, nil
+			}
 			return ctrl.Result{}, fmt.Errorf("applying volume attachment %s: %w", *va.Name, err)
 		}
 		keepVols.Insert(*va.Name)
@@ -146,9 +151,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{}, nil
 }
 
-// lookup gets the object named key into obj and reports whether it exists.
+// lookup gets the object named key into obj from the cache and reports
+// whether it exists.
 func (r *Reconciler) lookup(ctx context.Context, obj client.Object, key client.ObjectKey) (bool, error) {
-	if err := r.Get(ctx, key, obj); err != nil {
+	return lookupIn(ctx, r.Client, obj, key)
+}
+
+// lookupIn gets the object named key into obj from reader and reports
+// whether it exists.
+func lookupIn(ctx context.Context, reader client.Reader, obj client.Object, key client.ObjectKey) (bool, error) {
+	if err := reader.Get(ctx, key, obj); err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
 		}

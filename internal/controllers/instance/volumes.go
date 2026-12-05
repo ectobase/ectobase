@@ -19,6 +19,11 @@ import (
 // VolumeGrant is what the VolumeAttachment of one machine volume carries at
 // the current epoch.
 type VolumeGrant struct {
+	// UID is the UID of the existing attachment this grant keeps, or empty
+	// for a new attachment. The apply of an existing one is guarded by it:
+	// re-creating an attachment the cache still shows, but which is gone,
+	// would reuse its epoch.
+	UID types.UID
 	// Epoch is the attachment's epoch, taken from the Volume's counter: the
 	// volume's epoch, not the Machine's (ERI spec §7.2).
 	Epoch int64

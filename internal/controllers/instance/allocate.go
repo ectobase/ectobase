@@ -59,6 +59,14 @@ func (r *Reconciler) volumeGrants(ctx context.Context, m *computev1alpha1.Machin
 		if err != nil {
 			return out, err
 		}
+		if !found {
+			// The cache may not show an attachment created moments ago. A
+			// new epoch would be applied onto it, so the apiserver decides
+			// whether there is one before an epoch is taken.
+			if found, err = lookupIn(ctx, r.APIReader, va, client.ObjectKey{Namespace: m.Namespace, Name: name}); err != nil {
+				return out, err
+			}
+		}
 		switch {
 		case found && !ownedBy(va, m.UID):
 			out.foreign = true
@@ -71,6 +79,7 @@ func (r *Reconciler) volumeGrants(ctx context.Context, m *computev1alpha1.Machin
 			continue
 		case found:
 			g := VolumeGrant{
+				UID:       va.UID,
 				Epoch:     va.Spec.Epoch,
 				VolumeUID: types.UID(va.Labels[storagev1alpha1.LabelVolumeUID]),
 				Pool:      va.Labels[storagev1alpha1.LabelVolumePool],

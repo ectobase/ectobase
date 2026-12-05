@@ -1,0 +1,250 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package stale_test
+
+import (
+	"context"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("instance controller under a stale cache", func() {
+	ctx := context.Background()
+	var ns *corev1.Namespace
+
+	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+
+	newVolume := func(name string) *storagev1alpha1.Volume {
+		vol := &storagev1alpha1.Volume{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			Spec: storagev1alpha1.VolumeSpec{
+				VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"},
+				Size:           resource.MustParse("1Gi"),
+			},
+		}
+		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
+		return vol
+	}
+
+	// newMachine creates a Machine of class small whose volume "root" names
+	// the given Volume, plus the given interfaces.
+	newMachine := func(name, volume string, interfaces ...string) *computev1alpha1.Machine {
+		m := &computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			Spec: computev1alpha1.MachineSpec{
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+				Volumes: []computev1alpha1.MachineVolume{
+					{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: volume}},
+				},
+			},
+		}
+		for _, iface := range interfaces {
+			m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{
+				Name: iface, Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"},
+			})
+		}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		return m
+	}
+
+	reconcile := func(r *instance.Reconciler, machine string) (ctrl.Result, error) {
+		return r.Reconcile(ctx, ctrl.Request{NamespacedName: key(machine)})
+	}
+	// settle reconciles machine with a reader that is current.
+	settle := func(machine string) {
+		_, err := reconcile(&instance.Reconciler{Client: k8sClient, APIReader: k8sClient}, machine)
+		Expect(err).NotTo(HaveOccurred())
+	}
+
+	getVolume := func(name string) *storagev1alpha1.Volume {
+		vol := &storagev1alpha1.Volume{}
+		Expect(k8sClient.Get(ctx, key(name), vol)).To(Succeed())
+		return vol
+	}
+	getGrant := func(name string) (*runtimev1alpha1.VolumeAttachment, error) {
+		va := &runtimev1alpha1.VolumeAttachment{}
+		return va, k8sClient.Get(ctx, key(name), va)
+	}
+	setCounter := func(volume string, epoch int64) {
+		counter := storageac.Volume(volume, ns.Name).WithStatus(storageac.VolumeStatus().WithAttachmentEpoch(epoch))
+		Expect(k8sClient.Status().Apply(ctx, counter, client.FieldOwner(instance.FieldManager), client.ForceOwnership)).To(Succeed())
+	}
+	volumesReady := func(machine string) *metav1.Condition {
+		m := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, key(machine), m)).To(Succeed())
+		c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionVolumesReady)
+		Expect(c).NotTo(BeNil())
+		return c
+	}
+
+	BeforeEach(func() {
+		class := &computev1alpha1.MachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "small"},
+			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
+			}},
+		}
+		if err := k8sClient.Create(ctx, class); err != nil && !apierrors.IsAlreadyExists(err) {
+			Expect(err).NotTo(HaveOccurred())
+		}
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "instance-stale-"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, ns)
+	})
+
+	It("keeps the epoch of an attachment the cache does not show yet", func() {
+		newVolume("data")
+		newMachine("web", "data")
+		settle("web")
+		va, err := getGrant("web.e1.root")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(va.Spec.Epoch).To(Equal(int64(1)))
+
+		reader := newStaleClient(k8sClient)
+		reader.HideVolumeAttachments()
+		_, err = reconcile(&instance.Reconciler{Client: reader, APIReader: k8sClient}, "web")
+		Expect(err).NotTo(HaveOccurred())
+
+		got, err := getGrant("web.e1.root")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.UID).To(Equal(va.UID))
+		Expect(got.Spec.Epoch).To(Equal(int64(1)), "the attachment keeps its epoch")
+		Expect(getVolume("data").Status.AttachmentEpoch).To(Equal(int64(1)), "no epoch was taken for it")
+		Expect(volumesReady("web").Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("does not re-create, under its old epoch, an attachment deleted while the cache still shows it", func() {
+		newVolume("data")
+		newMachine("web", "data")
+		settle("web")
+		va, err := getGrant("web.e1.root")
+		Expect(err).NotTo(HaveOccurred())
+
+		reader := newStaleClient(k8sClient)
+		reader.Freeze(va)
+		Expect(k8sClient.Delete(ctx, va)).To(Succeed())
+
+		res, err := reconcile(&instance.Reconciler{Client: reader, APIReader: k8sClient}, "web")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+		_, err = getGrant("web.e1.root")
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
+
+		By("re-creating it under the next epoch once the cache catches up")
+		settle("web")
+		got, err := getGrant("web.e1.root")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.Spec.Epoch).To(Equal(int64(2)))
+	})
+
+	It("takes the next epoch from the Volume as the apiserver has it, not as the cache does", func() {
+		vol := newVolume("data")
+		reader := newStaleClient(k8sClient)
+		reader.Freeze(vol)
+		setCounter("data", 3)
+		newMachine("web", "data")
+
+		_, err := reconcile(&instance.Reconciler{Client: reader, APIReader: k8sClient}, "web")
+		Expect(err).NotTo(HaveOccurred())
+		va, err := getGrant("web.e1.root")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(va.Spec.Epoch).To(Equal(int64(4)))
+		Expect(getVolume("data").Status.AttachmentEpoch).To(Equal(int64(4)))
+	})
+
+	It("requeues, taking no epoch, when the Volume changed after it was read", func() {
+		vol := newVolume("data")
+		reader := newStaleClient(k8sClient)
+		reader.Freeze(vol)
+		setCounter("data", 3)
+		newMachine("web", "data")
+
+		res, err := reconcile(&instance.Reconciler{Client: k8sClient, APIReader: reader}, "web")
+		Expect(err).NotTo(HaveOccurred(), "a conflict on the counter is a requeue, not an error")
+		Expect(res.RequeueAfter).To(Equal(time.Second))
+		Expect(getVolume("data").Status.AttachmentEpoch).To(Equal(int64(3)), "the counter is guarded by the resourceVersion read")
+		_, err = getGrant("web.e1.root")
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
+	})
+
+	It("finds the holder of a Volume past a cache that does not show its attachment", func() {
+		newVolume("data")
+		newMachine("db", "data")
+		settle("db")
+		_, err := getGrant("db.e1.root")
+		Expect(err).NotTo(HaveOccurred())
+
+		newMachine("web", "data")
+		reader := newStaleClient(k8sClient)
+		reader.HideVolumeAttachments()
+		_, err = reconcile(&instance.Reconciler{Client: reader, APIReader: k8sClient}, "web")
+		Expect(err).NotTo(HaveOccurred())
+
+		_, err = getGrant("web.e1.root")
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
+		c := volumesReady("web")
+		Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeInUse))
+		Expect(c.Message).To(ContainSubstring("Machine db"))
+		Expect(getVolume("data").Status.AttachmentEpoch).To(Equal(int64(1)))
+	})
+
+	It("treats a terminating Volume as missing", func() {
+		vol := newVolume("data")
+		vol.Finalizers = []string{"test.ectobase.dev/hold"}
+		Expect(k8sClient.Update(ctx, vol)).To(Succeed())
+		DeferCleanup(func() {
+			vol := getVolume("data")
+			vol.Finalizers = nil
+			Expect(k8sClient.Update(ctx, vol)).To(Succeed())
+		})
+		Expect(k8sClient.Delete(ctx, vol)).To(Succeed())
+		newMachine("web", "data")
+
+		settle("web")
+		_, err := getGrant("web.e1.root")
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
+		Expect(volumesReady("web").Reason).To(Equal(computev1alpha1.ReasonVolumeNotFound))
+		Expect(getVolume("data").Status.AttachmentEpoch).To(BeZero())
+	})
+
+	It("releases an attachment of another Volume before attaching the one the Machine now names", func() {
+		newVolume("data")
+		other := newVolume("other")
+		m := newMachine("web", "data")
+		settle("web")
+
+		Expect(k8sClient.Get(ctx, key("web"), m)).To(Succeed())
+		m.Spec.Volumes[0].VolumeRef.Name = "other"
+		Expect(k8sClient.Update(ctx, m)).To(Succeed())
+
+		settle("web")
+		Expect(volumesReady("web").Reason).To(Equal(computev1alpha1.ReasonVolumeReleasing))
+		_, err := getGrant("web.e1.root")
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the attachment of the old Volume is pruned, got %v", err)
+
+		settle("web")
+		va, err := getGrant("web.e1.root")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(va.Spec.VolumeRef.Name).To(Equal("other"))
+		Expect(va.Spec.Epoch).To(Equal(int64(1)), "the first epoch of the other Volume")
+		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(other.UID)))
+		Expect(getVolume("data").Status.AttachmentEpoch).To(Equal(int64(1)))
+	})
+})
