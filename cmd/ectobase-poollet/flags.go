@@ -1,0 +1,74 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/labels"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/poollet"
+)
+
+// config is the parsed command line. Its poollet options lack the pool
+// cluster's config and the ERI connections, which main builds from
+// kubeconfig and the endpoints.
+type config struct {
+	kubeconfig     string
+	machineRuntime string
+	networkNode    string
+	options        poollet.Options
+	zap            zap.Options
+}
+
+func parseFlags(args []string) (*config, error) {
+	fs := flag.NewFlagSet("ectobase-poollet", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	c := &config{}
+	var cpu, memory, hostLabels string
+	fs.StringVar(&c.kubeconfig, "kubeconfig", "", "Kubeconfig of the pool cluster; empty uses the in-cluster config or $KUBECONFIG.")
+	fs.StringVar(&c.options.HostName, "host-name", "", "Name of this host's Host and Lease (required).")
+	fs.StringVar(&c.options.Pool, "pool", "", "Pool this host belongs to (required).")
+	fs.StringVar(&cpu, "cpu", "", "CPU the host offers to instances, e.g. 32 (required).")
+	fs.StringVar(&memory, "memory", "", "Memory the host offers to instances, e.g. 128Gi (required).")
+	fs.StringVar(&hostLabels, "host-labels", "", "Topology labels of the Host, as k=v,k2=v2.")
+	fs.StringVar(&c.machineRuntime, "machine-runtime-endpoint", "unix:///run/ectobase/machine-runtime.sock", "MachineRuntime ERI endpoint: unix:///abs/path or tcp://host:port.")
+	fs.StringVar(&c.networkNode, "network-node-endpoint", "", "NetworkNode ERI endpoint; required for instances with interfaces.")
+	fs.DurationVar(&c.options.ResyncInterval, "resync-interval", poollet.DefaultResyncInterval, "How often a bound instance's machine is observed.")
+	fs.DurationVar(&c.options.LeaseDuration, "lease-duration", poollet.DefaultLeaseDuration, "Duration of the Host's Lease; it is renewed every quarter of it.")
+	fs.StringVar(&c.options.LeaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the Host's Lease.")
+	fs.StringVar(&c.options.MetricsBindAddress, "metrics-bind-address", "0", "Address the metrics endpoint binds to; 0 disables it.")
+	c.zap.BindFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+
+	if c.options.HostName == "" || c.options.Pool == "" || cpu == "" || memory == "" {
+		return nil, errors.New("--host-name, --pool, --cpu and --memory are required")
+	}
+	cpuQ, err := resource.ParseQuantity(cpu)
+	if err != nil {
+		return nil, fmt.Errorf("--cpu: %w", err)
+	}
+	memQ, err := resource.ParseQuantity(memory)
+	if err != nil {
+		return nil, fmt.Errorf("--memory: %w", err)
+	}
+	c.options.Resources = corev1.ResourceList{corev1.ResourceCPU: cpuQ, corev1.ResourceMemory: memQ}
+	if hostLabels != "" {
+		set, err := labels.ConvertSelectorToLabelsMap(hostLabels)
+		if err != nil {
+			return nil, fmt.Errorf("--host-labels: %w", err)
+		}
+		c.options.Labels = set
+	}
+	return c, nil
+}

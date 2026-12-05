@@ -5,3 +5,4 @@ result
 /ectobase-controller-manager
 apiserver.local.config/
 /ectobase-broker
+/ectobase-poollet

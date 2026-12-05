@@ -1,0 +1,62 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/poollet"
+)
+
+func TestParseFlags(t *testing.T) {
+	c, err := parseFlags([]string{
+		"--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi",
+		"--host-labels=zone=a,rack=r1",
+		"--network-node-endpoint=unix:///run/ectobase/network-node.sock",
+		"--lease-duration=20s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := c.options
+	if o.HostName != "host-1" || o.Pool != "pool-a" {
+		t.Errorf("host %q pool %q", o.HostName, o.Pool)
+	}
+	if o.Resources.Cpu().String() != "32" || o.Resources.Memory().String() != "128Gi" {
+		t.Errorf("resources = %v", o.Resources)
+	}
+	if o.Labels["zone"] != "a" || o.Labels["rack"] != "r1" {
+		t.Errorf("labels = %v", o.Labels)
+	}
+	if o.LeaseDuration != 20*time.Second || o.ResyncInterval != poollet.DefaultResyncInterval {
+		t.Errorf("lease duration %v, resync %v", o.LeaseDuration, o.ResyncInterval)
+	}
+	if o.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace {
+		t.Errorf("lease namespace = %q", o.LeaseNamespace)
+	}
+	if c.machineRuntime != "unix:///run/ectobase/machine-runtime.sock" || c.networkNode != "unix:///run/ectobase/network-node.sock" {
+		t.Errorf("endpoints %q %q", c.machineRuntime, c.networkNode)
+	}
+}
+
+func TestParseFlagsRejects(t *testing.T) {
+	base := []string{"--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi"}
+	tests := map[string][]string{
+		"no host name":   {"--pool=pool-a", "--cpu=32", "--memory=128Gi"},
+		"no memory":      {"--host-name=host-1", "--pool=pool-a", "--cpu=32"},
+		"bad cpu":        append(base, "--cpu=lots"),
+		"bad host label": append(base, "--host-labels=zone"),
+		"unknown flag":   append(base, "--bogus"),
+	}
+	for name, args := range tests {
+		t.Run(name, func(t *testing.T) {
+			if _, err := parseFlags(args); err == nil || strings.TrimSpace(err.Error()) == "" {
+				t.Fatalf("parseFlags(%q) = %v, want an error", args, err)
+			}
+		})
+	}
+}

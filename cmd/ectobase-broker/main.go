@@ -8,24 +8,30 @@ import (
 	"os"
 	"strings"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/hostscheduler"
 )
 
 func main() {
 	var (
 		centralKubeconfig       string
 		pools                   string
+		leaseNamespace          string
 		metricsAddr             string
 		probeAddr               string
 		leaderElect             bool
@@ -33,6 +39,7 @@ func main() {
 	)
 	flag.StringVar(&centralKubeconfig, "central-kubeconfig", "", "Kubeconfig for the central cluster.")
 	flag.StringVar(&pools, "pools", "", "Comma-separated pools this broker serves.")
+	flag.StringVar(&leaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the hosts' Leases, which poollets renew.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
 	flag.BoolVar(&leaderElect, "leader-elect", false, "Enable leader election in the pool cluster.")
@@ -58,6 +65,7 @@ func main() {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(runtimev1alpha1.AddToScheme(scheme))
+	utilruntime.Must(computev1alpha1.AddToScheme(scheme))
 
 	centralCfg, err := clientcmd.BuildConfigFromFlags("", centralKubeconfig)
 	if err != nil {
@@ -72,6 +80,9 @@ func main() {
 		LeaderElection:          leaderElect,
 		LeaderElectionID:        "ectobase-broker.ectobase.dev",
 		LeaderElectionNamespace: leaderElectionNamespace,
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{leaseNamespace: {}}},
+		}},
 	})
 	if err != nil {
 		log.Error(err, "creating manager")
@@ -94,6 +105,22 @@ func main() {
 		Pools:         served,
 	}).SetupWithManager(mgr, central); err != nil {
 		log.Error(err, "setting up broker")
+		os.Exit(1)
+	}
+	if err := (&hostscheduler.Reconciler{
+		Client:         mgr.GetClient(),
+		LeaseNamespace: leaseNamespace,
+	}).SetupWithManager(mgr); err != nil {
+		log.Error(err, "setting up the host scheduler")
+		os.Exit(1)
+	}
+	if err := (&broker.CapacityReporter{
+		Central:        central.GetClient(),
+		Pool:           mgr.GetClient(),
+		Pools:          served,
+		LeaseNamespace: leaseNamespace,
+	}).SetupWithManager(mgr, central); err != nil {
+		log.Error(err, "setting up the capacity reporter")
 		os.Exit(1)
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
