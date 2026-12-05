@@ -11,9 +11,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/poollet"
@@ -192,6 +194,46 @@ var _ = Describe("grant reconciler", func() {
 			g.Expect(readyOf(g, va).Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(readyOf(g, vol).Status).To(Equal(metav1.ConditionTrue))
 		}).Should(Succeed())
+	})
+
+	It("keeps the phase and context of a grant superseded on a stale cache", func() {
+		b := newBackend()
+		ns := newNamespace()
+		By("making an Available Volume by hand: no volumepoollet runs, the specs drive its reconcilers")
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+		_, err := b.raw.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: string(vol.UID), SizeBytes: vol.Spec.Size.Value()})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(central.Status().Apply(ctx, storageac.Volume(vol.Name, ns).WithStatus(storageac.VolumeStatus().
+			WithPhase(storagev1alpha1.VolumePhaseAvailable)), client.FieldOwner("test-volumepoollet"), client.ForceOwnership)).To(Succeed())
+		va := newGrant(vol, "web.e1.root", 1, true)
+		asCreated := va.DeepCopy()
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(va)}
+
+		By("publishing the grant")
+		current := volumepoollet.NewGrantReconciler(staleCache(), b.pool, b.calls)
+		_, err = current.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(central.Get(ctx, req.NamespacedName, va)).To(Succeed())
+		Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
+		Expect(va.Status.Context).NotTo(BeEmpty())
+
+		By("letting a newer holder publish at epoch 9, then reconciling on a cache that shows the grant as created")
+		_, err = b.raw.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{
+			AttachmentId: "newer", VolumeId: string(vol.UID), Epoch: 9, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = volumepoollet.NewGrantReconciler(staleCache(asCreated), b.pool, b.calls).Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		By("reconciling once the cache caught up")
+		_, err = current.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		c := readyOf(Default, va)
+		Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonSuperseded))
+		Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady), "a status write from the stale cache would regress the phase")
+		conn, err := poollet.VolumeConnection(va)
+		Expect(err).NotTo(HaveOccurred(), "a status write from the stale cache would drop the context")
+		Expect(conn.GetDriver()).To(Equal("fake"))
 	})
 
 	It("lets a Volume go once its last grant is unpublished", func() {

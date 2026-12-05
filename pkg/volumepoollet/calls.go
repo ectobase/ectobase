@@ -29,19 +29,24 @@ import (
 // backend's endpoint is not ready.
 const endpointsRetry = time.Second
 
-// errGone stops a reconcile that found its Volume or grant gone (deleted, or
-// re-created under its name with another UID) while adding the finalizer to
-// it: the reconcile read a stale cache. Nothing may be created or published
-// then: without the finalizer nothing would release it. The cache catching
-// up enqueues the name again, and the next reconcile sees what is there now.
-var errGone = errors.New("the object is gone")
+// errStale stops a reconcile that acted on a stale cache: an apply found its
+// object gone (deleted, or re-created under its name with another UID), or
+// changed since it was read. Nothing more is done in that pass:
+//   - nothing may be created or published on an object the finalizer could
+//     not be added to: nothing would release it
+//   - a status computed from a stale object would regress what it shows,
+//     or drop what the volumepoollet wrote since
+//
+// The cache catching up enqueues the name again, and the next reconcile sees
+// what is there now.
+var errStale = errors.New("the cache is stale")
 
-// ignoreErrGone ends a reconcile stopped by errGone without an error.
-func ignoreErrGone(err error) error {
-	if errors.Is(err, errGone) {
-		return nil
+// endStale ends a reconcile stopped by errStale without an error.
+func endStale(res ctrl.Result, err error) (ctrl.Result, error) {
+	if errors.Is(err, errStale) {
+		return ctrl.Result{}, nil
 	}
-	return err
+	return res, err
 }
 
 // isGone reports whether an apply guarded by a UID failed because its object
@@ -72,12 +77,24 @@ func isGone(err error) bool {
 	}
 }
 
-// ignoreGone drops the errors of an apply whose object is gone.
-func ignoreGone(err error) error {
-	if isGone(err) {
-		return nil
+// optimisticLockMsg is the apiserver's message for a write guarded by a
+// resourceVersion that is no longer the object's.
+const optimisticLockMsg = "the object has been modified"
+
+// isStale reports whether an apply guarded by a resourceVersion failed
+// because the object changed since it was read: 409 Conflict, "the object
+// has been modified".
+func isStale(err error) bool {
+	return apierrors.IsConflict(err) && strings.Contains(err.Error(), optimisticLockMsg)
+}
+
+// statusApplyError is the error of a failed status apply: one wrapping
+// errStale when its object is gone or changed since it was read.
+func statusApplyError(what string, err error) error {
+	if isGone(err) || isStale(err) {
+		return fmt.Errorf("writing %s: %w: %w", what, errStale, err)
 	}
-	return err
+	return fmt.Errorf("writing %s: %w", what, err)
 }
 
 // ignoreERINotFound treats an ERI NotFound as done, as deletes and releases do.
@@ -98,14 +115,19 @@ func eriCall[Req, Resp any](ctx context.Context, timeout time.Duration, call fun
 }
 
 // setFinalizer adds (want) or drops the volumepoollet's finalizer on a Volume
-// or a VolumeAttachment, by a server-side apply guarded by the object's UID.
-// The finalizer is the only metadata field the volumepoollet applies on
-// them, so dropping it is applying none. Dropping the last finalizer of an
-// object being deleted completes its deletion.
+// or a VolumeAttachment, by a server-side apply guarded by the object's UID
+// and resourceVersion. The finalizer is the only metadata field the
+// volumepoollet applies on them, so dropping it is applying none. Dropping
+// the last finalizer of an object being deleted completes its deletion.
 //
-// Adding it to an object that is gone returns an error wrapping errGone, so
-// the caller creates or publishes nothing. Dropping it from one that is
-// gone is done.
+// Adding it to an object that is gone or changed since obj was read returns
+// an error wrapping errStale, so the caller creates or publishes nothing.
+// Dropping it from one that is gone is done; from one that changed, it
+// returns an error wrapping errStale too, and the next pass drops it.
+//
+// On success obj records the finalizer, and the resourceVersion the apply
+// answered with: the guard held, so obj is still current, and it guards the
+// next apply of the same pass.
 func setFinalizer(ctx context.Context, c client.Client, obj client.Object, want bool) error {
 	if controllerutil.ContainsFinalizer(obj, storagev1alpha1.FinalizerVolumePoollet) == want {
 		return nil
@@ -114,21 +136,38 @@ func setFinalizer(ctx context.Context, c client.Client, obj client.Object, want 
 	if want {
 		finalizers = []string{storagev1alpha1.FinalizerVolumePoollet}
 	}
-	var apply runtime.ApplyConfiguration
+	var (
+		apply runtime.ApplyConfiguration
+		// rv is the resourceVersion the apply answers with.
+		rv func() *string
+	)
 	switch o := obj.(type) {
 	case *storagev1alpha1.Volume:
-		apply = storageac.Volume(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizers...)
+		ac := storageac.Volume(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizers...)
+		if o.ResourceVersion != "" {
+			ac.WithResourceVersion(o.ResourceVersion)
+		}
+		apply, rv = ac, func() *string { return ac.ResourceVersion }
 	case *runtimev1alpha1.VolumeAttachment:
-		apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizers...)
+		ac := runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizers...)
+		if o.ResourceVersion != "" {
+			ac.WithResourceVersion(o.ResourceVersion)
+		}
+		apply, rv = ac, func() *string { return ac.ResourceVersion }
 	default:
 		return fmt.Errorf("the volumepoollet puts no finalizer on %T", obj)
 	}
 	if err := c.Apply(ctx, apply, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		if want && isGone(err) {
-			return fmt.Errorf("adding the finalizer to %s: %w: %w", obj.GetName(), errGone, err)
+		switch {
+		case !want && isGone(err):
+			return nil
+		case isGone(err) || isStale(err):
+			return fmt.Errorf("applying the finalizer of %s: %w: %w", obj.GetName(), errStale, err)
+		default:
+			return fmt.Errorf("applying the finalizer of %s: %w", obj.GetName(), err)
 		}
-		return ignoreGone(fmt.Errorf("applying the finalizer of %s: %w", obj.GetName(), err))
 	}
+	recordResourceVersion(obj, rv())
 	if want {
 		controllerutil.AddFinalizer(obj, storagev1alpha1.FinalizerVolumePoollet)
 	} else {
@@ -144,4 +183,14 @@ func requeueUnless(err error, d time.Duration) (ctrl.Result, error) {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: d}, nil
+}
+
+// recordResourceVersion sets the resourceVersion an apply answered with on
+// obj, the object the apply was computed from, so the next apply of the same
+// pass is guarded by it. An apply that did not reach the apiserver answers
+// with none.
+func recordResourceVersion(obj client.Object, rv *string) {
+	if rv != nil && *rv != "" {
+		obj.SetResourceVersion(*rv)
+	}
 }

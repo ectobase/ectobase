@@ -21,3 +21,15 @@ func NewVolumeReconciler(c client.Client, pool string, conn grpc.ClientConnInter
 		eps: eps, volumes: volumeruntimev1alpha1.NewVolumeRuntimeClient(conn),
 	}
 }
+
+// NewGrantReconciler returns the grant reconciler of pool, on c and conn,
+// reachable from everywhere, with a ready endpoint, for specs that drive it
+// by hand.
+func NewGrantReconciler(c client.Client, pool string, conn grpc.ClientConnInterface) reconcile.Reconciler {
+	eps := &endpoints{}
+	eps.set(true)
+	return &grantReconciler{
+		Client: c, pool: pool, resync: DefaultResyncInterval, callTimeout: DefaultCallTimeout,
+		eps: eps, volumes: volumeruntimev1alpha1.NewVolumeRuntimeClient(conn),
+	}
+}

@@ -160,15 +160,17 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	return h
 }
 
-// goneAnswers are the apiserver's answers to an apply guarded by the UID of
-// an object that is gone: deleted, or re-created under its name.
-var goneAnswers = map[string]func(runtime.ApplyConfiguration) error{
+// staleAnswers are the apiserver's answers to an apply guarded by the UID
+// and resourceVersion of an object read from a stale cache: one deleted,
+// re-created under its name, or changed since.
+var staleAnswers = map[string]func(runtime.ApplyConfiguration) error{
+	"changed":    func(runtime.ApplyConfiguration) error { return errChanged },
 	"deleted":    func(runtime.ApplyConfiguration) error { return errDeleted },
 	"re-created": func(runtime.ApplyConfiguration) error { return errRecreated },
 }
 
-func TestVolumeGoneBeforeItsFinalizerCreatesNothing(t *testing.T) {
-	for name, answer := range goneAnswers {
+func TestVolumeOnAStaleCacheCreatesNothing(t *testing.T) {
+	for name, answer := range staleAnswers {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, placedVolume(), standardClass())
 			h.applyErr = answer
@@ -243,8 +245,8 @@ func placedGrant() *runtimev1alpha1.VolumeAttachment {
 	}
 }
 
-func TestGrantGoneBeforeItsFinalizerPublishesNothing(t *testing.T) {
-	for name, answer := range goneAnswers {
+func TestGrantOnAStaleCachePublishesNothing(t *testing.T) {
+	for name, answer := range staleAnswers {
 		t.Run(name, func(t *testing.T) {
 			vol := placedVolume()
 			vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
@@ -495,5 +497,59 @@ func TestTerminatingGrantWithoutTheFinalizerIsLeftAlone(t *testing.T) {
 	}
 	if len(h.applies()) != 0 {
 		t.Fatalf("applied %v to a grant the volumepoollet never published", h.applies())
+	}
+}
+
+// TestStatusAppliesAreGuardedByTheResourceVersionRead checks that every
+// status apply carries the resourceVersion of the object it was computed
+// from: on a stale cache it is refused instead of regressing the phase or
+// dropping what the volumepoollet wrote since (with field ownership, an
+// owned field an apply leaves out is removed).
+func TestStatusAppliesAreGuardedByTheResourceVersionRead(t *testing.T) {
+	vol := placedVolume()
+	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
+	h := newHarness(t, placedVolume(), standardClass())
+	read := &storagev1alpha1.Volume{}
+	if err := h.volumes.Get(t.Context(), volumeKey.NamespacedName, read); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.volumes.Reconcile(t.Context(), volumeKey); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	h2 := newHarness(t, vol, placedGrant())
+	if _, err := h2.backend.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
+		t.Fatal(err)
+	}
+	readGrant := &runtimev1alpha1.VolumeAttachment{}
+	if err := h2.grants.Get(t.Context(), grantKey.NamespacedName, readGrant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h2.grants.Reconcile(t.Context(), grantKey); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	statuses := 0
+	for _, a := range append(h.applies(), h2.applies()...) {
+		var rv *string
+		want := read.ResourceVersion
+		switch ac := a.(type) {
+		case *storageac.VolumeApplyConfiguration:
+			if ac.Status == nil {
+				continue
+			}
+			rv = ac.ResourceVersion
+		case *runtimeac.VolumeAttachmentApplyConfiguration:
+			if ac.Status == nil {
+				continue
+			}
+			rv, want = ac.ResourceVersion, readGrant.ResourceVersion
+		}
+		statuses++
+		if rv == nil || *rv != want {
+			t.Errorf("a status apply carries resourceVersion %v, want %q", rv, want)
+		}
+	}
+	if statuses < 3 {
+		t.Fatalf("%d status applies, want Provisioning and Available on the Volume, and Ready on the grant", statuses)
 	}
 }

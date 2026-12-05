@@ -92,12 +92,16 @@ func CurrentCapacity(vol *storagev1alpha1.Volume) resource.Quantity {
 }
 
 // VolumeStatus returns the status the volumepoollet owns on vol: its phase,
-// capacity, handle and Ready condition, in one apply guarded by vol's UID.
+// capacity, handle and Ready condition, in one apply guarded by vol's UID
+// and resourceVersion.
 //
-// Every owned field is set explicitly. The volume scheduler's volumePoolRef
-// and Scheduled, and the instance controller's attachmentEpoch, are left
-// out: status applies by different managers merge, and an apply removes
-// nothing it leaves out.
+// Status applies track field ownership: an apply removes the fields its
+// manager owns and leaves out, and leaves other managers' fields alone. So
+// every owned field is set explicitly, and the volume scheduler's
+// volumePoolRef and Scheduled, and the instance controller's
+// attachmentEpoch, are left out. The values not taken from an ERI answer
+// are vol's own; the resourceVersion makes sure they are the stored ones,
+// not a stale cache's (see errStale).
 //
 // Ready is stamped with vol's generation and keeps its lastTransitionTime
 // unless its status flips. VolumeStatus returns nil when vol already shows
@@ -108,25 +112,32 @@ func VolumeStatus(vol *storagev1alpha1.Volume, phase storagev1alpha1.VolumePhase
 		vol.Status.Capacity != nil && vol.Status.Capacity.Cmp(capacity) == 0 {
 		return nil
 	}
-	return storageac.Volume(vol.Name, vol.Namespace).
+	apply := storageac.Volume(vol.Name, vol.Namespace).
 		WithUID(vol.UID).
 		WithStatus(storageac.VolumeStatus().
 			WithPhase(phase).
 			WithCapacity(capacity).
 			WithHandle(handle).
 			WithConditions(conditionApply(ready)))
+	if vol.ResourceVersion != "" {
+		apply.WithResourceVersion(vol.ResourceVersion)
+	}
+	return apply
 }
 
 // GrantStatus returns the status the volumepoollet owns on va, in one apply
-// guarded by va's UID:
+// guarded by va's UID and resourceVersion:
 //   - its phase
 //   - its allowed topology, the pool's reachability as the only term
 //   - its context, when there is one
 //   - its Ready condition
 //
-// A context cannot be cleared by an apply (an empty one is omitted), and
-// never has to be: it is written only with phase Ready. Ready is stamped as
-// in VolumeStatus. GrantStatus returns nil when va already shows exactly that.
+// An empty context is left out, which removes the one the volumepoollet
+// wrote. Every caller passes either the connection Publish just returned, or
+// va's own context, which the resourceVersion makes sure is the stored one
+// (see VolumeStatus): a grant superseded or constrained again keeps its
+// context. Ready is stamped as in VolumeStatus. GrantStatus returns nil when
+// va already shows exactly that.
 func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.GrantPhase, topology metav1.LabelSelector, grantContext []byte, ready metav1.Condition, now metav1.Time) *runtimeac.VolumeAttachmentApplyConfiguration {
 	prev := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady)
 	sameTopology := len(va.Status.AllowedTopology) == 1 && equality.Semantic.DeepEqual(va.Status.AllowedTopology[0], topology)
@@ -140,9 +151,13 @@ func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.Gra
 	if len(grantContext) > 0 {
 		status.WithContext(grantContext...)
 	}
-	return runtimeac.VolumeAttachment(va.Name, va.Namespace).
+	apply := runtimeac.VolumeAttachment(va.Name, va.Namespace).
 		WithUID(va.UID).
 		WithStatus(status)
+	if va.ResourceVersion != "" {
+		apply.WithResourceVersion(va.ResourceVersion)
+	}
+	return apply
 }
 
 // HeldVolume reports whether an earlier outcome stops the volumepoollet from

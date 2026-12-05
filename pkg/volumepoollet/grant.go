@@ -44,7 +44,13 @@ type grantReconciler struct {
 //     its context with phase Ready. Every reconcile publishes again; ERI
 //     calls are idempotent.
 //   - on delete: Unpublish with the same ids and epoch, then drop the finalizer
+//
+// A pass that finds the cache stale stops there (see errStale).
 func (r *grantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	return endStale(r.reconcile(ctx, req))
+}
+
+func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	va := &runtimev1alpha1.VolumeAttachment{}
 	if err := r.Get(ctx, req.NamespacedName, va); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -90,7 +96,7 @@ func (r *grantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// before the first Publish, so a grant that is gone stops here with
 	// nothing published.
 	if err := setFinalizer(ctx, r.Client, va, true); err != nil {
-		return ctrl.Result{}, ignoreErrGone(err)
+		return ctrl.Result{}, err
 	}
 	pub, err := PublishRequest(va)
 	if err != nil {
@@ -159,7 +165,7 @@ func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.Volum
 
 // setStatus applies the status the volumepoollet owns on va (see
 // GrantStatus), with the pool's reachability as its allowed topology, and
-// records what it wrote on va, Ready included.
+// records what it wrote on va, as the Volume's setStatus does.
 func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.GrantPhase, grantContext []byte, ready metav1.Condition) error {
 	obj := GrantStatus(va, phase, r.reachableFrom, grantContext, ready, metav1.Now())
 	if obj == nil {
@@ -167,8 +173,9 @@ func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.Vol
 	}
 	written := conditionOf(obj.Status.Conditions[0])
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return ignoreGone(fmt.Errorf("writing attachment status: %w", err))
+		return statusApplyError("attachment status", err)
 	}
+	recordResourceVersion(va, obj.ResourceVersion)
 	va.Status.Phase = phase
 	va.Status.AllowedTopology = []metav1.LabelSelector{*r.reachableFrom.DeepCopy()}
 	if len(grantContext) > 0 {

@@ -4,7 +4,6 @@
 package volumepoollet_test
 
 import (
-	"context"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -13,7 +12,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
@@ -263,19 +261,8 @@ var _ = Describe("volume reconciler", func() {
 		Eventually(central.Get).WithArguments(ctx, key, &storagev1alpha1.Volume{}).Should(Satisfy(apierrors.IsNotFound))
 
 		By("reconciling with a cache that still holds the deleted Volume")
-		live, err := client.NewWithWatch(centralCfg, client.Options{Scheme: central.Scheme()})
-		Expect(err).NotTo(HaveOccurred())
-		cached := interceptor.NewClient(live, interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if v, ok := obj.(*storagev1alpha1.Volume); ok && k == key {
-					stale.DeepCopyInto(v)
-					return nil
-				}
-				return c.Get(ctx, k, obj, opts...)
-			},
-		})
-		r := volumepoollet.NewVolumeReconciler(cached, b.pool, b.calls)
-		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		r := volumepoollet.NewVolumeReconciler(staleCache(stale), b.pool, b.calls)
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(b.calls.count(createVolume)).To(BeZero())
 

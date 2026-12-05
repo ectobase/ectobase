@@ -6,6 +6,7 @@ package volumepoollet_test
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
@@ -260,4 +262,23 @@ func (r *recorder) failWith(method string, err error) {
 		return
 	}
 	r.faults[method] = err
+}
+
+// staleCache is a client of central whose Gets answer with the copies of
+// objs, as a cache that has not caught up yet would, and reach central for
+// everything else.
+func staleCache(objs ...client.Object) client.Client {
+	live, err := client.NewWithWatch(centralCfg, client.Options{Scheme: central.Scheme()})
+	Expect(err).NotTo(HaveOccurred())
+	return interceptor.NewClient(live, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			for _, s := range objs {
+				if reflect.TypeOf(s) == reflect.TypeOf(obj) && client.ObjectKeyFromObject(s) == key {
+					reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(s.DeepCopyObject()).Elem())
+					return nil
+				}
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
 }

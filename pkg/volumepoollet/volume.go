@@ -39,7 +39,13 @@ type volumeReconciler struct {
 	volumes     volumeruntimev1alpha1.VolumeRuntimeClient
 }
 
+// Reconcile drives one Volume (spec §5): provision it, grow it, or delete
+// it. A pass that finds the cache stale stops there (see errStale).
 func (r *volumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	return endStale(r.reconcile(ctx, req))
+}
+
+func (r *volumeReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	vol := &storagev1alpha1.Volume{}
 	if err := r.Get(ctx, req.NamespacedName, vol); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -63,7 +69,7 @@ func (r *volumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, nil
 	}
 	if err := setFinalizer(ctx, r.Client, vol, true); err != nil {
-		return ctrl.Result{}, ignoreErrGone(err)
+		return ctrl.Result{}, err
 	}
 
 	// The class matters only to create or grow the volume: an Available
@@ -240,8 +246,10 @@ func (r *volumeReconciler) delete(ctx context.Context, vol *storagev1alpha1.Volu
 }
 
 // setStatus applies the status the volumepoollet owns (see VolumeStatus),
-// and records what it wrote on vol, Ready included, so a later write of the
-// same pass compares against it.
+// and records what it wrote on vol, Ready and the new resourceVersion
+// included, so a later write of the same pass compares against it and is
+// guarded by it. A Volume gone or changed since it was read returns an error
+// wrapping errStale.
 func (r *volumeReconciler) setStatus(ctx context.Context, vol *storagev1alpha1.Volume, phase storagev1alpha1.VolumePhase, capacity resource.Quantity, handle string, ready metav1.Condition) error {
 	obj := VolumeStatus(vol, phase, capacity, handle, ready, metav1.Now())
 	if obj == nil {
@@ -249,8 +257,9 @@ func (r *volumeReconciler) setStatus(ctx context.Context, vol *storagev1alpha1.V
 	}
 	written := conditionOf(obj.Status.Conditions[0])
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return ignoreGone(fmt.Errorf("writing volume status: %w", err))
+		return statusApplyError("volume status", err)
 	}
+	recordResourceVersion(vol, obj.ResourceVersion)
 	vol.Status.Phase, vol.Status.Handle, vol.Status.Capacity = phase, handle, &capacity
 	meta.SetStatusCondition(&vol.Status.Conditions, written)
 	return nil
