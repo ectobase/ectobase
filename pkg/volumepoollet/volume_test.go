@@ -113,6 +113,29 @@ var _ = Describe("volume reconciler", func() {
 		Expect(b.calls.count(expandVolume)).To(BeZero())
 	})
 
+	It("grows a refused Volume once its class allows expansion", func() {
+		b := newBackend()
+		ns := newNamespace()
+		fixed := b.class + "-fixed"
+		b.newClass(fixed, false)
+		b.start()
+		vol := newVolume(ns, "data", fixed, "10Gi", b.pool)
+		expectAvailable(vol, "10Gi")
+		grow(vol, "20Gi")
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, vol).Reason).To(Equal(storagev1alpha1.ReasonInvalid))
+		}).Should(Succeed())
+
+		By("letting the class allow expansion, which changes nothing on the Volume")
+		Eventually(func(g Gomega) {
+			class := &storagev1alpha1.VolumeClass{}
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: fixed}, class)).To(Succeed())
+			class.Spec.AllowExpansion = true
+			g.Expect(central.Update(ctx, class)).To(Succeed())
+		}).Should(Succeed())
+		expectAvailable(vol, "20Gi")
+	})
+
 	It("marks a Volume its backend rejects Failed, and retries it once its spec changes", func() {
 		b := newBackend()
 		ns := newNamespace()

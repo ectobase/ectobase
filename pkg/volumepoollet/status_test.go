@@ -98,6 +98,8 @@ func TestHeld(t *testing.T) {
 		return []metav1.Condition{{Type: storagev1alpha1.ConditionReady, Status: status, Reason: reason, ObservedGeneration: generation}}
 	}
 	vol := testVolume() // generation 2
+	refused := ready(metav1.ConditionFalse, storagev1alpha1.ReasonInvalid, 2)
+	refused[0].Message = ExpansionRefused(vol.Spec.VolumeClassRef.Name)
 	for _, tc := range []struct {
 		name       string
 		conditions []metav1.Condition
@@ -108,6 +110,7 @@ func TestHeld(t *testing.T) {
 		{"Invalid at the current generation", ready(metav1.ConditionFalse, storagev1alpha1.ReasonInvalid, 2), true},
 		{"Invalid at an earlier generation", ready(metav1.ConditionFalse, storagev1alpha1.ReasonInvalid, 1), false},
 		{"Conflict", ready(metav1.ConditionFalse, storagev1alpha1.ReasonConflict, 2), false},
+		{"an expansion its class refused", refused, false},
 	} {
 		vol.Status.Conditions = tc.conditions
 		if got := HeldVolume(vol); got != tc.want {

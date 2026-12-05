@@ -5,6 +5,7 @@ package volumepoollet
 
 import (
 	"bytes"
+	"fmt"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -146,10 +147,20 @@ func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.Gra
 
 // HeldVolume reports whether an earlier outcome stops the volumepoollet from
 // calling the backend for vol: it was found invalid at its current generation.
+//
+// An expansion its class refused (see ExpansionRefused) holds nothing: it
+// depends on the class, not on vol, so it is checked again on every pass,
+// and a change of the class enqueues vol.
 func HeldVolume(vol *storagev1alpha1.Volume) bool {
 	c := meta.FindStatusCondition(vol.Status.Conditions, storagev1alpha1.ConditionReady)
 	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == storagev1alpha1.ReasonInvalid &&
-		c.ObservedGeneration == vol.Generation
+		c.ObservedGeneration == vol.Generation && c.Message != ExpansionRefused(vol.Spec.VolumeClassRef.Name)
+}
+
+// ExpansionRefused is the message of the Ready=False/Invalid a Volume shows
+// while its class does not allow it to grow.
+func ExpansionRefused(class string) string {
+	return fmt.Sprintf("VolumeClass %s does not allow expansion", class)
 }
 
 // HeldGrant reports whether an earlier outcome stops the volumepoollet from

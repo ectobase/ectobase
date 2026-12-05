@@ -134,12 +134,13 @@ func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.V
 }
 
 // expand grows an Available vol to its spec.size, when its class allows it.
-// A class that does not is Invalid, held until vol's generation changes; vol
-// stays Available at its old size.
+// A class that does not makes vol Invalid (see ExpansionRefused); vol stays
+// Available at its old size until the class allows it to grow. A change of
+// the class enqueues vol.
 func (r *volumeReconciler) expand(ctx context.Context, vol *storagev1alpha1.Volume, class *storagev1alpha1.VolumeClass) (ctrl.Result, error) {
 	if !class.Spec.AllowExpansion {
 		return ctrl.Result{}, r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseAvailable, CurrentCapacity(vol), vol.Status.Handle,
-			notReady(storagev1alpha1.ReasonInvalid, fmt.Sprintf("VolumeClass %s does not allow expansion", class.Name)))
+			notReady(storagev1alpha1.ReasonInvalid, ExpansionRefused(class.Name)))
 	}
 	expand, err := ExpandVolumeRequest(vol)
 	if err != nil {
@@ -219,8 +220,7 @@ func (r *volumeReconciler) setStatus(ctx context.Context, vol *storagev1alpha1.V
 // SetupWithManager registers the reconciler. A VolumeAttachment maps to its
 // Volume, so a Volume waiting to be deleted goes as soon as its last
 // attachment does. A VolumeClass maps to its Volumes, so a class created
-// late takes effect. A Volume held Invalid because its class did not allow
-// it to grow stays held until its generation changes (see HeldVolume).
+// late, or one that now allows expansion, takes effect (see HeldVolume).
 func (r *volumeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	grantToVolume := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		va, ok := obj.(*runtimev1alpha1.VolumeAttachment)
