@@ -66,24 +66,42 @@ func (r *volumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, ignoreErrGone(err)
 	}
 
-	class := &storagev1alpha1.VolumeClass{}
-	if err := r.Get(ctx, client.ObjectKey{Name: vol.Spec.VolumeClassRef.Name}, class); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, err
-		}
-		// The class may be created again: look again after the resync interval.
-		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, CurrentPhase(vol), CurrentCapacity(vol), vol.Status.Handle,
-			notReady(storagev1alpha1.ReasonClassNotFound, fmt.Sprintf("VolumeClass %s does not exist", vol.Spec.VolumeClassRef.Name)))
-	}
-
+	// The class matters only to create or grow the volume: an Available
+	// Volume whose class was deleted stays Ready.
 	switch {
 	case vol.Status.Phase != storagev1alpha1.VolumePhaseAvailable:
+		class, err := r.class(ctx, vol)
+		if class == nil || err != nil {
+			return requeueUnless(err, r.resync)
+		}
 		return r.provision(ctx, vol, class)
 	case NeedsExpansion(vol):
+		class, err := r.class(ctx, vol)
+		if class == nil || err != nil {
+			return requeueUnless(err, r.resync)
+		}
 		return r.expand(ctx, vol, class)
 	default:
 		// The ERI has no watch: look again after the resync interval.
 		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseAvailable, CurrentCapacity(vol), vol.Status.Handle, available())
+	}
+}
+
+// class returns vol's VolumeClass. When there is none, it reports
+// Ready=False/ClassNotFound on vol, which is not a failure: the phase stays,
+// and the class may yet be created (its creation enqueues vol, and vol is
+// looked at again after the resync interval). It then returns nil.
+func (r *volumeReconciler) class(ctx context.Context, vol *storagev1alpha1.Volume) (*storagev1alpha1.VolumeClass, error) {
+	class := &storagev1alpha1.VolumeClass{}
+	err := r.Get(ctx, client.ObjectKey{Name: vol.Spec.VolumeClassRef.Name}, class)
+	switch {
+	case err == nil:
+		return class, nil
+	case !apierrors.IsNotFound(err):
+		return nil, err
+	default:
+		return nil, r.setStatus(ctx, vol, CurrentPhase(vol), CurrentCapacity(vol), vol.Status.Handle,
+			notReady(storagev1alpha1.ReasonClassNotFound, fmt.Sprintf("VolumeClass %s does not exist", vol.Spec.VolumeClassRef.Name)))
 	}
 }
 

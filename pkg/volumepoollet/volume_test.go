@@ -132,6 +132,41 @@ var _ = Describe("volume reconciler", func() {
 		expectAvailable(vol, "20Gi")
 	})
 
+	It("reports a missing class as ClassNotFound, not Invalid, and provisions once it exists", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		late := b.class + "-late"
+		vol := newVolume(ns, "data", late, "10Gi", b.pool)
+
+		Eventually(func(g Gomega) {
+			c := readyOf(g, vol)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(storagev1alpha1.ReasonClassNotFound))
+			g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhasePending), "a missing class is not a failure")
+		}).Should(Succeed())
+		Expect(b.calls.count(createVolume)).To(BeZero())
+
+		By("creating the class")
+		b.newClass(late, true)
+		expectAvailable(vol, "10Gi")
+	})
+
+	It("keeps an Available Volume Ready when its class is deleted", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+		expectAvailable(vol, "10Gi")
+
+		Expect(central.Delete(ctx, &storagev1alpha1.VolumeClass{ObjectMeta: metav1.ObjectMeta{Name: b.class}})).To(Succeed())
+		Consistently(func(g Gomega) {
+			c := readyOf(g, vol)
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue), "the class matters only to create or grow the volume")
+			g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+	})
+
 	It("retries a CONFLICT at the resync interval, without flapping Ready", func() {
 		b := newBackend()
 		ns := newNamespace()

@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -134,4 +135,13 @@ func setFinalizer(ctx context.Context, c client.Client, obj client.Object, want 
 		controllerutil.RemoveFinalizer(obj, storagev1alpha1.FinalizerVolumePoollet)
 	}
 	return nil
+}
+
+// requeueUnless ends a reconcile with err, or, when there is none, with a
+// requeue after d.
+func requeueUnless(err error, d time.Duration) (ctrl.Result, error) {
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: d}, nil
 }
