@@ -22,6 +22,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
 	"github.com/ectobase/ectobase/internal/fakes"
@@ -580,6 +581,31 @@ var _ = Describe("instance reconciler", func() {
 
 		expectReason("web", runtimev1alpha1.ReasonUnsupported)
 		Consistently(h.calls.all).WithTimeout(2 * time.Second).Should(BeEmpty())
+	})
+
+	It("reconciles soon after the host's endpoints pass their check, without waiting for a resync", func() {
+		h := newFakeHost()
+		probe := identityv1alpha1.Identity_Probe_FullMethodName
+		h.calls.failWith(probe, status.Error(codes.Unavailable, "injected"))
+		h.start(func(o *poollet.Options) { o.ResyncInterval = time.Hour })
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonEndpointsUnavailable))
+		}).Should(Succeed())
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		// Every event of the instance and its grants is reconciled, and put
+		// off, while the endpoints fail.
+		Consistently(h.calls.all).WithTimeout(2 * time.Second).Should(BeEmpty())
+
+		h.calls.failWith(probe, nil)
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			g.Expect(inst.Status.State).To(Equal(runtimev1alpha1.InstanceStateRunning))
+		}).WithTimeout(10 * time.Second).Should(Succeed())
 	})
 
 	It("reconciles nothing while the host's endpoints fail their check", func() {

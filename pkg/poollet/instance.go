@@ -27,6 +27,10 @@ import (
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
 )
 
+// endpointsRetry is how soon an instance is reconciled again while the
+// host's endpoints are not ready.
+const endpointsRetry = time.Second
+
 // instanceReconciler drives the host's ERI services for the instances bound to it.
 type instanceReconciler struct {
 	client.Client
@@ -51,7 +55,9 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	if !r.eps.Ready() {
 		// Nothing is reconciled while the host's endpoints fail their check.
-		return ctrl.Result{RequeueAfter: r.resync}, nil
+		// The check passing enqueues nothing, so look again soon: right
+		// after start, the first beat may simply not have finished yet.
+		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
 	}
 
 	if !inst.DeletionTimestamp.IsZero() {
