@@ -9,8 +9,10 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 )
 
 var (
@@ -191,4 +193,43 @@ func TestCentralStatusReflectsAChangedConditionMessageOrTransition(t *testing.T)
 			t.Fatal("Ready not reflected")
 		})
 	}
+}
+
+func TestReflectedCopy(t *testing.T) {
+	applied := func(uid types.UID, gen int64) *runtimeac.MachineInstanceApplyConfiguration {
+		a := runtimeac.MachineInstance("web.e1", "tenant-a")
+		a.UID, a.Generation = &uid, &gen
+		return a
+	}
+	copied := poolCopy(5, cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 5, earlier))
+
+	t.Run("nothing on a first delivery", func(t *testing.T) {
+		if got := reflectedCopy(nil, applied("p-uid", 1)); got != nil {
+			t.Fatalf("got %+v, want nil", got)
+		}
+	})
+
+	t.Run("judged at the generation the apply left the copy at", func(t *testing.T) {
+		got := reflectedCopy(copied, applied("p-uid", 6))
+		if got == nil || got.Generation != 6 {
+			t.Fatalf("got %+v, want the copy at generation 6", got)
+		}
+		if copied.Generation != 5 {
+			t.Fatalf("the copy as read was changed to generation %d", copied.Generation)
+		}
+		// So the copy's Ready, computed for generation 5, is stale and
+		// central keeps its last reflection.
+		central := centralInstance(2, cond(runtimev1alpha1.ConditionReady, metav1.ConditionFalse, runtimev1alpha1.ReasonPending, 2, earlier))
+		for _, c := range CentralStatus(central, got, later).Status.Conditions {
+			if *c.Type == runtimev1alpha1.ConditionReady && *c.Status != metav1.ConditionFalse {
+				t.Fatalf("a stale Ready was reflected: %s", *c.Status)
+			}
+		}
+	})
+
+	t.Run("nothing when the copy was re-created between the read and the apply", func(t *testing.T) {
+		if got := reflectedCopy(copied, applied("new-uid", 1)); got != nil {
+			t.Fatalf("got %+v, want nil: the re-created copy reports nothing yet", got)
+		}
+	})
 }

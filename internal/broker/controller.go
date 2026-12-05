@@ -137,12 +137,7 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 	}
 	// Apply decodes the response, so the copy's pool-cluster UID is known.
 	replicaUID := *replica.UID
-	// The copy's conditions are judged against the generation this apply
-	// left it at: one computed before a spec change is stale.
-	if copied != nil && replica.Generation != nil {
-		copied = copied.DeepCopy()
-		copied.Generation = *replica.Generation
-	}
+	copied = reflectedCopy(copied, replica)
 
 	keepNets, keepVols := sets.New[string](), sets.New[string]()
 	for _, na := range grants.Network {

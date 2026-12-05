@@ -94,3 +94,23 @@ func shows(have, want []metav1.Condition) bool {
 	}
 	return true
 }
+
+// reflectedCopy returns the pool copy whose status CentralStatus may reflect,
+// given copied, the copy as read before sync, and applied, sync's apply of
+// it as the apiserver returned it. The copy is judged at the generation the
+// apply left it at, so a condition computed before a spec change is stale.
+//
+// It returns nil, which keeps central's last reflection, when there is
+// nothing to reflect: on a first delivery, or when the copy was deleted and
+// re-created between the read and the apply. The apply's UID is then not the
+// one read, and the new copy reports nothing yet.
+func reflectedCopy(copied *runtimev1alpha1.MachineInstance, applied *runtimeac.MachineInstanceApplyConfiguration) *runtimev1alpha1.MachineInstance {
+	if copied == nil || applied.UID == nil || *applied.UID != copied.UID {
+		return nil
+	}
+	copied = copied.DeepCopy()
+	if applied.Generation != nil {
+		copied.Generation = *applied.Generation
+	}
+	return copied
+}
