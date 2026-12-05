@@ -29,15 +29,28 @@ type NetworkRuntime struct {
 	mu        sync.Mutex
 	tracker   *subject.Tracker
 	commits   map[string]*networkruntimev1alpha1.CommitRequest
+	released  map[string]released
 	preferred map[string]string
+}
+
+// Route is where the fabric sends a subject's traffic: the preferred
+// attachment and the node and mac it was committed with.
+type Route struct {
+	AttachmentID, Node, Mac string
 }
 
 // NewNetworkRuntime returns an empty fake NetworkRuntime.
 func NewNetworkRuntime() *NetworkRuntime {
-	return &NetworkRuntime{tracker: subject.NewTracker(subject.BackendTier), Identity: Identity{
-		Provider: provider,
-		Services: []string{networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName},
-	}}
+	return &NetworkRuntime{
+		tracker:   subject.NewTracker(subject.BackendTier),
+		commits:   map[string]*networkruntimev1alpha1.CommitRequest{},
+		released:  map[string]released{},
+		preferred: map[string]string{},
+		Identity: Identity{
+			Provider: provider,
+			Services: []string{networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName},
+		},
+	}
 }
 
 // Register installs the fake and its Identity on s.
@@ -46,27 +59,25 @@ func (f *NetworkRuntime) Register(s *grpc.Server) {
 	networkruntimev1alpha1.RegisterNetworkRuntimeServer(s, f)
 }
 
-// Preferred returns the attachment the fabric prefers for subj, or "" if none.
-func (f *NetworkRuntime) Preferred(subj *corev1alpha1.NetworkSubject) string {
+// Preferred returns the route the fabric prefers for subj, and false if
+// there is none.
+func (f *NetworkRuntime) Preferred(subj *corev1alpha1.NetworkSubject) (Route, bool) {
 	key, err := networkSubject(subj)
 	if err != nil {
-		return ""
+		return Route{}, false
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.preferred[key]
-}
-
-func (f *NetworkRuntime) prefer(subj, id string) {
-	if f.preferred == nil {
-		f.preferred = map[string]string{}
+	c, ok := f.commits[f.preferred[key]]
+	if !ok {
+		return Route{}, false
 	}
-	f.preferred[subj] = id
+	return Route{AttachmentID: c.GetAttachmentId(), Node: c.GetNode(), Mac: c.GetMac()}, true
 }
 
 func (f *NetworkRuntime) Commit(_ context.Context, req *networkruntimev1alpha1.CommitRequest) (*networkruntimev1alpha1.CommitResponse, error) {
-	if req.GetAttachmentId() == "" {
-		return nil, status.Error(codes.InvalidArgument, "Commit needs an attachment_id")
+	if req.GetAttachmentId() == "" || req.GetNode() == "" || req.GetMac() == "" {
+		return nil, status.Error(codes.InvalidArgument, "Commit needs an attachment_id, a node and a mac")
 	}
 	subj, err := networkSubject(req.GetSubject())
 	if err != nil {
@@ -87,29 +98,39 @@ func (f *NetworkRuntime) Commit(_ context.Context, req *networkruntimev1alpha1.C
 		return nil, err
 	}
 	if exists {
-		if !proto.Equal(stored, req) {
-			return nil, eristatus.Conflict("attachment %s is already committed with different content", req.GetAttachmentId())
+		// Node and mac are part of the attachment (ERI spec §7.6).
+		if !sameGrant(stored, req) {
+			return nil, eristatus.Conflict("attachment %s is already committed with a different node, mac or context", req.GetAttachmentId())
 		}
 		return &networkruntimev1alpha1.CommitResponse{}, nil
 	}
 
-	if f.commits == nil {
-		f.commits = map[string]*networkruntimev1alpha1.CommitRequest{}
-	}
 	f.commits[req.GetAttachmentId()] = proto.CloneOf(req)
 	if mode == subject.Active {
-		f.prefer(subj, req.GetAttachmentId())
+		f.preferred[subj] = req.GetAttachmentId()
 	}
 	return &networkruntimev1alpha1.CommitResponse{}, nil
 }
 
+// live returns the subject key and epoch attachment id is committed at.
+func (f *NetworkRuntime) live(id string) (string, int64, bool) {
+	c, ok := f.commits[id]
+	if !ok {
+		return "", 0, false
+	}
+	subj, _ := networkSubject(c.GetSubject())
+	return subj, c.GetEpoch(), true
+}
+
+// Withdraw withdraws an attachment. Like every cleanup verb it never fails.
 func (f *NetworkRuntime) Withdraw(_ context.Context, req *networkruntimev1alpha1.WithdrawRequest) (*networkruntimev1alpha1.WithdrawResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	subj, err := networkSubject(req.GetSubject())
-	if c, ok := f.commits[req.GetAttachmentId()]; ok {
-		subj, err = networkSubject(c.GetSubject())
+	if s, epoch, ok := f.live(req.GetAttachmentId()); ok {
+		subj, err = s, nil
 		delete(f.commits, req.GetAttachmentId())
+		f.released[req.GetAttachmentId()] = released{subject: s, epoch: epoch}
 	}
 	if err == nil {
 		f.tracker.Release(subj, req.GetAttachmentId())
@@ -121,23 +142,25 @@ func (f *NetworkRuntime) Withdraw(_ context.Context, req *networkruntimev1alpha1
 }
 
 func (f *NetworkRuntime) Promote(_ context.Context, req *networkruntimev1alpha1.PromoteRequest) (*networkruntimev1alpha1.PromoteResponse, error) {
-	subj, err := networkSubject(req.GetSubject())
+	want, err := networkSubject(req.GetSubject())
 	if err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	c, ok := f.commits[req.GetAttachmentId()]
-	if !ok {
-		return nil, status.Errorf(codes.NotFound, "attachment %s not found", req.GetAttachmentId())
-	}
-	if !proto.Equal(c.GetSubject(), req.GetSubject()) || c.GetEpoch() != req.GetEpoch() {
-		return nil, eristatus.Conflict("attachment %s is committed for another subject or epoch", req.GetAttachmentId())
-	}
-	if err := f.tracker.Promote(subj, req.GetEpoch()); err != nil {
+	subj, epoch, err := holderOf(req.GetAttachmentId(), f.live, f.released)
+	if err != nil {
 		return nil, err
 	}
-	f.prefer(subj, req.GetAttachmentId())
+	if subj != want || epoch != req.GetEpoch() {
+		return nil, eristatus.Conflict("attachment %s is committed for subject %s at epoch %d", req.GetAttachmentId(), subj, epoch)
+	}
+	if err := f.tracker.Promote(subj, epoch); err != nil {
+		return nil, err
+	}
+	if _, ok := f.commits[req.GetAttachmentId()]; ok {
+		f.preferred[subj] = req.GetAttachmentId()
+	}
 	return &networkruntimev1alpha1.PromoteResponse{}, nil
 }
 

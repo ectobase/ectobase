@@ -6,7 +6,8 @@ package fake_test
 import (
 	"testing"
 
-	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/ectobase/ectobase/eri/conformance"
 	"github.com/ectobase/ectobase/eri/fake"
@@ -15,24 +16,34 @@ import (
 )
 
 func TestNetworkRuntimeConformance(t *testing.T) {
-	conn := fake.Serve(t, fake.NewNetworkRuntime().Register)
-	conformance.NetworkRuntime(t, func(*testing.T) grpc.ClientConnInterface { return conn })
+	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{
+		Dial:       dialer(fake.Serve(t, fake.NewNetworkRuntime().Register)),
+		NewContext: fakeNetworkContext,
+	})
 }
 
 func TestNetworkRuntimeFakePreferred(t *testing.T) {
 	f := fake.NewNetworkRuntime()
 	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, f.Register))
 	subj := &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"}
+	route := func(id string) fake.Route {
+		return fake.Route{AttachmentID: id, Node: "node-" + id, Mac: "02:00:00:00:00:" + id[:2]}
+	}
 	commit := func(id string, epoch int64, mode corev1alpha1.GrantMode) {
 		t.Helper()
-		if _, err := c.Commit(t.Context(), &networkruntimev1alpha1.CommitRequest{AttachmentId: id, Subject: subj, Epoch: epoch, Mode: mode}); err != nil {
+		r := route(id)
+		if _, err := c.Commit(t.Context(), &networkruntimev1alpha1.CommitRequest{AttachmentId: id, Subject: subj, Epoch: epoch, Mode: mode, Node: r.Node, Mac: r.Mac}); err != nil {
 			t.Fatalf("Commit %s@%d: %v", id, epoch, err)
 		}
 	}
 	expect := func(want, when string) {
 		t.Helper()
-		if got := f.Preferred(subj); got != want {
-			t.Fatalf("%s: preferred %q, want %q", when, got, want)
+		got, ok := f.Preferred(subj)
+		switch {
+		case want == "" && ok:
+			t.Fatalf("%s: preferred %v, want none", when, got)
+		case want != "" && got != route(want):
+			t.Fatalf("%s: preferred %v, want %v", when, got, route(want))
 		}
 	}
 
@@ -59,4 +70,23 @@ func TestNetworkRuntimeFakePreferred(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("", "after withdrawing the preferred holder")
+	// A repeated Promote of the withdrawn holder at the active epoch is a
+	// no-op, and leaves the fabric's preference alone.
+	if _, err := c.Promote(t.Context(), &networkruntimev1alpha1.PromoteRequest{AttachmentId: "next", Subject: subj, Epoch: 3}); err != nil {
+		t.Fatal(err)
+	}
+	expect("", "after a repeated Promote of the withdrawn holder")
+}
+
+func TestNetworkRuntimeFakeCommitNeedsNodeAndMac(t *testing.T) {
+	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, fake.NewNetworkRuntime().Register))
+	subj := &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"}
+	for _, req := range []*networkruntimev1alpha1.CommitRequest{
+		{AttachmentId: "no-node", Subject: subj, Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Mac: "02:00:00:00:00:01"},
+		{AttachmentId: "no-mac", Subject: subj, Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Node: "node"},
+	} {
+		if _, err := c.Commit(t.Context(), req); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("Commit %s: got %v, want InvalidArgument", req.GetAttachmentId(), err)
+		}
+	}
 }

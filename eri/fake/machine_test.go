@@ -6,9 +6,10 @@ package fake_test
 import (
 	"errors"
 	"io"
+	"sync/atomic"
 	"testing"
+	"time"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -19,13 +20,42 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
+const (
+	active = corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
+	target = corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET
+)
+
 func TestMachineRuntimeConformance(t *testing.T) {
-	conn := fake.Serve(t, fake.NewMachineRuntime().Register)
-	conformance.MachineRuntime(t, func(*testing.T) grpc.ClientConnInterface { return conn })
+	// Each fake models one host (ERI spec §7.8), so migration runs between
+	// two separate servers.
+	conformance.MachineRuntime(t, conformance.MachineFixture{
+		Source: dialer(fake.Serve(t, fake.NewMachineRuntime().Register)),
+		Target: dialer(fake.Serve(t, fake.NewMachineRuntime().Register)),
+	})
 }
 
-func newMachineClient(t *testing.T) machinev1alpha1.MachineRuntimeClient {
-	return machinev1alpha1.NewMachineRuntimeClient(fake.Serve(t, fake.NewMachineRuntime().Register))
+// TestMachineRuntimeConformanceAsync runs the suite against fakes whose state
+// progresses asynchronously, as a real host's does: the eventual assertions
+// wait for it, and a migration runs long enough for CancelMigration to stop it.
+func TestMachineRuntimeConformanceAsync(t *testing.T) {
+	newHost := func() *fake.MachineRuntime {
+		f := fake.NewMachineRuntime()
+		f.StateDelay = 100 * time.Millisecond
+		return f
+	}
+	conformance.MachineRuntime(t, conformance.MachineFixture{
+		Source:       dialer(fake.Serve(t, newHost().Register)),
+		Target:       dialer(fake.Serve(t, newHost().Register)),
+		Eventually:   5 * time.Second,
+		PollInterval: 10 * time.Millisecond,
+	})
+}
+
+func newMachineClient(t *testing.T, f *fake.MachineRuntime) machinev1alpha1.MachineRuntimeClient {
+	if f == nil {
+		f = fake.NewMachineRuntime()
+	}
+	return machinev1alpha1.NewMachineRuntimeClient(fake.Serve(t, f.Register))
 }
 
 func createMachine(id, machineID string, epoch int64, mode corev1alpha1.GrantMode, power machinev1alpha1.Power) *machinev1alpha1.CreateMachineRequest {
@@ -36,40 +66,69 @@ func createMachine(id, machineID string, epoch int64, mode corev1alpha1.GrantMod
 	}
 }
 
+func mustCreate(t *testing.T, c machinev1alpha1.MachineRuntimeClient, reqs ...*machinev1alpha1.CreateMachineRequest) {
+	t.Helper()
+	for _, req := range reqs {
+		if _, err := c.CreateMachine(t.Context(), req); err != nil {
+			t.Fatalf("CreateMachine %s: %v", req.GetRef().GetId(), err)
+		}
+	}
+}
+
+func getMachine(t *testing.T, c machinev1alpha1.MachineRuntimeClient, id string) *machinev1alpha1.Machine {
+	t.Helper()
+	got, err := c.GetMachine(t.Context(), &machinev1alpha1.GetMachineRequest{Id: id})
+	if err != nil {
+		t.Fatalf("GetMachine %s: %v", id, err)
+	}
+	return got.GetMachine()
+}
+
+func migrate(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, endpoint string) *machinev1alpha1.MigrationStatus {
+	t.Helper()
+	resp, err := c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint})
+	if err != nil {
+		t.Fatalf("Migrate to %s: %v", endpoint, err)
+	}
+	return resp.GetMigration()
+}
+
 func TestMachineRuntimeRejectsUnspecifiedMode(t *testing.T) {
-	_, err := newMachineClient(t).CreateMachine(t.Context(), createMachine("a", "m", 1, corev1alpha1.GrantMode_GRANT_MODE_UNSPECIFIED, machinev1alpha1.Power_POWER_ON))
+	_, err := newMachineClient(t, nil).CreateMachine(t.Context(), createMachine("a", "m", 1, corev1alpha1.GrantMode_GRANT_MODE_UNSPECIFIED, machinev1alpha1.Power_POWER_ON))
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("CreateMachine with GRANT_MODE_UNSPECIFIED: got %v, want InvalidArgument", err)
 	}
 }
 
 func TestMachineRuntimeCreateStates(t *testing.T) {
-	c := newMachineClient(t)
+	c := newMachineClient(t, nil)
 	for _, tc := range []struct {
 		id    string
-		epoch int64
-		mode  corev1alpha1.GrantMode
 		power machinev1alpha1.Power
 		want  machinev1alpha1.MachineState
 	}{
-		{"unset", 1, corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, machinev1alpha1.Power_POWER_UNSPECIFIED, machinev1alpha1.MachineState_MACHINE_STATE_RUNNING},
-		{"on", 1, corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, machinev1alpha1.Power_POWER_ON, machinev1alpha1.MachineState_MACHINE_STATE_RUNNING},
-		{"off", 1, corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, machinev1alpha1.Power_POWER_OFF, machinev1alpha1.MachineState_MACHINE_STATE_STOPPED},
+		{"on", machinev1alpha1.Power_POWER_ON, machinev1alpha1.MachineState_MACHINE_STATE_RUNNING},
+		{"off", machinev1alpha1.Power_POWER_OFF, machinev1alpha1.MachineState_MACHINE_STATE_STOPPED},
 	} {
-		resp, err := c.CreateMachine(t.Context(), createMachine(tc.id, "m-"+tc.id, tc.epoch, tc.mode, tc.power))
+		resp, err := c.CreateMachine(t.Context(), createMachine(tc.id, "m-"+tc.id, 1, active, tc.power))
 		if err != nil {
 			t.Fatalf("%s: %v", tc.id, err)
 		}
-		if got := resp.GetMachine().GetState(); got != tc.want {
-			t.Fatalf("%s: state %v, want %v", tc.id, got, tc.want)
+		if m := resp.GetMachine(); m.GetState() != tc.want || m.GetPower() != tc.power {
+			t.Fatalf("%s: %v with power %v, want %v with %v", tc.id, m.GetState(), m.GetPower(), tc.want, tc.power)
 		}
 	}
-	resp, err := c.CreateMachine(t.Context(), createMachine("target", "m-on", 2, corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET, machinev1alpha1.Power_POWER_ON))
+	// ERI spec §7.6: POWER_UNSPECIFIED is InvalidArgument (previously it
+	// meant POWER_ON).
+	if _, err := c.CreateMachine(t.Context(), createMachine("unset", "m-unset", 1, active, machinev1alpha1.Power_POWER_UNSPECIFIED)); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("CreateMachine with POWER_UNSPECIFIED: got %v, want InvalidArgument", err)
+	}
+	resp, err := c.CreateMachine(t.Context(), createMachine("target", "m-on", 2, target, machinev1alpha1.Power_POWER_ON))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := resp.GetMachine().GetState(); got != machinev1alpha1.MachineState_MACHINE_STATE_AWAITING_MIGRATION {
-		t.Fatalf("target state %v, want AWAITING_MIGRATION", got)
+	if m := resp.GetMachine(); m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_AWAITING_MIGRATION || m.GetPower() != machinev1alpha1.Power_POWER_UNSPECIFIED {
+		t.Fatalf("target is %v with power %v, want AWAITING_MIGRATION with no observed power", m.GetState(), m.GetPower())
 	}
 	// A target stays AWAITING_MIGRATION through power changes until promoted.
 	up, err := c.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: resp.GetMachine().GetRef(), Power: machinev1alpha1.Power_POWER_OFF})
@@ -81,74 +140,225 @@ func TestMachineRuntimeCreateStates(t *testing.T) {
 	}
 }
 
+func TestMachineRuntimeObservedState(t *testing.T) {
+	c := newMachineClient(t, nil)
+	req := createMachine("a", "m", 1, active, machinev1alpha1.Power_POWER_ON)
+	req.Spec.Interfaces = []*machinev1alpha1.Interface{{Name: "eth1"}, {Name: "eth0"}}
+	req.Spec.Volumes = []*machinev1alpha1.Volume{{Name: "root"}}
+	mustCreate(t, c, req)
+	if _, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: req.GetRef(), Volume: &machinev1alpha1.Volume{Name: "data"}}); err != nil {
+		t.Fatal(err)
+	}
+	m := getMachine(t, c, "a")
+	if len(m.GetInterfaces()) != 2 || m.GetInterfaces()[0].GetName() != "eth0" || m.GetInterfaces()[1].GetName() != "eth1" {
+		t.Fatalf("observed interfaces %v, want eth0 and eth1 sorted by name", m.GetInterfaces())
+	}
+	if len(m.GetVolumes()) != 2 || m.GetVolumes()[0].GetName() != "data" || m.GetVolumes()[1].GetName() != "root" {
+		t.Fatalf("observed volumes %v, want data and root sorted by name", m.GetVolumes())
+	}
+	// A repeated Create differing in mutable fields returns the current machine.
+	again := createMachine("a", "m", 1, active, machinev1alpha1.Power_POWER_OFF)
+	resp, err := c.CreateMachine(t.Context(), again)
+	if err != nil {
+		t.Fatalf("CreateMachine differing in power, interfaces and volumes: %v", err)
+	}
+	if got := resp.GetMachine(); got.GetPower() != machinev1alpha1.Power_POWER_ON || len(got.GetInterfaces()) != 2 || len(got.GetVolumes()) != 2 {
+		t.Fatalf("repeated CreateMachine returned %v, want the current machine", got)
+	}
+}
+
+func TestMachineRuntimeStateDelay(t *testing.T) {
+	const delay = 50 * time.Millisecond
+	f := fake.NewMachineRuntime()
+	f.StateDelay = delay
+	c := newMachineClient(t, f)
+	req := createMachine("a", "m", 1, active, machinev1alpha1.Power_POWER_ON)
+	resp, err := c.CreateMachine(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := resp.GetMachine(); m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_PENDING || m.GetPower() != machinev1alpha1.Power_POWER_UNSPECIFIED {
+		t.Fatalf("a new machine is %v with power %v, want PENDING with no observed power", m.GetState(), m.GetPower())
+	}
+	time.Sleep(2 * delay)
+	if m := getMachine(t, c, "a"); m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING || m.GetPower() != machinev1alpha1.Power_POWER_ON {
+		t.Fatalf("after the delay the machine is %v with power %v, want RUNNING and POWER_ON", m.GetState(), m.GetPower())
+	}
+
+	up, err := c.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: req.GetRef(), Power: machinev1alpha1.Power_POWER_OFF})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := up.GetMachine().GetState(); got != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
+		t.Fatalf("right after POWER_OFF the machine is %v, want still RUNNING", got)
+	}
+	time.Sleep(2 * delay)
+	if m := getMachine(t, c, "a"); m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_STOPPED || m.GetPower() != machinev1alpha1.Power_POWER_OFF {
+		t.Fatalf("after the delay the machine is %v with power %v, want STOPPED and POWER_OFF", m.GetState(), m.GetPower())
+	}
+
+	if got := migrate(t, c, req.GetRef(), "fake://elsewhere").GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
+		t.Fatalf("a new migration is %v, want RUNNING", got)
+	}
+	time.Sleep(2 * delay)
+	if got := getMachine(t, c, "a").GetMigration().GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
+		t.Fatalf("after the delay the migration is %v, want SUCCEEDED", got)
+	}
+}
+
+// migrationPair creates src@1 ACTIVE on source and dst@2 MIGRATION_TARGET on
+// target, two separate hosts, and returns dst's endpoint.
+func migrationPair(t *testing.T, source, tgt machinev1alpha1.MachineRuntimeClient) (src, dst *machinev1alpha1.CreateMachineRequest, endpoint string) {
+	t.Helper()
+	src = createMachine("src", "m", 1, active, machinev1alpha1.Power_POWER_ON)
+	dst = createMachine("dst", "m", 2, target, machinev1alpha1.Power_POWER_ON)
+	mustCreate(t, source, src)
+	mustCreate(t, tgt, dst)
+	prep, err := tgt.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: dst.GetRef()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return src, dst, prep.GetEndpoint()
+}
+
 func TestMachineRuntimeMigration(t *testing.T) {
-	const active, target = corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET
-	c := newMachineClient(t)
-	src := createMachine("src", "m", 1, active, machinev1alpha1.Power_POWER_ON)
-	dst := createMachine("dst", "m", 2, target, machinev1alpha1.Power_POWER_ON)
-	for _, req := range []*machinev1alpha1.CreateMachineRequest{src, dst} {
-		if _, err := c.CreateMachine(t.Context(), req); err != nil {
-			t.Fatal(err)
-		}
+	source, tgt := newMachineClient(t, nil), newMachineClient(t, nil)
+	src, dst, endpoint := migrationPair(t, source, tgt)
+	if endpoint != "fake://dst" {
+		t.Fatalf("PrepareMigration endpoint %q, want fake://dst", endpoint)
 	}
-	prep, err := c.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: dst.GetRef()})
-	if err != nil || prep.GetEndpoint() != "fake://dst" {
-		t.Fatalf("PrepareMigration = %v, %v; want fake://dst", prep, err)
-	}
-	_, err = c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: dst.GetRef(), TargetEndpoint: "fake://src"})
+	_, err := tgt.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: dst.GetRef(), TargetEndpoint: "fake://src"})
 	if eristatus.Reason(err) != eristatus.ReasonModeConflict {
 		t.Fatalf("Migrate of a target: got %v, want MODE_CONFLICT", err)
 	}
-	_, err = c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: src.GetRef()})
+	_, err = source.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: src.GetRef()})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("Migrate with no endpoint: got %v, want InvalidArgument", err)
 	}
-	mig, err := c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: src.GetRef(), TargetEndpoint: prep.GetEndpoint()})
-	if err != nil || mig.GetMigration().GetPhase() != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
-		t.Fatalf("Migrate = %v, %v; want SUCCEEDED at once", mig, err)
+	if got := migrate(t, source, src.GetRef(), endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
+		t.Fatalf("Migrate = %v, want SUCCEEDED at once", got)
 	}
-	_, err = c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: src.GetRef(), TargetEndpoint: "fake://elsewhere"})
-	if eristatus.Reason(err) != eristatus.ReasonConflict {
-		t.Fatalf("Migrate to a second endpoint: got %v, want CONFLICT", err)
+	// A repeated Migrate to the endpoint a migration succeeded to is a retry.
+	if got := migrate(t, source, src.GetRef(), endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
+		t.Fatalf("repeated Migrate after SUCCEEDED = %v, want SUCCEEDED", got)
 	}
+	resp, err := tgt.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: dst.GetRef()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := resp.GetMachine(); m.GetMode() != active || m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
+		t.Fatalf("target after Promote is %v/%v, want ACTIVE/RUNNING", m.GetMode(), m.GetState())
+	}
+	// The source host never learns about the promotion (ERI spec §7.3).
+	if m := getMachine(t, source, "src"); m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
+		t.Fatalf("source after a Promote on another host is %v, want RUNNING", m.GetState())
+	}
+	if _, err := source.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: src.GetRef(), Power: machinev1alpha1.Power_POWER_ON}); err != nil {
+		t.Fatalf("UpdatePower of the source on its own host: %v", err)
+	}
+}
+
+func TestMachineRuntimePromoteKeepsLocalSource(t *testing.T) {
+	// ERI spec §7.8: Promote no longer terminates a source on the same
+	// server. The source becomes stale through the tracker, and is retired
+	// by DeleteMachine.
+	c := newMachineClient(t, nil)
+	src, dst, endpoint := migrationPair(t, c, c)
+	migrate(t, c, src.GetRef(), endpoint)
 	if _, err := c.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: dst.GetRef()}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.GetMachine(t.Context(), &machinev1alpha1.GetMachineRequest{Id: "src"})
-	if err != nil {
+	if got := getMachine(t, c, "src").GetState(); got != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
+		t.Fatalf("a local source after Promote is %v, want RUNNING (not TERMINATED)", got)
+	}
+	_, err := c.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: src.GetRef(), Power: machinev1alpha1.Power_POWER_OFF})
+	if eristatus.Reason(err) != eristatus.ReasonStaleEpoch {
+		t.Fatalf("UpdatePower of the local source after Promote: got %v, want STALE_EPOCH", err)
+	}
+}
+
+func TestMachineRuntimeMigrationFailureThenRetry(t *testing.T) {
+	var calls atomic.Int32
+	f := fake.NewMachineRuntime()
+	f.MigrationHook = func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome {
+		if calls.Add(1) == 1 {
+			return fake.MigrationFails
+		}
+		return fake.MigrationSucceeds
+	}
+	source, tgt := newMachineClient(t, f), newMachineClient(t, nil)
+	src, dst, endpoint := migrationPair(t, source, tgt)
+
+	st := migrate(t, source, src.GetRef(), endpoint)
+	if st.GetPhase() != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED || st.GetMessage() == "" {
+		t.Fatalf("an injected failure gives %v (%q), want FAILED with a message", st.GetPhase(), st.GetMessage())
+	}
+	if got := getMachine(t, source, "src").GetState(); got != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
+		t.Fatalf("the source after a failed migration is %v, want RUNNING", got)
+	}
+	// FAILED is terminal: a new Migrate starts a new migration (ERI spec §7.6).
+	if got := migrate(t, source, src.GetRef(), endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
+		t.Fatalf("Migrate after FAILED = %v, want SUCCEEDED", got)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("the migration hook ran %d times, want 2", calls.Load())
+	}
+	if _, err := tgt.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: dst.GetRef()}); err != nil {
 		t.Fatal(err)
 	}
-	if got.GetMachine().GetState() != machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED {
-		t.Fatalf("source after Promote is %v, want TERMINATED", got.GetMachine().GetState())
+}
+
+func TestMachineRuntimeCancelMigration(t *testing.T) {
+	f := fake.NewMachineRuntime()
+	f.MigrationHook = func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome { return fake.MigrationNeverFinishes }
+	source, tgt := newMachineClient(t, f), newMachineClient(t, nil)
+	src, _, endpoint := migrationPair(t, source, tgt)
+	cancel := func() *machinev1alpha1.MigrationStatus {
+		t.Helper()
+		resp, err := source.CancelMigration(t.Context(), &machinev1alpha1.CancelMigrationRequest{Ref: src.GetRef()})
+		if err != nil {
+			t.Fatalf("CancelMigration: %v", err)
+		}
+		return resp.GetMigration()
 	}
-	got, err = c.GetMachine(t.Context(), &machinev1alpha1.GetMachineRequest{Id: "dst"})
-	if err != nil {
-		t.Fatal(err)
+
+	if got := cancel().GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_UNSPECIFIED {
+		t.Fatalf("CancelMigration with no migration reports %v, want no migration", got)
 	}
-	if m := got.GetMachine(); m.GetMode() != active || m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
-		t.Fatalf("target after Promote is %v/%v, want ACTIVE/RUNNING", m.GetMode(), m.GetState())
+	if got := migrate(t, source, src.GetRef(), endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
+		t.Fatalf("a never-finishing migration is %v, want RUNNING", got)
+	}
+	_, err := source.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: src.GetRef(), TargetEndpoint: "fake://elsewhere"})
+	if eristatus.Reason(err) != eristatus.ReasonConflict {
+		t.Fatalf("Migrate to a second endpoint while running: got %v, want CONFLICT", err)
+	}
+	for range 2 {
+		if got := cancel().GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED {
+			t.Fatalf("CancelMigration gives %v, want CANCELLED", got)
+		}
+	}
+	m := getMachine(t, source, "src")
+	if m.GetMigration().GetPhase() != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED || m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
+		t.Fatalf("after CancelMigration the source is %v with migration %v, want RUNNING and CANCELLED", m.GetState(), m.GetMigration().GetPhase())
+	}
+	// CANCELLED is terminal: a new Migrate, even to another endpoint, starts
+	// a new migration (ERI spec §7.6).
+	st := migrate(t, source, src.GetRef(), "fake://elsewhere")
+	if st.GetPhase() != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING || st.GetTargetEndpoint() != "fake://elsewhere" {
+		t.Fatalf("Migrate after CANCELLED = %v to %q, want RUNNING to fake://elsewhere", st.GetPhase(), st.GetTargetEndpoint())
 	}
 }
 
 func TestMachineRuntimePromoteAfterSourceDeleted(t *testing.T) {
-	const active, target = corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET
-	c := newMachineClient(t)
+	c := newMachineClient(t, nil)
 	src := createMachine("src", "m", 1, active, machinev1alpha1.Power_POWER_ON)
 	dst := createMachine("dst", "m", 2, target, machinev1alpha1.Power_POWER_ON)
-	for _, req := range []*machinev1alpha1.CreateMachineRequest{src, dst} {
-		if _, err := c.CreateMachine(t.Context(), req); err != nil {
-			t.Fatal(err)
-		}
-	}
+	mustCreate(t, c, src, dst)
 	if _, err := c.DeleteMachine(t.Context(), &machinev1alpha1.DeleteMachineRequest{Ref: src.GetRef()}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.GetMachine(t.Context(), &machinev1alpha1.GetMachineRequest{Id: "dst"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.GetMachine().GetState() != machinev1alpha1.MachineState_MACHINE_STATE_AWAITING_MIGRATION {
-		t.Fatalf("target after its source is deleted is %v, want AWAITING_MIGRATION", got.GetMachine().GetState())
+	if got := getMachine(t, c, "dst").GetState(); got != machinev1alpha1.MachineState_MACHINE_STATE_AWAITING_MIGRATION {
+		t.Fatalf("target after its source is deleted is %v, want AWAITING_MIGRATION", got)
 	}
 	resp, err := c.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: dst.GetRef()})
 	if err != nil {
@@ -161,14 +371,24 @@ func TestMachineRuntimePromoteAfterSourceDeleted(t *testing.T) {
 	if eristatus.Reason(err) != eristatus.ReasonStaleEpoch {
 		t.Fatalf("re-creating the deleted source: got %v, want STALE_EPOCH", err)
 	}
+	// Promote is a no-op after the promoted machine is deleted (ERI spec §7.4).
+	if _, err := c.DeleteMachine(t.Context(), &machinev1alpha1.DeleteMachineRequest{Ref: dst.GetRef()}); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = c.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: dst.GetRef()})
+	if err != nil || resp.GetMachine() != nil {
+		t.Fatalf("Promote after DeleteMachine = %v, %v; want an empty response", resp, err)
+	}
+	_, err = c.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: &machinev1alpha1.MachineRef{Id: "never", MachineId: "m", Epoch: 2}})
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("Promote of an unknown machine: got %v, want NotFound", err)
+	}
 }
 
 func TestMachineRuntimeHotplugConflict(t *testing.T) {
-	c := newMachineClient(t)
-	req := createMachine("a", "m", 1, corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, machinev1alpha1.Power_POWER_ON)
-	if _, err := c.CreateMachine(t.Context(), req); err != nil {
-		t.Fatal(err)
-	}
+	c := newMachineClient(t, nil)
+	req := createMachine("a", "m", 1, active, machinev1alpha1.Power_POWER_ON)
+	mustCreate(t, c, req)
 	attach := func(model string) error {
 		_, err := c.AttachInterface(t.Context(), &machinev1alpha1.AttachInterfaceRequest{Ref: req.GetRef(), Interface: &machinev1alpha1.Interface{Name: "eth0", Model: model}})
 		return err
@@ -190,18 +410,22 @@ func TestMachineRuntimeHotplugConflict(t *testing.T) {
 }
 
 func TestMachineRuntimeExec(t *testing.T) {
-	c := newMachineClient(t)
-	if _, err := c.CreateMachine(t.Context(), createMachine("a", "m", 1, corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, machinev1alpha1.Power_POWER_ON)); err != nil {
-		t.Fatal(err)
+	c := newMachineClient(t, nil)
+	req := createMachine("a", "m", 1, active, machinev1alpha1.Power_POWER_ON)
+	mustCreate(t, c, req)
+	start := func(ref *machinev1alpha1.MachineRef) machinev1alpha1.MachineRuntime_ExecClient {
+		t.Helper()
+		stream, err := c.Exec(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := stream.Send(&machinev1alpha1.ExecRequest{Input: &machinev1alpha1.ExecRequest_Start{Start: &machinev1alpha1.ExecStart{Ref: ref}}}); err != nil {
+			t.Fatal(err)
+		}
+		return stream
 	}
 
-	stream, err := c.Exec(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Send(&machinev1alpha1.ExecRequest{Input: &machinev1alpha1.ExecRequest_Start{Start: &machinev1alpha1.ExecStart{Ref: &machinev1alpha1.MachineRef{Id: "a", MachineId: "m", Epoch: 1}}}}); err != nil {
-		t.Fatal(err)
-	}
+	stream := start(req.GetRef())
 	for _, in := range []string{"hello", "world"} {
 		if err := stream.Send(&machinev1alpha1.ExecRequest{Input: &machinev1alpha1.ExecRequest_Stdin{Stdin: []byte(in)}}); err != nil {
 			t.Fatal(err)
@@ -221,14 +445,14 @@ func TestMachineRuntimeExec(t *testing.T) {
 		t.Fatalf("after CloseSend: got %v, want EOF", err)
 	}
 
-	stream, err = c.Exec(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Send(&machinev1alpha1.ExecRequest{Input: &machinev1alpha1.ExecRequest_Start{Start: &machinev1alpha1.ExecStart{Ref: &machinev1alpha1.MachineRef{Id: "unknown", MachineId: "m", Epoch: 1}}}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := stream.Recv(); status.Code(err) != codes.NotFound {
+	if _, err := start(&machinev1alpha1.MachineRef{Id: "unknown", MachineId: "m", Epoch: 1}).Recv(); status.Code(err) != codes.NotFound {
 		t.Fatalf("Exec of an unknown machine: got %v, want NotFound", err)
+	}
+	if _, err := start(&machinev1alpha1.MachineRef{Id: "a", MachineId: "m", Epoch: 2}).Recv(); eristatus.Reason(err) != eristatus.ReasonConflict {
+		t.Fatalf("Exec of the machine at another epoch: got %v, want CONFLICT", err)
+	}
+	mustCreate(t, c, createMachine("b", "m", 2, active, machinev1alpha1.Power_POWER_ON))
+	if _, err := start(req.GetRef()).Recv(); eristatus.Reason(err) != eristatus.ReasonStaleEpoch {
+		t.Fatalf("Exec of a superseded machine: got %v, want STALE_EPOCH", err)
 	}
 }

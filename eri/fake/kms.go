@@ -28,17 +28,23 @@ type KeyManagement struct {
 	kmsv1alpha1.UnimplementedKeyManagementServer
 	Identity
 
-	mu      sync.Mutex
-	tracker *subject.Tracker
-	unwraps map[string]*kmsv1alpha1.UnwrapKeyRequest
+	mu       sync.Mutex
+	tracker  *subject.Tracker
+	unwraps  map[string]*kmsv1alpha1.UnwrapKeyRequest
+	released map[string]released
 }
 
 // NewKeyManagement returns an empty fake KeyManagement.
 func NewKeyManagement() *KeyManagement {
-	return &KeyManagement{tracker: subject.NewTracker(subject.BackendTier), Identity: Identity{
-		Provider: provider,
-		Services: []string{kmsv1alpha1.KeyManagement_ServiceDesc.ServiceName},
-	}}
+	return &KeyManagement{
+		tracker:  subject.NewTracker(subject.BackendTier),
+		unwraps:  map[string]*kmsv1alpha1.UnwrapKeyRequest{},
+		released: map[string]released{},
+		Identity: Identity{
+			Provider: provider,
+			Services: []string{kmsv1alpha1.KeyManagement_ServiceDesc.ServiceName},
+		},
+	}
 }
 
 // Register installs the fake and its Identity on s.
@@ -84,16 +90,51 @@ func (f *KeyManagement) UnwrapKey(_ context.Context, req *kmsv1alpha1.UnwrapKeyR
 	if err := f.tracker.Acquire(req.GetVolumeId(), req.GetAttachmentId(), req.GetEpoch(), mode); err != nil {
 		return nil, err
 	}
-	if exists && !proto.Equal(stored, req) {
+	if exists && !sameGrant(stored, req) {
 		return nil, eristatus.Conflict("attachment %s already unwrapped a different key", req.GetAttachmentId())
 	}
 	if !exists {
-		if f.unwraps == nil {
-			f.unwraps = map[string]*kmsv1alpha1.UnwrapKeyRequest{}
-		}
 		f.unwraps[req.GetAttachmentId()] = proto.CloneOf(req)
 	}
 	return &kmsv1alpha1.UnwrapKeyResponse{Plaintext: xorKey(req.GetKeyId(), req.GetWrappedKey())}, nil
+}
+
+// live returns the volume and epoch attachment id holds a key at.
+func (f *KeyManagement) live(id string) (string, int64, bool) {
+	u, ok := f.unwraps[id]
+	return u.GetVolumeId(), u.GetEpoch(), ok
+}
+
+func (f *KeyManagement) Promote(_ context.Context, req *kmsv1alpha1.PromoteRequest) (*kmsv1alpha1.PromoteResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	volumeID, epoch, err := holderOf(req.GetAttachmentId(), f.live, f.released)
+	if err != nil {
+		return nil, err
+	}
+	if volumeID != req.GetVolumeId() || epoch != req.GetEpoch() {
+		return nil, eristatus.Conflict("attachment %s holds the key of volume %s at epoch %d", req.GetAttachmentId(), volumeID, epoch)
+	}
+	if err := f.tracker.Promote(volumeID, epoch); err != nil {
+		return nil, err
+	}
+	return &kmsv1alpha1.PromoteResponse{}, nil
+}
+
+// ReleaseKey retires a key holder. Like every cleanup verb it never fails.
+func (f *KeyManagement) ReleaseKey(_ context.Context, req *kmsv1alpha1.ReleaseKeyRequest) (*kmsv1alpha1.ReleaseKeyResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	volumeID := req.GetVolumeId()
+	if u, ok := f.unwraps[req.GetAttachmentId()]; ok {
+		volumeID = u.GetVolumeId()
+		delete(f.unwraps, req.GetAttachmentId())
+		f.released[req.GetAttachmentId()] = released{subject: volumeID, epoch: u.GetEpoch()}
+	}
+	if volumeID != "" {
+		f.tracker.Release(volumeID, req.GetAttachmentId())
+	}
+	return &kmsv1alpha1.ReleaseKeyResponse{}, nil
 }
 
 func (f *KeyManagement) Fence(_ context.Context, req *kmsv1alpha1.FenceRequest) (*kmsv1alpha1.FenceResponse, error) {

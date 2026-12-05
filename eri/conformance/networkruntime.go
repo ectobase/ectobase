@@ -4,7 +4,10 @@
 package conformance
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -13,151 +16,126 @@ import (
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 )
 
-// NetworkRuntime checks a NetworkRuntime endpoint against ERI spec §3.
-func NetworkRuntime(t *testing.T, dial Dialer) {
+// Default node identities of NetworkRuntimeFixture: addresses from TEST-NET-1
+// (RFC 5737).
+const (
+	DefaultSourceNode = "192.0.2.1"
+	DefaultTargetNode = "192.0.2.2"
+)
+
+// NetworkRuntimeFixture is how the NetworkRuntime suite reaches a provider.
+type NetworkRuntimeFixture struct {
+	// Dial connects to the NetworkRuntime server. Required.
+	Dial Dialer
+	// NewContext returns a valid opaque grant context for subject. It is
+	// called once per attachment. Required.
+	NewContext func(t *testing.T, subject *corev1alpha1.NetworkSubject) []byte
+	// SourceNode and TargetNode are the node identities (e.g. VTEP
+	// addresses) of two different hosts, as Commit's node names them. The
+	// suite commits odd epochs on SourceNode and even epochs on TargetNode,
+	// as a machine moving between two hosts would. Defaults:
+	// DefaultSourceNode and DefaultTargetNode.
+	SourceNode, TargetNode string
+	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
+	CallTimeout time.Duration
+}
+
+// NetworkRuntime checks a NetworkRuntime endpoint against ERI spec §3, as
+// revised by §7. It is backend tier: Commit acquires, Withdraw cleans up, and
+// Fence fences.
+func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
+	required(t, "NetworkRuntimeFixture", "Dial", f.Dial == nil)
+	required(t, "NetworkRuntimeFixture", "NewContext", f.NewContext == nil)
+	tm := newTiming(f.CallTimeout, 0, 0, 0)
+	nodes := [2]string{f.TargetNode, f.SourceNode}
+	if nodes[0] == "" {
+		nodes[0] = DefaultTargetNode
+	}
+	if nodes[1] == "" {
+		nodes[1] = DefaultSourceNode
+	}
 	sd := networkruntimev1alpha1.File_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto.Services().ByName("NetworkRuntime")
-	Identity(t, dial, string(sd.FullName()))
+	identityRows(t, f.Dial, tm, string(sd.FullName()))
 
-	const (
-		active = corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
-		target = corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET
-	)
 	client := func(t *testing.T) networkruntimev1alpha1.NetworkRuntimeClient {
-		return networkruntimev1alpha1.NewNetworkRuntimeClient(dial(t))
+		return networkruntimev1alpha1.NewNetworkRuntimeClient(connect(t, f.Dial, tm.call))
 	}
-	commit := func(t *testing.T, c networkruntimev1alpha1.NetworkRuntimeClient, req *networkruntimev1alpha1.CommitRequest) error {
-		t.Helper()
-		_, err := c.Commit(t.Context(), req)
-		return err
+	// network is a subject with the context its attachments commit.
+	type network struct {
+		subject *corev1alpha1.NetworkSubject
+		context []byte
 	}
-	withdraw := func(t *testing.T, c networkruntimev1alpha1.NetworkRuntimeClient, req *networkruntimev1alpha1.CommitRequest) error {
-		t.Helper()
-		_, err := c.Withdraw(t.Context(), &networkruntimev1alpha1.WithdrawRequest{
-			AttachmentId: req.GetAttachmentId(), Subject: req.GetSubject(), Epoch: req.GetEpoch(),
-		})
-		return err
+	newNetwork := func(t *testing.T) network {
+		s := newNetworkSubject()
+		return network{subject: s, context: f.NewContext(t, s)}
 	}
-
-	t.Run("Commit is idempotent", func(t *testing.T) {
-		c := client(t)
-		req := commitReq(unique("att"), newNetworkSubject(), 1, active)
-		expectOK(t, commit(t, c, req), "Commit")
-		expectOK(t, commit(t, c, req), "repeated Commit")
-	})
-
-	t.Run("Commit with the same id at a different epoch is CONFLICT", func(t *testing.T) {
-		c, id, subj := client(t), unique("att"), newNetworkSubject()
-		expectOK(t, commit(t, c, commitReq(id, subj, 1, active)), "Commit")
-		expectReason(t, commit(t, c, commitReq(id, subj, 2, active)), eristatus.ReasonConflict)
-	})
-
-	t.Run("Commit with the same id and different context is CONFLICT", func(t *testing.T) {
-		c := client(t)
-		req := commitReq(unique("att"), newNetworkSubject(), 1, active)
-		expectOK(t, commit(t, c, req), "Commit")
-		changed := proto.CloneOf(req)
-		changed.Context = []byte("different-context")
-		expectReason(t, commit(t, c, changed), eristatus.ReasonConflict)
-	})
-
-	t.Run("Commit of a second holder at the active epoch is CONFLICT", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		expectOK(t, commit(t, c, commitReq(unique("att"), subj, 1, active)), "Commit")
-		expectReason(t, commit(t, c, commitReq(unique("att"), subj, 1, active)), eristatus.ReasonConflict)
-	})
-
-	t.Run("Commit below the active epoch is STALE_EPOCH", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		expectOK(t, commit(t, c, commitReq(unique("att"), subj, 2, active)), "Commit at epoch 2")
-		expectReason(t, commit(t, c, commitReq(unique("att"), subj, 1, active)), eristatus.ReasonStaleEpoch)
-	})
-
-	t.Run("a superseded holder's re-Commit is STALE_EPOCH", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		old := commitReq(unique("att"), subj, 1, active)
-		expectOK(t, commit(t, c, old), "Commit at epoch 1")
-		expectOK(t, commit(t, c, commitReq(unique("att"), subj, 2, active)), "Commit at epoch 2")
-		expectReason(t, commit(t, c, old), eristatus.ReasonStaleEpoch)
-	})
-
-	t.Run("a MIGRATION_TARGET at the active epoch is MODE_CONFLICT", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		expectOK(t, commit(t, c, commitReq(unique("att"), subj, 2, active)), "Commit active")
-		expectReason(t, commit(t, c, commitReq(unique("att"), subj, 2, target)), eristatus.ReasonModeConflict)
-	})
-
-	t.Run("a MIGRATION_TARGET below the active epoch is STALE_EPOCH", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		expectOK(t, commit(t, c, commitReq(unique("att"), subj, 2, active)), "Commit active")
-		expectReason(t, commit(t, c, commitReq(unique("att"), subj, 1, target)), eristatus.ReasonStaleEpoch)
-	})
-
-	t.Run("a MIGRATION_TARGET with no active holder is MODE_CONFLICT", func(t *testing.T) {
-		expectReason(t, commit(t, client(t), commitReq(unique("att"), newNetworkSubject(), 2, target)), eristatus.ReasonModeConflict)
-	})
-
-	t.Run("a second MIGRATION_TARGET is CONFLICT", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		expectOK(t, commit(t, c, commitReq(unique("att"), subj, 1, active)), "Commit active")
-		expectOK(t, commit(t, c, commitReq(unique("att"), subj, 2, target)), "Commit target")
-		expectReason(t, commit(t, c, commitReq(unique("att"), subj, 3, target)), eristatus.ReasonConflict)
-	})
-
-	t.Run("dual-hold, then Promote, then the old holder is STALE_EPOCH", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		src := commitReq(unique("att"), subj, 1, active)
-		dst := commitReq(unique("att"), subj, 2, target)
-		expectOK(t, commit(t, c, src), "Commit active")
-		expectOK(t, commit(t, c, dst), "Commit target")
-		expectOK(t, commit(t, c, src), "re-Commit active during dual-hold")
-		expectOK(t, commit(t, c, dst), "re-Commit target during dual-hold")
-
-		promote := &networkruntimev1alpha1.PromoteRequest{AttachmentId: dst.GetAttachmentId(), Subject: subj, Epoch: 2}
-		_, err := c.Promote(t.Context(), promote)
-		expectOK(t, err, "Promote")
-		_, err = c.Promote(t.Context(), promote)
-		expectOK(t, err, "repeated Promote (no-op)")
-		expectReason(t, commit(t, c, src), eristatus.ReasonStaleEpoch)
-	})
-
-	t.Run("Withdraw always succeeds", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		expectOK(t, withdraw(t, c, commitReq(unique("att"), newNetworkSubject(), 1, active)), "Withdraw of an unknown holder")
-
-		old := commitReq(unique("att"), subj, 1, active)
-		expectOK(t, commit(t, c, old), "Commit at epoch 1")
-		expectOK(t, commit(t, c, commitReq(unique("att"), subj, 2, active)), "Commit at epoch 2")
-		for range 2 {
-			expectOK(t, withdraw(t, c, old), "Withdraw of a superseded holder")
+	// commitReq commits attachment id at epoch in mode, from the node the
+	// epoch's parity picks and with a mac derived from id.
+	commitReq := func(n network, id string, epoch int64, mode corev1alpha1.GrantMode) *networkruntimev1alpha1.CommitRequest {
+		return &networkruntimev1alpha1.CommitRequest{
+			AttachmentId: id, Subject: n.subject, Epoch: epoch, Mode: mode, Context: n.context,
+			Node: nodes[epoch%2], Mac: macFor(id),
 		}
-		expectReason(t, commit(t, c, old), eristatus.ReasonStaleEpoch)
+	}
+	commit := func(t *testing.T, req *networkruntimev1alpha1.CommitRequest) error {
+		t.Helper()
+		_, err := client(t).Commit(t.Context(), req)
+		return err
+	}
+
+	t.Run("Commit with a node and a mac is idempotent", func(t *testing.T) {
+		req := commitReq(newNetwork(t), unique("att"), 1, active)
+		expectOK(t, commit(t, req), "Commit")
+		expectOK(t, commit(t, req), "repeated Commit")
 	})
 
-	fenceRows(t, fencing[*corev1alpha1.NetworkSubject]{
-		verb: "Commit",
-		newSubject: func(*testing.T) *corev1alpha1.NetworkSubject {
-			return newNetworkSubject()
+	t.Run("Commit with the same id and a different node is CONFLICT", func(t *testing.T) {
+		// ERI spec §7.6: node and mac are part of the attachment.
+		req := commitReq(newNetwork(t), unique("att"), 1, active)
+		expectOK(t, commit(t, req), "Commit")
+		changed := proto.CloneOf(req)
+		changed.Node = nodes[0]
+		expectReason(t, commit(t, changed), eristatus.ReasonConflict, "Commit from another node")
+	})
+
+	t.Run("Commit with the same id and a different mac is CONFLICT", func(t *testing.T) {
+		// ERI spec §7.6.
+		req := commitReq(newNetwork(t), unique("att"), 1, active)
+		expectOK(t, commit(t, req), "Commit")
+		changed := proto.CloneOf(req)
+		changed.Mac = macFor(unique("other"))
+		expectReason(t, commit(t, changed), eristatus.ReasonConflict, "Commit with another mac")
+	})
+
+	grantRows(t, grants[network]{
+		tier:        backendTier,
+		acquireVerb: "Commit",
+		releaseVerb: "Withdraw",
+		newSubject:  newNetwork,
+		acquire: func(t *testing.T, n network, id string, epoch int64, mode corev1alpha1.GrantMode) error {
+			return commit(t, commitReq(n, id, epoch, mode))
 		},
-		acquire: func(t *testing.T, subj *corev1alpha1.NetworkSubject, id string, epoch int64) error {
-			return commit(t, client(t), commitReq(id, subj, epoch, active))
-		},
-		fence: func(t *testing.T, subj *corev1alpha1.NetworkSubject, upTo int64) error {
-			_, err := client(t).Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: subj, UpToEpoch: upTo, Reason: "conformance"})
+		release: func(t *testing.T, n network, id string, epoch int64) error {
+			_, err := client(t).Withdraw(t.Context(), &networkruntimev1alpha1.WithdrawRequest{AttachmentId: id, Subject: n.subject, Epoch: epoch})
 			return err
 		},
-		unfence: func(t *testing.T, subj *corev1alpha1.NetworkSubject) error {
-			_, err := client(t).Unfence(t.Context(), &networkruntimev1alpha1.UnfenceRequest{Subject: subj})
+		promote: func(t *testing.T, n network, id string, epoch int64) error {
+			_, err := client(t).Promote(t.Context(), &networkruntimev1alpha1.PromoteRequest{AttachmentId: id, Subject: n.subject, Epoch: epoch})
+			return err
+		},
+		fence: func(t *testing.T, n network, upTo int64) error {
+			_, err := client(t).Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: upTo, Reason: "conformance"})
+			return err
+		},
+		unfence: func(t *testing.T, n network) error {
+			_, err := client(t).Unfence(t.Context(), &networkruntimev1alpha1.UnfenceRequest{Subject: n.subject})
 			return err
 		},
 	})
 }
 
-func commitReq(id string, subj *corev1alpha1.NetworkSubject, epoch int64, mode corev1alpha1.GrantMode) *networkruntimev1alpha1.CommitRequest {
-	return &networkruntimev1alpha1.CommitRequest{
-		AttachmentId: id,
-		Subject:      subj,
-		Epoch:        epoch,
-		Mode:         mode,
-		Context:      []byte("conformance-context"),
-	}
+// macFor derives a locally administered unicast MAC from id.
+func macFor(id string) string {
+	h := sha256.Sum256([]byte(id))
+	return fmt.Sprintf("02:%02x:%02x:%02x:%02x:%02x", h[0], h[1], h[2], h[3], h[4])
 }

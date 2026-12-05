@@ -19,15 +19,17 @@ import (
 	"github.com/ectobase/ectobase/eri/subject"
 )
 
-// VolumeNode is a fake VolumeNode. Its subject is the volume_id and its
-// holders are attachment ids. It stages every volume as a block device.
+// VolumeNode is a fake VolumeNode on one host. Its subject is the volume_id
+// and its holders are attachment ids. It stages every volume as a block
+// device.
 type VolumeNode struct {
 	volumenodev1alpha1.UnimplementedVolumeNodeServer
 	Identity
 
-	mu      sync.Mutex
-	tracker *subject.Tracker
-	staged  map[string]*volumeStage
+	mu       sync.Mutex
+	tracker  *subject.Tracker
+	staged   map[string]*volumeStage
+	released map[string]released
 }
 
 type volumeStage struct {
@@ -37,10 +39,15 @@ type volumeStage struct {
 
 // NewVolumeNode returns an empty fake VolumeNode.
 func NewVolumeNode() *VolumeNode {
-	return &VolumeNode{tracker: subject.NewTracker(subject.NodeTier), Identity: Identity{
-		Provider: provider,
-		Services: []string{volumenodev1alpha1.VolumeNode_ServiceDesc.ServiceName},
-	}}
+	return &VolumeNode{
+		tracker:  subject.NewTracker(subject.NodeTier),
+		staged:   map[string]*volumeStage{},
+		released: map[string]released{},
+		Identity: Identity{
+			Provider: provider,
+			Services: []string{volumenodev1alpha1.VolumeNode_ServiceDesc.ServiceName},
+		},
+	}
 }
 
 // Register installs the fake and its Identity on s.
@@ -68,7 +75,7 @@ func (f *VolumeNode) Stage(_ context.Context, req *volumenodev1alpha1.StageReque
 		return nil, err
 	}
 	if exists {
-		if !proto.Equal(stored.req, req) {
+		if !sameGrant(stored.req, req) {
 			return nil, eristatus.Conflict("attachment %s is already staged with different content", req.GetAttachmentId())
 		}
 		return proto.CloneOf(stored.resp), nil
@@ -78,36 +85,44 @@ func (f *VolumeNode) Stage(_ context.Context, req *volumenodev1alpha1.StageReque
 		Device:    &corev1alpha1.VolumeDevice{Kind: &corev1alpha1.VolumeDevice_BlockPath{BlockPath: "/dev/fake/" + req.GetAttachmentId()}},
 		Decrypted: req.GetEncryption() != nil,
 	}
-	if f.staged == nil {
-		f.staged = map[string]*volumeStage{}
-	}
 	f.staged[req.GetAttachmentId()] = &volumeStage{req: proto.CloneOf(req), resp: resp}
 	return proto.CloneOf(resp), nil
+}
+
+// live returns the volume and epoch attachment id stages.
+func (f *VolumeNode) live(id string) (string, int64, bool) {
+	s, ok := f.staged[id]
+	if !ok {
+		return "", 0, false
+	}
+	return s.req.GetVolumeId(), s.req.GetEpoch(), true
 }
 
 func (f *VolumeNode) Promote(_ context.Context, req *volumenodev1alpha1.PromoteRequest) (*volumenodev1alpha1.PromoteResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	s, ok := f.staged[req.GetAttachmentId()]
-	if !ok {
-		return nil, status.Errorf(codes.NotFound, "attachment %s not found", req.GetAttachmentId())
+	volumeID, epoch, err := holderOf(req.GetAttachmentId(), f.live, f.released)
+	if err != nil {
+		return nil, err
 	}
-	if s.req.GetVolumeId() != req.GetVolumeId() || s.req.GetEpoch() != req.GetEpoch() {
-		return nil, eristatus.Conflict("attachment %s is staged for another volume or epoch", req.GetAttachmentId())
+	if volumeID != req.GetVolumeId() || epoch != req.GetEpoch() {
+		return nil, eristatus.Conflict("attachment %s stages volume %s at epoch %d", req.GetAttachmentId(), volumeID, epoch)
 	}
-	if err := f.tracker.Promote(req.GetVolumeId(), req.GetEpoch()); err != nil {
+	if err := f.tracker.Promote(volumeID, epoch); err != nil {
 		return nil, err
 	}
 	return &volumenodev1alpha1.PromoteResponse{}, nil
 }
 
+// Unstage removes a staging. Like every cleanup verb it never fails.
 func (f *VolumeNode) Unstage(_ context.Context, req *volumenodev1alpha1.UnstageRequest) (*volumenodev1alpha1.UnstageResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	volumeID := req.GetVolumeId()
-	if s, ok := f.staged[req.GetAttachmentId()]; ok {
-		volumeID = s.req.GetVolumeId()
+	if vol, epoch, ok := f.live(req.GetAttachmentId()); ok {
+		volumeID = vol
 		delete(f.staged, req.GetAttachmentId())
+		f.released[req.GetAttachmentId()] = released{subject: vol, epoch: epoch}
 	}
 	if volumeID != "" {
 		f.tracker.Release(volumeID, req.GetAttachmentId())

@@ -6,7 +6,6 @@ package fake_test
 import (
 	"testing"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -17,8 +16,7 @@ import (
 )
 
 func TestVolumeRuntimeConformance(t *testing.T) {
-	conn := fake.Serve(t, fake.NewVolumeRuntime().Register)
-	conformance.VolumeRuntime(t, func(*testing.T) grpc.ClientConnInterface { return conn })
+	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, fake.NewVolumeRuntime().Register))})
 }
 
 func TestVolumeRuntimeFakeConnection(t *testing.T) {
@@ -60,5 +58,11 @@ func TestVolumeRuntimeFakeCreateAfterExpand(t *testing.T) {
 	}
 	if resp.GetVolume().GetSizeBytes() != 20 {
 		t.Fatalf("retried CreateVolume reports size %d, want the expanded 20", resp.GetVolume().GetSizeBytes())
+	}
+	// Shrinking is outside the ERI contract (no reason covers it); the fake
+	// rejects it as InvalidArgument.
+	_, err = c.ExpandVolume(t.Context(), &volumeruntimev1alpha1.ExpandVolumeRequest{VolumeId: "vol", SizeBytes: 15})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("ExpandVolume to a smaller size: got %v, want InvalidArgument", err)
 	}
 }

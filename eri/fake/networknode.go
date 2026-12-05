@@ -31,6 +31,7 @@ type NetworkNode struct {
 	mu          sync.Mutex
 	tracker     *subject.Tracker
 	attachments map[string]*networkAttachment
+	released    map[string]released
 }
 
 type networkAttachment struct {
@@ -40,10 +41,16 @@ type networkAttachment struct {
 
 // NewNetworkNode returns an empty fake NetworkNode.
 func NewNetworkNode() *NetworkNode {
-	return &NetworkNode{tracker: subject.NewTracker(subject.NodeTier), Identity: Identity{
-		Provider: provider,
-		Services: []string{networknodev1alpha1.NetworkNode_ServiceDesc.ServiceName},
-	}}
+	return &NetworkNode{
+		tracker:     subject.NewTracker(subject.NodeTier),
+		attachments: map[string]*networkAttachment{},
+		released:    map[string]released{},
+		Identity: Identity{
+			Provider:     provider,
+			Services:     []string{networknodev1alpha1.NetworkNode_ServiceDesc.ServiceName},
+			Capabilities: map[string]string{"eri.ectobase.dev/device-kinds": corev1alpha1.DeviceKind_DEVICE_KIND_TAP.String()},
+		},
+	}
 }
 
 // Register installs the fake and its Identity on s.
@@ -79,7 +86,7 @@ func (f *NetworkNode) Attach(_ context.Context, req *networknodev1alpha1.AttachR
 		return nil, err
 	}
 	if !slices.Contains(req.GetAcceptedDeviceKinds(), corev1alpha1.DeviceKind_DEVICE_KIND_TAP) {
-		return nil, status.Errorf(codes.FailedPrecondition, "the fake only plumbs tap devices; accepted kinds are %v", req.GetAcceptedDeviceKinds())
+		return nil, eristatus.Unsupported("the fake only plumbs tap devices; accepted kinds are %v", req.GetAcceptedDeviceKinds())
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -92,7 +99,7 @@ func (f *NetworkNode) Attach(_ context.Context, req *networknodev1alpha1.AttachR
 		return nil, err
 	}
 	if exists {
-		if !proto.Equal(stored.req, req) {
+		if !sameGrant(stored.req, req) {
 			return nil, eristatus.Conflict("attachment %s already exists with different content", req.GetAttachmentId())
 		}
 		return proto.CloneOf(stored.resp), nil
@@ -111,40 +118,48 @@ func (f *NetworkNode) Attach(_ context.Context, req *networknodev1alpha1.AttachR
 		Mac:    mac,
 		Mtu:    1500,
 	}
-	if f.attachments == nil {
-		f.attachments = map[string]*networkAttachment{}
-	}
 	f.attachments[req.GetAttachmentId()] = &networkAttachment{req: proto.CloneOf(req), resp: resp}
 	return proto.CloneOf(resp), nil
 }
 
+// live returns the subject key and epoch attachment id holds.
+func (f *NetworkNode) live(id string) (string, int64, bool) {
+	a, ok := f.attachments[id]
+	if !ok {
+		return "", 0, false
+	}
+	subj, _ := networkSubject(a.req.GetSubject())
+	return subj, a.req.GetEpoch(), true
+}
+
 func (f *NetworkNode) Promote(_ context.Context, req *networknodev1alpha1.PromoteRequest) (*networknodev1alpha1.PromoteResponse, error) {
-	subj, err := networkSubject(req.GetSubject())
+	want, err := networkSubject(req.GetSubject())
 	if err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	a, ok := f.attachments[req.GetAttachmentId()]
-	if !ok {
-		return nil, status.Errorf(codes.NotFound, "attachment %s not found", req.GetAttachmentId())
+	subj, epoch, err := holderOf(req.GetAttachmentId(), f.live, f.released)
+	if err != nil {
+		return nil, err
 	}
-	if !proto.Equal(a.req.GetSubject(), req.GetSubject()) || a.req.GetEpoch() != req.GetEpoch() {
-		return nil, eristatus.Conflict("attachment %s is held for another subject or epoch", req.GetAttachmentId())
+	if subj != want || epoch != req.GetEpoch() {
+		return nil, eristatus.Conflict("attachment %s is held for subject %s at epoch %d", req.GetAttachmentId(), subj, epoch)
 	}
-	if err := f.tracker.Promote(subj, req.GetEpoch()); err != nil {
+	if err := f.tracker.Promote(subj, epoch); err != nil {
 		return nil, err
 	}
 	return &networknodev1alpha1.PromoteResponse{}, nil
 }
 
+// Detach removes an attachment. Like every cleanup verb it never fails.
 func (f *NetworkNode) Detach(_ context.Context, req *networknodev1alpha1.DetachRequest) (*networknodev1alpha1.DetachResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if a, ok := f.attachments[req.GetAttachmentId()]; ok {
-		subj, _ := networkSubject(a.req.GetSubject())
+	if subj, epoch, ok := f.live(req.GetAttachmentId()); ok {
 		f.tracker.Release(subj, req.GetAttachmentId())
 		delete(f.attachments, req.GetAttachmentId())
+		f.released[req.GetAttachmentId()] = released{subject: subj, epoch: epoch}
 	} else if subj, err := networkSubject(req.GetSubject()); err == nil {
 		f.tracker.Release(subj, req.GetAttachmentId())
 	}

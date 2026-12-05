@@ -5,15 +5,36 @@ package conformance
 
 import (
 	"testing"
+	"time"
 
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 )
 
-// Identity checks the Identity service every ERI endpoint serves. services
-// are the fully-qualified ERI services the endpoint must report.
-func Identity(t *testing.T, dial Dialer, services ...string) {
+// IdentityFixture is how the Identity suite reaches an endpoint.
+type IdentityFixture struct {
+	// Dial connects to the endpoint. Required.
+	Dial Dialer
+	// Services are the fully-qualified ERI services the endpoint must report,
+	// e.g. "ectobase.eri.machine.v1alpha1.MachineRuntime". Optional.
+	Services []string
+	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
+	CallTimeout time.Duration
+}
+
+// Identity checks the Identity service every ERI endpoint serves (ERI spec §4,
+// as revised by §7.6).
+func Identity(t *testing.T, f IdentityFixture) {
+	required(t, "IdentityFixture", "Dial", f.Dial == nil)
+	identityRows(t, f.Dial, newTiming(f.CallTimeout, 0, 0, 0), f.Services...)
+}
+
+// identityRows checks the Identity service of the endpoint dial reaches.
+func identityRows(t *testing.T, dial Dialer, tm timing, services ...string) {
+	client := func(t *testing.T) identityv1alpha1.IdentityClient {
+		return identityv1alpha1.NewIdentityClient(connect(t, dial, tm.call))
+	}
 	t.Run("GetInfo names the provider and the services it serves", func(t *testing.T) {
-		info, err := identityv1alpha1.NewIdentityClient(dial(t)).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+		info, err := client(t).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
 		expectOK(t, err, "GetInfo")
 		if info.GetProvider() == "" {
 			t.Fatal("GetInfo must name the provider")
@@ -28,8 +49,15 @@ func Identity(t *testing.T, dial Dialer, services ...string) {
 			}
 		}
 	})
+	t.Run("GetInfo reports contract version "+ContractVersion, func(t *testing.T) {
+		info, err := client(t).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+		expectOK(t, err, "GetInfo")
+		if got := info.GetContractVersion(); got != ContractVersion {
+			t.Fatalf("GetInfo contract_version = %q, want %q", got, ContractVersion)
+		}
+	})
 	t.Run("Probe reports ready", func(t *testing.T) {
-		resp, err := identityv1alpha1.NewIdentityClient(dial(t)).Probe(t.Context(), &identityv1alpha1.ProbeRequest{})
+		resp, err := client(t).Probe(t.Context(), &identityv1alpha1.ProbeRequest{})
 		expectOK(t, err, "Probe")
 		if !resp.GetReady() {
 			t.Fatal("Probe must report ready")

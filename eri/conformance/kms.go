@@ -6,11 +6,24 @@ package conformance
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	kmsv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/kms/v1alpha1"
 )
+
+// KeyManagementFixture is how the KeyManagement suite reaches a provider.
+type KeyManagementFixture struct {
+	// Dial connects to the KeyManagement server. Required.
+	Dial Dialer
+	// NewKeyID returns the id of a key-encryption key the provider can wrap
+	// and unwrap with. It is called once per wrapped key; returning the same
+	// id every time is fine. Required.
+	NewKeyID func(t *testing.T) string
+	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
+	CallTimeout time.Duration
+}
 
 // wrappedKey is a volume's data-encryption key as KeyManagement wrapped it.
 type wrappedKey struct {
@@ -18,20 +31,24 @@ type wrappedKey struct {
 	plaintext, wrapped          []byte
 }
 
-// KeyManagement checks a KeyManagement endpoint against ERI spec §3.
-func KeyManagement(t *testing.T, dial Dialer) {
+// KeyManagement checks a KeyManagement endpoint against ERI spec §3, as
+// revised by §7. It is backend tier: UnwrapKey acquires, Promote promotes,
+// ReleaseKey cleans up, and Fence fences.
+func KeyManagement(t *testing.T, f KeyManagementFixture) {
+	required(t, "KeyManagementFixture", "Dial", f.Dial == nil)
+	required(t, "KeyManagementFixture", "NewKeyID", f.NewKeyID == nil)
+	tm := newTiming(f.CallTimeout, 0, 0, 0)
 	sd := kmsv1alpha1.File_ectobase_eri_kms_v1alpha1_kms_proto.Services().ByName("KeyManagement")
-	Identity(t, dial, string(sd.FullName()))
+	identityRows(t, f.Dial, tm, string(sd.FullName()))
 
-	const active = corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
 	client := func(t *testing.T) kmsv1alpha1.KeyManagementClient {
-		return kmsv1alpha1.NewKeyManagementClient(dial(t))
+		return kmsv1alpha1.NewKeyManagementClient(connect(t, f.Dial, tm.call))
 	}
-	// newKey wraps a fresh key for a volume no other subtest uses.
-	newKey := func(t *testing.T, c kmsv1alpha1.KeyManagementClient) wrappedKey {
+	// wrap wraps a fresh plaintext for volumeID.
+	wrap := func(t *testing.T, volumeID string) wrappedKey {
 		t.Helper()
-		k := wrappedKey{volumeID: unique("vol"), keyID: unique("key"), plaintext: []byte(unique("data-encryption-key"))}
-		resp, err := c.WrapKey(t.Context(), &kmsv1alpha1.WrapKeyRequest{KeyId: k.keyID, VolumeId: k.volumeID, Plaintext: k.plaintext})
+		k := wrappedKey{volumeID: volumeID, keyID: f.NewKeyID(t), plaintext: []byte(unique("data-encryption-key"))}
+		resp, err := client(t).WrapKey(t.Context(), &kmsv1alpha1.WrapKeyRequest{KeyId: k.keyID, VolumeId: k.volumeID, Plaintext: k.plaintext})
 		expectOK(t, err, "WrapKey")
 		if len(resp.GetWrappedKey()) == 0 || bytes.Equal(resp.GetWrappedKey(), k.plaintext) {
 			t.Fatalf("WrapKey returned %q for plaintext %q; it must wrap the key", resp.GetWrappedKey(), k.plaintext)
@@ -39,11 +56,15 @@ func KeyManagement(t *testing.T, dial Dialer) {
 		k.wrapped, k.keyVersion = resp.GetWrappedKey(), resp.GetKeyVersion()
 		return k
 	}
-	unwrap := func(t *testing.T, c kmsv1alpha1.KeyManagementClient, k wrappedKey, id string, epoch int64) ([]byte, error) {
+	// newKey wraps a fresh key for a volume no other subtest uses.
+	newKey := func(t *testing.T) wrappedKey {
+		return wrap(t, unique("vol"))
+	}
+	unwrap := func(t *testing.T, k wrappedKey, id string, epoch int64, mode corev1alpha1.GrantMode) ([]byte, error) {
 		t.Helper()
-		resp, err := c.UnwrapKey(t.Context(), &kmsv1alpha1.UnwrapKeyRequest{
+		resp, err := client(t).UnwrapKey(t.Context(), &kmsv1alpha1.UnwrapKeyRequest{
 			KeyId: k.keyID, KeyVersion: k.keyVersion, WrappedKey: k.wrapped,
-			VolumeId: k.volumeID, AttachmentId: id, Epoch: epoch, Mode: active,
+			VolumeId: k.volumeID, AttachmentId: id, Epoch: epoch, Mode: mode,
 		})
 		return resp.GetPlaintext(), err
 	}
@@ -55,57 +76,45 @@ func KeyManagement(t *testing.T, dial Dialer) {
 	}
 
 	t.Run("WrapKey then UnwrapKey round-trips", func(t *testing.T) {
-		c := client(t)
-		k := newKey(t, c)
-		got, err := unwrap(t, c, k, unique("att"), 1)
+		k := newKey(t)
+		got, err := unwrap(t, k, unique("att"), 1, active)
 		expectOK(t, err, "UnwrapKey")
 		expectPlaintext(t, got, k, "UnwrapKey")
 	})
 
 	t.Run("UnwrapKey is idempotent", func(t *testing.T) {
-		c, id := client(t), unique("att")
-		k := newKey(t, c)
+		k, id := newKey(t), unique("att")
 		for range 2 {
-			got, err := unwrap(t, c, k, id, 1)
+			got, err := unwrap(t, k, id, 1, active)
 			expectOK(t, err, "UnwrapKey")
 			expectPlaintext(t, got, k, "UnwrapKey")
 		}
 	})
 
-	t.Run("UnwrapKey with the same id at a different epoch is CONFLICT", func(t *testing.T) {
-		c, id := client(t), unique("att")
-		k := newKey(t, c)
-		_, err := unwrap(t, c, k, id, 1)
+	t.Run("UnwrapKey with the same id and a different wrapped key is CONFLICT", func(t *testing.T) {
+		k, id := newKey(t), unique("att")
+		_, err := unwrap(t, k, id, 1, active)
 		expectOK(t, err, "UnwrapKey")
-		_, err = unwrap(t, c, k, id, 2)
-		expectReason(t, err, eristatus.ReasonConflict)
+		other := wrap(t, k.volumeID)
+		_, err = unwrap(t, other, id, 1, active)
+		expectReason(t, err, eristatus.ReasonConflict, "UnwrapKey of another key by the same attachment")
 	})
 
-	t.Run("UnwrapKey of a second holder at the active epoch is CONFLICT", func(t *testing.T) {
-		c := client(t)
-		k := newKey(t, c)
-		_, err := unwrap(t, c, k, unique("att"), 1)
-		expectOK(t, err, "UnwrapKey")
-		_, err = unwrap(t, c, k, unique("att"), 1)
-		expectReason(t, err, eristatus.ReasonConflict)
-	})
-
-	t.Run("UnwrapKey below the active epoch is STALE_EPOCH", func(t *testing.T) {
-		c := client(t)
-		k := newKey(t, c)
-		_, err := unwrap(t, c, k, unique("att"), 2)
-		expectOK(t, err, "UnwrapKey at epoch 2")
-		_, err = unwrap(t, c, k, unique("att"), 1)
-		expectReason(t, err, eristatus.ReasonStaleEpoch)
-	})
-
-	fenceRows(t, fencing[wrappedKey]{
-		verb: "UnwrapKey",
-		newSubject: func(t *testing.T) wrappedKey {
-			return newKey(t, client(t))
+	grantRows(t, grants[wrappedKey]{
+		tier:        backendTier,
+		acquireVerb: "UnwrapKey",
+		releaseVerb: "ReleaseKey",
+		newSubject:  newKey,
+		acquire: func(t *testing.T, k wrappedKey, id string, epoch int64, mode corev1alpha1.GrantMode) error {
+			_, err := unwrap(t, k, id, epoch, mode)
+			return err
 		},
-		acquire: func(t *testing.T, k wrappedKey, id string, epoch int64) error {
-			_, err := unwrap(t, client(t), k, id, epoch)
+		release: func(t *testing.T, k wrappedKey, id string, epoch int64) error {
+			_, err := client(t).ReleaseKey(t.Context(), &kmsv1alpha1.ReleaseKeyRequest{VolumeId: k.volumeID, AttachmentId: id, Epoch: epoch})
+			return err
+		},
+		promote: func(t *testing.T, k wrappedKey, id string, epoch int64) error {
+			_, err := client(t).Promote(t.Context(), &kmsv1alpha1.PromoteRequest{VolumeId: k.volumeID, AttachmentId: id, Epoch: epoch})
 			return err
 		},
 		fence: func(t *testing.T, k wrappedKey, upTo int64) error {

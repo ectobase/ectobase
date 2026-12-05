@@ -4,12 +4,16 @@
 package fake
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -23,30 +27,81 @@ import (
 	"github.com/ectobase/ectobase/eri/subject"
 )
 
-// MachineRuntime is a fake MachineRuntime. Its subject is the machine_id and
-// its holders are instance ids. Migrations complete instantly.
+// MigrationOutcome is how a fake migration ends.
+type MigrationOutcome int
+
+const (
+	// MigrationSucceeds: the migration reaches SUCCEEDED. It is the default.
+	MigrationSucceeds MigrationOutcome = iota
+	// MigrationFails: the migration reaches FAILED.
+	MigrationFails
+	// MigrationNeverFinishes: the migration stays RUNNING until
+	// CancelMigration stops it.
+	MigrationNeverFinishes
+)
+
+// MachineRuntime is a fake MachineRuntime on one host (ERI spec §7.8). Its
+// subject is the machine_id and its holders are instance ids. It runs
+// nothing: a migration transfers no state, and the source and the target of
+// a cross-host migration are two separate fakes. Promote finalizes the target
+// locally and never touches another machine.
+//
+// Two test knobs, set before the fake serves, shape what it reports:
+// MigrationHook decides how each migration ends, and StateDelay makes state
+// progress asynchronously.
 type MachineRuntime struct {
 	machinev1alpha1.UnimplementedMachineRuntimeServer
 	Identity
 
+	// MigrationHook, when set, decides how each migration this fake starts as
+	// the source ends. It is called once per started migration, with the
+	// fake's lock held, so it must not call the fake. Nil: every migration
+	// succeeds.
+	MigrationHook func(source *machinev1alpha1.MachineRef, targetEndpoint string) MigrationOutcome
+	// StateDelay, when positive, makes state progress asynchronously: the
+	// observed power, and with it RUNNING or STOPPED, follows a power change
+	// only StateDelay later, and a migration reaches its outcome StateDelay
+	// after it started. Meanwhile a new or promoted machine is PENDING with
+	// no observed power, a powered machine keeps its old state, and a
+	// migration stays RUNNING. Zero: every transition is immediate.
+	StateDelay time.Duration
+
 	mu       sync.Mutex
 	tracker  *subject.Tracker
 	machines map[string]*machineEntry
+	released map[string]released
 }
 
 type machineEntry struct {
-	create     *machinev1alpha1.CreateMachineRequest
-	machine    *machinev1alpha1.Machine
-	interfaces map[string]*machinev1alpha1.Interface
-	volumes    map[string]*machinev1alpha1.Volume
+	ref  *machinev1alpha1.MachineRef
+	mode corev1alpha1.GrantMode
+	// resources and ignition are, with ref and mode, the idempotency
+	// identity of CreateMachine (ERI spec §7.6).
+	resources *machinev1alpha1.Resources
+	ignition  []byte
+	// power is the requested power; observed follows it at settle.
+	power, observed machinev1alpha1.Power
+	settle          time.Time
+	interfaces      map[string]*machinev1alpha1.Interface
+	volumes         map[string]*machinev1alpha1.Volume
+
+	migration        *machinev1alpha1.MigrationStatus
+	migrationOutcome MigrationOutcome
+	migrationSettle  time.Time
 }
 
 // NewMachineRuntime returns an empty fake MachineRuntime.
 func NewMachineRuntime() *MachineRuntime {
-	return &MachineRuntime{tracker: subject.NewTracker(subject.NodeTier), Identity: Identity{
-		Provider: provider,
-		Services: []string{machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName},
-	}}
+	return &MachineRuntime{
+		tracker:  subject.NewTracker(subject.NodeTier),
+		machines: map[string]*machineEntry{},
+		released: map[string]released{},
+		Identity: Identity{
+			Provider:     provider,
+			Services:     []string{machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName},
+			Capabilities: map[string]string{"eri.ectobase.dev/live-migration": "true"},
+		},
+	}
 }
 
 // Register installs the fake and its Identity on s.
@@ -62,16 +117,63 @@ func machineRef(ref *machinev1alpha1.MachineRef) error {
 	return nil
 }
 
-// stateFor is the state a machine is in for mode and power.
-func stateFor(mode corev1alpha1.GrantMode, power machinev1alpha1.Power) machinev1alpha1.MachineState {
-	switch {
-	case mode == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET:
-		return machinev1alpha1.MachineState_MACHINE_STATE_AWAITING_MIGRATION
-	case power == machinev1alpha1.Power_POWER_OFF:
-		return machinev1alpha1.MachineState_MACHINE_STATE_STOPPED
-	default:
-		return machinev1alpha1.MachineState_MACHINE_STATE_RUNNING
+// validPower rejects POWER_UNSPECIFIED (ERI spec §7.6).
+func validPower(p machinev1alpha1.Power) error {
+	if p != machinev1alpha1.Power_POWER_ON && p != machinev1alpha1.Power_POWER_OFF {
+		return status.Errorf(codes.InvalidArgument, "power %v is not allowed", p)
 	}
+	return nil
+}
+
+// setPower requests power p; the observed power follows at settle.
+func (f *MachineRuntime) setPower(e *machineEntry, p machinev1alpha1.Power, now time.Time) {
+	if e.power != p {
+		e.power, e.settle = p, now.Add(f.StateDelay)
+	}
+}
+
+// refresh advances e's asynchronous state to now.
+func (e *machineEntry) refresh(now time.Time) {
+	if e.mode == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE && e.observed != e.power && !now.Before(e.settle) {
+		e.observed = e.power
+	}
+	if m := e.migration; m.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING && !now.Before(e.migrationSettle) {
+		switch e.migrationOutcome {
+		case MigrationSucceeds:
+			m.Phase = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED
+		case MigrationFails:
+			m.Phase, m.Message = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED, "the fake's migration hook failed the migration"
+		case MigrationNeverFinishes:
+		}
+	}
+}
+
+// snapshot returns e as the host observes it now.
+func (e *machineEntry) snapshot(now time.Time) *machinev1alpha1.Machine {
+	e.refresh(now)
+	m := &machinev1alpha1.Machine{
+		Ref:       proto.CloneOf(e.ref),
+		Mode:      e.mode,
+		Migration: proto.CloneOf(e.migration),
+		Power:     e.observed,
+	}
+	switch {
+	case e.mode == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET:
+		m.State = machinev1alpha1.MachineState_MACHINE_STATE_AWAITING_MIGRATION
+	case e.observed == machinev1alpha1.Power_POWER_ON:
+		m.State = machinev1alpha1.MachineState_MACHINE_STATE_RUNNING
+	case e.observed == machinev1alpha1.Power_POWER_OFF:
+		m.State = machinev1alpha1.MachineState_MACHINE_STATE_STOPPED
+	default:
+		m.State = machinev1alpha1.MachineState_MACHINE_STATE_PENDING
+	}
+	for _, name := range slices.Sorted(maps.Keys(e.interfaces)) {
+		m.Interfaces = append(m.Interfaces, proto.CloneOf(e.interfaces[name]))
+	}
+	for _, name := range slices.Sorted(maps.Keys(e.volumes)) {
+		m.Volumes = append(m.Volumes, proto.CloneOf(e.volumes[name]))
+	}
+	return m
 }
 
 func (f *MachineRuntime) CreateMachine(_ context.Context, req *machinev1alpha1.CreateMachineRequest) (*machinev1alpha1.CreateMachineResponse, error) {
@@ -83,44 +185,46 @@ func (f *MachineRuntime) CreateMachine(_ context.Context, req *machinev1alpha1.C
 	if err != nil {
 		return nil, err
 	}
+	if err := validPower(req.GetSpec().GetPower()); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	now := time.Now()
 
 	stored, exists := f.machines[ref.GetId()]
-	if exists && stored.create.GetRef().GetMachineId() != ref.GetMachineId() {
-		return nil, eristatus.Conflict("machine %s already exists for machine_id %s", ref.GetId(), stored.create.GetRef().GetMachineId())
+	if exists && stored.ref.GetMachineId() != ref.GetMachineId() {
+		return nil, eristatus.Conflict("machine %s already exists for machine_id %s", ref.GetId(), stored.ref.GetMachineId())
 	}
 	if err := f.tracker.Acquire(ref.GetMachineId(), ref.GetId(), ref.GetEpoch(), mode); err != nil {
 		return nil, err
 	}
 	if exists {
-		if !proto.Equal(stored.create, req) {
-			return nil, eristatus.Conflict("machine %s already exists with different content", ref.GetId())
+		// The tracker has checked epoch and mode; power, interfaces and
+		// volumes are not part of the identity (ERI spec §7.6).
+		if !proto.Equal(stored.resources, req.GetSpec().GetResources()) || !bytes.Equal(stored.ignition, req.GetSpec().GetIgnition()) {
+			return nil, eristatus.Conflict("machine %s already exists with different resources or ignition", ref.GetId())
 		}
-		return &machinev1alpha1.CreateMachineResponse{Machine: proto.CloneOf(stored.machine)}, nil
+		return &machinev1alpha1.CreateMachineResponse{Machine: stored.snapshot(now)}, nil
 	}
 
 	e := &machineEntry{
-		create: proto.CloneOf(req),
-		machine: &machinev1alpha1.Machine{
-			Ref:   proto.CloneOf(ref),
-			Mode:  req.GetMode(),
-			State: stateFor(req.GetMode(), req.GetSpec().GetPower()),
-		},
+		ref:        proto.CloneOf(ref),
+		mode:       req.GetMode(),
+		resources:  proto.CloneOf(req.GetSpec().GetResources()),
+		ignition:   bytes.Clone(req.GetSpec().GetIgnition()),
 		interfaces: map[string]*machinev1alpha1.Interface{},
 		volumes:    map[string]*machinev1alpha1.Volume{},
 	}
+	f.setPower(e, req.GetSpec().GetPower(), now)
 	for _, i := range req.GetSpec().GetInterfaces() {
-		e.interfaces[i.GetName()] = i
+		e.interfaces[i.GetName()] = proto.CloneOf(i)
 	}
 	for _, v := range req.GetSpec().GetVolumes() {
-		e.volumes[v.GetName()] = v
-	}
-	if f.machines == nil {
-		f.machines = map[string]*machineEntry{}
+		e.volumes[v.GetName()] = proto.CloneOf(v)
 	}
 	f.machines[ref.GetId()] = e
-	return &machinev1alpha1.CreateMachineResponse{Machine: proto.CloneOf(e.machine)}, nil
+	return &machinev1alpha1.CreateMachineResponse{Machine: e.snapshot(now)}, nil
 }
 
 // use checks that the holder named by ref may act, and returns its entry.
@@ -139,12 +243,14 @@ func (f *MachineRuntime) use(ref *machinev1alpha1.MachineRef) (*machineEntry, er
 	return e, nil
 }
 
+// DeleteMachine removes a machine. Like every cleanup verb it never fails.
 func (f *MachineRuntime) DeleteMachine(_ context.Context, req *machinev1alpha1.DeleteMachineRequest) (*machinev1alpha1.DeleteMachineResponse, error) {
 	ref := req.GetRef()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if e, ok := f.machines[ref.GetId()]; ok {
-		f.tracker.Release(e.create.GetRef().GetMachineId(), ref.GetId())
+		f.tracker.Release(e.ref.GetMachineId(), ref.GetId())
+		f.released[ref.GetId()] = released{subject: e.ref.GetMachineId(), epoch: e.ref.GetEpoch()}
 		delete(f.machines, ref.GetId())
 	} else if ref.GetMachineId() != "" {
 		f.tracker.Release(ref.GetMachineId(), ref.GetId())
@@ -159,15 +265,16 @@ func (f *MachineRuntime) GetMachine(_ context.Context, req *machinev1alpha1.GetM
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "machine %s not found", req.GetId())
 	}
-	return &machinev1alpha1.GetMachineResponse{Machine: proto.CloneOf(e.machine)}, nil
+	return &machinev1alpha1.GetMachineResponse{Machine: e.snapshot(time.Now())}, nil
 }
 
 func (f *MachineRuntime) ListMachines(context.Context, *machinev1alpha1.ListMachinesRequest) (*machinev1alpha1.ListMachinesResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	now := time.Now()
 	resp := &machinev1alpha1.ListMachinesResponse{}
 	for _, e := range f.machines {
-		resp.Machines = append(resp.Machines, proto.CloneOf(e.machine))
+		resp.Machines = append(resp.Machines, e.snapshot(now))
 	}
 	slices.SortFunc(resp.Machines, func(a, b *machinev1alpha1.Machine) int {
 		return strings.Compare(a.GetRef().GetId(), b.GetRef().GetId())
@@ -176,6 +283,9 @@ func (f *MachineRuntime) ListMachines(context.Context, *machinev1alpha1.ListMach
 }
 
 func (f *MachineRuntime) UpdatePower(_ context.Context, req *machinev1alpha1.UpdatePowerRequest) (*machinev1alpha1.UpdatePowerResponse, error) {
+	if err := validPower(req.GetPower()); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	e, err := f.use(req.GetRef())
@@ -183,8 +293,9 @@ func (f *MachineRuntime) UpdatePower(_ context.Context, req *machinev1alpha1.Upd
 		return nil, err
 	}
 	// A migration target keeps AWAITING_MIGRATION until promoted.
-	e.machine.State = stateFor(e.machine.GetMode(), req.GetPower())
-	return &machinev1alpha1.UpdatePowerResponse{Machine: proto.CloneOf(e.machine)}, nil
+	now := time.Now()
+	f.setPower(e, req.GetPower(), now)
+	return &machinev1alpha1.UpdatePowerResponse{Machine: e.snapshot(now)}, nil
 }
 
 func (f *MachineRuntime) AttachInterface(_ context.Context, req *machinev1alpha1.AttachInterfaceRequest) (*machinev1alpha1.AttachInterfaceResponse, error) {
@@ -255,12 +366,17 @@ func (f *MachineRuntime) PrepareMigration(_ context.Context, req *machinev1alpha
 	if err != nil {
 		return nil, err
 	}
-	if e.machine.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
+	if e.mode != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
 		return nil, eristatus.ModeConflict("machine %s is not a migration target", req.GetRef().GetId())
 	}
 	return &machinev1alpha1.PrepareMigrationResponse{Endpoint: migrationEndpoint(req.GetRef().GetId())}, nil
 }
 
+// Migrate starts a migration of an active machine. While one runs, a
+// repeated Migrate to its endpoint returns its status and one to another
+// endpoint is CONFLICT. A terminal phase allows a new migration, except that
+// a repeated Migrate to the endpoint a migration SUCCEEDED to returns that
+// status rather than transfer the machine again.
 func (f *MachineRuntime) Migrate(_ context.Context, req *machinev1alpha1.MigrateRequest) (*machinev1alpha1.MigrateResponse, error) {
 	if req.GetTargetEndpoint() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Migrate needs a target endpoint")
@@ -271,22 +387,59 @@ func (f *MachineRuntime) Migrate(_ context.Context, req *machinev1alpha1.Migrate
 	if err != nil {
 		return nil, err
 	}
-	if e.machine.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_ACTIVE {
+	if e.mode != corev1alpha1.GrantMode_GRANT_MODE_ACTIVE {
 		return nil, eristatus.ModeConflict("machine %s is not active and cannot be migrated", req.GetRef().GetId())
 	}
-	if m := e.machine.GetMigration(); m != nil {
-		if m.GetTargetEndpoint() != req.GetTargetEndpoint() {
-			return nil, eristatus.Conflict("machine %s is already migrating to %s", req.GetRef().GetId(), m.GetTargetEndpoint())
+	now := time.Now()
+	e.refresh(now)
+	if m := e.migration; m != nil {
+		sameEndpoint := m.GetTargetEndpoint() == req.GetTargetEndpoint()
+		switch m.GetPhase() {
+		case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING:
+			if !sameEndpoint {
+				return nil, eristatus.Conflict("machine %s is already migrating to %s", req.GetRef().GetId(), m.GetTargetEndpoint())
+			}
+			return &machinev1alpha1.MigrateResponse{Migration: proto.CloneOf(m)}, nil
+		case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED:
+			if sameEndpoint {
+				return &machinev1alpha1.MigrateResponse{Migration: proto.CloneOf(m)}, nil
+			}
 		}
-		return &machinev1alpha1.MigrateResponse{Migration: proto.CloneOf(m)}, nil
 	}
-	e.machine.Migration = &machinev1alpha1.MigrationStatus{
-		Phase:          machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED,
+	e.migration = &machinev1alpha1.MigrationStatus{
+		Phase:          machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING,
 		TargetEndpoint: req.GetTargetEndpoint(),
 	}
-	return &machinev1alpha1.MigrateResponse{Migration: proto.CloneOf(e.machine.Migration)}, nil
+	e.migrationOutcome, e.migrationSettle = MigrationSucceeds, now.Add(f.StateDelay)
+	if f.MigrationHook != nil {
+		e.migrationOutcome = f.MigrationHook(proto.CloneOf(e.ref), req.GetTargetEndpoint())
+	}
+	e.refresh(now)
+	return &machinev1alpha1.MigrateResponse{Migration: proto.CloneOf(e.migration)}, nil
 }
 
+// CancelMigration stops a running migration of the source machine: it
+// becomes CANCELLED and the machine keeps running. It is idempotent, and a
+// no-op when the machine has no running migration.
+func (f *MachineRuntime) CancelMigration(_ context.Context, req *machinev1alpha1.CancelMigrationRequest) (*machinev1alpha1.CancelMigrationResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, err := f.use(req.GetRef())
+	if err != nil {
+		return nil, err
+	}
+	e.refresh(time.Now())
+	if m := e.migration; m.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
+		m.Phase, m.Message = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED, "cancelled by CancelMigration"
+	}
+	return &machinev1alpha1.CancelMigrationResponse{Migration: cmp.Or(proto.CloneOf(e.migration), &machinev1alpha1.MigrationStatus{})}, nil
+}
+
+// Promote finalizes a migration on this host, the target: the machine
+// becomes ACTIVE and starts. Other machines are untouched; a source on this
+// same host becomes stale through the tracker, and is retired by
+// DeleteMachine. Promote of an already promoted machine is a no-op, even
+// after it was deleted; the response then carries no machine.
 func (f *MachineRuntime) Promote(_ context.Context, req *machinev1alpha1.PromoteRequest) (*machinev1alpha1.PromoteResponse, error) {
 	ref := req.GetRef()
 	if err := machineRef(ref); err != nil {
@@ -294,33 +447,37 @@ func (f *MachineRuntime) Promote(_ context.Context, req *machinev1alpha1.Promote
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	e, ok := f.machines[ref.GetId()]
-	if !ok {
-		return nil, status.Errorf(codes.NotFound, "machine %s not found", ref.GetId())
+	live := func(id string) (string, int64, bool) {
+		e, ok := f.machines[id]
+		if !ok {
+			return "", 0, false
+		}
+		return e.ref.GetMachineId(), e.ref.GetEpoch(), true
 	}
-	if have := e.create.GetRef(); have.GetMachineId() != ref.GetMachineId() || have.GetEpoch() != ref.GetEpoch() {
-		return nil, eristatus.Conflict("machine %s is %s at epoch %d", ref.GetId(), have.GetMachineId(), have.GetEpoch())
-	}
-	if err := f.tracker.Promote(ref.GetMachineId(), ref.GetEpoch()); err != nil {
+	mid, epoch, err := holderOf(ref.GetId(), live, f.released)
+	if err != nil {
 		return nil, err
 	}
-	if e.machine.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
-		e.machine.Mode = corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
-		e.machine.State = machinev1alpha1.MachineState_MACHINE_STATE_RUNNING
-		// The machine now runs on the target: every older active machine
-		// of this subject has handed over.
-		for _, src := range f.machines {
-			if src.create.GetRef().GetMachineId() == ref.GetMachineId() &&
-				src.create.GetRef().GetEpoch() < ref.GetEpoch() &&
-				src.machine.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE {
-				src.machine.State = machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED
-			}
-		}
+	if mid != ref.GetMachineId() || epoch != ref.GetEpoch() {
+		return nil, eristatus.Conflict("machine %s is %s at epoch %d", ref.GetId(), mid, epoch)
 	}
-	return &machinev1alpha1.PromoteResponse{Machine: proto.CloneOf(e.machine)}, nil
+	if err := f.tracker.Promote(mid, epoch); err != nil {
+		return nil, err
+	}
+	e, ok := f.machines[ref.GetId()]
+	if !ok {
+		return &machinev1alpha1.PromoteResponse{}, nil
+	}
+	now := time.Now()
+	if e.mode == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
+		e.mode = corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
+		e.observed, e.power, e.settle = machinev1alpha1.Power_POWER_UNSPECIFIED, machinev1alpha1.Power_POWER_ON, now.Add(f.StateDelay)
+	}
+	return &machinev1alpha1.PromoteResponse{Machine: e.snapshot(now)}, nil
 }
 
-// Exec echoes stdin back as stdout.
+// Exec echoes stdin back as stdout. The machine it names is epoch-checked
+// like any other use.
 func (f *MachineRuntime) Exec(stream grpc.BidiStreamingServer[machinev1alpha1.ExecRequest, machinev1alpha1.ExecResponse]) error {
 	first, err := stream.Recv()
 	if err != nil {
@@ -331,10 +488,10 @@ func (f *MachineRuntime) Exec(stream grpc.BidiStreamingServer[machinev1alpha1.Ex
 		return status.Error(codes.InvalidArgument, "the first Exec message must be start")
 	}
 	f.mu.Lock()
-	_, ok := f.machines[start.GetRef().GetId()]
+	_, err = f.use(start.GetRef())
 	f.mu.Unlock()
-	if !ok {
-		return status.Errorf(codes.NotFound, "machine %s not found", start.GetRef().GetId())
+	if err != nil {
+		return err
 	}
 	for {
 		msg, err := stream.Recv()

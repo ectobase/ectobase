@@ -30,6 +30,7 @@ type VolumeRuntime struct {
 	tracker      *subject.Tracker
 	volumes      map[string]*fakeVolume
 	publications map[string]*volumePublication
+	released     map[string]released
 }
 
 type fakeVolume struct {
@@ -44,10 +45,17 @@ type volumePublication struct {
 
 // NewVolumeRuntime returns an empty fake VolumeRuntime.
 func NewVolumeRuntime() *VolumeRuntime {
-	return &VolumeRuntime{tracker: subject.NewTracker(subject.BackendTier), Identity: Identity{
-		Provider: provider,
-		Services: []string{volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName},
-	}}
+	return &VolumeRuntime{
+		tracker:      subject.NewTracker(subject.BackendTier),
+		volumes:      map[string]*fakeVolume{},
+		publications: map[string]*volumePublication{},
+		released:     map[string]released{},
+		Identity: Identity{
+			Provider:     provider,
+			Services:     []string{volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName},
+			Capabilities: map[string]string{"eri.ectobase.dev/volume-drivers": "fake"},
+		},
+	}
 }
 
 // Register installs the fake and its Identity on s.
@@ -73,9 +81,6 @@ func (f *VolumeRuntime) CreateVolume(_ context.Context, req *volumeruntimev1alph
 		}
 		return &volumeruntimev1alpha1.CreateVolumeResponse{Volume: volumeInfo(req.GetVolumeId(), v)}, nil
 	}
-	if f.volumes == nil {
-		f.volumes = map[string]*fakeVolume{}
-	}
 	v = &fakeVolume{requested: req.GetSizeBytes(), size: req.GetSizeBytes()}
 	f.volumes[req.GetVolumeId()] = v
 	return &volumeruntimev1alpha1.CreateVolumeResponse{Volume: volumeInfo(req.GetVolumeId(), v)}, nil
@@ -100,7 +105,7 @@ func (f *VolumeRuntime) DeleteVolume(_ context.Context, req *volumeruntimev1alph
 	defer f.mu.Unlock()
 	for id, p := range f.publications {
 		if p.req.GetVolumeId() == req.GetVolumeId() {
-			return nil, status.Errorf(codes.FailedPrecondition, "volume %s is still published to attachment %s", req.GetVolumeId(), id)
+			return nil, eristatus.InUse("volume %s is still published to attachment %s", req.GetVolumeId(), id)
 		}
 	}
 	delete(f.volumes, req.GetVolumeId())
@@ -129,7 +134,7 @@ func (f *VolumeRuntime) Publish(_ context.Context, req *volumeruntimev1alpha1.Pu
 		return nil, err
 	}
 	if exists {
-		if !proto.Equal(stored.req, req) {
+		if !sameGrant(stored.req, req) {
 			return nil, eristatus.Conflict("attachment %s is already published with different content", req.GetAttachmentId())
 		}
 		return proto.CloneOf(stored.resp), nil
@@ -140,20 +145,19 @@ func (f *VolumeRuntime) Publish(_ context.Context, req *volumeruntimev1alpha1.Pu
 		Handle:     req.GetVolumeId(),
 		Credential: []byte(req.GetAttachmentId()),
 	}}
-	if f.publications == nil {
-		f.publications = map[string]*volumePublication{}
-	}
 	f.publications[req.GetAttachmentId()] = &volumePublication{req: proto.CloneOf(req), resp: resp}
 	return proto.CloneOf(resp), nil
 }
 
+// Unpublish revokes a publication. Like every cleanup verb it never fails.
 func (f *VolumeRuntime) Unpublish(_ context.Context, req *volumeruntimev1alpha1.UnpublishRequest) (*volumeruntimev1alpha1.UnpublishResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	volumeID := req.GetVolumeId()
-	if p, ok := f.publications[req.GetAttachmentId()]; ok {
-		volumeID = p.req.GetVolumeId()
+	if vol, epoch, ok := f.live(req.GetAttachmentId()); ok {
+		volumeID = vol
 		delete(f.publications, req.GetAttachmentId())
+		f.released[req.GetAttachmentId()] = released{subject: vol, epoch: epoch}
 	}
 	if volumeID != "" {
 		f.tracker.Release(volumeID, req.GetAttachmentId())
@@ -161,17 +165,26 @@ func (f *VolumeRuntime) Unpublish(_ context.Context, req *volumeruntimev1alpha1.
 	return &volumeruntimev1alpha1.UnpublishResponse{}, nil
 }
 
+// live returns the volume and epoch attachment id is published for.
+func (f *VolumeRuntime) live(id string) (string, int64, bool) {
+	p, ok := f.publications[id]
+	if !ok {
+		return "", 0, false
+	}
+	return p.req.GetVolumeId(), p.req.GetEpoch(), true
+}
+
 func (f *VolumeRuntime) Promote(_ context.Context, req *volumeruntimev1alpha1.PromoteRequest) (*volumeruntimev1alpha1.PromoteResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	p, ok := f.publications[req.GetAttachmentId()]
-	if !ok {
-		return nil, status.Errorf(codes.NotFound, "attachment %s not found", req.GetAttachmentId())
+	volumeID, epoch, err := holderOf(req.GetAttachmentId(), f.live, f.released)
+	if err != nil {
+		return nil, err
 	}
-	if p.req.GetVolumeId() != req.GetVolumeId() || p.req.GetEpoch() != req.GetEpoch() {
-		return nil, eristatus.Conflict("attachment %s is published for another volume or epoch", req.GetAttachmentId())
+	if volumeID != req.GetVolumeId() || epoch != req.GetEpoch() {
+		return nil, eristatus.Conflict("attachment %s is published for volume %s at epoch %d", req.GetAttachmentId(), volumeID, epoch)
 	}
-	if err := f.tracker.Promote(req.GetVolumeId(), req.GetEpoch()); err != nil {
+	if err := f.tracker.Promote(volumeID, epoch); err != nil {
 		return nil, err
 	}
 	return &volumeruntimev1alpha1.PromoteResponse{}, nil

@@ -7,20 +7,28 @@ import (
 	"regexp"
 	"testing"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ectobase/ectobase/eri/conformance"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
 )
 
 func TestNetworkNodeConformance(t *testing.T) {
-	conn := fake.Serve(t, fake.NewNetworkNode().Register)
-	conformance.NetworkNode(t, func(*testing.T) grpc.ClientConnInterface { return conn })
+	conformance.NetworkNode(t, conformance.NetworkNodeFixture{
+		Dial:                  dialer(fake.Serve(t, fake.NewNetworkNode().Register)),
+		NewContext:            fakeNetworkContext,
+		UnsupportedDeviceKind: corev1alpha1.DeviceKind_DEVICE_KIND_VF,
+	})
+}
+
+// fakeNetworkContext is an opaque grant context; the fakes never interpret it.
+func fakeNetworkContext(_ *testing.T, s *corev1alpha1.NetworkSubject) []byte {
+	return []byte("fake-context/" + s.GetMachineId() + "/" + s.GetInterface())
 }
 
 func TestNetworkNodeFakeDevice(t *testing.T) {
@@ -64,8 +72,8 @@ func TestNetworkNodeFakeDevice(t *testing.T) {
 	vfOnly := proto.CloneOf(req)
 	vfOnly.AttachmentId, vfOnly.Subject = "vf", &corev1alpha1.NetworkSubject{MachineId: "m3", Interface: "eth0"}
 	vfOnly.AcceptedDeviceKinds = []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_VF}
-	if _, err := c.Attach(t.Context(), vfOnly); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("Attach accepting only VF: got %v, want FailedPrecondition", err)
+	if _, err := c.Attach(t.Context(), vfOnly); eristatus.Reason(err) != eristatus.ReasonUnsupported {
+		t.Fatalf("Attach accepting only VF: got %v, want UNSUPPORTED", err)
 	}
 
 	unspecified := proto.CloneOf(req)

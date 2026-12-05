@@ -5,9 +5,10 @@ package conformance
 
 import (
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
-	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ectobase/ectobase/eri/eristatus"
@@ -15,8 +16,7 @@ import (
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
 )
 
-// allDeviceKinds are every concrete network device kind; the conformance
-// suite accepts all of them so any provider can answer.
+// allDeviceKinds are every concrete network device kind.
 var allDeviceKinds = []corev1alpha1.DeviceKind{
 	corev1alpha1.DeviceKind_DEVICE_KIND_TAP,
 	corev1alpha1.DeviceKind_DEVICE_KIND_VHOST_USER,
@@ -25,21 +25,58 @@ var allDeviceKinds = []corev1alpha1.DeviceKind{
 	corev1alpha1.DeviceKind_DEVICE_KIND_MACVTAP,
 }
 
-// NetworkNode checks a NetworkNode endpoint against ERI spec §3.
-func NetworkNode(t *testing.T, dial Dialer) {
-	sd := networknodev1alpha1.File_ectobase_eri_networknode_v1alpha1_networknode_proto.Services().ByName("NetworkNode")
-	Identity(t, dial, string(sd.FullName()))
+// NetworkNodeFixture is how the NetworkNode suite reaches a provider.
+type NetworkNodeFixture struct {
+	// Dial connects to the NetworkNode server on one host. Required.
+	Dial Dialer
+	// NewContext returns a valid opaque grant context for subject. It is
+	// called once per attachment. Required.
+	NewContext func(t *testing.T, subject *corev1alpha1.NetworkSubject) []byte
+	// AcceptedDeviceKinds are the device kinds every Attach accepts.
+	// Default: every kind.
+	AcceptedDeviceKinds []corev1alpha1.DeviceKind
+	// UnsupportedDeviceKind, when set, is a device kind the provider can't
+	// plumb: an Attach accepting only it must be UNSUPPORTED. Optional.
+	UnsupportedDeviceKind corev1alpha1.DeviceKind
+	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
+	CallTimeout time.Duration
+}
 
-	const (
-		active = corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
-		target = corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET
-	)
-	client := func(t *testing.T) networknodev1alpha1.NetworkNodeClient {
-		return networknodev1alpha1.NewNetworkNodeClient(dial(t))
+// NetworkNode checks a NetworkNode endpoint against ERI spec §3, as revised
+// by §7. It is node tier: Attach acquires, Detach cleans up, and there are no
+// fence verbs.
+func NetworkNode(t *testing.T, f NetworkNodeFixture) {
+	required(t, "NetworkNodeFixture", "Dial", f.Dial == nil)
+	required(t, "NetworkNodeFixture", "NewContext", f.NewContext == nil)
+	tm := newTiming(f.CallTimeout, 0, 0, 0)
+	accepted := f.AcceptedDeviceKinds
+	if len(accepted) == 0 {
+		accepted = allDeviceKinds
 	}
-	attach := func(t *testing.T, c networknodev1alpha1.NetworkNodeClient, req *networknodev1alpha1.AttachRequest) (*networknodev1alpha1.AttachResponse, error) {
+	sd := networknodev1alpha1.File_ectobase_eri_networknode_v1alpha1_networknode_proto.Services().ByName("NetworkNode")
+	identityRows(t, f.Dial, tm, string(sd.FullName()))
+
+	client := func(t *testing.T) networknodev1alpha1.NetworkNodeClient {
+		return networknodev1alpha1.NewNetworkNodeClient(connect(t, f.Dial, tm.call))
+	}
+	// network is a subject with the context its attachments use.
+	type network struct {
+		subject *corev1alpha1.NetworkSubject
+		context []byte
+	}
+	newNetwork := func(t *testing.T) network {
+		s := newNetworkSubject()
+		return network{subject: s, context: f.NewContext(t, s)}
+	}
+	attachReq := func(n network, id string, epoch int64, mode corev1alpha1.GrantMode) *networknodev1alpha1.AttachRequest {
+		return &networknodev1alpha1.AttachRequest{
+			AttachmentId: id, Subject: n.subject, Epoch: epoch, Mode: mode,
+			Context: n.context, AcceptedDeviceKinds: accepted,
+		}
+	}
+	attach := func(t *testing.T, req *networknodev1alpha1.AttachRequest) (*networknodev1alpha1.AttachResponse, error) {
 		t.Helper()
-		resp, err := c.Attach(t.Context(), req)
+		resp, err := client(t).Attach(t.Context(), req)
 		if err == nil {
 			checkDevice(t, resp.GetDevice(), req.GetAcceptedDeviceKinds())
 		}
@@ -47,9 +84,7 @@ func NetworkNode(t *testing.T, dial Dialer) {
 	}
 
 	t.Run("Attach returns an accepted device, a mac and an mtu", func(t *testing.T) {
-		c := client(t)
-		req := attachReq(unique("att"), newNetworkSubject(), 1, active)
-		resp, err := attach(t, c, req)
+		resp, err := attach(t, attachReq(newNetwork(t), unique("att"), 1, active))
 		expectOK(t, err, "Attach")
 		if resp.GetMac() == "" {
 			t.Fatal("Attach with no requested mac must choose one")
@@ -57,9 +92,9 @@ func NetworkNode(t *testing.T, dial Dialer) {
 		if resp.GetMtu() == 0 {
 			t.Fatal("Attach must report the mtu")
 		}
-		req = attachReq(unique("att"), newNetworkSubject(), 1, active)
+		req := attachReq(newNetwork(t), unique("att"), 1, active)
 		req.Mac = "02:00:00:c0:ff:ee"
-		resp, err = attach(t, c, req)
+		resp, err = attach(t, req)
 		expectOK(t, err, "Attach with a requested mac")
 		if resp.GetMac() != req.GetMac() {
 			t.Fatalf("Attach mac = %q, want the requested %q", resp.GetMac(), req.GetMac())
@@ -67,172 +102,74 @@ func NetworkNode(t *testing.T, dial Dialer) {
 	})
 
 	t.Run("Attach is idempotent", func(t *testing.T) {
-		c := client(t)
-		req := attachReq(unique("att"), newNetworkSubject(), 1, active)
-		first, err := attach(t, c, req)
+		req := attachReq(newNetwork(t), unique("att"), 1, active)
+		first, err := attach(t, req)
 		expectOK(t, err, "Attach")
-		second, err := attach(t, c, req)
+		second, err := attach(t, req)
 		expectOK(t, err, "repeated Attach")
 		if !proto.Equal(first, second) {
 			t.Fatalf("repeated Attach returned %v, want the first response %v", second, first)
 		}
 	})
 
-	t.Run("Attach with the same id at a different epoch is CONFLICT", func(t *testing.T) {
-		c, id, subj := client(t), unique("att"), newNetworkSubject()
-		_, err := attach(t, c, attachReq(id, subj, 1, active))
+	t.Run("Attach with the same id and a different mac is CONFLICT", func(t *testing.T) {
+		req := attachReq(newNetwork(t), unique("att"), 1, active)
+		req.Mac = "02:00:00:00:00:01"
+		_, err := attach(t, req)
 		expectOK(t, err, "Attach")
-		_, err = attach(t, c, attachReq(id, subj, 2, active))
-		expectReason(t, err, eristatus.ReasonConflict)
+		changed := proto.CloneOf(req)
+		changed.Mac = "02:00:00:00:00:02"
+		_, err = attach(t, changed)
+		expectReason(t, err, eristatus.ReasonConflict, "Attach requesting another mac")
 	})
 
-	t.Run("Attach with the same id and different context is CONFLICT", func(t *testing.T) {
-		c := client(t)
-		req := attachReq(unique("att"), newNetworkSubject(), 1, active)
-		_, err := attach(t, c, req)
-		expectOK(t, err, "Attach")
-		changed := proto.Clone(req).(*networknodev1alpha1.AttachRequest)
-		changed.Context = []byte("different-context")
-		_, err = attach(t, c, changed)
-		expectReason(t, err, eristatus.ReasonConflict)
-	})
-
-	t.Run("Attach of a second holder at the active epoch is CONFLICT", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		_, err := attach(t, c, attachReq(unique("att"), subj, 1, active))
-		expectOK(t, err, "Attach")
-		_, err = attach(t, c, attachReq(unique("att"), subj, 1, active))
-		expectReason(t, err, eristatus.ReasonConflict)
-	})
-
-	t.Run("Attach below the active epoch is STALE_EPOCH", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		_, err := attach(t, c, attachReq(unique("att"), subj, 2, active))
-		expectOK(t, err, "Attach at epoch 2")
-		_, err = attach(t, c, attachReq(unique("att"), subj, 1, active))
-		expectReason(t, err, eristatus.ReasonStaleEpoch)
-	})
-
-	t.Run("a superseded holder's re-Attach is STALE_EPOCH", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		old := attachReq(unique("att"), subj, 1, active)
-		_, err := attach(t, c, old)
-		expectOK(t, err, "Attach at epoch 1")
-		_, err = attach(t, c, attachReq(unique("att"), subj, 2, active))
-		expectOK(t, err, "Attach at epoch 2")
-		_, err = attach(t, c, old)
-		expectReason(t, err, eristatus.ReasonStaleEpoch)
-	})
-
-	t.Run("a MIGRATION_TARGET at the active epoch is MODE_CONFLICT", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		_, err := attach(t, c, attachReq(unique("att"), subj, 2, active))
-		expectOK(t, err, "Attach active")
-		_, err = attach(t, c, attachReq(unique("att"), subj, 2, target))
-		expectReason(t, err, eristatus.ReasonModeConflict)
-	})
-
-	t.Run("a MIGRATION_TARGET below the active epoch is STALE_EPOCH", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		_, err := attach(t, c, attachReq(unique("att"), subj, 2, active))
-		expectOK(t, err, "Attach active")
-		_, err = attach(t, c, attachReq(unique("att"), subj, 1, target))
-		expectReason(t, err, eristatus.ReasonStaleEpoch)
-	})
-
-	t.Run("a MIGRATION_TARGET with no local holder is admitted", func(t *testing.T) {
-		// ERI spec §7.3: a node sees only its own holders, so the target of a
-		// cross-host migration arrives on a host with no active holder.
-		_, err := attach(t, client(t), attachReq(unique("att"), newNetworkSubject(), 2, target))
-		expectOK(t, err, "Attach target with no local holder")
-	})
-
-	t.Run("a second MIGRATION_TARGET is CONFLICT", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		_, err := attach(t, c, attachReq(unique("att"), subj, 1, active))
-		expectOK(t, err, "Attach active")
-		_, err = attach(t, c, attachReq(unique("att"), subj, 2, target))
-		expectOK(t, err, "Attach target")
-		_, err = attach(t, c, attachReq(unique("att"), subj, 3, target))
-		expectReason(t, err, eristatus.ReasonConflict)
-	})
-
-	t.Run("dual-hold, then Promote, then the old holder is STALE_EPOCH", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		src := attachReq(unique("att"), subj, 1, active)
-		dst := attachReq(unique("att"), subj, 2, target)
-		_, err := attach(t, c, src)
-		expectOK(t, err, "Attach active")
-		_, err = attach(t, c, dst)
-		expectOK(t, err, "Attach target")
-		_, err = attach(t, c, src)
-		expectOK(t, err, "re-Attach active during dual-hold")
-		_, err = attach(t, c, dst)
-		expectOK(t, err, "re-Attach target during dual-hold")
-
-		promote := &networknodev1alpha1.PromoteRequest{AttachmentId: dst.GetAttachmentId(), Subject: subj, Epoch: 2}
-		_, err = c.Promote(t.Context(), promote)
-		expectOK(t, err, "Promote")
-		_, err = c.Promote(t.Context(), promote)
-		expectOK(t, err, "repeated Promote (no-op)")
-		_, err = attach(t, c, src)
-		expectReason(t, err, eristatus.ReasonStaleEpoch)
-	})
-
-	t.Run("Detach always succeeds", func(t *testing.T) {
-		c, subj := client(t), newNetworkSubject()
-		_, err := c.Detach(t.Context(), &networknodev1alpha1.DetachRequest{AttachmentId: unique("att"), Subject: newNetworkSubject(), Epoch: 1})
-		expectOK(t, err, "Detach of an unknown holder")
-
-		old := attachReq(unique("att"), subj, 1, active)
-		_, err = attach(t, c, old)
-		expectOK(t, err, "Attach at epoch 1")
-		_, err = attach(t, c, attachReq(unique("att"), subj, 2, active))
-		expectOK(t, err, "Attach at epoch 2")
-		for range 2 {
-			_, err = c.Detach(t.Context(), &networknodev1alpha1.DetachRequest{AttachmentId: old.GetAttachmentId(), Subject: subj, Epoch: 1})
-			expectOK(t, err, "Detach of a superseded holder")
+	t.Run("Attach with no acceptable device kind is UNSUPPORTED", func(t *testing.T) {
+		// ERI spec §7.6.
+		cases := [][]corev1alpha1.DeviceKind{nil, {corev1alpha1.DeviceKind_DEVICE_KIND_UNSPECIFIED}}
+		if f.UnsupportedDeviceKind != corev1alpha1.DeviceKind_DEVICE_KIND_UNSPECIFIED {
+			cases = append(cases, []corev1alpha1.DeviceKind{f.UnsupportedDeviceKind})
 		}
-		_, err = attach(t, c, old)
-		expectReason(t, err, eristatus.ReasonStaleEpoch)
-	})
-
-	t.Run("Attach with no accepted device kind is rejected", func(t *testing.T) {
-		c := client(t)
-		for _, kinds := range [][]corev1alpha1.DeviceKind{nil, {corev1alpha1.DeviceKind_DEVICE_KIND_UNSPECIFIED}} {
-			req := attachReq(unique("att"), newNetworkSubject(), 1, active)
+		for _, kinds := range cases {
+			req := attachReq(newNetwork(t), unique("att"), 1, active)
 			req.AcceptedDeviceKinds = kinds
-			_, err := c.Attach(t.Context(), req)
-			expectCode(t, err, codes.FailedPrecondition, "Attach accepting "+kindsString(kinds))
+			_, err := client(t).Attach(t.Context(), req)
+			expectReason(t, err, eristatus.ReasonUnsupported, "Attach accepting "+kindsString(kinds))
 		}
 	})
 
 	t.Run("Attach honours a single accepted device kind", func(t *testing.T) {
-		c := client(t)
-		resp, err := attach(t, c, attachReq(unique("att"), newNetworkSubject(), 1, active))
+		resp, err := attach(t, attachReq(newNetwork(t), unique("att"), 1, active))
 		expectOK(t, err, "Attach")
-		req := attachReq(unique("att"), newNetworkSubject(), 1, active)
+		req := attachReq(newNetwork(t), unique("att"), 1, active)
 		req.AcceptedDeviceKinds = []corev1alpha1.DeviceKind{deviceKind(resp.GetDevice())}
-		_, err = attach(t, c, req)
+		_, err = attach(t, req)
 		expectOK(t, err, "Attach accepting only "+kindsString(req.GetAcceptedDeviceKinds()))
 	})
 
-	noFenceVerbs(t, sd)
+	grantRows(t, grants[network]{
+		tier:        nodeTier,
+		acquireVerb: "Attach",
+		releaseVerb: "Detach",
+		newSubject:  newNetwork,
+		acquire: func(t *testing.T, n network, id string, epoch int64, mode corev1alpha1.GrantMode) error {
+			_, err := attach(t, attachReq(n, id, epoch, mode))
+			return err
+		},
+		release: func(t *testing.T, n network, id string, epoch int64) error {
+			_, err := client(t).Detach(t.Context(), &networknodev1alpha1.DetachRequest{AttachmentId: id, Subject: n.subject, Epoch: epoch})
+			return err
+		},
+		promote: func(t *testing.T, n network, id string, epoch int64) error {
+			_, err := client(t).Promote(t.Context(), &networknodev1alpha1.PromoteRequest{AttachmentId: id, Subject: n.subject, Epoch: epoch})
+			return err
+		},
+	})
+
+	noFenceVerbs(t, f.Dial, tm, sd)
 }
 
 func newNetworkSubject() *corev1alpha1.NetworkSubject {
 	return &corev1alpha1.NetworkSubject{MachineId: unique("machine"), Interface: "eth0"}
-}
-
-func attachReq(id string, subj *corev1alpha1.NetworkSubject, epoch int64, mode corev1alpha1.GrantMode) *networknodev1alpha1.AttachRequest {
-	return &networknodev1alpha1.AttachRequest{
-		AttachmentId:        id,
-		Subject:             subj,
-		Epoch:               epoch,
-		Mode:                mode,
-		Context:             []byte("conformance-context"),
-		AcceptedDeviceKinds: allDeviceKinds,
-	}
 }
 
 // deviceKind returns the DeviceKind of dev.
@@ -266,12 +203,9 @@ func checkDevice(t *testing.T, dev *corev1alpha1.NetworkDevice, accepted []corev
 }
 
 func kindsString(kinds []corev1alpha1.DeviceKind) string {
-	s := "["
+	names := make([]string, len(kinds))
 	for i, k := range kinds {
-		if i > 0 {
-			s += " "
-		}
-		s += k.String()
+		names[i] = k.String()
 	}
-	return s + "]"
+	return "[" + strings.Join(names, " ") + "]"
 }

@@ -6,7 +6,6 @@ package fake_test
 import (
 	"testing"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -17,8 +16,12 @@ import (
 )
 
 func TestVolumeNodeConformance(t *testing.T) {
-	conn := fake.Serve(t, fake.NewVolumeNode().Register)
-	conformance.VolumeNode(t, func(*testing.T) grpc.ClientConnInterface { return conn })
+	conformance.VolumeNode(t, conformance.VolumeNodeFixture{
+		Dial: dialer(fake.Serve(t, fake.NewVolumeNode().Register)),
+		NewConnection: func(_ *testing.T, volumeID, attachmentID string) *corev1alpha1.VolumeConnection {
+			return &corev1alpha1.VolumeConnection{Driver: "fake", Handle: volumeID, Credential: []byte(attachmentID)}
+		},
+	})
 }
 
 func TestVolumeNodeFakeDevice(t *testing.T) {

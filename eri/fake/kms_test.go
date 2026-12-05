@@ -6,7 +6,6 @@ package fake_test
 import (
 	"testing"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -17,8 +16,10 @@ import (
 )
 
 func TestKeyManagementConformance(t *testing.T) {
-	conn := fake.Serve(t, fake.NewKeyManagement().Register)
-	conformance.KeyManagement(t, func(*testing.T) grpc.ClientConnInterface { return conn })
+	conformance.KeyManagement(t, conformance.KeyManagementFixture{
+		Dial:     dialer(fake.Serve(t, fake.NewKeyManagement().Register)),
+		NewKeyID: func(*testing.T) string { return "fake-kek" },
+	})
 }
 
 func TestKeyManagementFakeKeyVersion(t *testing.T) {

@@ -6,23 +6,25 @@ package conformance
 import (
 	"testing"
 
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-// fenceVerbs are the backend-tier methods a node-tier service must not have.
+// fenceVerbs are the backend-tier methods a node-tier service must not serve.
 var fenceVerbs = []protoreflect.Name{"Fence", "Unfence"}
 
-// noFenceVerbs checks that the node-tier service sd has no fence verbs (ERI
-// spec §3): node agents plumb, and only the backend tier fences.
-func noFenceVerbs(t *testing.T, sd protoreflect.ServiceDescriptor) {
-	t.Run("node tier has no fence verbs", func(t *testing.T) {
-		if sd == nil {
-			t.Fatal("service descriptor is missing")
-		}
+// noFenceVerbs checks that the node-tier server dial reaches serves no fence
+// verbs (ERI spec §3, checked against the server as §7.7 requires): node
+// agents plumb, and only the backend tier fences. Invoking a fence verb with
+// an empty message must return Unimplemented.
+func noFenceVerbs(t *testing.T, dial Dialer, tm timing, sd protoreflect.ServiceDescriptor) {
+	t.Run("node tier serves no fence verbs", func(t *testing.T) {
+		conn := connect(t, dial, tm.call)
 		for _, verb := range fenceVerbs {
-			if m := sd.Methods().ByName(verb); m != nil {
-				t.Fatalf("node-tier service %s must not have %s", sd.FullName(), m.FullName())
-			}
+			method := "/" + string(sd.FullName()) + "/" + string(verb)
+			err := conn.Invoke(t.Context(), method, &emptypb.Empty{}, &emptypb.Empty{})
+			expectCode(t, err, codes.Unimplemented, "invoking "+method+" on a node-tier server")
 		}
 	})
 }

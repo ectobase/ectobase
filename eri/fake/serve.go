@@ -4,6 +4,11 @@
 // Package fake provides in-memory ERI reference servers. Each passes its
 // conformance suite; ectobase's own tests and providers' early tests run
 // against them.
+//
+// Each fake models one host or one backend (ERI spec §7.8): two node-tier
+// fakes are two hosts, and a cross-host migration runs between two
+// MachineRuntime fakes. MachineRuntime has test knobs, MigrationHook and
+// StateDelay, to inject migration outcomes and asynchronous state.
 package fake
 
 import (
