@@ -1,0 +1,173 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package runtime
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+// checkValidation runs validate's create and update forms and checks that
+// they fail with wantErr, or pass when it is empty.
+func checkValidation(t *testing.T, create, update field.ErrorList, wantErr string) {
+	t.Helper()
+	for op, errs := range map[string]error{"create": create.ToAggregate(), "update": update.ToAggregate()} {
+		if wantErr == "" {
+			if errs != nil {
+				t.Fatalf("%s: unexpected error: %v", op, errs)
+			}
+			continue
+		}
+		if errs == nil || !strings.Contains(errs.Error(), wantErr) {
+			t.Fatalf("%s: want error containing %q, got %v", op, wantErr, errs)
+		}
+	}
+}
+
+func validHost() *Host {
+	return &Host{
+		ObjectMeta: metav1.ObjectMeta{Name: "host-1"},
+		Spec: HostSpec{Resources: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("4"),
+			corev1.ResourceMemory: resource.MustParse("8Gi"),
+		}},
+	}
+}
+
+func TestValidateHost(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(h *Host)
+		wantErr string
+	}{
+		{name: "valid", mutate: func(*Host) {}},
+		{
+			name:    "no cpu",
+			mutate:  func(h *Host) { delete(h.Spec.Resources, corev1.ResourceCPU) },
+			wantErr: "spec.resources[cpu]: Required value",
+		},
+		{
+			name:    "zero cpu",
+			mutate:  func(h *Host) { h.Spec.Resources[corev1.ResourceCPU] = resource.MustParse("0") },
+			wantErr: "spec.resources[cpu]: Invalid value",
+		},
+		{
+			name:    "no memory",
+			mutate:  func(h *Host) { delete(h.Spec.Resources, corev1.ResourceMemory) },
+			wantErr: "spec.resources[memory]: Required value",
+		},
+		{
+			name:    "negative memory",
+			mutate:  func(h *Host) { h.Spec.Resources[corev1.ResourceMemory] = resource.MustParse("-1Gi") },
+			wantErr: "spec.resources[memory]: Invalid value",
+		},
+		{
+			name:    "unknown resource",
+			mutate:  func(h *Host) { h.Spec.Resources["nvidia.com/gpu"] = resource.MustParse("1") },
+			wantErr: "spec.resources[nvidia.com/gpu]: Unsupported value",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := validHost()
+			tt.mutate(h)
+			checkValidation(t, h.Validate(context.Background()), h.ValidateUpdate(context.Background(), validHost()), tt.wantErr)
+		})
+	}
+}
+
+func TestValidateHostName(t *testing.T) {
+	h := &Host{}
+	for _, tc := range []struct {
+		name   string
+		prefix bool
+		valid  bool
+	}{
+		{name: strings.Repeat("a", 63), valid: true},
+		{name: strings.Repeat("a", 64), valid: false},
+		{name: "host.1", valid: false},
+		{name: "host-", prefix: true, valid: true},
+	} {
+		errs := h.ValidateName(tc.name, tc.prefix)
+		if (len(errs) == 0) != tc.valid {
+			t.Errorf("ValidateName(%q, prefix=%v) = %v, want valid=%v", tc.name, tc.prefix, errs, tc.valid)
+		}
+	}
+}
+
+func validMachineInstance() *MachineInstance {
+	return &MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1"},
+		Spec: MachineInstanceSpec{
+			MachineRef: MachineReference{Name: "web", UID: "m-uid"},
+			Epoch:      1,
+			Role:       RoleActive,
+			Power:      PowerOn,
+			Class:      InstanceClass{Name: "small"},
+			HostRef:    &LocalObjectReference{Name: "host-1"},
+		},
+		Status: MachineInstanceStatus{Host: "host-1", State: InstanceStateRunning},
+	}
+}
+
+func TestValidateMachineInstance(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(i *MachineInstance)
+		wantErr string
+	}{
+		{name: "valid", mutate: func(*MachineInstance) {}},
+		{name: "power off", mutate: func(i *MachineInstance) { i.Spec.Power = PowerOff }},
+		{name: "no power", mutate: func(i *MachineInstance) { i.Spec.Power = "" }},
+		{
+			name:    "unknown power",
+			mutate:  func(i *MachineInstance) { i.Spec.Power = "Suspended" },
+			wantErr: "spec.power: Unsupported value",
+		},
+		{name: "unbound", mutate: func(i *MachineInstance) { i.Spec.HostRef = nil }},
+		{
+			name:    "hostRef without a name",
+			mutate:  func(i *MachineInstance) { i.Spec.HostRef.Name = "" },
+			wantErr: "spec.hostRef.name: Invalid value",
+		},
+		{
+			name:    "hostRef not a label",
+			mutate:  func(i *MachineInstance) { i.Spec.HostRef.Name = "host.example" },
+			wantErr: "spec.hostRef.name: Invalid value",
+		},
+		{
+			name:    "hostRef longer than a label",
+			mutate:  func(i *MachineInstance) { i.Spec.HostRef.Name = strings.Repeat("a", 64) },
+			wantErr: "spec.hostRef.name: Invalid value",
+		},
+		{name: "no status host", mutate: func(i *MachineInstance) { i.Status.Host = "" }},
+		{
+			name:    "status host not a label",
+			mutate:  func(i *MachineInstance) { i.Status.Host = "Host_1" },
+			wantErr: "status.host: Invalid value",
+		},
+		{name: "no state", mutate: func(i *MachineInstance) { i.Status.State = "" }},
+		{name: "pending", mutate: func(i *MachineInstance) { i.Status.State = InstanceStatePending }},
+		{name: "stopped", mutate: func(i *MachineInstance) { i.Status.State = InstanceStateStopped }},
+		{name: "terminated", mutate: func(i *MachineInstance) { i.Status.State = InstanceStateTerminated }},
+		{
+			name:    "unknown state",
+			mutate:  func(i *MachineInstance) { i.Status.State = "Crashed" },
+			wantErr: "status.state: Unsupported value",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			i := validMachineInstance()
+			tt.mutate(i)
+			checkValidation(t, i.Validate(context.Background()), i.ValidateUpdate(context.Background(), validMachineInstance()), tt.wantErr)
+		})
+	}
+}

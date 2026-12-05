@@ -5,6 +5,7 @@ package main_test
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -27,9 +28,9 @@ var _ = Describe("MachineInstance", func() {
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, ns)).To(Succeed()) })
 	})
 
-	It("bumps metadata.generation on spec updates only", func() {
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"},
+	newInstance := func(name string) *runtimev1alpha1.MachineInstance {
+		return &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: "web"},
 				Epoch:      1,
@@ -37,6 +38,10 @@ var _ = Describe("MachineInstance", func() {
 				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
 			},
 		}
+	}
+
+	It("bumps metadata.generation on spec updates only", func() {
+		inst := newInstance("web.e1")
 		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
 		Expect(inst.Generation).To(Equal(int64(1)), "a new instance starts at generation 1")
 
@@ -56,5 +61,37 @@ var _ = Describe("MachineInstance", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), got)).To(Succeed())
 		Expect(got.Status.Conditions).To(HaveLen(1))
 		Expect(got.Generation).To(Equal(int64(2)), "a status update does not bump the generation")
+	})
+
+	It("rejects an unknown power or a hostRef that is not a DNS label", func() {
+		badPower := newInstance("power.e1")
+		badPower.Spec.Power = "Suspended"
+		err := k8sClient.Create(ctx, badPower)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
+
+		badHost := newInstance("host.e1")
+		badHost.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: "host.example"}
+		err = k8sClient.Create(ctx, badHost)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
+	})
+
+	It("accepts a valid status and rejects an unknown state or a host that is not a DNS label", func() {
+		inst := newInstance("web.e1")
+		inst.Spec.Power = runtimev1alpha1.PowerOff
+		inst.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: "host-1"}
+		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
+
+		inst.Status.Host, inst.Status.State = "host-1", runtimev1alpha1.InstanceStateStopped
+		Expect(k8sClient.Status().Update(ctx, inst)).To(Succeed())
+
+		badState := inst.DeepCopy()
+		badState.Status.State = "Crashed"
+		err := k8sClient.Status().Update(ctx, badState)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
+
+		badHost := inst.DeepCopy()
+		badHost.Status.Host = "Host_1"
+		err = k8sClient.Status().Update(ctx, badHost)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
 	})
 })
