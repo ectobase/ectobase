@@ -4,6 +4,9 @@
 package volumepoollet
 
 import (
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/pkg/poollet"
@@ -47,4 +50,16 @@ func FailedPhase(phase storagev1alpha1.VolumePhase) storagev1alpha1.VolumePhase 
 		return storagev1alpha1.VolumePhaseAvailable
 	}
 	return storagev1alpha1.VolumePhaseFailed
+}
+
+// ReasonVolumeLost is the Ready reason of a Volume, and of its grants, whose
+// backend answered NotFound to Publish or ExpandVolume: the volume it created
+// is gone. Both are retried after the resync interval, and turn Ready again
+// once the backend has the volume back.
+const ReasonVolumeLost = "VolumeLost"
+
+// VolumeLost reports whether err, from Publish or ExpandVolume, says the
+// backend no longer has the volume.
+func VolumeLost(err error) bool {
+	return status.Code(err) == codes.NotFound
 }

@@ -17,6 +17,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/volumepoollet"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -157,6 +158,40 @@ var _ = Describe("grant reconciler", func() {
 		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(va), &runtimev1alpha1.VolumeAttachment{}).
 			Should(Satisfy(apierrors.IsNotFound))
 		Expect(b.calls.count(unpublish)).To(BeNumerically(">=", 1))
+	})
+
+	It("reports a grant whose Volume the backend lost on the grant and the Volume, and recovers", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := availableVolume(b, ns)
+
+		By("losing the volume on the backend, then placing a grant of it")
+		_, err := b.raw.DeleteVolume(ctx, &volumeruntimev1alpha1.DeleteVolumeRequest{VolumeId: string(vol.UID)})
+		Expect(err).NotTo(HaveOccurred())
+		va := newGrant(vol, "web.e1.root", 1, true)
+		expectLost := func(g Gomega) {
+			c := readyOf(g, va)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(volumepoollet.ReasonVolumeLost))
+			c = readyOf(g, vol)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(volumepoollet.ReasonVolumeLost))
+			g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+		}
+		Eventually(expectLost).Should(Succeed())
+		before := b.calls.count(publish)
+		Consistently(expectLost).WithTimeout(3 * time.Second).Should(Succeed())
+		// The resync interval is 1s: a few retries, not a backoff's dozens.
+		Expect(b.calls.count(publish) - before).To(BeNumerically("<=", 6))
+
+		By("restoring the volume on the backend")
+		_, err = b.raw.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: string(vol.UID), SizeBytes: vol.Spec.Size.Value()})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, va).Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(readyOf(g, vol).Status).To(Equal(metav1.ConditionTrue))
+		}).Should(Succeed())
 	})
 
 	It("lets a Volume go once its last grant is unpublished", func() {

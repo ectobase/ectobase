@@ -114,9 +114,18 @@ func (r *grantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 //     the next slice's); Unpublish still runs on delete
 //   - Conflict: Ready=False/Conflict, retried after the resync interval
 //   - Invalid: Ready=False/Invalid, held until the generation changes
+//   - NotFound: the backend lost the Volume. Ready=False/VolumeLost, retried
+//     after the resync interval; the Volume reports it too.
 //
 // The phase and the context stay as they are.
 func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, err error) (ctrl.Result, error) {
+	phase := va.Status.Phase
+	if phase == "" {
+		phase = runtimev1alpha1.GrantPhaseConstrained
+	}
+	if VolumeLost(err) {
+		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, phase, va.Status.Context, notReady(ReasonVolumeLost, err.Error()))
+	}
 	outcome := poollet.Classify(err)
 	if outcome == poollet.Transient {
 		return ctrl.Result{}, err
@@ -124,10 +133,6 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 	var result ctrl.Result
 	if outcome == poollet.Conflict {
 		result.RequeueAfter = r.resync
-	}
-	phase := va.Status.Phase
-	if phase == "" {
-		phase = runtimev1alpha1.GrantPhaseConstrained
 	}
 	return result, r.setStatus(ctx, va, phase, va.Status.Context, notReady(outcome.Reason(), err.Error()))
 }

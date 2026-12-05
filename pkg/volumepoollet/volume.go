@@ -82,9 +82,43 @@ func (r *volumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		return r.expand(ctx, vol, class)
 	default:
-		// The ERI has no watch: look again after the resync interval.
+		// The ERI has no watch: look again after the resync interval. Only a
+		// grant that could not be published tells of a volume the backend
+		// lost; its status change enqueues vol.
+		va, err := r.lostGrant(ctx, vol)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if va != nil {
+			return r.lost(ctx, vol, fmt.Sprintf("the backend found no volume to publish to attachment %s", va.Name))
+		}
 		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseAvailable, CurrentCapacity(vol), vol.Status.Handle, available())
 	}
+}
+
+// lostGrant returns a grant of vol, read from the cache, that is
+// Ready=False/VolumeLost, or nil when there is none.
+func (r *volumeReconciler) lostGrant(ctx context.Context, vol *storagev1alpha1.Volume) (*runtimev1alpha1.VolumeAttachment, error) {
+	grants := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, grants, client.InNamespace(vol.Namespace),
+		client.MatchingLabels{storagev1alpha1.LabelVolumeUID: string(vol.UID)}); err != nil {
+		return nil, fmt.Errorf("listing the attachments of volume %s: %w", vol.Name, err)
+	}
+	for i := range grants.Items {
+		c := meta.FindStatusCondition(grants.Items[i].Status.Conditions, runtimev1alpha1.ConditionReady)
+		if c != nil && c.Status == metav1.ConditionFalse && c.Reason == ReasonVolumeLost {
+			return &grants.Items[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// lost reports on vol that the backend no longer has it: Ready=False/
+// VolumeLost, with its phase and capacity unchanged. It is looked at again
+// after the resync interval.
+func (r *volumeReconciler) lost(ctx context.Context, vol *storagev1alpha1.Volume, message string) (ctrl.Result, error) {
+	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, CurrentPhase(vol), CurrentCapacity(vol), vol.Status.Handle,
+		notReady(ReasonVolumeLost, message))
 }
 
 // class returns vol's VolumeClass. When there is none, it reports
@@ -134,6 +168,8 @@ func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.V
 }
 
 // expand grows an Available vol to its spec.size, when its class allows it.
+// ExpandVolume answering NotFound means the backend lost the volume (see
+// ReasonVolumeLost).
 // A class that does not makes vol Invalid (see ExpansionRefused); vol stays
 // Available at its old size until the class allows it to grow. A change of
 // the class enqueues vol.
@@ -147,6 +183,9 @@ func (r *volumeReconciler) expand(ctx context.Context, vol *storagev1alpha1.Volu
 		return r.fail(ctx, vol, err)
 	}
 	expanded, err := eriCall(ctx, r.callTimeout, r.volumes.ExpandVolume, expand)
+	if VolumeLost(err) {
+		return r.lost(ctx, vol, fmt.Sprintf("expanding volume: %v", err))
+	}
 	if err != nil {
 		return r.fail(ctx, vol, fmt.Errorf("expanding volume: %w", err))
 	}

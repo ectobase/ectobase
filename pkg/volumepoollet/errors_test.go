@@ -49,3 +49,12 @@ func TestFailedPhase(t *testing.T) {
 		}
 	}
 }
+
+func TestVolumeLost(t *testing.T) {
+	if !VolumeLost(fmt.Errorf("publishing: %w", status.Error(codes.NotFound, "volume v not found"))) {
+		t.Fatal("a wrapped NotFound was not recognized")
+	}
+	if VolumeLost(fmt.Errorf("publishing: %w", eristatus.Conflict("taken"))) || VolumeLost(status.Error(codes.Unavailable, "down")) {
+		t.Fatal("only NotFound tells of a lost volume")
+	}
+}

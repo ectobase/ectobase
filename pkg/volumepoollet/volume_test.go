@@ -136,6 +136,31 @@ var _ = Describe("volume reconciler", func() {
 		expectAvailable(vol, "20Gi")
 	})
 
+	It("reports a Volume its backend lost when growing it, and retries slowly", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+		expectAvailable(vol, "10Gi")
+
+		By("losing the volume on the backend, then growing it")
+		_, err := b.raw.DeleteVolume(ctx, &volumeruntimev1alpha1.DeleteVolumeRequest{VolumeId: string(vol.UID)})
+		Expect(err).NotTo(HaveOccurred())
+		grow(vol, "20Gi")
+		expectLost := func(g Gomega) {
+			c := readyOf(g, vol)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(volumepoollet.ReasonVolumeLost))
+			g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+			g.Expect(vol.Status.Capacity.Cmp(resource.MustParse("10Gi"))).To(BeZero())
+		}
+		Eventually(expectLost).Should(Succeed())
+		before := b.calls.count(expandVolume)
+		Consistently(expectLost).WithTimeout(3 * time.Second).Should(Succeed())
+		// The resync interval is 1s: a few retries, not a backoff's dozens.
+		Expect(b.calls.count(expandVolume) - before).To(BeNumerically("<=", 6))
+	})
+
 	It("marks a Volume its backend rejects Failed, and retries it once its spec changes", func() {
 		b := newBackend()
 		ns := newNamespace()
