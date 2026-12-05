@@ -18,10 +18,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
 	"github.com/ectobase/ectobase/internal/fakes"
+	"github.com/ectobase/ectobase/pkg/poollet"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -247,6 +249,53 @@ var _ = Describe("instance reconciler", func() {
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
 		Expect(na.Finalizers).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
+	})
+
+	It("releases an instance without a central UID, which acquired nothing, without calling the host", func() {
+		h := newFakeHost()
+		h.start()
+		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+			delete(i.Labels, runtimev1alpha1.LabelCentralUID)
+		})
+		newGrants(inst, fakes.VolumeContext)
+		expectReason("web", runtimev1alpha1.ReasonInvalid)
+		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		Expect(inst.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
+
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Expect(h.calls.all()).To(BeEmpty())
+	})
+
+	It("drops its finalizer from a grant copy that lost its central UID, rather than holding it forever", func() {
+		h := newFakeHost()
+		h.start()
+		By("a grant copy the poollet holds, whose central-uid label is gone")
+		na := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth0"},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{
+				ClassName: "evpn", InstanceName: "web", Interface: "eth0",
+				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool},
+				Epoch:   1, Mode: runtimev1alpha1.GrantModeActive,
+			},
+		}
+		Expect(pool.Create(ctx, na)).To(Succeed())
+		Expect(pool.Apply(ctx, runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).
+			WithFinalizers(runtimev1alpha1.FinalizerPoollet), client.FieldOwner(poollet.FieldManager))).To(Succeed())
+		Expect(pool.Get(ctx, key(na.Name), na)).To(Succeed())
+		na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("fake-net-context")}
+		Expect(pool.Status().Update(ctx, na)).To(Succeed())
+
+		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Volumes = i.Spec.Volumes[1:] // scratch only
+		})
+		expectReason("web", runtimev1alpha1.ReasonInvalid)
+
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Expect(pool.Get(ctx, key(na.Name), na)).To(Succeed())
+		Expect(na.Finalizers).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
+		Expect(h.calls.methods()).NotTo(ContainElement(networknodev1alpha1.NetworkNode_Detach_FullMethodName))
 	})
 
 	It("stops calling the host once it reports a stale epoch", func() {

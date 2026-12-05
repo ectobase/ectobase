@@ -5,6 +5,7 @@ package poollet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -169,11 +170,20 @@ func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.Mac
 //  3. drop the instance's own finalizer
 //
 // Cleanup verbs never fail on staleness, so release runs for a superseded
-// instance too, and NotFound counts as done. Until every release succeeds the
-// finalizers stay.
+// instance too, and NotFound counts as done. A release whose ids are missing
+// (ErrInvalid) has nothing to release under them, and is logged and skipped.
+// Until every other release succeeds the finalizers stay.
 func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
-	// Without ids, realize never called the host: there is nothing to delete.
-	if del, err := DeleteMachineRequest(inst); err == nil {
+	log := ctrl.LoggerFrom(ctx)
+	del, err := DeleteMachineRequest(inst)
+	switch {
+	case errors.Is(err, ErrInvalid):
+		// Without its ids, realize never called the host: nothing was
+		// acquired under them, so there is nothing to delete.
+		log.Info("releasing no machine: the instance has no machine ref", "reason", err.Error())
+	case err != nil:
+		return err
+	default:
 		if _, err := r.machines.DeleteMachine(ctx, del); ignoreERINotFound(err) != nil {
 			return fmt.Errorf("deleting machine: %w", err)
 		}
@@ -191,11 +201,17 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 			return fmt.Errorf("interface %s was attached, but this host has no NetworkNode endpoint", iface.Name)
 		}
 		detach, err := DetachRequest(inst, iface.Name, na)
-		if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalid):
+			// The attachment id is gone, so nothing can be detached under
+			// it; holding the finalizer would hold it forever.
+			log.Info("releasing no attachment: the grant copy has no attachment id", "interface", iface.Name, "reason", err.Error())
+		case err != nil:
 			return err
-		}
-		if _, err := r.network.Detach(ctx, detach); ignoreERINotFound(err) != nil {
-			return fmt.Errorf("detaching interface %s: %w", iface.Name, err)
+		default:
+			if _, err := r.network.Detach(ctx, detach); ignoreERINotFound(err) != nil {
+				return fmt.Errorf("detaching interface %s: %w", iface.Name, err)
+			}
 		}
 		if err := r.setFinalizer(ctx, na, false); err != nil {
 			return err
