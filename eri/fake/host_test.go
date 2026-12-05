@@ -11,6 +11,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
 
 // A poollet hands NetworkNode the device kinds its MachineRuntime consumes,
@@ -62,5 +63,36 @@ func TestServeAcceptsTB(t *testing.T) {
 	c := identityv1alpha1.NewIdentityClient(fake.Serve(tb, fake.NewNetworkNode().Register))
 	if _, err := c.Probe(t.Context(), &identityv1alpha1.ProbeRequest{}); err != nil {
 		t.Fatalf("Probe: %v", err)
+	}
+}
+
+// A volumepoollet's tests check that a backend ends empty.
+func TestVolumeRuntimeIDs(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
+
+	if _, err := c.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "vol", SizeBytes: 10}); err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	if _, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{
+		AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+	}); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	if got := f.VolumeIDs(); !slices.Equal(got, []string{"vol"}) {
+		t.Fatalf("VolumeIDs = %v, want [vol]", got)
+	}
+	if got := f.AttachmentIDs(); !slices.Equal(got, []string{"att"}) {
+		t.Fatalf("AttachmentIDs = %v, want [att]", got)
+	}
+
+	if _, err := c.Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: "att", VolumeId: "vol", Epoch: 1}); err != nil {
+		t.Fatalf("Unpublish: %v", err)
+	}
+	if _, err := c.DeleteVolume(t.Context(), &volumeruntimev1alpha1.DeleteVolumeRequest{VolumeId: "vol"}); err != nil {
+		t.Fatalf("DeleteVolume: %v", err)
+	}
+	if got, att := f.VolumeIDs(), f.AttachmentIDs(); len(got) != 0 || len(att) != 0 {
+		t.Fatalf("after Unpublish and DeleteVolume: VolumeIDs = %v, AttachmentIDs = %v, want none", got, att)
 	}
 }

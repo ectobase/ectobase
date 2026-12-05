@@ -5,6 +5,8 @@ package fake
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sync"
 
 	"google.golang.org/grpc"
@@ -206,4 +208,19 @@ func (f *VolumeRuntime) Unfence(_ context.Context, req *volumeruntimev1alpha1.Un
 	}
 	f.tracker.Unfence(req.GetVolumeId())
 	return &volumeruntimev1alpha1.UnfenceResponse{}, nil
+}
+
+// VolumeIDs returns the ids of the volumes the fake holds, sorted, so tests
+// can check that a backend ends empty.
+func (f *VolumeRuntime) VolumeIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Sorted(maps.Keys(f.volumes))
+}
+
+// AttachmentIDs returns the ids of the attachments the fake publishes, sorted.
+func (f *VolumeRuntime) AttachmentIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Sorted(maps.Keys(f.publications))
 }
