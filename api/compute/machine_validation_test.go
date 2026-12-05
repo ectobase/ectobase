@@ -15,6 +15,7 @@ func validMachine() *Machine {
 	return &Machine{
 		ObjectMeta: metav1.ObjectMeta{Name: "web-0", Namespace: "default"},
 		Spec: MachineSpec{
+			MachineClassRef: LocalObjectReference{Name: "small"},
 			Interfaces: []MachineInterface{
 				{Name: "eth0", Attachment: NetworkAttachmentSource{ClassName: "evpn"}},
 			},
@@ -76,6 +77,20 @@ func TestValidateMachine(t *testing.T) {
 		{
 			name:   "interface and volume may share a name",
 			mutate: func(m *Machine) { m.Spec.Volumes[0].Name = "eth0" },
+		},
+		{
+			name:    "missing machineClassRef",
+			mutate:  func(m *Machine) { m.Spec.MachineClassRef.Name = "" },
+			wantErr: "spec.machineClassRef.name: Required value",
+		},
+		{
+			name: "invalid machinePoolSelector",
+			mutate: func(m *Machine) {
+				m.Spec.MachinePoolSelector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "zone", Operator: "Bogus"},
+				}}
+			},
+			wantErr: "spec.machinePoolSelector.matchExpressions[0].operator",
 		},
 	}
 

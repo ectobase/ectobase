@@ -43,6 +43,10 @@ func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource
 	// Group=compute.ectobase.dev, Version=v1alpha1
 	case v1alpha1.SchemeGroupVersion.WithResource("machines"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Compute().V1alpha1().Machines().Informer()}, nil
+	case v1alpha1.SchemeGroupVersion.WithResource("machineclasses"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Compute().V1alpha1().MachineClasses().Informer()}, nil
+	case v1alpha1.SchemeGroupVersion.WithResource("machinepools"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Compute().V1alpha1().MachinePools().Informer()}, nil
 
 		// Group=runtime.ectobase.dev, Version=v1alpha1
 	case runtimev1alpha1.SchemeGroupVersion.WithResource("machineinstances"):

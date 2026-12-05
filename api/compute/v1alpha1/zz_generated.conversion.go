@@ -53,6 +53,36 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.AddGeneratedConversionFunc((*MachineClass)(nil), (*compute.MachineClass)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_MachineClass_To_compute_MachineClass(a.(*MachineClass), b.(*compute.MachineClass), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.MachineClass)(nil), (*MachineClass)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_MachineClass_To_v1alpha1_MachineClass(a.(*compute.MachineClass), b.(*MachineClass), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*MachineClassList)(nil), (*compute.MachineClassList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_MachineClassList_To_compute_MachineClassList(a.(*MachineClassList), b.(*compute.MachineClassList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.MachineClassList)(nil), (*MachineClassList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_MachineClassList_To_v1alpha1_MachineClassList(a.(*compute.MachineClassList), b.(*MachineClassList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*MachineClassSpec)(nil), (*compute.MachineClassSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_MachineClassSpec_To_compute_MachineClassSpec(a.(*MachineClassSpec), b.(*compute.MachineClassSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.MachineClassSpec)(nil), (*MachineClassSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_MachineClassSpec_To_v1alpha1_MachineClassSpec(a.(*compute.MachineClassSpec), b.(*MachineClassSpec), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*MachineInterface)(nil), (*compute.MachineInterface)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_MachineInterface_To_compute_MachineInterface(a.(*MachineInterface), b.(*compute.MachineInterface), scope)
 	}); err != nil {
@@ -70,6 +100,56 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}
 	if err := s.AddGeneratedConversionFunc((*compute.MachineList)(nil), (*MachineList)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_compute_MachineList_To_v1alpha1_MachineList(a.(*compute.MachineList), b.(*MachineList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*MachinePool)(nil), (*compute.MachinePool)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_MachinePool_To_compute_MachinePool(a.(*MachinePool), b.(*compute.MachinePool), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.MachinePool)(nil), (*MachinePool)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_MachinePool_To_v1alpha1_MachinePool(a.(*compute.MachinePool), b.(*MachinePool), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*MachinePoolClassStatus)(nil), (*compute.MachinePoolClassStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_MachinePoolClassStatus_To_compute_MachinePoolClassStatus(a.(*MachinePoolClassStatus), b.(*compute.MachinePoolClassStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.MachinePoolClassStatus)(nil), (*MachinePoolClassStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_MachinePoolClassStatus_To_v1alpha1_MachinePoolClassStatus(a.(*compute.MachinePoolClassStatus), b.(*MachinePoolClassStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*MachinePoolList)(nil), (*compute.MachinePoolList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_MachinePoolList_To_compute_MachinePoolList(a.(*MachinePoolList), b.(*compute.MachinePoolList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.MachinePoolList)(nil), (*MachinePoolList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_MachinePoolList_To_v1alpha1_MachinePoolList(a.(*compute.MachinePoolList), b.(*MachinePoolList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*MachinePoolSpec)(nil), (*compute.MachinePoolSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_MachinePoolSpec_To_compute_MachinePoolSpec(a.(*MachinePoolSpec), b.(*compute.MachinePoolSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.MachinePoolSpec)(nil), (*MachinePoolSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_MachinePoolSpec_To_v1alpha1_MachinePoolSpec(a.(*compute.MachinePoolSpec), b.(*MachinePoolSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*MachinePoolStatus)(nil), (*compute.MachinePoolStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_MachinePoolStatus_To_compute_MachinePoolStatus(a.(*MachinePoolStatus), b.(*compute.MachinePoolStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.MachinePoolStatus)(nil), (*MachinePoolStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_MachinePoolStatus_To_v1alpha1_MachinePoolStatus(a.(*compute.MachinePoolStatus), b.(*MachinePoolStatus), scope)
 	}); err != nil {
 		return err
 	}
@@ -198,6 +278,74 @@ func Convert_compute_Machine_To_v1alpha1_Machine(in *compute.Machine, out *Machi
 	return autoConvert_compute_Machine_To_v1alpha1_Machine(in, out, s)
 }
 
+func autoConvert_v1alpha1_MachineClass_To_compute_MachineClass(in *MachineClass, out *compute.MachineClass, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_v1alpha1_MachineClassSpec_To_compute_MachineClassSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_v1alpha1_MachineClass_To_compute_MachineClass is an autogenerated conversion function.
+func Convert_v1alpha1_MachineClass_To_compute_MachineClass(in *MachineClass, out *compute.MachineClass, s conversion.Scope) error {
+	return autoConvert_v1alpha1_MachineClass_To_compute_MachineClass(in, out, s)
+}
+
+func autoConvert_compute_MachineClass_To_v1alpha1_MachineClass(in *compute.MachineClass, out *MachineClass, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_compute_MachineClassSpec_To_v1alpha1_MachineClassSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_compute_MachineClass_To_v1alpha1_MachineClass is an autogenerated conversion function.
+func Convert_compute_MachineClass_To_v1alpha1_MachineClass(in *compute.MachineClass, out *MachineClass, s conversion.Scope) error {
+	return autoConvert_compute_MachineClass_To_v1alpha1_MachineClass(in, out, s)
+}
+
+func autoConvert_v1alpha1_MachineClassList_To_compute_MachineClassList(in *MachineClassList, out *compute.MachineClassList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]compute.MachineClass)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_v1alpha1_MachineClassList_To_compute_MachineClassList is an autogenerated conversion function.
+func Convert_v1alpha1_MachineClassList_To_compute_MachineClassList(in *MachineClassList, out *compute.MachineClassList, s conversion.Scope) error {
+	return autoConvert_v1alpha1_MachineClassList_To_compute_MachineClassList(in, out, s)
+}
+
+func autoConvert_compute_MachineClassList_To_v1alpha1_MachineClassList(in *compute.MachineClassList, out *MachineClassList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]MachineClass)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_compute_MachineClassList_To_v1alpha1_MachineClassList is an autogenerated conversion function.
+func Convert_compute_MachineClassList_To_v1alpha1_MachineClassList(in *compute.MachineClassList, out *MachineClassList, s conversion.Scope) error {
+	return autoConvert_compute_MachineClassList_To_v1alpha1_MachineClassList(in, out, s)
+}
+
+func autoConvert_v1alpha1_MachineClassSpec_To_compute_MachineClassSpec(in *MachineClassSpec, out *compute.MachineClassSpec, s conversion.Scope) error {
+	*out = *(*compute.MachineClassSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_MachineClassSpec_To_compute_MachineClassSpec is an autogenerated conversion function.
+func Convert_v1alpha1_MachineClassSpec_To_compute_MachineClassSpec(in *MachineClassSpec, out *compute.MachineClassSpec, s conversion.Scope) error {
+	return autoConvert_v1alpha1_MachineClassSpec_To_compute_MachineClassSpec(in, out, s)
+}
+
+func autoConvert_compute_MachineClassSpec_To_v1alpha1_MachineClassSpec(in *compute.MachineClassSpec, out *MachineClassSpec, s conversion.Scope) error {
+	*out = *(*MachineClassSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_MachineClassSpec_To_v1alpha1_MachineClassSpec is an autogenerated conversion function.
+func Convert_compute_MachineClassSpec_To_v1alpha1_MachineClassSpec(in *compute.MachineClassSpec, out *MachineClassSpec, s conversion.Scope) error {
+	return autoConvert_compute_MachineClassSpec_To_v1alpha1_MachineClassSpec(in, out, s)
+}
+
 func autoConvert_v1alpha1_MachineInterface_To_compute_MachineInterface(in *MachineInterface, out *compute.MachineInterface, s conversion.Scope) error {
 	*out = *(*compute.MachineInterface)(unsafe.Pointer(in))
 	return nil
@@ -238,6 +386,120 @@ func autoConvert_compute_MachineList_To_v1alpha1_MachineList(in *compute.Machine
 // Convert_compute_MachineList_To_v1alpha1_MachineList is an autogenerated conversion function.
 func Convert_compute_MachineList_To_v1alpha1_MachineList(in *compute.MachineList, out *MachineList, s conversion.Scope) error {
 	return autoConvert_compute_MachineList_To_v1alpha1_MachineList(in, out, s)
+}
+
+func autoConvert_v1alpha1_MachinePool_To_compute_MachinePool(in *MachinePool, out *compute.MachinePool, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_v1alpha1_MachinePoolSpec_To_compute_MachinePoolSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	if err := Convert_v1alpha1_MachinePoolStatus_To_compute_MachinePoolStatus(&in.Status, &out.Status, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_v1alpha1_MachinePool_To_compute_MachinePool is an autogenerated conversion function.
+func Convert_v1alpha1_MachinePool_To_compute_MachinePool(in *MachinePool, out *compute.MachinePool, s conversion.Scope) error {
+	return autoConvert_v1alpha1_MachinePool_To_compute_MachinePool(in, out, s)
+}
+
+func autoConvert_compute_MachinePool_To_v1alpha1_MachinePool(in *compute.MachinePool, out *MachinePool, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_compute_MachinePoolSpec_To_v1alpha1_MachinePoolSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	if err := Convert_compute_MachinePoolStatus_To_v1alpha1_MachinePoolStatus(&in.Status, &out.Status, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_compute_MachinePool_To_v1alpha1_MachinePool is an autogenerated conversion function.
+func Convert_compute_MachinePool_To_v1alpha1_MachinePool(in *compute.MachinePool, out *MachinePool, s conversion.Scope) error {
+	return autoConvert_compute_MachinePool_To_v1alpha1_MachinePool(in, out, s)
+}
+
+func autoConvert_v1alpha1_MachinePoolClassStatus_To_compute_MachinePoolClassStatus(in *MachinePoolClassStatus, out *compute.MachinePoolClassStatus, s conversion.Scope) error {
+	*out = *(*compute.MachinePoolClassStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_MachinePoolClassStatus_To_compute_MachinePoolClassStatus is an autogenerated conversion function.
+func Convert_v1alpha1_MachinePoolClassStatus_To_compute_MachinePoolClassStatus(in *MachinePoolClassStatus, out *compute.MachinePoolClassStatus, s conversion.Scope) error {
+	return autoConvert_v1alpha1_MachinePoolClassStatus_To_compute_MachinePoolClassStatus(in, out, s)
+}
+
+func autoConvert_compute_MachinePoolClassStatus_To_v1alpha1_MachinePoolClassStatus(in *compute.MachinePoolClassStatus, out *MachinePoolClassStatus, s conversion.Scope) error {
+	*out = *(*MachinePoolClassStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_MachinePoolClassStatus_To_v1alpha1_MachinePoolClassStatus is an autogenerated conversion function.
+func Convert_compute_MachinePoolClassStatus_To_v1alpha1_MachinePoolClassStatus(in *compute.MachinePoolClassStatus, out *MachinePoolClassStatus, s conversion.Scope) error {
+	return autoConvert_compute_MachinePoolClassStatus_To_v1alpha1_MachinePoolClassStatus(in, out, s)
+}
+
+func autoConvert_v1alpha1_MachinePoolList_To_compute_MachinePoolList(in *MachinePoolList, out *compute.MachinePoolList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]compute.MachinePool)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_v1alpha1_MachinePoolList_To_compute_MachinePoolList is an autogenerated conversion function.
+func Convert_v1alpha1_MachinePoolList_To_compute_MachinePoolList(in *MachinePoolList, out *compute.MachinePoolList, s conversion.Scope) error {
+	return autoConvert_v1alpha1_MachinePoolList_To_compute_MachinePoolList(in, out, s)
+}
+
+func autoConvert_compute_MachinePoolList_To_v1alpha1_MachinePoolList(in *compute.MachinePoolList, out *MachinePoolList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]MachinePool)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_compute_MachinePoolList_To_v1alpha1_MachinePoolList is an autogenerated conversion function.
+func Convert_compute_MachinePoolList_To_v1alpha1_MachinePoolList(in *compute.MachinePoolList, out *MachinePoolList, s conversion.Scope) error {
+	return autoConvert_compute_MachinePoolList_To_v1alpha1_MachinePoolList(in, out, s)
+}
+
+func autoConvert_v1alpha1_MachinePoolSpec_To_compute_MachinePoolSpec(in *MachinePoolSpec, out *compute.MachinePoolSpec, s conversion.Scope) error {
+	*out = *(*compute.MachinePoolSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_MachinePoolSpec_To_compute_MachinePoolSpec is an autogenerated conversion function.
+func Convert_v1alpha1_MachinePoolSpec_To_compute_MachinePoolSpec(in *MachinePoolSpec, out *compute.MachinePoolSpec, s conversion.Scope) error {
+	return autoConvert_v1alpha1_MachinePoolSpec_To_compute_MachinePoolSpec(in, out, s)
+}
+
+func autoConvert_compute_MachinePoolSpec_To_v1alpha1_MachinePoolSpec(in *compute.MachinePoolSpec, out *MachinePoolSpec, s conversion.Scope) error {
+	*out = *(*MachinePoolSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_MachinePoolSpec_To_v1alpha1_MachinePoolSpec is an autogenerated conversion function.
+func Convert_compute_MachinePoolSpec_To_v1alpha1_MachinePoolSpec(in *compute.MachinePoolSpec, out *MachinePoolSpec, s conversion.Scope) error {
+	return autoConvert_compute_MachinePoolSpec_To_v1alpha1_MachinePoolSpec(in, out, s)
+}
+
+func autoConvert_v1alpha1_MachinePoolStatus_To_compute_MachinePoolStatus(in *MachinePoolStatus, out *compute.MachinePoolStatus, s conversion.Scope) error {
+	*out = *(*compute.MachinePoolStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_MachinePoolStatus_To_compute_MachinePoolStatus is an autogenerated conversion function.
+func Convert_v1alpha1_MachinePoolStatus_To_compute_MachinePoolStatus(in *MachinePoolStatus, out *compute.MachinePoolStatus, s conversion.Scope) error {
+	return autoConvert_v1alpha1_MachinePoolStatus_To_compute_MachinePoolStatus(in, out, s)
+}
+
+func autoConvert_compute_MachinePoolStatus_To_v1alpha1_MachinePoolStatus(in *compute.MachinePoolStatus, out *MachinePoolStatus, s conversion.Scope) error {
+	*out = *(*MachinePoolStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_MachinePoolStatus_To_v1alpha1_MachinePoolStatus is an autogenerated conversion function.
+func Convert_compute_MachinePoolStatus_To_v1alpha1_MachinePoolStatus(in *compute.MachinePoolStatus, out *MachinePoolStatus, s conversion.Scope) error {
+	return autoConvert_compute_MachinePoolStatus_To_v1alpha1_MachinePoolStatus(in, out, s)
 }
 
 func autoConvert_v1alpha1_MachineSpec_To_compute_MachineSpec(in *MachineSpec, out *compute.MachineSpec, s conversion.Scope) error {

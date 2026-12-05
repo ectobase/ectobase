@@ -19,6 +19,11 @@ const (
 type MachineSpec struct {
 	// +optional
 	Power Power `json:"power,omitempty" protobuf:"bytes,1,opt,name=power,casttype=Power"`
+	// MachineClassRef names the MachineClass, which sets the Machine's resources.
+	MachineClassRef LocalObjectReference `json:"machineClassRef"`
+	// MachinePoolSelector restricts the pools the Machine may be placed on.
+	// +optional
+	MachinePoolSelector *metav1.LabelSelector `json:"machinePoolSelector,omitempty"`
 	// Interfaces are the network interfaces; each is realized by a NetworkAttachment.
 	// +optional
 	// +listType=map

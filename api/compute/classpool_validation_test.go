@@ -1,0 +1,112 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package compute
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+func expectErr(t *testing.T, errs field.ErrorList, want string) {
+	t.Helper()
+	agg := errs.ToAggregate()
+	if want == "" {
+		if agg != nil {
+			t.Fatalf("unexpected error: %v", agg)
+		}
+		return
+	}
+	if agg == nil || !strings.Contains(agg.Error(), want) {
+		t.Fatalf("want error containing %q, got %v", want, agg)
+	}
+}
+
+func TestValidateMachineClass(t *testing.T) {
+	valid := func() *MachineClass {
+		return &MachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "small"},
+			Spec: MachineClassSpec{Resources: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("2"),
+				corev1.ResourceMemory: resource.MustParse("4Gi"),
+			}},
+		}
+	}
+	tests := []struct {
+		name    string
+		mutate  func(*MachineClass)
+		wantErr string
+	}{
+		{name: "valid", mutate: func(*MachineClass) {}},
+		{
+			name:    "missing cpu",
+			mutate:  func(c *MachineClass) { delete(c.Spec.Resources, corev1.ResourceCPU) },
+			wantErr: "spec.resources[cpu]: Required value",
+		},
+		{
+			name:    "zero memory",
+			mutate:  func(c *MachineClass) { c.Spec.Resources[corev1.ResourceMemory] = resource.MustParse("0") },
+			wantErr: "spec.resources[memory]: Invalid value",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := valid()
+			tt.mutate(c)
+			expectErr(t, c.Validate(context.Background()), tt.wantErr)
+			expectErr(t, c.ValidateUpdate(context.Background(), valid()), tt.wantErr)
+		})
+	}
+}
+
+func TestValidateMachinePool(t *testing.T) {
+	valid := func() *MachinePool {
+		return &MachinePool{
+			ObjectMeta: metav1.ObjectMeta{Name: "pool-a"},
+			Status: MachinePoolStatus{Classes: []MachinePoolClassStatus{
+				{Name: "small", Allocatable: 3, Allocated: 1},
+			}},
+		}
+	}
+	tests := []struct {
+		name    string
+		mutate  func(*MachinePool)
+		wantErr string
+	}{
+		{name: "valid", mutate: func(*MachinePool) {}},
+		{
+			name:    "duplicate class",
+			mutate:  func(p *MachinePool) { p.Status.Classes = append(p.Status.Classes, p.Status.Classes[0]) },
+			wantErr: "status.classes[1].name: Duplicate value",
+		},
+		{
+			name:    "missing class name",
+			mutate:  func(p *MachinePool) { p.Status.Classes[0].Name = "" },
+			wantErr: "status.classes[0].name: Required value",
+		},
+		{
+			name:    "negative allocatable",
+			mutate:  func(p *MachinePool) { p.Status.Classes[0].Allocatable = -1 },
+			wantErr: "status.classes[0].allocatable: Invalid value",
+		},
+		{
+			name:    "negative allocated",
+			mutate:  func(p *MachinePool) { p.Status.Classes[0].Allocated = -1 },
+			wantErr: "status.classes[0].allocated: Invalid value",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := valid()
+			tt.mutate(p)
+			expectErr(t, p.Validate(context.Background()), tt.wantErr)
+			expectErr(t, p.ValidateUpdate(context.Background(), valid()), tt.wantErr)
+		})
+	}
+}

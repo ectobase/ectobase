@@ -6,3 +6,7 @@
 package v1alpha1
 
 type MachineExpansion interface{}
+
+type MachineClassExpansion interface{}
+
+type MachinePoolExpansion interface{}

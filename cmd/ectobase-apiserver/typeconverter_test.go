@@ -35,6 +35,8 @@ func TestTypeConverterResolvesServedKinds(t *testing.T) {
 		obj, list runtime.Object
 	}{
 		{computev1alpha1.SchemeGroupVersion.WithKind("Machine"), &computev1alpha1.Machine{}, &computev1alpha1.MachineList{}},
+		{computev1alpha1.SchemeGroupVersion.WithKind("MachineClass"), &computev1alpha1.MachineClass{}, &computev1alpha1.MachineClassList{}},
+		{computev1alpha1.SchemeGroupVersion.WithKind("MachinePool"), &computev1alpha1.MachinePool{}, &computev1alpha1.MachinePoolList{}},
 		{runtimev1alpha1.SchemeGroupVersion.WithKind("MachineInstance"), &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.MachineInstanceList{}},
 		{runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkAttachment"), &runtimev1alpha1.NetworkAttachment{}, &runtimev1alpha1.NetworkAttachmentList{}},
 		{runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachment"), &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.VolumeAttachmentList{}},

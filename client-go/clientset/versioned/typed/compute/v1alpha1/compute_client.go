@@ -16,6 +16,8 @@ import (
 type ComputeV1alpha1Interface interface {
 	RESTClient() rest.Interface
 	MachinesGetter
+	MachineClassesGetter
+	MachinePoolsGetter
 }
 
 // ComputeV1alpha1Client is used to interact with features provided by the compute.ectobase.dev group.
@@ -25,6 +27,14 @@ type ComputeV1alpha1Client struct {
 
 func (c *ComputeV1alpha1Client) Machines(namespace string) MachineInterface {
 	return newMachines(c, namespace)
+}
+
+func (c *ComputeV1alpha1Client) MachineClasses() MachineClassInterface {
+	return newMachineClasses(c)
+}
+
+func (c *ComputeV1alpha1Client) MachinePools() MachinePoolInterface {
+	return newMachinePools(c)
 }
 
 // NewForConfig creates a new ComputeV1alpha1Client for the given config.

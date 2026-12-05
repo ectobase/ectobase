@@ -49,6 +49,7 @@ var _ = Describe("instance controller", func() {
 		m = &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web-0"},
 			Spec: computev1alpha1.MachineSpec{
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
 				Interfaces: []computev1alpha1.MachineInterface{
 					{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}},
 					{Name: "eth1", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}},
@@ -178,6 +179,7 @@ var _ = Describe("instance controller", func() {
 		m2 := &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web-0"},
 			Spec: computev1alpha1.MachineSpec{
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
 				Interfaces: []computev1alpha1.MachineInterface{
 					{Name: "eth9", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}},
 				},

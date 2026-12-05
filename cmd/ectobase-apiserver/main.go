@@ -47,6 +47,8 @@ func main() {
 		WithComponentName(componentName).
 		WithOpenAPIDefinitions(componentName, "v0.1.0", openapi.GetOpenAPIDefinitions).
 		With(apiserver.Resource(&compute.Machine{}, computev1alpha1.SchemeGroupVersion)).
+		With(apiserver.Resource(&compute.MachineClass{}, computev1alpha1.SchemeGroupVersion)).
+		With(apiserver.Resource(&compute.MachinePool{}, computev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&runtimeapi.MachineInstance{}, runtimev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&runtimeapi.NetworkAttachment{}, runtimev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&runtimeapi.VolumeAttachment{}, runtimev1alpha1.SchemeGroupVersion)).

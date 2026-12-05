@@ -7,12 +7,17 @@ package v1alpha1
 
 import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
 )
 
 // MachineSpecApplyConfiguration represents a declarative configuration of the MachineSpec type for use
 // with apply.
 type MachineSpecApplyConfiguration struct {
 	Power *computev1alpha1.Power `json:"power,omitempty"`
+	// MachineClassRef names the MachineClass, which sets the Machine's resources.
+	MachineClassRef *LocalObjectReferenceApplyConfiguration `json:"machineClassRef,omitempty"`
+	// MachinePoolSelector restricts the pools the Machine may be placed on.
+	MachinePoolSelector *v1.LabelSelectorApplyConfiguration `json:"machinePoolSelector,omitempty"`
 	// Interfaces are the network interfaces; each is realized by a NetworkAttachment.
 	Interfaces []MachineInterfaceApplyConfiguration `json:"interfaces,omitempty"`
 	// Volumes are the disks; each volumeRef volume is realized by a VolumeAttachment.
@@ -30,6 +35,22 @@ func MachineSpec() *MachineSpecApplyConfiguration {
 // If called multiple times, the Power field is set to the value of the last call.
 func (b *MachineSpecApplyConfiguration) WithPower(value computev1alpha1.Power) *MachineSpecApplyConfiguration {
 	b.Power = &value
+	return b
+}
+
+// WithMachineClassRef sets the MachineClassRef field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the MachineClassRef field is set to the value of the last call.
+func (b *MachineSpecApplyConfiguration) WithMachineClassRef(value *LocalObjectReferenceApplyConfiguration) *MachineSpecApplyConfiguration {
+	b.MachineClassRef = value
+	return b
+}
+
+// WithMachinePoolSelector sets the MachinePoolSelector field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the MachinePoolSelector field is set to the value of the last call.
+func (b *MachineSpecApplyConfiguration) WithMachinePoolSelector(value *v1.LabelSelectorApplyConfiguration) *MachineSpecApplyConfiguration {
+	b.MachinePoolSelector = value
 	return b
 }
 

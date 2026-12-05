@@ -24,6 +24,21 @@ func (in Machine) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachineClass) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachineClass"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachineClassList) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachineClassList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachineClassSpec) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachineClassSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in MachineInterface) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.MachineInterface"
 }
@@ -31,6 +46,31 @@ func (in MachineInterface) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in MachineList) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.MachineList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachinePool) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachinePool"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachinePoolClassStatus) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachinePoolClassStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachinePoolList) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachinePoolList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachinePoolSpec) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachinePoolSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachinePoolStatus) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachinePoolStatus"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

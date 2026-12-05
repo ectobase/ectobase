@@ -20,6 +20,10 @@ const (
 type MachineSpec struct {
 	// Power is the desired power state.
 	Power Power
+	// MachineClassRef names the MachineClass, which sets the Machine's resources.
+	MachineClassRef LocalObjectReference
+	// MachinePoolSelector restricts the pools the Machine may be placed on.
+	MachinePoolSelector *metav1.LabelSelector
 	// Interfaces are the network interfaces; each is realized by a NetworkAttachment.
 	Interfaces []MachineInterface
 	// Volumes are the disks; each volumeRef volume is realized by a VolumeAttachment.

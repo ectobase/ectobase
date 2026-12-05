@@ -19,6 +19,14 @@ func (c *FakeComputeV1alpha1) Machines(namespace string) v1alpha1.MachineInterfa
 	return newFakeMachines(c, namespace)
 }
 
+func (c *FakeComputeV1alpha1) MachineClasses() v1alpha1.MachineClassInterface {
+	return newFakeMachineClasses(c)
+}
+
+func (c *FakeComputeV1alpha1) MachinePools() v1alpha1.MachinePoolInterface {
+	return newFakeMachinePools(c)
+}
+
 // RESTClient returns a RESTClient that is used to communicate
 // with API server by this client implementation.
 func (c *FakeComputeV1alpha1) RESTClient() rest.Interface {

@@ -27,8 +27,18 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.LocalObjectReferenceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("Machine"):
 		return &computev1alpha1.MachineApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachineClass"):
+		return &computev1alpha1.MachineClassApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachineClassSpec"):
+		return &computev1alpha1.MachineClassSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineInterface"):
 		return &computev1alpha1.MachineInterfaceApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachinePool"):
+		return &computev1alpha1.MachinePoolApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachinePoolClassStatus"):
+		return &computev1alpha1.MachinePoolClassStatusApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachinePoolStatus"):
+		return &computev1alpha1.MachinePoolStatusApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineSpec"):
 		return &computev1alpha1.MachineSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineStatus"):

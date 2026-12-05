@@ -13,6 +13,10 @@ import (
 type Interface interface {
 	// Machines returns a MachineInformer.
 	Machines() TypedMachineInformer
+	// MachineClasses returns a MachineClassInformer.
+	MachineClasses() TypedMachineClassInformer
+	// MachinePools returns a MachinePoolInformer.
+	MachinePools() TypedMachinePoolInformer
 }
 
 type version struct {
@@ -29,4 +33,14 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 // Machines returns a TypedMachineInformer.
 func (v *version) Machines() TypedMachineInformer {
 	return &machineInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// MachineClasses returns a TypedMachineClassInformer.
+func (v *version) MachineClasses() TypedMachineClassInformer {
+	return &machineClassInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
+// MachinePools returns a TypedMachinePoolInformer.
+func (v *version) MachinePools() TypedMachinePoolInformer {
+	return &machinePoolInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

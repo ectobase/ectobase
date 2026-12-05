@@ -7,6 +7,7 @@ import (
 	"context"
 
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
+	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -33,6 +34,13 @@ func (o *Machine) ValidateUpdate(_ context.Context, _ runtime.Object) field.Erro
 func validateMachine(m *Machine) field.ErrorList {
 	var errs field.ErrorList
 	spec := field.NewPath("spec")
+
+	if m.Spec.MachineClassRef.Name == "" {
+		errs = append(errs, field.Required(spec.Child("machineClassRef", "name"), ""))
+	}
+	if sel := m.Spec.MachinePoolSelector; sel != nil {
+		errs = append(errs, metav1validation.ValidateLabelSelector(sel, metav1validation.LabelSelectorValidationOptions{}, spec.Child("machinePoolSelector"))...)
+	}
 
 	seen := sets.New[string]()
 	for i, iface := range m.Spec.Interfaces {
