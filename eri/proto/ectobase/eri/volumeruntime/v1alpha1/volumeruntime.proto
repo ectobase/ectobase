@@ -1,0 +1,88 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package ectobase.eri.volumeruntime.v1alpha1;
+
+import "ectobase/eri/core/v1alpha1/core.proto";
+
+// VolumeRuntime manages volumes on a storage backend. Backend tier: fencing
+// happens here, never on a host.
+service VolumeRuntime {
+  rpc CreateVolume(CreateVolumeRequest) returns (CreateVolumeResponse);
+  rpc ExpandVolume(ExpandVolumeRequest) returns (ExpandVolumeResponse);
+  rpc DeleteVolume(DeleteVolumeRequest) returns (DeleteVolumeResponse);
+  // Publish grants an attachment access and returns its per-attachment connection.
+  rpc Publish(PublishRequest) returns (PublishResponse);
+  rpc Unpublish(UnpublishRequest) returns (UnpublishResponse);
+  // Promote switches a MIGRATION_TARGET attachment to active.
+  rpc Promote(PromoteRequest) returns (PromoteResponse);
+  rpc Fence(FenceRequest) returns (FenceResponse);
+  rpc Unfence(UnfenceRequest) returns (UnfenceResponse);
+}
+
+message VolumeInfo {
+  string volume_id = 1;
+  int64 size_bytes = 2;
+}
+
+message CreateVolumeRequest {
+  string volume_id = 1;
+  int64 size_bytes = 2;
+  map<string, string> parameters = 3;
+  ectobase.eri.core.v1alpha1.AtRestKey encryption = 4;
+}
+message CreateVolumeResponse {
+  VolumeInfo volume = 1;
+}
+
+message ExpandVolumeRequest {
+  string volume_id = 1;
+  int64 size_bytes = 2;
+}
+message ExpandVolumeResponse {
+  VolumeInfo volume = 1;
+}
+
+message DeleteVolumeRequest {
+  string volume_id = 1;
+}
+message DeleteVolumeResponse {}
+
+message PublishRequest {
+  string attachment_id = 1;
+  string volume_id = 2;
+  int64 epoch = 3;
+  ectobase.eri.core.v1alpha1.GrantMode mode = 4;
+  bool read_only = 5;
+}
+message PublishResponse {
+  ectobase.eri.core.v1alpha1.VolumeConnection connection = 1;
+}
+
+message UnpublishRequest {
+  string attachment_id = 1;
+  string volume_id = 2;
+  int64 epoch = 3;
+}
+message UnpublishResponse {}
+
+message PromoteRequest {
+  string attachment_id = 1;
+  string volume_id = 2;
+  int64 epoch = 3;
+}
+message PromoteResponse {}
+
+message FenceRequest {
+  string volume_id = 1;
+  int64 up_to_epoch = 2;
+  string reason = 3;
+}
+message FenceResponse {}
+
+message UnfenceRequest {
+  string volume_id = 1;
+}
+message UnfenceResponse {}

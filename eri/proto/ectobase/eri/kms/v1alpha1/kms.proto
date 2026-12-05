@@ -1,0 +1,53 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package ectobase.eri.kms.v1alpha1;
+
+import "ectobase/eri/core/v1alpha1/core.proto";
+
+// KeyManagement wraps and unwraps volume data-encryption keys. Backend tier:
+// it can fence an epoch independently of the storage backend.
+service KeyManagement {
+  rpc WrapKey(WrapKeyRequest) returns (WrapKeyResponse);
+  // UnwrapKey returns a volume's key to an attachment, under the ERI epoch rules.
+  rpc UnwrapKey(UnwrapKeyRequest) returns (UnwrapKeyResponse);
+  rpc Fence(FenceRequest) returns (FenceResponse);
+  rpc Unfence(UnfenceRequest) returns (UnfenceResponse);
+}
+
+message WrapKeyRequest {
+  string key_id = 1;
+  string volume_id = 2;
+  bytes plaintext = 3;
+}
+message WrapKeyResponse {
+  bytes wrapped_key = 1;
+  string key_version = 2;
+}
+
+message UnwrapKeyRequest {
+  string key_id = 1;
+  string key_version = 2;
+  bytes wrapped_key = 3;
+  string volume_id = 4;
+  string attachment_id = 5;
+  int64 epoch = 6;
+  ectobase.eri.core.v1alpha1.GrantMode mode = 7;
+}
+message UnwrapKeyResponse {
+  bytes plaintext = 1;
+}
+
+message FenceRequest {
+  string volume_id = 1;
+  int64 up_to_epoch = 2;
+  string reason = 3;
+}
+message FenceResponse {}
+
+message UnfenceRequest {
+  string volume_id = 1;
+}
+message UnfenceResponse {}

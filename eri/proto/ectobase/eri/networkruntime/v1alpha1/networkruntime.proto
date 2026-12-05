@@ -1,0 +1,55 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package ectobase.eri.networkruntime.v1alpha1;
+
+import "ectobase/eri/core/v1alpha1/core.proto";
+
+// NetworkRuntime originates network attachments on the fabric (e.g. EVPN
+// routes via a route reflector). Backend tier: fencing happens here, never on a host.
+service NetworkRuntime {
+  // Commit originates an attachment at an epoch; a MIGRATION_TARGET commit is
+  // announced at lower preference until promoted.
+  rpc Commit(CommitRequest) returns (CommitResponse);
+  rpc Withdraw(WithdrawRequest) returns (WithdrawResponse);
+  rpc Promote(PromoteRequest) returns (PromoteResponse);
+  rpc Fence(FenceRequest) returns (FenceResponse);
+  rpc Unfence(UnfenceRequest) returns (UnfenceResponse);
+}
+
+message CommitRequest {
+  string attachment_id = 1;
+  ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
+  int64 epoch = 3;
+  ectobase.eri.core.v1alpha1.GrantMode mode = 4;
+  bytes context = 5;
+}
+message CommitResponse {}
+
+message WithdrawRequest {
+  string attachment_id = 1;
+  ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
+  int64 epoch = 3;
+}
+message WithdrawResponse {}
+
+message PromoteRequest {
+  string attachment_id = 1;
+  ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
+  int64 epoch = 3;
+}
+message PromoteResponse {}
+
+message FenceRequest {
+  ectobase.eri.core.v1alpha1.NetworkSubject subject = 1;
+  int64 up_to_epoch = 2;
+  string reason = 3;
+}
+message FenceResponse {}
+
+message UnfenceRequest {
+  ectobase.eri.core.v1alpha1.NetworkSubject subject = 1;
+}
+message UnfenceResponse {}
