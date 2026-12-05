@@ -199,6 +199,16 @@ func grantRows[S any](t *testing.T, g grants[S]) {
 		reason(t, s, unique("c"), 2, target, eristatus.ReasonModeConflict, acq+" c@2 MIGRATION_TARGET at the released target epoch")
 	})
 
+	t.Run(rel+" before its "+acq+" tombstones the id (CONFLICT)", func(t *testing.T) {
+		// ERI spec §7.5: on a known subject, releasing a holder id that was
+		// never acquired tombstones it, so the delayed acquire can't
+		// resurrect what was already cleaned up.
+		s, y := g.newSubject(t), unique("y")
+		ok(t, s, unique("a"), 1, active, acq+" a@1")
+		expectOK(t, g.release(t, s, y, 2), rel+" y@2 before its "+acq)
+		reason(t, s, y, 2, active, eristatus.ReasonConflict, "the delayed "+acq+" y@2 after its "+rel)
+	})
+
 	t.Run(rel+" always succeeds", func(t *testing.T) {
 		s, old := g.newSubject(t), unique("a")
 		expectOK(t, g.release(t, g.newSubject(t), unique("x"), 1), rel+" of an unknown holder")
