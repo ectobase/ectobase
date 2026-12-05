@@ -134,4 +134,26 @@ var _ = Describe("capacity reporter", func() {
 		Eventually(capacity).WithArguments("retired").Should(Equal(report("retired", 0, 1)),
 			"one fits, one is queued for it")
 	})
+
+	It("drops a host's capacity when its Lease expires, with no event to say so", func() {
+		h := newHost("2", "2Gi")
+		// Renewed 35 seconds ago with a 40-second duration: live for 5 more
+		// seconds, after which nothing writes the Lease or the Host again.
+		renew(h, 35*time.Second)
+		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 2, 0)))
+		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 0)),
+			"the reporter looks again when the Lease expires")
+	})
+
+	It("reports a host added after its Lease", func() {
+		// The Lease comes first, so only the Host's own creation can say
+		// there is capacity now.
+		renew(ns.Name+"-h", 0)
+		newCopy("queued", "small", resources("1", "1Gi"), "")
+		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 1)))
+		Consistently(capacity).WithArguments("small").WithTimeout(time.Second).Should(Equal(report("small", 0, 1)))
+
+		newHost("2", "2Gi")
+		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 1, 1)))
+	})
 })

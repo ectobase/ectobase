@@ -173,11 +173,14 @@ var _ = Describe("host scheduler", func() {
 	})
 
 	It("binds a waiting instance once a host is added", func() {
+		// The Lease comes first, so only the Host's own creation can say
+		// there is room now.
+		renew(hostName("late"), 0)
 		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		Consistently(hostScheduledReason).WithArguments("web").WithTimeout(time.Second).Should(Equal(runtimev1alpha1.ReasonNoFit))
 
 		h := newHost("late", "2", "2Gi")
-		renew(h, 0)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 	})
 
