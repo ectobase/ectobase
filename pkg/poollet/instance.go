@@ -115,29 +115,37 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		return nil, fmt.Errorf("%w: the instance has interfaces, and this host has no NetworkNode endpoint", ErrInvalid)
 	}
 
-	ifaces := make([]*machinev1alpha1.Interface, 0, len(inst.Spec.Interfaces))
-	for _, iface := range inst.Spec.Interfaces {
-		na := nets[iface.AttachmentName]
-		req, err := AttachRequest(inst, iface.Name, na, r.eps.DeviceKinds())
-		if err != nil {
-			return nil, err
-		}
-		// The finalizer keeps the grant copy, which carries the attachment
-		// id, until Detach has run.
-		if err := r.setFinalizer(ctx, na, true); err != nil {
-			return nil, err
-		}
-		attached, err := r.network.Attach(ctx, req)
-		if err != nil {
-			return nil, fmt.Errorf("attaching interface %s: %w", iface.Name, err)
-		}
-		ifaces = append(ifaces, Interface(iface.Name, attached))
-	}
-
-	create, err := CreateMachineRequest(inst, ifaces, volumes)
+	// The machine's interfaces come from the attaches, so they are filled in
+	// below; building the request now checks the class.
+	create, err := CreateMachineRequest(inst, nil, volumes)
 	if err != nil {
 		return nil, err
 	}
+	attaches := make([]*networknodev1alpha1.AttachRequest, 0, len(inst.Spec.Interfaces))
+	for _, iface := range inst.Spec.Interfaces {
+		req, err := AttachRequest(inst, iface.Name, nets[iface.AttachmentName], r.eps.DeviceKinds())
+		if err != nil {
+			return nil, err
+		}
+		attaches = append(attaches, req)
+	}
+	// The finalizer keeps each grant copy, which carries the attachment id,
+	// until Detach has run. Every copy gets it before the first Attach, so a
+	// copy that is gone stops the sequence with nothing acquired.
+	for _, iface := range inst.Spec.Interfaces {
+		if err := r.setFinalizer(ctx, nets[iface.AttachmentName], true); err != nil {
+			return nil, err
+		}
+	}
+
+	for i, iface := range inst.Spec.Interfaces {
+		attached, err := r.network.Attach(ctx, attaches[i])
+		if err != nil {
+			return nil, fmt.Errorf("attaching interface %s: %w", iface.Name, err)
+		}
+		create.Spec.Interfaces = append(create.Spec.Interfaces, Interface(iface.Name, attached))
+	}
+
 	created, err := r.machines.CreateMachine(ctx, create)
 	if err != nil {
 		return nil, fmt.Errorf("creating machine: %w", err)

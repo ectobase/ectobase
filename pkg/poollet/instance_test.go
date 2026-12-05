@@ -352,6 +352,17 @@ var _ = Describe("instance reconciler", func() {
 		Consistently(h.calls.all).WithTimeout(2 * time.Second).Should(BeEmpty())
 	})
 
+	It("reports a class without cpu Invalid, without attaching anything", func() {
+		h := newFakeHost()
+		h.start()
+		newGrants(newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Class.Resources = resources("0", "1Gi")
+		}), fakes.VolumeContext)
+
+		expectReason("web", runtimev1alpha1.ReasonInvalid)
+		Consistently(h.calls.all).WithTimeout(2 * time.Second).Should(BeEmpty())
+	})
+
 	It("converges after a restart without duplicating anything", func() {
 		h := newFakeHost()
 		stop := h.start()
