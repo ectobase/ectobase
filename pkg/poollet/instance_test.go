@@ -8,6 +8,8 @@ import (
 	"slices"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -280,6 +282,119 @@ var _ = Describe("instance reconciler", func() {
 		Expect(na.Finalizers).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
 	})
 
+	// running starts a poollet on a fresh fake host, and brings instance
+	// web to Running on it.
+	running := func(mutate ...func(*fakeHost)) (*fakeHost, *runtimev1alpha1.MachineInstance) {
+		h := newFakeHost(mutate...)
+		h.start()
+		inst := newInstance("web", h.name)
+		newGrants(inst, fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+		return h, inst
+	}
+	// expectHeld expects the instance and its interface's grant copy to keep
+	// the poollet's finalizer.
+	expectHeld := func() {
+		Consistently(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			g.Expect(inst.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+			g.Expect(na.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+	}
+	expectReleased := func() {
+		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+		Expect(na.Finalizers).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
+	}
+	unavailable := status.Error(codes.Unavailable, "injected")
+	notFound := status.Error(codes.NotFound, "injected")
+
+	It("keeps every finalizer while DeleteMachine fails, and detaches nothing before it succeeds", func() {
+		h, inst := running()
+		h.calls.failWith(machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName, unavailable)
+
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		Eventually(func() int { return h.calls.count(machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName) }).Should(BeNumerically(">=", 2))
+		expectHeld()
+		Expect(h.calls.methods()).NotTo(ContainElement(networknodev1alpha1.NetworkNode_Detach_FullMethodName))
+
+		h.calls.failWith(machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName, nil)
+		expectReleased()
+		Expect(h.machineCount()).To(BeZero())
+		Expect(h.network.AttachmentIDs()).To(BeEmpty())
+	})
+
+	It("keeps every finalizer while Detach fails", func() {
+		h, inst := running()
+		h.calls.failWith(networknodev1alpha1.NetworkNode_Detach_FullMethodName, unavailable)
+
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		Eventually(func() int { return h.calls.count(networknodev1alpha1.NetworkNode_Detach_FullMethodName) }).Should(BeNumerically(">=", 2))
+		expectHeld()
+
+		h.calls.failWith(networknodev1alpha1.NetworkNode_Detach_FullMethodName, nil)
+		expectReleased()
+		Expect(h.network.AttachmentIDs()).To(BeEmpty())
+	})
+
+	DescribeTable("counts an ERI NotFound on release as done",
+		func(method string) {
+			h, inst := running()
+			h.calls.failWith(method, notFound)
+
+			Expect(pool.Delete(ctx, inst)).To(Succeed())
+			expectReleased()
+			Expect(h.calls.count(method)).To(BeNumerically(">=", 1))
+		},
+		Entry("DeleteMachine", machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName),
+		Entry("Detach", networknodev1alpha1.NetworkNode_Detach_FullMethodName),
+	)
+
+	It("retries a transient error with backoff, leaving the status as it is", func() {
+		h := newFakeHost()
+		h.calls.failWith(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName, unavailable)
+		h.start()
+		inst := newInstance("web", h.name)
+		expectReason("web", runtimev1alpha1.ReasonWaitingForGrants)
+		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		before := inst.Status.DeepCopy()
+
+		newGrants(inst, fakes.VolumeContext)
+		// Nothing changes the instance after its grants are Ready, so
+		// repeated creates come from the error's backoff.
+		Eventually(func() int { return h.calls.count(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName) }).Should(BeNumerically(">=", 3))
+		Consistently(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			g.Expect(inst.Status).To(Equal(*before))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		h.calls.failWith(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName, nil)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+	})
+
+	It("observes the machine again every resync interval", func() {
+		h, _ := running(func(h *fakeHost) { h.machines.StateDelay = 2 * time.Second })
+
+		By("powering the machine off behind the poollet's back")
+		_, err := h.rawMachines.UpdatePower(ctx, &machinev1alpha1.UpdatePowerRequest{
+			Ref:   &machinev1alpha1.MachineRef{Id: "ci-web", MachineId: "m-web", Epoch: 1},
+			Power: machinev1alpha1.Power_POWER_OFF,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		// No event reaches the poollet: only its resync sees the machine stop.
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			g.Expect(inst.Status.State).To(Equal(runtimev1alpha1.InstanceStateStopped))
+		}).Should(Succeed())
+		By("powering it back on, as the instance wants")
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+	})
+
 	It("releases an instance without a central UID, which acquired nothing, with nothing but cleanup calls", func() {
 		h := newFakeHost()
 		h.start()
@@ -331,21 +446,59 @@ var _ = Describe("instance reconciler", func() {
 		Expect(h.calls.methods()).NotTo(ContainElement(networknodev1alpha1.NetworkNode_Detach_FullMethodName))
 	})
 
-	It("stops calling the host once it reports a stale epoch", func() {
+	// supersededHost is a fake host on which a newer epoch of the Machine
+	// m-web already holds the machine, so instance web is superseded.
+	supersededHost := func() *fakeHost {
 		h := newFakeHost()
-		By("a newer epoch of the same Machine already holding the host")
 		_, err := h.rawMachines.CreateMachine(ctx, &machinev1alpha1.CreateMachineRequest{
 			Ref:  &machinev1alpha1.MachineRef{Id: "newer", MachineId: "m-web", Epoch: 2},
 			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
 			Spec: &machinev1alpha1.MachineSpec{Resources: &machinev1alpha1.Resources{CpuMillis: 1000, MemoryBytes: 1 << 30}, Power: machinev1alpha1.Power_POWER_ON},
 		})
 		Expect(err).NotTo(HaveOccurred())
+		return h
+	}
+	poke := func(obj client.Object) {
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+			labels := obj.GetLabels()
+			labels["poked"] = time.Now().Format("150405.000000")
+			obj.SetLabels(labels)
+			g.Expect(pool.Update(ctx, obj)).To(Succeed())
+		}).Should(Succeed())
+	}
+
+	It("stops calling the host once it reports a stale epoch, whatever changes then", func() {
+		h := supersededHost()
 		h.start()
 		newGrants(newInstance("web", h.name), fakes.VolumeContext)
 
 		expectReason("web", runtimev1alpha1.ReasonSuperseded)
 		settled := len(h.calls.all())
+		By("changing the instance and its grant copies, which enqueues the instance")
+		poke(&runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}})
+		poke(&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth0"}})
+		poke(&runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.root"}})
 		Consistently(func() int { return len(h.calls.all()) }).WithTimeout(3 * time.Second).Should(Equal(settled))
+		expectReason("web", runtimev1alpha1.ReasonSuperseded)
+	})
+
+	It("releases a superseded instance on delete", func() {
+		h := supersededHost()
+		h.start()
+		inst := newInstance("web", h.name)
+		newGrants(inst, fakes.VolumeContext)
+		expectReason("web", runtimev1alpha1.ReasonSuperseded)
+
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		del := h.calls.last(machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName)
+		Expect(del).NotTo(BeNil())
+		Expect(del.(*machinev1alpha1.DeleteMachineRequest).GetRef().GetId()).To(Equal("ci-web"))
+		Expect(h.calls.last(networknodev1alpha1.NetworkNode_Detach_FullMethodName)).NotTo(BeNil())
+		Expect(h.network.AttachmentIDs()).To(BeEmpty())
+		By("leaving the newer epoch's machine alone")
+		Expect(h.machineCount()).To(Equal(1))
 	})
 
 	It("reports Conflict, and keeps retrying, when the host holds a different machine under the instance's id", func() {
@@ -360,16 +513,12 @@ var _ = Describe("instance reconciler", func() {
 		newGrants(newInstance("web", h.name), fakes.VolumeContext)
 
 		expectReason("web", runtimev1alpha1.ReasonConflict)
-		creates := func() int {
-			n := 0
-			for _, m := range h.calls.methods() {
-				if m == machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName {
-					n++
-				}
-			}
-			return n
-		}
-		Eventually(creates).Should(BeNumerically(">=", 2), "a conflict is retried after the resync interval")
+		creates := func() int { return h.calls.count(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName) }
+		// Once Conflict is written, the events still queued (the status
+		// write, the grant finalizer) cause at most two more creates. Every
+		// one after those comes from the resync.
+		seen := creates()
+		Eventually(creates).Should(BeNumerically(">=", seen+4), "a conflict is retried after the resync interval")
 	})
 
 	It("reports an undecodable volume context Invalid, without calling the host", func() {

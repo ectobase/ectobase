@@ -94,9 +94,10 @@ func newFakeHost(mutate ...func(*fakeHost)) *fakeHost {
 }
 
 // start runs a poollet for h against the pool cluster until the spec ends.
-// The returned stop cancels it and waits for it to exit.
-func (h *fakeHost) start() (stop func()) {
-	p, err := poollet.New(poollet.Options{
+// The returned stop cancels it and waits for it to exit. mutate adjusts the
+// poollet's options.
+func (h *fakeHost) start(mutate ...func(*poollet.Options)) (stop func()) {
+	opts := poollet.Options{
 		HostName:       h.name,
 		Pool:           testPool,
 		Resources:      resources("4", "8Gi"),
@@ -106,7 +107,11 @@ func (h *fakeHost) start() (stop func()) {
 		NetworkNode:    h.networkConn,
 		ResyncInterval: time.Second,
 		LeaseDuration:  4 * time.Second,
-	})
+	}
+	for _, m := range mutate {
+		m(&opts)
+	}
+	p, err := poollet.New(opts)
 	Expect(err).NotTo(HaveOccurred())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -138,6 +143,40 @@ type call struct {
 type callLog struct {
 	mu    sync.Mutex
 	calls []call
+	// faults answer calls to a method with an error instead of the fake.
+	faults map[string]error
+}
+
+// failWith makes every later call to method fail with err, without reaching
+// the fake; a nil err lets the calls through again.
+func (l *callLog) failWith(method string, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.faults == nil {
+		l.faults = map[string]error{}
+	}
+	if err == nil {
+		delete(l.faults, method)
+		return
+	}
+	l.faults[method] = err
+}
+
+func (l *callLog) fault(method string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.faults[method]
+}
+
+// count is how many calls to method were made.
+func (l *callLog) count(method string) int {
+	n := 0
+	for _, m := range l.methods() {
+		if m == method {
+			n++
+		}
+	}
+	return n
 }
 
 func (l *callLog) add(c call) {
@@ -172,7 +211,8 @@ func (l *callLog) last(method string) proto.Message {
 	return nil
 }
 
-// recorder is a client connection that records every call but Identity's.
+// recorder is a client connection that records every call but Identity's,
+// and fails the calls its log has a fault for.
 type recorder struct {
 	grpc.ClientConnInterface
 	log *callLog
@@ -183,6 +223,9 @@ var identityMethods = "/" + identityv1alpha1.Identity_ServiceDesc.ServiceName + 
 func (r *recorder) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
 	if msg, ok := args.(proto.Message); ok && !strings.HasPrefix(method, identityMethods) {
 		r.log.add(call{Method: method, Request: proto.Clone(msg)})
+	}
+	if err := r.log.fault(method); err != nil {
+		return err
 	}
 	return r.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
 }
