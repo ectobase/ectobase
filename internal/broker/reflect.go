@@ -16,8 +16,10 @@ import (
 var reflectedConditions = []string{runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ConditionReady}
 
 // CentralStatus returns the status the broker owns on a central instance, all
-// in one apply, since a field manager that leaves out a field it owns removes
-// it. That status is:
+// in one apply, so Delivered and the reflection are written together and
+// central never shows one updated without the other. This apiserver records
+// no managed fields for status applies, so a field left out of the apply is
+// not removed but kept as it is. That status is:
 //   - Delivered
 //   - what the instance's pool copy reports: its host, its state, and its
 //     HostScheduled and Ready conditions

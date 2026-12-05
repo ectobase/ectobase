@@ -187,7 +187,8 @@ func (h *heartbeat) check(ctx context.Context) ([]corev1alpha1.DeviceKind, error
 
 // applyHost applies the Host, which the poollet owns and so creates by apply,
 // then its Ready condition. Ready keeps its lastTransitionTime while its
-// status holds, so an unchanged beat writes nothing.
+// status holds, so an unchanged beat changes nothing, though it still sends
+// both applies, each a no-op.
 func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition) error {
 	host := runtimeac.Host(h.opts.HostName).
 		WithLabels(h.opts.hostLabels()).

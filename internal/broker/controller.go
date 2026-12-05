@@ -27,7 +27,10 @@ import (
 )
 
 // Reconciler delivers instances placed on Pools from central into this pool
-// cluster and keeps the copies in sync. It runs in the pool cluster.
+// cluster and keeps the copies in sync. It also reflects what each pool copy
+// reports (its host, state, and HostScheduled and Ready conditions) back onto
+// the central instance's status, next to Delivered (see CentralStatus). It
+// runs in the pool cluster.
 type Reconciler struct {
 	// Central reads from central's pool-filtered cache and writes to central.
 	Central client.Client

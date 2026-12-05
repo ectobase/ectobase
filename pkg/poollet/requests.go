@@ -12,7 +12,10 @@
 //   - attachment_id is the central grant's UID
 //   - machine_id is the Machine's UID
 //
-// So these ids survive a re-delivered copy, and nothing is persisted.
+// So nothing is persisted. A copy re-delivered for the same central objects
+// carries the same ids, which is a liability rather than a benefit: if the
+// host still holds a tombstone or a stale record under such an id, the
+// re-delivered instance can be stuck at Conflict.
 package poollet
 
 import (
