@@ -20,6 +20,9 @@ import (
 // NewCentralCluster returns central, attached to a pool cluster's manager.
 // Its cache holds only the runtime objects placed on the broker's pools, so
 // the broker never sees, nor consumes memory for, other pools' instances.
+// MachinePools and MachineClasses, which the capacity reporter reads and
+// watches, are cached in full: they are few and cluster-scoped. The scheme
+// must therefore hold the compute types.
 func NewCentralCluster(cfg *rest.Config, scheme *runtime.Scheme, pools []string) (cluster.Cluster, error) {
 	onPools, err := labels.NewRequirement(runtimev1alpha1.LabelPool, selection.In, pools)
 	if err != nil {

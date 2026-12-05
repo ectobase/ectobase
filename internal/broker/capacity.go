@@ -1,0 +1,223 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package broker
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostscheduler"
+)
+
+// CapacityReporter writes, for every pool the broker serves, what the pool's
+// live hosts offer per machine class to central's MachinePool.status.classes.
+// It runs in the pool cluster's manager, like the broker.
+type CapacityReporter struct {
+	// Central reads MachinePools and MachineClasses from central's cache and
+	// writes MachinePool status.
+	Central client.Client
+	// Pool reads the pool cluster's Hosts, Leases and instance copies.
+	Pool client.Client
+	// Pools are the pools this broker serves.
+	Pools sets.Set[string]
+	// LeaseNamespace holds the hosts' Leases.
+	LeaseNamespace string
+	// Now returns the current time; nil means time.Now.
+	Now func() time.Time
+}
+
+// Reconcile reports the capacity of the pool named by req.
+func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	name := req.Name
+	if !r.Pools.Has(name) {
+		return ctrl.Result{}, nil
+	}
+	mp := &computev1alpha1.MachinePool{}
+	if err := r.Central.Get(ctx, client.ObjectKey{Name: name}, mp); err != nil {
+		// A pool central does not have gets nothing; its creation re-enqueues it.
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+
+	classes, err := r.classes(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.Pool.List(ctx, instances); err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing instance copies: %w", err)
+	}
+	var onPool []runtimev1alpha1.MachineInstance
+	for _, inst := range instances.Items {
+		if inst.Spec.PoolRef == nil || inst.Spec.PoolRef.Name != name {
+			continue
+		}
+		onPool = append(onPool, inst)
+		// A class no MachineClass describes any more is still reported,
+		// with the resources its instances were resolved with.
+		if _, ok := classes[inst.Spec.Class.Name]; !ok {
+			classes[inst.Spec.Class.Name] = inst.Spec.Class.Resources
+		}
+	}
+
+	hosts := &runtimev1alpha1.HostList{}
+	if err := r.Pool.List(ctx, hosts, client.MatchingLabels{runtimev1alpha1.LabelPool: name}); err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing hosts: %w", err)
+	}
+	leases := &coordinationv1.LeaseList{}
+	if err := r.Pool.List(ctx, leases, client.InNamespace(r.LeaseNamespace)); err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing host leases: %w", err)
+	}
+	now := r.now()
+	live := hostscheduler.LiveHosts(name, hosts.Items, leases.Items, hostscheduler.Usage(instances.Items), now)
+	report := hostscheduler.Capacity(live, onPool, classes)
+
+	// A host going stale makes no event; look again when the next live
+	// Lease expires.
+	result := ctrl.Result{RequeueAfter: nextExpiry(hosts.Items, leases.Items, now)}
+	if sameCapacity(mp.Status.Classes, report) {
+		return result, nil
+	}
+	status := computeac.MachinePoolStatus()
+	for _, c := range report {
+		status.WithClasses(computeac.MachinePoolClassStatus().
+			WithName(c.Name).
+			WithAllocatable(c.Allocatable).
+			WithAllocated(c.Allocated))
+	}
+	obj := computeac.MachinePool(name).WithUID(mp.UID).WithStatus(status)
+	if err := r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+			return ctrl.Result{}, nil // the pool is gone; its deletion re-enqueues it
+		}
+		return ctrl.Result{}, fmt.Errorf("reporting the capacity of pool %s: %w", name, err)
+	}
+	return result, nil
+}
+
+// classes returns every central MachineClass's resources, by name.
+func (r *CapacityReporter) classes(ctx context.Context) (map[string]corev1.ResourceList, error) {
+	list := &computev1alpha1.MachineClassList{}
+	if err := r.Central.List(ctx, list); err != nil {
+		return nil, fmt.Errorf("listing machine classes: %w", err)
+	}
+	classes := make(map[string]corev1.ResourceList, len(list.Items))
+	for _, c := range list.Items {
+		classes[c.Name] = c.Spec.Resources
+	}
+	return classes, nil
+}
+
+func (r *CapacityReporter) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// nextExpiry returns how long until the first of the hosts' live Leases
+// expires, or 0 if none is live.
+func nextExpiry(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, now time.Time) time.Duration {
+	isHost := sets.New[string]()
+	for _, h := range hosts {
+		isHost.Insert(h.Name)
+	}
+	var next time.Duration
+	for i := range leases {
+		if !isHost.Has(leases[i].Name) {
+			continue
+		}
+		expiry, ok := hostscheduler.Expiry(&leases[i])
+		if !ok || !expiry.After(now) {
+			continue
+		}
+		if d := expiry.Sub(now); next == 0 || d < next {
+			next = d
+		}
+	}
+	return next
+}
+
+// sameCapacity reports whether central already shows exactly the report.
+func sameCapacity(have []computev1alpha1.MachinePoolClassStatus, want []hostscheduler.ClassCapacity) bool {
+	if len(have) != len(want) {
+		return false
+	}
+	byName := make(map[string]computev1alpha1.MachinePoolClassStatus, len(have))
+	for _, c := range have {
+		byName[c.Name] = c
+	}
+	for _, c := range want {
+		h, ok := byName[c.Name]
+		if !ok || h.Allocatable != c.Allocatable || h.Allocated != c.Allocated {
+			return false
+		}
+	}
+	return true
+}
+
+// SetupWithManager registers the reporter with the pool cluster's manager. It
+// watches central's MachinePools and MachineClasses through centralCluster,
+// and the pool cluster's Hosts, Leases and instance copies.
+func (r *CapacityReporter) SetupWithManager(mgr ctrl.Manager, centralCluster cluster.Cluster) error {
+	allPools := func() []reconcile.Request {
+		reqs := make([]reconcile.Request, 0, r.Pools.Len())
+		for _, p := range sets.List(r.Pools) {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: p}})
+		}
+		return reqs
+	}
+	served := func(pool string) []reconcile.Request {
+		if !r.Pools.Has(pool) {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: pool}}}
+	}
+
+	byPool := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, mp *computev1alpha1.MachinePool) []reconcile.Request {
+		return served(mp.Name)
+	})
+	byClass := handler.TypedEnqueueRequestsFromMapFunc(func(context.Context, *computev1alpha1.MachineClass) []reconcile.Request {
+		return allPools()
+	})
+	byHost := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, h *runtimev1alpha1.Host) []reconcile.Request {
+		return served(h.Labels[runtimev1alpha1.LabelPool])
+	})
+	byLease := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, l *coordinationv1.Lease) []reconcile.Request {
+		if l.Namespace != r.LeaseNamespace {
+			return nil
+		}
+		return allPools()
+	})
+	byInstance := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, inst *runtimev1alpha1.MachineInstance) []reconcile.Request {
+		if inst.Spec.PoolRef == nil {
+			return nil
+		}
+		return served(inst.Spec.PoolRef.Name)
+	})
+
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("capacity-reporter").
+		WatchesRawSource(source.Kind(centralCluster.GetCache(), &computev1alpha1.MachinePool{}, byPool)).
+		WatchesRawSource(source.Kind(centralCluster.GetCache(), &computev1alpha1.MachineClass{}, byClass)).
+		WatchesRawSource(source.Kind(mgr.GetCache(), &runtimev1alpha1.Host{}, byHost)).
+		WatchesRawSource(source.Kind(mgr.GetCache(), &coordinationv1.Lease{}, byLease)).
+		WatchesRawSource(source.Kind(mgr.GetCache(), &runtimev1alpha1.MachineInstance{}, byInstance)).
+		Complete(r)
+}
