@@ -97,9 +97,14 @@ func NewMachineRuntime() *MachineRuntime {
 		machines: map[string]*machineEntry{},
 		released: map[string]released{},
 		Identity: Identity{
-			Provider:     provider,
-			Services:     []string{machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName},
-			Capabilities: map[string]string{"eri.ectobase.dev/live-migration": "true"},
+			Provider: provider,
+			Services: []string{machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName},
+			Capabilities: map[string]string{
+				"eri.ectobase.dev/live-migration": "true",
+				// The fake consumes tap devices and native "fake" volume connections.
+				"eri.ectobase.dev/device-kinds":   corev1alpha1.DeviceKind_DEVICE_KIND_TAP.String(),
+				"eri.ectobase.dev/volume-drivers": "fake",
+			},
 		},
 	}
 }

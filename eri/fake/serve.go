@@ -14,16 +14,23 @@ package fake
 import (
 	"context"
 	"net"
-	"testing"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 )
 
+// TB is the part of testing.TB that Serve needs. *testing.T, *testing.B and
+// Ginkgo's GinkgoT() all satisfy it, so Ginkgo suites can serve fakes per spec.
+type TB interface {
+	Helper()
+	Cleanup(func())
+	Fatalf(format string, args ...any)
+}
+
 // Serve starts an in-memory gRPC server with the services register installs,
 // and returns a client connection to it. Both are closed when the test ends.
-func Serve(t testing.TB, register func(*grpc.Server)) grpc.ClientConnInterface {
+func Serve(t TB, register func(*grpc.Server)) grpc.ClientConnInterface {
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)
 	srv := grpc.NewServer()

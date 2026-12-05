@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 
@@ -164,4 +165,12 @@ func (f *NetworkNode) Detach(_ context.Context, req *networknodev1alpha1.DetachR
 		f.tracker.Release(subj, req.GetAttachmentId())
 	}
 	return &networknodev1alpha1.DetachResponse{}, nil
+}
+
+// AttachmentIDs returns the ids of the attachments the fake holds, sorted.
+// Tests use it to check that a host ends empty.
+func (f *NetworkNode) AttachmentIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Sorted(maps.Keys(f.attachments))
 }
