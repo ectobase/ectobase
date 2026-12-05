@@ -1,0 +1,57 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main_test
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"go.opendefense.cloud/kit/envtest"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("Machine", func() {
+	ctx := envtest.Context()
+
+	var ns *corev1.Namespace
+	BeforeEach(func() {
+		ns = &corev1.Namespace{}
+		ns.GenerateName = "testns-"
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, ns)).To(Succeed()) })
+	})
+
+	It("creates, reads, updates status, and deletes a Machine", func() {
+		By("creating a Machine with Power=On")
+		m := &computev1alpha1.Machine{}
+		m.Namespace = ns.Name
+		m.GenerateName = "test-"
+		m.Spec.Power = computev1alpha1.PowerOn
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+
+		By("reading it back with the spec intact")
+		got := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		Expect(got.Spec.Power).To(Equal(computev1alpha1.PowerOn))
+
+		By("updating status via the /status subresource")
+		got.Status.State = computev1alpha1.MachineStateRunning
+		Expect(k8sClient.Status().Update(ctx, got)).To(Succeed())
+
+		By("confirming status persisted and spec is unchanged")
+		after := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), after)).To(Succeed())
+		Expect(after.Status.State).To(Equal(computev1alpha1.MachineStateRunning))
+		Expect(after.Spec.Power).To(Equal(computev1alpha1.PowerOn))
+
+		By("deleting it")
+		Expect(k8sClient.Delete(ctx, after)).To(Succeed())
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(m), &computev1alpha1.Machine{})
+		Expect(err).To(HaveOccurred())
+	})
+})

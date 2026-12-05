@@ -2,3 +2,4 @@
 *.coverprofile
 result
 /ectobase-apiserver
+apiserver.local.config/
