@@ -1,12 +1,20 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package subject implements the ERI epoch rules (ERI spec §3): which holder
-// may act on a subject at which epoch. Providers can embed a Tracker to get
-// the contract right; ectobase's fakes are built on it.
+// Package subject implements the ERI epoch rules (ERI spec §3, as revised by
+// §7): which holder may act on a subject at which epoch.
+//
+// Tracker is an in-memory reference implementation. ectobase's fakes are
+// built on it, and a provider may embed it to get the rules right, but it
+// forgets everything when the process exits. A real provider must persist,
+// across restarts, at least each subject's fence watermark, its active epoch
+// and its tombstones (released holder ids and released target epochs).
+// Losing any of these opens a fencing hole: a restarted provider would admit
+// a stale, fenced or rolled-back holder that it had already turned away.
 package subject
 
 import (
+	"fmt"
 	"sync"
 
 	"google.golang.org/grpc/codes"
@@ -26,9 +34,38 @@ const (
 	MigrationTarget
 )
 
+// Tier is the ERI tier a Tracker enforces the rules for. The tiers differ only
+// in when a MIGRATION_TARGET is admitted (ERI spec §7.3).
+type Tier int
+
+const (
+	// NodeTier is a host-local service. It sees only its own holders, so a
+	// MIGRATION_TARGET is admitted unless a local holder sits at or above its
+	// epoch: the source of a cross-host migration lives on another host.
+	NodeTier Tier = iota + 1
+	// BackendTier is a shared system that sees both sides of a migration, so
+	// a MIGRATION_TARGET needs a live active holder at a lower epoch (rule 6).
+	BackendTier
+)
+
+func (t Tier) String() string {
+	switch t {
+	case NodeTier:
+		return "node"
+	case BackendTier:
+		return "backend"
+	default:
+		return fmt.Sprintf("Tier(%d)", int(t))
+	}
+}
+
 type holder struct {
 	epoch int64
 	mode  Mode
+	// promoted records that the holder was acquired as a MIGRATION_TARGET and
+	// then promoted: its mode is now Active, but re-acquiring it with its
+	// original mode stays idempotent (ERI spec §7.4).
+	promoted bool
 }
 
 type state struct {
@@ -36,22 +73,54 @@ type state struct {
 	activeID, targetID string
 	fencedUpTo         int64
 	holders            map[string]holder
+	// releasedIDs are tombstones of released holders: they can never be
+	// acquired again (ERI spec §7.5).
+	releasedIDs map[string]struct{}
+	// releasedTargets are tombstones of epochs whose MIGRATION_TARGET holder
+	// was released: they can never be a target again (ERI spec §7.5).
+	releasedTargets map[int64]struct{}
 }
 
-// Tracker enforces the ERI epoch rules for many subjects. The zero value is
-// ready to use and safe for concurrent use.
+// Tracker enforces the ERI epoch rules for many subjects of one tier. Create
+// it with NewTracker: the tier changes the rules, so there is no usable zero
+// value. A Tracker is safe for concurrent use.
 type Tracker struct {
+	tier     Tier
 	mu       sync.Mutex
 	subjects map[string]*state
 }
 
-func (t *Tracker) state(subject string) *state {
-	if t.subjects == nil {
-		t.subjects = map[string]*state{}
+// NewTracker returns an empty Tracker enforcing the rules of tier. It panics
+// on an unknown tier.
+func NewTracker(tier Tier) *Tracker {
+	if tier != NodeTier && tier != BackendTier {
+		panic(fmt.Sprintf("subject: unknown tier %d", int(tier)))
 	}
+	return &Tracker{tier: tier, subjects: map[string]*state{}}
+}
+
+// mustTier panics when t was not created by NewTracker.
+func (t *Tracker) mustTier() {
+	if t.tier != NodeTier && t.tier != BackendTier {
+		panic("subject: Tracker must be created with NewTracker")
+	}
+}
+
+// lookup returns subject's state, or nil if the subject is unknown. It never
+// creates state.
+func (t *Tracker) lookup(subject string) *state {
+	return t.subjects[subject]
+}
+
+// state returns subject's state, creating it if needed.
+func (t *Tracker) state(subject string) *state {
 	s, ok := t.subjects[subject]
 	if !ok {
-		s = &state{holders: map[string]holder{}}
+		s = &state{
+			holders:         map[string]holder{},
+			releasedIDs:     map[string]struct{}{},
+			releasedTargets: map[int64]struct{}{},
+		}
 		t.subjects[subject] = s
 	}
 	return s
@@ -68,10 +137,25 @@ func (s *state) admit(subject string, epoch int64) error {
 	return nil
 }
 
-// Acquire registers holder id on subject at epoch in mode (ERI spec §3, rules 1–6).
+// Acquire registers holder id on subject at epoch in mode. The rules are
+// checked in order (ERI spec §3 rules 1–6, as revised by §7.3–§7.5):
+//  1. FENCED at or below the fence watermark
+//  2. STALE_EPOCH below the active epoch
+//  3. the same id at the same epoch and mode is idempotent; a promoted holder
+//     matches either mode
+//  4. the same id with any difference, or a released id, is CONFLICT
+//  5. ACTIVE above the active epoch supersedes it; another holder at the live
+//     active epoch, or at the pending target's epoch, is CONFLICT
+//  6. MIGRATION_TARGET at a released target epoch is MODE_CONFLICT; then
+//     the tier's placement rule (MODE_CONFLICT), then a second, different
+//     target is CONFLICT
 func (t *Tracker) Acquire(subject, id string, epoch int64, mode Mode) error {
+	t.mustTier()
 	if epoch < 1 {
 		return status.Errorf(codes.InvalidArgument, "epoch must be at least 1, got %d", epoch)
+	}
+	if mode != Active && mode != MigrationTarget {
+		return status.Errorf(codes.InvalidArgument, "unknown grant mode %d", mode)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -81,10 +165,13 @@ func (t *Tracker) Acquire(subject, id string, epoch int64, mode Mode) error {
 		return err
 	}
 	if h, ok := s.holders[id]; ok {
-		if h.epoch == epoch && h.mode == mode {
+		if h.epoch == epoch && (h.mode == mode || h.promoted) {
 			return nil
 		}
 		return eristatus.Conflict("holder %s already holds subject %s at epoch %d", id, subject, h.epoch)
+	}
+	if _, released := s.releasedIDs[id]; released {
+		return eristatus.Conflict("holder %s of subject %s was released and can't be acquired again", id, subject)
 	}
 
 	switch mode {
@@ -92,33 +179,56 @@ func (t *Tracker) Acquire(subject, id string, epoch int64, mode Mode) error {
 		if epoch == s.active && s.activeID != "" {
 			return eristatus.Conflict("subject %s already has an active holder %s at epoch %d", subject, s.activeID, epoch)
 		}
-		if s.target != 0 && epoch == s.target {
+		if s.targetID != "" && epoch == s.target {
 			return eristatus.Conflict("subject %s has migration target %s at epoch %d", subject, s.targetID, epoch)
 		}
 		s.active, s.activeID = epoch, id
-		if s.target != 0 && s.target <= epoch {
+		if s.targetID != "" && s.target <= epoch {
 			s.target, s.targetID = 0, ""
 		}
 	case MigrationTarget:
-		if s.activeID == "" || epoch <= s.active {
-			return eristatus.ModeConflict("a migration target needs an active holder at a lower epoch; subject %s is at epoch %d", subject, s.active)
+		if _, released := s.releasedTargets[epoch]; released {
+			return eristatus.ModeConflict("the migration target of subject %s at epoch %d was released; epoch %d can't be a target again", subject, epoch, epoch)
 		}
-		if s.target != 0 {
-			return eristatus.Conflict("subject %s already has migration target %s", subject, s.targetID)
+		if err := t.placeTarget(s, subject, epoch); err != nil {
+			return err
+		}
+		if s.targetID != "" {
+			return eristatus.Conflict("subject %s already has migration target %s at epoch %d", subject, s.targetID, s.target)
 		}
 		s.target, s.targetID = epoch, id
-	default:
-		return status.Errorf(codes.InvalidArgument, "unknown grant mode %d", mode)
 	}
 	s.holders[id] = holder{epoch: epoch, mode: mode}
 	return nil
 }
 
-// Use checks that registered holder id may still act on subject at epoch.
+// placeTarget applies the tier's MIGRATION_TARGET placement rule (ERI spec
+// §7.3). Staleness (rule 2) has already been checked, so a live active holder
+// at or above epoch can only be at epoch itself.
+func (t *Tracker) placeTarget(s *state, subject string, epoch int64) error {
+	switch t.tier {
+	case BackendTier:
+		if s.activeID == "" || epoch <= s.active {
+			return eristatus.ModeConflict("a migration target needs an active holder at a lower epoch; subject %s is at epoch %d", subject, s.active)
+		}
+	case NodeTier:
+		if s.activeID != "" && epoch <= s.active {
+			return eristatus.ModeConflict("subject %s has local holder %s at epoch %d; a migration target must be above it", subject, s.activeID, s.active)
+		}
+	}
+	return nil
+}
+
+// Use checks that registered holder id may still act on subject at epoch. An
+// unknown subject or holder is NotFound, and creates no state.
 func (t *Tracker) Use(subject, id string, epoch int64) error {
+	t.mustTier()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	s := t.state(subject)
+	s := t.lookup(subject)
+	if s == nil {
+		return status.Errorf(codes.NotFound, "subject %s is unknown", subject)
+	}
 	h, ok := s.holders[id]
 	if !ok {
 		return status.Errorf(codes.NotFound, "holder %s of subject %s is unknown", id, subject)
@@ -129,56 +239,94 @@ func (t *Tracker) Use(subject, id string, epoch int64) error {
 	return s.admit(subject, epoch)
 }
 
-// Promote makes the migration target at epoch the active holder; the old
-// active epoch becomes stale. Promoting the current active epoch again is a no-op.
+// Promote makes the migration target at epoch the active holder, so the old
+// active epoch becomes stale, and flips the promoted holder's mode to Active
+// (ERI spec §7.4). It is idempotent: promoting the current active epoch is a
+// no-op whatever happened since: a new target acquired, or the promoted
+// holder released. Checked in order: FENCED at or below the watermark,
+// STALE_EPOCH below the active epoch, promotion of the target at epoch, a
+// no-op at the active epoch, and otherwise MODE_CONFLICT (no target there).
+// An unknown subject gains no state.
 func (t *Tracker) Promote(subject string, epoch int64) error {
+	t.mustTier()
+	if epoch < 1 {
+		return status.Errorf(codes.InvalidArgument, "epoch must be at least 1, got %d", epoch)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	s := t.state(subject)
-	if s.target == 0 && epoch == s.active && s.activeID != "" {
-		return nil
-	}
-	if s.target != epoch {
+	s := t.lookup(subject)
+	if s == nil {
 		return eristatus.ModeConflict("subject %s has no migration target at epoch %d", subject, epoch)
 	}
 	if epoch <= s.fencedUpTo {
 		return eristatus.Fenced("subject %s is fenced up to epoch %d", subject, s.fencedUpTo)
 	}
-	s.active, s.activeID = s.target, s.targetID
-	s.target, s.targetID = 0, ""
-	return nil
+	if epoch < s.active {
+		return eristatus.StaleEpoch("subject %s is at epoch %d; promoting epoch %d is stale", subject, s.active, epoch)
+	}
+	if s.targetID != "" && s.target == epoch {
+		h := s.holders[s.targetID]
+		h.mode, h.promoted = Active, true
+		s.holders[s.targetID] = h
+		s.active, s.activeID = s.target, s.targetID
+		s.target, s.targetID = 0, ""
+		return nil
+	}
+	if epoch == s.active {
+		return nil
+	}
+	return eristatus.ModeConflict("subject %s has no migration target at epoch %d", subject, epoch)
 }
 
 // Release removes holder id. It never fails: cleanup must succeed for
-// superseded, fenced, and unknown holders alike. The active epoch number is
-// kept, so stale callers stay stale.
+// superseded, fenced and unknown holders alike, and an unknown subject gains
+// no state. A released holder is tombstoned, and so is the epoch of a
+// released MIGRATION_TARGET (ERI spec §7.5). The active epoch number is kept,
+// so stale callers stay stale.
 func (t *Tracker) Release(subject, id string) {
+	t.mustTier()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	s := t.state(subject)
+	s := t.lookup(subject)
+	if s == nil {
+		return
+	}
+	if _, ok := s.holders[id]; !ok {
+		return
+	}
 	delete(s.holders, id)
+	s.releasedIDs[id] = struct{}{}
 	if s.activeID == id {
 		s.activeID = ""
 	}
 	if s.targetID == id {
+		s.releasedTargets[s.target] = struct{}{}
 		s.target, s.targetID = 0, ""
 	}
 }
 
-// Fence revokes every holder of subject at or below upTo. The watermark
-// never lowers except through Unfence.
-func (t *Tracker) Fence(subject string, upTo int64) {
+// Fence revokes every holder of subject at or below upTo, which must be at
+// least 1. The watermark never lowers except through Unfence.
+func (t *Tracker) Fence(subject string, upTo int64) error {
+	t.mustTier()
+	if upTo <= 0 {
+		return status.Errorf(codes.InvalidArgument, "fence epoch must be at least 1, got %d", upTo)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.state(subject)
 	if upTo > s.fencedUpTo {
 		s.fencedUpTo = upTo
 	}
+	return nil
 }
 
-// Unfence lifts subject's fence.
+// Unfence lifts subject's fence. An unknown subject gains no state.
 func (t *Tracker) Unfence(subject string) {
+	t.mustTier()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.state(subject).fencedUpTo = 0
+	if s := t.lookup(subject); s != nil {
+		s.fencedUpTo = 0
+	}
 }

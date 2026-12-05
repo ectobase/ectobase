@@ -97,8 +97,10 @@ func VolumeNode(t *testing.T, dial Dialer) {
 
 	t.Run("MIGRATION_TARGET rules", func(t *testing.T) {
 		c, vol := client(t), unique("vol")
-		_, err := stage(t, c, stageReq(unique("att"), vol, 2, target))
-		expectReason(t, err, eristatus.ReasonModeConflict)
+		// ERI spec §7.3: a node sees only its own holders, so a target with
+		// no local holder (the cross-host case) is admitted.
+		_, err := stage(t, c, stageReq(unique("att"), unique("vol"), 2, target))
+		expectOK(t, err, "Stage target with no local holder")
 		src := stageReq(unique("att"), vol, 2, active)
 		_, err = stage(t, c, src)
 		expectOK(t, err, "Stage active")

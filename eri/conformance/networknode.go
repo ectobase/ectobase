@@ -140,9 +140,11 @@ func NetworkNode(t *testing.T, dial Dialer) {
 		expectReason(t, err, eristatus.ReasonStaleEpoch)
 	})
 
-	t.Run("a MIGRATION_TARGET with no active holder is MODE_CONFLICT", func(t *testing.T) {
+	t.Run("a MIGRATION_TARGET with no local holder is admitted", func(t *testing.T) {
+		// ERI spec §7.3: a node sees only its own holders, so the target of a
+		// cross-host migration arrives on a host with no active holder.
 		_, err := attach(t, client(t), attachReq(unique("att"), newNetworkSubject(), 2, target))
-		expectReason(t, err, eristatus.ReasonModeConflict)
+		expectOK(t, err, "Attach target with no local holder")
 	})
 
 	t.Run("a second MIGRATION_TARGET is CONFLICT", func(t *testing.T) {

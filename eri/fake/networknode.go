@@ -29,7 +29,7 @@ type NetworkNode struct {
 	Identity
 
 	mu          sync.Mutex
-	tracker     subject.Tracker
+	tracker     *subject.Tracker
 	attachments map[string]*networkAttachment
 }
 
@@ -40,7 +40,7 @@ type networkAttachment struct {
 
 // NewNetworkNode returns an empty fake NetworkNode.
 func NewNetworkNode() *NetworkNode {
-	return &NetworkNode{Identity: Identity{
+	return &NetworkNode{tracker: subject.NewTracker(subject.NodeTier), Identity: Identity{
 		Provider: provider,
 		Services: []string{networknodev1alpha1.NetworkNode_ServiceDesc.ServiceName},
 	}}

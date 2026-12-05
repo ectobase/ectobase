@@ -27,14 +27,14 @@ type NetworkRuntime struct {
 	Identity
 
 	mu        sync.Mutex
-	tracker   subject.Tracker
+	tracker   *subject.Tracker
 	commits   map[string]*networkruntimev1alpha1.CommitRequest
 	preferred map[string]string
 }
 
 // NewNetworkRuntime returns an empty fake NetworkRuntime.
 func NewNetworkRuntime() *NetworkRuntime {
-	return &NetworkRuntime{Identity: Identity{
+	return &NetworkRuntime{tracker: subject.NewTracker(subject.BackendTier), Identity: Identity{
 		Provider: provider,
 		Services: []string{networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName},
 	}}
@@ -148,7 +148,9 @@ func (f *NetworkRuntime) Fence(_ context.Context, req *networkruntimev1alpha1.Fe
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.tracker.Fence(subj, req.GetUpToEpoch())
+	if err := f.tracker.Fence(subj, req.GetUpToEpoch()); err != nil {
+		return nil, err
+	}
 	if c, ok := f.commits[f.preferred[subj]]; ok && c.GetEpoch() <= req.GetUpToEpoch() {
 		delete(f.preferred, subj)
 	}

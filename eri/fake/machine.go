@@ -30,7 +30,7 @@ type MachineRuntime struct {
 	Identity
 
 	mu       sync.Mutex
-	tracker  subject.Tracker
+	tracker  *subject.Tracker
 	machines map[string]*machineEntry
 }
 
@@ -43,7 +43,7 @@ type machineEntry struct {
 
 // NewMachineRuntime returns an empty fake MachineRuntime.
 func NewMachineRuntime() *MachineRuntime {
-	return &MachineRuntime{Identity: Identity{
+	return &MachineRuntime{tracker: subject.NewTracker(subject.NodeTier), Identity: Identity{
 		Provider: provider,
 		Services: []string{machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName},
 	}}

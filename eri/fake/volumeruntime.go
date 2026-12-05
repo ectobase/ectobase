@@ -27,7 +27,7 @@ type VolumeRuntime struct {
 	Identity
 
 	mu           sync.Mutex
-	tracker      subject.Tracker
+	tracker      *subject.Tracker
 	volumes      map[string]*fakeVolume
 	publications map[string]*volumePublication
 }
@@ -44,7 +44,7 @@ type volumePublication struct {
 
 // NewVolumeRuntime returns an empty fake VolumeRuntime.
 func NewVolumeRuntime() *VolumeRuntime {
-	return &VolumeRuntime{Identity: Identity{
+	return &VolumeRuntime{tracker: subject.NewTracker(subject.BackendTier), Identity: Identity{
 		Provider: provider,
 		Services: []string{volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName},
 	}}
@@ -181,7 +181,9 @@ func (f *VolumeRuntime) Fence(_ context.Context, req *volumeruntimev1alpha1.Fenc
 	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Fence needs a volume_id")
 	}
-	f.tracker.Fence(req.GetVolumeId(), req.GetUpToEpoch())
+	if err := f.tracker.Fence(req.GetVolumeId(), req.GetUpToEpoch()); err != nil {
+		return nil, err
+	}
 	return &volumeruntimev1alpha1.FenceResponse{}, nil
 }
 

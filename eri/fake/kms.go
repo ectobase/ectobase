@@ -29,13 +29,13 @@ type KeyManagement struct {
 	Identity
 
 	mu      sync.Mutex
-	tracker subject.Tracker
+	tracker *subject.Tracker
 	unwraps map[string]*kmsv1alpha1.UnwrapKeyRequest
 }
 
 // NewKeyManagement returns an empty fake KeyManagement.
 func NewKeyManagement() *KeyManagement {
-	return &KeyManagement{Identity: Identity{
+	return &KeyManagement{tracker: subject.NewTracker(subject.BackendTier), Identity: Identity{
 		Provider: provider,
 		Services: []string{kmsv1alpha1.KeyManagement_ServiceDesc.ServiceName},
 	}}
@@ -100,7 +100,9 @@ func (f *KeyManagement) Fence(_ context.Context, req *kmsv1alpha1.FenceRequest) 
 	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Fence needs a volume_id")
 	}
-	f.tracker.Fence(req.GetVolumeId(), req.GetUpToEpoch())
+	if err := f.tracker.Fence(req.GetVolumeId(), req.GetUpToEpoch()); err != nil {
+		return nil, err
+	}
 	return &kmsv1alpha1.FenceResponse{}, nil
 }
 

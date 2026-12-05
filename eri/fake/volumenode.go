@@ -26,7 +26,7 @@ type VolumeNode struct {
 	Identity
 
 	mu      sync.Mutex
-	tracker subject.Tracker
+	tracker *subject.Tracker
 	staged  map[string]*volumeStage
 }
 
@@ -37,7 +37,7 @@ type volumeStage struct {
 
 // NewVolumeNode returns an empty fake VolumeNode.
 func NewVolumeNode() *VolumeNode {
-	return &VolumeNode{Identity: Identity{
+	return &VolumeNode{tracker: subject.NewTracker(subject.NodeTier), Identity: Identity{
 		Provider: provider,
 		Services: []string{volumenodev1alpha1.VolumeNode_ServiceDesc.ServiceName},
 	}}
