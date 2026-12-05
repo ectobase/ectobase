@@ -1,6 +1,13 @@
 GO ?= go
 LOCALBIN := $(CURDIR)/bin
 ENVTEST_K8S_VERSION ?= 1.33.0
+BREAKING_AGAINST ?= .git\#branch=origin/main
+
+# Go modules in this repository: the core module and the ERI contract module
+# (eri/, its own go.mod so providers don't inherit the core's Kubernetes
+# dependencies). Every Go target runs once per module, inside its directory,
+# so each module is built and tested against its own go.mod.
+MODULES := . eri
 
 .PHONY: all
 all: build ## Build all packages (run `make generate` separately after changing API types)
@@ -11,31 +18,32 @@ generate: ## Run code generation (deepcopy/conversion/defaults/openapi, then ERI
 	buf generate
 
 .PHONY: build
-build: ## Build all packages
-	$(GO) build ./...
+build: ## Build all packages in every module
+	@set -e; for m in $(MODULES); do echo ">> build $$m"; (cd $$m && $(GO) build ./...); done
 
 .PHONY: fmt
-fmt: ## Format sources
-	$(GO) fmt ./...
+fmt: ## Format sources in every module
+	@set -e; for m in $(MODULES); do (cd $$m && $(GO) fmt ./...); done
 
 .PHONY: vet
-vet: ## Run go vet
-	$(GO) vet ./...
+vet: ## Run go vet in every module
+	@set -e; for m in $(MODULES); do echo ">> vet $$m"; (cd $$m && $(GO) vet ./...); done
 
 .PHONY: lint
-lint: ## Run buf lint and golangci-lint
+lint: ## Run buf lint and golangci-lint in every module
 	buf lint
-	golangci-lint run ./...
+	@set -e; for m in $(MODULES); do echo ">> lint $$m"; (cd $$m && golangci-lint run ./...); done
 
 .PHONY: proto-breaking
-proto-breaking: ## Check the ERI protos for breaking changes against main
-	buf breaking --against '.git#branch=main'
+proto-breaking: ## Check the ERI protos for breaking changes against $(BREAKING_AGAINST)
+	buf breaking --against '$(BREAKING_AGAINST)'
 
 .PHONY: tidy
-tidy: ## Tidy go modules
-	$(GO) mod tidy
+tidy: ## Tidy every module
+	@set -e; for m in $(MODULES); do (cd $$m && $(GO) mod tidy); done
 
 .PHONY: test
-test: ## Run tests under envtest
-	KUBEBUILDER_ASSETS="$$($(GO) run sigs.k8s.io/controller-runtime/tools/setup-envtest use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
-	$(GO) test ./... $(testargs)
+test: ## Run tests in every module (under envtest)
+	@set -e; \
+	assets="$$($(GO) run sigs.k8s.io/controller-runtime/tools/setup-envtest use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)"; \
+	for m in $(MODULES); do echo ">> test $$m"; (cd $$m && KUBEBUILDER_ASSETS="$$assets" $(GO) test ./... $(testargs)); done
