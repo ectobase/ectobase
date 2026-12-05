@@ -284,10 +284,9 @@ func (r *Reconciler) placement(inst *runtimev1alpha1.MachineInstance) (string, b
 // The reconcile errors and backs off until the cache catches up with the
 // recreated object, which then gets scheduled fresh.
 //
-// Status applies carry no such precondition (apiserver-kit's status
-// strategy does not enforce it against a recreated object), so a stale
-// Unschedulable condition can land once on a recreated instance; the next
-// reconcile corrects it.
+// Status applies get the same answers: the status subresource checks the
+// UID too, so a stale Unschedulable condition never lands on a recreated
+// instance.
 func ignoreGone(err error) error {
 	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
 		return nil

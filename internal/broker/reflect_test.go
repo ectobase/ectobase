@@ -154,8 +154,8 @@ func TestCentralStatusReflectsAChangeOfHostOrStateAlone(t *testing.T) {
 			if got == nil {
 				t.Fatal("CentralStatus = nil, want the copy's host and state reflected")
 			}
-			// A status apply removes nothing it leaves out, so both are
-			// always written, empty ones included.
+			// Both are always written, empty ones included, so a cleared
+			// host or state is written as cleared.
 			if got.Status.Host == nil || *got.Status.Host != tc.copyHost {
 				t.Errorf("host = %v, want %q written", got.Status.Host, tc.copyHost)
 			}

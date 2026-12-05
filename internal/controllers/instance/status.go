@@ -23,9 +23,8 @@ import (
 //
 // It returns nil when m already shows exactly that. The apply carries m's
 // resourceVersion, so a stale read of the Machine never overwrites a newer
-// epoch. Every field is written, empty ones included: a status apply removes
-// nothing it leaves out, so a host the instance no longer reports would
-// otherwise stay on the Machine.
+// epoch. Every field is written, empty ones included, so a host the instance no
+// longer reports is cleared on the Machine explicitly.
 func ProjectStatus(m *computev1alpha1.Machine, epoch int64, inst *runtimev1alpha1.MachineInstance, volumesReady metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
 	state, host := computev1alpha1.MachineStatePending, ""
 	if inst != nil {

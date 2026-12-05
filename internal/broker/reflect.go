@@ -17,9 +17,9 @@ var reflectedConditions = []string{runtimev1alpha1.ConditionHostScheduled, runti
 
 // CentralStatus returns the status the broker owns on a central instance, all
 // in one apply, so Delivered and the reflection are written together and
-// central never shows one updated without the other. This apiserver records
-// no managed fields for status applies, so a field left out of the apply is
-// not removed but kept as it is. That status is:
+// central never shows one updated without the other. Every field the broker
+// owns is in every apply, the last value kept where nothing newer is known.
+// That status is:
 //   - Delivered
 //   - what the instance's pool copy reports: its host, its state, and its
 //     HostScheduled and Ready conditions
@@ -68,8 +68,8 @@ func CentralStatus(central, copied *runtimev1alpha1.MachineInstance, now metav1.
 	if host == central.Status.Host && state == central.Status.State && shows(central.Status.Conditions, conditions) {
 		return nil
 	}
-	// Host and state are written even when empty: a status apply removes
-	// nothing it leaves out, so a cleared host would otherwise stay.
+	// Host and state are written even when empty, so a cleared host is
+	// written as cleared.
 	status := runtimeac.MachineInstanceStatus().WithHost(host).WithState(state)
 	for _, c := range conditions {
 		status.WithConditions(metav1ac.Condition().

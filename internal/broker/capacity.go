@@ -94,9 +94,7 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return result, nil
 	}
 	// The report replaces the whole list, so a class nothing names any more
-	// is dropped. A status apply cannot do that here: this apiserver records
-	// no managed fields for status applies, so it never removes an entry an
-	// apply omits. The update carries the pool's UID and resourceVersion, so
+	// is dropped. The update carries the pool's UID and resourceVersion, so
 	// it fails rather than overwrite a pool that was replaced or changed
 	// since it was read. The reporter is the only writer of MachinePool
 	// status.

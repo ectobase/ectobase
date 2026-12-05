@@ -41,8 +41,8 @@ func HostReady(err error) metav1.Condition {
 
 // InstanceStatus returns the status the poollet owns on inst: its host, its
 // state, and its Ready condition, all in one apply. Every owned field is set
-// explicitly, empty ones included: this apiserver records no managed fields
-// for status applies, so a field left out of one is never removed.
+// explicitly, empty ones included, so each apply states the whole status the
+// poollet owns.
 //
 // Ready is stamped with inst's generation. It keeps its lastTransitionTime
 // unless its status flips, in which case it becomes now. InstanceStatus
