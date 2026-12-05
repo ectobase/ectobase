@@ -1,0 +1,128 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package scheduler
+
+import (
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+func pool(name string, lbls map[string]string, classes ...computev1alpha1.MachinePoolClassStatus) computev1alpha1.MachinePool {
+	return computev1alpha1.MachinePool{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: lbls},
+		Status:     computev1alpha1.MachinePoolStatus{Classes: classes},
+	}
+}
+
+func small(allocatable, allocated int64) computev1alpha1.MachinePoolClassStatus {
+	return computev1alpha1.MachinePoolClassStatus{Name: "small", Allocatable: allocatable, Allocated: allocated}
+}
+
+func TestAvailable(t *testing.T) {
+	p := pool("a", nil, small(3, 2))
+	tests := []struct {
+		placed      int64
+		want        int64
+		description string
+	}{
+		{placed: 0, want: 3, description: "pool has accounted for more than central placed: clamp, no subtraction"},
+		{placed: 2, want: 3, description: "every placement accounted for"},
+		{placed: 4, want: 1, description: "two placements not yet accounted for"},
+	}
+	for _, tt := range tests {
+		got, ok := Available(&p, "small", tt.placed)
+		if !ok || got != tt.want {
+			t.Errorf("%s: Available(placed=%d) = %d, %v; want %d", tt.description, tt.placed, got, ok, tt.want)
+		}
+	}
+	if _, ok := Available(&p, "large", 0); ok {
+		t.Error("a class the pool does not report must not be offered")
+	}
+}
+
+func TestBuildRequest(t *testing.T) {
+	inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{
+		Class:        runtimev1alpha1.InstanceClass{Name: "small"},
+		PoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"region": "eu"}},
+	}}
+	req, err := BuildRequest(inst, [][]metav1.LabelSelector{
+		{{MatchLabels: map[string]string{"zone": "1"}}, {MatchLabels: map[string]string{"zone": "2"}}},
+		nil,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Class != "small" || len(req.Topologies) != 2 || len(req.Topologies[0]) != 2 || len(req.Topologies[1]) != 0 {
+		t.Fatalf("unexpected request: %+v", req)
+	}
+	if !req.PoolSelector.Matches(labels.Set{"region": "eu"}) || req.PoolSelector.Matches(labels.Set{"region": "us"}) {
+		t.Fatal("pool selector not converted")
+	}
+
+	unconstrained, err := BuildRequest(&runtimev1alpha1.MachineInstance{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !unconstrained.PoolSelector.Matches(labels.Set{"anything": "goes"}) {
+		t.Fatal("a nil pool selector must match every pool")
+	}
+
+	_, err = BuildRequest(&runtimev1alpha1.MachineInstance{}, [][]metav1.LabelSelector{
+		{{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "zone", Operator: "Bogus"}}}},
+	})
+	if err == nil {
+		t.Fatal("an invalid topology term must be an error")
+	}
+}
+
+func TestFeasible(t *testing.T) {
+	zone := func(z string) labels.Selector { return labels.SelectorFromSet(labels.Set{"zone": z}) }
+	pools := []computev1alpha1.MachinePool{
+		pool("eu-1", map[string]string{"region": "eu", "zone": "1"}, small(5, 0)),
+		pool("eu-2", map[string]string{"region": "eu", "zone": "2"}, small(5, 0)),
+		pool("eu-full", map[string]string{"region": "eu", "zone": "2"}, small(1, 0)),
+		pool("eu-large", map[string]string{"region": "eu", "zone": "2"}, computev1alpha1.MachinePoolClassStatus{Name: "large", Allocatable: 9}),
+		pool("us-1", map[string]string{"region": "us", "zone": "1"}, small(5, 0)),
+	}
+	req := Request{
+		Class:        "small",
+		PoolSelector: labels.SelectorFromSet(labels.Set{"region": "eu"}),
+		Topologies: [][]labels.Selector{
+			{zone("1"), zone("2")}, // either zone
+			{zone("2")},            // zone 2 only
+			{},                     // any pool
+		},
+	}
+	candidates, rejections := Feasible(req, pools, map[string]int64{"eu-full": 1})
+
+	if len(candidates) != 1 || candidates[0] != (Candidate{Pool: "eu-2", Available: 5}) {
+		t.Fatalf("candidates = %+v, want only eu-2 with 5 available", candidates)
+	}
+	want := Rejections{Selector: 1, Topology: 1, Class: 1, Full: 1}
+	if rejections != want {
+		t.Fatalf("rejections = %+v, want %+v", rejections, want)
+	}
+	if msg := rejections.String(); !strings.Contains(msg, "1 excluded by pool selector") ||
+		!strings.Contains(msg, "1 outside grant topology") ||
+		!strings.Contains(msg, "1 do not offer class") ||
+		!strings.Contains(msg, "1 without capacity") {
+		t.Fatalf("unexpected rejection message %q", msg)
+	}
+}
+
+func TestChoose(t *testing.T) {
+	if _, ok := Choose(nil); ok {
+		t.Fatal("no candidates must yield no choice")
+	}
+	got, ok := Choose([]Candidate{{Pool: "b", Available: 2}, {Pool: "c", Available: 7}, {Pool: "a", Available: 7}})
+	if !ok || got.Pool != "a" {
+		t.Fatalf("Choose = %+v, want pool a (most available, name tie-break)", got)
+	}
+}

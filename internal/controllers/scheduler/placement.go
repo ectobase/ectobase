@@ -1,0 +1,148 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package scheduler implements the scheduler, which places MachineInstances
+// on MachinePools.
+package scheduler
+
+import (
+	"fmt"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+// Request is what one instance needs from a pool.
+type Request struct {
+	// Class is the instance's machine class.
+	Class string
+	// PoolSelector must match the pool's labels.
+	PoolSelector labels.Selector
+	// Topologies holds, per grant, the selectors of which the pool must match
+	// at least one. An empty entry allows any pool.
+	Topologies [][]labels.Selector
+}
+
+// BuildRequest derives the placement request for inst, given each grant's
+// allowed topology.
+func BuildRequest(inst *runtimev1alpha1.MachineInstance, topologies [][]metav1.LabelSelector) (Request, error) {
+	req := Request{Class: inst.Spec.Class.Name, PoolSelector: labels.Everything()}
+	if inst.Spec.PoolSelector != nil {
+		sel, err := metav1.LabelSelectorAsSelector(inst.Spec.PoolSelector)
+		if err != nil {
+			return Request{}, fmt.Errorf("invalid pool selector: %w", err)
+		}
+		req.PoolSelector = sel
+	}
+	for i, terms := range topologies {
+		sels := []labels.Selector{}
+		for j := range terms {
+			sel, err := metav1.LabelSelectorAsSelector(&terms[j])
+			if err != nil {
+				return Request{}, fmt.Errorf("invalid topology term %d of grant %d: %w", j, i, err)
+			}
+			sels = append(sels, sel)
+		}
+		req.Topologies = append(req.Topologies, sels)
+	}
+	return req, nil
+}
+
+// Available returns how many more instances of class the pool can take, given
+// that central has placed `placed` instances of it there: the pool's
+// allocatable count minus the placements the pool has not accounted for yet.
+// ok is false if the pool does not offer the class at all.
+func Available(pool *computev1alpha1.MachinePool, class string, placed int64) (available int64, ok bool) {
+	for _, c := range pool.Status.Classes {
+		if c.Name == class {
+			return c.Allocatable - max(0, placed-c.Allocated), true
+		}
+	}
+	return 0, false
+}
+
+// Candidate is a feasible pool and how many more instances of the class it can take.
+type Candidate struct {
+	Pool      string
+	Available int64
+}
+
+// Rejections counts why pools were not feasible.
+type Rejections struct {
+	Selector, Topology, Class, Full int
+}
+
+func (r Rejections) String() string {
+	return fmt.Sprintf("no pool fits: %d excluded by pool selector, %d outside grant topology, %d do not offer class, %d without capacity",
+		r.Selector, r.Topology, r.Class, r.Full)
+}
+
+// Feasible returns the pools that can take req. placed maps a pool name to
+// the instances of req's class central has placed on it.
+func Feasible(req Request, pools []computev1alpha1.MachinePool, placed map[string]int64) ([]Candidate, Rejections) {
+	var (
+		candidates []Candidate
+		rejections Rejections
+	)
+	for i := range pools {
+		pool := &pools[i]
+		set := labels.Set(pool.Labels)
+		if !req.PoolSelector.Matches(set) {
+			rejections.Selector++
+			continue
+		}
+		if !withinTopology(req.Topologies, set) {
+			rejections.Topology++
+			continue
+		}
+		available, ok := Available(pool, req.Class, placed[pool.Name])
+		switch {
+		case !ok:
+			rejections.Class++
+		case available <= 0:
+			rejections.Full++
+		default:
+			candidates = append(candidates, Candidate{Pool: pool.Name, Available: available})
+		}
+	}
+	return candidates, rejections
+}
+
+// withinTopology reports whether the pool labels satisfy every grant: each
+// grant either allows any pool or has a term matching the pool.
+func withinTopology(topologies [][]labels.Selector, set labels.Set) bool {
+	for _, terms := range topologies {
+		if len(terms) == 0 {
+			continue
+		}
+		matched := false
+		for _, term := range terms {
+			if term.Matches(set) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+// Choose picks the candidate with the most available capacity, which spreads
+// instances across pools; ties go to the lexically smallest pool name.
+func Choose(candidates []Candidate) (Candidate, bool) {
+	if len(candidates) == 0 {
+		return Candidate{}, false
+	}
+	best := candidates[0]
+	for _, c := range candidates[1:] {
+		if c.Available > best.Available || (c.Available == best.Available && c.Pool < best.Pool) {
+			best = c
+		}
+	}
+	return best, true
+}
