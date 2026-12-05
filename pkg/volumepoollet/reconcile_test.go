@@ -443,3 +443,20 @@ func newFakeReader(t *testing.T, objs ...client.Object) client.Reader {
 	}
 	return crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 }
+
+func TestGrantOfATerminatingVolumeWaits(t *testing.T) {
+	h := newHarness(t, deletingVolume(), placedGrant())
+	if _, err := h.backend.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.grants.Reconcile(t.Context(), grantKey); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName); n != 0 {
+		t.Fatalf("%d Publish calls for a grant of a Volume being deleted", n)
+	}
+	if len(h.applies()) != 0 {
+		t.Fatalf("applied %v to a grant of a Volume being deleted", h.applies())
+	}
+}

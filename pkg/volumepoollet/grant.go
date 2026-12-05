@@ -37,8 +37,8 @@ type grantReconciler struct {
 }
 
 // Reconcile drives one VolumeAttachment (spec §5):
-//   - wait while its Volume is not Available, or is another incarnation
-//     than the one its volume-uid label names
+//   - wait while its Volume is not Available, is being deleted, or is
+//     another incarnation than the one its volume-uid label names
 //   - constrain it to the pool's reachability while it is not placed
 //   - once placed: add the finalizer, Publish, and write the connection as
 //     its context with phase Ready. Every reconcile publishes again; ERI
@@ -67,7 +67,10 @@ func (r *grantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		// The Volume's events enqueue its grants.
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if string(vol.UID) != va.Labels[storagev1alpha1.LabelVolumeUID] || vol.Status.Phase != storagev1alpha1.VolumePhaseAvailable {
+	// A Volume being deleted takes no new publication: it waits for its
+	// grants to go. One published already is still unpublished on delete.
+	if string(vol.UID) != va.Labels[storagev1alpha1.LabelVolumeUID] || vol.Status.Phase != storagev1alpha1.VolumePhaseAvailable ||
+		!vol.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
 	if HeldGrant(va) {
