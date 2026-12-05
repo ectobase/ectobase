@@ -1,0 +1,302 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package broker
+
+import (
+	"context"
+	"fmt"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+)
+
+// Reconciler delivers instances placed on Pools from central into this pool
+// cluster and keeps the copies in sync. It runs in the pool cluster.
+type Reconciler struct {
+	// Central reads from central's pool-filtered cache and writes to central.
+	Central client.Client
+	// Pool reads and writes the pool cluster.
+	Pool client.Client
+	// Pools are the pools this broker serves.
+	Pools sets.Set[string]
+}
+
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	// A central that cannot be read is an error, never absence.
+	central, err := getOrNil(ctx, r.Central, req.NamespacedName, &runtimev1alpha1.MachineInstance{})
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("reading central instance: %w", err)
+	}
+	replica, err := getOrNil(ctx, r.Pool, req.NamespacedName, &runtimev1alpha1.MachineInstance{})
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("reading pool copy: %w", err)
+	}
+
+	var grants Grants
+	deliverable := false
+	if central != nil {
+		if grants, err = r.centralGrants(ctx, central); err != nil {
+			return ctrl.Result{}, err
+		}
+		deliverable = Deliverable(central, grants, r.Pools)
+	}
+
+	switch Decide(central, replica, deliverable) {
+	case Delete:
+		// The deletion re-enqueues the instance, so a new incarnation is
+		// delivered on the next reconcile.
+		return ctrl.Result{}, r.deleteReplica(ctx, replica)
+	case Sync:
+		return ctrl.Result{}, r.sync(ctx, central, grants)
+	default:
+		return ctrl.Result{}, nil
+	}
+}
+
+// centralGrants reads the grants inst names. A grant missing from central is
+// left out; Deliverable then refuses a first delivery, and sync prunes its copy.
+func (r *Reconciler) centralGrants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (Grants, error) {
+	grants := Grants{
+		Network: map[string]*runtimev1alpha1.NetworkAttachment{},
+		Volume:  map[string]*runtimev1alpha1.VolumeAttachment{},
+	}
+	for _, iface := range inst.Spec.Interfaces {
+		na, err := getOrNil(ctx, r.Central, client.ObjectKey{Namespace: inst.Namespace, Name: iface.AttachmentName}, &runtimev1alpha1.NetworkAttachment{})
+		if err != nil {
+			return Grants{}, fmt.Errorf("reading central network attachment %s: %w", iface.AttachmentName, err)
+		}
+		if na != nil {
+			grants.Network[na.Name] = na
+		}
+	}
+	for _, vol := range inst.Spec.Volumes {
+		if vol.AttachmentName == "" {
+			continue
+		}
+		va, err := getOrNil(ctx, r.Central, client.ObjectKey{Namespace: inst.Namespace, Name: vol.AttachmentName}, &runtimev1alpha1.VolumeAttachment{})
+		if err != nil {
+			return Grants{}, fmt.Errorf("reading central volume attachment %s: %w", vol.AttachmentName, err)
+		}
+		if va != nil {
+			grants.Volume[va.Name] = va
+		}
+	}
+	return grants, nil
+}
+
+// sync delivers inst and its grants into the pool cluster, or brings their
+// copies up to date, then reports delivery in central.
+func (r *Reconciler) sync(ctx context.Context, inst *runtimev1alpha1.MachineInstance, grants Grants) error {
+	if err := r.ensureNamespace(ctx, inst.Namespace); err != nil {
+		return err
+	}
+
+	replica, err := InstanceReplica(inst)
+	if err != nil {
+		return err
+	}
+	if err := r.Pool.Apply(ctx, replica, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return fmt.Errorf("delivering instance: %w", err)
+	}
+	// Apply decodes the response, so the copy's pool-cluster UID is known.
+	replicaUID := *replica.UID
+
+	keepNets, keepVols := sets.New[string](), sets.New[string]()
+	for _, na := range grants.Network {
+		obj, status, err := NetworkAttachmentReplica(na, replicaUID)
+		if err != nil {
+			return err
+		}
+		if err := r.applyNetworkGrant(ctx, obj, status); err != nil {
+			return fmt.Errorf("delivering network attachment %s: %w", na.Name, err)
+		}
+		keepNets.Insert(na.Name)
+	}
+	for _, va := range grants.Volume {
+		obj, status, err := VolumeAttachmentReplica(va, replicaUID)
+		if err != nil {
+			return err
+		}
+		if err := r.applyVolumeGrant(ctx, obj, status); err != nil {
+			return fmt.Errorf("delivering volume attachment %s: %w", va.Name, err)
+		}
+		keepVols.Insert(va.Name)
+	}
+	if err := r.pruneGrants(ctx, inst.Namespace, inst.Name, keepNets, keepVols); err != nil {
+		return err
+	}
+
+	return r.setDelivered(ctx, inst)
+}
+
+// applyNetworkGrant applies a NetworkAttachment copy, then its status. The
+// status apply targets the copy just applied: its UID guards against
+// re-creating the copy should it be deleted in between.
+func (r *Reconciler) applyNetworkGrant(ctx context.Context, obj, status *runtimeac.NetworkAttachmentApplyConfiguration) error {
+	if err := r.applyCopy(ctx, obj); err != nil {
+		return err
+	}
+	return r.applyCopyStatus(ctx, status.WithUID(*obj.UID))
+}
+
+// applyVolumeGrant is applyNetworkGrant for a VolumeAttachment copy.
+func (r *Reconciler) applyVolumeGrant(ctx context.Context, obj, status *runtimeac.VolumeAttachmentApplyConfiguration) error {
+	if err := r.applyCopy(ctx, obj); err != nil {
+		return err
+	}
+	return r.applyCopyStatus(ctx, status.WithUID(*obj.UID))
+}
+
+func (r *Reconciler) applyCopy(ctx context.Context, obj runtime.ApplyConfiguration) error {
+	return r.Pool.Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership)
+}
+
+func (r *Reconciler) applyCopyStatus(ctx context.Context, status runtime.ApplyConfiguration) error {
+	return r.Pool.Status().Apply(ctx, status, client.FieldOwner(FieldManager), client.ForceOwnership)
+}
+
+// pruneGrants deletes copies of grants that belong to the instance but are no
+// longer desired.
+func (r *Reconciler) pruneGrants(ctx context.Context, namespace, instance string, keepNets, keepVols sets.Set[string]) error {
+	nets := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.Pool.List(ctx, nets, client.InNamespace(namespace)); err != nil {
+		return fmt.Errorf("listing network attachment copies: %w", err)
+	}
+	for i := range nets.Items {
+		na := &nets.Items[i]
+		if na.Spec.InstanceName == instance && !keepNets.Has(na.Name) {
+			if err := deleteExact(ctx, r.Pool, na); err != nil {
+				return err
+			}
+		}
+	}
+	vols := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.Pool.List(ctx, vols, client.InNamespace(namespace)); err != nil {
+		return fmt.Errorf("listing volume attachment copies: %w", err)
+	}
+	for i := range vols.Items {
+		va := &vols.Items[i]
+		if va.Spec.InstanceName == instance && !keepVols.Has(va.Name) {
+			if err := deleteExact(ctx, r.Pool, va); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// deleteReplica removes an instance's copy and its grants' copies. The pool
+// cluster's garbage collector would remove the grants too; deleting them here
+// does not depend on it.
+func (r *Reconciler) deleteReplica(ctx context.Context, replica *runtimev1alpha1.MachineInstance) error {
+	if err := r.pruneGrants(ctx, replica.Namespace, replica.Name, sets.New[string](), sets.New[string]()); err != nil {
+		return err
+	}
+	return deleteExact(ctx, r.Pool, replica)
+}
+
+func (r *Reconciler) ensureNamespace(ctx context.Context, name string) error {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	if err := r.Pool.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("creating namespace %s: %w", name, err)
+	}
+	return nil
+}
+
+// setDelivered reports delivery on the central instance. Like the
+// scheduler's condition, it writes nothing when unchanged and keeps
+// observedGeneration current.
+func (r *Reconciler) setDelivered(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
+	transition := metav1.Now()
+	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionDelivered); c != nil && c.Status == metav1.ConditionTrue {
+		if c.ObservedGeneration == inst.Generation {
+			return nil
+		}
+		transition = c.LastTransitionTime
+	}
+	condition := metav1ac.Condition().
+		WithType(runtimev1alpha1.ConditionDelivered).
+		WithStatus(metav1.ConditionTrue).
+		WithReason(runtimev1alpha1.ReasonDelivered).
+		WithMessage("delivered to its pool cluster").
+		WithObservedGeneration(inst.Generation).
+		WithLastTransitionTime(transition)
+	obj := runtimeac.MachineInstance(inst.Name, inst.Namespace).
+		WithUID(inst.UID).
+		WithStatus(runtimeac.MachineInstanceStatus().WithConditions(condition))
+	err := r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership)
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		return nil // the instance is gone; its deletion re-enqueues it
+	}
+	return err
+}
+
+func getOrNil[T client.Object](ctx context.Context, c client.Reader, key client.ObjectKey, obj T) (T, error) {
+	var zero T
+	if err := c.Get(ctx, key, obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return zero, nil
+		}
+		return zero, err
+	}
+	return obj, nil
+}
+
+// deleteExact deletes obj only if it is still the object that was read.
+func deleteExact(ctx context.Context, c client.Client, obj client.Object) error {
+	uid := obj.GetUID()
+	err := c.Delete(ctx, obj, client.Preconditions{UID: &uid})
+	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return fmt.Errorf("deleting %s: %w", obj.GetName(), err)
+	}
+	return nil
+}
+
+// SetupWithManager registers the broker with the pool cluster's manager,
+// watching central through centralCluster and the copies in the pool cluster.
+// Every watch is a source.Kind, a syncing source: the controller starts no
+// worker before all of them, central's included, have synced.
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, centralCluster cluster.Cluster) error {
+	byName := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, inst *runtimev1alpha1.MachineInstance) []reconcile.Request {
+		return instanceRequest(inst.Namespace, inst.Name)
+	})
+	byNetworkInstance := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, na *runtimev1alpha1.NetworkAttachment) []reconcile.Request {
+		return instanceRequest(na.Namespace, na.Spec.InstanceName)
+	})
+	byVolumeInstance := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, va *runtimev1alpha1.VolumeAttachment) []reconcile.Request {
+		return instanceRequest(va.Namespace, va.Spec.InstanceName)
+	})
+
+	b := ctrl.NewControllerManagedBy(mgr).Named("broker")
+	for _, c := range []cache.Cache{centralCluster.GetCache(), mgr.GetCache()} {
+		b = b.
+			WatchesRawSource(source.Kind(c, &runtimev1alpha1.MachineInstance{}, byName)).
+			WatchesRawSource(source.Kind(c, &runtimev1alpha1.NetworkAttachment{}, byNetworkInstance)).
+			WatchesRawSource(source.Kind(c, &runtimev1alpha1.VolumeAttachment{}, byVolumeInstance))
+	}
+	return b.Complete(r)
+}
+
+func instanceRequest(namespace, name string) []reconcile.Request {
+	if name == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: namespace, Name: name}}}
+}

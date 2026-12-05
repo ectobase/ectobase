@@ -4,3 +4,4 @@ result
 /ectobase-apiserver
 /ectobase-controller-manager
 apiserver.local.config/
+/ectobase-broker
