@@ -1,0 +1,207 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package hostscheduler_test
+
+import (
+	"context"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("host scheduler", func() {
+	ctx := context.Background()
+	var ns *corev1.Namespace
+
+	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+
+	// Hosts are cluster-scoped, so every spec gets its own pool, named after
+	// its namespace, and its own host names.
+	poolName := func() string { return ns.Name }
+	hostName := func(suffix string) string { return ns.Name + "-" + suffix }
+
+	resources := func(cpu, mem string) corev1.ResourceList {
+		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(mem)}
+	}
+
+	newHost := func(suffix, cpu, mem string) string {
+		h := &runtimev1alpha1.Host{
+			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{runtimev1alpha1.LabelPool: poolName()}},
+			Spec:       runtimev1alpha1.HostSpec{Resources: resources(cpu, mem)},
+		}
+		Expect(pool.Create(ctx, h)).To(Succeed())
+		DeferCleanup(pool.Delete, ctx, h)
+		return h.Name
+	}
+
+	// renew writes the host's Lease as its poollet would, renewed `ago`
+	// before now with a 40-second duration.
+	renew := func(host string, ago time.Duration) {
+		lease := coordinationv1ac.Lease(host, runtimev1alpha1.DefaultHostLeaseNamespace).
+			WithSpec(coordinationv1ac.LeaseSpec().
+				WithHolderIdentity(host).
+				WithLeaseDurationSeconds(40).
+				WithRenewTime(metav1.NewMicroTime(time.Now().Add(-ago))))
+		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+	}
+
+	// newInstance creates an Active instance copy of the given size on this
+	// spec's pool, with one interface eth0 whose grant is <name>.eth0.
+	newInstance := func(name, cpu, mem string) *runtimev1alpha1.MachineInstance {
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: poolName()}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
+				Epoch:      1,
+				Role:       runtimev1alpha1.RoleActive,
+				Power:      runtimev1alpha1.PowerOn,
+				Class:      runtimev1alpha1.InstanceClass{Name: "c-" + cpu, Resources: resources(cpu, mem)},
+				PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: poolName()},
+				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
+			},
+		}
+		Expect(pool.Create(ctx, inst)).To(Succeed())
+		return inst
+	}
+
+	// newGrant creates inst's eth0 grant copy at epoch, in phase.
+	newGrant := func(inst *runtimev1alpha1.MachineInstance, epoch int64, phase runtimev1alpha1.GrantPhase) *runtimev1alpha1.NetworkAttachment {
+		na := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth0"},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{
+				ClassName: "evpn", InstanceName: inst.Name, Interface: "eth0",
+				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: poolName()},
+				Epoch:   epoch, Mode: runtimev1alpha1.GrantModeActive,
+			},
+		}
+		Expect(pool.Create(ctx, na)).To(Succeed())
+		na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: phase, Context: []byte("ctx")}
+		Expect(pool.Status().Update(ctx, na)).To(Succeed())
+		return na
+	}
+
+	hostOf := func(name string) string {
+		inst := &runtimev1alpha1.MachineInstance{}
+		if err := pool.Get(ctx, key(name), inst); err != nil || inst.Spec.HostRef == nil {
+			return ""
+		}
+		return inst.Spec.HostRef.Name
+	}
+
+	hostScheduledReason := func(name string) string {
+		inst := &runtimev1alpha1.MachineInstance{}
+		if err := pool.Get(ctx, key(name), inst); err != nil {
+			return ""
+		}
+		if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled); c != nil {
+			return c.Reason
+		}
+		return ""
+	}
+
+	BeforeEach(func() {
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "hostsched-"}}
+		Expect(pool.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(pool.Delete, ctx, ns)
+	})
+
+	It("binds an instance to a live host that fits and reports HostScheduled", func() {
+		h := newHost("a", "2", "2Gi")
+		renew(h, 0)
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			g.Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, h))
+			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonHostScheduled))
+			g.Expect(c.ObservedGeneration).To(Equal(inst.Generation))
+		}).Should(Succeed())
+	})
+
+	It("waits while a grant copy is missing, not Ready, or of another epoch", func() {
+		h := newHost("a", "2", "2Gi")
+		renew(h, 0)
+		inst := newInstance("web", "1", "1Gi")
+		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty(), "grant copy missing")
+
+		na := newGrant(inst, 2, runtimev1alpha1.GrantPhaseConstrained)
+		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty(), "grant not Ready")
+
+		na.Status.Phase = runtimev1alpha1.GrantPhaseReady
+		Expect(pool.Status().Update(ctx, na)).To(Succeed())
+		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty(), "grant of another epoch")
+
+		By("moving the grant to the instance's epoch")
+		Expect(pool.Get(ctx, key(na.Name), na)).To(Succeed())
+		na.Spec.Epoch = 1
+		Expect(pool.Update(ctx, na)).To(Succeed())
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+	})
+
+	It("reports NoFit and binds once a bound instance is deleted", func() {
+		h := newHost("a", "1", "1Gi")
+		renew(h, 0)
+		first := newInstance("first", "1", "1Gi")
+		newGrant(first, 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("first").Should(Equal(h))
+
+		newGrant(newInstance("second", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostScheduledReason).WithArguments("second").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		Expect(hostOf("second")).To(BeEmpty())
+
+		Expect(pool.Delete(ctx, first)).To(Succeed())
+		Eventually(hostOf).WithArguments("second").Should(Equal(h))
+	})
+
+	It("binds a waiting instance once a host is added", func() {
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
+
+		h := newHost("late", "2", "2Gi")
+		renew(h, 0)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+	})
+
+	It("never binds to a host whose Lease is stale", func() {
+		h := newHost("a", "2", "2Gi")
+		renew(h, time.Hour)
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty())
+
+		By("renewing the Lease")
+		renew(h, 0)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+	})
+
+	It("packs instances onto the most allocated host, ties going to the smallest name", func() {
+		a := newHost("a", "4", "4Gi")
+		b := newHost("b", "4", "4Gi")
+		renew(a, 0)
+		renew(b, 0)
+
+		newGrant(newInstance("first", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("first").Should(Equal(a), "equally empty hosts: the smallest name")
+
+		newGrant(newInstance("second", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("second").Should(Equal(a), "the most allocated host that fits")
+		Expect(b).NotTo(BeEmpty())
+	})
+})
