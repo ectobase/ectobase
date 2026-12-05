@@ -1,0 +1,100 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package ectobase.eri.core.v1alpha1;
+
+// GrantMode is how a holder holds its subject.
+enum GrantMode {
+  GRANT_MODE_UNSPECIFIED = 0;
+  // GRANT_MODE_ACTIVE: the holder runs the subject.
+  GRANT_MODE_ACTIVE = 1;
+  // GRANT_MODE_MIGRATION_TARGET: the holder receives a live migration and
+  // coexists with the active holder until promoted.
+  GRANT_MODE_MIGRATION_TARGET = 2;
+}
+
+// NetworkSubject is what network grants realize across epochs: one interface of one Machine.
+message NetworkSubject {
+  string machine_id = 1;
+  string interface = 2;
+}
+
+// DeviceKind is a kind of network device a node agent can hand a hypervisor.
+enum DeviceKind {
+  DEVICE_KIND_UNSPECIFIED = 0;
+  DEVICE_KIND_TAP = 1;
+  DEVICE_KIND_VHOST_USER = 2;
+  DEVICE_KIND_VF = 3;
+  DEVICE_KIND_VDPA = 4;
+  DEVICE_KIND_MACVTAP = 5;
+}
+
+// NetworkDevice is a concrete host device backing a VM interface.
+message NetworkDevice {
+  oneof kind {
+    TapDevice tap = 1;
+    VhostUserDevice vhost_user = 2;
+    PCIDevice vf = 3;
+    VDPADevice vdpa = 4;
+    MacvtapDevice macvtap = 5;
+  }
+}
+
+message TapDevice {
+  string name = 1;
+  uint32 queues = 2;
+}
+
+message VhostUserDevice {
+  string socket_path = 1;
+}
+
+message PCIDevice {
+  // address is a PCI address, e.g. "0000:3b:00.2".
+  string address = 1;
+}
+
+message VDPADevice {
+  string path = 1;
+}
+
+message MacvtapDevice {
+  string name = 1;
+}
+
+// VolumeConnection tells a host how to reach a published volume.
+message VolumeConnection {
+  // driver names the access method, e.g. "ceph-rbd" or "nvme-of".
+  string driver = 1;
+  // handle identifies the volume to the driver.
+  string handle = 2;
+  map<string, string> attributes = 3;
+  // credential is the per-attachment credential.
+  bytes credential = 4;
+}
+
+// AtRestKey identifies a volume's wrapped data-encryption key.
+message AtRestKey {
+  string kms_class = 1;
+  string key_id = 2;
+  string key_version = 3;
+  bytes wrapped_key = 4;
+}
+
+// VolumeDevice is a concrete way for a hypervisor to reach a volume.
+message VolumeDevice {
+  oneof kind {
+    string block_path = 1;
+    string vhost_user_blk_socket = 2;
+    // connection is consumed natively by the hypervisor (e.g. rbd).
+    VolumeConnection connection = 3;
+    EmptyDisk empty_disk = 4;
+  }
+}
+
+// EmptyDisk is host-local scratch space that lives as long as the machine.
+message EmptyDisk {
+  int64 size_bytes = 1;
+}

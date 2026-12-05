@@ -1,0 +1,30 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package ectobase.eri.identity.v1alpha1;
+
+// Identity is served by every ERI endpoint.
+service Identity {
+  rpc GetInfo(GetInfoRequest) returns (GetInfoResponse);
+  rpc Probe(ProbeRequest) returns (ProbeResponse);
+}
+
+message GetInfoRequest {}
+
+message GetInfoResponse {
+  // provider names the implementation, e.g. "cloud-hypervisor.ectobase.dev".
+  string provider = 1;
+  string version = 2;
+  // services lists the fully-qualified ERI services served on this endpoint.
+  repeated string services = 3;
+  // capabilities are provider-defined.
+  map<string, string> capabilities = 4;
+}
+
+message ProbeRequest {}
+
+message ProbeResponse {
+  bool ready = 1;
+}

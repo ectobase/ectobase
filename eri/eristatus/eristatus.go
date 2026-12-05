@@ -1,0 +1,69 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package eristatus builds and inspects ERI errors: gRPC statuses carrying a
+// google.rpc.ErrorInfo in the ERI domain. Callers branch on Reason, never on
+// message text.
+package eristatus
+
+import (
+	"fmt"
+
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// Domain is the ErrorInfo domain of ERI errors.
+const Domain = "eri.ectobase.dev"
+
+// ERI error reasons.
+const (
+	ReasonStaleEpoch   = "STALE_EPOCH"
+	ReasonFenced       = "FENCED"
+	ReasonConflict     = "CONFLICT"
+	ReasonModeConflict = "MODE_CONFLICT"
+)
+
+// New returns a gRPC error with code and an ERI ErrorInfo carrying reason.
+func New(code codes.Code, reason, format string, args ...any) error {
+	st := status.New(code, fmt.Sprintf(format, args...))
+	if withInfo, err := st.WithDetails(&errdetails.ErrorInfo{Domain: Domain, Reason: reason}); err == nil {
+		st = withInfo
+	}
+	return st.Err()
+}
+
+// StaleEpoch rejects a request whose epoch is below the subject's active epoch.
+func StaleEpoch(format string, args ...any) error {
+	return New(codes.FailedPrecondition, ReasonStaleEpoch, format, args...)
+}
+
+// Fenced rejects a request whose epoch is at or below the subject's fence.
+func Fenced(format string, args ...any) error {
+	return New(codes.FailedPrecondition, ReasonFenced, format, args...)
+}
+
+// Conflict rejects a request that contradicts an existing holder.
+func Conflict(format string, args ...any) error {
+	return New(codes.AlreadyExists, ReasonConflict, format, args...)
+}
+
+// ModeConflict rejects a request whose grant mode is not allowed in the subject's state.
+func ModeConflict(format string, args ...any) error {
+	return New(codes.FailedPrecondition, ReasonModeConflict, format, args...)
+}
+
+// Reason returns the ERI reason err carries, or "" if it carries none.
+func Reason(err error) string {
+	st, ok := status.FromError(err)
+	if !ok {
+		return ""
+	}
+	for _, d := range st.Details() {
+		if info, ok := d.(*errdetails.ErrorInfo); ok && info.Domain == Domain {
+			return info.Reason
+		}
+	}
+	return ""
+}

@@ -6,8 +6,9 @@ ENVTEST_K8S_VERSION ?= 1.33.0
 all: build ## Build all packages (run `make generate` separately after changing API types)
 
 .PHONY: generate
-generate: ## Run code generation (deepcopy/conversion/defaults/openapi)
+generate: ## Run code generation (deepcopy/conversion/defaults/openapi, then ERI protos)
 	./hack/update-codegen.sh
+	buf generate
 
 .PHONY: build
 build: ## Build all packages
@@ -22,8 +23,13 @@ vet: ## Run go vet
 	$(GO) vet ./...
 
 .PHONY: lint
-lint: ## Run golangci-lint
+lint: ## Run buf lint and golangci-lint
+	buf lint
 	golangci-lint run ./...
+
+.PHONY: proto-breaking
+proto-breaking: ## Check the ERI protos for breaking changes against main
+	buf breaking --against '.git#branch=main'
 
 .PHONY: tidy
 tidy: ## Tidy go modules
