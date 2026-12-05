@@ -1,0 +1,284 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package scheduler
+
+import (
+	"context"
+	"fmt"
+	"sync"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+)
+
+// FieldManager is the server-side-apply field manager of the scheduler.
+const FieldManager = "ectobase-scheduler"
+
+// Reconciler places MachineInstances on MachinePools. It runs a single
+// worker, so two placements never race for the same pool's last slot.
+type Reconciler struct {
+	client.Client
+
+	mu      sync.Mutex
+	assumed map[types.UID]assumption
+}
+
+// assumption is a placement the scheduler made that its cache may not show yet.
+type assumption struct {
+	pool, class string
+}
+
+// grant is the part of a NetworkAttachment or VolumeAttachment the scheduler needs.
+type grant struct {
+	name     string
+	network  bool
+	poolRef  *runtimev1alpha1.LocalObjectReference
+	topology []metav1.LabelSelector
+}
+
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	inst := &runtimev1alpha1.MachineInstance{}
+	if err := r.Get(ctx, req.NamespacedName, inst); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !inst.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+
+	grants, ready, err := r.grants(ctx, inst)
+	if err != nil || !ready {
+		// Grant status changes re-enqueue the instance.
+		return ctrl.Result{}, err
+	}
+
+	if inst.Spec.PoolRef != nil {
+		// Placement is sticky; grants added after placement follow the instance.
+		var unplaced []grant
+		for _, g := range grants {
+			if g.poolRef == nil {
+				unplaced = append(unplaced, g)
+			}
+		}
+		return ctrl.Result{}, r.place(ctx, inst.Namespace, unplaced, inst.Spec.PoolRef.Name)
+	}
+
+	topologies := make([][]metav1.LabelSelector, 0, len(grants))
+	for _, g := range grants {
+		topologies = append(topologies, g.topology)
+	}
+	request, err := BuildRequest(inst, topologies)
+	if err != nil {
+		return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonUnschedulable, err.Error())
+	}
+
+	pools := &computev1alpha1.MachinePoolList{}
+	if err := r.List(ctx, pools); err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing pools: %w", err)
+	}
+	placed, err := r.placed(ctx, request.Class)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	candidates, rejections := Feasible(request, pools.Items, placed)
+	choice, ok := Choose(candidates)
+	if !ok {
+		// Pool changes re-enqueue unplaced instances.
+		return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonUnschedulable, rejections.String())
+	}
+
+	// Grants first; the instance's poolRef is the commit point.
+	if err := r.place(ctx, inst.Namespace, grants, choice.Pool); err != nil {
+		return ctrl.Result{}, err
+	}
+	placement := runtimeac.MachineInstance(inst.Name, inst.Namespace).
+		WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(choice.Pool)))
+	if err := r.Apply(ctx, placement, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return ctrl.Result{}, fmt.Errorf("placing instance: %w", err)
+	}
+	r.assume(inst.UID, choice.Pool, request.Class)
+
+	return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
+		fmt.Sprintf("placed on pool %s", choice.Pool))
+}
+
+// grants loads the instance's grants. ready is false while any of them is
+// missing or not yet Constrained by its provider.
+func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) ([]grant, bool, error) {
+	var grants []grant
+	for _, iface := range inst.Spec.Interfaces {
+		na := &runtimev1alpha1.NetworkAttachment{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: iface.AttachmentName}, na); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil, false, nil
+			}
+			return nil, false, err
+		}
+		if na.Status.Phase != runtimev1alpha1.GrantPhaseConstrained {
+			return nil, false, nil
+		}
+		grants = append(grants, grant{name: na.Name, network: true, poolRef: na.Spec.PoolRef, topology: na.Status.AllowedTopology})
+	}
+	for _, vol := range inst.Spec.Volumes {
+		if vol.AttachmentName == "" {
+			continue
+		}
+		va := &runtimev1alpha1.VolumeAttachment{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: vol.AttachmentName}, va); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil, false, nil
+			}
+			return nil, false, err
+		}
+		if va.Status.Phase != runtimev1alpha1.GrantPhaseConstrained {
+			return nil, false, nil
+		}
+		grants = append(grants, grant{name: va.Name, poolRef: va.Spec.PoolRef, topology: va.Status.AllowedTopology})
+	}
+	return grants, true, nil
+}
+
+// place sets poolRef on the given grants.
+func (r *Reconciler) place(ctx context.Context, namespace string, grants []grant, pool string) error {
+	ref := runtimeac.LocalObjectReference().WithName(pool)
+	for _, g := range grants {
+		var obj runtime.ApplyConfiguration
+		if g.network {
+			obj = runtimeac.NetworkAttachment(g.name, namespace).
+				WithSpec(runtimeac.NetworkAttachmentSpec().WithPoolRef(ref))
+		} else {
+			obj = runtimeac.VolumeAttachment(g.name, namespace).
+				WithSpec(runtimeac.VolumeAttachmentSpec().WithPoolRef(ref))
+		}
+		if err := r.Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+			return fmt.Errorf("placing grant %s: %w", g.name, err)
+		}
+	}
+	return nil
+}
+
+// placed counts, per pool, the instances of class central has placed there:
+// those the cache shows with a poolRef, plus assumed placements the cache has
+// not caught up with yet.
+func (r *Reconciler) placed(ctx context.Context, class string) (map[string]int64, error) {
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, instances); err != nil {
+		return nil, fmt.Errorf("listing instances: %w", err)
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	counts := map[string]int64{}
+	present := map[types.UID]bool{}
+	for i := range instances.Items {
+		inst := &instances.Items[i]
+		present[inst.UID] = true
+		if inst.Spec.PoolRef == nil {
+			continue
+		}
+		delete(r.assumed, inst.UID) // the cache has caught up
+		if inst.Spec.Class.Name == class {
+			counts[inst.Spec.PoolRef.Name]++
+		}
+	}
+	for uid, a := range r.assumed {
+		if !present[uid] {
+			delete(r.assumed, uid) // the instance is gone
+			continue
+		}
+		if a.class == class {
+			counts[a.pool]++
+		}
+	}
+	return counts, nil
+}
+
+func (r *Reconciler) assume(uid types.UID, pool, class string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.assumed == nil {
+		r.assumed = map[types.UID]assumption{}
+	}
+	r.assumed[uid] = assumption{pool: pool, class: class}
+}
+
+// setScheduled applies the Scheduled condition. It writes nothing when the
+// condition is unchanged, and keeps lastTransitionTime unless the status
+// flips, so repeated reconciles don't churn the object.
+func (r *Reconciler) setScheduled(ctx context.Context, inst *runtimev1alpha1.MachineInstance, status metav1.ConditionStatus, reason, message string) error {
+	transition := metav1.Now()
+	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled); c != nil && c.Status == status {
+		if c.Reason == reason && c.Message == message {
+			return nil
+		}
+		transition = c.LastTransitionTime
+	}
+	condition := metav1ac.Condition().
+		WithType(runtimev1alpha1.ConditionScheduled).
+		WithStatus(status).
+		WithReason(reason).
+		WithMessage(message).
+		WithObservedGeneration(inst.Generation).
+		WithLastTransitionTime(transition)
+	obj := runtimeac.MachineInstance(inst.Name, inst.Namespace).
+		WithStatus(runtimeac.MachineInstanceStatus().WithConditions(condition))
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return fmt.Errorf("setting %s condition: %w", runtimev1alpha1.ConditionScheduled, err)
+	}
+	return nil
+}
+
+// SetupWithManager registers the scheduler with a single worker.
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	grantToInstance := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+		var instance string
+		switch g := obj.(type) {
+		case *runtimev1alpha1.NetworkAttachment:
+			instance = g.Spec.InstanceName
+		case *runtimev1alpha1.VolumeAttachment:
+			instance = g.Spec.InstanceName
+		}
+		if instance == "" {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: instance}}}
+	})
+
+	// Any pool change (labels, capacity) may make unplaced instances schedulable.
+	poolToUnplaced := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+		instances := &runtimev1alpha1.MachineInstanceList{}
+		if err := r.List(ctx, instances); err != nil {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for i := range instances.Items {
+			if instances.Items[i].Spec.PoolRef == nil {
+				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&instances.Items[i])})
+			}
+		}
+		return reqs
+	})
+
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("scheduler").
+		For(&runtimev1alpha1.MachineInstance{}).
+		Watches(&runtimev1alpha1.NetworkAttachment{}, grantToInstance).
+		Watches(&runtimev1alpha1.VolumeAttachment{}, grantToInstance).
+		Watches(&computev1alpha1.MachinePool{}, poolToUnplaced).
+		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
+		Complete(r)
+}

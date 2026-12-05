@@ -1,0 +1,202 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package scheduler_test
+
+import (
+	"context"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/fakes"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("scheduler", func() {
+	ctx := context.Background()
+	var ns *corev1.Namespace
+
+	key := func(name string) client.ObjectKey {
+		return client.ObjectKey{Namespace: ns.Name, Name: name}
+	}
+
+	// poolName scopes cluster-scoped pools to this spec's namespace.
+	poolName := func(name string) string { return ns.Name + "-" + name }
+
+	// report sets the pool's capacity for class "small", as the pool would.
+	report := func(name string, allocatable, allocated int64) {
+		status := computeac.MachinePool(poolName(name)).WithStatus(computeac.MachinePoolStatus().WithClasses(
+			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(allocated)))
+		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())
+	}
+
+	// newPool creates a pool labeled for this spec (plus extra labels) and reports its capacity.
+	newPool := func(name string, extra map[string]string, allocatable, allocated int64) {
+		lbls := map[string]string{"test": ns.Name}
+		for k, v := range extra {
+			lbls[k] = v
+		}
+		p := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: poolName(name), Labels: lbls}}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, p)
+		report(name, allocatable, allocated)
+	}
+
+	// newMachine creates a Machine of class "small", restricted to this spec's pools,
+	// with a root volume and the given interfaces.
+	newMachine := func(name string, interfaces ...string) *computev1alpha1.Machine {
+		m := &computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			Spec: computev1alpha1.MachineSpec{
+				MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "small"},
+				MachinePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
+				Volumes: []computev1alpha1.MachineVolume{
+					{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: name + "-root"}},
+				},
+			},
+		}
+		for _, i := range interfaces {
+			m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{
+				Name: i, Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"},
+			})
+		}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		return m
+	}
+
+	instancePool := func(instance string) string {
+		inst := &runtimev1alpha1.MachineInstance{}
+		if err := k8sClient.Get(ctx, key(instance), inst); err != nil || inst.Spec.PoolRef == nil {
+			return ""
+		}
+		return inst.Spec.PoolRef.Name
+	}
+
+	networkPool := func(grant string) string {
+		na := &runtimev1alpha1.NetworkAttachment{}
+		if err := k8sClient.Get(ctx, key(grant), na); err != nil || na.Spec.PoolRef == nil {
+			return ""
+		}
+		return na.Spec.PoolRef.Name
+	}
+
+	volumePool := func(grant string) string {
+		va := &runtimev1alpha1.VolumeAttachment{}
+		if err := k8sClient.Get(ctx, key(grant), va); err != nil || va.Spec.PoolRef == nil {
+			return ""
+		}
+		return va.Spec.PoolRef.Name
+	}
+
+	scheduledReason := func(instance string) string {
+		inst := &runtimev1alpha1.MachineInstance{}
+		if err := k8sClient.Get(ctx, key(instance), inst); err != nil {
+			return ""
+		}
+		if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled); c != nil {
+			return c.Reason
+		}
+		return ""
+	}
+
+	BeforeEach(func() {
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "scheduler-"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, ns)
+
+		class := &computev1alpha1.MachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "small"},
+			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("1"),
+				corev1.ResourceMemory: resource.MustParse("1Gi"),
+			}},
+		}
+		if err := k8sClient.Create(ctx, class); err != nil && !apierrors.IsAlreadyExists(err) {
+			Expect(err).NotTo(HaveOccurred())
+		}
+	})
+
+	It("places an instance and all its grants on a pool", func() {
+		newPool("a", nil, 5, 0)
+		newMachine("web", "eth0")
+
+		Eventually(instancePool).WithArguments("web.e1").Should(Equal(poolName("a")))
+		Eventually(networkPool).WithArguments("web.e1.eth0").Should(Equal(poolName("a")))
+		Eventually(volumePool).WithArguments("web.e1.root").Should(Equal(poolName("a")))
+		Eventually(scheduledReason).WithArguments("web.e1").Should(Equal(runtimev1alpha1.ReasonScheduled))
+	})
+
+	It("respects the topology a provider allows for a grant", func() {
+		newPool("roomy", map[string]string{"zone": "1"}, 10, 0)
+		newPool("tight", map[string]string{"zone": "2"}, 1, 0)
+		provider.SetTopology(key("web.e1.eth0"), metav1.LabelSelector{MatchLabels: map[string]string{"zone": "2"}})
+		newMachine("web", "eth0")
+
+		Eventually(instancePool).WithArguments("web.e1").Should(Equal(poolName("tight")))
+	})
+
+	It("does not overbook a pool and places once the pool reports room", func() {
+		newPool("a", nil, 1, 0)
+		newMachine("one", "eth0")
+		Eventually(instancePool).WithArguments("one.e1").Should(Equal(poolName("a")))
+
+		newMachine("two", "eth0")
+		Eventually(scheduledReason).WithArguments("two.e1").Should(Equal(runtimev1alpha1.ReasonUnschedulable))
+		Consistently(instancePool).WithArguments("two.e1").WithTimeout(2 * time.Second).Should(BeEmpty())
+
+		By("the pool accounting for the first instance and reporting room for one more")
+		report("a", 1, 1)
+		Eventually(instancePool).WithArguments("two.e1").Should(Equal(poolName("a")))
+	})
+
+	It("waits until every grant is constrained", func() {
+		provider.Hold(key("web.e1.eth0"))
+		newPool("a", nil, 5, 0)
+		newMachine("web", "eth0")
+
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
+		Consistently(instancePool).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(BeEmpty())
+
+		By("the provider constraining the held grant")
+		constrained := runtimeac.NetworkAttachment("web.e1.eth0", ns.Name).
+			WithStatus(runtimeac.NetworkAttachmentStatus().WithPhase(runtimev1alpha1.GrantPhaseConstrained))
+		Expect(k8sClient.Status().Apply(ctx, constrained, client.FieldOwner(fakes.ProviderFieldManager), client.ForceOwnership)).To(Succeed())
+		Eventually(instancePool).WithArguments("web.e1").Should(Equal(poolName("a")))
+	})
+
+	It("keeps a placement sticky and places later interfaces on the same pool", func() {
+		newPool("a", nil, 5, 0)
+		m := newMachine("web", "eth0")
+		Eventually(instancePool).WithArguments("web.e1").Should(Equal(poolName("a")))
+
+		By("adding a roomier pool and an interface")
+		newPool("b", nil, 50, 0)
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{
+				Name: "eth1", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"},
+			})
+			g.Expect(k8sClient.Update(ctx, m)).To(Succeed())
+		}).Should(Succeed())
+
+		Eventually(networkPool).WithArguments("web.e1.eth1").Should(Equal(poolName("a")))
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			g.Expect(inst.Spec.Interfaces).To(HaveLen(2), "the instance controller re-applied the spec")
+		}).Should(Succeed())
+		Consistently(instancePool).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(Equal(poolName("a")))
+	})
+})
