@@ -111,6 +111,17 @@ var _ = Describe("scheduler", func() {
 		return ""
 	}
 
+	// scheduledObservedCurrent reports whether the Scheduled condition's
+	// ObservedGeneration matches the instance's current Generation.
+	scheduledObservedCurrent := func(instance string) bool {
+		inst := &runtimev1alpha1.MachineInstance{}
+		if err := k8sClient.Get(ctx, key(instance), inst); err != nil {
+			return false
+		}
+		c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled)
+		return c != nil && c.ObservedGeneration == inst.Generation
+	}
+
 	BeforeEach(func() {
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "scheduler-"}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
@@ -136,6 +147,8 @@ var _ = Describe("scheduler", func() {
 		Eventually(networkPool).WithArguments("web.e1.eth0").Should(Equal(poolName("a")))
 		Eventually(volumePool).WithArguments("web.e1.root").Should(Equal(poolName("a")))
 		Eventually(scheduledReason).WithArguments("web.e1").Should(Equal(runtimev1alpha1.ReasonScheduled))
+		Eventually(scheduledObservedCurrent).WithArguments("web.e1").Should(BeTrue(),
+			"the Scheduled condition's ObservedGeneration should catch up to the generation the poolRef apply bumped")
 	})
 
 	It("respects the topology a provider allows for a grant", func() {
@@ -219,5 +232,7 @@ var _ = Describe("scheduler", func() {
 			g.Expect(inst.Spec.Interfaces).To(HaveLen(2), "the instance controller re-applied the spec")
 		}).Should(Succeed())
 		Consistently(instancePool).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(Equal(poolName("a")))
+		Eventually(scheduledObservedCurrent).WithArguments("web.e1").Should(BeTrue(),
+			"the Scheduled condition should be re-stamped after the instance controller's later spec change bumped the generation again")
 	})
 })

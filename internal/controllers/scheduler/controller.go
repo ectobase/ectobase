@@ -127,6 +127,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	r.assume(inst.UID, choice.Pool, request.Class)
 
+	// The apply above bumps metadata.generation; take the generation the
+	// apiserver actually assigned from its response instead of the one on
+	// the pre-placement inst, so setScheduled stamps a current
+	// ObservedGeneration rather than one that is already a generation stale.
+	if placement.Generation != nil {
+		inst.Generation = *placement.Generation
+	}
+
 	return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
 		fmt.Sprintf("placed on pool %s", choice.Pool))
 }
@@ -245,10 +253,24 @@ func (r *Reconciler) placement(inst *runtimev1alpha1.MachineInstance) (string, b
 	return a.pool, ok
 }
 
-// ignoreGone drops the errors of an apply whose object was deleted, or deleted
-// and recreated, after the scheduler read it. Every apply carries the UID it
-// read, so the apiserver rejects it instead of creating an orphan; there is
+// ignoreGone drops the errors of an apply whose object was deleted after the
+// scheduler read it. Every apply carries the UID it read as a precondition,
+// so the apiserver rejects it instead of creating an orphan: applying to a
+// deleted object comes back 409 Conflict ("uid mismatch … no existing object
+// was found"), which ignoreGone treats as gone, correctly, since there is
 // nothing left to do for that object.
+//
+// Applying to a live object that was deleted and recreated after the
+// scheduler read it is a different error: the old UID is now immutable on a
+// different object, so the apiserver returns 422 Invalid
+// ("metadata.uid: field is immutable"), which ignoreGone does NOT swallow.
+// The reconcile errors and backs off until the cache catches up with the
+// recreated object, which then gets scheduled fresh.
+//
+// Status applies carry no such precondition (apiserver-kit's status
+// strategy does not enforce it against a recreated object), so a stale
+// Unschedulable condition can land once on a recreated instance; the next
+// reconcile corrects it.
 func ignoreGone(err error) error {
 	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
 		return nil
@@ -257,12 +279,13 @@ func ignoreGone(err error) error {
 }
 
 // setScheduled applies the Scheduled condition. It writes nothing when the
-// condition is unchanged, and keeps lastTransitionTime unless the status
-// flips, so repeated reconciles don't churn the object.
+// condition, including its ObservedGeneration, is unchanged, and keeps
+// lastTransitionTime unless the status flips, so repeated reconciles of an
+// unchanged placed instance don't churn the object.
 func (r *Reconciler) setScheduled(ctx context.Context, inst *runtimev1alpha1.MachineInstance, status metav1.ConditionStatus, reason, message string) error {
 	transition := metav1.Now()
 	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled); c != nil && c.Status == status {
-		if c.Reason == reason && c.Message == message {
+		if c.Reason == reason && c.Message == message && c.ObservedGeneration == inst.Generation {
 			return nil
 		}
 		transition = c.LastTransitionTime
