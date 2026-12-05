@@ -1,0 +1,28 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main_test
+
+import (
+	"k8s.io/apimachinery/pkg/api/meta"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("--groups=runtime", Ordered, func() {
+	It("serves the runtime group and not the compute group", func(ctx SpecContext) {
+		pool, _ := testenv.StartPool(testenv.Scheme())
+
+		Expect(pool.List(ctx, &runtimev1alpha1.MachineInstanceList{})).To(Succeed())
+
+		err := pool.List(ctx, &computev1alpha1.MachineList{})
+		Expect(err).To(HaveOccurred())
+		Expect(meta.IsNoMatchError(err) || apierrors.IsNotFound(err)).To(BeTrue(), "expected compute to be unserved, got %v", err)
+	})
+})

@@ -7,6 +7,7 @@ package testenv
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"time"
@@ -38,15 +39,33 @@ func Scheme() *runtime.Scheme {
 	return s
 }
 
-// Start boots the aggregated apiserver, waits until its API groups are served,
-// and registers its shutdown with Ginkgo.
+// Start boots central's aggregated apiserver (all API groups), waits until its
+// API groups are served, and registers its shutdown with Ginkgo.
 func Start(scheme *runtime.Scheme) (client.Client, *rest.Config) {
+	return start(scheme, filepath.Join(repoRoot(), "config", "apiservice"), nil)
+}
+
+// StartPool boots a pool cluster's apiserver: the same binary run with
+// --groups=runtime, serving only runtime.ectobase.dev.
+func StartPool(scheme *runtime.Scheme) (client.Client, *rest.Config) {
+	dir := ginkgo.GinkgoT().TempDir()
+	const runtimeAPIService = "v1alpha1.runtime.ectobase.dev.yaml"
+	raw, err := os.ReadFile(filepath.Join(repoRoot(), "config", "apiservice", runtimeAPIService))
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	gomega.Expect(os.WriteFile(filepath.Join(dir, runtimeAPIService), raw, 0o600)).To(gomega.Succeed())
+	return start(scheme, dir, envtest.ProcessArgs{"groups": {"runtime"}})
+}
+
+func start(scheme *runtime.Scheme, apiServiceDir string, args envtest.ProcessArgs) (client.Client, *rest.Config) {
 	env, err := envtest.NewEnvironment(
 		"github.com/ectobase/ectobase/cmd/ectobase-apiserver",
 		[]string{},
-		[]string{filepath.Join(repoRoot(), "config", "apiservice")},
+		[]string{apiServiceDir},
 	)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	if args != nil {
+		env.SetAPIServerExtraArgs(args)
+	}
 	c, err := env.Start(scheme, ginkgo.GinkgoWriter)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	ginkgo.DeferCleanup(env.Stop)

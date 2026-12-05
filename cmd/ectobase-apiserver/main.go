@@ -4,6 +4,8 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"os"
 
 	"github.com/spf13/pflag"
@@ -43,12 +45,30 @@ func init() {
 }
 
 func main() {
-	code := apiserver.NewBuilder(scheme).
+	groups, err := servedGroups(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+
+	b := apiserver.NewBuilder(scheme).
 		WithComponentName(componentName).
-		WithOpenAPIDefinitions(componentName, "v0.1.0", openapi.GetOpenAPIDefinitions).
-		With(apiserver.Resource(&compute.Machine{}, computev1alpha1.SchemeGroupVersion)).
-		With(apiserver.Resource(&compute.MachineClass{}, computev1alpha1.SchemeGroupVersion)).
-		With(apiserver.Resource(&compute.MachinePool{}, computev1alpha1.SchemeGroupVersion)).
+		WithOpenAPIDefinitions(componentName, "v0.1.0", openapi.GetOpenAPIDefinitions)
+
+	switch groups {
+	case "all":
+		b = b.
+			With(apiserver.Resource(&compute.Machine{}, computev1alpha1.SchemeGroupVersion)).
+			With(apiserver.Resource(&compute.MachineClass{}, computev1alpha1.SchemeGroupVersion)).
+			With(apiserver.Resource(&compute.MachinePool{}, computev1alpha1.SchemeGroupVersion))
+	case "runtime":
+		// A pool cluster serves only the runtime group.
+	default:
+		fmt.Fprintf(os.Stderr, "invalid --groups %q: must be \"all\" or \"runtime\"\n", groups)
+		os.Exit(2)
+	}
+
+	code := b.
 		With(apiserver.Resource(&runtimeapi.MachineInstance{}, runtimev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&runtimeapi.NetworkAttachment{}, runtimev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&runtimeapi.VolumeAttachment{}, runtimev1alpha1.SchemeGroupVersion)).
@@ -62,7 +82,21 @@ func main() {
 		// ready. Disable them explicitly.
 		WithFlags(func(fs *pflag.FlagSet) {
 			_ = fs.Set("disable-admission-plugins", "MutatingAdmissionPolicy,ValidatingAdmissionPolicy")
+			fs.String("groups", groups, `API groups to serve: "all" (central) or "runtime" (pool cluster).`)
 		}).
 		Execute()
 	os.Exit(code)
+}
+
+// servedGroups reads --groups ahead of the apiserver's own flag parsing:
+// which resources to install must be known when the builder is assembled.
+func servedGroups(args []string) (string, error) {
+	fs := pflag.NewFlagSet("groups", pflag.ContinueOnError)
+	fs.ParseErrorsAllowlist.UnknownFlags = true
+	fs.SetOutput(io.Discard)
+	groups := fs.String("groups", "all", "")
+	if err := fs.Parse(args); err != nil {
+		return "", fmt.Errorf("parsing --groups: %w", err)
+	}
+	return *groups, nil
 }
