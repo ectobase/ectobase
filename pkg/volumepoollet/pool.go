@@ -37,9 +37,11 @@ const poolRetry = time.Second
 //   - writes the whole status by a status update guarded by the pool's
 //     resourceVersion, and only when it changed
 //
-// It is the only writer of the status. An apply could not drop a class
-// nothing names any more, or a reachability label that was removed: this
-// apiserver never removes what a status apply leaves out.
+// It is the only writer of the status, so it replaces the status whole,
+// computed from the pool as read past the cache: the update leaves nothing
+// of an earlier report behind (a class nothing names any more, a
+// reachability label that was removed), and the resourceVersion makes it
+// lose, and retry, a race instead of overwriting a newer report.
 type poolReporter struct {
 	client.Client
 	// reader reads the pool past the cache, which may not hold it yet right
