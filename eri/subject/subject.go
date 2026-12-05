@@ -11,6 +11,18 @@
 // and its tombstones (released holder ids and released target epochs).
 // Losing any of these opens a fencing hole: a restarted provider would admit
 // a stale, fenced or rolled-back holder that it had already turned away.
+//
+// # Releases that overtake their acquire
+//
+// A release names a holder id. When the subject is known (it has state), a
+// release of an id that was never acquired still tombstones that id, so a
+// delete that overtook its own create (DeleteMachine(y@7), then
+// CreateMachine(y@7)) ends in CONFLICT instead of resurrecting the holder.
+// When the subject is unknown, the release creates no state (ERI spec §7.9),
+// so a reordered acquire on a subject with no earlier history still succeeds.
+// This residual gap is accepted: the resurrected holder is an orphan that any
+// newer epoch supersedes, and the caller must reconcile it away (e.g. a
+// poollet diffing the host's observed state against its grants).
 package subject
 
 import (
@@ -283,6 +295,11 @@ func (t *Tracker) Promote(subject string, epoch int64) error {
 // no state. A released holder is tombstoned, and so is the epoch of a
 // released MIGRATION_TARGET (ERI spec §7.5). The active epoch number is kept,
 // so stale callers stay stale.
+//
+// On a known subject, releasing an id that was never acquired tombstones it
+// too, so a release that overtook its own acquire can't be undone by the
+// delayed acquire. On an unknown subject nothing is recorded (§7.9): that
+// reordering stays undetected (see the package doc).
 func (t *Tracker) Release(subject, id string) {
 	t.mustTier()
 	t.mu.Lock()
@@ -291,11 +308,11 @@ func (t *Tracker) Release(subject, id string) {
 	if s == nil {
 		return
 	}
+	s.releasedIDs[id] = struct{}{}
 	if _, ok := s.holders[id]; !ok {
 		return
 	}
 	delete(s.holders, id)
-	s.releasedIDs[id] = struct{}{}
 	if s.activeID == id {
 		s.activeID = ""
 	}

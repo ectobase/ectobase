@@ -661,6 +661,38 @@ func TestTracker(t *testing.T) {
 			},
 			nil,
 		},
+
+		// §7.5/§7.9: a Release that overtakes its own Acquire.
+		{
+			"52: releasing a never-acquired id on a known subject tombstones it",
+			[]step{
+				acquire("s", "a", 1, subject.Active, ok),
+				release("s", "y"),
+				acquire("s", "y", 2, subject.Active, reason(eristatus.ReasonConflict)),
+				acquire("s", "y", 2, subject.MigrationTarget, reason(eristatus.ReasonConflict)),
+				use("s", "a", 1, ok),
+				acquire("s", "b", 2, subject.Active, ok),
+			},
+			nil,
+		},
+		{
+			"53: a subject known only through its fence also tombstones a never-acquired id",
+			[]step{
+				fence("s", 1),
+				release("s", "y"),
+				acquire("s", "y", 2, subject.Active, reason(eristatus.ReasonConflict)),
+			},
+			nil,
+		},
+		{
+			"54: residual gap: on an unknown subject the release leaves no tombstone",
+			[]step{
+				release("u", "y"),
+				subjects(0),
+				acquire("u", "y", 1, subject.Active, ok),
+			},
+			nil,
+		},
 	}
 
 	for _, tt := range tests {
