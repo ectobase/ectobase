@@ -1,0 +1,110 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package poollet
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"strings"
+	"time"
+
+	"google.golang.org/grpc"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/rest"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+const (
+	// DefaultResyncInterval is how often a bound instance's machine is observed.
+	DefaultResyncInterval = 10 * time.Second
+	// DefaultLeaseDuration is how long a Host stays live without a renewal.
+	// The poollet renews every quarter of it.
+	DefaultLeaseDuration = 40 * time.Second
+)
+
+// Options configure one poollet, the agent of one host.
+type Options struct {
+	// HostName names the Host, its Lease, and the runtime.ectobase.dev/host
+	// label value of the instances bound to it.
+	HostName string
+	// Pool is the pool the host belongs to.
+	Pool string
+	// Resources are the cpu and memory the host offers to instances.
+	Resources corev1.ResourceList
+	// Labels are the host's topology labels; the pool label is added.
+	Labels map[string]string
+	// Config reaches the pool cluster.
+	Config *rest.Config
+	// MachineRuntime is the host's MachineRuntime endpoint, which also serves
+	// Identity. Required.
+	MachineRuntime grpc.ClientConnInterface
+	// NetworkNode is the host's NetworkNode endpoint, which also serves
+	// Identity. Required once an instance has interfaces.
+	NetworkNode grpc.ClientConnInterface
+	// ResyncInterval is how often a bound instance's machine is observed
+	// (the ERI has no watch). Default DefaultResyncInterval.
+	ResyncInterval time.Duration
+	// LeaseDuration is the Host's Lease duration. Default DefaultLeaseDuration.
+	LeaseDuration time.Duration
+	// LeaseNamespace holds the Host's Lease. Default
+	// runtimev1alpha1.DefaultHostLeaseNamespace.
+	LeaseNamespace string
+	// MetricsBindAddress is where the poollet serves metrics; "0" or empty
+	// disables them.
+	MetricsBindAddress string
+}
+
+// complete validates o and fills in its defaults.
+func (o *Options) complete() error {
+	var missing []string
+	if o.HostName == "" {
+		missing = append(missing, "HostName")
+	}
+	if o.Pool == "" {
+		missing = append(missing, "Pool")
+	}
+	if o.Config == nil {
+		missing = append(missing, "Config")
+	}
+	if o.MachineRuntime == nil {
+		missing = append(missing, "MachineRuntime")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("poollet options: %s required", strings.Join(missing, ", "))
+	}
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		if q, ok := o.Resources[name]; !ok || q.Sign() <= 0 {
+			return fmt.Errorf("poollet options: Resources needs a positive %s", name)
+		}
+	}
+	if o.ResyncInterval == 0 {
+		o.ResyncInterval = DefaultResyncInterval
+	}
+	if o.LeaseDuration == 0 {
+		o.LeaseDuration = DefaultLeaseDuration
+	}
+	if o.LeaseDuration < time.Second {
+		return errors.New("poollet options: LeaseDuration must be at least a second")
+	}
+	if o.LeaseNamespace == "" {
+		o.LeaseNamespace = runtimev1alpha1.DefaultHostLeaseNamespace
+	}
+	if o.MetricsBindAddress == "" {
+		o.MetricsBindAddress = "0"
+	}
+	return nil
+}
+
+// hostLabels are the Host's labels: the topology labels plus the pool label,
+// which wins over a topology label of the same key.
+func (o *Options) hostLabels() map[string]string {
+	labels := maps.Clone(o.Labels)
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[runtimev1alpha1.LabelPool] = o.Pool
+	return labels
+}

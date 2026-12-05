@@ -1,0 +1,165 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package poollet
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+)
+
+// endpoints is what the heartbeat last learned about the host's ERI endpoints.
+type endpoints struct {
+	mu          sync.RWMutex
+	ready       bool
+	deviceKinds []corev1alpha1.DeviceKind
+}
+
+func (e *endpoints) set(ready bool, kinds []corev1alpha1.DeviceKind) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.ready, e.deviceKinds = ready, kinds
+}
+
+// Ready reports whether the last check passed and the Host was registered.
+func (e *endpoints) Ready() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.ready
+}
+
+// DeviceKinds are the device kinds the MachineRuntime consumes.
+func (e *endpoints) DeviceKinds() []corev1alpha1.DeviceKind {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return slices.Clone(e.deviceKinds)
+}
+
+// heartbeat registers the Host and keeps it current. Every beat (a quarter of
+// the Lease duration) it:
+//   - checks every endpoint
+//   - applies the Host and its Ready condition
+//   - renews the Lease, but only while the endpoints are usable
+//
+// A host whose endpoints fail therefore goes stale, and the host scheduler
+// stops binding instances to it.
+type heartbeat struct {
+	client client.Client
+	opts   Options
+	eps    *endpoints
+
+	// readyStatus is the Host's Ready status, and readySince when it took it.
+	readyStatus metav1.ConditionStatus
+	readySince  metav1.Time
+}
+
+// Start beats until ctx is done.
+func (h *heartbeat) Start(ctx context.Context) error {
+	ticker := time.NewTicker(h.opts.LeaseDuration / 4)
+	defer ticker.Stop()
+	for {
+		h.beat(ctx)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// NeedLeaderElection is false: every poollet heartbeats its own host.
+func (h *heartbeat) NeedLeaderElection() bool { return false }
+
+func (h *heartbeat) beat(ctx context.Context) {
+	log := ctrl.LoggerFrom(ctx).WithName("heartbeat").WithValues("host", h.opts.HostName)
+	kinds, checkErr := h.check(ctx)
+	if err := h.applyHost(ctx, HostReady(checkErr)); err != nil {
+		h.eps.set(false, nil)
+		log.Error(err, "registering the host")
+		return
+	}
+	h.eps.set(checkErr == nil, kinds)
+	if checkErr != nil {
+		log.Info("the host's ERI endpoints are not usable", "reason", checkErr.Error())
+		return
+	}
+	if err := h.renew(ctx); err != nil {
+		log.Error(err, "renewing the host's lease")
+	}
+}
+
+// check probes and contract-checks every endpoint, and returns the device
+// kinds the MachineRuntime consumes.
+func (h *heartbeat) check(ctx context.Context) ([]corev1alpha1.DeviceKind, error) {
+	ctx, cancel := context.WithTimeout(ctx, h.opts.LeaseDuration/4)
+	defer cancel()
+	caps, err := CheckEndpoint(ctx, h.opts.MachineRuntime, machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName)
+	if err != nil {
+		return nil, fmt.Errorf("MachineRuntime endpoint: %w", err)
+	}
+	if h.opts.NetworkNode != nil {
+		if _, err := CheckEndpoint(ctx, h.opts.NetworkNode, networknodev1alpha1.NetworkNode_ServiceDesc.ServiceName); err != nil {
+			return nil, fmt.Errorf("NetworkNode endpoint: %w", err)
+		}
+	}
+	return DeviceKinds(caps), nil
+}
+
+// applyHost applies the Host, which the poollet owns and so creates by apply,
+// then its Ready condition. Ready keeps its lastTransitionTime while its
+// status holds, so an unchanged beat writes nothing.
+func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition) error {
+	host := runtimeac.Host(h.opts.HostName).
+		WithLabels(h.opts.hostLabels()).
+		WithSpec(runtimeac.HostSpec().WithResources(h.opts.Resources.DeepCopy()))
+	if err := h.client.Apply(ctx, host, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return fmt.Errorf("applying host: %w", err)
+	}
+	if ready.Status != h.readyStatus {
+		h.readyStatus, h.readySince = ready.Status, metav1.Now()
+	}
+	var generation int64
+	if host.Generation != nil {
+		generation = *host.Generation
+	}
+	status := runtimeac.Host(h.opts.HostName).
+		WithStatus(runtimeac.HostStatus().WithConditions(metav1ac.Condition().
+			WithType(ready.Type).
+			WithStatus(ready.Status).
+			WithReason(ready.Reason).
+			WithMessage(ready.Message).
+			WithObservedGeneration(generation).
+			WithLastTransitionTime(h.readySince)))
+	if host.UID != nil {
+		status.WithUID(*host.UID)
+	}
+	if err := h.client.Status().Apply(ctx, status, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return fmt.Errorf("applying host status: %w", err)
+	}
+	return nil
+}
+
+// renew applies the Host's Lease, renewed now. The poollet owns the Lease and
+// creates it by apply.
+func (h *heartbeat) renew(ctx context.Context) error {
+	lease := coordinationv1ac.Lease(h.opts.HostName, h.opts.LeaseNamespace).
+		WithSpec(coordinationv1ac.LeaseSpec().
+			WithHolderIdentity(h.opts.HostName).
+			WithLeaseDurationSeconds(int32(h.opts.LeaseDuration / time.Second)).
+			WithRenewTime(metav1.NewMicroTime(time.Now())))
+	return h.client.Apply(ctx, lease, client.FieldOwner(FieldManager), client.ForceOwnership)
+}

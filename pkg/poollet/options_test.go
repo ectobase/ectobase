@@ -1,0 +1,70 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package poollet
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/client-go/rest"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+// nopConn is a non-nil connection; options validation never dials it.
+type nopConn struct{ grpc.ClientConnInterface }
+
+func validOptions() Options {
+	return Options{
+		HostName: "host-1",
+		Pool:     "pool-a",
+		Resources: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("4"),
+			corev1.ResourceMemory: resource.MustParse("8Gi"),
+		},
+		Labels:         map[string]string{"zone": "a", runtimev1alpha1.LabelPool: "wrong"},
+		Config:         &rest.Config{},
+		MachineRuntime: nopConn{},
+	}
+}
+
+func TestOptionsDefaults(t *testing.T) {
+	o := validOptions()
+	if err := o.complete(); err != nil {
+		t.Fatal(err)
+	}
+	if o.ResyncInterval != 10*time.Second || o.LeaseDuration != 40*time.Second ||
+		o.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace || o.MetricsBindAddress != "0" {
+		t.Fatalf("defaults not applied: %+v", o)
+	}
+	labels := o.hostLabels()
+	if labels["zone"] != "a" || labels[runtimev1alpha1.LabelPool] != "pool-a" {
+		t.Fatalf("hostLabels = %v, want the topology labels and the pool label (which wins)", labels)
+	}
+}
+
+func TestOptionsValidation(t *testing.T) {
+	tests := map[string]func(*Options){
+		"no host name":      func(o *Options) { o.HostName = "" },
+		"no pool":           func(o *Options) { o.Pool = "" },
+		"no config":         func(o *Options) { o.Config = nil },
+		"no MachineRuntime": func(o *Options) { o.MachineRuntime = nil },
+		"no cpu":            func(o *Options) { delete(o.Resources, corev1.ResourceCPU) },
+		"zero memory":       func(o *Options) { o.Resources[corev1.ResourceMemory] = resource.MustParse("0") },
+		"sub-second lease":  func(o *Options) { o.LeaseDuration = 500 * time.Millisecond },
+	}
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			o := validOptions()
+			mutate(&o)
+			if err := o.complete(); err == nil || !strings.Contains(err.Error(), "poollet options") {
+				t.Fatalf("complete() = %v, want a poollet options error", err)
+			}
+		})
+	}
+}
