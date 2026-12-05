@@ -33,6 +33,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&NetworkAttachmentList{},
 		&VolumeAttachment{},
 		&VolumeAttachmentList{},
+		&Host{},
+		&HostList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

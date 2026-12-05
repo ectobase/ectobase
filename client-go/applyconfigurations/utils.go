@@ -53,6 +53,12 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		// Group=runtime.ectobase.dev, Version=v1alpha1
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("EmptyDiskSource"):
 		return &applyconfigurationsruntimev1alpha1.EmptyDiskSourceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("Host"):
+		return &applyconfigurationsruntimev1alpha1.HostApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostSpec"):
+		return &applyconfigurationsruntimev1alpha1.HostSpecApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostStatus"):
+		return &applyconfigurationsruntimev1alpha1.HostStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceClass"):
 		return &applyconfigurationsruntimev1alpha1.InstanceClassApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceInterface"):

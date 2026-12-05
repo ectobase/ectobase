@@ -17,8 +17,10 @@ var (
 	_ resource.ObjectWithStatusSubResource = &MachineInstance{}
 	_ resource.ObjectWithStatusSubResource = &NetworkAttachment{}
 	_ resource.ObjectWithStatusSubResource = &VolumeAttachment{}
+	_ resource.ObjectWithStatusSubResource = &Host{}
 
 	_ rest.GenerationTracker = &MachineInstance{}
+	_ rest.GenerationTracker = &Host{}
 )
 
 func (o *MachineInstance) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
@@ -71,5 +73,27 @@ func (o *VolumeAttachment) CopyStatusTo(obj kruntime.Object) {
 // tells which spec a condition was computed for.
 func (o *MachineInstance) SpecChanged(old kruntime.Object) bool {
 	p, ok := old.(*MachineInstance)
+	return !ok || !apiequality.Semantic.DeepEqual(o.Spec, p.Spec)
+}
+
+func (o *Host) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+func (o *Host) NamespaceScoped() bool             { return false }
+func (o *Host) New() kruntime.Object              { return &Host{} }
+func (o *Host) NewList() kruntime.Object          { return &HostList{} }
+func (o *Host) GetSingularName() string           { return "host" }
+func (o *Host) ShortNames() []string              { return []string{"ho"} }
+func (o *Host) GetGroupResource() schema.GroupResource {
+	return SchemeGroupVersion.WithResource("hosts").GroupResource()
+}
+
+// CopyStatusTo preserves status across spec-only updates (enables /status).
+func (o *Host) CopyStatusTo(obj kruntime.Object) {
+	obj.(*Host).Status = o.Status
+}
+
+// SpecChanged opts Host into generation tracking, so its Ready condition's
+// observedGeneration tells which spec it was computed for.
+func (o *Host) SpecChanged(old kruntime.Object) bool {
+	p, ok := old.(*Host)
 	return !ok || !apiequality.Semantic.DeepEqual(o.Spec, p.Spec)
 }

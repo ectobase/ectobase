@@ -6,6 +6,7 @@
 package v1alpha1
 
 import (
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
 )
 
@@ -14,6 +15,10 @@ import (
 //
 // MachineInstanceStatus reports the instance's progress.
 type MachineInstanceStatusApplyConfiguration struct {
+	// Host is the host the instance runs on, written by its poollet.
+	Host *string `json:"host,omitempty"`
+	// State is the observed machine state, written by its poollet.
+	State      *runtimev1alpha1.InstanceState   `json:"state,omitempty"`
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
@@ -21,6 +26,22 @@ type MachineInstanceStatusApplyConfiguration struct {
 // apply.
 func MachineInstanceStatus() *MachineInstanceStatusApplyConfiguration {
 	return &MachineInstanceStatusApplyConfiguration{}
+}
+
+// WithHost sets the Host field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Host field is set to the value of the last call.
+func (b *MachineInstanceStatusApplyConfiguration) WithHost(value string) *MachineInstanceStatusApplyConfiguration {
+	b.Host = &value
+	return b
+}
+
+// WithState sets the State field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the State field is set to the value of the last call.
+func (b *MachineInstanceStatusApplyConfiguration) WithState(value runtimev1alpha1.InstanceState) *MachineInstanceStatusApplyConfiguration {
+	b.State = &value
+	return b
 }
 
 // WithConditions adds the given value to the Conditions field in the declarative configuration

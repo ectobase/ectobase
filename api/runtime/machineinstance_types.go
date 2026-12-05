@@ -12,12 +12,17 @@ type MachineInstanceSpec struct {
 	MachineRef MachineReference
 	Epoch      int64
 	Role       Role
+	// Power is the desired power state, copied from the Machine.
+	Power Power
 	// Class is the machine class resolved when the instance was expanded.
 	Class InstanceClass
 	// PoolSelector restricts the pools the instance may be placed on.
 	PoolSelector *metav1.LabelSelector
 	// PoolRef is the pool the scheduler placed the instance on.
-	PoolRef    *LocalObjectReference
+	PoolRef *LocalObjectReference
+	// HostRef is the host the host scheduler bound the instance to. It is
+	// set only on a pool-cluster copy.
+	HostRef    *LocalObjectReference
 	Interfaces []InstanceInterface
 	Volumes    []InstanceVolume
 }
@@ -37,6 +42,10 @@ type InstanceVolume struct {
 
 // MachineInstanceStatus reports the instance's progress.
 type MachineInstanceStatus struct {
+	// Host is the host the instance runs on, written by its poollet.
+	Host string
+	// State is the observed machine state, written by its poollet.
+	State      InstanceState
 	Conditions []metav1.Condition
 }
 

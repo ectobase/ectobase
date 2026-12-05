@@ -75,13 +75,17 @@ type EmptyDiskSource struct {
 type MachineState string
 
 const (
-	MachineStatePending MachineState = "Pending"
-	MachineStateRunning MachineState = "Running"
+	MachineStatePending    MachineState = "Pending"
+	MachineStateRunning    MachineState = "Running"
+	MachineStateStopped    MachineState = "Stopped"
+	MachineStateTerminated MachineState = "Terminated"
 )
 
 type MachineStatus struct {
 	// State is the observed lifecycle state.
 	State MachineState
+	// Host is the host the current instance runs on.
+	Host string
 	// Epoch is the current realization epoch; 0 means not yet expanded.
 	Epoch int64
 }

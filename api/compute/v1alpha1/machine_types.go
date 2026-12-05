@@ -87,13 +87,18 @@ type EmptyDiskSource struct {
 type MachineState string
 
 const (
-	MachineStatePending MachineState = "Pending"
-	MachineStateRunning MachineState = "Running"
+	MachineStatePending    MachineState = "Pending"
+	MachineStateRunning    MachineState = "Running"
+	MachineStateStopped    MachineState = "Stopped"
+	MachineStateTerminated MachineState = "Terminated"
 )
 
 type MachineStatus struct {
 	// +optional
 	State MachineState `json:"state,omitempty" protobuf:"bytes,1,opt,name=state,casttype=MachineState"`
+	// Host is the host the current instance runs on.
+	// +optional
+	Host string `json:"host,omitempty"`
 	// Epoch is the current realization epoch; 0 means not yet expanded.
 	// +optional
 	Epoch int64 `json:"epoch,omitempty"`

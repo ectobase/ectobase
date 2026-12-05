@@ -18,12 +18,17 @@ type MachineInstanceSpecApplyConfiguration struct {
 	MachineRef *MachineReferenceApplyConfiguration `json:"machineRef,omitempty"`
 	Epoch      *int64                              `json:"epoch,omitempty"`
 	Role       *runtimev1alpha1.Role               `json:"role,omitempty"`
+	// Power is the desired power state, copied from the Machine.
+	Power *runtimev1alpha1.Power `json:"power,omitempty"`
 	// Class is the machine class resolved when the instance was expanded.
 	Class *InstanceClassApplyConfiguration `json:"class,omitempty"`
 	// PoolSelector restricts the pools the instance may be placed on.
 	PoolSelector *v1.LabelSelectorApplyConfiguration `json:"poolSelector,omitempty"`
 	// PoolRef is the pool the scheduler placed the instance on.
-	PoolRef    *LocalObjectReferenceApplyConfiguration `json:"poolRef,omitempty"`
+	PoolRef *LocalObjectReferenceApplyConfiguration `json:"poolRef,omitempty"`
+	// HostRef is the host the host scheduler bound the instance to. It is
+	// set only on a pool-cluster copy.
+	HostRef    *LocalObjectReferenceApplyConfiguration `json:"hostRef,omitempty"`
 	Interfaces []InstanceInterfaceApplyConfiguration   `json:"interfaces,omitempty"`
 	Volumes    []InstanceVolumeApplyConfiguration      `json:"volumes,omitempty"`
 }
@@ -58,6 +63,14 @@ func (b *MachineInstanceSpecApplyConfiguration) WithRole(value runtimev1alpha1.R
 	return b
 }
 
+// WithPower sets the Power field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Power field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithPower(value runtimev1alpha1.Power) *MachineInstanceSpecApplyConfiguration {
+	b.Power = &value
+	return b
+}
+
 // WithClass sets the Class field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Class field is set to the value of the last call.
@@ -79,6 +92,14 @@ func (b *MachineInstanceSpecApplyConfiguration) WithPoolSelector(value *v1.Label
 // If called multiple times, the PoolRef field is set to the value of the last call.
 func (b *MachineInstanceSpecApplyConfiguration) WithPoolRef(value *LocalObjectReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
 	b.PoolRef = value
+	return b
+}
+
+// WithHostRef sets the HostRef field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HostRef field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithHostRef(value *LocalObjectReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
+	b.HostRef = value
 	return b
 }
 

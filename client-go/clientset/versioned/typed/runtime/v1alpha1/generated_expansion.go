@@ -5,6 +5,8 @@
 
 package v1alpha1
 
+type HostExpansion interface{}
+
 type MachineInstanceExpansion interface{}
 
 type NetworkAttachmentExpansion interface{}

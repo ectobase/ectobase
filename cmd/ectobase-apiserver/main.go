@@ -74,6 +74,7 @@ func main() {
 		With(apiserver.Resource(&runtimeapi.MachineInstance{}, runtimev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&runtimeapi.NetworkAttachment{}, runtimev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&runtimeapi.VolumeAttachment{}, runtimev1alpha1.SchemeGroupVersion)).
+		With(apiserver.Resource(&runtimeapi.Host{}, runtimev1alpha1.SchemeGroupVersion)).
 		// The MutatingAdmissionPolicy and ValidatingAdmissionPolicy admission
 		// plugins are enabled by default by the generic apiserver library, but
 		// rely on watching the admissionregistration.k8s.io/v1alpha1 resources

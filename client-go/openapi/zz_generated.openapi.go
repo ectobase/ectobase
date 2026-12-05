@@ -41,6 +41,10 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.NetworkAttachmentSource{}.OpenAPIModelName():        schema_ectobase_api_compute_v1alpha1_NetworkAttachmentSource(ref),
 		v1alpha1.TypedObjectReference{}.OpenAPIModelName():           schema_ectobase_api_compute_v1alpha1_TypedObjectReference(ref),
 		runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref),
+		runtimev1alpha1.Host{}.OpenAPIModelName():                    schema_ectobase_api_runtime_v1alpha1_Host(ref),
+		runtimev1alpha1.HostList{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_HostList(ref),
+		runtimev1alpha1.HostSpec{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_HostSpec(ref),
+		runtimev1alpha1.HostStatus{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_HostStatus(ref),
 		runtimev1alpha1.InstanceClass{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_InstanceClass(ref),
 		runtimev1alpha1.InstanceInterface{}.OpenAPIModelName():       schema_ectobase_api_runtime_v1alpha1_InstanceInterface(ref),
 		runtimev1alpha1.InstanceVolume{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_InstanceVolume(ref),
@@ -915,6 +919,13 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							Format: "",
 						},
 					},
+					"host": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Host is the host the current instance runs on.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"epoch": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Epoch is the current realization epoch; 0 means not yet expanded.",
@@ -1048,6 +1059,166 @@ func schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref common.ReferenceCa
 		},
 		Dependencies: []string{
 			resource.Quantity{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_Host(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "Host is one host of a pool, registered by its poollet. Its runtime.ectobase.dev/pool label names the pool; its other labels are topology.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.HostSpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.HostStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.HostSpec{}.OpenAPIModelName(), runtimev1alpha1.HostStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_HostList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostList is a list of Host objects.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.Host{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.Host{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_HostSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostSpec is what a host offers to instances.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"resources": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Resources are the cpu and memory the host offers, configured on its poollet.",
+							Type:        []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(resource.Quantity{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"resources"},
+			},
+		},
+		Dependencies: []string{
+			resource.Quantity{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostStatus is reported by the host's poollet.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -1292,6 +1463,13 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 							Format:  "",
 						},
 					},
+					"power": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Power is the desired power state, copied from the Machine.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"class": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Class is the machine class resolved when the instance was expanded.",
@@ -1308,6 +1486,12 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 					"poolRef": {
 						SchemaProps: spec.SchemaProps{
 							Description: "PoolRef is the pool the scheduler placed the instance on.",
+							Ref:         ref(runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
+						},
+					},
+					"hostRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostRef is the host the host scheduler bound the instance to. It is set only on a pool-cluster copy.",
 							Ref:         ref(runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
 						},
 					},
@@ -1367,6 +1551,20 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 				Description: "MachineInstanceStatus reports the instance's progress.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"host": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Host is the host the instance runs on, written by its poollet.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"state": {
+						SchemaProps: spec.SchemaProps{
+							Description: "State is the observed machine state, written by its poollet.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{

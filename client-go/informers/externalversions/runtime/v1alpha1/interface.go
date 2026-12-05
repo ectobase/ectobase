@@ -11,6 +11,8 @@ import (
 
 // Interface provides access to all the informers in this group version.
 type Interface interface {
+	// Hosts returns a HostInformer.
+	Hosts() TypedHostInformer
 	// MachineInstances returns a MachineInstanceInformer.
 	MachineInstances() TypedMachineInstanceInformer
 	// NetworkAttachments returns a NetworkAttachmentInformer.
@@ -28,6 +30,11 @@ type version struct {
 // New returns a new Interface.
 func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakListOptions internalinterfaces.TweakListOptionsFunc) Interface {
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
+}
+
+// Hosts returns a TypedHostInformer.
+func (v *version) Hosts() TypedHostInformer {
+	return &hostInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // MachineInstances returns a TypedMachineInstanceInformer.

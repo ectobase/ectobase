@@ -5,6 +5,10 @@
 
 package v1alpha1
 
+// HostListerExpansion allows custom methods to be added to
+// HostLister.
+type HostListerExpansion interface{}
+
 // MachineInstanceListerExpansion allows custom methods to be added to
 // MachineInstanceLister.
 type MachineInstanceListerExpansion interface{}

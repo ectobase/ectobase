@@ -16,4 +16,16 @@ const (
 	LabelPool = "runtime.ectobase.dev/pool"
 	// LabelCentralUID, on a pool-cluster copy, carries the UID of its central original.
 	LabelCentralUID = "runtime.ectobase.dev/central-uid"
+	// LabelHost, on a pool-cluster instance copy, carries the host the host
+	// scheduler bound it to; poollets select their instances by it.
+	LabelHost = "runtime.ectobase.dev/host"
 )
+
+// FinalizerPoollet holds an instance copy, and the network grant copies its
+// poollet attached, until the poollet has released them on its host.
+const FinalizerPoollet = "runtime.ectobase.dev/poollet"
+
+// DefaultHostLeaseNamespace is the pool-cluster namespace in which poollets
+// renew their hosts' Leases, one per Host and named after it, unless
+// configured otherwise.
+const DefaultHostLeaseNamespace = "ectobase-system"

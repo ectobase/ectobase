@@ -69,3 +69,23 @@ const (
 	// GrantPhaseReady: the provider committed the grant on its pool and wrote its context.
 	GrantPhaseReady GrantPhase = "Ready"
 )
+
+// Power is the desired power state of an instance.
+type Power string
+
+const (
+	// PowerOn: the machine runs.
+	PowerOn Power = "On"
+	// PowerOff: the machine exists but is stopped.
+	PowerOff Power = "Off"
+)
+
+// InstanceState is an instance's observed lifecycle state, mirroring the ERI MachineState.
+type InstanceState string
+
+const (
+	InstanceStatePending    InstanceState = "Pending"
+	InstanceStateRunning    InstanceState = "Running"
+	InstanceStateStopped    InstanceState = "Stopped"
+	InstanceStateTerminated InstanceState = "Terminated"
+)

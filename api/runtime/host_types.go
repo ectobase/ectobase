@@ -1,0 +1,44 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package runtime
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// HostSpec is what a host offers to instances.
+type HostSpec struct {
+	// Resources are the cpu and memory the host offers, configured on its poollet.
+	Resources corev1.ResourceList
+}
+
+// HostStatus is reported by the host's poollet.
+type HostStatus struct {
+	Conditions []metav1.Condition
+}
+
+// +genclient
+// +genclient:nonNamespaced
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// Host is one host of a pool, registered by its poollet. Its
+// runtime.ectobase.dev/pool label names the pool; its other labels are topology.
+type Host struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec   HostSpec
+	Status HostStatus
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// HostList is a list of Host objects.
+type HostList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []Host
+}

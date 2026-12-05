@@ -16,4 +16,37 @@ const (
 	ConditionDelivered = "Delivered"
 	// ReasonDelivered: the instance and its grants are in the pool cluster.
 	ReasonDelivered = "Delivered"
+
+	// ConditionHostScheduled reports whether the host scheduler bound the
+	// instance to a host of its pool.
+	ConditionHostScheduled = "HostScheduled"
+	// ReasonHostScheduled: the instance is bound to a host.
+	ReasonHostScheduled = "HostScheduled"
+	// ReasonNoFit: no live host of the instance's pool has room for its class.
+	ReasonNoFit = "NoFit"
+
+	// ConditionReady reports, on an instance, whether its machine has reached
+	// the desired power state, and, on a Host, whether its ERI endpoints
+	// passed their probe and contract check.
+	ConditionReady = "Ready"
+	// ReasonReady: the machine's state matches its desired power, or the
+	// host's endpoints passed their checks.
+	ReasonReady = "Ready"
+	// ReasonPending: the machine has not reached its desired power state yet.
+	ReasonPending = "Pending"
+	// ReasonWaitingForGrants: a grant copy the instance names is missing, not
+	// Ready, or of another epoch.
+	ReasonWaitingForGrants = "WaitingForGrants"
+	// ReasonSuperseded: the host rejected the instance's epoch as stale or fenced.
+	ReasonSuperseded = "Superseded"
+	// ReasonConflict: the host holds a conflicting machine or attachment.
+	ReasonConflict = "Conflict"
+	// ReasonInvalid: the host rejected a request as invalid or unsupported, or
+	// the poollet could not build one (e.g. a volume context that does not decode).
+	ReasonInvalid = "Invalid"
+	// ReasonUnsupported: the poollet does not act on instances of this role.
+	ReasonUnsupported = "Unsupported"
+	// ReasonEndpointsUnavailable: one of a host's ERI endpoints failed its
+	// probe or contract check.
+	ReasonEndpointsUnavailable = "EndpointsUnavailable"
 )

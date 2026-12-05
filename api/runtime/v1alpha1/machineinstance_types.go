@@ -12,6 +12,9 @@ type MachineInstanceSpec struct {
 	MachineRef MachineReference `json:"machineRef"`
 	Epoch      int64            `json:"epoch"`
 	Role       Role             `json:"role"`
+	// Power is the desired power state, copied from the Machine.
+	// +optional
+	Power Power `json:"power,omitempty"`
 	// Class is the machine class resolved when the instance was expanded.
 	Class InstanceClass `json:"class"`
 	// PoolSelector restricts the pools the instance may be placed on.
@@ -20,6 +23,10 @@ type MachineInstanceSpec struct {
 	// PoolRef is the pool the scheduler placed the instance on.
 	// +optional
 	PoolRef *LocalObjectReference `json:"poolRef,omitempty"`
+	// HostRef is the host the host scheduler bound the instance to. It is
+	// set only on a pool-cluster copy.
+	// +optional
+	HostRef *LocalObjectReference `json:"hostRef,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -47,6 +54,12 @@ type InstanceVolume struct {
 
 // MachineInstanceStatus reports the instance's progress.
 type MachineInstanceStatus struct {
+	// Host is the host the instance runs on, written by its poollet.
+	// +optional
+	Host string `json:"host,omitempty"`
+	// State is the observed machine state, written by its poollet.
+	// +optional
+	State InstanceState `json:"state,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type

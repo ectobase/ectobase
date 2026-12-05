@@ -20,6 +20,7 @@ var _ = Describe("--groups=runtime", Ordered, func() {
 		pool, _ := testenv.StartPool(testenv.Scheme())
 
 		Expect(pool.List(ctx, &runtimev1alpha1.MachineInstanceList{})).To(Succeed())
+		Expect(pool.List(ctx, &runtimev1alpha1.HostList{})).To(Succeed(), "a pool cluster serves Hosts")
 
 		err := pool.List(ctx, &computev1alpha1.MachineList{})
 		Expect(err).To(HaveOccurred())
