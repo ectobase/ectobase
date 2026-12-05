@@ -6,6 +6,7 @@ package poollet
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -159,7 +160,17 @@ func (h *heartbeat) renew(ctx context.Context) error {
 	lease := coordinationv1ac.Lease(h.opts.HostName, h.opts.LeaseNamespace).
 		WithSpec(coordinationv1ac.LeaseSpec().
 			WithHolderIdentity(h.opts.HostName).
-			WithLeaseDurationSeconds(int32(h.opts.LeaseDuration / time.Second)).
+			WithLeaseDurationSeconds(leaseSeconds(h.opts.LeaseDuration)).
 			WithRenewTime(metav1.NewMicroTime(time.Now())))
 	return h.client.Apply(ctx, lease, client.FieldOwner(FieldManager), client.ForceOwnership)
+}
+
+// leaseSeconds is a Lease duration in whole seconds, rounded up and at least
+// one, so the Lease never claims less time than the heartbeat relies on.
+func leaseSeconds(d time.Duration) int32 {
+	secs := int64(d / time.Second)
+	if d%time.Second > 0 {
+		secs++
+	}
+	return int32(min(max(secs, 1), math.MaxInt32))
 }
