@@ -9,12 +9,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
-	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -83,7 +81,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// delivered on the next reconcile.
 		return ctrl.Result{}, r.deleteReplica(ctx, replica)
 	case Sync:
-		return ctrl.Result{}, r.sync(ctx, central, grants)
+		return ctrl.Result{}, r.sync(ctx, central, replica, grants)
 	default:
 		return ctrl.Result{}, nil
 	}
@@ -122,8 +120,10 @@ func (r *Reconciler) centralGrants(ctx context.Context, inst *runtimev1alpha1.Ma
 }
 
 // sync delivers inst and its grants into the pool cluster, or brings their
-// copies up to date, then reports delivery in central.
-func (r *Reconciler) sync(ctx context.Context, inst *runtimev1alpha1.MachineInstance, grants Grants) error {
+// copies up to date, then writes the broker's status on central: Delivered,
+// plus what the pool copy reports. copied is the copy as read before this
+// sync, or nil on a first delivery.
+func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance, grants Grants) error {
 	if err := r.ensureNamespace(ctx, inst.Namespace); err != nil {
 		return err
 	}
@@ -137,6 +137,12 @@ func (r *Reconciler) sync(ctx context.Context, inst *runtimev1alpha1.MachineInst
 	}
 	// Apply decodes the response, so the copy's pool-cluster UID is known.
 	replicaUID := *replica.UID
+	// The copy's conditions are judged against the generation this apply
+	// left it at: one computed before a spec change is stale.
+	if copied != nil && replica.Generation != nil {
+		copied = copied.DeepCopy()
+		copied.Generation = *replica.Generation
+	}
 
 	keepNets, keepVols := sets.New[string](), sets.New[string]()
 	for _, na := range grants.Network {
@@ -163,7 +169,7 @@ func (r *Reconciler) sync(ctx context.Context, inst *runtimev1alpha1.MachineInst
 		return err
 	}
 
-	return r.setDelivered(ctx, inst)
+	return r.setStatus(ctx, inst, copied)
 }
 
 // applyNetworkGrant applies a NetworkAttachment copy, then its status. The
@@ -279,27 +285,14 @@ func (r *Reconciler) ensureNamespace(ctx context.Context, name string) error {
 	return nil
 }
 
-// setDelivered reports delivery on the central instance. Like the
-// scheduler's condition, it writes nothing when unchanged and keeps
-// observedGeneration current.
-func (r *Reconciler) setDelivered(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
-	transition := metav1.Now()
-	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionDelivered); c != nil && c.Status == metav1.ConditionTrue {
-		if c.ObservedGeneration == inst.Generation {
-			return nil
-		}
-		transition = c.LastTransitionTime
+// setStatus applies the status the broker owns on the central instance (see
+// CentralStatus), guarded by the instance's UID. It writes nothing when
+// central already shows it.
+func (r *Reconciler) setStatus(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance) error {
+	obj := CentralStatus(inst, copied, metav1.Now())
+	if obj == nil {
+		return nil
 	}
-	condition := metav1ac.Condition().
-		WithType(runtimev1alpha1.ConditionDelivered).
-		WithStatus(metav1.ConditionTrue).
-		WithReason(runtimev1alpha1.ReasonDelivered).
-		WithMessage("delivered to its pool cluster").
-		WithObservedGeneration(inst.Generation).
-		WithLastTransitionTime(transition)
-	obj := runtimeac.MachineInstance(inst.Name, inst.Namespace).
-		WithUID(inst.UID).
-		WithStatus(runtimeac.MachineInstanceStatus().WithConditions(condition))
 	err := r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership)
 	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
 		return nil // the instance is gone; its deletion re-enqueues it

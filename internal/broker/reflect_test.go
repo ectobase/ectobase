@@ -1,0 +1,121 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package broker
+
+import (
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+var (
+	earlier = metav1.NewTime(time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC))
+	later   = metav1.NewTime(time.Date(2026, 12, 5, 11, 0, 0, 0, time.UTC))
+)
+
+func cond(t string, status metav1.ConditionStatus, reason string, gen int64, at metav1.Time) metav1.Condition {
+	return metav1.Condition{Type: t, Status: status, Reason: reason, Message: reason, ObservedGeneration: gen, LastTransitionTime: at}
+}
+
+func centralInstance(gen int64, conditions ...metav1.Condition) *runtimev1alpha1.MachineInstance {
+	return &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1", UID: "c-uid", Generation: gen},
+		Status:     runtimev1alpha1.MachineInstanceStatus{Conditions: conditions},
+	}
+}
+
+func poolCopy(gen int64, conditions ...metav1.Condition) *runtimev1alpha1.MachineInstance {
+	return &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1", UID: "p-uid", Generation: gen},
+		Status: runtimev1alpha1.MachineInstanceStatus{
+			Host:       "host-1",
+			State:      runtimev1alpha1.InstanceStateRunning,
+			Conditions: conditions,
+		},
+	}
+}
+
+func TestCentralStatusFirstDelivery(t *testing.T) {
+	assertJSON(t, CentralStatus(centralInstance(2), nil, later), `{
+		"kind": "MachineInstance",
+		"apiVersion": "runtime.ectobase.dev/v1alpha1",
+		"metadata": {"name": "web.e1", "namespace": "tenant-a", "uid": "c-uid"},
+		"status": {"conditions": [{
+			"type": "Delivered", "status": "True", "reason": "Delivered",
+			"message": "delivered to its pool cluster", "observedGeneration": 2,
+			"lastTransitionTime": "2026-12-05T11:00:00Z"
+		}]}
+	}`)
+}
+
+func TestCentralStatusReflectsCurrentConditions(t *testing.T) {
+	central := centralInstance(2, cond(runtimev1alpha1.ConditionDelivered, metav1.ConditionTrue, runtimev1alpha1.ReasonDelivered, 1, earlier))
+	copied := poolCopy(5,
+		cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, 5, earlier),
+		cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 5, later))
+
+	got := CentralStatus(central, copied, later)
+	if got == nil {
+		t.Fatal("CentralStatus = nil, want a status")
+	}
+	if *got.Status.Host != "host-1" || *got.Status.State != runtimev1alpha1.InstanceStateRunning {
+		t.Fatalf("host %q state %q, want host-1 Running", *got.Status.Host, *got.Status.State)
+	}
+	if len(got.Status.Conditions) != 3 {
+		t.Fatalf("got %d conditions, want Delivered, HostScheduled and Ready", len(got.Status.Conditions))
+	}
+	for _, c := range got.Status.Conditions {
+		if *c.ObservedGeneration != 2 {
+			t.Errorf("%s observedGeneration = %d, want central's 2", *c.Type, *c.ObservedGeneration)
+		}
+		if *c.Type == runtimev1alpha1.ConditionDelivered && !c.LastTransitionTime.Equal(&earlier) {
+			t.Errorf("Delivered lastTransitionTime = %v, want it kept at %v", c.LastTransitionTime, earlier)
+		}
+	}
+}
+
+func TestCentralStatusKeepsTheLastReflectionOfAStaleCondition(t *testing.T) {
+	shown := cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 1, earlier)
+	central := centralInstance(2,
+		cond(runtimev1alpha1.ConditionDelivered, metav1.ConditionTrue, runtimev1alpha1.ReasonDelivered, 1, earlier),
+		shown)
+	// The copy's Ready was computed for generation 4, before the spec change
+	// that took the copy to generation 5.
+	copied := poolCopy(5, cond(runtimev1alpha1.ConditionReady, metav1.ConditionFalse, runtimev1alpha1.ReasonPending, 4, later))
+
+	got := CentralStatus(central, copied, later)
+	if got == nil {
+		t.Fatal("CentralStatus = nil, want a status (Delivered is stale)")
+	}
+	for _, c := range got.Status.Conditions {
+		if *c.Type == runtimev1alpha1.ConditionReady {
+			if *c.Status != metav1.ConditionTrue || *c.ObservedGeneration != 1 {
+				t.Fatalf("Ready = %s at generation %d, want central's last reflection (True at 1)", *c.Status, *c.ObservedGeneration)
+			}
+			return
+		}
+	}
+	t.Fatal("Ready was dropped; the broker owns it and must keep applying it")
+}
+
+func TestCentralStatusUnchanged(t *testing.T) {
+	ready := cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 3, earlier)
+	central := centralInstance(3,
+		metav1.Condition{Type: runtimev1alpha1.ConditionDelivered, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDelivered,
+			Message: "delivered to its pool cluster", ObservedGeneration: 3, LastTransitionTime: earlier},
+		ready)
+	central.Status.Host, central.Status.State = "host-1", runtimev1alpha1.InstanceStateRunning
+	copied := poolCopy(7, cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 7, earlier))
+
+	if got := CentralStatus(central, copied, later); got != nil {
+		t.Fatalf("CentralStatus = %+v, want nil: central already shows it", got)
+	}
+	if meta.FindStatusCondition(central.Status.Conditions, runtimev1alpha1.ConditionHostScheduled) != nil {
+		t.Fatal("test setup: central must not show HostScheduled")
+	}
+}

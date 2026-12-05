@@ -1,0 +1,100 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package broker
+
+import (
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+)
+
+// reflectedConditions are the pool copy's conditions the broker reflects to central.
+var reflectedConditions = []string{runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ConditionReady}
+
+// CentralStatus returns the status the broker owns on a central instance, all
+// in one apply, since a field manager that leaves out a field it owns removes
+// it. That status is:
+//   - Delivered
+//   - what the instance's pool copy reports: its host, its state, and its
+//     HostScheduled and Ready conditions
+//
+// copied is the pool copy as of its latest generation, or nil while it is not
+// known; the last reflection is then kept. A copy's condition is reflected
+// only while it is current for the copy (its observedGeneration is the copy's
+// generation), and it then carries central's generation. A stale condition
+// keeps central's last reflection, observedGeneration and all, so a spec
+// change central just made is never reported as observed.
+//
+// It returns nil when central already shows exactly that. now is the
+// transition time of a Delivered condition central does not show as True yet.
+func CentralStatus(central, copied *runtimev1alpha1.MachineInstance, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
+	delivered := metav1.Condition{
+		Type:               runtimev1alpha1.ConditionDelivered,
+		Status:             metav1.ConditionTrue,
+		Reason:             runtimev1alpha1.ReasonDelivered,
+		Message:            "delivered to its pool cluster",
+		ObservedGeneration: central.Generation,
+		LastTransitionTime: now,
+	}
+	if c := meta.FindStatusCondition(central.Status.Conditions, runtimev1alpha1.ConditionDelivered); c != nil && c.Status == metav1.ConditionTrue {
+		delivered.LastTransitionTime = c.LastTransitionTime
+	}
+	conditions := []metav1.Condition{delivered}
+
+	host, state := central.Status.Host, central.Status.State
+	if copied != nil {
+		host, state = copied.Status.Host, copied.Status.State
+	}
+	for _, t := range reflectedConditions {
+		c := meta.FindStatusCondition(central.Status.Conditions, t)
+		if copied != nil {
+			if pc := meta.FindStatusCondition(copied.Status.Conditions, t); pc != nil && pc.ObservedGeneration == copied.Generation {
+				reflected := *pc
+				reflected.ObservedGeneration = central.Generation
+				c = &reflected
+			}
+		}
+		if c != nil {
+			conditions = append(conditions, *c)
+		}
+	}
+
+	if host == central.Status.Host && state == central.Status.State && shows(central.Status.Conditions, conditions) {
+		return nil
+	}
+	status := runtimeac.MachineInstanceStatus()
+	if host != "" {
+		status.WithHost(host)
+	}
+	if state != "" {
+		status.WithState(state)
+	}
+	for _, c := range conditions {
+		status.WithConditions(metav1ac.Condition().
+			WithType(c.Type).
+			WithStatus(c.Status).
+			WithReason(c.Reason).
+			WithMessage(c.Message).
+			WithObservedGeneration(c.ObservedGeneration).
+			WithLastTransitionTime(c.LastTransitionTime))
+	}
+	return runtimeac.MachineInstance(central.Name, central.Namespace).
+		WithUID(central.UID).
+		WithStatus(status)
+}
+
+// shows reports whether have holds every condition in want, field for field.
+func shows(have, want []metav1.Condition) bool {
+	for _, w := range want {
+		h := meta.FindStatusCondition(have, w.Type)
+		if h == nil || h.Status != w.Status || h.Reason != w.Reason || h.Message != w.Message ||
+			h.ObservedGeneration != w.ObservedGeneration || !h.LastTransitionTime.Equal(&w.LastTransitionTime) {
+			return false
+		}
+	}
+	return true
+}

@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -21,6 +22,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 
@@ -295,6 +297,66 @@ var _ = Describe("broker", func() {
 			Expect(pool.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Succeed())
 			Expect(pool.Get(ctx, key("web.e1.root"), &runtimev1alpha1.VolumeAttachment{})).To(Succeed())
 		})
+	})
+
+	It("reflects the pool copy's host, state and conditions onto the central instance", func() {
+		m := newMachine("web", servedPool)
+		replica := &runtimev1alpha1.MachineInstance{}
+		Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
+
+		By("reporting on the pool copy, as the host scheduler and the poollet would")
+		condition := func(t, reason string) *metav1ac.ConditionApplyConfiguration {
+			return metav1ac.Condition().WithType(t).WithStatus(metav1.ConditionTrue).WithReason(reason).WithMessage(reason).
+				WithObservedGeneration(replica.Generation).WithLastTransitionTime(metav1.Now())
+		}
+		report := runtimeac.MachineInstance("web.e1", ns.Name).
+			WithUID(replica.UID).
+			WithStatus(runtimeac.MachineInstanceStatus().
+				WithHost("host-1").
+				WithState(runtimev1alpha1.InstanceStateRunning).
+				WithConditions(
+					condition(runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonHostScheduled),
+					condition(runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonReady)))
+		Expect(pool.Status().Apply(ctx, report, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+
+		centralInst := &runtimev1alpha1.MachineInstance{}
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, key("web.e1"), centralInst)).To(Succeed())
+			g.Expect(centralInst.Status.Host).To(Equal("host-1"))
+			g.Expect(centralInst.Status.State).To(Equal(runtimev1alpha1.InstanceStateRunning))
+			for _, t := range []string{runtimev1alpha1.ConditionDelivered, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ConditionReady} {
+				c := meta.FindStatusCondition(centralInst.Status.Conditions, t)
+				g.Expect(c).NotTo(BeNil(), t)
+				g.Expect(c.Status).To(Equal(metav1.ConditionTrue), t)
+				g.Expect(c.ObservedGeneration).To(Equal(centralInst.Generation), t)
+			}
+		}).Should(Succeed())
+
+		By("writing nothing more while nothing changes")
+		Consistently(func() string {
+			got := &runtimev1alpha1.MachineInstance{}
+			if err := central.Get(ctx, key("web.e1"), got); err != nil {
+				return ""
+			}
+			return got.ResourceVersion
+		}).WithTimeout(2 * time.Second).Should(Equal(centralInst.ResourceVersion))
+
+		By("changing the spec: the copy's Ready is now stale, and central keeps its last reflection")
+		reflectedAt := centralInst.Generation
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			m.Spec.Power = computev1alpha1.PowerOff
+			g.Expect(central.Update(ctx, m)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, key("web.e1"), centralInst)).To(Succeed())
+			g.Expect(centralInst.Generation).To(BeNumerically(">", reflectedAt))
+			delivered := meta.FindStatusCondition(centralInst.Status.Conditions, runtimev1alpha1.ConditionDelivered)
+			g.Expect(delivered.ObservedGeneration).To(Equal(centralInst.Generation))
+			ready := meta.FindStatusCondition(centralInst.Status.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(ready).NotTo(BeNil())
+			g.Expect(ready.ObservedGeneration).To(Equal(reflectedAt), "a stale copy condition is not reported as observed")
+		}).Should(Succeed())
 	})
 })
 
