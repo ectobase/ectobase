@@ -236,6 +236,59 @@ var _ = Describe("scheduler", func() {
 			"the Scheduled condition should be re-stamped after the instance controller's later spec change bumped the generation again")
 	})
 
+	It("restores lost pool labels on a placed instance and its grants without churning it", func() {
+		newPool("a", nil, 5, 0)
+		newMachine("web", "eth0")
+
+		inst := &runtimev1alpha1.MachineInstance{}
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			g.Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
+			g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
+			g.Expect(na.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
+			g.Expect(scheduledObservedCurrent("web.e1")).To(BeTrue())
+		}).Should(Succeed())
+
+		By("removing the pool label from the placed instance and its grant")
+		unlabeledGrant := na.DeepCopy()
+		delete(unlabeledGrant.Labels, runtimev1alpha1.LabelPool)
+		Expect(k8sClient.Patch(ctx, unlabeledGrant, client.MergeFrom(na))).To(Succeed())
+		unlabeledInst := inst.DeepCopy()
+		delete(unlabeledInst.Labels, runtimev1alpha1.LabelPool)
+		Expect(k8sClient.Patch(ctx, unlabeledInst, client.MergeFrom(inst))).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			g.Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
+			g.Expect(inst.Spec.PoolRef).NotTo(BeNil())
+			g.Expect(inst.Spec.PoolRef.Name).To(Equal(poolName("a")))
+			g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
+			g.Expect(na.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
+		}).Should(Succeed())
+
+		By("reconciling the placed instance again, through touches of its grant")
+		Eventually(scheduledObservedCurrent).WithArguments("web.e1").Should(BeTrue())
+		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+		settled := inst.ResourceVersion
+		for _, v := range []string{"1", "2"} {
+			Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
+			touched := na.DeepCopy()
+			if touched.Annotations == nil {
+				touched.Annotations = map[string]string{}
+			}
+			touched.Annotations["test/touch"] = v
+			Expect(k8sClient.Patch(ctx, touched, client.MergeFrom(na))).To(Succeed())
+		}
+		Consistently(func() string {
+			got := &runtimev1alpha1.MachineInstance{}
+			if err := k8sClient.Get(ctx, key("web.e1"), got); err != nil {
+				return ""
+			}
+			return got.ResourceVersion
+		}).WithTimeout(2*time.Second).Should(Equal(settled), "re-applying an unchanged placement must not write")
+	})
+
 	It("labels the placement with its pool and lets providers make placed grants Ready", func() {
 		newPool("a", nil, 5, 0)
 		newMachine("web", "eth0")

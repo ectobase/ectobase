@@ -10,6 +10,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -78,17 +79,27 @@ func grants(netPhase, volPhase runtimev1alpha1.GrantPhase) Grants {
 func TestDeliverable(t *testing.T) {
 	pools := sets.New("pool-a")
 	ready := runtimev1alpha1.GrantPhaseReady
+	// readyOn returns Ready grants whose volume grant is placed on pool ("" for unplaced).
+	readyOn := func(pool string) Grants {
+		g := grants(ready, ready)
+		if pool != "" {
+			g.Volume["web.e1.root"].Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: pool}
+		}
+		return g
+	}
 	tests := []struct {
 		name   string
 		inst   *runtimev1alpha1.MachineInstance
 		grants Grants
 		want   bool
 	}{
-		{name: "placed on a served pool, all grants Ready", inst: instance("pool-a"), grants: grants(ready, ready), want: true},
-		{name: "not placed", inst: instance(""), grants: grants(ready, ready)},
-		{name: "placed on another pool", inst: instance("pool-b"), grants: grants(ready, ready)},
+		{name: "placed on a served pool, all grants Ready on it", inst: instance("pool-a"), grants: readyOn("pool-a"), want: true},
+		{name: "not placed", inst: instance(""), grants: readyOn("pool-a")},
+		{name: "placed on another pool", inst: instance("pool-b"), grants: readyOn("pool-a")},
 		{name: "a grant only Constrained", inst: instance("pool-a"), grants: grants(ready, runtimev1alpha1.GrantPhaseConstrained)},
-		{name: "a grant missing", inst: instance("pool-a"), grants: Grants{Network: grants(ready, ready).Network}},
+		{name: "a grant missing", inst: instance("pool-a"), grants: Grants{Network: readyOn("pool-a").Network}},
+		{name: "a grant Ready but not placed", inst: instance("pool-a"), grants: readyOn("")},
+		{name: "a grant Ready on a different pool", inst: instance("pool-a"), grants: readyOn("pool-b")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -159,6 +170,31 @@ func TestVolumeAttachmentReplica(t *testing.T) {
 	assertJSON(t, obj.Spec, `{"volumeRef": {"name": "disk"}, "instanceName": "web.e1", "volume": "root", "epoch": 1, "mode": "Active"}`)
 	assertJSON(t, obj.Labels, `{"runtime.ectobase.dev/central-uid": "va-uid"}`)
 	assertJSON(t, status.Status, `{"phase": "Ready"}`)
+}
+
+func TestSuperseded(t *testing.T) {
+	copied := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{
+		Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "inst-uid"},
+	}}
+	unlabeled := &runtimev1alpha1.MachineInstance{}
+	tests := []struct {
+		name   string
+		copied *runtimev1alpha1.MachineInstance
+		live   string
+		want   bool
+	}{
+		{name: "original gone", copied: copied, want: true},
+		{name: "original replaced by a new incarnation", copied: copied, live: "new-uid", want: true},
+		{name: "original live, the copy's incarnation", copied: copied, live: "inst-uid", want: false},
+		{name: "a copy without a central UID", copied: unlabeled, live: "inst-uid", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Superseded(tt.copied, types.UID(tt.live)); got != tt.want {
+				t.Fatalf("Superseded = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }
 
 func TestDecide(t *testing.T) {

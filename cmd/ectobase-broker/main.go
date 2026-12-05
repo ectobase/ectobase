@@ -87,7 +87,12 @@ func main() {
 		log.Error(err, "adding central to the manager")
 		os.Exit(1)
 	}
-	if err := (&broker.Reconciler{Central: central.GetClient(), Pool: mgr.GetClient(), Pools: served}).SetupWithManager(mgr, central); err != nil {
+	if err := (&broker.Reconciler{
+		Central:       central.GetClient(),
+		CentralReader: central.GetAPIReader(),
+		Pool:          mgr.GetClient(),
+		Pools:         served,
+	}).SetupWithManager(mgr, central); err != nil {
 		log.Error(err, "setting up broker")
 		os.Exit(1)
 	}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -27,14 +28,20 @@ type Grants struct {
 }
 
 // Deliverable reports whether inst may be delivered to this pool cluster for
-// the first time: it is placed on one of pools and every grant it names is Ready.
+// the first time: it is placed on one of pools and every grant it names is
+// Ready on that same pool. A grant's Ready is only meaningful for the pool its
+// provider made it Ready on.
 func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, pools sets.Set[string]) bool {
 	if inst.Spec.PoolRef == nil || !pools.Has(inst.Spec.PoolRef.Name) {
 		return false
 	}
+	pool := inst.Spec.PoolRef.Name
+	readyOnPool := func(phase runtimev1alpha1.GrantPhase, ref *runtimev1alpha1.LocalObjectReference) bool {
+		return phase == runtimev1alpha1.GrantPhaseReady && ref != nil && ref.Name == pool
+	}
 	for _, iface := range inst.Spec.Interfaces {
 		na, ok := grants.Network[iface.AttachmentName]
-		if !ok || na.Status.Phase != runtimev1alpha1.GrantPhaseReady {
+		if !ok || !readyOnPool(na.Status.Phase, na.Spec.PoolRef) {
 			return false
 		}
 	}
@@ -43,7 +50,7 @@ func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, pools set
 			continue
 		}
 		va, ok := grants.Volume[vol.AttachmentName]
-		if !ok || va.Status.Phase != runtimev1alpha1.GrantPhaseReady {
+		if !ok || !readyOnPool(va.Status.Phase, va.Spec.PoolRef) {
 			return false
 		}
 	}
@@ -111,7 +118,8 @@ const (
 	// Sync delivers the instance, or keeps its copy in sync with central.
 	Sync
 	// Delete removes the copy: its central original is gone, or replaced by
-	// a new incarnation that the next reconcile delivers.
+	// a new incarnation that the next reconcile delivers. The caller confirms
+	// it with Superseded against a live read of central first.
 	Delete
 )
 
@@ -120,9 +128,12 @@ func (f Fate) String() string {
 }
 
 // Decide returns what to do with an instance's copy, given its central
-// original (nil if central does not have it) and its copy (nil if the pool
-// cluster does not). A central that cannot be read must never reach Decide as
-// "absent": that would delete copies whenever central is unreachable.
+// original as the pool-filtered cache shows it (nil if the cache does not
+// have it) and its copy (nil if the pool cluster does not). A central that
+// cannot be read must never reach Decide as "absent": that would delete
+// copies whenever central is unreachable. Delete is only a proposal: absence
+// from the cache is not evidence, so the caller deletes only once Superseded
+// confirms it against a live read of central.
 func Decide(central, replica *runtimev1alpha1.MachineInstance, deliverable bool) Fate {
 	switch {
 	case central == nil && replica == nil:
@@ -138,6 +149,15 @@ func Decide(central, replica *runtimev1alpha1.MachineInstance, deliverable bool)
 	default:
 		return Keep
 	}
+}
+
+// Superseded reports whether a copy's central original is gone or replaced,
+// given the original's UID as a live, uncached read of central shows it (""
+// if central does not have it). It is the only evidence that allows deleting
+// a copy: a live original with the copy's central UID keeps the copy, whatever
+// its pool label says.
+func Superseded(copied metav1.Object, live types.UID) bool {
+	return live == "" || copied.GetLabels()[runtimev1alpha1.LabelCentralUID] != string(live)
 }
 
 // convert copies in into out through JSON; applyconfigurations mirror the

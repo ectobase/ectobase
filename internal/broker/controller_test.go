@@ -12,15 +12,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
-	"github.com/ectobase/ectobase/internal/fakes"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -60,6 +59,15 @@ var _ = Describe("broker", func() {
 
 	replicaExists := func(name string) bool {
 		return pool.Get(ctx, key(name), &runtimev1alpha1.MachineInstance{}) == nil
+	}
+
+	// replicaUID returns the UID of the instance's copy, or "" if there is none.
+	replicaUID := func(name string) types.UID {
+		replica := &runtimev1alpha1.MachineInstance{}
+		if err := pool.Get(ctx, key(name), replica); err != nil {
+			return ""
+		}
+		return replica.UID
 	}
 
 	BeforeEach(func() {
@@ -113,12 +121,16 @@ var _ = Describe("broker", func() {
 		}).Should(Succeed())
 		Consistently(replicaExists).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(BeFalse())
 
-		By("the provider making the held grant Ready")
+		By("releasing the held grant, and touching it so the provider makes it Ready")
+		provider.Release(key("web.e1.eth0"))
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Expect(central.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
-		ready := runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).
-			WithStatus(runtimeac.NetworkAttachmentStatus().WithPhase(runtimev1alpha1.GrantPhaseReady))
-		Expect(central.Status().Apply(ctx, ready, client.FieldOwner(fakes.ProviderFieldManager), client.ForceOwnership)).To(Succeed())
+		touched := na.DeepCopy()
+		if touched.Annotations == nil {
+			touched.Annotations = map[string]string{}
+		}
+		touched.Annotations["broker-test/touch"] = "release"
+		Expect(central.Patch(ctx, touched, client.MergeFrom(na))).To(Succeed())
 		Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue())
 	})
 
@@ -186,15 +198,102 @@ var _ = Describe("broker", func() {
 		Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue())
 
 		unreachable := &broker.Reconciler{
-			Central: failingClient{Client: central},
-			Pool:    pool,
-			Pools:   sets.New(servedPool),
+			Central:       failingClient{Client: central},
+			CentralReader: failingClient{Client: central},
+			Pool:          pool,
+			Pools:         sets.New(servedPool),
 		}
 		_, err := unreachable.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
 		Expect(err).To(HaveOccurred(), "an unreadable central is an error, never absence")
 		Expect(replicaExists("web.e1")).To(BeTrue())
+
+		By("a cache that shows nothing and a central that cannot be read live")
+		unconfirmed := &broker.Reconciler{
+			Central:       absentClient{Client: central},
+			CentralReader: failingClient{Client: central},
+			Pool:          pool,
+			Pools:         sets.New(servedPool),
+		}
+		_, err = unconfirmed.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
+		Expect(err).To(HaveOccurred(), "a failed live read is an error, never evidence of deletion")
+		Expect(replicaExists("web.e1")).To(BeTrue())
+		Expect(pool.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Succeed())
+	})
+
+	// The central cache holds only objects labeled with a served pool, so a
+	// live object without that label reads as absent there. Only a live read
+	// showing the original gone, or replaced, is evidence for deleting a copy.
+	Context("when the central cache does not show a live original", func() {
+		It("keeps the copy of an instance whose pool label was removed", func() {
+			newMachine("web", servedPool)
+			replica := &runtimev1alpha1.MachineInstance{}
+			Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
+
+			inst := &runtimev1alpha1.MachineInstance{}
+			Expect(central.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			unlabeled := inst.DeepCopy()
+			delete(unlabeled.Labels, runtimev1alpha1.LabelPool)
+			Expect(central.Patch(ctx, unlabeled, client.MergeFrom(inst))).To(Succeed())
+
+			Consistently(replicaUID).WithArguments("web.e1").WithTimeout(3 * time.Second).Should(Equal(replica.UID))
+		})
+
+		It("keeps the copy of a grant whose pool label was removed", func() {
+			newMachine("web", servedPool)
+			Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue())
+			copied := &runtimev1alpha1.NetworkAttachment{}
+			Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), copied).Should(Succeed())
+
+			na := &runtimev1alpha1.NetworkAttachment{}
+			Expect(central.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
+			unlabeled := na.DeepCopy()
+			delete(unlabeled.Labels, runtimev1alpha1.LabelPool)
+			Expect(central.Patch(ctx, unlabeled, client.MergeFrom(na))).To(Succeed())
+
+			Consistently(func() types.UID {
+				got := &runtimev1alpha1.NetworkAttachment{}
+				if err := pool.Get(ctx, key("web.e1.eth0"), got); err != nil {
+					return ""
+				}
+				return got.UID
+			}).WithTimeout(3 * time.Second).Should(Equal(copied.UID))
+		})
+
+		It("keeps every copy when the broker is started with pools it does not serve", func() {
+			newMachine("web", servedPool)
+			replica := &runtimev1alpha1.MachineInstance{}
+			Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
+			Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
+
+			By("attaching central filtered to a pool nothing is placed on")
+			wrong, err := broker.NewCentralCluster(centralCfg, scheme, []string{"pool-z"})
+			Expect(err).NotTo(HaveOccurred())
+			clusterCtx, cancel := context.WithCancel(ctx)
+			DeferCleanup(cancel)
+			go func() { _ = wrong.Start(clusterCtx) }()
+			Expect(wrong.GetCache().WaitForCacheSync(clusterCtx)).To(BeTrue())
+
+			misconfigured := &broker.Reconciler{
+				Central:       wrong.GetClient(),
+				CentralReader: wrong.GetAPIReader(),
+				Pool:          pool,
+				Pools:         sets.New("pool-z"),
+			}
+			_, err = misconfigured.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(replicaUID("web.e1")).To(Equal(replica.UID))
+			Expect(pool.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Succeed())
+			Expect(pool.Get(ctx, key("web.e1.root"), &runtimev1alpha1.VolumeAttachment{})).To(Succeed())
+		})
 	})
 })
+
+// absentClient stands in for a central cache that does not show any object.
+type absentClient struct{ client.Client }
+
+func (absentClient) Get(_ context.Context, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+	return apierrors.NewNotFound(runtimev1alpha1.Resource("machineinstances"), key.Name)
+}
 
 // failingClient stands in for a central that cannot be reached: every read fails.
 type failingClient struct{ client.Client }

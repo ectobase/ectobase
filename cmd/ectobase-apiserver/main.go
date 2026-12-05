@@ -4,9 +4,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/spf13/pflag"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -90,12 +92,21 @@ func main() {
 
 // servedGroups reads --groups ahead of the apiserver's own flag parsing:
 // which resources to install must be known when the builder is assembled.
+// A request for help counts as no --groups, so the builder gets to print its
+// help, and nothing after a "--" separator is a flag.
 func servedGroups(args []string) (string, error) {
+	const defaultGroups = "all"
+	if i := slices.Index(args, "--"); i >= 0 {
+		args = args[:i]
+	}
 	fs := pflag.NewFlagSet("groups", pflag.ContinueOnError)
 	fs.ParseErrorsAllowlist.UnknownFlags = true
 	fs.SetOutput(io.Discard)
-	groups := fs.String("groups", "all", "")
+	groups := fs.String("groups", defaultGroups, "")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			return defaultGroups, nil
+		}
 		return "", fmt.Errorf("parsing --groups: %w", err)
 	}
 	return *groups, nil

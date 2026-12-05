@@ -67,6 +67,16 @@ func (p *Provider) HoldReady(key client.ObjectKey) {
 	p.heldReady.Insert(key)
 }
 
+// Release undoes Hold and HoldReady for the grant named key, so the provider
+// advances it itself on its next reconcile of that grant, under its own field
+// manager. Releasing does not reconcile the grant; a change to it does.
+func (p *Provider) Release(key client.ObjectKey) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.held.Delete(key)
+	p.heldReady.Delete(key)
+}
+
 // SetupWithManager registers one controller per grant kind.
 func (p *Provider) SetupWithManager(mgr ctrl.Manager) error {
 	if err := ctrl.NewControllerManagedBy(mgr).

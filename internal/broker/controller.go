@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -32,6 +33,11 @@ import (
 type Reconciler struct {
 	// Central reads from central's pool-filtered cache and writes to central.
 	Central client.Client
+	// CentralReader reads central uncached. It is used only to confirm a
+	// deletion: absence from the pool-filtered cache is not evidence that an
+	// object is gone, since a live object whose pool label is missing or
+	// different, or a broker serving the wrong pools, reads as absent there.
+	CentralReader client.Reader
 	// Pool reads and writes the pool cluster.
 	Pool client.Client
 	// Pools are the pools this broker serves.
@@ -60,6 +66,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	switch Decide(central, replica, deliverable) {
 	case Delete:
+		// The cache only suggests the original is gone; a live read decides.
+		gone, err := r.originalGone(ctx, replica, &runtimev1alpha1.MachineInstance{})
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !gone {
+			// Placement is sticky, so a live original the cache does not show
+			// has lost its pool label, or this broker serves the wrong pools.
+			// Either is misconfiguration, never a reason to delete or update.
+			log.FromContext(ctx).Info("keeping the copy: its central original is live but not on a served pool",
+				"pools", sets.List(r.Pools))
+			return ctrl.Result{}, nil
+		}
 		// The deletion re-enqueues the instance, so a new incarnation is
 		// delivered on the next reconcile.
 		return ctrl.Result{}, r.deleteReplica(ctx, replica)
@@ -71,7 +90,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 // centralGrants reads the grants inst names. A grant missing from central is
-// left out; Deliverable then refuses a first delivery, and sync prunes its copy.
+// left out; Deliverable then refuses a first delivery, and sync prunes its copy
+// once a live read of central confirms the grant is gone.
 func (r *Reconciler) centralGrants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (Grants, error) {
 	grants := Grants{
 		Network: map[string]*runtimev1alpha1.NetworkAttachment{},
@@ -139,7 +159,7 @@ func (r *Reconciler) sync(ctx context.Context, inst *runtimev1alpha1.MachineInst
 		}
 		keepVols.Insert(va.Name)
 	}
-	if err := r.pruneGrants(ctx, inst.Namespace, inst.Name, keepNets, keepVols); err != nil {
+	if err := r.pruneGrants(ctx, inst.Namespace, inst.Name, keepNets, keepVols, r.pruneUnwanted); err != nil {
 		return err
 	}
 
@@ -172,9 +192,11 @@ func (r *Reconciler) applyCopyStatus(ctx context.Context, status runtime.ApplyCo
 	return r.Pool.Status().Apply(ctx, status, client.FieldOwner(FieldManager), client.ForceOwnership)
 }
 
-// pruneGrants deletes copies of grants that belong to the instance but are no
-// longer desired.
-func (r *Reconciler) pruneGrants(ctx context.Context, namespace, instance string, keepNets, keepVols sets.Set[string]) error {
+// pruneGrants hands prune the copies of grants that belong to the instance
+// but are not in the keep sets, with an empty object of the copy's kind to
+// read its central original into.
+func (r *Reconciler) pruneGrants(ctx context.Context, namespace, instance string, keepNets, keepVols sets.Set[string],
+	prune func(ctx context.Context, copied, original client.Object) error) error {
 	nets := &runtimev1alpha1.NetworkAttachmentList{}
 	if err := r.Pool.List(ctx, nets, client.InNamespace(namespace)); err != nil {
 		return fmt.Errorf("listing network attachment copies: %w", err)
@@ -182,7 +204,7 @@ func (r *Reconciler) pruneGrants(ctx context.Context, namespace, instance string
 	for i := range nets.Items {
 		na := &nets.Items[i]
 		if na.Spec.InstanceName == instance && !keepNets.Has(na.Name) {
-			if err := deleteExact(ctx, r.Pool, na); err != nil {
+			if err := prune(ctx, na, &runtimev1alpha1.NetworkAttachment{}); err != nil {
 				return err
 			}
 		}
@@ -194,7 +216,7 @@ func (r *Reconciler) pruneGrants(ctx context.Context, namespace, instance string
 	for i := range vols.Items {
 		va := &vols.Items[i]
 		if va.Spec.InstanceName == instance && !keepVols.Has(va.Name) {
-			if err := deleteExact(ctx, r.Pool, va); err != nil {
+			if err := prune(ctx, va, &runtimev1alpha1.VolumeAttachment{}); err != nil {
 				return err
 			}
 		}
@@ -202,11 +224,48 @@ func (r *Reconciler) pruneGrants(ctx context.Context, namespace, instance string
 	return nil
 }
 
-// deleteReplica removes an instance's copy and its grants' copies. The pool
-// cluster's garbage collector would remove the grants too; deleting them here
-// does not depend on it.
+// pruneUnwanted deletes the copy of a grant the central instance no longer
+// shows, but only once a live read of central shows the grant's original gone
+// or replaced. A live original missing from the cache has lost its pool label,
+// which is misconfiguration, not deletion: its copy is kept.
+func (r *Reconciler) pruneUnwanted(ctx context.Context, copied, original client.Object) error {
+	gone, err := r.originalGone(ctx, copied, original)
+	if err != nil {
+		return err
+	}
+	if !gone {
+		log.FromContext(ctx).Info("keeping a grant copy: its central original is live but not on a served pool",
+			"grant", copied.GetName(), "pools", sets.List(r.Pools))
+		return nil
+	}
+	return deleteExact(ctx, r.Pool, copied)
+}
+
+// originalGone reads the central original of copied live, bypassing the
+// pool-filtered cache, into original, and reports whether it is gone or
+// replaced by a new incarnation. A failed read is an error, never evidence.
+func (r *Reconciler) originalGone(ctx context.Context, copied, original client.Object) (bool, error) {
+	var live types.UID
+	err := r.CentralReader.Get(ctx, client.ObjectKeyFromObject(copied), original)
+	switch {
+	case err == nil:
+		live = original.GetUID()
+	case !apierrors.IsNotFound(err):
+		return false, fmt.Errorf("confirming the central original of %s is gone: %w", copied.GetName(), err)
+	}
+	return Superseded(copied, live), nil
+}
+
+// deleteReplica removes an instance's copy, whose central original a live
+// read has shown gone or replaced, and its grants' copies. The grant copies
+// are owned by the instance's copy, so they go with it whatever their central
+// originals look like: the pool cluster's garbage collector would remove them
+// too, and deleting them here does not depend on it.
 func (r *Reconciler) deleteReplica(ctx context.Context, replica *runtimev1alpha1.MachineInstance) error {
-	if err := r.pruneGrants(ctx, replica.Namespace, replica.Name, sets.New[string](), sets.New[string]()); err != nil {
+	deleteCopy := func(ctx context.Context, copied, _ client.Object) error {
+		return deleteExact(ctx, r.Pool, copied)
+	}
+	if err := r.pruneGrants(ctx, replica.Namespace, replica.Name, sets.New[string](), sets.New[string](), deleteCopy); err != nil {
 		return err
 	}
 	return deleteExact(ctx, r.Pool, replica)

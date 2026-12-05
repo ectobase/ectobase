@@ -42,6 +42,10 @@ var (
 	central  client.Client
 	pool     client.Client
 	provider *fakes.Provider
+
+	// centralCfg and scheme let specs attach their own view of central.
+	centralCfg *rest.Config
+	scheme     *runtime.Scheme
 )
 
 func TestBroker(t *testing.T) {
@@ -53,10 +57,10 @@ func TestBroker(t *testing.T) {
 
 var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
-	scheme := testenv.Scheme()
+	scheme = testenv.Scheme()
 
 	By("starting central with the instance controller, scheduler, and a fake provider")
-	var centralCfg = startCentral(scheme)
+	centralCfg = startCentral(scheme)
 
 	By("creating a machine class and two pools in central")
 	class := &computev1alpha1.MachineClass{
@@ -83,9 +87,10 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(mgr.Add(centralCluster)).To(Succeed())
 	Expect((&broker.Reconciler{
-		Central: centralCluster.GetClient(),
-		Pool:    mgr.GetClient(),
-		Pools:   sets.New(servedPool),
+		Central:       centralCluster.GetClient(),
+		CentralReader: centralCluster.GetAPIReader(),
+		Pool:          mgr.GetClient(),
+		Pools:         sets.New(servedPool),
 	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
 	testenv.RunManager(mgr)
 })

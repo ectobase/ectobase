@@ -79,15 +79,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// is placed all the same; scheduling it again would count its own
 	// assumption against it and could move it.
 	if pool, ok := r.placement(inst); ok {
-		// Placement is sticky; grants added after placement, or left on another
-		// pool by an interrupted placement, follow the instance.
-		var misplaced []grant
-		for _, g := range grants {
-			if g.poolRef == nil || g.poolRef.Name != pool {
-				misplaced = append(misplaced, g)
-			}
+		// Placement is sticky. Re-applying it to the instance and every grant
+		// makes grants added after placement, or left on another pool by an
+		// interrupted placement, follow the instance, and restores a pool
+		// label that was lost or predates the label. Applying an unchanged
+		// placement writes nothing.
+		if err := r.place(ctx, inst.Namespace, grants, pool); err != nil {
+			return ctrl.Result{}, ignoreGone(err)
 		}
-		if err := r.place(ctx, inst.Namespace, misplaced, pool); err != nil {
+		if err := r.placeInstance(ctx, inst, pool); err != nil {
 			return ctrl.Result{}, ignoreGone(err)
 		}
 		return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
@@ -125,25 +125,33 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.place(ctx, inst.Namespace, grants, choice.Pool); err != nil {
 		return ctrl.Result{}, ignoreGone(err)
 	}
-	placement := runtimeac.MachineInstance(inst.Name, inst.Namespace).
-		WithUID(inst.UID).
-		WithLabels(map[string]string{runtimev1alpha1.LabelPool: choice.Pool}).
-		WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(choice.Pool)))
-	if err := r.Apply(ctx, placement, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return ctrl.Result{}, ignoreGone(fmt.Errorf("placing instance: %w", err))
+	if err := r.placeInstance(ctx, inst, choice.Pool); err != nil {
+		return ctrl.Result{}, ignoreGone(err)
 	}
 	r.assume(inst.UID, choice.Pool, request.Class)
 
-	// The apply above bumps metadata.generation; take the generation the
+	return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
+		fmt.Sprintf("placed on pool %s", choice.Pool))
+}
+
+// placeInstance applies inst's placement on pool: its poolRef and pool label,
+// guarded by inst's UID.
+func (r *Reconciler) placeInstance(ctx context.Context, inst *runtimev1alpha1.MachineInstance, pool string) error {
+	placement := runtimeac.MachineInstance(inst.Name, inst.Namespace).
+		WithUID(inst.UID).
+		WithLabels(map[string]string{runtimev1alpha1.LabelPool: pool}).
+		WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool)))
+	if err := r.Apply(ctx, placement, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return fmt.Errorf("placing instance: %w", err)
+	}
+	// A first placement bumps metadata.generation; take the generation the
 	// apiserver actually assigned from its response instead of the one on
 	// the pre-placement inst, so setScheduled stamps a current
 	// ObservedGeneration rather than one that is already a generation stale.
 	if placement.Generation != nil {
 		inst.Generation = *placement.Generation
 	}
-
-	return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
-		fmt.Sprintf("placed on pool %s", choice.Pool))
+	return nil
 }
 
 // grants loads the instance's grants. ready is false while any of them is
