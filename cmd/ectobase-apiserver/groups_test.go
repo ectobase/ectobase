@@ -4,8 +4,8 @@
 package main_test
 
 import (
-	"k8s.io/apimachinery/pkg/api/meta"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"

@@ -1,0 +1,19 @@
+# golangci-lint v2. `make lint` runs it in each Go module (. and eri); both
+# find this file. Generated code is excluded by its "Code generated" header.
+version: "2"
+
+linters:
+  default: standard
+  exclusions:
+    generated: lax
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/ectobase/ectobase
+  exclusions:
+    generated: lax

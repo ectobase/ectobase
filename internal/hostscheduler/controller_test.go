@@ -143,14 +143,14 @@ var _ = Describe("host scheduler", func() {
 		h := newHost("a", "2", "2Gi")
 		renew(h, 0)
 		inst := newInstance("web", "1", "1Gi")
-		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty(), "grant copy missing")
+		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(BeEmpty(), "grant copy missing")
 
 		na := newGrant(inst, 2, runtimev1alpha1.GrantPhaseConstrained)
-		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty(), "grant not Ready")
+		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(BeEmpty(), "grant not Ready")
 
 		na.Status.Phase = runtimev1alpha1.GrantPhaseReady
 		Expect(pool.Status().Update(ctx, na)).To(Succeed())
-		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty(), "grant of another epoch")
+		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(BeEmpty(), "grant of another epoch")
 
 		By("moving the grant to the instance's epoch")
 		Expect(pool.Get(ctx, key(na.Name), na)).To(Succeed())
