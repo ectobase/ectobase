@@ -301,5 +301,19 @@ var _ = Describe("instance controller", func() {
 			g.Expect(m.Status.Host).To(Equal("host-1"))
 			g.Expect(m.Status.Epoch).To(Equal(int64(1)))
 		}).Should(Succeed())
+
+		By("reporting the instance stopped and off its host")
+		report = runtimeac.MachineInstance(inst.Name, inst.Namespace).
+			WithUID(inst.UID).
+			WithStatus(runtimeac.MachineInstanceStatus().
+				WithHost("").
+				WithState(runtimev1alpha1.InstanceStateStopped))
+		Expect(k8sClient.Status().Apply(ctx, report, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			g.Expect(m.Status.State).To(Equal(computev1alpha1.MachineStateStopped))
+			g.Expect(m.Status.Host).To(BeEmpty(), "a host the instance no longer reports is cleared")
+		}).Should(Succeed())
 	})
 })
