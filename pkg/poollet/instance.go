@@ -248,7 +248,7 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 }
 
 // grants loads the grant copies inst names, by name. ready is false while
-// any is missing, not Ready, or of another epoch.
+// any is missing, being deleted, not Ready, or of another epoch.
 func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (map[string]*runtimev1alpha1.NetworkAttachment, map[string]*runtimev1alpha1.VolumeAttachment, bool, error) {
 	nets := map[string]*runtimev1alpha1.NetworkAttachment{}
 	for _, iface := range inst.Spec.Interfaces {
@@ -257,7 +257,7 @@ func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.M
 		if err != nil {
 			return nil, nil, false, err
 		}
-		if !found || !readyAt(na.Status.Phase, na.Spec.Epoch, inst.Spec.Epoch) {
+		if !found || !readyAt(na, na.Status.Phase, na.Spec.Epoch, inst.Spec.Epoch) {
 			return nil, nil, false, nil
 		}
 		nets[na.Name] = na
@@ -272,7 +272,7 @@ func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.M
 		if err != nil {
 			return nil, nil, false, err
 		}
-		if !found || !readyAt(va.Status.Phase, va.Spec.Epoch, inst.Spec.Epoch) {
+		if !found || !readyAt(va, va.Status.Phase, va.Spec.Epoch, inst.Spec.Epoch) {
 			return nil, nil, false, nil
 		}
 		vols[va.Name] = va
@@ -280,9 +280,12 @@ func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.M
 	return nets, vols, true, nil
 }
 
-// readyAt reports whether a grant copy is usable for an instance at epoch.
-func readyAt(phase runtimev1alpha1.GrantPhase, grantEpoch, epoch int64) bool {
-	return phase == runtimev1alpha1.GrantPhaseReady && grantEpoch == epoch
+// readyAt reports whether a grant copy is usable for an instance at epoch. A
+// copy being deleted is not: nothing is (re-)attached through it. Its
+// finalizer stays until the instance releases, since detaching a live
+// machine's interface would be a hot-unplug.
+func readyAt(grant metav1.Object, phase runtimev1alpha1.GrantPhase, grantEpoch, epoch int64) bool {
+	return grant.GetDeletionTimestamp().IsZero() && phase == runtimev1alpha1.GrantPhaseReady && grantEpoch == epoch
 }
 
 func (r *instanceReconciler) lookup(ctx context.Context, key client.ObjectKey, obj client.Object) (bool, error) {

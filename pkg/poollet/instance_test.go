@@ -207,6 +207,35 @@ var _ = Describe("instance reconciler", func() {
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
 
+	It("waits, without calling the host, while a grant copy is at another epoch", func() {
+		h := newFakeHost()
+		h.start()
+		inst := newInstance("web", h.name)
+		inst.Spec.Epoch = 2 // the grant copies are created at epoch 2
+		newGrants(inst, fakes.VolumeContext)
+
+		expectReason("web", runtimev1alpha1.ReasonWaitingForGrants)
+		Consistently(h.calls.all).WithTimeout(2 * time.Second).Should(BeEmpty())
+	})
+
+	It("waits, without calling the host, while a grant copy is being deleted, and keeps holding it", func() {
+		h := newFakeHost()
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+
+		Expect(pool.Delete(ctx, &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth0"}})).To(Succeed())
+		expectReason("web", runtimev1alpha1.ReasonWaitingForGrants)
+		settled := len(h.calls.all())
+		Consistently(func(g Gomega) {
+			g.Expect(h.calls.all()).To(HaveLen(settled))
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+			g.Expect(na.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet), "the interface is still attached")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		Expect(h.network.AttachmentIDs()).To(ConsistOf("cn-web-eth0"))
+	})
+
 	It("powers the machine off and back on through UpdatePower", func() {
 		h := newFakeHost()
 		h.start()
