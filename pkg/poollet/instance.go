@@ -1,0 +1,339 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package poollet
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+)
+
+// instanceReconciler drives the host's ERI services for the instances bound to it.
+type instanceReconciler struct {
+	client.Client
+	host     string
+	resync   time.Duration
+	eps      *endpoints
+	machines machinev1alpha1.MachineRuntimeClient
+	// network is nil when the host has no NetworkNode endpoint.
+	network networknodev1alpha1.NetworkNodeClient
+}
+
+func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	inst := &runtimev1alpha1.MachineInstance{}
+	if err := r.Get(ctx, req.NamespacedName, inst); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	// The cache holds only instances labelled with this host; hostRef is the binding.
+	if inst.Spec.HostRef == nil || inst.Spec.HostRef.Name != r.host {
+		return ctrl.Result{}, nil
+	}
+	if !r.eps.Ready() {
+		// Nothing is reconciled while the host's endpoints fail their check.
+		return ctrl.Result{RequeueAfter: r.resync}, nil
+	}
+
+	if !inst.DeletionTimestamp.IsZero() {
+		if !controllerutil.ContainsFinalizer(inst, runtimev1alpha1.FinalizerPoollet) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, r.release(ctx, inst)
+	}
+	if inst.Spec.Role != runtimev1alpha1.RoleActive {
+		return ctrl.Result{}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
+			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonUnsupported,
+			Message: fmt.Sprintf("the poollet does not act on %s instances", inst.Spec.Role),
+		})
+	}
+	if Held(inst) {
+		return ctrl.Result{}, nil
+	}
+	if err := r.setFinalizer(ctx, inst, true); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	nets, vols, ready, err := r.grants(ctx, inst)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !ready {
+		// Grant copy changes re-enqueue the instance.
+		return ctrl.Result{}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
+			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonWaitingForGrants,
+			Message: "waiting for every grant copy to be Ready at the instance's epoch",
+		})
+	}
+
+	machine, err := r.realize(ctx, inst, nets, vols)
+	if err != nil {
+		return r.fail(ctx, inst, err)
+	}
+	state := State(machine.GetState())
+	// The ERI has no watch: observe the machine again after the resync interval.
+	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, state, ReadyFor(inst.Spec.Power, state))
+}
+
+// realize runs the create sequence (spec §6). It builds everything it can
+// without calling the host first, so an invalid instance acquires nothing.
+// It then attaches every interface, creates the machine, and corrects its
+// power. Every call is idempotent, so a reconcile after a partial failure
+// simply repeats the sequence.
+func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) (*machinev1alpha1.Machine, error) {
+	ref, err := MachineRef(inst)
+	if err != nil {
+		return nil, err
+	}
+	volumes, err := Volumes(inst, vols)
+	if err != nil {
+		return nil, err
+	}
+	if len(inst.Spec.Interfaces) > 0 && r.network == nil {
+		return nil, fmt.Errorf("%w: the instance has interfaces, and this host has no NetworkNode endpoint", ErrInvalid)
+	}
+
+	ifaces := make([]*machinev1alpha1.Interface, 0, len(inst.Spec.Interfaces))
+	for _, iface := range inst.Spec.Interfaces {
+		na := nets[iface.AttachmentName]
+		req, err := AttachRequest(inst, iface.Name, na, r.eps.DeviceKinds())
+		if err != nil {
+			return nil, err
+		}
+		// The finalizer keeps the grant copy, which carries the attachment
+		// id, until Detach has run.
+		if err := r.setFinalizer(ctx, na, true); err != nil {
+			return nil, err
+		}
+		attached, err := r.network.Attach(ctx, req)
+		if err != nil {
+			return nil, fmt.Errorf("attaching interface %s: %w", iface.Name, err)
+		}
+		ifaces = append(ifaces, Interface(iface.Name, attached))
+	}
+
+	create, err := CreateMachineRequest(inst, ifaces, volumes)
+	if err != nil {
+		return nil, err
+	}
+	created, err := r.machines.CreateMachine(ctx, create)
+	if err != nil {
+		return nil, fmt.Errorf("creating machine: %w", err)
+	}
+	machine := created.GetMachine()
+	if want := Power(inst.Spec.Power); machine.GetPower() != want {
+		updated, err := r.machines.UpdatePower(ctx, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: want})
+		if err != nil {
+			return nil, fmt.Errorf("updating power: %w", err)
+		}
+		machine = updated.GetMachine()
+	}
+	return machine, nil
+}
+
+// fail reacts to an error of realize as its Outcome says (spec §7).
+func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.MachineInstance, err error) (ctrl.Result, error) {
+	outcome := Classify(err)
+	if outcome == Transient {
+		return ctrl.Result{}, err // backoff; conditions stay as they are
+	}
+	var result ctrl.Result
+	if outcome == Conflict {
+		result.RequeueAfter = r.resync
+	}
+	return result, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
+		Status: metav1.ConditionFalse, Reason: outcome.Reason(), Message: err.Error(),
+	})
+}
+
+// release undoes the create sequence (spec §6, Delete):
+//  1. DeleteMachine
+//  2. Detach for every interface whose grant copy this poollet attached
+//     (those carrying its finalizer), dropping that finalizer
+//  3. drop the instance's own finalizer
+//
+// Cleanup verbs never fail on staleness, so release runs for a superseded
+// instance too, and NotFound counts as done. Until every release succeeds the
+// finalizers stay.
+func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
+	// Without ids, realize never called the host: there is nothing to delete.
+	if del, err := DeleteMachineRequest(inst); err == nil {
+		if _, err := r.machines.DeleteMachine(ctx, del); ignoreERINotFound(err) != nil {
+			return fmt.Errorf("deleting machine: %w", err)
+		}
+	}
+	for _, iface := range inst.Spec.Interfaces {
+		na := &runtimev1alpha1.NetworkAttachment{}
+		found, err := r.lookup(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: iface.AttachmentName}, na)
+		if err != nil {
+			return err
+		}
+		if !found || na.Spec.InstanceName != inst.Name || !controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerPoollet) {
+			continue // never attached by this poollet
+		}
+		if r.network == nil {
+			return fmt.Errorf("interface %s was attached, but this host has no NetworkNode endpoint", iface.Name)
+		}
+		detach, err := DetachRequest(inst, iface.Name, na)
+		if err != nil {
+			return err
+		}
+		if _, err := r.network.Detach(ctx, detach); ignoreERINotFound(err) != nil {
+			return fmt.Errorf("detaching interface %s: %w", iface.Name, err)
+		}
+		if err := r.setFinalizer(ctx, na, false); err != nil {
+			return err
+		}
+	}
+	return r.setFinalizer(ctx, inst, false)
+}
+
+// grants loads the grant copies inst names, by name. ready is false while
+// any is missing, not Ready, or of another epoch.
+func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (map[string]*runtimev1alpha1.NetworkAttachment, map[string]*runtimev1alpha1.VolumeAttachment, bool, error) {
+	nets := map[string]*runtimev1alpha1.NetworkAttachment{}
+	for _, iface := range inst.Spec.Interfaces {
+		na := &runtimev1alpha1.NetworkAttachment{}
+		found, err := r.lookup(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: iface.AttachmentName}, na)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if !found || !readyAt(na.Status.Phase, na.Spec.Epoch, inst.Spec.Epoch) {
+			return nil, nil, false, nil
+		}
+		nets[na.Name] = na
+	}
+	vols := map[string]*runtimev1alpha1.VolumeAttachment{}
+	for _, vol := range inst.Spec.Volumes {
+		if vol.AttachmentName == "" {
+			continue
+		}
+		va := &runtimev1alpha1.VolumeAttachment{}
+		found, err := r.lookup(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: vol.AttachmentName}, va)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if !found || !readyAt(va.Status.Phase, va.Spec.Epoch, inst.Spec.Epoch) {
+			return nil, nil, false, nil
+		}
+		vols[va.Name] = va
+	}
+	return nets, vols, true, nil
+}
+
+// readyAt reports whether a grant copy is usable for an instance at epoch.
+func readyAt(phase runtimev1alpha1.GrantPhase, grantEpoch, epoch int64) bool {
+	return phase == runtimev1alpha1.GrantPhaseReady && grantEpoch == epoch
+}
+
+func (r *instanceReconciler) lookup(ctx context.Context, key client.ObjectKey, obj client.Object) (bool, error) {
+	if err := r.Get(ctx, key, obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// setFinalizer adds (want) or drops the poollet's finalizer on an instance or
+// network grant copy, by a server-side apply guarded by the object's UID. The
+// finalizer is the only field the poollet applies on these objects, so
+// dropping it is applying none.
+func (r *instanceReconciler) setFinalizer(ctx context.Context, obj client.Object, want bool) error {
+	if controllerutil.ContainsFinalizer(obj, runtimev1alpha1.FinalizerPoollet) == want {
+		return nil
+	}
+	var finalizers []string
+	if want {
+		finalizers = []string{runtimev1alpha1.FinalizerPoollet}
+	}
+	var apply runtime.ApplyConfiguration
+	switch o := obj.(type) {
+	case *runtimev1alpha1.MachineInstance:
+		apply = runtimeac.MachineInstance(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizers...)
+	case *runtimev1alpha1.NetworkAttachment:
+		apply = runtimeac.NetworkAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizers...)
+	default:
+		return fmt.Errorf("the poollet puts no finalizer on %T", obj)
+	}
+	if err := r.Apply(ctx, apply, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return ignoreGone(fmt.Errorf("applying the finalizer of %s: %w", obj.GetName(), err))
+	}
+	if want {
+		controllerutil.AddFinalizer(obj, runtimev1alpha1.FinalizerPoollet)
+	} else {
+		controllerutil.RemoveFinalizer(obj, runtimev1alpha1.FinalizerPoollet)
+	}
+	return nil
+}
+
+// setStatus applies the status the poollet owns (see InstanceStatus).
+func (r *instanceReconciler) setStatus(ctx context.Context, inst *runtimev1alpha1.MachineInstance, state runtimev1alpha1.InstanceState, ready metav1.Condition) error {
+	obj := InstanceStatus(inst, r.host, state, ready, metav1.Now())
+	if obj == nil {
+		return nil
+	}
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return ignoreGone(fmt.Errorf("writing instance status: %w", err))
+	}
+	return nil
+}
+
+// ignoreGone drops the errors of an apply whose object was deleted after it
+// was read: the UID precondition makes the apiserver answer 409 Conflict (or
+// 404) instead of creating an orphan.
+func ignoreGone(err error) error {
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		return nil
+	}
+	return err
+}
+
+// ignoreERINotFound treats an ERI NotFound as done, as releases do.
+func ignoreERINotFound(err error) error {
+	if status.Code(err) == codes.NotFound {
+		return nil
+	}
+	return err
+}
+
+// SetupWithManager registers the reconciler. Grant copies, cached pool-wide,
+// map to their instance by spec.instanceName.
+func (r *instanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	toInstance := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+		var name string
+		switch g := obj.(type) {
+		case *runtimev1alpha1.NetworkAttachment:
+			name = g.Spec.InstanceName
+		case *runtimev1alpha1.VolumeAttachment:
+			name = g.Spec.InstanceName
+		}
+		if name == "" {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: name}}}
+	})
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("poollet").
+		For(&runtimev1alpha1.MachineInstance{}).
+		Watches(&runtimev1alpha1.NetworkAttachment{}, toInstance).
+		Watches(&runtimev1alpha1.VolumeAttachment{}, toInstance).
+		Complete(r)
+}

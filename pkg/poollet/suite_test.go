@@ -124,7 +124,7 @@ func (h *fakeHost) start() (stop func()) {
 }
 
 // machineCount is how many machines the fake MachineRuntime holds.
-func (h *fakeHost) machineCount() int { //nolint:unused // used by the instance specs (Task 11)
+func (h *fakeHost) machineCount() int {
 	resp, err := h.rawMachines.ListMachines(context.Background(), &machinev1alpha1.ListMachinesRequest{})
 	Expect(err).NotTo(HaveOccurred())
 	return len(resp.GetMachines())
@@ -146,14 +146,14 @@ func (l *callLog) add(c call) {
 	l.calls = append(l.calls, c)
 }
 
-func (l *callLog) all() []call { //nolint:unused // used by the instance specs (Task 11)
+func (l *callLog) all() []call {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.calls)
 }
 
 // methods returns the methods called, in order.
-func (l *callLog) methods() []string { //nolint:unused // used by the instance specs (Task 11)
+func (l *callLog) methods() []string {
 	var methods []string
 	for _, c := range l.all() {
 		methods = append(methods, c.Method)
@@ -162,7 +162,7 @@ func (l *callLog) methods() []string { //nolint:unused // used by the instance s
 }
 
 // last returns the request of the last call to method, or nil.
-func (l *callLog) last(method string) proto.Message { //nolint:unused // used by the instance specs (Task 11)
+func (l *callLog) last(method string) proto.Message {
 	calls := l.all()
 	for i := len(calls) - 1; i >= 0; i-- {
 		if calls[i].Method == method {

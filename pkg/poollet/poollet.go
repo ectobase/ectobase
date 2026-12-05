@@ -19,6 +19,8 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
 )
 
 // FieldManager is the server-side-apply field manager of every poollet.
@@ -30,7 +32,8 @@ type Poollet struct {
 }
 
 // New returns a poollet for the host opts describes. It caches only the
-// instances bound to that host.
+// instances bound to that host; grant copies are cached pool-wide, since they
+// carry no host label.
 func New(opts Options) (*Poollet, error) {
 	if err := opts.complete(); err != nil {
 		return nil, err
@@ -60,6 +63,20 @@ func New(opts Options) (*Poollet, error) {
 	eps := &endpoints{}
 	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), opts: opts, eps: eps}); err != nil {
 		return nil, fmt.Errorf("adding the heartbeat: %w", err)
+	}
+	var network networknodev1alpha1.NetworkNodeClient
+	if opts.NetworkNode != nil {
+		network = networknodev1alpha1.NewNetworkNodeClient(opts.NetworkNode)
+	}
+	if err := (&instanceReconciler{
+		Client:   mgr.GetClient(),
+		host:     opts.HostName,
+		resync:   opts.ResyncInterval,
+		eps:      eps,
+		machines: machinev1alpha1.NewMachineRuntimeClient(opts.MachineRuntime),
+		network:  network,
+	}).SetupWithManager(mgr); err != nil {
+		return nil, fmt.Errorf("setting up the instance reconciler: %w", err)
 	}
 	return &Poollet{mgr: mgr}, nil
 }
