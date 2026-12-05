@@ -21,6 +21,8 @@ func TestErrors(t *testing.T) {
 		{Fenced("fenced up to %d", 3), codes.FailedPrecondition, ReasonFenced},
 		{Conflict("id %q", "a"), codes.AlreadyExists, ReasonConflict},
 		{ModeConflict("no active holder"), codes.FailedPrecondition, ReasonModeConflict},
+		{InUse("volume %s is published", "v"), codes.FailedPrecondition, ReasonInUse},
+		{Unsupported("no acceptable device kind"), codes.FailedPrecondition, ReasonUnsupported},
 	}
 	for _, tt := range tests {
 		if got := status.Code(tt.err); got != tt.code {

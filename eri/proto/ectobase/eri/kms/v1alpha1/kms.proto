@@ -8,11 +8,22 @@ package ectobase.eri.kms.v1alpha1;
 import "ectobase/eri/core/v1alpha1/core.proto";
 
 // KeyManagement wraps and unwraps volume data-encryption keys. Backend tier:
-// it can fence an epoch independently of the storage backend.
+// it can fence an epoch independently of the storage backend. Its subject is
+// the volume_id, its epochs are volume epochs, and its holders are
+// attachment ids.
 service KeyManagement {
   rpc WrapKey(WrapKeyRequest) returns (WrapKeyResponse);
-  // UnwrapKey returns a volume's key to an attachment, under the ERI epoch rules.
+  // UnwrapKey returns a volume's key to an attachment, under the ERI epoch
+  // rules. It is KeyManagement's acquire verb.
   rpc UnwrapKey(UnwrapKeyRequest) returns (UnwrapKeyResponse);
+  // Promote switches a MIGRATION_TARGET key holder to active. It is
+  // idempotent: promoting the active epoch again is a no-op.
+  rpc Promote(PromoteRequest) returns (PromoteResponse);
+  // ReleaseKey retires a key holder. It has cleanup semantics: it never
+  // fails, whether the holder is superseded, fenced or unknown. It is how
+  // holders are bounded, how a superseded source is retired, and how a
+  // migration target is rolled back.
+  rpc ReleaseKey(ReleaseKeyRequest) returns (ReleaseKeyResponse);
   rpc Fence(FenceRequest) returns (FenceResponse);
   rpc Unfence(UnfenceRequest) returns (UnfenceResponse);
 }
@@ -39,6 +50,20 @@ message UnwrapKeyRequest {
 message UnwrapKeyResponse {
   bytes plaintext = 1;
 }
+
+message PromoteRequest {
+  string volume_id = 1;
+  string attachment_id = 2;
+  int64 epoch = 3;
+}
+message PromoteResponse {}
+
+message ReleaseKeyRequest {
+  string volume_id = 1;
+  string attachment_id = 2;
+  int64 epoch = 3;
+}
+message ReleaseKeyResponse {}
 
 message FenceRequest {
   string volume_id = 1;

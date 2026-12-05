@@ -199,7 +199,7 @@ func TestMachineRuntimeExec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stream.Send(&machinev1alpha1.ExecRequest{Input: &machinev1alpha1.ExecRequest_Start{Start: &machinev1alpha1.ExecStart{Id: "a"}}}); err != nil {
+	if err := stream.Send(&machinev1alpha1.ExecRequest{Input: &machinev1alpha1.ExecRequest_Start{Start: &machinev1alpha1.ExecStart{Ref: &machinev1alpha1.MachineRef{Id: "a", MachineId: "m", Epoch: 1}}}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, in := range []string{"hello", "world"} {
@@ -225,7 +225,7 @@ func TestMachineRuntimeExec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stream.Send(&machinev1alpha1.ExecRequest{Input: &machinev1alpha1.ExecRequest_Start{Start: &machinev1alpha1.ExecStart{Id: "unknown"}}}); err != nil {
+	if err := stream.Send(&machinev1alpha1.ExecRequest{Input: &machinev1alpha1.ExecRequest_Start{Start: &machinev1alpha1.ExecStart{Ref: &machinev1alpha1.MachineRef{Id: "unknown", MachineId: "m", Epoch: 1}}}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := stream.Recv(); status.Code(err) != codes.NotFound {

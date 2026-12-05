@@ -33,6 +33,7 @@ const (
 	MachineRuntime_DetachVolume_FullMethodName     = "/ectobase.eri.machine.v1alpha1.MachineRuntime/DetachVolume"
 	MachineRuntime_PrepareMigration_FullMethodName = "/ectobase.eri.machine.v1alpha1.MachineRuntime/PrepareMigration"
 	MachineRuntime_Migrate_FullMethodName          = "/ectobase.eri.machine.v1alpha1.MachineRuntime/Migrate"
+	MachineRuntime_CancelMigration_FullMethodName  = "/ectobase.eri.machine.v1alpha1.MachineRuntime/CancelMigration"
 	MachineRuntime_Promote_FullMethodName          = "/ectobase.eri.machine.v1alpha1.MachineRuntime/Promote"
 	MachineRuntime_Exec_FullMethodName             = "/ectobase.eri.machine.v1alpha1.MachineRuntime/Exec"
 )
@@ -56,11 +57,21 @@ type MachineRuntimeClient interface {
 	// PrepareMigration readies a MIGRATION_TARGET machine to receive and returns its endpoint.
 	PrepareMigration(ctx context.Context, in *PrepareMigrationRequest, opts ...grpc.CallOption) (*PrepareMigrationResponse, error)
 	// Migrate starts (idempotently) transferring an active machine to a target
-	// endpoint; progress is reported by GetMachine.
+	// endpoint; progress is reported by GetMachine. While a migration runs, a
+	// repeated Migrate to the same endpoint returns its status, and one to
+	// another endpoint is CONFLICT. A terminal phase (SUCCEEDED, FAILED or
+	// CANCELLED) allows a new Migrate.
 	Migrate(ctx context.Context, in *MigrateRequest, opts ...grpc.CallOption) (*MigrateResponse, error)
-	// Promote finalizes a completed migration on the target.
+	// CancelMigration, on the source, stops a running migration: its phase
+	// becomes CANCELLED and the source keeps running. It is idempotent, and a
+	// no-op once the migration has reached a terminal phase.
+	CancelMigration(ctx context.Context, in *CancelMigrationRequest, opts ...grpc.CallOption) (*CancelMigrationResponse, error)
+	// Promote finalizes a completed migration on the target. It is the target
+	// host's local finalization: the source host is never told, and the
+	// poollet retires the source machine with DeleteMachine.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
-	// Exec attaches to the machine's serial console.
+	// Exec attaches to the machine's serial console. It is epoch-checked like
+	// any other use of the machine.
 	Exec(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ExecRequest, ExecResponse], error)
 }
 
@@ -182,6 +193,16 @@ func (c *machineRuntimeClient) Migrate(ctx context.Context, in *MigrateRequest, 
 	return out, nil
 }
 
+func (c *machineRuntimeClient) CancelMigration(ctx context.Context, in *CancelMigrationRequest, opts ...grpc.CallOption) (*CancelMigrationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CancelMigrationResponse)
+	err := c.cc.Invoke(ctx, MachineRuntime_CancelMigration_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *machineRuntimeClient) Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PromoteResponse)
@@ -224,11 +245,21 @@ type MachineRuntimeServer interface {
 	// PrepareMigration readies a MIGRATION_TARGET machine to receive and returns its endpoint.
 	PrepareMigration(context.Context, *PrepareMigrationRequest) (*PrepareMigrationResponse, error)
 	// Migrate starts (idempotently) transferring an active machine to a target
-	// endpoint; progress is reported by GetMachine.
+	// endpoint; progress is reported by GetMachine. While a migration runs, a
+	// repeated Migrate to the same endpoint returns its status, and one to
+	// another endpoint is CONFLICT. A terminal phase (SUCCEEDED, FAILED or
+	// CANCELLED) allows a new Migrate.
 	Migrate(context.Context, *MigrateRequest) (*MigrateResponse, error)
-	// Promote finalizes a completed migration on the target.
+	// CancelMigration, on the source, stops a running migration: its phase
+	// becomes CANCELLED and the source keeps running. It is idempotent, and a
+	// no-op once the migration has reached a terminal phase.
+	CancelMigration(context.Context, *CancelMigrationRequest) (*CancelMigrationResponse, error)
+	// Promote finalizes a completed migration on the target. It is the target
+	// host's local finalization: the source host is never told, and the
+	// poollet retires the source machine with DeleteMachine.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
-	// Exec attaches to the machine's serial console.
+	// Exec attaches to the machine's serial console. It is epoch-checked like
+	// any other use of the machine.
 	Exec(grpc.BidiStreamingServer[ExecRequest, ExecResponse]) error
 	mustEmbedUnimplementedMachineRuntimeServer()
 }
@@ -272,6 +303,9 @@ func (UnimplementedMachineRuntimeServer) PrepareMigration(context.Context, *Prep
 }
 func (UnimplementedMachineRuntimeServer) Migrate(context.Context, *MigrateRequest) (*MigrateResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Migrate not implemented")
+}
+func (UnimplementedMachineRuntimeServer) CancelMigration(context.Context, *CancelMigrationRequest) (*CancelMigrationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelMigration not implemented")
 }
 func (UnimplementedMachineRuntimeServer) Promote(context.Context, *PromoteRequest) (*PromoteResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Promote not implemented")
@@ -498,6 +532,24 @@ func _MachineRuntime_Migrate_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _MachineRuntime_CancelMigration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelMigrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MachineRuntimeServer).CancelMigration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MachineRuntime_CancelMigration_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MachineRuntimeServer).CancelMigration(ctx, req.(*CancelMigrationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _MachineRuntime_Promote_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PromoteRequest)
 	if err := dec(in); err != nil {
@@ -573,6 +625,10 @@ var MachineRuntime_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Migrate",
 			Handler:    _MachineRuntime_Migrate_Handler,
+		},
+		{
+			MethodName: "CancelMigration",
+			Handler:    _MachineRuntime_CancelMigration_Handler,
 		},
 		{
 			MethodName: "Promote",

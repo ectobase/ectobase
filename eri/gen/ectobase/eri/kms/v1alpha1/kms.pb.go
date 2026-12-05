@@ -273,6 +273,198 @@ func (x *UnwrapKeyResponse) GetPlaintext() []byte {
 	return nil
 }
 
+type PromoteRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	VolumeId      string                 `protobuf:"bytes,1,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
+	AttachmentId  string                 `protobuf:"bytes,2,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	Epoch         int64                  `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PromoteRequest) Reset() {
+	*x = PromoteRequest{}
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PromoteRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PromoteRequest) ProtoMessage() {}
+
+func (x *PromoteRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PromoteRequest.ProtoReflect.Descriptor instead.
+func (*PromoteRequest) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *PromoteRequest) GetVolumeId() string {
+	if x != nil {
+		return x.VolumeId
+	}
+	return ""
+}
+
+func (x *PromoteRequest) GetAttachmentId() string {
+	if x != nil {
+		return x.AttachmentId
+	}
+	return ""
+}
+
+func (x *PromoteRequest) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+type PromoteResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PromoteResponse) Reset() {
+	*x = PromoteResponse{}
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PromoteResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PromoteResponse) ProtoMessage() {}
+
+func (x *PromoteResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PromoteResponse.ProtoReflect.Descriptor instead.
+func (*PromoteResponse) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescGZIP(), []int{5}
+}
+
+type ReleaseKeyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	VolumeId      string                 `protobuf:"bytes,1,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
+	AttachmentId  string                 `protobuf:"bytes,2,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	Epoch         int64                  `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReleaseKeyRequest) Reset() {
+	*x = ReleaseKeyRequest{}
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReleaseKeyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReleaseKeyRequest) ProtoMessage() {}
+
+func (x *ReleaseKeyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReleaseKeyRequest.ProtoReflect.Descriptor instead.
+func (*ReleaseKeyRequest) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *ReleaseKeyRequest) GetVolumeId() string {
+	if x != nil {
+		return x.VolumeId
+	}
+	return ""
+}
+
+func (x *ReleaseKeyRequest) GetAttachmentId() string {
+	if x != nil {
+		return x.AttachmentId
+	}
+	return ""
+}
+
+func (x *ReleaseKeyRequest) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+type ReleaseKeyResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReleaseKeyResponse) Reset() {
+	*x = ReleaseKeyResponse{}
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReleaseKeyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReleaseKeyResponse) ProtoMessage() {}
+
+func (x *ReleaseKeyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReleaseKeyResponse.ProtoReflect.Descriptor instead.
+func (*ReleaseKeyResponse) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescGZIP(), []int{7}
+}
+
 type FenceRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	VolumeId      string                 `protobuf:"bytes,1,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
@@ -284,7 +476,7 @@ type FenceRequest struct {
 
 func (x *FenceRequest) Reset() {
 	*x = FenceRequest{}
-	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[4]
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -296,7 +488,7 @@ func (x *FenceRequest) String() string {
 func (*FenceRequest) ProtoMessage() {}
 
 func (x *FenceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[4]
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -309,7 +501,7 @@ func (x *FenceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FenceRequest.ProtoReflect.Descriptor instead.
 func (*FenceRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescGZIP(), []int{4}
+	return file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *FenceRequest) GetVolumeId() string {
@@ -341,7 +533,7 @@ type FenceResponse struct {
 
 func (x *FenceResponse) Reset() {
 	*x = FenceResponse{}
-	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[5]
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -353,7 +545,7 @@ func (x *FenceResponse) String() string {
 func (*FenceResponse) ProtoMessage() {}
 
 func (x *FenceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[5]
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -366,7 +558,7 @@ func (x *FenceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FenceResponse.ProtoReflect.Descriptor instead.
 func (*FenceResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescGZIP(), []int{5}
+	return file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescGZIP(), []int{9}
 }
 
 type UnfenceRequest struct {
@@ -378,7 +570,7 @@ type UnfenceRequest struct {
 
 func (x *UnfenceRequest) Reset() {
 	*x = UnfenceRequest{}
-	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[6]
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -390,7 +582,7 @@ func (x *UnfenceRequest) String() string {
 func (*UnfenceRequest) ProtoMessage() {}
 
 func (x *UnfenceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[6]
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -403,7 +595,7 @@ func (x *UnfenceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnfenceRequest.ProtoReflect.Descriptor instead.
 func (*UnfenceRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescGZIP(), []int{6}
+	return file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *UnfenceRequest) GetVolumeId() string {
@@ -421,7 +613,7 @@ type UnfenceResponse struct {
 
 func (x *UnfenceResponse) Reset() {
 	*x = UnfenceResponse{}
-	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[7]
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -433,7 +625,7 @@ func (x *UnfenceResponse) String() string {
 func (*UnfenceResponse) ProtoMessage() {}
 
 func (x *UnfenceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[7]
+	mi := &file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -446,7 +638,7 @@ func (x *UnfenceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnfenceResponse.ProtoReflect.Descriptor instead.
 func (*UnfenceResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescGZIP(), []int{7}
+	return file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescGZIP(), []int{11}
 }
 
 var File_ectobase_eri_kms_v1alpha1_kms_proto protoreflect.FileDescriptor
@@ -474,7 +666,17 @@ const file_ectobase_eri_kms_v1alpha1_kms_proto_rawDesc = "" +
 	"\x05epoch\x18\x06 \x01(\x03R\x05epoch\x129\n" +
 	"\x04mode\x18\a \x01(\x0e2%.ectobase.eri.core.v1alpha1.GrantModeR\x04mode\"1\n" +
 	"\x11UnwrapKeyResponse\x12\x1c\n" +
-	"\tplaintext\x18\x01 \x01(\fR\tplaintext\"c\n" +
+	"\tplaintext\x18\x01 \x01(\fR\tplaintext\"h\n" +
+	"\x0ePromoteRequest\x12\x1b\n" +
+	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12#\n" +
+	"\rattachment_id\x18\x02 \x01(\tR\fattachmentId\x12\x14\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x11\n" +
+	"\x0fPromoteResponse\"k\n" +
+	"\x11ReleaseKeyRequest\x12\x1b\n" +
+	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12#\n" +
+	"\rattachment_id\x18\x02 \x01(\tR\fattachmentId\x12\x14\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x14\n" +
+	"\x12ReleaseKeyResponse\"c\n" +
 	"\fFenceRequest\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12\x1e\n" +
 	"\vup_to_epoch\x18\x02 \x01(\x03R\tupToEpoch\x12\x16\n" +
@@ -482,10 +684,13 @@ const file_ectobase_eri_kms_v1alpha1_kms_proto_rawDesc = "" +
 	"\rFenceResponse\"-\n" +
 	"\x0eUnfenceRequest\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\"\x11\n" +
-	"\x0fUnfenceResponse2\x97\x03\n" +
+	"\x0fUnfenceResponse2\xe4\x04\n" +
 	"\rKeyManagement\x12`\n" +
 	"\aWrapKey\x12).ectobase.eri.kms.v1alpha1.WrapKeyRequest\x1a*.ectobase.eri.kms.v1alpha1.WrapKeyResponse\x12f\n" +
-	"\tUnwrapKey\x12+.ectobase.eri.kms.v1alpha1.UnwrapKeyRequest\x1a,.ectobase.eri.kms.v1alpha1.UnwrapKeyResponse\x12Z\n" +
+	"\tUnwrapKey\x12+.ectobase.eri.kms.v1alpha1.UnwrapKeyRequest\x1a,.ectobase.eri.kms.v1alpha1.UnwrapKeyResponse\x12`\n" +
+	"\aPromote\x12).ectobase.eri.kms.v1alpha1.PromoteRequest\x1a*.ectobase.eri.kms.v1alpha1.PromoteResponse\x12i\n" +
+	"\n" +
+	"ReleaseKey\x12,.ectobase.eri.kms.v1alpha1.ReleaseKeyRequest\x1a-.ectobase.eri.kms.v1alpha1.ReleaseKeyResponse\x12Z\n" +
 	"\x05Fence\x12'.ectobase.eri.kms.v1alpha1.FenceRequest\x1a(.ectobase.eri.kms.v1alpha1.FenceResponse\x12`\n" +
 	"\aUnfence\x12).ectobase.eri.kms.v1alpha1.UnfenceRequest\x1a*.ectobase.eri.kms.v1alpha1.UnfenceResponseB\xfc\x01\n" +
 	"\x1dcom.ectobase.eri.kms.v1alpha1B\bKmsProtoP\x01ZJgithub.com/ectobase/ectobase/eri/gen/ectobase/eri/kms/v1alpha1;kmsv1alpha1\xa2\x02\x03EEK\xaa\x02\x19Ectobase.Eri.Kms.V1alpha1\xca\x02\x19Ectobase\\Eri\\Kms\\V1alpha1\xe2\x02%Ectobase\\Eri\\Kms\\V1alpha1\\GPBMetadata\xea\x02\x1cEctobase::Eri::Kms::V1alpha1b\x06proto3"
@@ -502,33 +707,41 @@ func file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescGZIP() []byte {
 	return file_ectobase_eri_kms_v1alpha1_kms_proto_rawDescData
 }
 
-var file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_ectobase_eri_kms_v1alpha1_kms_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_ectobase_eri_kms_v1alpha1_kms_proto_goTypes = []any{
-	(*WrapKeyRequest)(nil),    // 0: ectobase.eri.kms.v1alpha1.WrapKeyRequest
-	(*WrapKeyResponse)(nil),   // 1: ectobase.eri.kms.v1alpha1.WrapKeyResponse
-	(*UnwrapKeyRequest)(nil),  // 2: ectobase.eri.kms.v1alpha1.UnwrapKeyRequest
-	(*UnwrapKeyResponse)(nil), // 3: ectobase.eri.kms.v1alpha1.UnwrapKeyResponse
-	(*FenceRequest)(nil),      // 4: ectobase.eri.kms.v1alpha1.FenceRequest
-	(*FenceResponse)(nil),     // 5: ectobase.eri.kms.v1alpha1.FenceResponse
-	(*UnfenceRequest)(nil),    // 6: ectobase.eri.kms.v1alpha1.UnfenceRequest
-	(*UnfenceResponse)(nil),   // 7: ectobase.eri.kms.v1alpha1.UnfenceResponse
-	(v1alpha1.GrantMode)(0),   // 8: ectobase.eri.core.v1alpha1.GrantMode
+	(*WrapKeyRequest)(nil),     // 0: ectobase.eri.kms.v1alpha1.WrapKeyRequest
+	(*WrapKeyResponse)(nil),    // 1: ectobase.eri.kms.v1alpha1.WrapKeyResponse
+	(*UnwrapKeyRequest)(nil),   // 2: ectobase.eri.kms.v1alpha1.UnwrapKeyRequest
+	(*UnwrapKeyResponse)(nil),  // 3: ectobase.eri.kms.v1alpha1.UnwrapKeyResponse
+	(*PromoteRequest)(nil),     // 4: ectobase.eri.kms.v1alpha1.PromoteRequest
+	(*PromoteResponse)(nil),    // 5: ectobase.eri.kms.v1alpha1.PromoteResponse
+	(*ReleaseKeyRequest)(nil),  // 6: ectobase.eri.kms.v1alpha1.ReleaseKeyRequest
+	(*ReleaseKeyResponse)(nil), // 7: ectobase.eri.kms.v1alpha1.ReleaseKeyResponse
+	(*FenceRequest)(nil),       // 8: ectobase.eri.kms.v1alpha1.FenceRequest
+	(*FenceResponse)(nil),      // 9: ectobase.eri.kms.v1alpha1.FenceResponse
+	(*UnfenceRequest)(nil),     // 10: ectobase.eri.kms.v1alpha1.UnfenceRequest
+	(*UnfenceResponse)(nil),    // 11: ectobase.eri.kms.v1alpha1.UnfenceResponse
+	(v1alpha1.GrantMode)(0),    // 12: ectobase.eri.core.v1alpha1.GrantMode
 }
 var file_ectobase_eri_kms_v1alpha1_kms_proto_depIdxs = []int32{
-	8, // 0: ectobase.eri.kms.v1alpha1.UnwrapKeyRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
-	0, // 1: ectobase.eri.kms.v1alpha1.KeyManagement.WrapKey:input_type -> ectobase.eri.kms.v1alpha1.WrapKeyRequest
-	2, // 2: ectobase.eri.kms.v1alpha1.KeyManagement.UnwrapKey:input_type -> ectobase.eri.kms.v1alpha1.UnwrapKeyRequest
-	4, // 3: ectobase.eri.kms.v1alpha1.KeyManagement.Fence:input_type -> ectobase.eri.kms.v1alpha1.FenceRequest
-	6, // 4: ectobase.eri.kms.v1alpha1.KeyManagement.Unfence:input_type -> ectobase.eri.kms.v1alpha1.UnfenceRequest
-	1, // 5: ectobase.eri.kms.v1alpha1.KeyManagement.WrapKey:output_type -> ectobase.eri.kms.v1alpha1.WrapKeyResponse
-	3, // 6: ectobase.eri.kms.v1alpha1.KeyManagement.UnwrapKey:output_type -> ectobase.eri.kms.v1alpha1.UnwrapKeyResponse
-	5, // 7: ectobase.eri.kms.v1alpha1.KeyManagement.Fence:output_type -> ectobase.eri.kms.v1alpha1.FenceResponse
-	7, // 8: ectobase.eri.kms.v1alpha1.KeyManagement.Unfence:output_type -> ectobase.eri.kms.v1alpha1.UnfenceResponse
-	5, // [5:9] is the sub-list for method output_type
-	1, // [1:5] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	12, // 0: ectobase.eri.kms.v1alpha1.UnwrapKeyRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
+	0,  // 1: ectobase.eri.kms.v1alpha1.KeyManagement.WrapKey:input_type -> ectobase.eri.kms.v1alpha1.WrapKeyRequest
+	2,  // 2: ectobase.eri.kms.v1alpha1.KeyManagement.UnwrapKey:input_type -> ectobase.eri.kms.v1alpha1.UnwrapKeyRequest
+	4,  // 3: ectobase.eri.kms.v1alpha1.KeyManagement.Promote:input_type -> ectobase.eri.kms.v1alpha1.PromoteRequest
+	6,  // 4: ectobase.eri.kms.v1alpha1.KeyManagement.ReleaseKey:input_type -> ectobase.eri.kms.v1alpha1.ReleaseKeyRequest
+	8,  // 5: ectobase.eri.kms.v1alpha1.KeyManagement.Fence:input_type -> ectobase.eri.kms.v1alpha1.FenceRequest
+	10, // 6: ectobase.eri.kms.v1alpha1.KeyManagement.Unfence:input_type -> ectobase.eri.kms.v1alpha1.UnfenceRequest
+	1,  // 7: ectobase.eri.kms.v1alpha1.KeyManagement.WrapKey:output_type -> ectobase.eri.kms.v1alpha1.WrapKeyResponse
+	3,  // 8: ectobase.eri.kms.v1alpha1.KeyManagement.UnwrapKey:output_type -> ectobase.eri.kms.v1alpha1.UnwrapKeyResponse
+	5,  // 9: ectobase.eri.kms.v1alpha1.KeyManagement.Promote:output_type -> ectobase.eri.kms.v1alpha1.PromoteResponse
+	7,  // 10: ectobase.eri.kms.v1alpha1.KeyManagement.ReleaseKey:output_type -> ectobase.eri.kms.v1alpha1.ReleaseKeyResponse
+	9,  // 11: ectobase.eri.kms.v1alpha1.KeyManagement.Fence:output_type -> ectobase.eri.kms.v1alpha1.FenceResponse
+	11, // 12: ectobase.eri.kms.v1alpha1.KeyManagement.Unfence:output_type -> ectobase.eri.kms.v1alpha1.UnfenceResponse
+	7,  // [7:13] is the sub-list for method output_type
+	1,  // [1:7] is the sub-list for method input_type
+	1,  // [1:1] is the sub-list for extension type_name
+	1,  // [1:1] is the sub-list for extension extendee
+	0,  // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_ectobase_eri_kms_v1alpha1_kms_proto_init() }
@@ -542,7 +755,7 @@ func file_ectobase_eri_kms_v1alpha1_kms_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ectobase_eri_kms_v1alpha1_kms_proto_rawDesc), len(file_ectobase_eri_kms_v1alpha1_kms_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

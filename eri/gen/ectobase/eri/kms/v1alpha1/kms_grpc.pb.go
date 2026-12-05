@@ -22,10 +22,12 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	KeyManagement_WrapKey_FullMethodName   = "/ectobase.eri.kms.v1alpha1.KeyManagement/WrapKey"
-	KeyManagement_UnwrapKey_FullMethodName = "/ectobase.eri.kms.v1alpha1.KeyManagement/UnwrapKey"
-	KeyManagement_Fence_FullMethodName     = "/ectobase.eri.kms.v1alpha1.KeyManagement/Fence"
-	KeyManagement_Unfence_FullMethodName   = "/ectobase.eri.kms.v1alpha1.KeyManagement/Unfence"
+	KeyManagement_WrapKey_FullMethodName    = "/ectobase.eri.kms.v1alpha1.KeyManagement/WrapKey"
+	KeyManagement_UnwrapKey_FullMethodName  = "/ectobase.eri.kms.v1alpha1.KeyManagement/UnwrapKey"
+	KeyManagement_Promote_FullMethodName    = "/ectobase.eri.kms.v1alpha1.KeyManagement/Promote"
+	KeyManagement_ReleaseKey_FullMethodName = "/ectobase.eri.kms.v1alpha1.KeyManagement/ReleaseKey"
+	KeyManagement_Fence_FullMethodName      = "/ectobase.eri.kms.v1alpha1.KeyManagement/Fence"
+	KeyManagement_Unfence_FullMethodName    = "/ectobase.eri.kms.v1alpha1.KeyManagement/Unfence"
 )
 
 // KeyManagementClient is the client API for KeyManagement service.
@@ -33,11 +35,22 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // KeyManagement wraps and unwraps volume data-encryption keys. Backend tier:
-// it can fence an epoch independently of the storage backend.
+// it can fence an epoch independently of the storage backend. Its subject is
+// the volume_id, its epochs are volume epochs, and its holders are
+// attachment ids.
 type KeyManagementClient interface {
 	WrapKey(ctx context.Context, in *WrapKeyRequest, opts ...grpc.CallOption) (*WrapKeyResponse, error)
-	// UnwrapKey returns a volume's key to an attachment, under the ERI epoch rules.
+	// UnwrapKey returns a volume's key to an attachment, under the ERI epoch
+	// rules. It is KeyManagement's acquire verb.
 	UnwrapKey(ctx context.Context, in *UnwrapKeyRequest, opts ...grpc.CallOption) (*UnwrapKeyResponse, error)
+	// Promote switches a MIGRATION_TARGET key holder to active. It is
+	// idempotent: promoting the active epoch again is a no-op.
+	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
+	// ReleaseKey retires a key holder. It has cleanup semantics: it never
+	// fails, whether the holder is superseded, fenced or unknown. It is how
+	// holders are bounded, how a superseded source is retired, and how a
+	// migration target is rolled back.
+	ReleaseKey(ctx context.Context, in *ReleaseKeyRequest, opts ...grpc.CallOption) (*ReleaseKeyResponse, error)
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
 	Unfence(ctx context.Context, in *UnfenceRequest, opts ...grpc.CallOption) (*UnfenceResponse, error)
 }
@@ -70,6 +83,26 @@ func (c *keyManagementClient) UnwrapKey(ctx context.Context, in *UnwrapKeyReques
 	return out, nil
 }
 
+func (c *keyManagementClient) Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PromoteResponse)
+	err := c.cc.Invoke(ctx, KeyManagement_Promote_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keyManagementClient) ReleaseKey(ctx context.Context, in *ReleaseKeyRequest, opts ...grpc.CallOption) (*ReleaseKeyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReleaseKeyResponse)
+	err := c.cc.Invoke(ctx, KeyManagement_ReleaseKey_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *keyManagementClient) Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(FenceResponse)
@@ -95,11 +128,22 @@ func (c *keyManagementClient) Unfence(ctx context.Context, in *UnfenceRequest, o
 // for forward compatibility.
 //
 // KeyManagement wraps and unwraps volume data-encryption keys. Backend tier:
-// it can fence an epoch independently of the storage backend.
+// it can fence an epoch independently of the storage backend. Its subject is
+// the volume_id, its epochs are volume epochs, and its holders are
+// attachment ids.
 type KeyManagementServer interface {
 	WrapKey(context.Context, *WrapKeyRequest) (*WrapKeyResponse, error)
-	// UnwrapKey returns a volume's key to an attachment, under the ERI epoch rules.
+	// UnwrapKey returns a volume's key to an attachment, under the ERI epoch
+	// rules. It is KeyManagement's acquire verb.
 	UnwrapKey(context.Context, *UnwrapKeyRequest) (*UnwrapKeyResponse, error)
+	// Promote switches a MIGRATION_TARGET key holder to active. It is
+	// idempotent: promoting the active epoch again is a no-op.
+	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
+	// ReleaseKey retires a key holder. It has cleanup semantics: it never
+	// fails, whether the holder is superseded, fenced or unknown. It is how
+	// holders are bounded, how a superseded source is retired, and how a
+	// migration target is rolled back.
+	ReleaseKey(context.Context, *ReleaseKeyRequest) (*ReleaseKeyResponse, error)
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
 	Unfence(context.Context, *UnfenceRequest) (*UnfenceResponse, error)
 	mustEmbedUnimplementedKeyManagementServer()
@@ -117,6 +161,12 @@ func (UnimplementedKeyManagementServer) WrapKey(context.Context, *WrapKeyRequest
 }
 func (UnimplementedKeyManagementServer) UnwrapKey(context.Context, *UnwrapKeyRequest) (*UnwrapKeyResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UnwrapKey not implemented")
+}
+func (UnimplementedKeyManagementServer) Promote(context.Context, *PromoteRequest) (*PromoteResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Promote not implemented")
+}
+func (UnimplementedKeyManagementServer) ReleaseKey(context.Context, *ReleaseKeyRequest) (*ReleaseKeyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReleaseKey not implemented")
 }
 func (UnimplementedKeyManagementServer) Fence(context.Context, *FenceRequest) (*FenceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Fence not implemented")
@@ -181,6 +231,42 @@ func _KeyManagement_UnwrapKey_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KeyManagement_Promote_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PromoteRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeyManagementServer).Promote(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeyManagement_Promote_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeyManagementServer).Promote(ctx, req.(*PromoteRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeyManagement_ReleaseKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReleaseKeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeyManagementServer).ReleaseKey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeyManagement_ReleaseKey_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeyManagementServer).ReleaseKey(ctx, req.(*ReleaseKeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _KeyManagement_Fence_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(FenceRequest)
 	if err := dec(in); err != nil {
@@ -231,6 +317,14 @@ var KeyManagement_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UnwrapKey",
 			Handler:    _KeyManagement_UnwrapKey_Handler,
+		},
+		{
+			MethodName: "Promote",
+			Handler:    _KeyManagement_Promote_Handler,
+		},
+		{
+			MethodName: "ReleaseKey",
+			Handler:    _KeyManagement_ReleaseKey_Handler,
 		},
 		{
 			MethodName: "Fence",

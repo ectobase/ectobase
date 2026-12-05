@@ -331,10 +331,10 @@ func (f *MachineRuntime) Exec(stream grpc.BidiStreamingServer[machinev1alpha1.Ex
 		return status.Error(codes.InvalidArgument, "the first Exec message must be start")
 	}
 	f.mu.Lock()
-	_, ok := f.machines[start.GetId()]
+	_, ok := f.machines[start.GetRef().GetId()]
 	f.mu.Unlock()
 	if !ok {
-		return status.Errorf(codes.NotFound, "machine %s not found", start.GetId())
+		return status.Errorf(codes.NotFound, "machine %s not found", start.GetRef().GetId())
 	}
 	for {
 		msg, err := stream.Recv()

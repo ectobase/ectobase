@@ -11,7 +11,9 @@ import "ectobase/eri/core/v1alpha1/core.proto";
 // routes via a route reflector). Backend tier: fencing happens here, never on a host.
 service NetworkRuntime {
   // Commit originates an attachment at an epoch; a MIGRATION_TARGET commit is
-  // announced at lower preference until promoted.
+  // announced at lower preference until promoted. Node and mac are part of
+  // the attachment: the same attachment_id with a different node or mac is
+  // CONFLICT.
   rpc Commit(CommitRequest) returns (CommitResponse);
   rpc Withdraw(WithdrawRequest) returns (WithdrawResponse);
   rpc Promote(PromoteRequest) returns (PromoteResponse);
@@ -25,6 +27,12 @@ message CommitRequest {
   int64 epoch = 3;
   ectobase.eri.core.v1alpha1.GrantMode mode = 4;
   bytes context = 5;
+  // node is the host the attachment is plumbed on, e.g. its VTEP identity.
+  // Commit follows the host-side NetworkNode.Attach, and the poollet reports
+  // the device's host here.
+  string node = 6;
+  // mac is the MAC address NetworkNode.Attach reported for the device.
+  string mac = 7;
 }
 message CommitResponse {}
 

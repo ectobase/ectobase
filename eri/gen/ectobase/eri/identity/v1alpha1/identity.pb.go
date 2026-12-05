@@ -67,10 +67,23 @@ type GetInfoResponse struct {
 	Version  string `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
 	// services lists the fully-qualified ERI services served on this endpoint.
 	Services []string `protobuf:"bytes,3,rep,name=services,proto3" json:"services,omitempty"`
-	// capabilities are provider-defined.
-	Capabilities  map[string]string `protobuf:"bytes,4,rep,name=capabilities,proto3" json:"capabilities,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// capabilities describe what the provider supports. Keys outside the
+	// "eri.ectobase.dev/" prefix are provider-defined. The well-known keys are:
+	//
+	//   eri.ectobase.dev/live-migration: "true" when MachineRuntime supports
+	//     PrepareMigration, Migrate, CancelMigration and Promote across hosts.
+	//   eri.ectobase.dev/device-kinds: a comma-separated list of the
+	//     ectobase.eri.core.v1alpha1.DeviceKind names the endpoint plumbs or
+	//     consumes, e.g. "DEVICE_KIND_TAP,DEVICE_KIND_VHOST_USER".
+	//   eri.ectobase.dev/volume-drivers: a comma-separated list of the
+	//     VolumeConnection drivers the endpoint publishes or consumes, e.g.
+	//     "ceph-rbd,nvme-of".
+	Capabilities map[string]string `protobuf:"bytes,4,rep,name=capabilities,proto3" json:"capabilities,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// contract_version is the ERI contract version the endpoint implements:
+	// "v1alpha1".
+	ContractVersion string `protobuf:"bytes,5,opt,name=contract_version,json=contractVersion,proto3" json:"contract_version,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *GetInfoResponse) Reset() {
@@ -129,6 +142,13 @@ func (x *GetInfoResponse) GetCapabilities() map[string]string {
 		return x.Capabilities
 	}
 	return nil
+}
+
+func (x *GetInfoResponse) GetContractVersion() string {
+	if x != nil {
+		return x.ContractVersion
+	}
+	return ""
 }
 
 type ProbeRequest struct {
@@ -216,12 +236,13 @@ var File_ectobase_eri_identity_v1alpha1_identity_proto protoreflect.FileDescript
 const file_ectobase_eri_identity_v1alpha1_identity_proto_rawDesc = "" +
 	"\n" +
 	"-ectobase/eri/identity/v1alpha1/identity.proto\x12\x1eectobase.eri.identity.v1alpha1\"\x10\n" +
-	"\x0eGetInfoRequest\"\x8b\x02\n" +
+	"\x0eGetInfoRequest\"\xb6\x02\n" +
 	"\x0fGetInfoResponse\x12\x1a\n" +
 	"\bprovider\x18\x01 \x01(\tR\bprovider\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x1a\n" +
 	"\bservices\x18\x03 \x03(\tR\bservices\x12e\n" +
-	"\fcapabilities\x18\x04 \x03(\v2A.ectobase.eri.identity.v1alpha1.GetInfoResponse.CapabilitiesEntryR\fcapabilities\x1a?\n" +
+	"\fcapabilities\x18\x04 \x03(\v2A.ectobase.eri.identity.v1alpha1.GetInfoResponse.CapabilitiesEntryR\fcapabilities\x12)\n" +
+	"\x10contract_version\x18\x05 \x01(\tR\x0fcontractVersion\x1a?\n" +
 	"\x11CapabilitiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x0e\n" +

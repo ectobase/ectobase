@@ -33,6 +33,8 @@ const (
 //
 // NetworkNode plumbs a network grant into a host device. Node tier: it never fences.
 type NetworkNodeClient interface {
+	// Attach plumbs a device of one of the accepted kinds. If it can plumb
+	// none of them, it fails with reason UNSUPPORTED (FailedPrecondition).
 	Attach(ctx context.Context, in *AttachRequest, opts ...grpc.CallOption) (*AttachResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
@@ -83,6 +85,8 @@ func (c *networkNodeClient) Detach(ctx context.Context, in *DetachRequest, opts 
 //
 // NetworkNode plumbs a network grant into a host device. Node tier: it never fences.
 type NetworkNodeServer interface {
+	// Attach plumbs a device of one of the accepted kinds. If it can plumb
+	// none of them, it fails with reason UNSUPPORTED (FailedPrecondition).
 	Attach(context.Context, *AttachRequest) (*AttachResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)

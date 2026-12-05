@@ -41,6 +41,8 @@ const (
 type VolumeRuntimeClient interface {
 	CreateVolume(ctx context.Context, in *CreateVolumeRequest, opts ...grpc.CallOption) (*CreateVolumeResponse, error)
 	ExpandVolume(ctx context.Context, in *ExpandVolumeRequest, opts ...grpc.CallOption) (*ExpandVolumeResponse, error)
+	// DeleteVolume is refused with reason IN_USE (FailedPrecondition) while
+	// the volume has holders. Deleting an unknown volume succeeds.
 	DeleteVolume(ctx context.Context, in *DeleteVolumeRequest, opts ...grpc.CallOption) (*DeleteVolumeResponse, error)
 	// Publish grants an attachment access and returns its per-attachment connection.
 	Publish(ctx context.Context, in *PublishRequest, opts ...grpc.CallOption) (*PublishResponse, error)
@@ -148,6 +150,8 @@ func (c *volumeRuntimeClient) Unfence(ctx context.Context, in *UnfenceRequest, o
 type VolumeRuntimeServer interface {
 	CreateVolume(context.Context, *CreateVolumeRequest) (*CreateVolumeResponse, error)
 	ExpandVolume(context.Context, *ExpandVolumeRequest) (*ExpandVolumeResponse, error)
+	// DeleteVolume is refused with reason IN_USE (FailedPrecondition) while
+	// the volume has holders. Deleting an unknown volume succeeds.
 	DeleteVolume(context.Context, *DeleteVolumeRequest) (*DeleteVolumeResponse, error)
 	// Publish grants an attachment access and returns its per-attachment connection.
 	Publish(context.Context, *PublishRequest) (*PublishResponse, error)

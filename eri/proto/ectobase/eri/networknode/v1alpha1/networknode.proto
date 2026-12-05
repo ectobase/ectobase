@@ -9,6 +9,8 @@ import "ectobase/eri/core/v1alpha1/core.proto";
 
 // NetworkNode plumbs a network grant into a host device. Node tier: it never fences.
 service NetworkNode {
+  // Attach plumbs a device of one of the accepted kinds. If it can plumb
+  // none of them, it fails with reason UNSUPPORTED (FailedPrecondition).
   rpc Attach(AttachRequest) returns (AttachResponse);
   // Promote switches a MIGRATION_TARGET attachment to active.
   rpc Promote(PromoteRequest) returns (PromoteResponse);

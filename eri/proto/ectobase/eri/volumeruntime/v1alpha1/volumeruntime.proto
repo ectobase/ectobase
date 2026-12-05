@@ -12,6 +12,8 @@ import "ectobase/eri/core/v1alpha1/core.proto";
 service VolumeRuntime {
   rpc CreateVolume(CreateVolumeRequest) returns (CreateVolumeResponse);
   rpc ExpandVolume(ExpandVolumeRequest) returns (ExpandVolumeResponse);
+  // DeleteVolume is refused with reason IN_USE (FailedPrecondition) while
+  // the volume has holders. Deleting an unknown volume succeeds.
   rpc DeleteVolume(DeleteVolumeRequest) returns (DeleteVolumeResponse);
   // Publish grants an attachment access and returns its per-attachment connection.
   rpc Publish(PublishRequest) returns (PublishResponse);

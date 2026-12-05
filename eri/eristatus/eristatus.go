@@ -23,6 +23,13 @@ const (
 	ReasonFenced       = "FENCED"
 	ReasonConflict     = "CONFLICT"
 	ReasonModeConflict = "MODE_CONFLICT"
+	// ReasonInUse: the object still has holders, e.g. DeleteVolume of a
+	// published volume (ERI spec §7.6).
+	ReasonInUse = "IN_USE"
+	// ReasonUnsupported: the server can satisfy none of the request's
+	// acceptable options, e.g. NetworkNode.Attach with no device kind it can
+	// plumb (ERI spec §7.6).
+	ReasonUnsupported = "UNSUPPORTED"
 )
 
 // New returns a gRPC error with code and an ERI ErrorInfo carrying reason.
@@ -52,6 +59,16 @@ func Conflict(format string, args ...any) error {
 // ModeConflict rejects a request whose grant mode is not allowed in the subject's state.
 func ModeConflict(format string, args ...any) error {
 	return New(codes.FailedPrecondition, ReasonModeConflict, format, args...)
+}
+
+// InUse rejects a request because the object still has holders.
+func InUse(format string, args ...any) error {
+	return New(codes.FailedPrecondition, ReasonInUse, format, args...)
+}
+
+// Unsupported rejects a request none of whose acceptable options the server supports.
+func Unsupported(format string, args ...any) error {
+	return New(codes.FailedPrecondition, ReasonUnsupported, format, args...)
 }
 
 // Reason returns the ERI reason err carries, or "" if it carries none.

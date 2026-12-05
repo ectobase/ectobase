@@ -22,11 +22,21 @@ service MachineRuntime {
   // PrepareMigration readies a MIGRATION_TARGET machine to receive and returns its endpoint.
   rpc PrepareMigration(PrepareMigrationRequest) returns (PrepareMigrationResponse);
   // Migrate starts (idempotently) transferring an active machine to a target
-  // endpoint; progress is reported by GetMachine.
+  // endpoint; progress is reported by GetMachine. While a migration runs, a
+  // repeated Migrate to the same endpoint returns its status, and one to
+  // another endpoint is CONFLICT. A terminal phase (SUCCEEDED, FAILED or
+  // CANCELLED) allows a new Migrate.
   rpc Migrate(MigrateRequest) returns (MigrateResponse);
-  // Promote finalizes a completed migration on the target.
+  // CancelMigration, on the source, stops a running migration: its phase
+  // becomes CANCELLED and the source keeps running. It is idempotent, and a
+  // no-op once the migration has reached a terminal phase.
+  rpc CancelMigration(CancelMigrationRequest) returns (CancelMigrationResponse);
+  // Promote finalizes a completed migration on the target. It is the target
+  // host's local finalization: the source host is never told, and the
+  // poollet retires the source machine with DeleteMachine.
   rpc Promote(PromoteRequest) returns (PromoteResponse);
-  // Exec attaches to the machine's serial console.
+  // Exec attaches to the machine's serial console. It is epoch-checked like
+  // any other use of the machine.
   rpc Exec(stream ExecRequest) returns (stream ExecResponse);
 }
 
@@ -90,6 +100,8 @@ enum MigrationPhase {
   MIGRATION_PHASE_RUNNING = 1;
   MIGRATION_PHASE_SUCCEEDED = 2;
   MIGRATION_PHASE_FAILED = 3;
+  // MIGRATION_PHASE_CANCELLED: CancelMigration stopped the migration.
+  MIGRATION_PHASE_CANCELLED = 4;
 }
 
 message MigrationStatus {
@@ -98,13 +110,25 @@ message MigrationStatus {
   string message = 3;
 }
 
+// Machine is a machine as its host observes it.
 message Machine {
   MachineRef ref = 1;
   ectobase.eri.core.v1alpha1.GrantMode mode = 2;
   MachineState state = 3;
   MigrationStatus migration = 4;
+  // power is the observed power state; POWER_UNSPECIFIED while not yet known.
+  Power power = 5;
+  // interfaces are the observed attached interfaces.
+  repeated Interface interfaces = 6;
+  // volumes are the observed attached volumes.
+  repeated Volume volumes = 7;
 }
 
+// CreateMachineRequest creates a machine. Its idempotency identity is ref,
+// mode, spec.resources and spec.ignition: a repeated Create that differs only
+// in spec.power, spec.interfaces or spec.volumes succeeds and returns the
+// current machine. Those fields change only through UpdatePower and
+// hot-plug. spec.power must not be POWER_UNSPECIFIED (InvalidArgument).
 message CreateMachineRequest {
   MachineRef ref = 1;
   ectobase.eri.core.v1alpha1.GrantMode mode = 2;
@@ -133,6 +157,7 @@ message ListMachinesResponse {
 
 message UpdatePowerRequest {
   MachineRef ref = 1;
+  // power must not be POWER_UNSPECIFIED (InvalidArgument).
   Power power = 2;
 }
 message UpdatePowerResponse {
@@ -178,6 +203,13 @@ message MigrateResponse {
   MigrationStatus migration = 1;
 }
 
+message CancelMigrationRequest {
+  MachineRef ref = 1;
+}
+message CancelMigrationResponse {
+  MigrationStatus migration = 1;
+}
+
 message PromoteRequest {
   MachineRef ref = 1;
 }
@@ -193,7 +225,12 @@ message ExecRequest {
   }
 }
 message ExecStart {
-  string id = 1;
+  // Field 1 was the machine's instance id. ref replaced it so that the
+  // console is epoch-checked (ERI spec §7.6); this was a breaking change,
+  // made before any provider depended on it.
+  reserved 1;
+  reserved "id";
+  MachineRef ref = 2;
 }
 message ExecResponse {
   bytes stdout = 1;

@@ -37,7 +37,9 @@ const (
 // routes via a route reflector). Backend tier: fencing happens here, never on a host.
 type NetworkRuntimeClient interface {
 	// Commit originates an attachment at an epoch; a MIGRATION_TARGET commit is
-	// announced at lower preference until promoted.
+	// announced at lower preference until promoted. Node and mac are part of
+	// the attachment: the same attachment_id with a different node or mac is
+	// CONFLICT.
 	Commit(ctx context.Context, in *CommitRequest, opts ...grpc.CallOption) (*CommitResponse, error)
 	Withdraw(ctx context.Context, in *WithdrawRequest, opts ...grpc.CallOption) (*WithdrawResponse, error)
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
@@ -111,7 +113,9 @@ func (c *networkRuntimeClient) Unfence(ctx context.Context, in *UnfenceRequest, 
 // routes via a route reflector). Backend tier: fencing happens here, never on a host.
 type NetworkRuntimeServer interface {
 	// Commit originates an attachment at an epoch; a MIGRATION_TARGET commit is
-	// announced at lower preference until promoted.
+	// announced at lower preference until promoted. Node and mac are part of
+	// the attachment: the same attachment_id with a different node or mac is
+	// CONFLICT.
 	Commit(context.Context, *CommitRequest) (*CommitResponse, error)
 	Withdraw(context.Context, *WithdrawRequest) (*WithdrawResponse, error)
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
