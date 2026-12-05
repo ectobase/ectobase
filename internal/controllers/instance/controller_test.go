@@ -265,4 +265,41 @@ var _ = Describe("instance controller", func() {
 		}).Should(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web-0.e1.eth9"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
 	})
+
+	It("copies the Machine's power into the instance, defaulting to On", func() {
+		inst := &runtimev1alpha1.MachineInstance{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web-0.e1"), inst).Should(Succeed())
+		Expect(inst.Spec.Power).To(Equal(runtimev1alpha1.PowerOn))
+
+		updateMachine(func(m *computev1alpha1.Machine) { m.Spec.Power = computev1alpha1.PowerOff })
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("web-0.e1"), inst)).To(Succeed())
+			g.Expect(inst.Spec.Power).To(Equal(runtimev1alpha1.PowerOff))
+		}).Should(Succeed())
+	})
+
+	It("projects the current instance's state and host onto the Machine", func() {
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			g.Expect(m.Status.State).To(Equal(computev1alpha1.MachineStatePending))
+			g.Expect(m.Status.Epoch).To(Equal(int64(1)))
+		}).Should(Succeed())
+
+		By("reporting, as the broker would, a running instance on a host")
+		inst := &runtimev1alpha1.MachineInstance{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web-0.e1"), inst).Should(Succeed())
+		report := runtimeac.MachineInstance(inst.Name, inst.Namespace).
+			WithUID(inst.UID).
+			WithStatus(runtimeac.MachineInstanceStatus().
+				WithHost("host-1").
+				WithState(runtimev1alpha1.InstanceStateRunning))
+		Expect(k8sClient.Status().Apply(ctx, report, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			g.Expect(m.Status.State).To(Equal(computev1alpha1.MachineStateRunning))
+			g.Expect(m.Status.Host).To(Equal("host-1"))
+			g.Expect(m.Status.Epoch).To(Equal(int64(1)))
+		}).Should(Succeed())
+	})
 })

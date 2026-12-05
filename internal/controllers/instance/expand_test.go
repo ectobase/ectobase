@@ -111,6 +111,7 @@ func TestExpandInstance(t *testing.T) {
 			"machineRef": {"name": "web-0", "uid": "m-uid"},
 			"epoch": 2,
 			"role": "Active",
+			"power": "On",
 			"class": {"name": "small", "resources": {"cpu": "2", "memory": "4Gi"}},
 			"poolSelector": {"matchLabels": {"zone": "a"}},
 			"interfaces": [
@@ -208,5 +209,16 @@ func TestExpandIsDeterministic(t *testing.T) {
 	gb, _ := json.Marshal([]any{n2, v2})
 	if string(ga) != string(gb) {
 		t.Fatalf("ExpandGrants is not deterministic:\n%s\n%s", ga, gb)
+	}
+}
+
+func TestExpandInstancePower(t *testing.T) {
+	m := testMachine()
+	if got := *ExpandInstance(m, 1, testClass()).Spec.Power; got != runtimev1alpha1.PowerOn {
+		t.Fatalf("power of a Machine without one = %q, want On", got)
+	}
+	m.Spec.Power = computev1alpha1.PowerOff
+	if got := *ExpandInstance(m, 1, testClass()).Spec.Power; got != runtimev1alpha1.PowerOff {
+		t.Fatalf("power = %q, want Off", got)
 	}
 }

@@ -49,6 +49,7 @@ func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alph
 		WithMachineRef(runtimeac.MachineReference().WithName(m.Name).WithUID(m.UID)).
 		WithEpoch(epoch).
 		WithRole(runtimev1alpha1.RoleActive).
+		WithPower(instancePower(m.Spec.Power)).
 		WithClass(runtimeac.InstanceClass().
 			WithName(class.Name).
 			WithResources(class.Resources.DeepCopy()))
@@ -134,6 +135,14 @@ func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID
 	}
 
 	return nets, vols
+}
+
+// instancePower is the instance's desired power: the Machine's, defaulting to On.
+func instancePower(p computev1alpha1.Power) runtimev1alpha1.Power {
+	if p == computev1alpha1.PowerOff {
+		return runtimev1alpha1.PowerOff
+	}
+	return runtimev1alpha1.PowerOn
 }
 
 func controllerRef(apiVersion, kind, name string, uid types.UID) *metav1ac.OwnerReferenceApplyConfiguration {

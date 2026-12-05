@@ -19,7 +19,6 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 )
 
 // FieldManager is the server-side-apply field manager of the instance controller.
@@ -104,12 +103,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 
-	if m.Status.Epoch == 0 {
-		// Only the first epoch is set here; later epochs belong to the
-		// lifecycle controller.
-		status := computeac.Machine(m.Name, m.Namespace).
-			WithResourceVersion(m.ResourceVersion).
-			WithStatus(computeac.MachineStatus().WithEpoch(epoch))
+	// Machine.status projects the current-epoch instance. The instance was
+	// read before the apply above; its status changes re-enqueue the Machine
+	// through the instance watch.
+	var current *runtimev1alpha1.MachineInstance
+	if found {
+		current = existing
+	}
+	if status := ProjectStatus(m, epoch, current); status != nil {
 		if err := r.Status().Apply(ctx, status, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 			if apierrors.IsConflict(err) {
 				// Stale read of the Machine; retry quietly once the cache
