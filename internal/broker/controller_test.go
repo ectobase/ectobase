@@ -17,8 +17,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"google.golang.org/protobuf/proto"
+
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -98,8 +101,15 @@ var _ = Describe("broker", func() {
 		Expect(metav1.IsControlledBy(na, replica)).To(BeTrue(), "grants are owned by the pool-local instance")
 
 		va := &runtimev1alpha1.VolumeAttachment{}
-		Eventually(pool.Get).WithArguments(ctx, key("web.e1.root"), va).Should(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key("web.e1.root"), va)).To(Succeed())
+			g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
+		}).Should(Succeed())
 		Expect(metav1.IsControlledBy(va, replica)).To(BeTrue())
+		conn := &corev1alpha1.VolumeConnection{}
+		Expect(proto.Unmarshal(va.Status.Context, conn)).To(Succeed(), "a volume context is an encoded ERI VolumeConnection")
+		Expect(conn.GetDriver()).To(Equal("fake"))
+		Expect(conn.GetHandle()).To(Equal("web-root"))
 
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, key("web.e1"), centralInst)).To(Succeed())

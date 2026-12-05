@@ -147,7 +147,7 @@ func (p *Provider) reconcileVolume(ctx context.Context, req reconcile.Request) (
 		WithAllowedTopology(topology...)
 	if va.Spec.PoolRef != nil && !heldReady {
 		status.WithPhase(runtimev1alpha1.GrantPhaseReady).
-			WithContext([]byte("fake-context:" + va.Spec.PoolRef.Name)...)
+			WithContext(VolumeContext(va.Spec.VolumeRef.Name)...)
 	}
 	err := p.Status().Apply(ctx, runtimeac.VolumeAttachment(va.Name, va.Namespace).WithUID(va.UID).WithStatus(status),
 		client.FieldOwner(ProviderFieldManager), client.ForceOwnership)
