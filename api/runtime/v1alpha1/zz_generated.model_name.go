@@ -14,6 +14,11 @@ func (in EmptyDiskSource) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in InstanceClass) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.InstanceClass"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in InstanceInterface) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.InstanceInterface"
 }

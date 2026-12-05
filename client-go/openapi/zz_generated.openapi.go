@@ -41,6 +41,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.NetworkAttachmentSource{}.OpenAPIModelName():        schema_ectobase_api_compute_v1alpha1_NetworkAttachmentSource(ref),
 		v1alpha1.TypedObjectReference{}.OpenAPIModelName():           schema_ectobase_api_compute_v1alpha1_TypedObjectReference(ref),
 		runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref),
+		runtimev1alpha1.InstanceClass{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_InstanceClass(ref),
 		runtimev1alpha1.InstanceInterface{}.OpenAPIModelName():       schema_ectobase_api_runtime_v1alpha1_InstanceInterface(ref),
 		runtimev1alpha1.InstanceVolume{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_InstanceVolume(ref),
 		runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName():    schema_ectobase_api_runtime_v1alpha1_LocalObjectReference(ref),
@@ -1050,6 +1051,42 @@ func schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref common.ReferenceCa
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_InstanceClass(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "InstanceClass is the machine class an instance was resolved with.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"resources": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(resource.Quantity{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"name", "resources"},
+			},
+		},
+		Dependencies: []string{
+			resource.Quantity{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_InstanceInterface(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1255,6 +1292,19 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 							Format:  "",
 						},
 					},
+					"class": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Class is the machine class resolved when the instance was expanded.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(runtimev1alpha1.InstanceClass{}.OpenAPIModelName()),
+						},
+					},
+					"poolSelector": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PoolSelector restricts the pools the instance may be placed on.",
+							Ref:         ref(metav1.LabelSelector{}.OpenAPIModelName()),
+						},
+					},
 					"poolRef": {
 						SchemaProps: spec.SchemaProps{
 							Description: "PoolRef is the pool the scheduler placed the instance on.",
@@ -1302,11 +1352,11 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 						},
 					},
 				},
-				Required: []string{"machineRef", "epoch", "role"},
+				Required: []string{"machineRef", "epoch", "role", "class"},
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.InstanceInterface{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolume{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName()},
+			runtimev1alpha1.InstanceClass{}.OpenAPIModelName(), runtimev1alpha1.InstanceInterface{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolume{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
 	}
 }
 
@@ -1314,10 +1364,34 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "MachineInstanceStatus is filled by the slices that realize instances.",
+				Description: "MachineInstanceStatus reports the instance's progress.",
 				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
 			},
 		},
+		Dependencies: []string{
+			metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -1519,8 +1593,37 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 			SchemaProps: spec.SchemaProps{
 				Description: "NetworkAttachmentStatus is filled by the network provider in later slices.",
 				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"phase": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Phase is the grant's progress; empty means Pending.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"allowedTopology": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "AllowedTopology lists the pools, as label selectors over MachinePool labels, on which the provider can realize the grant. Any term may match; empty once Constrained means any pool.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.LabelSelector{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
 			},
 		},
+		Dependencies: []string{
+			metav1.LabelSelector{}.OpenAPIModelName()},
 	}
 }
 
@@ -1714,8 +1817,37 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref common.Refe
 			SchemaProps: spec.SchemaProps{
 				Description: "VolumeAttachmentStatus is filled by the storage provider in later slices.",
 				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"phase": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Phase is the grant's progress; empty means Pending.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"allowedTopology": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "AllowedTopology lists the pools, as label selectors over MachinePool labels, on which the provider can realize the grant. Any term may match; empty once Constrained means any pool.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.LabelSelector{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
 			},
 		},
+		Dependencies: []string{
+			metav1.LabelSelector{}.OpenAPIModelName()},
 	}
 }
 

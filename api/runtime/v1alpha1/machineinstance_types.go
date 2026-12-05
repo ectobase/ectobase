@@ -12,6 +12,11 @@ type MachineInstanceSpec struct {
 	MachineRef MachineReference `json:"machineRef"`
 	Epoch      int64            `json:"epoch"`
 	Role       Role             `json:"role"`
+	// Class is the machine class resolved when the instance was expanded.
+	Class InstanceClass `json:"class"`
+	// PoolSelector restricts the pools the instance may be placed on.
+	// +optional
+	PoolSelector *metav1.LabelSelector `json:"poolSelector,omitempty"`
 	// PoolRef is the pool the scheduler placed the instance on.
 	// +optional
 	PoolRef *LocalObjectReference `json:"poolRef,omitempty"`
@@ -40,8 +45,13 @@ type InstanceVolume struct {
 	EmptyDisk *EmptyDiskSource `json:"emptyDisk,omitempty"`
 }
 
-// MachineInstanceStatus is filled by the slices that realize instances.
-type MachineInstanceStatus struct{}
+// MachineInstanceStatus reports the instance's progress.
+type MachineInstanceStatus struct {
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
 
 // +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

@@ -12,6 +12,10 @@ type MachineInstanceSpec struct {
 	MachineRef MachineReference
 	Epoch      int64
 	Role       Role
+	// Class is the machine class resolved when the instance was expanded.
+	Class InstanceClass
+	// PoolSelector restricts the pools the instance may be placed on.
+	PoolSelector *metav1.LabelSelector
 	// PoolRef is the pool the scheduler placed the instance on.
 	PoolRef    *LocalObjectReference
 	Interfaces []InstanceInterface
@@ -31,8 +35,10 @@ type InstanceVolume struct {
 	EmptyDisk      *EmptyDiskSource
 }
 
-// MachineInstanceStatus is filled by the slices that realize instances.
-type MachineInstanceStatus struct{}
+// MachineInstanceStatus reports the instance's progress.
+type MachineInstanceStatus struct {
+	Conditions []metav1.Condition
+}
 
 // +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

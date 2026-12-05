@@ -53,6 +53,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		// Group=runtime.ectobase.dev, Version=v1alpha1
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("EmptyDiskSource"):
 		return &applyconfigurationsruntimev1alpha1.EmptyDiskSourceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceClass"):
+		return &applyconfigurationsruntimev1alpha1.InstanceClassApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceInterface"):
 		return &applyconfigurationsruntimev1alpha1.InstanceInterfaceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceVolume"):
@@ -63,18 +65,24 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.MachineInstanceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("MachineInstanceSpec"):
 		return &applyconfigurationsruntimev1alpha1.MachineInstanceSpecApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("MachineInstanceStatus"):
+		return &applyconfigurationsruntimev1alpha1.MachineInstanceStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("MachineReference"):
 		return &applyconfigurationsruntimev1alpha1.MachineReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkAttachment"):
 		return &applyconfigurationsruntimev1alpha1.NetworkAttachmentApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkAttachmentSpec"):
 		return &applyconfigurationsruntimev1alpha1.NetworkAttachmentSpecApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkAttachmentStatus"):
+		return &applyconfigurationsruntimev1alpha1.NetworkAttachmentStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("TypedObjectReference"):
 		return &applyconfigurationsruntimev1alpha1.TypedObjectReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachment"):
 		return &applyconfigurationsruntimev1alpha1.VolumeAttachmentApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachmentSpec"):
 		return &applyconfigurationsruntimev1alpha1.VolumeAttachmentSpecApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachmentStatus"):
+		return &applyconfigurationsruntimev1alpha1.VolumeAttachmentStatusApplyConfiguration{}
 
 	}
 	return nil

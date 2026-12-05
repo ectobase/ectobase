@@ -7,6 +7,7 @@ package v1alpha1
 
 import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
 )
 
 // MachineInstanceSpecApplyConfiguration represents a declarative configuration of the MachineInstanceSpec type for use
@@ -17,6 +18,10 @@ type MachineInstanceSpecApplyConfiguration struct {
 	MachineRef *MachineReferenceApplyConfiguration `json:"machineRef,omitempty"`
 	Epoch      *int64                              `json:"epoch,omitempty"`
 	Role       *runtimev1alpha1.Role               `json:"role,omitempty"`
+	// Class is the machine class resolved when the instance was expanded.
+	Class *InstanceClassApplyConfiguration `json:"class,omitempty"`
+	// PoolSelector restricts the pools the instance may be placed on.
+	PoolSelector *v1.LabelSelectorApplyConfiguration `json:"poolSelector,omitempty"`
 	// PoolRef is the pool the scheduler placed the instance on.
 	PoolRef    *LocalObjectReferenceApplyConfiguration `json:"poolRef,omitempty"`
 	Interfaces []InstanceInterfaceApplyConfiguration   `json:"interfaces,omitempty"`
@@ -50,6 +55,22 @@ func (b *MachineInstanceSpecApplyConfiguration) WithEpoch(value int64) *MachineI
 // If called multiple times, the Role field is set to the value of the last call.
 func (b *MachineInstanceSpecApplyConfiguration) WithRole(value runtimev1alpha1.Role) *MachineInstanceSpecApplyConfiguration {
 	b.Role = &value
+	return b
+}
+
+// WithClass sets the Class field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Class field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithClass(value *InstanceClassApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
+	b.Class = value
+	return b
+}
+
+// WithPoolSelector sets the PoolSelector field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the PoolSelector field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithPoolSelector(value *v1.LabelSelectorApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
+	b.PoolSelector = value
 	return b
 }
 

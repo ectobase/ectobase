@@ -4,6 +4,7 @@
 package runtime
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -46,3 +47,19 @@ type TypedObjectReference struct {
 type EmptyDiskSource struct {
 	Size *resource.Quantity
 }
+
+// InstanceClass is the machine class an instance was resolved with.
+type InstanceClass struct {
+	Name      string
+	Resources corev1.ResourceList
+}
+
+// GrantPhase is a grant's progress through the provider pipeline.
+type GrantPhase string
+
+const (
+	// GrantPhasePending: the provider has not constrained the grant yet.
+	GrantPhasePending GrantPhase = "Pending"
+	// GrantPhaseConstrained: the provider declared where it can realize the grant.
+	GrantPhaseConstrained GrantPhase = "Constrained"
+)

@@ -6,7 +6,6 @@
 package v1alpha1
 
 import (
-	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	types "k8s.io/apimachinery/pkg/types"
 	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -19,8 +18,8 @@ import (
 type NetworkAttachmentApplyConfiguration struct {
 	v1.TypeMetaApplyConfiguration    `json:""`
 	*v1.ObjectMetaApplyConfiguration `json:"metadata,omitempty"`
-	Spec                             *NetworkAttachmentSpecApplyConfiguration `json:"spec,omitempty"`
-	Status                           *runtimev1alpha1.NetworkAttachmentStatus `json:"status,omitempty"`
+	Spec                             *NetworkAttachmentSpecApplyConfiguration   `json:"spec,omitempty"`
+	Status                           *NetworkAttachmentStatusApplyConfiguration `json:"status,omitempty"`
 }
 
 // NetworkAttachment constructs a declarative configuration of the NetworkAttachment type for use with
@@ -205,8 +204,8 @@ func (b *NetworkAttachmentApplyConfiguration) WithSpec(value *NetworkAttachmentS
 // WithStatus sets the Status field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Status field is set to the value of the last call.
-func (b *NetworkAttachmentApplyConfiguration) WithStatus(value runtimev1alpha1.NetworkAttachmentStatus) *NetworkAttachmentApplyConfiguration {
-	b.Status = &value
+func (b *NetworkAttachmentApplyConfiguration) WithStatus(value *NetworkAttachmentStatusApplyConfiguration) *NetworkAttachmentApplyConfiguration {
+	b.Status = value
 	return b
 }
 

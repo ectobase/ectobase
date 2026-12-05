@@ -27,7 +27,17 @@ type NetworkAttachmentSpec struct {
 }
 
 // NetworkAttachmentStatus is filled by the network provider in later slices.
-type NetworkAttachmentStatus struct{}
+type NetworkAttachmentStatus struct {
+	// Phase is the grant's progress; empty means Pending.
+	// +optional
+	Phase GrantPhase `json:"phase,omitempty"`
+	// AllowedTopology lists the pools, as label selectors over MachinePool
+	// labels, on which the provider can realize the grant. Any term may match;
+	// empty once Constrained means any pool.
+	// +optional
+	// +listType=atomic
+	AllowedTopology []metav1.LabelSelector `json:"allowedTopology,omitempty"`
+}
 
 // +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

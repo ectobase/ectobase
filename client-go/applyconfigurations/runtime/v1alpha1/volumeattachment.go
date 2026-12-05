@@ -6,7 +6,6 @@
 package v1alpha1
 
 import (
-	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	types "k8s.io/apimachinery/pkg/types"
 	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -19,8 +18,8 @@ import (
 type VolumeAttachmentApplyConfiguration struct {
 	v1.TypeMetaApplyConfiguration    `json:""`
 	*v1.ObjectMetaApplyConfiguration `json:"metadata,omitempty"`
-	Spec                             *VolumeAttachmentSpecApplyConfiguration `json:"spec,omitempty"`
-	Status                           *runtimev1alpha1.VolumeAttachmentStatus `json:"status,omitempty"`
+	Spec                             *VolumeAttachmentSpecApplyConfiguration   `json:"spec,omitempty"`
+	Status                           *VolumeAttachmentStatusApplyConfiguration `json:"status,omitempty"`
 }
 
 // VolumeAttachment constructs a declarative configuration of the VolumeAttachment type for use with
@@ -205,8 +204,8 @@ func (b *VolumeAttachmentApplyConfiguration) WithSpec(value *VolumeAttachmentSpe
 // WithStatus sets the Status field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Status field is set to the value of the last call.
-func (b *VolumeAttachmentApplyConfiguration) WithStatus(value runtimev1alpha1.VolumeAttachmentStatus) *VolumeAttachmentApplyConfiguration {
-	b.Status = &value
+func (b *VolumeAttachmentApplyConfiguration) WithStatus(value *VolumeAttachmentStatusApplyConfiguration) *VolumeAttachmentApplyConfiguration {
+	b.Status = value
 	return b
 }
 

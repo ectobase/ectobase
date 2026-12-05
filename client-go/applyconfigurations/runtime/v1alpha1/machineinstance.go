@@ -6,7 +6,6 @@
 package v1alpha1
 
 import (
-	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	types "k8s.io/apimachinery/pkg/types"
 	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -19,8 +18,8 @@ import (
 type MachineInstanceApplyConfiguration struct {
 	v1.TypeMetaApplyConfiguration    `json:""`
 	*v1.ObjectMetaApplyConfiguration `json:"metadata,omitempty"`
-	Spec                             *MachineInstanceSpecApplyConfiguration `json:"spec,omitempty"`
-	Status                           *runtimev1alpha1.MachineInstanceStatus `json:"status,omitempty"`
+	Spec                             *MachineInstanceSpecApplyConfiguration   `json:"spec,omitempty"`
+	Status                           *MachineInstanceStatusApplyConfiguration `json:"status,omitempty"`
 }
 
 // MachineInstance constructs a declarative configuration of the MachineInstance type for use with
@@ -205,8 +204,8 @@ func (b *MachineInstanceApplyConfiguration) WithSpec(value *MachineInstanceSpecA
 // WithStatus sets the Status field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Status field is set to the value of the last call.
-func (b *MachineInstanceApplyConfiguration) WithStatus(value runtimev1alpha1.MachineInstanceStatus) *MachineInstanceApplyConfiguration {
-	b.Status = &value
+func (b *MachineInstanceApplyConfiguration) WithStatus(value *MachineInstanceStatusApplyConfiguration) *MachineInstanceApplyConfiguration {
+	b.Status = value
 	return b
 }
 
