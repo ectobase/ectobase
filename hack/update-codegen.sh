@@ -33,3 +33,17 @@ kube::codegen::gen_openapi \
     --boilerplate "${SCRIPT_DIR}/boilerplate.go.txt" \
     --extra-pkgs "k8s.io/api/core/v1" \
     "${PROJECT_DIR}/api"
+
+# typed clientset, listers, informers, and the applyconfigurations controllers
+# use for server-side apply
+kube::codegen::gen_client \
+    --with-watch \
+    --with-applyconfig \
+    --applyconfig-name "applyconfigurations" \
+    --clientset-name "clientset" \
+    --listers-name "listers" \
+    --informers-name "informers" \
+    --output-dir "${PROJECT_DIR}/client-go" \
+    --output-pkg "${THIS_PKG}/client-go" \
+    --boilerplate "${SCRIPT_DIR}/boilerplate.go.txt" \
+    "${PROJECT_DIR}/api"
