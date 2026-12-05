@@ -107,7 +107,8 @@ func TestValidateVolume(t *testing.T) {
 			v := validVolume()
 			tt.mutate(v)
 			checkValidation(t, "create", v.Validate(context.Background()), tt.wantErr)
-			checkValidation(t, "update", v.ValidateUpdate(context.Background(), validVolume()), tt.wantErr)
+			// An update to the same object checks the fields, not their transitions.
+			checkValidation(t, "update", v.ValidateUpdate(context.Background(), v.DeepCopy()), tt.wantErr)
 		})
 	}
 }
@@ -130,6 +131,17 @@ func TestValidateVolumeUpdate(t *testing.T) {
 			name:    "class changed",
 			mutate:  func(v *Volume) { v.Spec.VolumeClassRef.Name = "fast" },
 			wantErr: "spec.volumeClassRef: Invalid value",
+		},
+		{name: "next attachment epoch taken", mutate: func(v *Volume) { v.Status.AttachmentEpoch = 4 }},
+		{
+			name:    "attachment epoch lowered",
+			mutate:  func(v *Volume) { v.Status.AttachmentEpoch = 2 },
+			wantErr: "status.attachmentEpoch: Invalid value",
+		},
+		{
+			name:    "attachment epoch cleared",
+			mutate:  func(v *Volume) { v.Status.AttachmentEpoch = 0 },
+			wantErr: "status.attachmentEpoch: Invalid value",
 		},
 	}
 	for _, tt := range tests {

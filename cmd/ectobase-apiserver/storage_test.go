@@ -224,4 +224,29 @@ var _ = Describe("storage", func() {
 		Expect(got.Spec.Epoch).To(Equal(int64(4)))
 		Expect(got.Spec.VolumeRef.Name).To(Equal("data"))
 	})
+
+	It("never lets a Volume's attachment epoch decrease", func() {
+		vol := newVolume("data")
+		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
+		counter := func(epoch int64) error {
+			obj := storageac.Volume(vol.Name, ns.Name).WithUID(vol.UID).
+				WithStatus(storageac.VolumeStatus().WithAttachmentEpoch(epoch))
+			return k8sClient.Status().Apply(ctx, obj, client.FieldOwner("test-instance-controller"), client.ForceOwnership)
+		}
+		Expect(counter(3)).To(Succeed())
+		Expect(counter(3)).To(Succeed(), "the same epoch again")
+
+		err := counter(2)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a lower epoch: expected Invalid, got %v", err)
+
+		By("rejecting an apply that drops the counter, which would remove it")
+		drop := storageac.Volume(vol.Name, ns.Name).WithUID(vol.UID).
+			WithStatus(storageac.VolumeStatus().WithHandle("h"))
+		err = k8sClient.Status().Apply(ctx, drop, client.FieldOwner("test-instance-controller"), client.ForceOwnership)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a removed epoch: expected Invalid, got %v", err)
+
+		got := &storagev1alpha1.Volume{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vol), got)).To(Succeed())
+		Expect(got.Status.AttachmentEpoch).To(Equal(int64(3)))
+	})
 })
