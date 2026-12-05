@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -o errexit
+set -o nounset
+set -o pipefail
+
+THIS_PKG="github.com/ectobase/ectobase"
+
+SCRIPT_DIR="$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
+PROJECT_DIR="$SCRIPT_DIR/.."
+
+go mod download k8s.io/code-generator
+CODEGEN_PKG=$(go list -m -f '{{.Dir}}' k8s.io/code-generator)
+# shellcheck disable=SC1091 # we trust kube_codegen.sh
+source "${CODEGEN_PKG}/kube_codegen.sh"
+
+# deepcopy + defaults + conversion for everything under ./api
+kube::codegen::gen_helpers \
+    --boilerplate "${SCRIPT_DIR}/boilerplate.go.txt" \
+    "${PROJECT_DIR}/api"
+
+# openapi; kube_codegen.sh self-provisions openapi-gen via `go install`
+kube::codegen::gen_openapi \
+    --output-dir "${PROJECT_DIR}/client-go/openapi" \
+    --output-pkg "${THIS_PKG}/client-go/openapi" \
+    --update-report \
+    --report-filename "${PROJECT_DIR}/client-go/openapi/api_violations.report" \
+    --boilerplate "${SCRIPT_DIR}/boilerplate.go.txt" \
+    --extra-pkgs "k8s.io/api/core/v1" \
+    "${PROJECT_DIR}/api"
