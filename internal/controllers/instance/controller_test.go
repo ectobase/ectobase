@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -41,7 +42,22 @@ var _ = Describe("instance controller", func() {
 		}).Should(Succeed())
 	}
 
+	ensureClass := func(name, cpu string) {
+		class := &computev1alpha1.MachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse(cpu),
+				corev1.ResourceMemory: resource.MustParse("1Gi"),
+			}},
+		}
+		if err := k8sClient.Create(ctx, class); err != nil && !apierrors.IsAlreadyExists(err) {
+			Expect(err).NotTo(HaveOccurred())
+		}
+	}
+
 	BeforeEach(func() {
+		ensureClass("small", "1")
+
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "instance-"}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, ns)
@@ -67,6 +83,8 @@ var _ = Describe("instance controller", func() {
 		inst := &runtimev1alpha1.MachineInstance{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web-0.e1"), inst).Should(Succeed())
 		Expect(inst.Spec.Epoch).To(Equal(int64(1)))
+		Expect(inst.Spec.Class.Name).To(Equal("small"))
+		Expect(inst.Spec.Class.Resources.Cpu().String()).To(Equal("1"))
 		Expect(inst.Spec.MachineRef.UID).To(Equal(m.UID))
 		Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelMachineUID, string(m.UID)))
 		Expect(metav1.IsControlledBy(inst, m)).To(BeTrue())
@@ -163,6 +181,48 @@ var _ = Describe("instance controller", func() {
 		}).Should(Succeed())
 		Expect(inst.Spec.PoolRef).NotTo(BeNil())
 		Expect(inst.Spec.PoolRef.Name).To(Equal("pool-a"))
+	})
+
+	It("keeps the class resolved at expansion when the MachineClass changes", func() {
+		className := ns.Name
+		ensureClass(className, "1")
+		sized := &computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "sized"},
+			Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: className}},
+		}
+		Expect(k8sClient.Create(ctx, sized)).To(Succeed())
+
+		inst := &runtimev1alpha1.MachineInstance{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("sized.e1"), inst).Should(Succeed())
+		Expect(inst.Spec.Class.Resources.Cpu().String()).To(Equal("1"))
+
+		Eventually(func(g Gomega) {
+			class := &computev1alpha1.MachineClass{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: className}, class)).To(Succeed())
+			class.Spec.Resources[corev1.ResourceCPU] = resource.MustParse("4")
+			g.Expect(k8sClient.Update(ctx, class)).To(Succeed())
+		}).Should(Succeed())
+
+		Consistently(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("sized.e1"), inst)).To(Succeed())
+			g.Expect(inst.Spec.Class.Resources.Cpu().String()).To(Equal("1"))
+		}, 2*time.Second, 200*time.Millisecond).Should(Succeed())
+	})
+
+	It("waits for a missing MachineClass and expands once it exists", func() {
+		className := ns.Name + "-late"
+		late := &computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "late"},
+			Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: className}},
+		}
+		Expect(k8sClient.Create(ctx, late)).To(Succeed())
+		Consistently(k8sClient.Get).WithArguments(ctx, key("late.e1"), &runtimev1alpha1.MachineInstance{}).
+			WithTimeout(2 * time.Second).Should(Satisfy(apierrors.IsNotFound))
+
+		ensureClass(className, "2")
+		inst := &runtimev1alpha1.MachineInstance{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("late.e1"), inst).Should(Succeed())
+		Expect(inst.Spec.Class.Resources.Cpu().String()).To(Equal("2"))
 	})
 
 	It("does not adopt the instance of an earlier incarnation", func() {

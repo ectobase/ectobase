@@ -8,11 +8,13 @@ import (
 	"reflect"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
 func testMachine() *computev1alpha1.Machine {
@@ -20,6 +22,8 @@ func testMachine() *computev1alpha1.Machine {
 	return &computev1alpha1.Machine{
 		ObjectMeta: metav1.ObjectMeta{Name: "web-0", Namespace: "tenant-a", UID: "m-uid"},
 		Spec: computev1alpha1.MachineSpec{
+			MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "small"},
+			MachinePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"zone": "a"}},
 			Interfaces: []computev1alpha1.MachineInterface{
 				{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{
 					ClassName: "evpn",
@@ -36,6 +40,13 @@ func testMachine() *computev1alpha1.Machine {
 			},
 		},
 	}
+}
+
+func testClass() runtimev1alpha1.InstanceClass {
+	return runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
+		corev1.ResourceCPU:    resource.MustParse("2"),
+		corev1.ResourceMemory: resource.MustParse("4Gi"),
+	}}
 }
 
 // assertJSON compares the JSON encoding of got with the want document.
@@ -76,7 +87,7 @@ func TestGrantNamesAreUnambiguous(t *testing.T) {
 }
 
 func TestExpandInstance(t *testing.T) {
-	assertJSON(t, ExpandInstance(testMachine(), 2), `{
+	assertJSON(t, ExpandInstance(testMachine(), 2, testClass()), `{
 		"kind": "MachineInstance",
 		"apiVersion": "runtime.ectobase.dev/v1alpha1",
 		"metadata": {
@@ -100,6 +111,8 @@ func TestExpandInstance(t *testing.T) {
 			"machineRef": {"name": "web-0", "uid": "m-uid"},
 			"epoch": 2,
 			"role": "Active",
+			"class": {"name": "small", "resources": {"cpu": "2", "memory": "4Gi"}},
+			"poolSelector": {"matchLabels": {"zone": "a"}},
 			"interfaces": [
 				{"name": "eth0", "attachmentName": "web-0.e2.eth0"},
 				{"name": "eth1", "attachmentName": "web-0.e2.eth1"}
@@ -184,8 +197,8 @@ func TestExpandGrants(t *testing.T) {
 }
 
 func TestExpandIsDeterministic(t *testing.T) {
-	a, _ := json.Marshal(ExpandInstance(testMachine(), 1))
-	b, _ := json.Marshal(ExpandInstance(testMachine(), 1))
+	a, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass()))
+	b, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass()))
 	if string(a) != string(b) {
 		t.Fatalf("ExpandInstance is not deterministic:\n%s\n%s", a, b)
 	}

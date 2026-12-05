@@ -15,6 +15,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 )
 
 // InstanceName is the deterministic name of a Machine's MachineInstance at an
@@ -42,12 +43,18 @@ func Labels(m *computev1alpha1.Machine, epoch int64) map[string]string {
 }
 
 // ExpandInstance returns the MachineInstance fields the instance controller
-// owns for m at epoch.
-func ExpandInstance(m *computev1alpha1.Machine, epoch int64) *runtimeac.MachineInstanceApplyConfiguration {
+// owns for m at epoch, realized with the resolved class.
+func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alpha1.InstanceClass) *runtimeac.MachineInstanceApplyConfiguration {
 	spec := runtimeac.MachineInstanceSpec().
 		WithMachineRef(runtimeac.MachineReference().WithName(m.Name).WithUID(m.UID)).
 		WithEpoch(epoch).
-		WithRole(runtimev1alpha1.RoleActive)
+		WithRole(runtimev1alpha1.RoleActive).
+		WithClass(runtimeac.InstanceClass().
+			WithName(class.Name).
+			WithResources(class.Resources.DeepCopy()))
+	if sel := applyutil.LabelSelector(m.Spec.MachinePoolSelector); sel != nil {
+		spec.WithPoolSelector(sel)
+	}
 
 	for _, iface := range m.Spec.Interfaces {
 		spec.WithInterfaces(runtimeac.InstanceInterface().

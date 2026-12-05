@@ -52,14 +52,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	instName := InstanceName(m, epoch)
-	if foreign, err := r.belongsToOther(ctx, &runtimev1alpha1.MachineInstance{}, client.ObjectKey{Namespace: m.Namespace, Name: instName}, m.UID); err != nil {
+	existing := &runtimev1alpha1.MachineInstance{}
+	found, err := r.lookup(ctx, existing, client.ObjectKey{Namespace: m.Namespace, Name: instName})
+	if err != nil {
 		return ctrl.Result{}, err
-	} else if foreign {
+	}
+	if found && !ownedBy(existing, m.UID) {
 		ctrl.LoggerFrom(ctx).Info("instance belongs to an earlier incarnation of this Machine; waiting for its removal", "instance", instName)
 		return ctrl.Result{RequeueAfter: foreignRetry}, nil
 	}
 
-	inst := ExpandInstance(m, epoch)
+	class, err := r.resolveClass(ctx, m, existing, found)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	inst := ExpandInstance(m, epoch, class)
 	if err := r.Apply(ctx, inst, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return ctrl.Result{}, fmt.Errorf("applying machine instance: %w", err)
 	}
@@ -71,7 +79,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if foreign, err := r.belongsToOther(ctx, &runtimev1alpha1.NetworkAttachment{}, client.ObjectKey{Namespace: m.Namespace, Name: *na.Name}, m.UID); err != nil {
 			return ctrl.Result{}, err
 		} else if foreign {
-			ctrl.LoggerFrom(ctx).Info("instance belongs to an earlier incarnation of this Machine; waiting for its removal", "instance", *na.Name)
+			ctrl.LoggerFrom(ctx).Info("grant belongs to an earlier incarnation of this Machine; waiting for its removal", "grant", *na.Name)
 			return ctrl.Result{RequeueAfter: foreignRetry}, nil
 		}
 		if err := r.Apply(ctx, na, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
@@ -83,7 +91,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if foreign, err := r.belongsToOther(ctx, &runtimev1alpha1.VolumeAttachment{}, client.ObjectKey{Namespace: m.Namespace, Name: *va.Name}, m.UID); err != nil {
 			return ctrl.Result{}, err
 		} else if foreign {
-			ctrl.LoggerFrom(ctx).Info("instance belongs to an earlier incarnation of this Machine; waiting for its removal", "instance", *va.Name)
+			ctrl.LoggerFrom(ctx).Info("grant belongs to an earlier incarnation of this Machine; waiting for its removal", "grant", *va.Name)
 			return ctrl.Result{RequeueAfter: foreignRetry}, nil
 		}
 		if err := r.Apply(ctx, va, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
@@ -115,15 +123,43 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{}, nil
 }
 
-// belongsToOther reports whether an object named key exists and carries a
-// different machine UID — i.e. it belongs to an earlier incarnation of this
-// Machine that garbage collection has not removed yet. Such objects must not
-// be force-applied, which would silently adopt them.
-func (r *Reconciler) belongsToOther(ctx context.Context, obj client.Object, key client.ObjectKey, uid types.UID) (bool, error) {
+// lookup gets the object named key into obj and reports whether it exists.
+func (r *Reconciler) lookup(ctx context.Context, obj client.Object, key client.ObjectKey) (bool, error) {
 	if err := r.Get(ctx, key, obj); err != nil {
-		return false, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
 	}
-	return obj.GetLabels()[runtimev1alpha1.LabelMachineUID] != string(uid), nil
+	return true, nil
+}
+
+// ownedBy reports whether obj belongs to the Machine with the given UID.
+func ownedBy(obj client.Object, uid types.UID) bool {
+	return obj.GetLabels()[runtimev1alpha1.LabelMachineUID] == string(uid)
+}
+
+// belongsToOther reports whether an object named key exists and belongs to
+// a different Machine UID — an earlier incarnation of this Machine that
+// garbage collection has not removed yet. Such objects must not be
+// force-applied, which would silently adopt them.
+func (r *Reconciler) belongsToOther(ctx context.Context, obj client.Object, key client.ObjectKey, uid types.UID) (bool, error) {
+	found, err := r.lookup(ctx, obj, key)
+	return found && !ownedBy(obj, uid), err
+}
+
+// resolveClass returns the class the instance is realized with. It is read
+// from the MachineClass once, when the instance is first expanded, and kept
+// afterwards, so later edits to the class don't change a running instance.
+func (r *Reconciler) resolveClass(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, found bool) (runtimev1alpha1.InstanceClass, error) {
+	if found && inst.Spec.Class.Name != "" {
+		return inst.Spec.Class, nil
+	}
+	class := &computev1alpha1.MachineClass{}
+	if err := r.Get(ctx, client.ObjectKey{Name: m.Spec.MachineClassRef.Name}, class); err != nil {
+		return runtimev1alpha1.InstanceClass{}, fmt.Errorf("getting machine class %q: %w", m.Spec.MachineClassRef.Name, err)
+	}
+	return runtimev1alpha1.InstanceClass{Name: class.Name, Resources: class.Spec.Resources.DeepCopy()}, nil
 }
 
 // prune deletes this epoch's grants that are no longer desired. Grants of
@@ -175,11 +211,26 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: name}}}
 	})
 
+	classToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		machines := &computev1alpha1.MachineList{}
+		if err := r.List(ctx, machines); err != nil {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for i := range machines.Items {
+			if machines.Items[i].Spec.MachineClassRef.Name == obj.GetName() {
+				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&machines.Items[i])})
+			}
+		}
+		return reqs
+	})
+
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("instance").
 		For(&computev1alpha1.Machine{}).
 		Watches(&runtimev1alpha1.MachineInstance{}, toMachine).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, toMachine).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, toMachine).
+		Watches(&computev1alpha1.MachineClass{}, classToMachines).
 		Complete(r)
 }
