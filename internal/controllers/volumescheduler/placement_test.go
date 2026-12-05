@@ -116,6 +116,11 @@ func TestFeasible(t *testing.T) {
 		pool("down", map[string]string{"zone": "a"}, false, 100*gi, 0),
 		pool("elsewhere", map[string]string{"zone": "b"}, true, 100*gi, 0),
 	}
+	// stale reported Ready for a generation it has moved past.
+	stale := pool("stale", map[string]string{"zone": "a"}, true, 100*gi, 0)
+	stale.Generation = 2
+	stale.Status.Conditions[0].ObservedGeneration = 1
+	pools = append(pools, stale)
 	other := pool("other-class", map[string]string{"zone": "a"}, true, 100*gi, 0)
 	other.Status.Classes = []storagev1alpha1.VolumePoolClassStatus{{Name: "fast"}}
 	pools = append(pools, other)
@@ -127,11 +132,11 @@ func TestFeasible(t *testing.T) {
 	if len(candidates) != 1 || candidates[0] != (Candidate{Pool: "exact", Available: 10 * gi}) {
 		t.Fatalf("candidates = %+v, want only exact (roomy is full with unaccounted placements)", candidates)
 	}
-	want := Rejections{NotReady: 1, Class: 1, Selector: 1, Full: 2}
+	want := Rejections{NotReady: 2, Class: 1, Selector: 1, Full: 2}
 	if rejections != want {
 		t.Fatalf("rejections = %+v, want %+v", rejections, want)
 	}
-	if !strings.Contains(rejections.String(), "1 not Ready") || !strings.Contains(rejections.String(), "2 without room") {
+	if !strings.Contains(rejections.String(), "2 not Ready") || !strings.Contains(rejections.String(), "2 without room") {
 		t.Fatalf("rejections read %q", rejections.String())
 	}
 }

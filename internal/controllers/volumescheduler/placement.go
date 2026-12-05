@@ -83,9 +83,10 @@ func (r Rejections) String() string {
 		r.NotReady, r.Class, r.Selector, r.Full)
 }
 
-// Feasible returns the pools that can take req: Ready, serving its class,
-// matching its selector, and with at least req.Bytes available. placed maps
-// a pool name to the bytes central has placed there.
+// Feasible returns the pools that can take req: Ready for their current
+// generation, serving its class, matching its selector, and with at least
+// req.Bytes available. placed maps a pool name to the bytes central has
+// placed there.
 func Feasible(req Request, pools []storagev1alpha1.VolumePool, placed map[string]int64) ([]Candidate, Rejections) {
 	var (
 		candidates []Candidate
@@ -94,7 +95,7 @@ func Feasible(req Request, pools []storagev1alpha1.VolumePool, placed map[string
 	for i := range pools {
 		pool := &pools[i]
 		switch {
-		case !meta.IsStatusConditionTrue(pool.Status.Conditions, storagev1alpha1.ConditionReady):
+		case !ready(pool):
 			rejections.NotReady++
 		case !offers(pool, req.Class):
 			rejections.Class++
@@ -131,4 +132,11 @@ func Choose(candidates []Candidate) (Candidate, bool) {
 		}
 	}
 	return best, true
+}
+
+// ready reports whether pool is Ready for its current generation. A Ready
+// its volumepoollet reported for an earlier generation is not trusted yet.
+func ready(pool *storagev1alpha1.VolumePool) bool {
+	c := meta.FindStatusCondition(pool.Status.Conditions, storagev1alpha1.ConditionReady)
+	return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == pool.Generation
 }
