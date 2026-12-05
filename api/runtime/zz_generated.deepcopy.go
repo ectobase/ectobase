@@ -353,6 +353,11 @@ func (in *NetworkAttachmentStatus) DeepCopyInto(out *NetworkAttachmentStatus) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.Context != nil {
+		in, out := &in.Context, &out.Context
+		*out = make([]byte, len(*in))
+		copy(*out, *in)
+	}
 	return
 }
 
@@ -474,6 +479,11 @@ func (in *VolumeAttachmentStatus) DeepCopyInto(out *VolumeAttachmentStatus) {
 		for i := range *in {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
+	}
+	if in.Context != nil {
+		in, out := &in.Context, &out.Context
+		*out = make([]byte, len(*in))
+		copy(*out, *in)
 	}
 	return
 }

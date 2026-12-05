@@ -11,4 +11,9 @@ const (
 	ReasonScheduled = "Scheduled"
 	// ReasonUnschedulable: no pool satisfies the instance's constraints.
 	ReasonUnschedulable = "Unschedulable"
+
+	// ConditionDelivered reports whether a broker delivered the instance to its pool cluster.
+	ConditionDelivered = "Delivered"
+	// ReasonDelivered: the instance and its grants are in the pool cluster.
+	ReasonDelivered = "Delivered"
 )

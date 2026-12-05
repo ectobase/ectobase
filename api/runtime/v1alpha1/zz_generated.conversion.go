@@ -12,6 +12,7 @@ import (
 	unsafe "unsafe"
 
 	apiruntime "github.com/ectobase/ectobase/api/runtime"
+	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	conversion "k8s.io/apimachinery/pkg/conversion"
 	runtime "k8s.io/apimachinery/pkg/runtime"
 )
@@ -505,7 +506,9 @@ func Convert_runtime_NetworkAttachmentSpec_To_v1alpha1_NetworkAttachmentSpec(in 
 }
 
 func autoConvert_v1alpha1_NetworkAttachmentStatus_To_runtime_NetworkAttachmentStatus(in *NetworkAttachmentStatus, out *apiruntime.NetworkAttachmentStatus, s conversion.Scope) error {
-	*out = *(*apiruntime.NetworkAttachmentStatus)(unsafe.Pointer(in))
+	out.Phase = apiruntime.GrantPhase(in.Phase)
+	out.AllowedTopology = *(*[]v1.LabelSelector)(unsafe.Pointer(&in.AllowedTopology))
+	out.Context = *(*[]byte)(unsafe.Pointer(&in.Context))
 	return nil
 }
 
@@ -515,7 +518,9 @@ func Convert_v1alpha1_NetworkAttachmentStatus_To_runtime_NetworkAttachmentStatus
 }
 
 func autoConvert_runtime_NetworkAttachmentStatus_To_v1alpha1_NetworkAttachmentStatus(in *apiruntime.NetworkAttachmentStatus, out *NetworkAttachmentStatus, s conversion.Scope) error {
-	*out = *(*NetworkAttachmentStatus)(unsafe.Pointer(in))
+	out.Phase = GrantPhase(in.Phase)
+	out.AllowedTopology = *(*[]v1.LabelSelector)(unsafe.Pointer(&in.AllowedTopology))
+	out.Context = *(*[]byte)(unsafe.Pointer(&in.Context))
 	return nil
 }
 
@@ -619,7 +624,9 @@ func Convert_runtime_VolumeAttachmentSpec_To_v1alpha1_VolumeAttachmentSpec(in *a
 }
 
 func autoConvert_v1alpha1_VolumeAttachmentStatus_To_runtime_VolumeAttachmentStatus(in *VolumeAttachmentStatus, out *apiruntime.VolumeAttachmentStatus, s conversion.Scope) error {
-	*out = *(*apiruntime.VolumeAttachmentStatus)(unsafe.Pointer(in))
+	out.Phase = apiruntime.GrantPhase(in.Phase)
+	out.AllowedTopology = *(*[]v1.LabelSelector)(unsafe.Pointer(&in.AllowedTopology))
+	out.Context = *(*[]byte)(unsafe.Pointer(&in.Context))
 	return nil
 }
 
@@ -629,7 +636,9 @@ func Convert_v1alpha1_VolumeAttachmentStatus_To_runtime_VolumeAttachmentStatus(i
 }
 
 func autoConvert_runtime_VolumeAttachmentStatus_To_v1alpha1_VolumeAttachmentStatus(in *apiruntime.VolumeAttachmentStatus, out *VolumeAttachmentStatus, s conversion.Scope) error {
-	*out = *(*VolumeAttachmentStatus)(unsafe.Pointer(in))
+	out.Phase = GrantPhase(in.Phase)
+	out.AllowedTopology = *(*[]v1.LabelSelector)(unsafe.Pointer(&in.AllowedTopology))
+	out.Context = *(*[]byte)(unsafe.Pointer(&in.Context))
 	return nil
 }
 

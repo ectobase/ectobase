@@ -235,4 +235,27 @@ var _ = Describe("scheduler", func() {
 		Eventually(scheduledObservedCurrent).WithArguments("web.e1").Should(BeTrue(),
 			"the Scheduled condition should be re-stamped after the instance controller's later spec change bumped the generation again")
 	})
+
+	It("labels the placement with its pool and lets providers make placed grants Ready", func() {
+		newPool("a", nil, 5, 0)
+		newMachine("web", "eth0")
+
+		Eventually(instancePool).WithArguments("web.e1").Should(Equal(poolName("a")))
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			g.Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
+
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
+			g.Expect(na.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
+			g.Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
+			g.Expect(string(na.Status.Context)).To(Equal("fake-context:" + poolName("a")))
+
+			va := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("web.e1.root"), va)).To(Succeed())
+			g.Expect(va.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
+			g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
+		}).Should(Succeed())
+	})
 })

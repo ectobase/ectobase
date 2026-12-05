@@ -31,6 +31,8 @@ type NetworkAttachmentStatus struct {
 	// labels, on which the provider can realize the grant. Any term may match;
 	// empty once Constrained means any pool.
 	AllowedTopology []metav1.LabelSelector
+	// Context is opaque provider data for the pool's node agents, written once the grant is Ready.
+	Context []byte
 }
 
 // +genclient

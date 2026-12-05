@@ -31,6 +31,12 @@ import (
 // FieldManager is the server-side-apply field manager of the scheduler.
 const FieldManager = "ectobase-scheduler"
 
+// constrained reports whether a grant's provider has at least constrained it;
+// a Ready grant was constrained before it was placed and made Ready.
+func constrained(phase runtimev1alpha1.GrantPhase) bool {
+	return phase == runtimev1alpha1.GrantPhaseConstrained || phase == runtimev1alpha1.GrantPhaseReady
+}
+
 // Reconciler places MachineInstances on MachinePools. It runs a single
 // worker, so two placements never race for the same pool's last slot.
 type Reconciler struct {
@@ -121,6 +127,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	placement := runtimeac.MachineInstance(inst.Name, inst.Namespace).
 		WithUID(inst.UID).
+		WithLabels(map[string]string{runtimev1alpha1.LabelPool: choice.Pool}).
 		WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(choice.Pool)))
 	if err := r.Apply(ctx, placement, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return ctrl.Result{}, ignoreGone(fmt.Errorf("placing instance: %w", err))
@@ -151,7 +158,7 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 			}
 			return nil, false, err
 		}
-		if na.Status.Phase != runtimev1alpha1.GrantPhaseConstrained {
+		if !constrained(na.Status.Phase) {
 			return nil, false, nil
 		}
 		grants = append(grants, grant{name: na.Name, uid: na.UID, network: true, poolRef: na.Spec.PoolRef, topology: na.Status.AllowedTopology})
@@ -167,7 +174,7 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 			}
 			return nil, false, err
 		}
-		if va.Status.Phase != runtimev1alpha1.GrantPhaseConstrained {
+		if !constrained(va.Status.Phase) {
 			return nil, false, nil
 		}
 		grants = append(grants, grant{name: va.Name, uid: va.UID, poolRef: va.Spec.PoolRef, topology: va.Status.AllowedTopology})
@@ -183,10 +190,12 @@ func (r *Reconciler) place(ctx context.Context, namespace string, grants []grant
 		if g.network {
 			obj = runtimeac.NetworkAttachment(g.name, namespace).
 				WithUID(g.uid).
+				WithLabels(map[string]string{runtimev1alpha1.LabelPool: pool}).
 				WithSpec(runtimeac.NetworkAttachmentSpec().WithPoolRef(ref))
 		} else {
 			obj = runtimeac.VolumeAttachment(g.name, namespace).
 				WithUID(g.uid).
+				WithLabels(map[string]string{runtimev1alpha1.LabelPool: pool}).
 				WithSpec(runtimeac.VolumeAttachmentSpec().WithPoolRef(ref))
 		}
 		if err := r.Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {

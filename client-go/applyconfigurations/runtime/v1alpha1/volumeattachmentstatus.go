@@ -21,6 +21,8 @@ type VolumeAttachmentStatusApplyConfiguration struct {
 	// labels, on which the provider can realize the grant. Any term may match;
 	// empty once Constrained means any pool.
 	AllowedTopology []v1.LabelSelectorApplyConfiguration `json:"allowedTopology,omitempty"`
+	// Context is opaque provider data for the pool's node agents, written once the grant is Ready.
+	Context []byte `json:"context,omitempty"`
 }
 
 // VolumeAttachmentStatusApplyConfiguration constructs a declarative configuration of the VolumeAttachmentStatus type for use with
@@ -46,6 +48,16 @@ func (b *VolumeAttachmentStatusApplyConfiguration) WithAllowedTopology(values ..
 			panic("nil value passed to WithAllowedTopology")
 		}
 		b.AllowedTopology = append(b.AllowedTopology, *values[i])
+	}
+	return b
+}
+
+// WithContext adds the given value to the Context field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Context field.
+func (b *VolumeAttachmentStatusApplyConfiguration) WithContext(values ...byte) *VolumeAttachmentStatusApplyConfiguration {
+	for i := range values {
+		b.Context = append(b.Context, values[i])
 	}
 	return b
 }

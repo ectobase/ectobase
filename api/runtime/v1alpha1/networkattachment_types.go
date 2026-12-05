@@ -37,6 +37,9 @@ type NetworkAttachmentStatus struct {
 	// +optional
 	// +listType=atomic
 	AllowedTopology []metav1.LabelSelector `json:"allowedTopology,omitempty"`
+	// Context is opaque provider data for the pool's node agents, written once the grant is Ready.
+	// +optional
+	Context []byte `json:"context,omitempty"`
 }
 
 // +genclient

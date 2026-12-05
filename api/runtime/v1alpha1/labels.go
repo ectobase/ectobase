@@ -12,4 +12,8 @@ const (
 	LabelEpoch = "runtime.ectobase.dev/epoch"
 	// LabelProvider carries the provider responsible for a grant.
 	LabelProvider = "runtime.ectobase.dev/provider"
+	// LabelPool carries the pool an instance or grant is placed on; brokers select by it.
+	LabelPool = "runtime.ectobase.dev/pool"
+	// LabelCentralUID, on a pool-cluster copy, carries the UID of its central original.
+	LabelCentralUID = "runtime.ectobase.dev/central-uid"
 )

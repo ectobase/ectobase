@@ -66,4 +66,6 @@ const (
 	GrantPhasePending GrantPhase = "Pending"
 	// GrantPhaseConstrained: the provider declared where it can realize the grant.
 	GrantPhaseConstrained GrantPhase = "Constrained"
+	// GrantPhaseReady: the provider committed the grant on its pool and wrote its context.
+	GrantPhaseReady GrantPhase = "Ready"
 )

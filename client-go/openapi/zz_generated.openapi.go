@@ -1619,6 +1619,13 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 							},
 						},
 					},
+					"context": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Context is opaque provider data for the pool's node agents, written once the grant is Ready.",
+							Type:        []string{"string"},
+							Format:      "byte",
+						},
+					},
 				},
 			},
 		},
@@ -1841,6 +1848,13 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref common.Refe
 									},
 								},
 							},
+						},
+					},
+					"context": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Context is opaque provider data for the pool's node agents, written once the grant is Ready.",
+							Type:        []string{"string"},
+							Format:      "byte",
 						},
 					},
 				},
