@@ -13,9 +13,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostscheduler"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -204,4 +206,53 @@ var _ = Describe("host scheduler", func() {
 		Eventually(hostOf).WithArguments("second").Should(Equal(a), "the most allocated host that fits")
 		Expect(b).NotTo(BeEmpty())
 	})
+
+	It("counts its own bindings until its cache shows them, so a host is never double-booked", func() {
+		// The Lease was renewed an hour ago, so the suite's scheduler sees the
+		// host stale and leaves these instances alone. The scheduler under
+		// test runs a second after the renewal, where the host is live.
+		h := newHost("a", "1", "1Gi")
+		renew(h, time.Hour)
+		renewed := time.Now().Add(-time.Hour)
+		a, b := newInstance("a", "1", "1Gi"), newInstance("b", "1", "1Gi")
+		newGrant(a, 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(b, 1, runtimev1alpha1.GrantPhaseReady)
+
+		r := &hostscheduler.Reconciler{
+			Client:         hostRefHidingClient{pool},
+			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+			Now:            func() time.Time { return renewed.Add(time.Second) },
+		}
+		reconcile := func(inst *runtimev1alpha1.MachineInstance) {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)})
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		reconcile(a)
+		Expect(hostOf("a")).To(Equal(h))
+		reconcile(b)
+		Expect(hostOf("b")).To(BeEmpty(), "the host's only room went to a, which the listed instances do not show bound")
+		Expect(hostScheduledReason("b")).To(Equal(runtimev1alpha1.ReasonNoFit))
+
+		By("deleting a, which drops the assumption")
+		Expect(pool.Delete(ctx, a)).To(Succeed())
+		reconcile(b)
+		Expect(hostOf("b")).To(Equal(h))
+	})
 })
+
+// hostRefHidingClient lists instances as a cache that has not caught up with
+// their bindings would: without spec.hostRef.
+type hostRefHidingClient struct{ client.Client }
+
+func (c hostRefHidingClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	if l, ok := list.(*runtimev1alpha1.MachineInstanceList); ok {
+		for i := range l.Items {
+			l.Items[i].Spec.HostRef = nil
+		}
+	}
+	return nil
+}
