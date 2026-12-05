@@ -1,7 +1,9 @@
 GO ?= go
 LOCALBIN := $(CURDIR)/bin
 ENVTEST_K8S_VERSION ?= 1.33.0
-BREAKING_AGAINST ?= .git\#branch=origin/main
+# proto-breaking compares against origin/main, or against the local main
+# branch while the repository has no remote.
+BREAKING_AGAINST ?= .git\#branch=$(shell git rev-parse --verify --quiet origin/main >/dev/null 2>&1 && echo origin/main || echo main)
 
 # Go modules in this repository: the core module and the ERI contract module
 # (eri/, its own go.mod so providers don't inherit the core's Kubernetes
