@@ -17,6 +17,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -47,6 +48,7 @@ var _ = BeforeSuite(func() {
 	By("bootstrapping test environment")
 	Expect(computev1alpha1.AddToScheme(scheme.Scheme)).To(Succeed())
 	Expect(runtimev1alpha1.AddToScheme(scheme.Scheme)).To(Succeed())
+	Expect(storagev1alpha1.AddToScheme(scheme.Scheme)).To(Succeed())
 
 	testEnv, err = envtest.NewEnvironment(
 		"github.com/ectobase/ectobase/cmd/ectobase-apiserver",

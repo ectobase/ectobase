@@ -1,0 +1,195 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main_test
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"go.opendefense.cloud/kit/envtest"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("storage", func() {
+	ctx := envtest.Context()
+
+	var ns *corev1.Namespace
+	BeforeEach(func() {
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "storage-"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, ns)
+	})
+
+	newVolume := func(name string) *storagev1alpha1.Volume {
+		return &storagev1alpha1.Volume{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			Spec: storagev1alpha1.VolumeSpec{
+				VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"},
+				Size:           resource.MustParse("10Gi"),
+			},
+		}
+	}
+
+	It("serves cluster-scoped VolumeClasses and validates them", func() {
+		class := &storagev1alpha1.VolumeClass{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: "class-"},
+			Spec: storagev1alpha1.VolumeClassSpec{
+				Provisioner:    "ceph.ectobase.dev",
+				Parameters:     map[string]string{"pool": "rbd"},
+				AllowExpansion: true,
+			},
+		}
+		Expect(k8sClient.Create(ctx, class)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, class)
+		Expect(class.Namespace).To(BeEmpty())
+
+		err := k8sClient.Create(ctx, &storagev1alpha1.VolumeClass{ObjectMeta: metav1.ObjectMeta{GenerateName: "class-"}})
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a class without a provisioner: expected Invalid, got %v", err)
+	})
+
+	It("serves cluster-scoped VolumePools with a status subresource and generation tracking", func() {
+		pool := &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{GenerateName: "vpool-"}}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, pool)
+		Expect(pool.Namespace).To(BeEmpty())
+		Expect(pool.Generation).To(Equal(int64(1)))
+
+		pool.Status = storagev1alpha1.VolumePoolStatus{
+			Classes: []storagev1alpha1.VolumePoolClassStatus{{Name: "standard"}},
+			Capacity: storagev1alpha1.VolumePoolCapacity{
+				Total:     resource.MustParse("100Gi"),
+				Allocated: resource.MustParse("0"),
+				Available: resource.MustParse("100Gi"),
+			},
+			ReachableFrom: &metav1.LabelSelector{MatchLabels: map[string]string{"zone": "a"}},
+			Conditions: []metav1.Condition{{
+				Type: storagev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: storagev1alpha1.ReasonReady,
+				LastTransitionTime: metav1.Now(), ObservedGeneration: 1,
+			}},
+		}
+		Expect(k8sClient.Status().Update(ctx, pool)).To(Succeed())
+
+		got := &storagev1alpha1.VolumePool{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), got)).To(Succeed())
+		Expect(got.Status.Classes).To(ConsistOf(storagev1alpha1.VolumePoolClassStatus{Name: "standard"}))
+		Expect(got.Status.Capacity.Available.String()).To(Equal("100Gi"))
+		Expect(got.Status.ReachableFrom.MatchLabels).To(HaveKeyWithValue("zone", "a"))
+		Expect(got.Generation).To(Equal(int64(1)), "a status update does not bump the generation")
+	})
+
+	It("merges the status applies of the Volume's three writers", func() {
+		vol := newVolume("data")
+		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
+		Expect(vol.Generation).To(Equal(int64(1)))
+
+		apply := func(manager string, status *storageac.VolumeStatusApplyConfiguration) {
+			obj := storageac.Volume(vol.Name, ns.Name).WithUID(vol.UID).WithStatus(status)
+			Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(manager), client.ForceOwnership)).To(Succeed())
+		}
+		condition := func(t string) *metav1ac.ConditionApplyConfiguration {
+			return metav1ac.Condition().WithType(t).WithStatus(metav1.ConditionTrue).WithReason(t).WithMessage(t).
+				WithObservedGeneration(1).WithLastTransitionTime(metav1.Now())
+		}
+		apply("test-volume-scheduler", storageac.VolumeStatus().
+			WithVolumePoolRef(storageac.LocalObjectReference().WithName("vpool-a")).
+			WithConditions(condition(storagev1alpha1.ConditionScheduled)))
+		apply("test-volumepoollet", storageac.VolumeStatus().
+			WithPhase(storagev1alpha1.VolumePhaseAvailable).
+			WithCapacity(resource.MustParse("10Gi")).
+			WithHandle("h").
+			WithConditions(condition(storagev1alpha1.ConditionReady)))
+		apply("test-instance-controller", storageac.VolumeStatus().WithAttachmentEpoch(3))
+		apply("test-volumepoollet", storageac.VolumeStatus().
+			WithPhase(storagev1alpha1.VolumePhaseAvailable).
+			WithCapacity(resource.MustParse("10Gi")).
+			WithHandle("h2").
+			WithConditions(condition(storagev1alpha1.ConditionReady)))
+
+		got := &storagev1alpha1.Volume{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vol), got)).To(Succeed())
+		Expect(got.Status.VolumePoolRef).NotTo(BeNil())
+		Expect(got.Status.VolumePoolRef.Name).To(Equal("vpool-a"))
+		Expect(got.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+		Expect(got.Status.Handle).To(Equal("h2"))
+		Expect(got.Status.AttachmentEpoch).To(Equal(int64(3)))
+		Expect(got.Status.Conditions).To(HaveLen(2), "Scheduled and Ready, from two writers")
+
+		By("rejecting a counter apply guarded by a stale resourceVersion")
+		stale := storageac.Volume(vol.Name, ns.Name).WithResourceVersion(vol.ResourceVersion).
+			WithStatus(storageac.VolumeStatus().WithAttachmentEpoch(4))
+		err := k8sClient.Status().Apply(ctx, stale, client.FieldOwner("test-instance-controller"), client.ForceOwnership)
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "expected Conflict, got %v", err)
+	})
+
+	It("lets a Volume grow but not shrink or change its class, and tracks its generation", func() {
+		vol := newVolume("data")
+		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
+
+		vol.Spec.Size = resource.MustParse("20Gi")
+		Expect(k8sClient.Update(ctx, vol)).To(Succeed())
+		Expect(vol.Generation).To(Equal(int64(2)))
+
+		vol.Spec.AccessMode = storagev1alpha1.AccessModeSingleWriter
+		Expect(k8sClient.Update(ctx, vol)).To(Succeed(), "an empty access mode is SingleWriter")
+
+		shrunk := vol.DeepCopy()
+		shrunk.Spec.Size = resource.MustParse("5Gi")
+		err := k8sClient.Update(ctx, shrunk)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "shrinking: expected Invalid, got %v", err)
+
+		reclassed := vol.DeepCopy()
+		reclassed.Spec.VolumeClassRef.Name = "fast"
+		err = k8sClient.Update(ctx, reclassed)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "changing the class: expected Invalid, got %v", err)
+	})
+
+	It("rejects an invalid Volume", func() {
+		zero := newVolume("zero")
+		zero.Spec.Size = resource.MustParse("0")
+		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, zero))).To(BeTrue())
+
+		dotted := newVolume("data.1")
+		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, dotted))).To(BeTrue(), "Volume names are DNS labels")
+	})
+
+	It("lets a VolumeAttachment carry conditions and tracks its generation", func() {
+		va := &runtimev1alpha1.VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.root"},
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{
+				VolumeRef:    runtimev1alpha1.LocalObjectReference{Name: "data"},
+				InstanceName: "web.e1",
+				Volume:       "root",
+				Epoch:        4,
+				Mode:         runtimev1alpha1.GrantModeActive,
+			},
+		}
+		Expect(k8sClient.Create(ctx, va)).To(Succeed())
+		Expect(va.Generation).To(Equal(int64(1)))
+
+		ready := runtimeac.VolumeAttachment(va.Name, ns.Name).WithUID(va.UID).WithStatus(runtimeac.VolumeAttachmentStatus().
+			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionFalse).
+				WithReason(runtimev1alpha1.ReasonSuperseded).WithMessage("stale").WithObservedGeneration(1).
+				WithLastTransitionTime(metav1.Now())))
+		Expect(k8sClient.Status().Apply(ctx, ready, client.FieldOwner("test-volumepoollet"), client.ForceOwnership)).To(Succeed())
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed(), "the status apply moved the resourceVersion")
+		va.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}
+		Expect(k8sClient.Update(ctx, va)).To(Succeed())
+		got := &runtimev1alpha1.VolumeAttachment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(va), got)).To(Succeed())
+		Expect(got.Generation).To(Equal(int64(2)))
+		Expect(got.Status.Conditions).To(HaveLen(1), "a spec update keeps the status")
+	})
+})

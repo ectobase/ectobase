@@ -29,7 +29,7 @@ type MachineSpec struct {
 	// +listType=map
 	// +listMapKey=name
 	Interfaces []MachineInterface `json:"interfaces,omitempty"`
-	// Volumes are the disks; each volumeRef volume is realized by a VolumeAttachment.
+	// Volumes are the disks; each volumeRef names a Volume in the Machine's namespace, attached through a VolumeAttachment.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -102,6 +102,11 @@ type MachineStatus struct {
 	// Epoch is the current realization epoch; 0 means not yet expanded.
 	// +optional
 	Epoch int64 `json:"epoch,omitempty"`
+	// Conditions holds VolumesReady.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // +genclient

@@ -1,0 +1,172 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package storage
+
+import (
+	"context"
+	"fmt"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
+	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+// ValidateName implements apiserver-kit's NameValidator: Volume names are
+// DNS-1123 labels.
+func (o *Volume) ValidateName(name string, prefix bool) []string {
+	return apimachineryvalidation.NameIsDNSLabel(name, prefix)
+}
+
+// Validate implements apiserver-kit's Validater (create).
+func (o *Volume) Validate(_ context.Context) field.ErrorList {
+	return validateVolume(o)
+}
+
+// ValidateUpdate implements apiserver-kit's ValidateUpdater (update and status
+// update). The class and the access mode are immutable, and the size may
+// only grow. Whether the class allows it to grow at all is the
+// volumepoollet's to enforce: validation cannot read the class.
+func (o *Volume) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
+	errs := validateVolume(o)
+	prev, ok := old.(*Volume)
+	if !ok {
+		return errs
+	}
+	spec := field.NewPath("spec")
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.VolumeClassRef, prev.Spec.VolumeClassRef, spec.Child("volumeClassRef"))...)
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(
+		EffectiveAccessMode(o.Spec.AccessMode), EffectiveAccessMode(prev.Spec.AccessMode), spec.Child("accessMode"))...)
+	if o.Spec.Size.Cmp(prev.Spec.Size) < 0 {
+		errs = append(errs, field.Invalid(spec.Child("size"), o.Spec.Size.String(),
+			fmt.Sprintf("may not shrink below %s", prev.Spec.Size.String())))
+	}
+	return errs
+}
+
+func validateVolume(v *Volume) field.ErrorList {
+	var errs field.ErrorList
+	spec, status := field.NewPath("spec"), field.NewPath("status")
+
+	classPath := spec.Child("volumeClassRef", "name")
+	if v.Spec.VolumeClassRef.Name == "" {
+		errs = append(errs, field.Required(classPath, ""))
+	} else {
+		errs = append(errs, validateLabelName(v.Spec.VolumeClassRef.Name, classPath)...)
+	}
+	if v.Spec.Size.Sign() <= 0 {
+		errs = append(errs, field.Invalid(spec.Child("size"), v.Spec.Size.String(), "must be greater than zero"))
+	}
+	if sel := v.Spec.VolumePoolSelector; sel != nil {
+		errs = append(errs, metav1validation.ValidateLabelSelector(sel, metav1validation.LabelSelectorValidationOptions{}, spec.Child("volumePoolSelector"))...)
+	}
+	switch v.Spec.AccessMode {
+	case "", AccessModeSingleWriter:
+	default:
+		errs = append(errs, field.NotSupported(spec.Child("accessMode"), v.Spec.AccessMode, []AccessMode{AccessModeSingleWriter}))
+	}
+
+	if ref := v.Status.VolumePoolRef; ref != nil {
+		errs = append(errs, validateLabelName(ref.Name, status.Child("volumePoolRef", "name"))...)
+	}
+	switch v.Status.Phase {
+	case "", VolumePhasePending, VolumePhaseProvisioning, VolumePhaseAvailable, VolumePhaseFailed:
+	default:
+		errs = append(errs, field.NotSupported(status.Child("phase"), v.Status.Phase,
+			[]VolumePhase{VolumePhasePending, VolumePhaseProvisioning, VolumePhaseAvailable, VolumePhaseFailed}))
+	}
+	if v.Status.AttachmentEpoch < 0 {
+		errs = append(errs, field.Invalid(status.Child("attachmentEpoch"), v.Status.AttachmentEpoch, "must not be negative"))
+	}
+	if c := v.Status.Capacity; c != nil && c.Sign() < 0 {
+		errs = append(errs, field.Invalid(status.Child("capacity"), c.String(), "must not be negative"))
+	}
+	return errs
+}
+
+// ValidateName implements apiserver-kit's NameValidator: VolumeClass names
+// are DNS-1123 labels.
+func (o *VolumeClass) ValidateName(name string, prefix bool) []string {
+	return apimachineryvalidation.NameIsDNSLabel(name, prefix)
+}
+
+// Validate implements apiserver-kit's Validater (create).
+func (o *VolumeClass) Validate(_ context.Context) field.ErrorList {
+	return validateVolumeClass(o)
+}
+
+// ValidateUpdate implements apiserver-kit's ValidateUpdater (update).
+func (o *VolumeClass) ValidateUpdate(_ context.Context, _ runtime.Object) field.ErrorList {
+	return validateVolumeClass(o)
+}
+
+func validateVolumeClass(c *VolumeClass) field.ErrorList {
+	var errs field.ErrorList
+	if c.Spec.Provisioner == "" {
+		errs = append(errs, field.Required(field.NewPath("spec", "provisioner"), ""))
+	}
+	return errs
+}
+
+// ValidateName implements apiserver-kit's NameValidator. A VolumePool's name
+// is the value of the storage.ectobase.dev/volume-pool label on its Volumes,
+// so it must be a DNS-1123 label.
+func (o *VolumePool) ValidateName(name string, prefix bool) []string {
+	return apimachineryvalidation.NameIsDNSLabel(name, prefix)
+}
+
+// Validate implements apiserver-kit's Validater (create).
+func (o *VolumePool) Validate(_ context.Context) field.ErrorList {
+	return validateVolumePool(o)
+}
+
+// ValidateUpdate implements apiserver-kit's ValidateUpdater (update and status update).
+func (o *VolumePool) ValidateUpdate(_ context.Context, _ runtime.Object) field.ErrorList {
+	return validateVolumePool(o)
+}
+
+func validateVolumePool(p *VolumePool) field.ErrorList {
+	var errs field.ErrorList
+	status := field.NewPath("status")
+	seen := sets.New[string]()
+	for i, c := range p.Status.Classes {
+		path := status.Child("classes").Index(i).Child("name")
+		switch {
+		case c.Name == "":
+			errs = append(errs, field.Required(path, ""))
+		case seen.Has(c.Name):
+			errs = append(errs, field.Duplicate(path, c.Name))
+		}
+		seen.Insert(c.Name)
+	}
+	capacity := status.Child("capacity")
+	for _, q := range []struct {
+		name  string
+		value resource.Quantity
+	}{
+		{"total", p.Status.Capacity.Total},
+		{"allocated", p.Status.Capacity.Allocated},
+		{"available", p.Status.Capacity.Available},
+	} {
+		if q.value.Sign() < 0 {
+			errs = append(errs, field.Invalid(capacity.Child(q.name), q.value.String(), "must not be negative"))
+		}
+	}
+	if sel := p.Status.ReachableFrom; sel != nil {
+		errs = append(errs, metav1validation.ValidateLabelSelector(sel, metav1validation.LabelSelectorValidationOptions{}, status.Child("reachableFrom"))...)
+	}
+	return errs
+}
+
+// validateLabelName checks a reference to an object whose name is a DNS-1123 label.
+func validateLabelName(name string, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	for _, msg := range validation.IsDNS1123Label(name) {
+		errs = append(errs, field.Invalid(p, name, msg))
+	}
+	return errs
+}

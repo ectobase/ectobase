@@ -1,0 +1,72 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package v1alpha1
+
+import (
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// VolumeSpec is a user's request for a volume.
+type VolumeSpec struct {
+	// VolumeClassRef names the VolumeClass. Immutable.
+	VolumeClassRef LocalObjectReference `json:"volumeClassRef"`
+	// Size is the requested size. It may only grow, and only when the class
+	// allows expansion.
+	Size resource.Quantity `json:"size"`
+	// VolumePoolSelector restricts the VolumePools the Volume may be placed on.
+	// +optional
+	VolumePoolSelector *metav1.LabelSelector `json:"volumePoolSelector,omitempty"`
+	// AccessMode is SingleWriter, the only mode, when empty. Immutable.
+	// +optional
+	AccessMode AccessMode `json:"accessMode,omitempty"`
+}
+
+// VolumeStatus has three writers, on disjoint fields: the volume scheduler
+// (volumePoolRef, Scheduled), the volumepoollet (phase, capacity, handle,
+// Ready) and the instance controller (attachmentEpoch).
+type VolumeStatus struct {
+	// VolumePoolRef is the pool the volume scheduler placed the Volume on. Sticky.
+	// +optional
+	VolumePoolRef *LocalObjectReference `json:"volumePoolRef,omitempty"`
+	// Phase is the Volume's progress; empty means Pending.
+	// +optional
+	Phase VolumePhase `json:"phase,omitempty"`
+	// Capacity is the size the backend reports.
+	// +optional
+	Capacity *resource.Quantity `json:"capacity,omitempty"`
+	// Handle is the backend's id of the volume.
+	// +optional
+	Handle string `json:"handle,omitempty"`
+	// AttachmentEpoch is the epoch of the last VolumeAttachment allocated for
+	// the Volume: a monotonic counter (ERI spec §7.2).
+	// +optional
+	AttachmentEpoch int64 `json:"attachmentEpoch,omitempty"`
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +genclient
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// Volume is a user's request for a volume, written by at most one Machine.
+type Volume struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   VolumeSpec   `json:"spec,omitempty"`
+	Status VolumeStatus `json:"status,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// VolumeList is a list of Volume objects.
+type VolumeList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []Volume `json:"items"`
+}

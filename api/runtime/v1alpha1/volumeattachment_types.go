@@ -29,9 +29,14 @@ type VolumeAttachmentStatus struct {
 	// +optional
 	// +listType=atomic
 	AllowedTopology []metav1.LabelSelector `json:"allowedTopology,omitempty"`
-	// Context is opaque provider data for the pool's node agents, written once the grant is Ready.
+	// Context is the protobuf-encoded ERI VolumeConnection, written once the grant is Ready.
 	// +optional
 	Context []byte `json:"context,omitempty"`
+	// Conditions holds Ready: whether the grant is published.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // +genclient

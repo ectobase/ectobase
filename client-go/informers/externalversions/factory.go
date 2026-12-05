@@ -15,6 +15,7 @@ import (
 	compute "github.com/ectobase/ectobase/client-go/informers/externalversions/compute"
 	internalinterfaces "github.com/ectobase/ectobase/client-go/informers/externalversions/internalinterfaces"
 	externalversionsruntime "github.com/ectobase/ectobase/client-go/informers/externalversions/runtime"
+	storage "github.com/ectobase/ectobase/client-go/informers/externalversions/storage"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
 	schema "k8s.io/apimachinery/pkg/runtime/schema"
@@ -315,6 +316,7 @@ type SharedInformerFactory interface {
 
 	Compute() compute.Interface
 	Runtime() externalversionsruntime.Interface
+	Storage() storage.Interface
 }
 
 func (f *sharedInformerFactory) Compute() compute.Interface {
@@ -323,4 +325,8 @@ func (f *sharedInformerFactory) Compute() compute.Interface {
 
 func (f *sharedInformerFactory) Runtime() externalversionsruntime.Interface {
 	return externalversionsruntime.New(f, f.namespace, f.tweakListOptions)
+}
+
+func (f *sharedInformerFactory) Storage() storage.Interface {
+	return storage.New(f, f.namespace, f.tweakListOptions)
 }

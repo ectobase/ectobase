@@ -20,7 +20,7 @@ type MachineSpecApplyConfiguration struct {
 	MachinePoolSelector *v1.LabelSelectorApplyConfiguration `json:"machinePoolSelector,omitempty"`
 	// Interfaces are the network interfaces; each is realized by a NetworkAttachment.
 	Interfaces []MachineInterfaceApplyConfiguration `json:"interfaces,omitempty"`
-	// Volumes are the disks; each volumeRef volume is realized by a VolumeAttachment.
+	// Volumes are the disks; each volumeRef names a Volume in the Machine's namespace, attached through a VolumeAttachment.
 	Volumes []MachineVolumeApplyConfiguration `json:"volumes,omitempty"`
 }
 

@@ -26,13 +26,15 @@ const (
 	ReasonNoFit = "NoFit"
 
 	// ConditionReady reports, on an instance, whether its machine has reached
-	// the desired power state, and, on a Host, whether its ERI endpoints
-	// passed their probe and contract check.
+	// the desired power state; on a Host, whether its ERI endpoints passed
+	// their probe and contract check; and on a VolumeAttachment, whether its
+	// volumepoollet published it.
 	ConditionReady = "Ready"
-	// ReasonReady: the machine's state matches its desired power, or the
-	// host's endpoints passed their checks.
+	// ReasonReady: the machine's state matches its desired power, the host's
+	// endpoints passed their checks, or the grant is published.
 	ReasonReady = "Ready"
-	// ReasonPending: the machine has not reached its desired power state yet.
+	// ReasonPending: the machine has not reached its desired power state yet,
+	// or the grant waits to be placed.
 	ReasonPending = "Pending"
 	// ReasonWaitingForGrants: a grant copy the instance names is missing, not
 	// Ready, or of another epoch.

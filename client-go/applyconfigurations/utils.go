@@ -8,9 +8,11 @@ package applyconfigurations
 import (
 	v1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computev1alpha1 "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	internal "github.com/ectobase/ectobase/client-go/applyconfigurations/internal"
 	applyconfigurationsruntimev1alpha1 "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	applyconfigurationsstoragev1alpha1 "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
 	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	managedfields "k8s.io/apimachinery/pkg/util/managedfields"
@@ -89,6 +91,28 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.VolumeAttachmentSpecApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachmentStatus"):
 		return &applyconfigurationsruntimev1alpha1.VolumeAttachmentStatusApplyConfiguration{}
+
+		// Group=storage.ectobase.dev, Version=v1alpha1
+	case storagev1alpha1.SchemeGroupVersion.WithKind("LocalObjectReference"):
+		return &applyconfigurationsstoragev1alpha1.LocalObjectReferenceApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("Volume"):
+		return &applyconfigurationsstoragev1alpha1.VolumeApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumeClass"):
+		return &applyconfigurationsstoragev1alpha1.VolumeClassApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumeClassSpec"):
+		return &applyconfigurationsstoragev1alpha1.VolumeClassSpecApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumePool"):
+		return &applyconfigurationsstoragev1alpha1.VolumePoolApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumePoolCapacity"):
+		return &applyconfigurationsstoragev1alpha1.VolumePoolCapacityApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumePoolClassStatus"):
+		return &applyconfigurationsstoragev1alpha1.VolumePoolClassStatusApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumePoolStatus"):
+		return &applyconfigurationsstoragev1alpha1.VolumePoolStatusApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumeSpec"):
+		return &applyconfigurationsstoragev1alpha1.VolumeSpecApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumeStatus"):
+		return &applyconfigurationsstoragev1alpha1.VolumeStatusApplyConfiguration{}
 
 	}
 	return nil

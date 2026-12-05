@@ -21,8 +21,10 @@ type VolumeAttachmentStatusApplyConfiguration struct {
 	// labels, on which the provider can realize the grant. Any term may match;
 	// empty once Constrained means any pool.
 	AllowedTopology []v1.LabelSelectorApplyConfiguration `json:"allowedTopology,omitempty"`
-	// Context is opaque provider data for the pool's node agents, written once the grant is Ready.
+	// Context is the protobuf-encoded ERI VolumeConnection, written once the grant is Ready.
 	Context []byte `json:"context,omitempty"`
+	// Conditions holds Ready: whether the grant is published.
+	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // VolumeAttachmentStatusApplyConfiguration constructs a declarative configuration of the VolumeAttachmentStatus type for use with
@@ -58,6 +60,19 @@ func (b *VolumeAttachmentStatusApplyConfiguration) WithAllowedTopology(values ..
 func (b *VolumeAttachmentStatusApplyConfiguration) WithContext(values ...byte) *VolumeAttachmentStatusApplyConfiguration {
 	for i := range values {
 		b.Context = append(b.Context, values[i])
+	}
+	return b
+}
+
+// WithConditions adds the given value to the Conditions field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Conditions field.
+func (b *VolumeAttachmentStatusApplyConfiguration) WithConditions(values ...*v1.ConditionApplyConfiguration) *VolumeAttachmentStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithConditions")
+		}
+		b.Conditions = append(b.Conditions, *values[i])
 	}
 	return b
 }

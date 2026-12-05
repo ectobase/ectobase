@@ -26,9 +26,10 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
 
-// Scheme returns a scheme with the client-go, apiregistration, compute, and runtime types.
+// Scheme returns a scheme with the client-go, apiregistration, compute, runtime and storage types.
 func Scheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(s))
@@ -36,6 +37,7 @@ func Scheme() *runtime.Scheme {
 	utilruntime.Must(apiregistrationv1.AddToScheme(s))
 	utilruntime.Must(computev1alpha1.AddToScheme(s))
 	utilruntime.Must(runtimev1alpha1.AddToScheme(s))
+	utilruntime.Must(storagev1alpha1.AddToScheme(s))
 	return s
 }
 

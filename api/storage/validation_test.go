@@ -1,0 +1,234 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package storage
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+// checkValidation checks that errs fails with wantErr, or passes when it is empty.
+func checkValidation(t *testing.T, op string, errs field.ErrorList, wantErr string) {
+	t.Helper()
+	agg := errs.ToAggregate()
+	if wantErr == "" {
+		if agg != nil {
+			t.Fatalf("%s: unexpected error: %v", op, agg)
+		}
+		return
+	}
+	if agg == nil || !strings.Contains(agg.Error(), wantErr) {
+		t.Fatalf("%s: want error containing %q, got %v", op, wantErr, agg)
+	}
+}
+
+func validVolume() *Volume {
+	return &Volume{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "data"},
+		Spec: VolumeSpec{
+			VolumeClassRef: LocalObjectReference{Name: "standard"},
+			Size:           resource.MustParse("10Gi"),
+		},
+		Status: VolumeStatus{
+			VolumePoolRef:   &LocalObjectReference{Name: "vpool-a"},
+			Phase:           VolumePhaseAvailable,
+			Capacity:        resource.NewQuantity(10<<30, resource.BinarySI),
+			Handle:          "v-uid",
+			AttachmentEpoch: 3,
+		},
+	}
+}
+
+func TestValidateVolume(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(v *Volume)
+		wantErr string
+	}{
+		{name: "valid", mutate: func(*Volume) {}},
+		{name: "explicit SingleWriter", mutate: func(v *Volume) { v.Spec.AccessMode = AccessModeSingleWriter }},
+		{name: "unplaced and new", mutate: func(v *Volume) { v.Status = VolumeStatus{} }},
+		{
+			name:    "no class",
+			mutate:  func(v *Volume) { v.Spec.VolumeClassRef.Name = "" },
+			wantErr: "spec.volumeClassRef.name: Required value",
+		},
+		{
+			name:    "class not a label",
+			mutate:  func(v *Volume) { v.Spec.VolumeClassRef.Name = "Fast.SSD" },
+			wantErr: "spec.volumeClassRef.name: Invalid value",
+		},
+		{
+			name:    "zero size",
+			mutate:  func(v *Volume) { v.Spec.Size = resource.MustParse("0") },
+			wantErr: "spec.size: Invalid value",
+		},
+		{
+			name: "invalid selector",
+			mutate: func(v *Volume) {
+				v.Spec.VolumePoolSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"zone": "a b"}}
+			},
+			wantErr: "spec.volumePoolSelector.matchLabels: Invalid value",
+		},
+		{
+			name:    "unknown access mode",
+			mutate:  func(v *Volume) { v.Spec.AccessMode = "MultiWriter" },
+			wantErr: "spec.accessMode: Unsupported value",
+		},
+		{
+			name:    "pool ref not a label",
+			mutate:  func(v *Volume) { v.Status.VolumePoolRef.Name = "Pool_A" },
+			wantErr: "status.volumePoolRef.name: Invalid value",
+		},
+		{
+			name:    "unknown phase",
+			mutate:  func(v *Volume) { v.Status.Phase = "Lost" },
+			wantErr: "status.phase: Unsupported value",
+		},
+		{
+			name:    "negative epoch",
+			mutate:  func(v *Volume) { v.Status.AttachmentEpoch = -1 },
+			wantErr: "status.attachmentEpoch: Invalid value",
+		},
+		{
+			name:    "negative capacity",
+			mutate:  func(v *Volume) { v.Status.Capacity = resource.NewQuantity(-1, resource.BinarySI) },
+			wantErr: "status.capacity: Invalid value",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := validVolume()
+			tt.mutate(v)
+			checkValidation(t, "create", v.Validate(context.Background()), tt.wantErr)
+			checkValidation(t, "update", v.ValidateUpdate(context.Background(), validVolume()), tt.wantErr)
+		})
+	}
+}
+
+func TestValidateVolumeUpdate(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(v *Volume)
+		wantErr string
+	}{
+		{name: "unchanged", mutate: func(*Volume) {}},
+		{name: "grown", mutate: func(v *Volume) { v.Spec.Size = resource.MustParse("20Gi") }},
+		{name: "access mode made explicit", mutate: func(v *Volume) { v.Spec.AccessMode = AccessModeSingleWriter }},
+		{
+			name:    "shrunk",
+			mutate:  func(v *Volume) { v.Spec.Size = resource.MustParse("5Gi") },
+			wantErr: "spec.size: Invalid value",
+		},
+		{
+			name:    "class changed",
+			mutate:  func(v *Volume) { v.Spec.VolumeClassRef.Name = "fast" },
+			wantErr: "spec.volumeClassRef: Invalid value",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := validVolume()
+			tt.mutate(v)
+			checkValidation(t, "update", v.ValidateUpdate(context.Background(), validVolume()), tt.wantErr)
+		})
+	}
+}
+
+func TestValidateVolumeClass(t *testing.T) {
+	valid := func() *VolumeClass {
+		return &VolumeClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "standard"},
+			Spec:       VolumeClassSpec{Provisioner: "ceph.ectobase.dev", Parameters: map[string]string{"pool": "rbd"}},
+		}
+	}
+	c := valid()
+	checkValidation(t, "create", c.Validate(context.Background()), "")
+	c.Spec.Provisioner = ""
+	checkValidation(t, "create", c.Validate(context.Background()), "spec.provisioner: Required value")
+	checkValidation(t, "update", c.ValidateUpdate(context.Background(), valid()), "spec.provisioner: Required value")
+}
+
+func TestValidateVolumePool(t *testing.T) {
+	valid := func() *VolumePool {
+		return &VolumePool{
+			ObjectMeta: metav1.ObjectMeta{Name: "vpool-a"},
+			Status: VolumePoolStatus{
+				Classes: []VolumePoolClassStatus{{Name: "standard"}},
+				Capacity: VolumePoolCapacity{
+					Total:     resource.MustParse("100Gi"),
+					Allocated: resource.MustParse("10Gi"),
+					Available: resource.MustParse("90Gi"),
+				},
+				ReachableFrom: &metav1.LabelSelector{MatchLabels: map[string]string{"zone": "a"}},
+			},
+		}
+	}
+	tests := []struct {
+		name    string
+		mutate  func(p *VolumePool)
+		wantErr string
+	}{
+		{name: "valid", mutate: func(*VolumePool) {}},
+		{
+			name:    "duplicate class",
+			mutate:  func(p *VolumePool) { p.Status.Classes = append(p.Status.Classes, p.Status.Classes[0]) },
+			wantErr: "status.classes[1].name: Duplicate value",
+		},
+		{
+			name:    "unnamed class",
+			mutate:  func(p *VolumePool) { p.Status.Classes[0].Name = "" },
+			wantErr: "status.classes[0].name: Required value",
+		},
+		{
+			name:    "negative available",
+			mutate:  func(p *VolumePool) { p.Status.Capacity.Available = resource.MustParse("-1") },
+			wantErr: "status.capacity.available: Invalid value",
+		},
+		{
+			name: "invalid reachableFrom",
+			mutate: func(p *VolumePool) {
+				p.Status.ReachableFrom = &metav1.LabelSelector{MatchLabels: map[string]string{"zone": "a b"}}
+			},
+			wantErr: "status.reachableFrom.matchLabels: Invalid value",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := valid()
+			tt.mutate(p)
+			checkValidation(t, "create", p.Validate(context.Background()), tt.wantErr)
+			checkValidation(t, "update", p.ValidateUpdate(context.Background(), valid()), tt.wantErr)
+		})
+	}
+}
+
+func TestValidateNames(t *testing.T) {
+	validators := map[string]func(string, bool) []string{
+		"Volume":      (&Volume{}).ValidateName,
+		"VolumeClass": (&VolumeClass{}).ValidateName,
+		"VolumePool":  (&VolumePool{}).ValidateName,
+	}
+	for kind, validate := range validators {
+		for _, tc := range []struct {
+			name   string
+			prefix bool
+			valid  bool
+		}{
+			{name: strings.Repeat("a", 63), valid: true},
+			{name: strings.Repeat("a", 64), valid: false},
+			{name: "data.1", valid: false},
+			{name: "data-", prefix: true, valid: true},
+		} {
+			if errs := validate(tc.name, tc.prefix); (len(errs) == 0) != tc.valid {
+				t.Errorf("%s.ValidateName(%q, prefix=%v) = %v, want valid=%v", kind, tc.name, tc.prefix, errs, tc.valid)
+			}
+		}
+	}
+}

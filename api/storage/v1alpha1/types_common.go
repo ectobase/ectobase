@@ -1,0 +1,33 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package v1alpha1
+
+// LocalObjectReference references an object by name.
+type LocalObjectReference struct {
+	Name string `json:"name"`
+}
+
+// AccessMode is how a Volume may be attached.
+type AccessMode string
+
+const (
+	// AccessModeSingleWriter: at most one live Machine attaches the Volume.
+	// It is the only mode; an empty access mode means it.
+	AccessModeSingleWriter AccessMode = "SingleWriter"
+)
+
+// VolumePhase is a Volume's progress through its volumepoollet. An empty
+// phase means Pending.
+type VolumePhase string
+
+const (
+	// VolumePhasePending: the Volume is not provisioned yet.
+	VolumePhasePending VolumePhase = "Pending"
+	// VolumePhaseProvisioning: the volumepoollet is creating the volume.
+	VolumePhaseProvisioning VolumePhase = "Provisioning"
+	// VolumePhaseAvailable: the volume exists and can be attached.
+	VolumePhaseAvailable VolumePhase = "Available"
+	// VolumePhaseFailed: the backend rejected the volume. It stays on its pool.
+	VolumePhaseFailed VolumePhase = "Failed"
+)

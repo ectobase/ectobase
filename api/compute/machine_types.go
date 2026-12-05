@@ -26,7 +26,7 @@ type MachineSpec struct {
 	MachinePoolSelector *metav1.LabelSelector
 	// Interfaces are the network interfaces; each is realized by a NetworkAttachment.
 	Interfaces []MachineInterface
-	// Volumes are the disks; each volumeRef volume is realized by a VolumeAttachment.
+	// Volumes are the disks; each volumeRef names a Volume in the Machine's namespace, attached through a VolumeAttachment.
 	Volumes []MachineVolume
 }
 
@@ -88,6 +88,8 @@ type MachineStatus struct {
 	Host string
 	// Epoch is the current realization epoch; 0 means not yet expanded.
 	Epoch int64
+	// Conditions holds VolumesReady.
+	Conditions []metav1.Condition
 }
 
 // +genclient

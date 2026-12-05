@@ -7,6 +7,7 @@ package v1alpha1
 
 import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
 )
 
 // MachineStatusApplyConfiguration represents a declarative configuration of the MachineStatus type for use
@@ -17,6 +18,8 @@ type MachineStatusApplyConfiguration struct {
 	Host *string `json:"host,omitempty"`
 	// Epoch is the current realization epoch; 0 means not yet expanded.
 	Epoch *int64 `json:"epoch,omitempty"`
+	// Conditions holds VolumesReady.
+	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // MachineStatusApplyConfiguration constructs a declarative configuration of the MachineStatus type for use with
@@ -46,5 +49,18 @@ func (b *MachineStatusApplyConfiguration) WithHost(value string) *MachineStatusA
 // If called multiple times, the Epoch field is set to the value of the last call.
 func (b *MachineStatusApplyConfiguration) WithEpoch(value int64) *MachineStatusApplyConfiguration {
 	b.Epoch = &value
+	return b
+}
+
+// WithConditions adds the given value to the Conditions field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Conditions field.
+func (b *MachineStatusApplyConfiguration) WithConditions(values ...*v1.ConditionApplyConfiguration) *MachineStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithConditions")
+		}
+		b.Conditions = append(b.Conditions, *values[i])
+	}
 	return b
 }

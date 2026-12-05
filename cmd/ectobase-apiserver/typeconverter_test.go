@@ -17,6 +17,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/client-go/openapi"
 )
 
@@ -29,6 +30,7 @@ func TestTypeConverterResolvesServedKinds(t *testing.T) {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(computev1alpha1.AddToScheme(scheme))
 	utilruntime.Must(runtimev1alpha1.AddToScheme(scheme))
+	utilruntime.Must(storagev1alpha1.AddToScheme(scheme))
 
 	served := []struct {
 		gvk       schema.GroupVersionKind
@@ -41,6 +43,9 @@ func TestTypeConverterResolvesServedKinds(t *testing.T) {
 		{runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkAttachment"), &runtimev1alpha1.NetworkAttachment{}, &runtimev1alpha1.NetworkAttachmentList{}},
 		{runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachment"), &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.VolumeAttachmentList{}},
 		{runtimev1alpha1.SchemeGroupVersion.WithKind("Host"), &runtimev1alpha1.Host{}, &runtimev1alpha1.HostList{}},
+		{storagev1alpha1.SchemeGroupVersion.WithKind("Volume"), &storagev1alpha1.Volume{}, &storagev1alpha1.VolumeList{}},
+		{storagev1alpha1.SchemeGroupVersion.WithKind("VolumeClass"), &storagev1alpha1.VolumeClass{}, &storagev1alpha1.VolumeClassList{}},
+		{storagev1alpha1.SchemeGroupVersion.WithKind("VolumePool"), &storagev1alpha1.VolumePool{}, &storagev1alpha1.VolumePoolList{}},
 	}
 
 	var names []string

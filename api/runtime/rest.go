@@ -21,6 +21,7 @@ var (
 
 	_ rest.GenerationTracker = &MachineInstance{}
 	_ rest.GenerationTracker = &Host{}
+	_ rest.GenerationTracker = &VolumeAttachment{}
 )
 
 func (o *MachineInstance) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
@@ -95,5 +96,12 @@ func (o *Host) CopyStatusTo(obj kruntime.Object) {
 // observedGeneration tells which spec it was computed for.
 func (o *Host) SpecChanged(old kruntime.Object) bool {
 	p, ok := old.(*Host)
+	return !ok || !apiequality.Semantic.DeepEqual(o.Spec, p.Spec)
+}
+
+// SpecChanged opts VolumeAttachment into generation tracking, so its Ready
+// condition's observedGeneration tells which spec it was computed for.
+func (o *VolumeAttachment) SpecChanged(old kruntime.Object) bool {
+	p, ok := old.(*VolumeAttachment)
 	return !ok || !apiequality.Semantic.DeepEqual(o.Spec, p.Spec)
 }

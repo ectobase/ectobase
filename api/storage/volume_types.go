@@ -1,0 +1,62 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package storage
+
+import (
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// VolumeSpec is a user's request for a volume.
+type VolumeSpec struct {
+	// VolumeClassRef names the VolumeClass. Immutable.
+	VolumeClassRef LocalObjectReference
+	// Size is the requested size. It may only grow, and only when the class
+	// allows expansion.
+	Size resource.Quantity
+	// VolumePoolSelector restricts the VolumePools the Volume may be placed on.
+	VolumePoolSelector *metav1.LabelSelector
+	// AccessMode is SingleWriter, the only mode, when empty. Immutable.
+	AccessMode AccessMode
+}
+
+// VolumeStatus has three writers, on disjoint fields: the volume scheduler
+// (volumePoolRef, Scheduled), the volumepoollet (phase, capacity, handle,
+// Ready) and the instance controller (attachmentEpoch).
+type VolumeStatus struct {
+	// VolumePoolRef is the pool the volume scheduler placed the Volume on. Sticky.
+	VolumePoolRef *LocalObjectReference
+	// Phase is the Volume's progress; empty means Pending.
+	Phase VolumePhase
+	// Capacity is the size the backend reports.
+	Capacity *resource.Quantity
+	// Handle is the backend's id of the volume.
+	Handle string
+	// AttachmentEpoch is the epoch of the last VolumeAttachment allocated for
+	// the Volume: a monotonic counter (ERI spec §7.2).
+	AttachmentEpoch int64
+	Conditions      []metav1.Condition
+}
+
+// +genclient
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// Volume is a user's request for a volume, written by at most one Machine.
+type Volume struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec   VolumeSpec
+	Status VolumeStatus
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// VolumeList is a list of Volume objects.
+type VolumeList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []Volume
+}
