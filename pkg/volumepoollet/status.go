@@ -1,0 +1,222 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package volumepoollet
+
+import (
+	"bytes"
+	"slices"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
+)
+
+// available is a Volume's Ready condition once it is Available.
+func available() metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionTrue, Reason: storagev1alpha1.ReasonReady, Message: "the volume is available"}
+}
+
+// granted is a VolumeAttachment's Ready condition once it is published.
+func granted() metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady, Message: "the volume is published to the attachment"}
+}
+
+// pendingPlacement is a constrained VolumeAttachment's Ready condition while
+// the scheduler has not placed it.
+func pendingPlacement() metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonPending, Message: "waiting for the scheduler to place the attachment"}
+}
+
+// notReady is a Ready=False condition.
+func notReady(reason, message string) metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: reason, Message: message}
+}
+
+// stamp completes ready as the Ready condition of an object at generation:
+// it keeps prev's lastTransitionTime while the status holds, and takes now
+// when it flips. It reports whether prev already shows exactly that.
+func stamp(ready *metav1.Condition, prev *metav1.Condition, generation int64, now metav1.Time) bool {
+	ready.Type = storagev1alpha1.ConditionReady
+	ready.ObservedGeneration = generation
+	ready.LastTransitionTime = now
+	if prev == nil || prev.Status != ready.Status {
+		return false
+	}
+	ready.LastTransitionTime = prev.LastTransitionTime
+	return prev.Reason == ready.Reason && prev.Message == ready.Message && prev.ObservedGeneration == ready.ObservedGeneration
+}
+
+func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
+	return metav1ac.Condition().
+		WithType(c.Type).
+		WithStatus(c.Status).
+		WithReason(c.Reason).
+		WithMessage(c.Message).
+		WithObservedGeneration(c.ObservedGeneration).
+		WithLastTransitionTime(c.LastTransitionTime)
+}
+
+// CurrentPhase is vol's phase, Pending while it has none.
+func CurrentPhase(vol *storagev1alpha1.Volume) storagev1alpha1.VolumePhase {
+	if vol.Status.Phase == "" {
+		return storagev1alpha1.VolumePhasePending
+	}
+	return vol.Status.Phase
+}
+
+// CurrentCapacity is vol's reported capacity, zero while it has none.
+func CurrentCapacity(vol *storagev1alpha1.Volume) resource.Quantity {
+	if vol.Status.Capacity == nil {
+		return *resource.NewQuantity(0, resource.BinarySI)
+	}
+	return vol.Status.Capacity.DeepCopy()
+}
+
+// VolumeStatus returns the status the volumepoollet owns on vol: its phase,
+// capacity, handle and Ready condition, in one apply guarded by vol's UID.
+//
+// Every owned field is set explicitly. The volume scheduler's volumePoolRef
+// and Scheduled, and the instance controller's attachmentEpoch, are left
+// out: status applies by different managers merge, and an apply removes
+// nothing it leaves out.
+//
+// Ready is stamped with vol's generation and keeps its lastTransitionTime
+// unless its status flips. VolumeStatus returns nil when vol already shows
+// exactly that.
+func VolumeStatus(vol *storagev1alpha1.Volume, phase storagev1alpha1.VolumePhase, capacity resource.Quantity, handle string, ready metav1.Condition, now metav1.Time) *storageac.VolumeApplyConfiguration {
+	prev := meta.FindStatusCondition(vol.Status.Conditions, storagev1alpha1.ConditionReady)
+	if stamp(&ready, prev, vol.Generation, now) && vol.Status.Phase == phase && vol.Status.Handle == handle &&
+		vol.Status.Capacity != nil && vol.Status.Capacity.Cmp(capacity) == 0 {
+		return nil
+	}
+	return storageac.Volume(vol.Name, vol.Namespace).
+		WithUID(vol.UID).
+		WithStatus(storageac.VolumeStatus().
+			WithPhase(phase).
+			WithCapacity(capacity).
+			WithHandle(handle).
+			WithConditions(conditionApply(ready)))
+}
+
+// GrantStatus returns the status the volumepoollet owns on va, in one apply
+// guarded by va's UID:
+//   - its phase
+//   - its allowed topology, the pool's reachability as the only term
+//   - its context, when there is one
+//   - its Ready condition
+//
+// A context cannot be cleared by an apply (an empty one is omitted), and
+// never has to be: it is written only with phase Ready. Ready is stamped as
+// in VolumeStatus. GrantStatus returns nil when va already shows exactly that.
+func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.GrantPhase, topology metav1.LabelSelector, grantContext []byte, ready metav1.Condition, now metav1.Time) *runtimeac.VolumeAttachmentApplyConfiguration {
+	prev := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady)
+	sameTopology := len(va.Status.AllowedTopology) == 1 && equality.Semantic.DeepEqual(va.Status.AllowedTopology[0], topology)
+	if stamp(&ready, prev, va.Generation, now) && va.Status.Phase == phase && sameTopology && bytes.Equal(va.Status.Context, grantContext) {
+		return nil
+	}
+	status := runtimeac.VolumeAttachmentStatus().
+		WithPhase(phase).
+		WithAllowedTopology(applyutil.LabelSelector(&topology)).
+		WithConditions(conditionApply(ready))
+	if len(grantContext) > 0 {
+		status.WithContext(grantContext...)
+	}
+	return runtimeac.VolumeAttachment(va.Name, va.Namespace).
+		WithUID(va.UID).
+		WithStatus(status)
+}
+
+// HeldVolume reports whether an earlier outcome stops the volumepoollet from
+// calling the backend for vol: it was found invalid at its current generation.
+func HeldVolume(vol *storagev1alpha1.Volume) bool {
+	c := meta.FindStatusCondition(vol.Status.Conditions, storagev1alpha1.ConditionReady)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == storagev1alpha1.ReasonInvalid &&
+		c.ObservedGeneration == vol.Generation
+}
+
+// HeldGrant reports whether an earlier outcome stops the volumepoollet from
+// publishing va: it was superseded (recovery is the next slice's), or found
+// invalid at its current generation. A held grant is still unpublished on
+// delete.
+func HeldGrant(va *runtimev1alpha1.VolumeAttachment) bool {
+	c := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady)
+	if c == nil || c.Status != metav1.ConditionFalse {
+		return false
+	}
+	switch c.Reason {
+	case runtimev1alpha1.ReasonSuperseded:
+		return true
+	case runtimev1alpha1.ReasonInvalid:
+		return c.ObservedGeneration == va.Generation
+	default:
+		return false
+	}
+}
+
+// PoolClasses returns, sorted, the names of the classes whose provisioner is provisioner.
+func PoolClasses(classes []storagev1alpha1.VolumeClass, provisioner string) []string {
+	var names []string
+	for i := range classes {
+		if classes[i].Spec.Provisioner == provisioner {
+			names = append(names, classes[i].Name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// PoolAllocated sums the sizes of the Volumes placed on pool that have not
+// failed: the bytes the pool accounts for, as the volume scheduler counts them.
+func PoolAllocated(vols []storagev1alpha1.Volume, pool string) int64 {
+	var allocated int64
+	for i := range vols {
+		v := &vols[i]
+		if ref := v.Status.VolumePoolRef; ref != nil && ref.Name == pool && v.Status.Phase != storagev1alpha1.VolumePhaseFailed {
+			allocated += v.Spec.Size.Value()
+		}
+	}
+	return allocated
+}
+
+// PoolReady is a VolumePool's Ready condition after an endpoint check that returned err.
+func PoolReady(err error) metav1.Condition {
+	if err != nil {
+		return notReady(storagev1alpha1.ReasonEndpointsUnavailable, err.Error())
+	}
+	return metav1.Condition{Status: metav1.ConditionTrue, Reason: storagev1alpha1.ReasonReady,
+		Message: "the VolumeRuntime endpoint passed its probe and contract check"}
+}
+
+// PoolStatus returns the whole status the volumepoollet reports for pool:
+//   - the classes it serves
+//   - its capacity in bytes: total, allocated, and available = total −
+//     allocated, never negative
+//   - its reachability
+//   - Ready after the endpoint check that returned checkErr, stamped with the
+//     pool's generation, keeping its lastTransitionTime while its status holds
+func PoolStatus(pool *storagev1alpha1.VolumePool, classes []string, total, allocated int64, reachableFrom metav1.LabelSelector, checkErr error, now metav1.Time) storagev1alpha1.VolumePoolStatus {
+	ready := PoolReady(checkErr)
+	stamp(&ready, meta.FindStatusCondition(pool.Status.Conditions, storagev1alpha1.ConditionReady), pool.Generation, now)
+	status := storagev1alpha1.VolumePoolStatus{
+		Capacity: storagev1alpha1.VolumePoolCapacity{
+			Total:     *resource.NewQuantity(total, resource.BinarySI),
+			Allocated: *resource.NewQuantity(allocated, resource.BinarySI),
+			Available: *resource.NewQuantity(max(0, total-allocated), resource.BinarySI),
+		},
+		ReachableFrom: reachableFrom.DeepCopy(),
+		Conditions:    []metav1.Condition{ready},
+	}
+	for _, c := range classes {
+		status.Classes = append(status.Classes, storagev1alpha1.VolumePoolClassStatus{Name: c})
+	}
+	return status
+}

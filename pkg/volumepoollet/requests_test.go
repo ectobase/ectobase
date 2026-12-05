@@ -1,0 +1,168 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package volumepoollet
+
+import (
+	"errors"
+	"maps"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/poollet"
+)
+
+const gi = int64(1) << 30
+
+func testVolume() *storagev1alpha1.Volume {
+	return &storagev1alpha1.Volume{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "data", UID: "v-uid", Generation: 2},
+		Spec: storagev1alpha1.VolumeSpec{
+			VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"},
+			Size:           resource.MustParse("10Gi"),
+		},
+	}
+}
+
+func testGrant() *runtimev1alpha1.VolumeAttachment {
+	return &runtimev1alpha1.VolumeAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1.root", UID: "va-uid", Generation: 3, Labels: map[string]string{
+			storagev1alpha1.LabelVolumeUID: "v-uid",
+		}},
+		Spec: runtimev1alpha1.VolumeAttachmentSpec{
+			VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: "web.e1", Volume: "root",
+			Epoch: 4, Mode: runtimev1alpha1.GrantModeActive,
+		},
+	}
+}
+
+func TestCreateVolumeRequest(t *testing.T) {
+	class := &storagev1alpha1.VolumeClass{Spec: storagev1alpha1.VolumeClassSpec{Parameters: map[string]string{"pool": "rbd"}}}
+	req, err := CreateVolumeRequest(testVolume(), class)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.GetVolumeId() != "v-uid" || req.GetSizeBytes() != 10*gi || !maps.Equal(req.GetParameters(), map[string]string{"pool": "rbd"}) {
+		t.Fatalf("got %v, want volume_id v-uid, 10Gi and the class parameters", req)
+	}
+	class.Spec.Parameters["pool"] = "changed"
+	if req.GetParameters()["pool"] != "rbd" {
+		t.Fatal("the request shares the class's parameter map")
+	}
+
+	noUID := testVolume()
+	noUID.UID = ""
+	if _, err := CreateVolumeRequest(noUID, class); !errors.Is(err, poollet.ErrInvalid) {
+		t.Fatalf("a Volume without a UID: got %v, want ErrInvalid", err)
+	}
+}
+
+func TestVolumeRequests(t *testing.T) {
+	expand, err := ExpandVolumeRequest(testVolume())
+	if err != nil || expand.GetVolumeId() != "v-uid" || expand.GetSizeBytes() != 10*gi {
+		t.Fatalf("ExpandVolumeRequest = %v, %v", expand, err)
+	}
+	del, err := DeleteVolumeRequest(testVolume())
+	if err != nil || del.GetVolumeId() != "v-uid" {
+		t.Fatalf("DeleteVolumeRequest = %v, %v", del, err)
+	}
+	zero := testVolume()
+	zero.Spec.Size = resource.MustParse("0")
+	if _, err := ExpandVolumeRequest(zero); !errors.Is(err, poollet.ErrInvalid) {
+		t.Fatalf("a zero size: got %v, want ErrInvalid", err)
+	}
+}
+
+func TestPublishRequest(t *testing.T) {
+	req, err := PublishRequest(testGrant())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.GetAttachmentId() != "va-uid" || req.GetVolumeId() != "v-uid" || req.GetEpoch() != 4 ||
+		req.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_ACTIVE || req.GetReadOnly() {
+		t.Fatalf("got %v, want the VA's UID, the Volume's UID from its label, epoch 4, ACTIVE, read-write", req)
+	}
+
+	target := testGrant()
+	target.Spec.Mode = runtimev1alpha1.GrantModeMigrationTarget
+	if req, _ := PublishRequest(target); req.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
+		t.Fatalf("mode %v, want MIGRATION_TARGET", req.GetMode())
+	}
+
+	for name, mutate := range map[string]func(*runtimev1alpha1.VolumeAttachment){
+		"no volume uid": func(va *runtimev1alpha1.VolumeAttachment) { delete(va.Labels, storagev1alpha1.LabelVolumeUID) },
+		"no uid":        func(va *runtimev1alpha1.VolumeAttachment) { va.UID = "" },
+		"no epoch":      func(va *runtimev1alpha1.VolumeAttachment) { va.Spec.Epoch = 0 },
+		"unknown mode":  func(va *runtimev1alpha1.VolumeAttachment) { va.Spec.Mode = "Shared" },
+	} {
+		va := testGrant()
+		mutate(va)
+		if _, err := PublishRequest(va); !errors.Is(err, poollet.ErrInvalid) {
+			t.Errorf("%s: got %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+func TestUnpublishRequest(t *testing.T) {
+	req, err := UnpublishRequest(testGrant())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.GetAttachmentId() != "va-uid" || req.GetVolumeId() != "v-uid" || req.GetEpoch() != 4 {
+		t.Fatalf("got %v, want the same ids and epoch as Publish", req)
+	}
+	va := testGrant()
+	delete(va.Labels, storagev1alpha1.LabelVolumeUID)
+	if _, err := UnpublishRequest(va); !errors.Is(err, poollet.ErrInvalid) {
+		t.Fatalf("got %v, want ErrInvalid", err)
+	}
+}
+
+func TestGrantContext(t *testing.T) {
+	conn := &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "v-uid", Credential: []byte("va-uid")}
+	raw, err := GrantContext(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	va := testGrant()
+	va.Status.Context = raw
+	decoded, err := poollet.VolumeConnection(va)
+	if err != nil {
+		t.Fatalf("the poollet cannot decode the context: %v", err)
+	}
+	if decoded.GetHandle() != "v-uid" || string(decoded.GetCredential()) != "va-uid" {
+		t.Fatalf("decoded %v", decoded)
+	}
+	if _, err := GrantContext(nil); !errors.Is(err, poollet.ErrInvalid) {
+		t.Fatalf("no connection: got %v, want ErrInvalid", err)
+	}
+	if _, err := GrantContext(&corev1alpha1.VolumeConnection{Handle: "h"}); !errors.Is(err, poollet.ErrInvalid) {
+		t.Fatalf("no driver: got %v, want ErrInvalid", err)
+	}
+}
+
+func TestCapacityAndExpansion(t *testing.T) {
+	if got := Capacity(&volumeruntimev1alpha1.VolumeInfo{SizeBytes: 10 * gi}); got.String() != "10Gi" {
+		t.Fatalf("Capacity = %s, want 10Gi", got.String())
+	}
+
+	vol := testVolume()
+	if NeedsExpansion(vol) {
+		t.Fatal("a Volume that is not Available needs no expansion")
+	}
+	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
+	vol.Status.Capacity = resource.NewQuantity(10*gi, resource.BinarySI)
+	if NeedsExpansion(vol) {
+		t.Fatal("a Volume at its size needs no expansion")
+	}
+	vol.Spec.Size = resource.MustParse("20Gi")
+	if !NeedsExpansion(vol) {
+		t.Fatal("a grown Volume needs expansion")
+	}
+}

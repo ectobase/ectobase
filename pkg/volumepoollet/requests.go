@@ -1,0 +1,148 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package volumepoollet
+
+import (
+	"fmt"
+	"maps"
+
+	"google.golang.org/protobuf/proto"
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/poollet"
+)
+
+// volumeID is vol's ERI volume_id: its central UID.
+func volumeID(vol *storagev1alpha1.Volume) (string, error) {
+	if vol.UID == "" {
+		return "", fmt.Errorf("%w: volume %s has no UID", poollet.ErrInvalid, vol.Name)
+	}
+	return string(vol.UID), nil
+}
+
+// sizeBytes is vol's requested size in bytes, rounded up.
+func sizeBytes(vol *storagev1alpha1.Volume) (int64, error) {
+	size := vol.Spec.Size.Value()
+	if size <= 0 {
+		return 0, fmt.Errorf("%w: volume %s has no positive size", poollet.ErrInvalid, vol.Name)
+	}
+	return size, nil
+}
+
+// CreateVolumeRequest creates vol on the backend, with its class's parameters.
+func CreateVolumeRequest(vol *storagev1alpha1.Volume, class *storagev1alpha1.VolumeClass) (*volumeruntimev1alpha1.CreateVolumeRequest, error) {
+	id, err := volumeID(vol)
+	if err != nil {
+		return nil, err
+	}
+	size, err := sizeBytes(vol)
+	if err != nil {
+		return nil, err
+	}
+	return &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: id, SizeBytes: size, Parameters: maps.Clone(class.Spec.Parameters)}, nil
+}
+
+// ExpandVolumeRequest grows vol on the backend to its spec.size.
+func ExpandVolumeRequest(vol *storagev1alpha1.Volume) (*volumeruntimev1alpha1.ExpandVolumeRequest, error) {
+	id, err := volumeID(vol)
+	if err != nil {
+		return nil, err
+	}
+	size, err := sizeBytes(vol)
+	if err != nil {
+		return nil, err
+	}
+	return &volumeruntimev1alpha1.ExpandVolumeRequest{VolumeId: id, SizeBytes: size}, nil
+}
+
+// DeleteVolumeRequest deletes vol on the backend.
+func DeleteVolumeRequest(vol *storagev1alpha1.Volume) (*volumeruntimev1alpha1.DeleteVolumeRequest, error) {
+	id, err := volumeID(vol)
+	if err != nil {
+		return nil, err
+	}
+	return &volumeruntimev1alpha1.DeleteVolumeRequest{VolumeId: id}, nil
+}
+
+// GrantMode maps a grant's mode to the ERI GrantMode.
+func GrantMode(mode runtimev1alpha1.GrantMode) (corev1alpha1.GrantMode, error) {
+	switch mode {
+	case runtimev1alpha1.GrantModeActive:
+		return corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, nil
+	case runtimev1alpha1.GrantModeMigrationTarget:
+		return corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET, nil
+	default:
+		return corev1alpha1.GrantMode_GRANT_MODE_UNSPECIFIED, fmt.Errorf("%w: grant mode %q", poollet.ErrInvalid, mode)
+	}
+}
+
+// grantIDs returns va's ERI ids and epoch: the attachment_id is va's UID, the
+// volume_id the Volume UID its storage.ectobase.dev/volume-uid label carries,
+// and the epoch the volume epoch in its spec.
+func grantIDs(va *runtimev1alpha1.VolumeAttachment) (attachment, volume string, epoch int64, err error) {
+	attachment, volume, epoch = string(va.UID), va.Labels[storagev1alpha1.LabelVolumeUID], va.Spec.Epoch
+	switch {
+	case attachment == "":
+		return "", "", 0, fmt.Errorf("%w: volume attachment %s has no UID", poollet.ErrInvalid, va.Name)
+	case volume == "":
+		return "", "", 0, fmt.Errorf("%w: volume attachment %s has no %s label", poollet.ErrInvalid, va.Name, storagev1alpha1.LabelVolumeUID)
+	case epoch < 1:
+		return "", "", 0, fmt.Errorf("%w: volume attachment %s has no epoch", poollet.ErrInvalid, va.Name)
+	}
+	return attachment, volume, epoch, nil
+}
+
+// PublishRequest publishes va's Volume to va at va's epoch, read-write.
+func PublishRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alpha1.PublishRequest, error) {
+	attachment, volume, epoch, err := grantIDs(va)
+	if err != nil {
+		return nil, err
+	}
+	mode, err := GrantMode(va.Spec.Mode)
+	if err != nil {
+		return nil, err
+	}
+	return &volumeruntimev1alpha1.PublishRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch, Mode: mode}, nil
+}
+
+// UnpublishRequest revokes what PublishRequest published, with the same ids and epoch.
+func UnpublishRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alpha1.UnpublishRequest, error) {
+	attachment, volume, epoch, err := grantIDs(va)
+	if err != nil {
+		return nil, err
+	}
+	return &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch}, nil
+}
+
+// GrantContext encodes a published connection as a VolumeAttachment's
+// context, following the volume grant context contract (poollet spec §3): a
+// protobuf-encoded ERI VolumeConnection, which poollet.VolumeConnection decodes.
+func GrantContext(conn *corev1alpha1.VolumeConnection) ([]byte, error) {
+	if conn == nil || conn.GetDriver() == "" {
+		return nil, fmt.Errorf("%w: the backend published no connection with a driver", poollet.ErrInvalid)
+	}
+	raw, err := proto.Marshal(conn)
+	if err != nil {
+		return nil, fmt.Errorf("%w: encoding the connection: %v", poollet.ErrInvalid, err)
+	}
+	return raw, nil
+}
+
+// Capacity is the size the backend reports for a volume.
+func Capacity(info *volumeruntimev1alpha1.VolumeInfo) resource.Quantity {
+	return *resource.NewQuantity(info.GetSizeBytes(), resource.BinarySI)
+}
+
+// NeedsExpansion reports whether vol is Available and its spec.size exceeds
+// the capacity its backend reported.
+func NeedsExpansion(vol *storagev1alpha1.Volume) bool {
+	if vol.Status.Phase != storagev1alpha1.VolumePhaseAvailable || vol.Status.Capacity == nil {
+		return false
+	}
+	return vol.Spec.Size.Cmp(*vol.Status.Capacity) > 0
+}
