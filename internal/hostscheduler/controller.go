@@ -93,8 +93,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	host, ok := Choose(hosts, inst.Spec.Class.Resources)
 	if !ok {
-		// Host and Lease changes, and instance deletions, re-enqueue every
-		// unbound instance.
+		// Host changes, a Lease going live, and instance deletions on the pool
+		// re-enqueue its bindable unbound instances.
 		return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit,
 			fmt.Sprintf("no live host of pool %s has room for class %s", pool, inst.Spec.Class.Name))
 	}
@@ -262,6 +262,43 @@ func ignoreGone(err error) error {
 	return err
 }
 
+// unboundIn returns a request for every instance of pool that a host with
+// room could take now: unbound, Active, not terminating, and with every grant
+// copy Ready (see Bindable). They are what a change that may make room on
+// pool wakes up.
+func (r *Reconciler) unboundIn(ctx context.Context, pool string) []reconcile.Request {
+	if pool == "" {
+		return nil
+	}
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, instances); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range instances.Items {
+		inst := &instances.Items[i]
+		if inst.Spec.PoolRef == nil || inst.Spec.PoolRef.Name != pool || inst.Spec.HostRef != nil || !inst.DeletionTimestamp.IsZero() {
+			continue
+		}
+		nets, vols, err := r.grants(ctx, inst)
+		if err != nil || !Bindable(inst, nets, vols) {
+			// An instance waiting for grants is woken by its grant copies.
+			continue
+		}
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(inst)})
+	}
+	return reqs
+}
+
+// poolOfHost returns the pool of the Host named host, or "" if there is none.
+func (r *Reconciler) poolOfHost(ctx context.Context, host string) string {
+	h := &runtimev1alpha1.Host{}
+	if err := r.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
+		return ""
+	}
+	return h.Labels[runtimev1alpha1.LabelPool]
+}
+
 // SetupWithManager registers the host scheduler with a single worker.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	grantToInstance := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
@@ -278,25 +315,39 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: instance}}}
 	})
 
-	// A host or lease change, or a deleted instance, may make room for any
-	// unbound instance.
-	unbound := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
-		instances := &runtimev1alpha1.MachineInstanceList{}
-		if err := r.List(ctx, instances); err != nil {
+	// A change that may make room on a pool wakes that pool's instances
+	// waiting for room: a Host added, changed or removed (on an update, the
+	// pool before and after), a Lease going live, or an instance deleted.
+	byHost := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		return r.unboundIn(ctx, obj.GetLabels()[runtimev1alpha1.LabelPool])
+	})
+	byLeaseHost := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		return r.unboundIn(ctx, r.poolOfHost(ctx, obj.GetName()))
+	})
+	byInstancePool := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		inst, ok := obj.(*runtimev1alpha1.MachineInstance)
+		if !ok || inst.Spec.PoolRef == nil {
 			return nil
 		}
-		var reqs []reconcile.Request
-		for i := range instances.Items {
-			if instances.Items[i].Spec.HostRef == nil {
-				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&instances.Items[i])})
-			}
-		}
-		return reqs
+		return r.unboundIn(ctx, inst.Spec.PoolRef.Name)
 	})
 
-	inLeaseNamespace := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		return obj.GetNamespace() == r.LeaseNamespace
-	})
+	// Only a Lease going live makes room: a heartbeat renewing a live Lease
+	// does not, and a Lease lapsing or removed takes room away.
+	asLease := func(obj client.Object) *coordinationv1.Lease {
+		lease, _ := obj.(*coordinationv1.Lease)
+		return lease
+	}
+	leaseWentLive := predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool {
+			return e.Object.GetNamespace() == r.LeaseNamespace && BecameLive(nil, asLease(e.Object), r.now())
+		},
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return e.ObjectNew.GetNamespace() == r.LeaseNamespace && BecameLive(asLease(e.ObjectOld), asLease(e.ObjectNew), r.now())
+		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 	deleted := predicate.Funcs{
 		CreateFunc:  func(event.CreateEvent) bool { return false },
 		UpdateFunc:  func(event.UpdateEvent) bool { return false },
@@ -309,9 +360,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&runtimev1alpha1.MachineInstance{}).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, grantToInstance).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, grantToInstance).
-		Watches(&runtimev1alpha1.Host{}, unbound).
-		Watches(&coordinationv1.Lease{}, unbound, builder.WithPredicates(inLeaseNamespace)).
-		Watches(&runtimev1alpha1.MachineInstance{}, unbound, builder.WithPredicates(deleted)).
+		Watches(&runtimev1alpha1.Host{}, byHost).
+		Watches(&coordinationv1.Lease{}, byLeaseHost, builder.WithPredicates(leaseWentLive)).
+		Watches(&runtimev1alpha1.MachineInstance{}, byInstancePool, builder.WithPredicates(deleted)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r)
 }

@@ -16,6 +16,7 @@ import (
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
@@ -270,6 +271,37 @@ var _ = Describe("host scheduler", func() {
 			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
 			g.Expect(got.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, hostName("a")))
 		}).Should(Succeed())
+	})
+
+	It("wakes only the bindable unbound instances of a pool when room may have appeared", func() {
+		ready := newInstance("ready", "1", "1Gi")
+		newGrant(ready, 1, runtimev1alpha1.GrantPhaseReady)
+		newInstance("waiting", "1", "1Gi") // its grant copy is missing
+
+		bound := newInstance("bound", "1", "1Gi")
+		newGrant(bound, 1, runtimev1alpha1.GrantPhaseReady)
+		// Patches, not updates: the suite's scheduler writes these instances' status.
+		patch := client.MergeFrom(bound.DeepCopy())
+		bound.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: hostName("a")}
+		Expect(pool.Patch(ctx, bound, patch)).To(Succeed())
+
+		terminating := newInstance("terminating", "1", "1Gi")
+		newGrant(terminating, 1, runtimev1alpha1.GrantPhaseReady)
+		patch = client.MergeFrom(terminating.DeepCopy())
+		terminating.Finalizers = []string{"test.ectobase.dev/hold"}
+		Expect(pool.Patch(ctx, terminating, patch)).To(Succeed())
+		Expect(pool.Delete(ctx, terminating)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(pool.Get(ctx, key("terminating"), terminating)).To(Succeed())
+			patch := client.MergeFrom(terminating.DeepCopy())
+			terminating.Finalizers = nil
+			Expect(pool.Patch(ctx, terminating, patch)).To(Succeed())
+		})
+
+		r := &hostscheduler.Reconciler{Client: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}
+		Expect(hostscheduler.UnboundIn(r, ctx, poolName())).To(ConsistOf(
+			reconcile.Request{NamespacedName: key("ready")}))
+		Expect(hostscheduler.UnboundIn(r, ctx, "other-pool")).To(BeEmpty())
 	})
 })
 

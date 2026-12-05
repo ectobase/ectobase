@@ -41,6 +41,13 @@ func Live(lease *coordinationv1.Lease, now time.Time) bool {
 	return ok && expiry.After(now)
 }
 
+// BecameLive reports whether a host's Lease went from stale, or absent, to
+// live at now: old is the Lease before the change (nil on creation), new
+// after it. A heartbeat renewing a live Lease is not a change that makes room.
+func BecameLive(old, new *coordinationv1.Lease, now time.Time) bool {
+	return Live(new, now) && (old == nil || !Live(old, now))
+}
+
 // Free returns the host's capacity minus its usage, for cpu and memory. It
 // may be negative.
 func Free(h HostInfo) corev1.ResourceList {

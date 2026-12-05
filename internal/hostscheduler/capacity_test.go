@@ -292,3 +292,28 @@ func TestCapacity(t *testing.T) {
 		t.Fatalf("allocatable without live hosts = %d, want 0 (never negative)", got[1].Allocatable)
 	}
 }
+
+func TestBecameLive(t *testing.T) {
+	live := lease("h", now.Add(-10*time.Second), 40)
+	stale := lease("h", now.Add(-time.Hour), 40)
+	renewed := lease("h", now, 40)
+	tests := []struct {
+		name     string
+		old, new *coordinationv1.Lease
+		want     bool
+	}{
+		{"created live", nil, &live, true},
+		{"created stale", nil, &stale, false},
+		{"stale renewed", &stale, &renewed, true},
+		{"live renewed: a heartbeat", &live, &renewed, false},
+		{"live let lapse", &live, &stale, false},
+		{"stale stays stale", &stale, &stale, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := BecameLive(tc.old, tc.new, now); got != tc.want {
+				t.Fatalf("BecameLive = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
