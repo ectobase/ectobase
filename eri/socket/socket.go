@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -54,8 +55,8 @@ func parse(endpoint string) (network, address string, err error) {
 	}
 	switch u.Scheme {
 	case "unix":
-		if u.Path == "" {
-			return "", "", fmt.Errorf("endpoint %q: unix endpoints need an absolute path", endpoint)
+		if u.Host != "" || u.Opaque != "" || !path.IsAbs(u.Path) {
+			return "", "", fmt.Errorf("endpoint %q: unix endpoints need an absolute path (unix:///abs/path)", endpoint)
 		}
 		return "unix", u.Path, nil
 	case "tcp":

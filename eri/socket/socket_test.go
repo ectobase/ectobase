@@ -67,6 +67,8 @@ func TestParseRejects(t *testing.T) {
 	}{
 		{"relative unix path", "unix:relative/path"},
 		{"missing unix path", "unix://"},
+		{"unix host with relative-looking path", "unix://relative/path"},
+		{"unix host with absolute path", "unix://host/abs/path"},
 		{"empty tcp host", "tcp://"},
 		{"unknown scheme", "quic://host:1234"},
 	}
