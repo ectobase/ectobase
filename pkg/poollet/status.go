@@ -40,8 +40,9 @@ func HostReady(err error) metav1.Condition {
 }
 
 // InstanceStatus returns the status the poollet owns on inst: its host, its
-// state (left out while empty), and its Ready condition, all in one apply. A
-// field manager that leaves out a field it owns removes it.
+// state, and its Ready condition, all in one apply. Every owned field is set
+// explicitly, empty ones included: this apiserver records no managed fields
+// for status applies, so a field left out of one is never removed.
 //
 // Ready is stamped with inst's generation. It keeps its lastTransitionTime
 // unless its status flips, in which case it becomes now. InstanceStatus
@@ -59,6 +60,7 @@ func InstanceStatus(inst *runtimev1alpha1.MachineInstance, host string, state ru
 	}
 	status := runtimeac.MachineInstanceStatus().
 		WithHost(host).
+		WithState(state).
 		WithConditions(metav1ac.Condition().
 			WithType(ready.Type).
 			WithStatus(ready.Status).
@@ -66,9 +68,6 @@ func InstanceStatus(inst *runtimev1alpha1.MachineInstance, host string, state ru
 			WithMessage(ready.Message).
 			WithObservedGeneration(ready.ObservedGeneration).
 			WithLastTransitionTime(ready.LastTransitionTime))
-	if state != "" {
-		status.WithState(state)
-	}
 	return runtimeac.MachineInstance(inst.Name, inst.Namespace).
 		WithUID(inst.UID).
 		WithStatus(status)

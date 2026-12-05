@@ -79,6 +79,15 @@ func TestInstanceStatus(t *testing.T) {
 	if moved == nil || *moved.Status.Conditions[0].ObservedGeneration != 5 || !moved.Status.Conditions[0].LastTransitionTime.Equal(&t0) {
 		t.Fatal("a new generation with the same status must be written, keeping lastTransitionTime")
 	}
+
+	// Status applies record no managed fields, so a field left out of one is
+	// never removed: every owned field is written, empty ones included.
+	waiting := metav1.Condition{Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonWaitingForGrants}
+	empty := InstanceStatus(inst, "host-1", "", waiting, t1)
+	if empty == nil {
+		t.Fatal("InstanceStatus = nil for a changed status")
+	}
+	assertStatus(t, empty.Status.Host, empty.Status.State, "host-1", "")
 }
 
 func assertStatus(t *testing.T, host *string, state *runtimev1alpha1.InstanceState, wantHost string, wantState runtimev1alpha1.InstanceState) {
