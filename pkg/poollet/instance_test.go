@@ -314,6 +314,59 @@ var _ = Describe("instance reconciler", func() {
 	unavailable := status.Error(codes.Unavailable, "injected")
 	notFound := status.Error(codes.NotFound, "injected")
 
+	// dropInterfaces removes every interface from instance web's spec, as
+	// the broker does when they are removed from the Machine.
+	dropInterfaces := func() {
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			inst.Spec.Interfaces = nil
+			g.Expect(pool.Update(ctx, inst)).To(Succeed())
+		}).Should(Succeed())
+	}
+	deleteGrantCopy := func() {
+		Expect(pool.Delete(ctx, &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth0"}})).To(Succeed())
+	}
+	expectGrantCopyGone := func() {
+		Eventually(pool.Get).WithArguments(ctx, key("web.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+	}
+
+	It("detaches an interface removed from a running instance, and drops its finalizer from the deleted grant copy", func() {
+		h, _ := running()
+
+		dropInterfaces()
+		deleteGrantCopy()
+		expectGrantCopyGone()
+		Expect(h.network.AttachmentIDs()).To(BeEmpty())
+		detach := h.calls.last(networknodev1alpha1.NetworkNode_Detach_FullMethodName).(*networknodev1alpha1.DetachRequest)
+		Expect(detach.GetAttachmentId()).To(Equal("cn-web-eth0"))
+		Expect(detach.GetSubject().GetMachineId()).To(Equal("m-web"))
+		Expect(detach.GetSubject().GetInterface()).To(Equal("eth0"))
+
+		By("keeping the machine, which is not hot-unplugged")
+		Expect(h.machineCount()).To(Equal(1))
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+	})
+
+	It("releases, on delete, an interface removed while the poollet was away", func() {
+		h := newFakeHost()
+		stop := h.start()
+		inst := newInstance("web", h.name)
+		newGrants(inst, fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+
+		stop()
+		dropInterfaces()
+		deleteGrantCopy()
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		h.start()
+
+		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		expectGrantCopyGone()
+		Expect(h.machineCount()).To(BeZero())
+		Expect(h.network.AttachmentIDs()).To(BeEmpty())
+	})
+
 	It("keeps every finalizer while DeleteMachine fails, and detaches nothing before it succeeds", func() {
 		h, inst := running()
 		h.calls.failWith(machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName, unavailable)

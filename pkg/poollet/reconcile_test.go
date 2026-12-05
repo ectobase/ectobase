@@ -294,3 +294,28 @@ func TestReleaseDetachesByTheUncachedGrantCopy(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseDetachesAHeldGrantCopyTheInstanceNoLongerNames(t *testing.T) {
+	noInterfaces := func(inst *runtimev1alpha1.MachineInstance) { inst.Spec.Interfaces = nil }
+	terminating := func(na *runtimev1alpha1.NetworkAttachment) {
+		na.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	}
+	other := boundGrant(withFinalizer, func(na *runtimev1alpha1.NetworkAttachment) {
+		na.Name, na.UID, na.Spec.InstanceName = "db.eth0", "pool-db-eth0", "db"
+		na.Labels = map[string]string{runtimev1alpha1.LabelCentralUID: "cn-db-eth0"}
+	})
+	h := newHarness(t, boundInstance(deleting, noInterfaces))
+	h.apiserver(t, boundInstance(deleting, noInterfaces), boundGrant(withFinalizer, terminating), other)
+	h.acquire(t)
+
+	if _, err := h.reconcile(t); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	h.expectEmpty(t)
+	if applied, set := h.finalizerApplied("web.eth0"); !applied || set {
+		t.Errorf("grant finalizer applied=%v set=%v, want it dropped", applied, set)
+	}
+	if applied, _ := h.finalizerApplied("db.eth0"); applied {
+		t.Error("the finalizer of another instance's grant copy was applied")
+	}
+}

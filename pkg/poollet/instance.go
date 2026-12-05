@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -71,6 +72,9 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonUnsupported,
 			Message: fmt.Sprintf("the poollet does not act on %s instances", inst.Spec.Role),
 		})
+	}
+	if err := r.releaseRemoved(ctx, inst); err != nil {
+		return ctrl.Result{}, err
 	}
 	if Held(inst) {
 		return ctrl.Result{}, nil
@@ -186,7 +190,10 @@ func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.Mac
 //  1. DeleteMachine
 //  2. Detach for every interface whose grant copy carries an attachment id,
 //     dropping the copy's finalizer (see detach)
-//  3. drop the instance's own finalizer
+//  3. Detach every other grant copy of the instance that still carries the
+//     poollet's finalizer: an interface removed from the instance after it
+//     was attached, whose copy it no longer names (see removed)
+//  4. drop the instance's own finalizer
 //
 // Cleanup verbs never fail on staleness, so release runs for a superseded
 // instance too, and NotFound counts as done. A release whose ids are missing
@@ -207,27 +214,82 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 			return fmt.Errorf("deleting machine: %w", err)
 		}
 	}
+	// Every grant copy is read past the cache, which can lag behind the
+	// finalizer this poollet applied before it attached.
 	for _, iface := range inst.Spec.Interfaces {
-		if err := r.detach(ctx, inst, iface.Name, iface.AttachmentName); err != nil {
+		na := &runtimev1alpha1.NetworkAttachment{}
+		if err := r.reader.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: iface.AttachmentName}, na); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
 			return err
+		}
+		if err := r.detach(ctx, inst, iface.Name, na); err != nil {
+			return err
+		}
+	}
+	list := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.reader.List(ctx, list, client.InNamespace(inst.Namespace)); err != nil {
+		return fmt.Errorf("listing grant copies: %w", err)
+	}
+	for i := range list.Items {
+		if na := &list.Items[i]; removed(inst, na) {
+			if err := r.detach(ctx, inst, na.Spec.Interface, na); err != nil {
+				return err
+			}
 		}
 	}
 	return r.setFinalizer(ctx, inst, false)
 }
 
-// detach releases inst's interface iface, attached through the grant copy
-// named grant, then drops the copy's finalizer.
+// releaseRemoved detaches, while the instance lives, every interface removed
+// from it whose grant copy is being deleted (see removed). Without it the
+// poollet's finalizer would hold the copy, and the host its attachment,
+// forever.
 //
-// The copy is read past the cache, which can lag behind the finalizer this
-// poollet applied before it attached. Detach runs whenever the copy carries
-// an attachment id, and is this instance's or carries the finalizer: an
-// extra Detach is safe (NotFound counts as done), a missed one leaks the
-// attachment.
-func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.MachineInstance, iface, grant string) error {
-	na := &runtimev1alpha1.NetworkAttachment{}
-	if err := r.reader.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: grant}, na); err != nil {
-		return client.IgnoreNotFound(err)
+// Decision: this is the node-side Detach and the finalizer release only. The
+// running machine keeps its interface: hot-unplugging it through
+// MachineRuntime.DetachInterface is out of scope for now, so the guest keeps
+// a NIC whose device is gone. A copy being deleted that the instance still
+// names is not a removed interface: the instance waits for its grants (see
+// readyAt), and the finalizer stays until the instance releases.
+//
+// The cache suffices here: a copy whose finalizer it has not seen yet
+// enqueues the instance again once it does, and release reads past it.
+func (r *instanceReconciler) releaseRemoved(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
+	list := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.List(ctx, list, client.InNamespace(inst.Namespace)); err != nil {
+		return fmt.Errorf("listing grant copies: %w", err)
 	}
+	for i := range list.Items {
+		if na := &list.Items[i]; !na.DeletionTimestamp.IsZero() && removed(inst, na) {
+			if err := r.detach(ctx, inst, na.Spec.Interface, na); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// removed reports whether na is a grant copy of inst that the poollet holds
+// but inst no longer names: an interface removed after it was attached. The
+// broker deletes such a copy, and only the poollet can release it.
+func removed(inst *runtimev1alpha1.MachineInstance, na *runtimev1alpha1.NetworkAttachment) bool {
+	if na.Spec.InstanceName != inst.Name || !controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerPoollet) {
+		return false
+	}
+	return !slices.ContainsFunc(inst.Spec.Interfaces, func(iface runtimev1alpha1.InstanceInterface) bool {
+		return iface.AttachmentName == na.Name
+	})
+}
+
+// detach releases inst's interface iface, attached through the grant copy
+// na, then drops the copy's finalizer.
+//
+// Detach runs whenever the copy carries an attachment id, and is this
+// instance's or carries the finalizer: an extra Detach is safe (NotFound
+// counts as done), a missed one leaks the attachment.
+func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.MachineInstance, iface string, na *runtimev1alpha1.NetworkAttachment) error {
 	held := controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerPoollet)
 	if na.Spec.InstanceName != inst.Name && !held {
 		return nil // another instance's grant, never attached by this one
