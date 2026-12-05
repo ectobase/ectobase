@@ -208,6 +208,7 @@ func TestLiveHosts(t *testing.T) {
 func TestBindable(t *testing.T) {
 	inst := func() *runtimev1alpha1.MachineInstance {
 		i := instance("web", "small", res("1", "1Gi"), "")
+		i.Spec.MachineRef = runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"}
 		i.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.eth0"}}
 		i.Spec.Volumes = []runtimev1alpha1.InstanceVolume{
 			{Name: "root", AttachmentName: "web.root"},
@@ -221,15 +222,31 @@ func TestBindable(t *testing.T) {
 			Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: phase},
 		}}
 	}
-	// va is the root volume grant copy, Ready or not, for the named instance.
-	// Its epoch is the volume's own (7), not the instance's (1).
-	va := func(phase runtimev1alpha1.GrantPhase, instance string) map[string]*runtimev1alpha1.VolumeAttachment {
-		return map[string]*runtimev1alpha1.VolumeAttachment{"web.root": {
-			Spec:   runtimev1alpha1.VolumeAttachmentSpec{InstanceName: instance, Epoch: 7},
-			Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: phase},
-		}}
+	// va is the root volume grant copy, Ready or not, for the named instance
+	// of Machine m-web. Its epoch is the volume's own (7), not the instance's (1).
+	va := func(phase runtimev1alpha1.GrantPhase, instance string, mutate ...func(*runtimev1alpha1.VolumeAttachment)) map[string]*runtimev1alpha1.VolumeAttachment {
+		copied := &runtimev1alpha1.VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m-web"}},
+			Spec:       runtimev1alpha1.VolumeAttachmentSpec{InstanceName: instance, Epoch: 7},
+			Status:     runtimev1alpha1.VolumeAttachmentStatus{Phase: phase},
+		}
+		for _, m := range mutate {
+			m(copied)
+		}
+		return map[string]*runtimev1alpha1.VolumeAttachment{"web.root": copied}
 	}
 	ready := runtimev1alpha1.GrantPhaseReady
+	ofEarlierMachine := func(va *runtimev1alpha1.VolumeAttachment) {
+		va.Labels[runtimev1alpha1.LabelMachineUID] = "m-web-earlier"
+	}
+	ownedOnly := func(va *runtimev1alpha1.VolumeAttachment) {
+		va.Labels = nil
+		va.OwnerReferences = []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: "uid-web"}}
+	}
+	deleting := func(va *runtimev1alpha1.VolumeAttachment) {
+		ts := metav1.NewTime(now)
+		va.DeletionTimestamp = &ts
+	}
 
 	tests := []struct {
 		name   string
@@ -244,6 +261,12 @@ func TestBindable(t *testing.T) {
 		{"a network grant of another epoch", nil, na(ready, 2), va(ready, "web"), false},
 		{"a volume grant of another instance", nil, na(ready, 1), va(ready, "web-old"), false},
 		{"a volume grant not Ready", nil, na(ready, 1), va(runtimev1alpha1.GrantPhaseConstrained, "web"), false},
+		{"a volume grant of an earlier incarnation of the Machine", nil, na(ready, 1), va(ready, "web", ofEarlierMachine), false},
+		{"a volume grant owned by the instance", nil, na(ready, 1), va(ready, "web", ownedOnly), true},
+		{"a volume grant naming the instance, of no Machine", nil, na(ready, 1), va(ready, "web", func(va *runtimev1alpha1.VolumeAttachment) {
+			va.Labels = nil
+		}), false},
+		{"a volume grant being deleted", nil, na(ready, 1), va(ready, "web", deleting), false},
 		{"already bound", func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: "h"}
 		}, na(ready, 1), va(ready, "web"), false},
