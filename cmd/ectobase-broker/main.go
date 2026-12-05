@@ -4,9 +4,10 @@
 package main
 
 import (
+	"errors"
 	"flag"
+	"fmt"
 	"os"
-	"strings"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -28,46 +29,26 @@ import (
 )
 
 func main() {
-	var (
-		centralKubeconfig       string
-		pools                   string
-		leaseNamespace          string
-		metricsAddr             string
-		probeAddr               string
-		leaderElect             bool
-		leaderElectionNamespace string
-	)
-	flag.StringVar(&centralKubeconfig, "central-kubeconfig", "", "Kubeconfig for the central cluster.")
-	flag.StringVar(&pools, "pools", "", "Comma-separated pools this broker serves.")
-	flag.StringVar(&leaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the hosts' Leases, which poollets renew.")
-	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
-	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
-	flag.BoolVar(&leaderElect, "leader-elect", false, "Enable leader election in the pool cluster.")
-	flag.StringVar(&leaderElectionNamespace, "leader-election-namespace", "", "Namespace for the leader-election lease; required outside a cluster with --leader-elect.")
-	zapOpts := zap.Options{}
-	zapOpts.BindFlags(flag.CommandLine)
-	flag.Parse()
-
-	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
-	log := ctrl.Log.WithName("setup")
-
-	served := sets.New[string]()
-	for _, p := range strings.Split(pools, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			served.Insert(p)
-		}
+	c, err := parseFlags(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --pools=POOL[,POOL...] [--leader-elect=false] [--leader-election-namespace=NS]")
+		os.Exit(0)
 	}
-	if centralKubeconfig == "" || served.Len() == 0 {
-		log.Error(nil, "--central-kubeconfig and --pools are required")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&c.zap)))
+	log := ctrl.Log.WithName("setup")
+	served := c.pools
 
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(runtimev1alpha1.AddToScheme(scheme))
 	utilruntime.Must(computev1alpha1.AddToScheme(scheme))
 
-	centralCfg, err := clientcmd.BuildConfigFromFlags("", centralKubeconfig)
+	centralCfg, err := clientcmd.BuildConfigFromFlags("", c.centralKubeconfig)
 	if err != nil {
 		log.Error(err, "loading central kubeconfig")
 		os.Exit(1)
@@ -75,13 +56,13 @@ func main() {
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                  scheme,
-		Metrics:                 metricsserver.Options{BindAddress: metricsAddr},
-		HealthProbeBindAddress:  probeAddr,
-		LeaderElection:          leaderElect,
+		Metrics:                 metricsserver.Options{BindAddress: c.metricsAddr},
+		HealthProbeBindAddress:  c.probeAddr,
+		LeaderElection:          c.leaderElect,
 		LeaderElectionID:        "ectobase-broker.ectobase.dev",
-		LeaderElectionNamespace: leaderElectionNamespace,
+		LeaderElectionNamespace: c.leaderElectionNamespace,
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{leaseNamespace: {}}},
+			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{c.leaseNamespace: {}}},
 		}},
 	})
 	if err != nil {
@@ -109,7 +90,7 @@ func main() {
 	}
 	if err := (&hostscheduler.Reconciler{
 		Client:         mgr.GetClient(),
-		LeaseNamespace: leaseNamespace,
+		LeaseNamespace: c.leaseNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up the host scheduler")
 		os.Exit(1)
@@ -118,7 +99,7 @@ func main() {
 		Central:        central.GetClient(),
 		Pool:           mgr.GetClient(),
 		Pools:          served,
-		LeaseNamespace: leaseNamespace,
+		LeaseNamespace: c.leaseNamespace,
 	}).SetupWithManager(mgr, central); err != nil {
 		log.Error(err, "setting up the capacity reporter")
 		os.Exit(1)
