@@ -16,10 +16,12 @@ import (
 )
 
 func TestKeyManagementConformance(t *testing.T) {
+	f := fake.NewKeyManagement()
 	conformance.KeyManagement(t, conformance.KeyManagementFixture{
-		Dial:     dialer(fake.Serve(t, fake.NewKeyManagement().Register)),
+		Dial:     dialer(fake.Serve(t, f.Register)),
 		NewKeyID: func(*testing.T) string { return "fake-kek" },
 	})
+	expectClean(t, f)
 }
 
 func TestKeyManagementFakeKeyVersion(t *testing.T) {

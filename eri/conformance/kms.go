@@ -5,6 +5,7 @@ package conformance
 
 import (
 	"bytes"
+	"context"
 	"testing"
 	"time"
 
@@ -62,7 +63,12 @@ func KeyManagement(t *testing.T, f KeyManagementFixture) {
 	}
 	unwrap := func(t *testing.T, k wrappedKey, id string, epoch int64, mode corev1alpha1.GrantMode) ([]byte, error) {
 		t.Helper()
-		resp, err := client(t).UnwrapKey(t.Context(), &kmsv1alpha1.UnwrapKeyRequest{
+		c := client(t)
+		cleanup(t, func(ctx context.Context) error {
+			_, err := c.ReleaseKey(ctx, &kmsv1alpha1.ReleaseKeyRequest{VolumeId: k.volumeID, AttachmentId: id, Epoch: epoch})
+			return err
+		})
+		resp, err := c.UnwrapKey(t.Context(), &kmsv1alpha1.UnwrapKeyRequest{
 			KeyId: k.keyID, KeyVersion: k.keyVersion, WrappedKey: k.wrapped,
 			VolumeId: k.volumeID, AttachmentId: id, Epoch: epoch, Mode: mode,
 		})
@@ -118,7 +124,12 @@ func KeyManagement(t *testing.T, f KeyManagementFixture) {
 			return err
 		},
 		fence: func(t *testing.T, k wrappedKey, upTo int64) error {
-			_, err := client(t).Fence(t.Context(), &kmsv1alpha1.FenceRequest{VolumeId: k.volumeID, UpToEpoch: upTo, Reason: "conformance"})
+			c := client(t)
+			cleanup(t, func(ctx context.Context) error {
+				_, err := c.Unfence(ctx, &kmsv1alpha1.UnfenceRequest{VolumeId: k.volumeID})
+				return err
+			})
+			_, err := c.Fence(t.Context(), &kmsv1alpha1.FenceRequest{VolumeId: k.volumeID, UpToEpoch: upTo, Reason: "conformance"})
 			return err
 		},
 		unfence: func(t *testing.T, k wrappedKey) error {

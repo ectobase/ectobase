@@ -16,12 +16,14 @@ import (
 )
 
 func TestVolumeNodeConformance(t *testing.T) {
+	f := fake.NewVolumeNode()
 	conformance.VolumeNode(t, conformance.VolumeNodeFixture{
-		Dial: dialer(fake.Serve(t, fake.NewVolumeNode().Register)),
+		Dial: dialer(fake.Serve(t, f.Register)),
 		NewConnection: func(_ *testing.T, volumeID, attachmentID string) *corev1alpha1.VolumeConnection {
 			return &corev1alpha1.VolumeConnection{Driver: "fake", Handle: volumeID, Credential: []byte(attachmentID)}
 		},
 	})
+	expectClean(t, f)
 }
 
 func TestVolumeNodeFakeDevice(t *testing.T) {

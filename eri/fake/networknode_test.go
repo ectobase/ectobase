@@ -19,11 +19,13 @@ import (
 )
 
 func TestNetworkNodeConformance(t *testing.T) {
+	f := fake.NewNetworkNode()
 	conformance.NetworkNode(t, conformance.NetworkNodeFixture{
-		Dial:                  dialer(fake.Serve(t, fake.NewNetworkNode().Register)),
+		Dial:                  dialer(fake.Serve(t, f.Register)),
 		NewContext:            fakeNetworkContext,
 		UnsupportedDeviceKind: corev1alpha1.DeviceKind_DEVICE_KIND_VF,
 	})
+	expectClean(t, f)
 }
 
 // fakeNetworkContext is an opaque grant context; the fakes never interpret it.

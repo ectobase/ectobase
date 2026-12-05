@@ -5,6 +5,7 @@ package conformance
 
 import (
 	"bytes"
+	"context"
 	"testing"
 	"time"
 
@@ -53,17 +54,31 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 	createReq := func(id string, size int64) *volumeruntimev1alpha1.CreateVolumeRequest {
 		return &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: id, SizeBytes: size, Parameters: f.Parameters}
 	}
+	// deleteLater registers the best-effort deletion of volume id.
+	deleteLater := func(t *testing.T, id string) {
+		c := client(t)
+		cleanup(t, func(ctx context.Context) error {
+			_, err := c.DeleteVolume(ctx, &volumeruntimev1alpha1.DeleteVolumeRequest{VolumeId: id})
+			return err
+		})
+	}
 	// newVolume creates a volume no other subtest uses and returns its id.
 	newVolume := func(t *testing.T) string {
 		t.Helper()
 		id := unique("vol")
+		deleteLater(t, id)
 		_, err := client(t).CreateVolume(t.Context(), createReq(id, size))
 		expectOK(t, err, "CreateVolume")
 		return id
 	}
 	publish := func(t *testing.T, req *volumeruntimev1alpha1.PublishRequest) (*volumeruntimev1alpha1.PublishResponse, error) {
 		t.Helper()
-		resp, err := client(t).Publish(t.Context(), req)
+		c := client(t)
+		cleanup(t, func(ctx context.Context) error {
+			_, err := c.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch()})
+			return err
+		})
+		resp, err := c.Publish(t.Context(), req)
 		if err == nil && resp.GetConnection() == nil {
 			t.Fatalf("Publish returned no connection (%v)", resp)
 		}
@@ -91,6 +106,7 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 
 	t.Run("CreateVolume is idempotent", func(t *testing.T) {
 		c, id := client(t), unique("vol")
+		deleteLater(t, id)
 		first, err := c.CreateVolume(t.Context(), createReq(id, size))
 		expectOK(t, err, "CreateVolume")
 		checkVolume(t, first.GetVolume(), id, size, "CreateVolume")
@@ -189,7 +205,12 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 			return err
 		},
 		fence: func(t *testing.T, vol string, upTo int64) error {
-			_, err := client(t).Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: vol, UpToEpoch: upTo, Reason: "conformance"})
+			c := client(t)
+			cleanup(t, func(ctx context.Context) error {
+				_, err := c.Unfence(ctx, &volumeruntimev1alpha1.UnfenceRequest{VolumeId: vol})
+				return err
+			})
+			_, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: vol, UpToEpoch: upTo, Reason: "conformance"})
 			return err
 		},
 		unfence: func(t *testing.T, vol string) error {

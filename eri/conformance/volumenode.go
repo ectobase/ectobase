@@ -4,6 +4,7 @@
 package conformance
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -20,7 +21,10 @@ type VolumeNodeFixture struct {
 	Dial Dialer
 	// NewConnection returns a connection the host can stage for attachment
 	// attachmentID of volume volumeID, as VolumeRuntime.Publish would return
-	// it. It is called once per attachment. Required.
+	// it. It is called once per attachment. The suite chooses both ids and
+	// VolumeNode has no create verb, so NewConnection must lazily create
+	// whatever backing storage the volume needs (and clean it up, e.g. with
+	// t.Cleanup). Required.
 	NewConnection func(t *testing.T, volumeID, attachmentID string) *corev1alpha1.VolumeConnection
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
@@ -57,7 +61,12 @@ func VolumeNode(t *testing.T, f VolumeNodeFixture) {
 	}
 	stage := func(t *testing.T, req *volumenodev1alpha1.StageRequest) (*volumenodev1alpha1.StageResponse, error) {
 		t.Helper()
-		resp, err := client(t).Stage(t.Context(), req)
+		c := client(t)
+		cleanup(t, func(ctx context.Context) error {
+			_, err := c.Unstage(ctx, &volumenodev1alpha1.UnstageRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch()})
+			return err
+		})
+		resp, err := c.Stage(t.Context(), req)
 		if err == nil && resp.GetDevice().GetKind() == nil {
 			t.Fatalf("Stage returned no device (%v)", resp)
 		}

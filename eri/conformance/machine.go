@@ -4,6 +4,7 @@
 package conformance
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -28,8 +29,9 @@ type MachineFixture struct {
 	Source Dialer
 	// Target connects to the MachineRuntime server on a second host: the
 	// target of every migration, so that migration is tested across two
-	// servers (ERI spec §7.3, §7.7). It must not be the same host as Source.
-	// Required.
+	// servers (ERI spec §7.3, §7.7). It must not be the same host as Source;
+	// the suite fails at once if Source and Target return the same
+	// connection. Required.
 	Target Dialer
 	// NewSpec returns a spec for a new machine that both hosts can run:
 	// resources, ignition and power POWER_ON (POWER_UNSPECIFIED is taken as
@@ -74,6 +76,9 @@ type machineSuite struct {
 func MachineRuntime(t *testing.T, f MachineFixture) {
 	required(t, "MachineFixture", "Source", f.Source == nil)
 	required(t, "MachineFixture", "Target", f.Target == nil)
+	if sameConn(f.Source(t), f.Target(t)) {
+		t.Fatal("conformance.MachineFixture: Source and Target return the same connection; they must dial two different hosts")
+	}
 	s := &machineSuite{
 		f:     f,
 		tm:    newTiming(f.CallTimeout, f.Eventually, f.PollInterval, f.MigrationTimeout),
@@ -85,12 +90,12 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	t.Run("CreateMachine is idempotent", func(t *testing.T) {
 		c := s.source(t)
 		req := s.createReq(t, unique("m"), unique("machine"), 1, active)
-		first, err := c.CreateMachine(t.Context(), req)
+		first, err := s.create(t, c, req)
 		expectOK(t, err, "CreateMachine")
 		s.checkIdentity(t, first.GetMachine(), req, "CreateMachine")
 		// The response carries the machine's current, observed state, which
 		// may have progressed: only its identity must repeat.
-		second, err := c.CreateMachine(t.Context(), req)
+		second, err := s.create(t, c, req)
 		expectOK(t, err, "repeated CreateMachine")
 		s.checkIdentity(t, second.GetMachine(), req, "repeated CreateMachine")
 		s.eventuallyMachine(t, c, req, "an ACTIVE machine powered on", running)
@@ -109,11 +114,11 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 			{"ignition", func(spec *machinev1alpha1.MachineSpec) { spec.Ignition = append(slices.Clone(spec.GetIgnition()), '#') }},
 		} {
 			req := s.createReq(t, unique("m"), unique("machine"), 1, active)
-			_, err := c.CreateMachine(t.Context(), req)
+			_, err := s.create(t, c, req)
 			expectOK(t, err, "CreateMachine")
 			changed := proto.CloneOf(req)
 			change.apply(changed.Spec)
-			_, err = c.CreateMachine(t.Context(), changed)
+			_, err = s.create(t, c, changed)
 			expectReason(t, err, eristatus.ReasonConflict, "CreateMachine with other "+change.field)
 		}
 	})
@@ -123,13 +128,13 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		// hot-plug, so a repeated Create neither conflicts nor applies them.
 		c := s.source(t)
 		req := s.createReq(t, unique("m"), unique("machine"), 1, active)
-		_, err := c.CreateMachine(t.Context(), req)
+		_, err := s.create(t, c, req)
 		expectOK(t, err, "CreateMachine")
 		changed := proto.CloneOf(req)
 		changed.Spec.Power = machinev1alpha1.Power_POWER_OFF
 		changed.Spec.Interfaces = append(changed.Spec.Interfaces, s.newInterface(t, "eth9"))
 		changed.Spec.Volumes = append(changed.Spec.Volumes, s.newVolume(t, "extra"))
-		resp, err := c.CreateMachine(t.Context(), changed)
+		resp, err := s.create(t, c, changed)
 		expectOK(t, err, "CreateMachine differing only in power, interfaces and volumes")
 		s.checkIdentity(t, resp.GetMachine(), req, "the repeated CreateMachine")
 		s.eventuallyMachine(t, c, req, "the machine as first created", func(m *machinev1alpha1.Machine) error {
@@ -149,10 +154,10 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		c := s.source(t)
 		unset := s.createReq(t, unique("m"), unique("machine"), 1, active)
 		unset.Spec.Power = machinev1alpha1.Power_POWER_UNSPECIFIED
-		_, err := c.CreateMachine(t.Context(), unset)
+		_, err := s.create(t, c, unset)
 		expectCode(t, err, codes.InvalidArgument, "CreateMachine with POWER_UNSPECIFIED")
 		req := s.createReq(t, unique("m"), unique("machine"), 1, active)
-		_, err = c.CreateMachine(t.Context(), req)
+		_, err = s.create(t, c, req)
 		expectOK(t, err, "CreateMachine")
 		_, err = c.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: req.GetRef()})
 		expectCode(t, err, codes.InvalidArgument, "UpdatePower to POWER_UNSPECIFIED")
@@ -164,7 +169,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		releaseVerb: "DeleteMachine",
 		newSubject:  func(*testing.T) string { return unique("machine") },
 		acquire: func(t *testing.T, mid, id string, epoch int64, mode corev1alpha1.GrantMode) error {
-			_, err := s.source(t).CreateMachine(t.Context(), s.createReq(t, id, mid, epoch, mode))
+			_, err := s.create(t, s.source(t), s.createReq(t, id, mid, epoch, mode))
 			return err
 		},
 		release: func(t *testing.T, mid, id string, epoch int64) error {
@@ -176,11 +181,11 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	t.Run("a superseded machine's UpdatePower is STALE_EPOCH", func(t *testing.T) {
 		c, mid := s.source(t), unique("machine")
 		old := s.createReq(t, unique("m"), mid, 1, active)
-		_, err := c.CreateMachine(t.Context(), old)
+		_, err := s.create(t, c, old)
 		expectOK(t, err, "CreateMachine at epoch 1")
 		_, err = c.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: old.GetRef(), Power: machinev1alpha1.Power_POWER_OFF})
 		expectOK(t, err, "UpdatePower before supersede")
-		_, err = c.CreateMachine(t.Context(), s.createReq(t, unique("m"), mid, 2, active))
+		_, err = s.create(t, c, s.createReq(t, unique("m"), mid, 2, active))
 		expectOK(t, err, "CreateMachine at epoch 2")
 		_, err = c.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: old.GetRef(), Power: machinev1alpha1.Power_POWER_ON})
 		expectReason(t, err, eristatus.ReasonStaleEpoch, "UpdatePower of the superseded machine")
@@ -189,7 +194,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	t.Run("a superseded machine's hot-plug is STALE_EPOCH", func(t *testing.T) {
 		c, mid := s.source(t), unique("machine")
 		old := s.createReq(t, unique("m"), mid, 1, active)
-		_, err := c.CreateMachine(t.Context(), old)
+		_, err := s.create(t, c, old)
 		expectOK(t, err, "CreateMachine at epoch 1")
 		iface, vol := s.newInterface(t, "eth1"), s.newVolume(t, "data")
 		for range 2 {
@@ -204,7 +209,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 			_, err = c.DetachVolume(t.Context(), &machinev1alpha1.DetachVolumeRequest{Ref: old.GetRef(), Name: vol.GetName()})
 			expectOK(t, err, "DetachVolume (idempotent)")
 		}
-		_, err = c.CreateMachine(t.Context(), s.createReq(t, unique("m"), mid, 2, active))
+		_, err = s.create(t, c, s.createReq(t, unique("m"), mid, 2, active))
 		expectOK(t, err, "CreateMachine at epoch 2")
 		_, err = c.AttachInterface(t.Context(), &machinev1alpha1.AttachInterfaceRequest{Ref: old.GetRef(), Interface: iface})
 		expectReason(t, err, eristatus.ReasonStaleEpoch, "AttachInterface of the superseded machine")
@@ -216,7 +221,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		// ERI spec §7.6: a restarted poollet diffs the observed state.
 		c := s.source(t)
 		req := s.createReq(t, unique("m"), unique("machine"), 1, active)
-		_, err := c.CreateMachine(t.Context(), req)
+		_, err := s.create(t, c, req)
 		expectOK(t, err, "CreateMachine")
 		s.eventuallyMachine(t, c, req, "the created machine", running)
 
@@ -251,10 +256,10 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	t.Run("dual-hold: the active machine stays usable while a local target exists", func(t *testing.T) {
 		c, mid := s.source(t), unique("machine")
 		src := s.createReq(t, unique("m"), mid, 1, active)
-		_, err := c.CreateMachine(t.Context(), src)
+		_, err := s.create(t, c, src)
 		expectOK(t, err, "CreateMachine active")
 		dst := s.createReq(t, unique("m"), mid, 2, target)
-		_, err = c.CreateMachine(t.Context(), dst)
+		_, err = s.create(t, c, dst)
 		expectOK(t, err, "CreateMachine target")
 		s.eventuallyMachine(t, c, dst, "a MIGRATION_TARGET machine", awaitingMigration)
 		_, err = c.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: src.GetRef(), Power: machinev1alpha1.Power_POWER_OFF})
@@ -268,7 +273,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	t.Run("PrepareMigration of an ACTIVE machine is MODE_CONFLICT", func(t *testing.T) {
 		c := s.source(t)
 		src := s.createReq(t, unique("m"), unique("machine"), 1, active)
-		_, err := c.CreateMachine(t.Context(), src)
+		_, err := s.create(t, c, src)
 		expectOK(t, err, "CreateMachine active")
 		_, err = c.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: src.GetRef()})
 		expectReason(t, err, eristatus.ReasonModeConflict, "PrepareMigration of an ACTIVE machine")
@@ -277,7 +282,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	t.Run("Migrate of a MIGRATION_TARGET machine is MODE_CONFLICT", func(t *testing.T) {
 		c := s.target(t)
 		dst := s.createReq(t, unique("m"), unique("machine"), 2, target)
-		_, err := c.CreateMachine(t.Context(), dst)
+		_, err := s.create(t, c, dst)
 		expectOK(t, err, "CreateMachine target")
 		_, err = c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: dst.GetRef(), TargetEndpoint: "conformance://nowhere"})
 		expectReason(t, err, eristatus.ReasonModeConflict, "Migrate of a MIGRATION_TARGET machine")
@@ -296,7 +301,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 			_, err = m.source.DeleteMachine(t.Context(), &machinev1alpha1.DeleteMachineRequest{Ref: m.src.GetRef()})
 			expectOK(t, err, "DeleteMachine of the migrated source")
 		}
-		_, err = m.source.CreateMachine(t.Context(), m.src)
+		_, err = s.create(t, m.source, m.src)
 		expectReason(t, err, eristatus.ReasonConflict, "re-CreateMachine of the deleted source (ERI spec §7.5 tombstone)")
 	})
 
@@ -306,7 +311,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		for _, mode := range []corev1alpha1.GrantMode{target, active} {
 			req := proto.CloneOf(m.dst)
 			req.Mode = mode
-			_, err := m.target.CreateMachine(t.Context(), req)
+			_, err := s.create(t, m.target, req)
 			expectOK(t, err, "re-CreateMachine of the promoted machine as "+mode.String())
 		}
 	})
@@ -314,7 +319,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	t.Run("Promote is a no-op after a new target is created", func(t *testing.T) {
 		// ERI spec §7.4.
 		m := s.migrated(t)
-		_, err := m.target.CreateMachine(t.Context(), s.createReq(t, unique("m"), m.dst.GetRef().GetMachineId(), 3, target))
+		_, err := s.create(t, m.target, s.createReq(t, unique("m"), m.dst.GetRef().GetMachineId(), 3, target))
 		expectOK(t, err, "CreateMachine of a new target at epoch 3")
 		_, err = m.target.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: m.dst.GetRef()})
 		expectOK(t, err, "repeated Promote after a new target")
@@ -332,7 +337,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	t.Run("CancelMigration stops a running migration, and the source keeps running", func(t *testing.T) {
 		// ERI spec §7.6.
 		m := s.prepared(t)
-		_, err := m.source.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: m.src.GetRef(), TargetEndpoint: m.endpoint})
+		_, err := s.migrate(t, m.source, &machinev1alpha1.MigrateRequest{Ref: m.src.GetRef(), TargetEndpoint: m.endpoint})
 		expectOK(t, err, "Migrate")
 		for range 2 {
 			_, err = m.source.CancelMigration(t.Context(), &machinev1alpha1.CancelMigrationRequest{Ref: m.src.GetRef()})
@@ -351,7 +356,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	t.Run("Migrate after a terminal phase starts a new migration", func(t *testing.T) {
 		// ERI spec §7.6: a terminal phase allows a new Migrate.
 		m := s.prepared(t)
-		_, err := m.source.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: m.src.GetRef(), TargetEndpoint: m.endpoint})
+		_, err := s.migrate(t, m.source, &machinev1alpha1.MigrateRequest{Ref: m.src.GetRef(), TargetEndpoint: m.endpoint})
 		expectOK(t, err, "Migrate")
 		_, err = m.source.CancelMigration(t.Context(), &machinev1alpha1.CancelMigrationRequest{Ref: m.src.GetRef()})
 		expectOK(t, err, "CancelMigration")
@@ -363,7 +368,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		prep, err := m.target.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: m.dst.GetRef()})
 		expectOK(t, err, "PrepareMigration again after CancelMigration")
 		m.endpoint = prep.GetEndpoint()
-		resp, err := m.source.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: m.src.GetRef(), TargetEndpoint: m.endpoint})
+		resp, err := s.migrate(t, m.source, &machinev1alpha1.MigrateRequest{Ref: m.src.GetRef(), TargetEndpoint: m.endpoint})
 		expectOK(t, err, "Migrate after CANCELLED")
 		if got := resp.GetMigration().GetPhase(); got == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED {
 			t.Fatalf("Migrate after CANCELLED reports %v; it must start a new migration", got)
@@ -375,9 +380,9 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		// ERI spec §7.6: ExecStart names the machine by MachineRef.
 		c, mid := s.source(t), unique("machine")
 		old := s.createReq(t, unique("m"), mid, 1, active)
-		_, err := c.CreateMachine(t.Context(), old)
+		_, err := s.create(t, c, old)
 		expectOK(t, err, "CreateMachine at epoch 1")
-		_, err = c.CreateMachine(t.Context(), s.createReq(t, unique("m"), mid, 2, active))
+		_, err = s.create(t, c, s.createReq(t, unique("m"), mid, 2, active))
 		expectOK(t, err, "CreateMachine at epoch 2")
 		exec := func(ref *machinev1alpha1.MachineRef) error {
 			stream, err := c.Exec(t.Context())
@@ -404,7 +409,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		want := map[string]bool{}
 		for range 2 {
 			req := s.createReq(t, unique("m"), unique("machine"), 1, active)
-			_, err := c.CreateMachine(t.Context(), req)
+			_, err := s.create(t, c, req)
 			expectOK(t, err, "CreateMachine")
 			want[req.GetRef().GetId()] = true
 		}
@@ -421,7 +426,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	t.Run("a deleted machine is NotFound", func(t *testing.T) {
 		c := s.source(t)
 		req := s.createReq(t, unique("m"), unique("machine"), 1, active)
-		_, err := c.CreateMachine(t.Context(), req)
+		_, err := s.create(t, c, req)
 		expectOK(t, err, "CreateMachine")
 		_, err = c.DeleteMachine(t.Context(), &machinev1alpha1.DeleteMachineRequest{Ref: req.GetRef()})
 		expectOK(t, err, "DeleteMachine")
@@ -560,11 +565,11 @@ func (s *machineSuite) prepared(t *testing.T) *machineMigration {
 		src: s.createReq(t, unique("m"), mid, 1, active),
 		dst: s.createReq(t, unique("m"), mid, 2, target),
 	}
-	_, err := m.source.CreateMachine(t.Context(), m.src)
+	_, err := s.create(t, m.source, m.src)
 	expectOK(t, err, "CreateMachine of the source on Source")
 	s.eventuallyMachine(t, m.source, m.src, "the migration source", running)
 	// ERI spec §7.3: Target has no local holder of the machine.
-	_, err = m.target.CreateMachine(t.Context(), m.dst)
+	_, err = s.create(t, m.target, m.dst)
 	expectOK(t, err, "CreateMachine of the target on Target")
 	s.eventuallyMachine(t, m.target, m.dst, "the migration target", awaitingMigration)
 	prep, err := m.target.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: m.dst.GetRef()})
@@ -581,9 +586,9 @@ func (s *machineSuite) migrated(t *testing.T) *machineMigration {
 	t.Helper()
 	m := s.prepared(t)
 	migrate := &machinev1alpha1.MigrateRequest{Ref: m.src.GetRef(), TargetEndpoint: m.endpoint}
-	_, err := m.source.Migrate(t.Context(), migrate)
+	_, err := s.migrate(t, m.source, migrate)
 	expectOK(t, err, "Migrate on Source")
-	_, err = m.source.Migrate(t.Context(), migrate)
+	_, err = s.migrate(t, m.source, migrate)
 	expectOK(t, err, "repeated Migrate (idempotent)")
 	s.finishMigration(t, m)
 	return m
@@ -633,4 +638,27 @@ func (s *machineSuite) waitMigration(t *testing.T, c machinev1alpha1.MachineRunt
 		case <-time.After(s.tm.poll):
 		}
 	}
+}
+
+// create runs CreateMachine of req on c, and registers the machine's
+// best-effort DeleteMachine on the same host.
+func (s *machineSuite) create(t *testing.T, c machinev1alpha1.MachineRuntimeClient, req *machinev1alpha1.CreateMachineRequest) (*machinev1alpha1.CreateMachineResponse, error) {
+	ref := proto.CloneOf(req.GetRef())
+	cleanup(t, func(ctx context.Context) error {
+		_, err := c.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: ref})
+		return err
+	})
+	return c.CreateMachine(t.Context(), req)
+}
+
+// migrate runs Migrate of req on the source host c, and registers a
+// best-effort CancelMigration, so that the migration is stopped before the
+// machines on either host are deleted.
+func (s *machineSuite) migrate(t *testing.T, c machinev1alpha1.MachineRuntimeClient, req *machinev1alpha1.MigrateRequest) (*machinev1alpha1.MigrateResponse, error) {
+	ref := proto.CloneOf(req.GetRef())
+	cleanup(t, func(ctx context.Context) error {
+		_, err := c.CancelMigration(ctx, &machinev1alpha1.CancelMigrationRequest{Ref: ref})
+		return err
+	})
+	return c.Migrate(t.Context(), req)
 }

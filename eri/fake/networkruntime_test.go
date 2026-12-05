@@ -16,10 +16,12 @@ import (
 )
 
 func TestNetworkRuntimeConformance(t *testing.T) {
+	f := fake.NewNetworkRuntime()
 	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{
-		Dial:       dialer(fake.Serve(t, fake.NewNetworkRuntime().Register)),
+		Dial:       dialer(fake.Serve(t, f.Register)),
 		NewContext: fakeNetworkContext,
 	})
+	expectClean(t, f)
 }
 
 func TestNetworkRuntimeFakePreferred(t *testing.T) {

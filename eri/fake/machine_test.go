@@ -28,10 +28,12 @@ const (
 func TestMachineRuntimeConformance(t *testing.T) {
 	// Each fake models one host (ERI spec §7.8), so migration runs between
 	// two separate servers.
+	source, target := fake.NewMachineRuntime(), fake.NewMachineRuntime()
 	conformance.MachineRuntime(t, conformance.MachineFixture{
-		Source: dialer(fake.Serve(t, fake.NewMachineRuntime().Register)),
-		Target: dialer(fake.Serve(t, fake.NewMachineRuntime().Register)),
+		Source: dialer(fake.Serve(t, source.Register)),
+		Target: dialer(fake.Serve(t, target.Register)),
 	})
+	expectClean(t, source, target)
 }
 
 // TestMachineRuntimeConformanceAsync runs the suite against fakes whose state
@@ -43,12 +45,14 @@ func TestMachineRuntimeConformanceAsync(t *testing.T) {
 		f.StateDelay = 100 * time.Millisecond
 		return f
 	}
+	source, target := newHost(), newHost()
 	conformance.MachineRuntime(t, conformance.MachineFixture{
-		Source:       dialer(fake.Serve(t, newHost().Register)),
-		Target:       dialer(fake.Serve(t, newHost().Register)),
+		Source:       dialer(fake.Serve(t, source.Register)),
+		Target:       dialer(fake.Serve(t, target.Register)),
 		Eventually:   5 * time.Second,
 		PollInterval: 10 * time.Millisecond,
 	})
+	expectClean(t, source, target)
 }
 
 func newMachineClient(t *testing.T, f *fake.MachineRuntime) machinev1alpha1.MachineRuntimeClient {

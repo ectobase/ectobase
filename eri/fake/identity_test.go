@@ -18,6 +18,17 @@ func dialer(conn grpc.ClientConnInterface) conformance.Dialer {
 	return func(*testing.T) grpc.ClientConnInterface { return conn }
 }
 
+// expectClean fails the test if a conformance suite left anything behind on
+// fakes: every resource a suite creates must be cleaned up when its row ends.
+func expectClean(t *testing.T, fakes ...any) {
+	t.Helper()
+	for _, f := range fakes {
+		if n := fake.Live(f); n != 0 {
+			t.Errorf("the conformance suite leaked %d resources on %T", n, f)
+		}
+	}
+}
+
 func TestIdentityConformance(t *testing.T) {
 	conn := fake.Serve(t, func(s *grpc.Server) {
 		identityv1alpha1.RegisterIdentityServer(s, &fake.Identity{Provider: "fake.ectobase.dev", Services: []string{"x.y.Z"}})

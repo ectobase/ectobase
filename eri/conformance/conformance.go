@@ -17,22 +17,31 @@
 // # Fixtures
 //
 // [MachineFixture]: Source and Target (required) dial two different hosts, so
-// cross-host migration runs across two servers. NewSpec, NewInterface and
-// NewVolume build machine specs and hot-pluggable devices the host accepts.
-// Eventually and PollInterval bound the eventual state assertions, and
-// MigrationTimeout bounds a migration.
+// cross-host migration runs across two servers. They must be distinct hosts,
+// not two connections to one: the suite fails at once if both return the
+// same connection, but it can't tell two connections to one host apart.
+// NewSpec, NewInterface and NewVolume build machine specs and hot-pluggable
+// devices the host accepts. Eventually and PollInterval bound the eventual
+// state assertions, and MigrationTimeout bounds a migration.
 //
 // [NetworkNodeFixture]: Dial and NewContext (required) reach the server and
-// build a valid opaque grant context for a subject. AcceptedDeviceKinds
-// narrows the kinds the suite accepts, and UnsupportedDeviceKind names a kind
-// the provider can't plumb.
+// build a valid opaque grant context for a subject. NewContext gets only the
+// subject: no attachment id or epoch, so the context must be valid for any
+// attachment of that subject at any epoch. AcceptedDeviceKinds narrows the
+// kinds the suite accepts, and UnsupportedDeviceKind names a kind the
+// provider can't plumb.
 //
 // [NetworkRuntimeFixture]: Dial and NewContext (required), as for
-// NetworkNode. SourceNode and TargetNode are two hosts' node identities
-// (e.g. VTEP addresses) for Commit.
+// NetworkNode (NewContext again gets no attachment id or epoch). SourceNode
+// and TargetNode are two hosts' node identities (e.g. VTEP addresses) for
+// Commit.
 //
 // [VolumeNodeFixture]: Dial and NewConnection (required) reach the server and
-// build a connection to a volume the host can stage.
+// build a connection to a volume the host can stage. The suite chooses the
+// volume and attachment ids, and VolumeNode has no create verb, so
+// NewConnection must lazily create whatever backing storage those ids need
+// (e.g. publish a fresh volume through the provider's VolumeRuntime), and
+// clean that up itself (e.g. with t.Cleanup).
 //
 // [VolumeRuntimeFixture]: Dial (required). VolumeSize and Parameters shape
 // the volumes the suite creates.
@@ -57,6 +66,23 @@
 //
 // Subtests use unique subject ids, so one long-lived server can serve them
 // all. Failures name the expected reason.
+//
+// # Cleanup
+//
+// Every row releases what it created when it ends, with the service's cleanup
+// verb (DeleteMachine, CancelMigration, Unpublish, DeleteVolume, Unstage,
+// Detach, Withdraw, ReleaseKey, Unfence), so a run against real hosts leaks
+// no machines, migration receivers, volumes, attachments or keys. Cleanup is
+// best effort: it runs after the row, with its own short deadline, and its
+// errors are ignored. A row that is interrupted (e.g. the test binary times
+// out) can still leak.
+//
+// # Running the suites
+//
+// Run the suites with a generous go test -timeout, well above the default
+// ten minutes against real hosts: the MachineRuntime rows run their
+// migrations one after another, and each may take up to the fixture's
+// MigrationTimeout ([DefaultMigrationTimeout] when zero).
 package conformance
 
 import (
@@ -64,6 +90,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -92,7 +119,9 @@ const (
 )
 
 // Dialer returns a connection to one server under test. The suites call it
-// once per subtest; returning a shared connection is fine.
+// once per subtest (MachineRuntime also calls Source and Target once up front,
+// to check that they return different connections); returning a shared
+// connection is fine.
 type Dialer func(t *testing.T) grpc.ClientConnInterface
 
 // timing is a fixture's timing fields, with defaults applied.
@@ -121,6 +150,24 @@ func required(t *testing.T, fixture, field string, missing bool) {
 	if missing {
 		t.Fatalf("conformance.%s: %s is required", fixture, field)
 	}
+}
+
+// sameConn reports whether a and b are certainly the same connection: equal
+// values of one comparable type, such as one *grpc.ClientConn. Connections
+// that can't be compared are taken as different, so a false result proves
+// nothing: two connections can still reach the same host.
+func sameConn(a, b grpc.ClientConnInterface) (same bool) {
+	if a == nil || b == nil || reflect.TypeOf(a) != reflect.TypeOf(b) || !reflect.TypeOf(a).Comparable() {
+		return false
+	}
+	// A comparable struct type can still hold an uncomparable value in an
+	// interface field, and comparing that panics.
+	defer func() {
+		if recover() != nil {
+			same = false
+		}
+	}()
+	return a == b
 }
 
 // deadlineConn gives every RPC on a connection its own deadline, so a hung
@@ -157,6 +204,24 @@ func (c deadlineConn) NewStream(ctx context.Context, desc *grpc.StreamDesc, meth
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	c.t.Cleanup(cancel)
 	return c.cc.NewStream(ctx, desc, method, opts...)
+}
+
+// cleanupTimeout bounds each best-effort cleanup call.
+const cleanupTimeout = 10 * time.Second
+
+// cleanup registers release to run, best effort, when t's row ends: it
+// releases a resource the row created, so that a suite run against real hosts
+// leaks no machines, volumes or grants. t's context is already done by then,
+// so release gets its own short-lived one; its error is ignored, since the
+// row may have released the resource itself, or never created it. Cleanups
+// run after the row, in reverse order of registration, so a grant is
+// released before the volume it holds is deleted.
+func cleanup(t *testing.T, release func(ctx context.Context) error) {
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		defer cancel()
+		_ = release(ctx)
+	})
 }
 
 // unique returns an id no other subtest uses.

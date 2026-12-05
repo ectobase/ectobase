@@ -16,7 +16,9 @@ import (
 )
 
 func TestVolumeRuntimeConformance(t *testing.T) {
-	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, fake.NewVolumeRuntime().Register))})
+	f := fake.NewVolumeRuntime()
+	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register))})
+	expectClean(t, f)
 }
 
 func TestVolumeRuntimeFakeConnection(t *testing.T) {

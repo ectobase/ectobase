@@ -4,6 +4,7 @@
 package conformance
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -30,7 +31,9 @@ type NetworkNodeFixture struct {
 	// Dial connects to the NetworkNode server on one host. Required.
 	Dial Dialer
 	// NewContext returns a valid opaque grant context for subject. It is
-	// called once per attachment. Required.
+	// called once per subject and gets no attachment id or epoch: every
+	// attachment of the subject, at any epoch and in either mode, uses the
+	// context it returns. Required.
 	NewContext func(t *testing.T, subject *corev1alpha1.NetworkSubject) []byte
 	// AcceptedDeviceKinds are the device kinds every Attach accepts.
 	// Default: every kind.
@@ -76,7 +79,9 @@ func NetworkNode(t *testing.T, f NetworkNodeFixture) {
 	}
 	attach := func(t *testing.T, req *networknodev1alpha1.AttachRequest) (*networknodev1alpha1.AttachResponse, error) {
 		t.Helper()
-		resp, err := client(t).Attach(t.Context(), req)
+		c := client(t)
+		detachLater(t, c, req)
+		resp, err := c.Attach(t.Context(), req)
 		if err == nil {
 			checkDevice(t, resp.GetDevice(), req.GetAcceptedDeviceKinds())
 		}
@@ -132,7 +137,9 @@ func NetworkNode(t *testing.T, f NetworkNodeFixture) {
 		for _, kinds := range cases {
 			req := attachReq(newNetwork(t), unique("att"), 1, active)
 			req.AcceptedDeviceKinds = kinds
-			_, err := client(t).Attach(t.Context(), req)
+			c := client(t)
+			detachLater(t, c, req)
+			_, err := c.Attach(t.Context(), req)
 			expectReason(t, err, eristatus.ReasonUnsupported, "Attach accepting "+kindsString(kinds))
 		}
 	})
@@ -208,4 +215,12 @@ func kindsString(kinds []corev1alpha1.DeviceKind) string {
 		names[i] = k.String()
 	}
 	return "[" + strings.Join(names, " ") + "]"
+}
+
+// detachLater registers the best-effort Detach of the attachment req asks for.
+func detachLater(t *testing.T, c networknodev1alpha1.NetworkNodeClient, req *networknodev1alpha1.AttachRequest) {
+	cleanup(t, func(ctx context.Context) error {
+		_, err := c.Detach(ctx, &networknodev1alpha1.DetachRequest{AttachmentId: req.GetAttachmentId(), Subject: req.GetSubject(), Epoch: req.GetEpoch()})
+		return err
+	})
 }

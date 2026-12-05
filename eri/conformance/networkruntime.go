@@ -4,6 +4,7 @@
 package conformance
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"testing"
@@ -28,7 +29,9 @@ type NetworkRuntimeFixture struct {
 	// Dial connects to the NetworkRuntime server. Required.
 	Dial Dialer
 	// NewContext returns a valid opaque grant context for subject. It is
-	// called once per attachment. Required.
+	// called once per subject and gets no attachment id or epoch: every
+	// attachment of the subject, at any epoch and in either mode, uses the
+	// context it returns. Required.
 	NewContext func(t *testing.T, subject *corev1alpha1.NetworkSubject) []byte
 	// SourceNode and TargetNode are the node identities (e.g. VTEP
 	// addresses) of two different hosts, as Commit's node names them. The
@@ -79,7 +82,12 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 	}
 	commit := func(t *testing.T, req *networkruntimev1alpha1.CommitRequest) error {
 		t.Helper()
-		_, err := client(t).Commit(t.Context(), req)
+		c := client(t)
+		cleanup(t, func(ctx context.Context) error {
+			_, err := c.Withdraw(ctx, &networkruntimev1alpha1.WithdrawRequest{AttachmentId: req.GetAttachmentId(), Subject: req.GetSubject(), Epoch: req.GetEpoch()})
+			return err
+		})
+		_, err := c.Commit(t.Context(), req)
 		return err
 	}
 
@@ -124,7 +132,12 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 			return err
 		},
 		fence: func(t *testing.T, n network, upTo int64) error {
-			_, err := client(t).Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: upTo, Reason: "conformance"})
+			c := client(t)
+			cleanup(t, func(ctx context.Context) error {
+				_, err := c.Unfence(ctx, &networkruntimev1alpha1.UnfenceRequest{Subject: n.subject})
+				return err
+			})
+			_, err := c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: upTo, Reason: "conformance"})
 			return err
 		},
 		unfence: func(t *testing.T, n network) error {
