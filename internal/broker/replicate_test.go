@@ -1,0 +1,193 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package broker
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/sets"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+func assertJSON(t *testing.T, got any, want string) {
+	t.Helper()
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g, w any
+	if err := json.Unmarshal(raw, &g); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(want), &w); err != nil {
+		t.Fatalf("bad want JSON: %v", err)
+	}
+	if !reflect.DeepEqual(g, w) {
+		t.Fatalf("mismatch\n got: %s\nwant: %s", raw, want)
+	}
+}
+
+func instance(pool string) *runtimev1alpha1.MachineInstance {
+	inst := &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Name: "web.e1", Namespace: "t", UID: "inst-uid", Labels: map[string]string{"runtime.ectobase.dev/epoch": "1"}},
+		Spec: runtimev1alpha1.MachineInstanceSpec{
+			Epoch:      1,
+			Role:       runtimev1alpha1.RoleActive,
+			Class:      runtimev1alpha1.InstanceClass{Name: "small"},
+			Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e1.eth0"}},
+			Volumes: []runtimev1alpha1.InstanceVolume{
+				{Name: "root", AttachmentName: "web.e1.root"},
+				{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}},
+			},
+		},
+	}
+	if pool != "" {
+		inst.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: pool}
+	}
+	return inst
+}
+
+func grants(netPhase, volPhase runtimev1alpha1.GrantPhase) Grants {
+	return Grants{
+		Network: map[string]*runtimev1alpha1.NetworkAttachment{"web.e1.eth0": {
+			ObjectMeta: metav1.ObjectMeta{Name: "web.e1.eth0", Namespace: "t", UID: "na-uid"},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{
+				ClassName: "evpn", InstanceName: "web.e1", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				BackendRef: &runtimev1alpha1.TypedObjectReference{Kind: "FabricNIC", Name: "nic"},
+				Parameters: &runtime.RawExtension{Raw: []byte(`{"vni":42}`)},
+				PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+			},
+			Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: netPhase, Context: []byte("ctx")},
+		}},
+		Volume: map[string]*runtimev1alpha1.VolumeAttachment{"web.e1.root": {
+			ObjectMeta: metav1.ObjectMeta{Name: "web.e1.root", Namespace: "t", UID: "va-uid"},
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{
+				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "disk"}, InstanceName: "web.e1", Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			},
+			Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: volPhase},
+		}},
+	}
+}
+
+func TestDeliverable(t *testing.T) {
+	pools := sets.New("pool-a")
+	ready := runtimev1alpha1.GrantPhaseReady
+	tests := []struct {
+		name   string
+		inst   *runtimev1alpha1.MachineInstance
+		grants Grants
+		want   bool
+	}{
+		{name: "placed on a served pool, all grants Ready", inst: instance("pool-a"), grants: grants(ready, ready), want: true},
+		{name: "not placed", inst: instance(""), grants: grants(ready, ready)},
+		{name: "placed on another pool", inst: instance("pool-b"), grants: grants(ready, ready)},
+		{name: "a grant only Constrained", inst: instance("pool-a"), grants: grants(ready, runtimev1alpha1.GrantPhaseConstrained)},
+		{name: "a grant missing", inst: instance("pool-a"), grants: Grants{Network: grants(ready, ready).Network}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Deliverable(tt.inst, tt.grants, pools); got != tt.want {
+				t.Fatalf("Deliverable = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestInstanceReplica(t *testing.T) {
+	replica, err := InstanceReplica(instance("pool-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, replica, `{
+		"kind": "MachineInstance",
+		"apiVersion": "runtime.ectobase.dev/v1alpha1",
+		"metadata": {
+			"name": "web.e1",
+			"namespace": "t",
+			"labels": {"runtime.ectobase.dev/epoch": "1", "runtime.ectobase.dev/central-uid": "inst-uid"}
+		},
+		"spec": {
+			"machineRef": {"name": "", "uid": ""},
+			"epoch": 1,
+			"role": "Active",
+			"class": {"name": "small"},
+			"poolRef": {"name": "pool-a"},
+			"interfaces": [{"name": "eth0", "attachmentName": "web.e1.eth0"}],
+			"volumes": [{"name": "root", "attachmentName": "web.e1.root"}, {"name": "scratch", "emptyDisk": {}}]
+		}
+	}`)
+}
+
+func TestNetworkAttachmentReplica(t *testing.T) {
+	na := grants(runtimev1alpha1.GrantPhaseReady, runtimev1alpha1.GrantPhaseReady).Network["web.e1.eth0"]
+	obj, status, err := NetworkAttachmentReplica(na, "replica-inst-uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, obj, `{
+		"kind": "NetworkAttachment",
+		"apiVersion": "runtime.ectobase.dev/v1alpha1",
+		"metadata": {
+			"name": "web.e1.eth0",
+			"namespace": "t",
+			"labels": {"runtime.ectobase.dev/central-uid": "na-uid"},
+			"ownerReferences": [{
+				"apiVersion": "runtime.ectobase.dev/v1alpha1", "kind": "MachineInstance", "name": "web.e1",
+				"uid": "replica-inst-uid", "controller": true, "blockOwnerDeletion": true
+			}]
+		},
+		"spec": {
+			"className": "evpn", "instanceName": "web.e1", "interface": "eth0",
+			"poolRef": {"name": "pool-a"}, "epoch": 1, "mode": "Active"
+		}
+	}`)
+	assertJSON(t, status.Status, `{"phase": "Ready", "context": "Y3R4"}`)
+}
+
+func TestVolumeAttachmentReplica(t *testing.T) {
+	va := grants(runtimev1alpha1.GrantPhaseReady, runtimev1alpha1.GrantPhaseReady).Volume["web.e1.root"]
+	obj, status, err := VolumeAttachmentReplica(va, "replica-inst-uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, obj.Spec, `{"volumeRef": {"name": "disk"}, "instanceName": "web.e1", "volume": "root", "epoch": 1, "mode": "Active"}`)
+	assertJSON(t, obj.Labels, `{"runtime.ectobase.dev/central-uid": "va-uid"}`)
+	assertJSON(t, status.Status, `{"phase": "Ready"}`)
+}
+
+func TestDecide(t *testing.T) {
+	central := instance("pool-a")
+	same := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{
+		Labels: map[string]string{runtimev1alpha1.LabelCentralUID: string(central.UID)},
+	}}
+	other := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{
+		Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "older-incarnation"},
+	}}
+	tests := []struct {
+		name        string
+		central     *runtimev1alpha1.MachineInstance
+		replica     *runtimev1alpha1.MachineInstance
+		deliverable bool
+		want        Fate
+	}{
+		{name: "neither exists", want: Keep},
+		{name: "central gone", replica: same, want: Delete},
+		{name: "new incarnation", central: central, replica: other, deliverable: true, want: Delete},
+		{name: "delivered, keep in sync", central: central, replica: same, want: Sync},
+		{name: "deliverable, not yet delivered", central: central, deliverable: true, want: Sync},
+		{name: "not yet deliverable", central: central, want: Keep},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Decide(tt.central, tt.replica, tt.deliverable); got != tt.want {
+				t.Fatalf("Decide = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
