@@ -213,6 +213,21 @@ var _ = Describe("volume scheduler", func() {
 		Expect(get("data").ResourceVersion).To(Equal(settled))
 	})
 
+	It("does not unplace a Volume whose placement neither the cache nor an assumption shows", func() {
+		newPool("a", "10Gi", true)
+		vol := newVolume("data", "8Gi")
+		reader.Freeze(vol)
+		reconcile("data")
+		Expect(poolOf("data")).To(Equal(poolName("a")))
+
+		By("reconciling with a scheduler that has no assumption, a stale cache and a pool reporting the volume")
+		report("a", "2Gi", true)
+		r = &volumescheduler.Reconciler{Client: reader}
+		reconcile("data")
+		Expect(poolOf("data")).To(Equal(poolName("a")), "a status apply that omits volumePoolRef must not remove it")
+		Expect(scheduled("data").Status).To(Equal(metav1.ConditionTrue))
+	})
+
 	It("does not recreate a Volume deleted while the cache still shows it", func() {
 		newPool("a", "100Gi", true)
 		vol := newVolume("data", "10Gi")

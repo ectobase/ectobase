@@ -124,6 +124,13 @@ func (r *Reconciler) bind(ctx context.Context, vol *storagev1alpha1.Volume, pool
 
 // setScheduled applies the Scheduled condition alone: an unplaced Volume has
 // no volumePoolRef to write, and a placed one never loses it.
+//
+// The apply is guarded by vol's resourceVersion. It omits volumePoolRef, which
+// this field manager owns once it has bound the Volume, so on a Volume placed
+// after vol was read (a stale cache with no assumption to cover it, as after a
+// leader change) it would remove the placement. The guard turns that into a
+// conflict, dropped like the other gone cases: the cache catching up
+// re-enqueues the Volume, and the next reconcile sees its placement.
 func (r *Reconciler) setScheduled(ctx context.Context, vol *storagev1alpha1.Volume, status metav1.ConditionStatus, reason, message string) error {
 	condition, changed := scheduled(vol, status, reason, message)
 	if !changed {
@@ -131,6 +138,7 @@ func (r *Reconciler) setScheduled(ctx context.Context, vol *storagev1alpha1.Volu
 	}
 	obj := storageac.Volume(vol.Name, vol.Namespace).
 		WithUID(vol.UID).
+		WithResourceVersion(vol.ResourceVersion).
 		WithStatus(storageac.VolumeStatus().WithConditions(condition))
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return ignoreGone(fmt.Errorf("setting %s condition: %w", storagev1alpha1.ConditionScheduled, err))
