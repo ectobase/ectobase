@@ -15,9 +15,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -45,6 +48,7 @@ type assumption struct {
 // grant is the part of a NetworkAttachment or VolumeAttachment the scheduler needs.
 type grant struct {
 	name     string
+	uid      types.UID
 	network  bool
 	poolRef  *runtimev1alpha1.LocalObjectReference
 	topology []metav1.LabelSelector
@@ -65,15 +69,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 
-	if inst.Spec.PoolRef != nil {
-		// Placement is sticky; grants added after placement follow the instance.
-		var unplaced []grant
+	// An instance this scheduler placed but the cache does not show placed yet
+	// is placed all the same; scheduling it again would count its own
+	// assumption against it and could move it.
+	if pool, ok := r.placement(inst); ok {
+		// Placement is sticky; grants added after placement, or left on another
+		// pool by an interrupted placement, follow the instance.
+		var misplaced []grant
 		for _, g := range grants {
-			if g.poolRef == nil {
-				unplaced = append(unplaced, g)
+			if g.poolRef == nil || g.poolRef.Name != pool {
+				misplaced = append(misplaced, g)
 			}
 		}
-		return ctrl.Result{}, r.place(ctx, inst.Namespace, unplaced, inst.Spec.PoolRef.Name)
+		if err := r.place(ctx, inst.Namespace, misplaced, pool); err != nil {
+			return ctrl.Result{}, ignoreGone(err)
+		}
+		return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
+			fmt.Sprintf("placed on pool %s", pool))
 	}
 
 	topologies := make([][]metav1.LabelSelector, 0, len(grants))
@@ -102,13 +114,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	// Grants first; the instance's poolRef is the commit point.
+	// A grant or the instance that is gone ends the placement: its deletion,
+	// or the instance spec change that removed it, re-enqueues the instance.
 	if err := r.place(ctx, inst.Namespace, grants, choice.Pool); err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, ignoreGone(err)
 	}
 	placement := runtimeac.MachineInstance(inst.Name, inst.Namespace).
+		WithUID(inst.UID).
 		WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(choice.Pool)))
 	if err := r.Apply(ctx, placement, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return ctrl.Result{}, fmt.Errorf("placing instance: %w", err)
+		return ctrl.Result{}, ignoreGone(fmt.Errorf("placing instance: %w", err))
 	}
 	r.assume(inst.UID, choice.Pool, request.Class)
 
@@ -131,7 +146,7 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 		if na.Status.Phase != runtimev1alpha1.GrantPhaseConstrained {
 			return nil, false, nil
 		}
-		grants = append(grants, grant{name: na.Name, network: true, poolRef: na.Spec.PoolRef, topology: na.Status.AllowedTopology})
+		grants = append(grants, grant{name: na.Name, uid: na.UID, network: true, poolRef: na.Spec.PoolRef, topology: na.Status.AllowedTopology})
 	}
 	for _, vol := range inst.Spec.Volumes {
 		if vol.AttachmentName == "" {
@@ -147,7 +162,7 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 		if va.Status.Phase != runtimev1alpha1.GrantPhaseConstrained {
 			return nil, false, nil
 		}
-		grants = append(grants, grant{name: va.Name, poolRef: va.Spec.PoolRef, topology: va.Status.AllowedTopology})
+		grants = append(grants, grant{name: va.Name, uid: va.UID, poolRef: va.Spec.PoolRef, topology: va.Status.AllowedTopology})
 	}
 	return grants, true, nil
 }
@@ -159,9 +174,11 @@ func (r *Reconciler) place(ctx context.Context, namespace string, grants []grant
 		var obj runtime.ApplyConfiguration
 		if g.network {
 			obj = runtimeac.NetworkAttachment(g.name, namespace).
+				WithUID(g.uid).
 				WithSpec(runtimeac.NetworkAttachmentSpec().WithPoolRef(ref))
 		} else {
 			obj = runtimeac.VolumeAttachment(g.name, namespace).
+				WithUID(g.uid).
 				WithSpec(runtimeac.VolumeAttachmentSpec().WithPoolRef(ref))
 		}
 		if err := r.Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
@@ -216,6 +233,29 @@ func (r *Reconciler) assume(uid types.UID, pool, class string) {
 	r.assumed[uid] = assumption{pool: pool, class: class}
 }
 
+// placement returns the pool inst is placed on: its poolRef, or else the
+// pool this scheduler assumed for it.
+func (r *Reconciler) placement(inst *runtimev1alpha1.MachineInstance) (string, bool) {
+	if inst.Spec.PoolRef != nil {
+		return inst.Spec.PoolRef.Name, true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, ok := r.assumed[inst.UID]
+	return a.pool, ok
+}
+
+// ignoreGone drops the errors of an apply whose object was deleted, or deleted
+// and recreated, after the scheduler read it. Every apply carries the UID it
+// read, so the apiserver rejects it instead of creating an orphan; there is
+// nothing left to do for that object.
+func ignoreGone(err error) error {
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		return nil
+	}
+	return err
+}
+
 // setScheduled applies the Scheduled condition. It writes nothing when the
 // condition is unchanged, and keeps lastTransitionTime unless the status
 // flips, so repeated reconciles don't churn the object.
@@ -235,9 +275,10 @@ func (r *Reconciler) setScheduled(ctx context.Context, inst *runtimev1alpha1.Mac
 		WithObservedGeneration(inst.Generation).
 		WithLastTransitionTime(transition)
 	obj := runtimeac.MachineInstance(inst.Name, inst.Namespace).
+		WithUID(inst.UID).
 		WithStatus(runtimeac.MachineInstanceStatus().WithConditions(condition))
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return fmt.Errorf("setting %s condition: %w", runtimev1alpha1.ConditionScheduled, err)
+		return ignoreGone(fmt.Errorf("setting %s condition: %w", runtimev1alpha1.ConditionScheduled, err))
 	}
 	return nil
 }
@@ -279,6 +320,14 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&runtimev1alpha1.NetworkAttachment{}, grantToInstance).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, grantToInstance).
 		Watches(&computev1alpha1.MachinePool{}, poolToUnplaced).
+		// A deleted instance frees its slot even if its pool never accounted
+		// for it, in which case no pool status change would follow.
+		Watches(&runtimev1alpha1.MachineInstance{}, poolToUnplaced, builder.WithPredicates(predicate.Funcs{
+			CreateFunc:  func(event.CreateEvent) bool { return false },
+			UpdateFunc:  func(event.UpdateEvent) bool { return false },
+			DeleteFunc:  func(event.DeleteEvent) bool { return true },
+			GenericFunc: func(event.GenericEvent) bool { return false },
+		})).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r)
 }

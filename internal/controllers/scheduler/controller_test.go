@@ -161,6 +161,27 @@ var _ = Describe("scheduler", func() {
 		Eventually(instancePool).WithArguments("two.e1").Should(Equal(poolName("a")))
 	})
 
+	It("places a waiting instance once a placed instance is deleted before its pool accounted for it", func() {
+		newPool("a", nil, 1, 0)
+		one := newMachine("one", "eth0")
+		Eventually(instancePool).WithArguments("one.e1").Should(Equal(poolName("a")))
+
+		newMachine("two", "eth0")
+		Eventually(scheduledReason).WithArguments("two.e1").Should(Equal(runtimev1alpha1.ReasonUnschedulable))
+
+		By("deleting the first Machine and, as envtest runs no garbage collector, its instance")
+		Expect(k8sClient.Delete(ctx, one)).To(Succeed())
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(one), &computev1alpha1.Machine{}))
+		}).Should(BeTrue())
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("one.e1"), inst)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
+
+		By("the waiting instance being placed without any pool change")
+		Eventually(instancePool).WithArguments("two.e1").Should(Equal(poolName("a")))
+	})
+
 	It("waits until every grant is constrained", func() {
 		provider.Hold(key("web.e1.eth0"))
 		newPool("a", nil, 5, 0)

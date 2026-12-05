@@ -42,6 +42,10 @@ func TestAvailable(t *testing.T) {
 			t.Errorf("%s: Available(placed=%d) = %d, %v; want %d", tt.description, tt.placed, got, ok, tt.want)
 		}
 	}
+	// placed (6) exceeds allocatable (3) + allocated (2): the pool is overbooked by one.
+	if got, ok := Available(&p, "small", 6); !ok || got != -1 {
+		t.Errorf("overbooked: Available(placed=6) = %d, %v; want -1", got, ok)
+	}
 	if _, ok := Available(&p, "large", 0); ok {
 		t.Error("a class the pool does not report must not be offered")
 	}
@@ -114,6 +118,17 @@ func TestFeasible(t *testing.T) {
 		!strings.Contains(msg, "1 do not offer class") ||
 		!strings.Contains(msg, "1 without capacity") {
 		t.Fatalf("unexpected rejection message %q", msg)
+	}
+}
+
+func TestFeasibleZeroAllocatable(t *testing.T) {
+	req := Request{Class: "small", PoolSelector: labels.Everything()}
+	candidates, rejections := Feasible(req, []computev1alpha1.MachinePool{pool("empty", nil, small(0, 0))}, nil)
+	if len(candidates) != 0 {
+		t.Fatalf("candidates = %+v, want none", candidates)
+	}
+	if want := (Rejections{Full: 1}); rejections != want {
+		t.Fatalf("rejections = %+v, want %+v", rejections, want)
 	}
 }
 

@@ -4,17 +4,21 @@
 package runtime
 
 import (
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"go.opendefense.cloud/kit/apiserver/resource"
+	"go.opendefense.cloud/kit/apiserver/rest"
 )
 
 var (
 	_ resource.ObjectWithStatusSubResource = &MachineInstance{}
 	_ resource.ObjectWithStatusSubResource = &NetworkAttachment{}
 	_ resource.ObjectWithStatusSubResource = &VolumeAttachment{}
+
+	_ rest.GenerationTracker = &MachineInstance{}
 )
 
 func (o *MachineInstance) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
@@ -60,4 +64,12 @@ func (o *VolumeAttachment) GetGroupResource() schema.GroupResource {
 // CopyStatusTo preserves status across spec-only updates (enables /status).
 func (o *VolumeAttachment) CopyStatusTo(obj kruntime.Object) {
 	obj.(*VolumeAttachment).Status = o.Status
+}
+
+// SpecChanged opts MachineInstance into generation tracking: metadata.generation
+// is bumped on spec changes only, so status.conditions[].observedGeneration
+// tells which spec a condition was computed for.
+func (o *MachineInstance) SpecChanged(old kruntime.Object) bool {
+	p, ok := old.(*MachineInstance)
+	return !ok || !apiequality.Semantic.DeepEqual(o.Spec, p.Spec)
 }

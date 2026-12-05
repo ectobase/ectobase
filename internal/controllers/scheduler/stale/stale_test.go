@@ -1,0 +1,230 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package stale_test
+
+import (
+	"context"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/scheduler"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("scheduler under a stale cache", func() {
+	ctx := context.Background()
+	var (
+		ns     *corev1.Namespace
+		reader *staleClient
+		r      *scheduler.Reconciler
+	)
+
+	key := func(name string) client.ObjectKey {
+		return client.ObjectKey{Namespace: ns.Name, Name: name}
+	}
+	poolName := func(name string) string { return ns.Name + "-" + name }
+
+	// newPool creates a pool labeled for this spec and reports its capacity for class "small".
+	newPool := func(name string, allocatable int64) {
+		p := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{
+			Name: poolName(name), Labels: map[string]string{"test": ns.Name},
+		}}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, p)
+		status := computeac.MachinePool(p.Name).WithStatus(computeac.MachinePoolStatus().WithClasses(
+			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(0)))
+		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())
+	}
+
+	// newInstance creates an instance of class "small" restricted to this spec's
+	// pools, with one interface whose grant is Constrained. A non-empty pool
+	// pre-places the instance; a non-empty grantPool pre-sets the grant's poolRef.
+	newInstance := func(name, pool, grantPool string) *runtimev1alpha1.MachineInstance {
+		grantName := name + ".eth0"
+		na := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: grantName},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{
+				ClassName: "evpn", InstanceName: name, Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			},
+		}
+		if grantPool != "" {
+			na.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: poolName(grantPool)}
+		}
+		Expect(k8sClient.Create(ctx, na)).To(Succeed())
+		constrained := runtimeac.NetworkAttachment(grantName, ns.Name).
+			WithStatus(runtimeac.NetworkAttachmentStatus().WithPhase(runtimev1alpha1.GrantPhaseConstrained))
+		Expect(k8sClient.Status().Apply(ctx, constrained, client.FieldOwner("test-provider"), client.ForceOwnership)).To(Succeed())
+
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef:   runtimev1alpha1.MachineReference{Name: name},
+				Epoch:        1,
+				Role:         runtimev1alpha1.RoleActive,
+				Class:        runtimev1alpha1.InstanceClass{Name: "small"},
+				PoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
+				Interfaces:   []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: grantName}},
+			},
+		}
+		if pool != "" {
+			inst.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: poolName(pool)}
+		}
+		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+		return inst
+	}
+
+	reconcile := func(name string) error {
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key(name)})
+		return err
+	}
+
+	instance := func(name string) *runtimev1alpha1.MachineInstance {
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+		return inst
+	}
+
+	instancePool := func(name string) string {
+		if inst := instance(name); inst.Spec.PoolRef != nil {
+			return inst.Spec.PoolRef.Name
+		}
+		return ""
+	}
+
+	grantPool := func(name string) string {
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, key(name), na)).To(Succeed())
+		if na.Spec.PoolRef != nil {
+			return na.Spec.PoolRef.Name
+		}
+		return ""
+	}
+
+	scheduled := func(name string) *metav1.Condition {
+		return meta.FindStatusCondition(instance(name).Status.Conditions, runtimev1alpha1.ConditionScheduled)
+	}
+
+	BeforeEach(func() {
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "stale-"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, ns)
+		reader = newStaleClient(k8sClient)
+		r = &scheduler.Reconciler{Client: reader}
+	})
+
+	It("keeps a placement and Scheduled=True when the cache has not seen the poolRef yet", func() {
+		newPool("a", 1)
+		inst := newInstance("web", "", "")
+		reader.Freeze(inst)
+
+		Expect(reconcile("web")).To(Succeed())
+		Expect(instancePool("web")).To(Equal(poolName("a")))
+
+		By("reconciling again before the cache shows the placement")
+		Expect(reconcile("web")).To(Succeed())
+		Expect(instancePool("web")).To(Equal(poolName("a")))
+		Expect(grantPool("web.eth0")).To(Equal(poolName("a")))
+		c := scheduled("web")
+		Expect(c).NotTo(BeNil())
+		Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonScheduled))
+
+		By("reconciling once the cache has caught up")
+		reader.Thaw()
+		Expect(reconcile("web")).To(Succeed())
+		c = scheduled("web")
+		Expect(c).NotTo(BeNil())
+		Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonScheduled))
+	})
+
+	It("does not move a placement when the cache has not seen the poolRef yet", func() {
+		newPool("a", 2)
+		newPool("b", 2)
+		inst := newInstance("web", "", "")
+		reader.Freeze(inst)
+
+		Expect(reconcile("web")).To(Succeed())
+		Expect(instancePool("web")).To(Equal(poolName("a")))
+
+		By("reconciling again before the cache shows the placement")
+		Expect(reconcile("web")).To(Succeed())
+		Expect(instancePool("web")).To(Equal(poolName("a")))
+		Expect(grantPool("web.eth0")).To(Equal(poolName("a")))
+	})
+
+	It("repairs a grant placed on a different pool than its instance", func() {
+		newPool("a", 2)
+		newPool("b", 2)
+		newInstance("web", "a", "b")
+
+		Expect(reconcile("web")).To(Succeed())
+		Expect(grantPool("web.eth0")).To(Equal(poolName("a")))
+		Expect(instancePool("web")).To(Equal(poolName("a")))
+		c := scheduled("web")
+		Expect(c).NotTo(BeNil())
+		Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonScheduled))
+	})
+
+	It("does not recreate an instance deleted while the cache still shows it", func() {
+		newPool("a", 1)
+		inst := newInstance("web", "", "")
+		reader.Freeze(inst)
+		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
+
+		Expect(reconcile("web")).To(Succeed())
+		err := k8sClient.Get(ctx, key("web"), &runtimev1alpha1.MachineInstance{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
+	})
+
+	It("does not recreate a grant deleted while the cache still shows it", func() {
+		newPool("a", 1)
+		inst := newInstance("web", "", "")
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.eth0"), na)).To(Succeed())
+		reader.Freeze(inst)
+		reader.Freeze(na)
+		Expect(k8sClient.Delete(ctx, na)).To(Succeed())
+
+		Expect(reconcile("web")).To(Succeed())
+		err := k8sClient.Get(ctx, key("web.eth0"), &runtimev1alpha1.NetworkAttachment{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
+		Expect(instancePool("web")).To(BeEmpty(), "an instance whose grant is gone is not committed")
+	})
+
+	It("does not recreate an instance through its status when it was deleted", func() {
+		// No pool fits, so the reconcile only writes the Unschedulable condition.
+		inst := newInstance("web", "", "")
+		reader.Freeze(inst)
+		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
+
+		Expect(reconcile("web")).To(Succeed())
+		err := k8sClient.Get(ctx, key("web"), &runtimev1alpha1.MachineInstance{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
+	})
+
+	It("does not recreate a placed instance through its status when it was deleted", func() {
+		newPool("a", 1)
+		inst := newInstance("web", "a", "a")
+		reader.Freeze(inst)
+		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
+
+		Expect(reconcile("web")).To(Succeed())
+		err := k8sClient.Get(ctx, key("web"), &runtimev1alpha1.MachineInstance{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
+	})
+})
