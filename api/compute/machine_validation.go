@@ -6,15 +6,19 @@ package compute
 import (
 	"context"
 
+	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
-// derivedNameOverhead is the room reserved for "-e<epoch>-" in the names of
-// runtime objects derived from a Machine: "-e", up to 19 int64 digits, "-".
-const derivedNameOverhead = len("-e") + 19 + len("-")
+// ValidateName implements apiserver-kit's NameValidator. A Machine's name is
+// stored as a label value on its runtime objects, so it must be a DNS-1123
+// label (at most 63 characters).
+func (o *Machine) ValidateName(name string, prefix bool) []string {
+	return apimachineryvalidation.NameIsDNSLabel(name, prefix)
+}
 
 // Validate implements apiserver-kit's Validater (create).
 func (o *Machine) Validate(_ context.Context) field.ErrorList {
@@ -33,7 +37,7 @@ func validateMachine(m *Machine) field.ErrorList {
 	seen := sets.New[string]()
 	for i, iface := range m.Spec.Interfaces {
 		p := spec.Child("interfaces").Index(i)
-		errs = append(errs, validateChildName(m.Name, iface.Name, seen, p.Child("name"))...)
+		errs = append(errs, validateChildName(iface.Name, seen, p.Child("name"))...)
 
 		classPath := p.Child("attachment", "className")
 		if iface.Attachment.ClassName == "" {
@@ -48,7 +52,7 @@ func validateMachine(m *Machine) field.ErrorList {
 	seen = sets.New[string]()
 	for i, vol := range m.Spec.Volumes {
 		p := spec.Child("volumes").Index(i)
-		errs = append(errs, validateChildName(m.Name, vol.Name, seen, p.Child("name"))...)
+		errs = append(errs, validateChildName(vol.Name, seen, p.Child("name"))...)
 
 		switch {
 		case vol.VolumeRef == nil && vol.EmptyDisk == nil:
@@ -64,9 +68,8 @@ func validateMachine(m *Machine) field.ErrorList {
 }
 
 // validateChildName checks an interface or volume name: a DNS-1123 label,
-// unique within its list, that still fits into the derived
-// "<machine>-e<epoch>-<name>" object name.
-func validateChildName(machineName, name string, seen sets.Set[string], p *field.Path) field.ErrorList {
+// unique within its list.
+func validateChildName(name string, seen sets.Set[string], p *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	for _, msg := range validation.IsDNS1123Label(name) {
 		errs = append(errs, field.Invalid(p, name, msg))
@@ -75,8 +78,5 @@ func validateChildName(machineName, name string, seen sets.Set[string], p *field
 		errs = append(errs, field.Duplicate(p, name))
 	}
 	seen.Insert(name)
-	if limit := validation.DNS1123SubdomainMaxLength - len(machineName) - derivedNameOverhead; len(name) > limit {
-		errs = append(errs, field.TooLong(p, name, limit))
-	}
 	return errs
 }

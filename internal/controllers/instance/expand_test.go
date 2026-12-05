@@ -59,11 +59,19 @@ func assertJSON(t *testing.T, got any, want string) {
 
 func TestNames(t *testing.T) {
 	m := testMachine()
-	if got := InstanceName(m, 1); got != "web-0-e1" {
+	if got := InstanceName(m, 1); got != "web-0.e1" {
 		t.Fatalf("InstanceName = %q", got)
 	}
-	if got := GrantName(m, 3, "eth0"); got != "web-0-e3-eth0" {
+	if got := GrantName(m, 3, "eth0"); got != "web-0.e3.eth0" {
 		t.Fatalf("GrantName = %q", got)
+	}
+}
+
+func TestGrantNamesAreUnambiguous(t *testing.T) {
+	a := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "a"}}
+	ae1 := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "a-e1"}}
+	if GrantName(a, 1, "e1-x") == GrantName(ae1, 1, "x") {
+		t.Fatalf("grant names collide: %q", GrantName(a, 1, "e1-x"))
 	}
 }
 
@@ -72,7 +80,7 @@ func TestExpandInstance(t *testing.T) {
 		"kind": "MachineInstance",
 		"apiVersion": "runtime.ectobase.dev/v1alpha1",
 		"metadata": {
-			"name": "web-0-e2",
+			"name": "web-0.e2",
 			"namespace": "tenant-a",
 			"labels": {
 				"runtime.ectobase.dev/machine-uid": "m-uid",
@@ -93,11 +101,11 @@ func TestExpandInstance(t *testing.T) {
 			"epoch": 2,
 			"role": "Active",
 			"interfaces": [
-				{"name": "eth0", "attachmentName": "web-0-e2-eth0"},
-				{"name": "eth1", "attachmentName": "web-0-e2-eth1"}
+				{"name": "eth0", "attachmentName": "web-0.e2.eth0"},
+				{"name": "eth1", "attachmentName": "web-0.e2.eth1"}
 			],
 			"volumes": [
-				{"name": "root", "attachmentName": "web-0-e2-root"},
+				{"name": "root", "attachmentName": "web-0.e2.root"},
 				{"name": "scratch", "emptyDisk": {"size": "10Gi"}}
 			]
 		}
@@ -113,7 +121,7 @@ func TestExpandGrants(t *testing.T) {
 	owner := `[{
 		"apiVersion": "runtime.ectobase.dev/v1alpha1",
 		"kind": "MachineInstance",
-		"name": "web-0-e2",
+		"name": "web-0.e2",
 		"uid": "i-uid",
 		"controller": true,
 		"blockOwnerDeletion": true
@@ -123,7 +131,7 @@ func TestExpandGrants(t *testing.T) {
 		"kind": "NetworkAttachment",
 		"apiVersion": "runtime.ectobase.dev/v1alpha1",
 		"metadata": {
-			"name": "web-0-e2-eth0",
+			"name": "web-0.e2.eth0",
 			"namespace": "tenant-a",
 			"labels": {
 				"runtime.ectobase.dev/machine-uid": "m-uid",
@@ -135,7 +143,7 @@ func TestExpandGrants(t *testing.T) {
 		},
 		"spec": {
 			"className": "evpn",
-			"instanceName": "web-0-e2",
+			"instanceName": "web-0.e2",
 			"interface": "eth0",
 			"backendRef": {"apiGroup": "evpn.ectobase.dev", "kind": "FabricNIC", "name": "web-0-eth0"},
 			"epoch": 2,
@@ -145,7 +153,7 @@ func TestExpandGrants(t *testing.T) {
 
 	assertJSON(t, nets[1].Spec, `{
 		"className": "evpn",
-		"instanceName": "web-0-e2",
+		"instanceName": "web-0.e2",
 		"interface": "eth1",
 		"parameters": {"vni": 42},
 		"epoch": 2,
@@ -156,7 +164,7 @@ func TestExpandGrants(t *testing.T) {
 		"kind": "VolumeAttachment",
 		"apiVersion": "runtime.ectobase.dev/v1alpha1",
 		"metadata": {
-			"name": "web-0-e2-root",
+			"name": "web-0.e2.root",
 			"namespace": "tenant-a",
 			"labels": {
 				"runtime.ectobase.dev/machine-uid": "m-uid",
@@ -167,7 +175,7 @@ func TestExpandGrants(t *testing.T) {
 		},
 		"spec": {
 			"volumeRef": {"name": "web-0-root"},
-			"instanceName": "web-0-e2",
+			"instanceName": "web-0.e2",
 			"volume": "root",
 			"epoch": 2,
 			"mode": "Active"

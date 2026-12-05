@@ -4,6 +4,8 @@
 package main_test
 
 import (
+	"strings"
+
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -64,6 +66,14 @@ var _ = Describe("Machine", func() {
 			{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}},
 			{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}},
 		}
+		err := k8sClient.Create(ctx, m)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
+	})
+
+	It("rejects a Machine whose name is not a DNS label", func() {
+		m := &computev1alpha1.Machine{}
+		m.Namespace = ns.Name
+		m.Name = strings.Repeat("a", 70)
 		err := k8sClient.Create(ctx, m)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
 	})

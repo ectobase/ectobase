@@ -7,7 +7,9 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -22,6 +24,10 @@ import (
 
 // FieldManager is the server-side-apply field manager of the instance controller.
 const FieldManager = "ectobase-instance-controller"
+
+// foreignRetry is how long to wait before re-checking an object that still
+// belongs to another Machine incarnation.
+const foreignRetry = 5 * time.Second
 
 // Reconciler expands a Machine into its MachineInstance and grants for the
 // current epoch. It writes only the fields it owns, so fields written by
@@ -45,6 +51,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		epoch = 1
 	}
 
+	instName := InstanceName(m, epoch)
+	if foreign, err := r.belongsToOther(ctx, &runtimev1alpha1.MachineInstance{}, client.ObjectKey{Namespace: m.Namespace, Name: instName}, m.UID); err != nil {
+		return ctrl.Result{}, err
+	} else if foreign {
+		ctrl.LoggerFrom(ctx).Info("instance belongs to an earlier incarnation of this Machine; waiting for its removal", "instance", instName)
+		return ctrl.Result{RequeueAfter: foreignRetry}, nil
+	}
+
 	inst := ExpandInstance(m, epoch)
 	if err := r.Apply(ctx, inst, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return ctrl.Result{}, fmt.Errorf("applying machine instance: %w", err)
@@ -54,12 +68,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	nets, vols := ExpandGrants(m, epoch, *inst.UID)
 	keepNets, keepVols := sets.New[string](), sets.New[string]()
 	for _, na := range nets {
+		if foreign, err := r.belongsToOther(ctx, &runtimev1alpha1.NetworkAttachment{}, client.ObjectKey{Namespace: m.Namespace, Name: *na.Name}, m.UID); err != nil {
+			return ctrl.Result{}, err
+		} else if foreign {
+			ctrl.LoggerFrom(ctx).Info("instance belongs to an earlier incarnation of this Machine; waiting for its removal", "instance", *na.Name)
+			return ctrl.Result{RequeueAfter: foreignRetry}, nil
+		}
 		if err := r.Apply(ctx, na, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 			return ctrl.Result{}, fmt.Errorf("applying network attachment %s: %w", *na.Name, err)
 		}
 		keepNets.Insert(*na.Name)
 	}
 	for _, va := range vols {
+		if foreign, err := r.belongsToOther(ctx, &runtimev1alpha1.VolumeAttachment{}, client.ObjectKey{Namespace: m.Namespace, Name: *va.Name}, m.UID); err != nil {
+			return ctrl.Result{}, err
+		} else if foreign {
+			ctrl.LoggerFrom(ctx).Info("instance belongs to an earlier incarnation of this Machine; waiting for its removal", "instance", *va.Name)
+			return ctrl.Result{RequeueAfter: foreignRetry}, nil
+		}
 		if err := r.Apply(ctx, va, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 			return ctrl.Result{}, fmt.Errorf("applying volume attachment %s: %w", *va.Name, err)
 		}
@@ -74,13 +100,30 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// Only the first epoch is set here; later epochs belong to the
 		// lifecycle controller.
 		status := computeac.Machine(m.Name, m.Namespace).
+			WithResourceVersion(m.ResourceVersion).
 			WithStatus(computeac.MachineStatus().WithEpoch(epoch))
 		if err := r.Status().Apply(ctx, status, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+			if apierrors.IsConflict(err) {
+				// Stale read of the Machine; retry quietly once the cache
+				// catches up rather than clobbering a newer epoch.
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
 			return ctrl.Result{}, fmt.Errorf("applying machine status: %w", err)
 		}
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// belongsToOther reports whether an object named key exists and carries a
+// different machine UID — i.e. it belongs to an earlier incarnation of this
+// Machine that garbage collection has not removed yet. Such objects must not
+// be force-applied, which would silently adopt them.
+func (r *Reconciler) belongsToOther(ctx context.Context, obj client.Object, key client.ObjectKey, uid types.UID) (bool, error) {
+	if err := r.Get(ctx, key, obj); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return obj.GetLabels()[runtimev1alpha1.LabelMachineUID] != string(uid), nil
 }
 
 // prune deletes this epoch's grants that are no longer desired. Grants of
@@ -97,7 +140,8 @@ func (r *Reconciler) prune(ctx context.Context, m *computev1alpha1.Machine, epoc
 	}
 	for i := range nets.Items {
 		if na := &nets.Items[i]; !keepNets.Has(na.Name) {
-			if err := r.Delete(ctx, na); client.IgnoreNotFound(err) != nil {
+			err := r.Delete(ctx, na, client.Preconditions{UID: &na.UID})
+			if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 				return fmt.Errorf("pruning network attachment %s: %w", na.Name, err)
 			}
 		}
@@ -109,7 +153,8 @@ func (r *Reconciler) prune(ctx context.Context, m *computev1alpha1.Machine, epoc
 	}
 	for i := range vols.Items {
 		if va := &vols.Items[i]; !keepVols.Has(va.Name) {
-			if err := r.Delete(ctx, va); client.IgnoreNotFound(err) != nil {
+			err := r.Delete(ctx, va, client.Preconditions{UID: &va.UID})
+			if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 				return fmt.Errorf("pruning volume attachment %s: %w", va.Name, err)
 			}
 		}

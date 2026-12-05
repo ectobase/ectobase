@@ -17,15 +17,19 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 )
 
-// InstanceName is the deterministic name of a Machine's MachineInstance at an epoch.
+// InstanceName is the deterministic name of a Machine's MachineInstance at an
+// epoch: "<machine>.e<epoch>". Machine names are DNS labels (no dots), so
+// this is unambiguous: the last ".e<digits>" segment is always the epoch
+// marker, never part of the Machine name.
 func InstanceName(m *computev1alpha1.Machine, epoch int64) string {
-	return fmt.Sprintf("%s-e%d", m.Name, epoch)
+	return fmt.Sprintf("%s.e%d", m.Name, epoch)
 }
 
 // GrantName is the deterministic name of the grant for one of a Machine's
-// interfaces or volumes at an epoch.
+// interfaces or volumes at an epoch: "<machine>.e<epoch>.<child>". Machine
+// and child names are both DNS labels (no dots), so this is unambiguous.
 func GrantName(m *computev1alpha1.Machine, epoch int64, child string) string {
-	return fmt.Sprintf("%s-e%d-%s", m.Name, epoch, child)
+	return fmt.Sprintf("%s.e%d.%s", m.Name, epoch, child)
 }
 
 // Labels returns the labels shared by every runtime object of a Machine at an epoch.

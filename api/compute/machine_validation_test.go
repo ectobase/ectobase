@@ -74,11 +74,6 @@ func TestValidateMachine(t *testing.T) {
 			wantErr: "spec.volumes[0].volumeRef.name: Required value",
 		},
 		{
-			name:    "derived object name too long",
-			mutate:  func(m *Machine) { m.Name = strings.Repeat("a", 230) },
-			wantErr: "spec.interfaces[0].name: Too long",
-		},
-		{
 			name:   "interface and volume may share a name",
 			mutate: func(m *Machine) { m.Spec.Volumes[0].Name = "eth0" },
 		},
@@ -103,5 +98,24 @@ func TestValidateMachine(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestValidateMachineName(t *testing.T) {
+	m := &Machine{}
+	for _, tc := range []struct {
+		name   string
+		prefix bool
+		valid  bool
+	}{
+		{name: strings.Repeat("a", 63), valid: true},
+		{name: strings.Repeat("a", 64), valid: false},
+		{name: "web.0", valid: false},
+		{name: "web-", prefix: true, valid: true},
+	} {
+		errs := m.ValidateName(tc.name, tc.prefix)
+		if (len(errs) == 0) != tc.valid {
+			t.Errorf("ValidateName(%q, prefix=%v) = %v, want valid=%v", tc.name, tc.prefix, errs, tc.valid)
+		}
 	}
 }
