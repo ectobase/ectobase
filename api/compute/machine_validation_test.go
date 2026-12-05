@@ -75,6 +75,19 @@ func TestValidateMachine(t *testing.T) {
 			wantErr: "spec.volumes[0].volumeRef.name: Required value",
 		},
 		{
+			name: "two volumes naming one Volume",
+			mutate: func(m *Machine) {
+				m.Spec.Volumes = append(m.Spec.Volumes, MachineVolume{Name: "again", VolumeRef: &LocalObjectReference{Name: "web-0-root"}})
+			},
+			wantErr: "spec.volumes[2].volumeRef.name: Duplicate value",
+		},
+		{
+			name: "volumes naming different Volumes",
+			mutate: func(m *Machine) {
+				m.Spec.Volumes = append(m.Spec.Volumes, MachineVolume{Name: "data", VolumeRef: &LocalObjectReference{Name: "web-0-data"}})
+			},
+		},
+		{
 			name:   "interface and volume may share a name",
 			mutate: func(m *Machine) { m.Spec.Volumes[0].Name = "eth0" },
 		},

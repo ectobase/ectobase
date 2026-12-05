@@ -57,7 +57,9 @@ func validateMachine(m *Machine) field.ErrorList {
 		}
 	}
 
-	seen = sets.New[string]()
+	// A Volume may be named once: each volumeRef gets its own attachment, and
+	// two of one Volume would be two writers within one Machine.
+	seen, refs := sets.New[string](), sets.New[string]()
 	for i, vol := range m.Spec.Volumes {
 		p := spec.Child("volumes").Index(i)
 		errs = append(errs, validateChildName(vol.Name, seen, p.Child("name"))...)
@@ -69,6 +71,10 @@ func validateMachine(m *Machine) field.ErrorList {
 			errs = append(errs, field.Forbidden(p, "volumeRef and emptyDisk are mutually exclusive"))
 		case vol.VolumeRef != nil && vol.VolumeRef.Name == "":
 			errs = append(errs, field.Required(p.Child("volumeRef", "name"), ""))
+		case vol.VolumeRef != nil && refs.Has(vol.VolumeRef.Name):
+			errs = append(errs, field.Duplicate(p.Child("volumeRef", "name"), vol.VolumeRef.Name))
+		case vol.VolumeRef != nil:
+			refs.Insert(vol.VolumeRef.Name)
 		}
 	}
 

@@ -74,6 +74,27 @@ var _ = Describe("Machine", func() {
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
 	})
 
+	It("rejects a Machine naming one Volume twice, on create and on update", func() {
+		m := &computev1alpha1.Machine{}
+		m.Namespace = ns.Name
+		m.GenerateName = "twice-"
+		m.Spec.MachineClassRef = computev1alpha1.LocalObjectReference{Name: "small"}
+		m.Spec.Volumes = []computev1alpha1.MachineVolume{
+			{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "data"}},
+			{Name: "again", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "data"}},
+		}
+		err := k8sClient.Create(ctx, m)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
+
+		m.Spec.Volumes = m.Spec.Volumes[:1]
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		m.Spec.Volumes = append(m.Spec.Volumes, computev1alpha1.MachineVolume{
+			Name: "again", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "data"},
+		})
+		err = k8sClient.Update(ctx, m)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
+	})
+
 	It("rejects a Machine whose name is not a DNS label", func() {
 		m := &computev1alpha1.Machine{}
 		m.Namespace = ns.Name
