@@ -17,6 +17,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
 
 // FieldManager is the server-side-apply field manager of every volumepoollet.
@@ -70,6 +71,18 @@ func New(opts Options) (*VolumePoollet, error) {
 		eps:    eps,
 	}).SetupWithManager(mgr, kick); err != nil {
 		return nil, fmt.Errorf("setting up the pool reporter: %w", err)
+	}
+	backend := volumeruntimev1alpha1.NewVolumeRuntimeClient(opts.VolumeRuntime)
+	if err := (&volumeReconciler{
+		Client:      mgr.GetClient(),
+		reader:      mgr.GetAPIReader(),
+		pool:        opts.Pool,
+		resync:      opts.ResyncInterval,
+		callTimeout: opts.CallTimeout,
+		eps:         eps,
+		volumes:     backend,
+	}).SetupWithManager(mgr); err != nil {
+		return nil, fmt.Errorf("setting up the volume reconciler: %w", err)
 	}
 	return &VolumePoollet{mgr: mgr}, nil
 }

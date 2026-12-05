@@ -1,0 +1,192 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package volumepoollet
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+
+	"google.golang.org/grpc"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+)
+
+const testPool = "vp"
+
+// placedVolume is a 10Gi Volume of class standard, placed on testPool, with
+// no finalizer yet.
+func placedVolume() *storagev1alpha1.Volume {
+	return &storagev1alpha1.Volume{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "data", UID: "v-uid", Generation: 1, Labels: map[string]string{
+			storagev1alpha1.LabelVolumePool: testPool,
+		}},
+		Spec: storagev1alpha1.VolumeSpec{
+			VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"},
+			Size:           resource.MustParse("10Gi"),
+		},
+		Status: storagev1alpha1.VolumeStatus{VolumePoolRef: &storagev1alpha1.LocalObjectReference{Name: testPool}},
+	}
+}
+
+func standardClass() *storagev1alpha1.VolumeClass {
+	return &storagev1alpha1.VolumeClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "standard"},
+		Spec:       storagev1alpha1.VolumeClassSpec{Provisioner: "fake", AllowExpansion: true},
+	}
+}
+
+// countingConn is a client connection that counts the calls of each method.
+type countingConn struct {
+	grpc.ClientConnInterface
+
+	mu      sync.Mutex
+	methods []string
+}
+
+func (c *countingConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	c.mu.Lock()
+	c.methods = append(c.methods, method)
+	c.mu.Unlock()
+	return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+}
+
+func (c *countingConn) count(method string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, m := range c.methods {
+		if m == method {
+			n++
+		}
+	}
+	return n
+}
+
+// harness is the volumepoollet's reconcilers on a fake client and a fake
+// backend. Applies never reach the fake client: applyErr decides each
+// apply's answer.
+type harness struct {
+	volumes *volumeReconciler
+	backend *fake.VolumeRuntime
+	calls   *countingConn
+
+	mu       sync.Mutex
+	applyErr func(obj runtime.ApplyConfiguration) error
+}
+
+func newHarness(t *testing.T, objs ...client.Object) *harness {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{storagev1alpha1.AddToScheme, runtimev1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := &harness{backend: fake.NewVolumeRuntime()}
+	apply := func(obj runtime.ApplyConfiguration) error {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.applyErr != nil {
+			return h.applyErr(obj)
+		}
+		return nil
+	}
+	c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+		WithStatusSubresource(&storagev1alpha1.Volume{}, &runtimev1alpha1.VolumeAttachment{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+				return apply(obj)
+			},
+			SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
+				return apply(obj)
+			},
+		}).Build()
+	eps := &endpoints{}
+	eps.set(true)
+	h.calls = &countingConn{ClientConnInterface: fake.Serve(t, h.backend.Register)}
+	backend := volumeruntimev1alpha1.NewVolumeRuntimeClient(h.calls)
+	h.volumes = &volumeReconciler{
+		Client: c, reader: c, pool: testPool, resync: DefaultResyncInterval, callTimeout: DefaultCallTimeout,
+		eps: eps, volumes: backend,
+	}
+	return h
+}
+
+// gone answers every apply as the apiserver answers one guarded by the UID
+// of an object that was deleted.
+func gone(runtime.ApplyConfiguration) error {
+	return apierrors.NewConflict(schema.GroupResource{Group: storagev1alpha1.GroupName, Resource: "volumes"}, "data",
+		errors.New("uid mismatch: no existing object was found"))
+}
+
+func TestVolumeGoneBeforeItsFinalizerCreatesNothing(t *testing.T) {
+	h := newHarness(t, placedVolume(), standardClass())
+	h.applyErr = gone
+
+	if _, err := h.volumes.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "data"}}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_CreateVolume_FullMethodName); n != 0 {
+		t.Fatalf("%d CreateVolume calls, want none: nothing would delete the volume", n)
+	}
+	if ids := h.backend.VolumeIDs(); len(ids) != 0 {
+		t.Fatalf("the backend holds %v", ids)
+	}
+}
+
+func TestVolumeHeldUntilItsGenerationChanges(t *testing.T) {
+	// failed is the Volume after an Invalid CreateVolume at generation 1.
+	failed := placedVolume()
+	failed.Finalizers = []string{storagev1alpha1.FinalizerVolumePoollet}
+	failed.Status.Phase = storagev1alpha1.VolumePhaseFailed
+	failed.Status.Conditions = []metav1.Condition{{
+		Type: storagev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: storagev1alpha1.ReasonInvalid, ObservedGeneration: 1,
+	}}
+	req := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "data"}}
+
+	h := newHarness(t, failed, standardClass())
+	if _, err := h.volumes.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_CreateVolume_FullMethodName); n != 0 {
+		t.Fatalf("%d CreateVolume calls for a Volume held at its generation", n)
+	}
+
+	changed := failed.DeepCopy()
+	changed.Generation = 2
+	h = newHarness(t, changed, standardClass())
+	if _, err := h.volumes.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if ids := h.backend.VolumeIDs(); len(ids) != 1 || ids[0] != "v-uid" {
+		t.Fatalf("the backend holds %v, want the Volume created once its spec changed", ids)
+	}
+}
+
+func TestVolumeWaitsForItsEndpoint(t *testing.T) {
+	h := newHarness(t, placedVolume(), standardClass())
+	h.volumes.eps.set(false)
+
+	res, err := h.volumes.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "data"}})
+	if err != nil || res.RequeueAfter != endpointsRetry {
+		t.Fatalf("Reconcile = %+v, %v; want a requeue after %v", res, err, endpointsRetry)
+	}
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_CreateVolume_FullMethodName); n != 0 {
+		t.Fatalf("%d CreateVolume calls while the endpoint is not ready", n)
+	}
+}

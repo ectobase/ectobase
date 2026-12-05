@@ -1,0 +1,222 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package volumepoollet
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/poollet"
+)
+
+// volumeReconciler provisions, expands and deletes the Volumes placed on its
+// pool, through the backend's VolumeRuntime.
+type volumeReconciler struct {
+	client.Client
+	// reader reads past the cache: a Volume's attachments are checked live
+	// before it is deleted.
+	reader      client.Reader
+	pool        string
+	resync      time.Duration
+	callTimeout time.Duration
+	eps         *endpoints
+	volumes     volumeruntimev1alpha1.VolumeRuntimeClient
+}
+
+func (r *volumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	vol := &storagev1alpha1.Volume{}
+	if err := r.Get(ctx, req.NamespacedName, vol); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	// The cache holds the Volumes labelled with this pool; the volume
+	// scheduler's status.volumePoolRef is the placement itself.
+	if ref := vol.Status.VolumePoolRef; ref == nil || ref.Name != r.pool {
+		return ctrl.Result{}, nil
+	}
+	if !r.eps.Ready() {
+		// Nothing is reconciled while the endpoint fails its check.
+		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
+	}
+	if !vol.DeletionTimestamp.IsZero() {
+		if !controllerutil.ContainsFinalizer(vol, storagev1alpha1.FinalizerVolumePoollet) {
+			return ctrl.Result{}, nil
+		}
+		return r.delete(ctx, vol)
+	}
+	if HeldVolume(vol) {
+		return ctrl.Result{}, nil
+	}
+	if err := setFinalizer(ctx, r.Client, vol, true); err != nil {
+		return ctrl.Result{}, ignoreErrGone(err)
+	}
+
+	class := &storagev1alpha1.VolumeClass{}
+	if err := r.Get(ctx, client.ObjectKey{Name: vol.Spec.VolumeClassRef.Name}, class); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
+		}
+		// The class may be created again: look again after the resync interval.
+		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, CurrentPhase(vol), CurrentCapacity(vol), vol.Status.Handle,
+			notReady(storagev1alpha1.ReasonClassNotFound, fmt.Sprintf("VolumeClass %s does not exist", vol.Spec.VolumeClassRef.Name)))
+	}
+
+	switch {
+	case vol.Status.Phase != storagev1alpha1.VolumePhaseAvailable:
+		return r.provision(ctx, vol, class)
+	case NeedsExpansion(vol):
+		return r.expand(ctx, vol, class)
+	default:
+		// The ERI has no watch: look again after the resync interval.
+		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseAvailable, CurrentCapacity(vol), vol.Status.Handle, available())
+	}
+}
+
+// provision creates vol on the backend: phase Provisioning, then
+// CreateVolume, then Available with the handle and capacity the backend
+// returns. CreateVolume is idempotent, so a reconcile after a failure, or
+// after a restart, repeats it.
+func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.Volume, class *storagev1alpha1.VolumeClass) (ctrl.Result, error) {
+	create, err := CreateVolumeRequest(vol, class)
+	if err != nil {
+		return r.fail(ctx, vol, err)
+	}
+	if err := r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseProvisioning, CurrentCapacity(vol), vol.Status.Handle,
+		notReady(storagev1alpha1.ReasonProvisioning, "the volume is being created")); err != nil {
+		return ctrl.Result{}, err
+	}
+	created, err := eriCall(ctx, r.callTimeout, r.volumes.CreateVolume, create)
+	if err != nil {
+		return r.fail(ctx, vol, fmt.Errorf("creating volume: %w", err))
+	}
+	info := created.GetVolume()
+	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseAvailable, Capacity(info), info.GetVolumeId(), available())
+}
+
+// expand grows an Available vol to its spec.size, when its class allows it.
+// A class that does not is Invalid, held until vol's generation changes; vol
+// stays Available at its old size.
+func (r *volumeReconciler) expand(ctx context.Context, vol *storagev1alpha1.Volume, class *storagev1alpha1.VolumeClass) (ctrl.Result, error) {
+	if !class.Spec.AllowExpansion {
+		return ctrl.Result{}, r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseAvailable, CurrentCapacity(vol), vol.Status.Handle,
+			notReady(storagev1alpha1.ReasonInvalid, fmt.Sprintf("VolumeClass %s does not allow expansion", class.Name)))
+	}
+	expand, err := ExpandVolumeRequest(vol)
+	if err != nil {
+		return r.fail(ctx, vol, err)
+	}
+	expanded, err := eriCall(ctx, r.callTimeout, r.volumes.ExpandVolume, expand)
+	if err != nil {
+		return r.fail(ctx, vol, fmt.Errorf("expanding volume: %w", err))
+	}
+	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseAvailable, Capacity(expanded.GetVolume()), vol.Status.Handle, available())
+}
+
+// fail reacts to a failed volume call as its outcome says (spec §6):
+//   - transient: requeue with backoff, conditions unchanged
+//   - Conflict: Ready=False/Conflict, retried after the resync interval
+//   - Invalid: Ready=False/Invalid, held until the generation changes, with
+//     phase Failed, unless the Volume was Available (see FailedPhase)
+func (r *volumeReconciler) fail(ctx context.Context, vol *storagev1alpha1.Volume, err error) (ctrl.Result, error) {
+	outcome := poollet.Classify(err)
+	reason := VolumeReason(outcome)
+	if reason == "" {
+		return ctrl.Result{}, err
+	}
+	phase := CurrentPhase(vol)
+	var result ctrl.Result
+	if outcome == poollet.Invalid {
+		phase = FailedPhase(phase)
+	} else {
+		result.RequeueAfter = r.resync
+	}
+	return result, r.setStatus(ctx, vol, phase, CurrentCapacity(vol), vol.Status.Handle, notReady(reason, err.Error()))
+}
+
+// delete deletes vol on the backend once no VolumeAttachment of it is left,
+// read past the cache, then drops the finalizer. ERI NotFound counts as
+// done; IN_USE is retried after the resync interval.
+func (r *volumeReconciler) delete(ctx context.Context, vol *storagev1alpha1.Volume) (ctrl.Result, error) {
+	attached := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.reader.List(ctx, attached, client.InNamespace(vol.Namespace),
+		client.MatchingLabels{storagev1alpha1.LabelVolumeUID: string(vol.UID)}); err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing the attachments of volume %s: %w", vol.Name, err)
+	}
+	if n := len(attached.Items); n > 0 {
+		ctrl.LoggerFrom(ctx).Info("waiting for the volume's attachments to go before deleting it", "attachments", n)
+		return ctrl.Result{RequeueAfter: r.resync}, nil
+	}
+	del, err := DeleteVolumeRequest(vol)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if _, err := eriCall(ctx, r.callTimeout, r.volumes.DeleteVolume, del); ignoreERINotFound(err) != nil {
+		if InUse(err) {
+			return ctrl.Result{RequeueAfter: r.resync}, nil
+		}
+		return ctrl.Result{}, fmt.Errorf("deleting volume: %w", err)
+	}
+	return ctrl.Result{}, setFinalizer(ctx, r.Client, vol, false)
+}
+
+// setStatus applies the status the volumepoollet owns (see VolumeStatus),
+// and records what it wrote on vol.
+func (r *volumeReconciler) setStatus(ctx context.Context, vol *storagev1alpha1.Volume, phase storagev1alpha1.VolumePhase, capacity resource.Quantity, handle string, ready metav1.Condition) error {
+	obj := VolumeStatus(vol, phase, capacity, handle, ready, metav1.Now())
+	if obj == nil {
+		return nil
+	}
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return ignoreGone(fmt.Errorf("writing volume status: %w", err))
+	}
+	vol.Status.Phase, vol.Status.Handle, vol.Status.Capacity = phase, handle, &capacity
+	return nil
+}
+
+// SetupWithManager registers the reconciler. A VolumeAttachment maps to its
+// Volume, so a Volume waiting to be deleted goes as soon as its last
+// attachment does. A VolumeClass maps to its Volumes, so a class created
+// late takes effect. A Volume held Invalid because its class did not allow
+// it to grow stays held until its generation changes (see HeldVolume).
+func (r *volumeReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	grantToVolume := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+		va, ok := obj.(*runtimev1alpha1.VolumeAttachment)
+		if !ok || va.Spec.VolumeRef.Name == "" {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: va.Namespace, Name: va.Spec.VolumeRef.Name}}}
+	})
+	classToVolumes := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		vols := &storagev1alpha1.VolumeList{}
+		if err := r.List(ctx, vols); err != nil {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for i := range vols.Items {
+			if vols.Items[i].Spec.VolumeClassRef.Name == obj.GetName() {
+				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&vols.Items[i])})
+			}
+		}
+		return reqs
+	})
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("volumepoollet-volume").
+		For(&storagev1alpha1.Volume{}).
+		Watches(&runtimev1alpha1.VolumeAttachment{}, grantToVolume).
+		Watches(&storagev1alpha1.VolumeClass{}, classToVolumes).
+		Complete(r)
+}

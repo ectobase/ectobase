@@ -1,0 +1,164 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package volumepoollet_test
+
+import (
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+const (
+	createVolume = volumeruntimev1alpha1.VolumeRuntime_CreateVolume_FullMethodName
+	expandVolume = volumeruntimev1alpha1.VolumeRuntime_ExpandVolume_FullMethodName
+	deleteVolume = volumeruntimev1alpha1.VolumeRuntime_DeleteVolume_FullMethodName
+)
+
+var _ = Describe("volume reconciler", func() {
+	// expectAvailable waits until vol is Available at capacity, with Ready=True current.
+	expectAvailable := func(vol *storagev1alpha1.Volume, capacity string) {
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, vol).Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+			g.Expect(vol.Status.Capacity).NotTo(BeNil())
+			g.Expect(vol.Status.Capacity.Cmp(resource.MustParse(capacity))).To(BeZero())
+		}).Should(Succeed())
+	}
+
+	grow := func(vol *storagev1alpha1.Volume, size string) {
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+			vol.Spec.Size = resource.MustParse(size)
+			g.Expect(central.Update(ctx, vol)).To(Succeed())
+		}).Should(Succeed())
+	}
+
+	It("provisions a placed Volume and reports it Available", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+
+		expectAvailable(vol, "10Gi")
+		Expect(vol.Finalizers).To(ContainElement(storagev1alpha1.FinalizerVolumePoollet))
+		Expect(vol.Status.Handle).To(Equal(string(vol.UID)), "the handle is the backend's volume_id: the Volume's UID")
+		Expect(vol.Status.VolumePoolRef).NotTo(BeNil(), "the volume scheduler's field survives the volumepoollet's writes")
+		Expect(b.volumes.VolumeIDs()).To(Equal([]string{string(vol.UID)}))
+	})
+
+	It("leaves alone a Volume labelled with its pool but placed on another", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := newVolume(ns, "data", b.class, "10Gi", "elsewhere")
+		relabelled := vol.DeepCopy()
+		relabelled.Labels[storagev1alpha1.LabelVolumePool] = b.pool
+		Expect(central.Patch(ctx, relabelled, client.MergeFrom(vol))).To(Succeed())
+
+		Consistently(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+			g.Expect(vol.Finalizers).To(BeEmpty())
+			g.Expect(vol.Status.Phase).To(BeEmpty())
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		Expect(b.calls.count(createVolume)).To(BeZero())
+	})
+
+	It("expands a grown Volume", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+		expectAvailable(vol, "10Gi")
+
+		grow(vol, "20Gi")
+		expectAvailable(vol, "20Gi")
+		Expect(b.calls.count(expandVolume)).To(BeNumerically(">=", 1))
+	})
+
+	It("refuses to grow a Volume whose class does not allow it, and keeps it Available", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.newClass(b.class+"-fixed", false)
+		b.start()
+		vol := newVolume(ns, "data", b.class+"-fixed", "10Gi", b.pool)
+		expectAvailable(vol, "10Gi")
+
+		grow(vol, "20Gi")
+		Eventually(func(g Gomega) {
+			c := readyOf(g, vol)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(storagev1alpha1.ReasonInvalid))
+			g.Expect(c.Message).To(ContainSubstring("does not allow expansion"))
+			g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+			g.Expect(vol.Status.Capacity.Cmp(resource.MustParse("10Gi"))).To(BeZero())
+		}).Should(Succeed())
+		Expect(b.calls.count(expandVolume)).To(BeZero())
+	})
+
+	It("marks a Volume its backend rejects Failed, and retries it once its spec changes", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.calls.failWith(createVolume, status.Error(codes.InvalidArgument, "no such tier"))
+		b.start()
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+
+		Eventually(func(g Gomega) {
+			c := readyOf(g, vol)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(storagev1alpha1.ReasonInvalid))
+			g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseFailed))
+		}).Should(Succeed())
+		By("letting the backend accept it, and changing the spec, which lifts the hold")
+		b.calls.failWith(createVolume, nil)
+		grow(vol, "20Gi")
+		expectAvailable(vol, "20Gi")
+	})
+
+	It("deletes a Volume on its backend only once no attachment of it is left", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+		expectAvailable(vol, "10Gi")
+		va := newGrant(vol, "web.e1.root", 1, false)
+
+		Expect(central.Delete(ctx, vol)).To(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+			g.Expect(b.volumes.VolumeIDs()).To(ConsistOf(string(vol.UID)))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		Expect(b.calls.count(deleteVolume)).To(BeZero())
+
+		By("deleting the attachment")
+		Expect(central.Delete(ctx, va)).To(Succeed())
+		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(vol), &storagev1alpha1.Volume{}).
+			Should(Satisfy(apierrors.IsNotFound))
+		Expect(b.volumes.VolumeIDs()).To(BeEmpty())
+	})
+
+	It("provisions nothing while the VolumeRuntime fails its check", func() {
+		b := newBackend(func(f *fake.VolumeRuntime) { f.Capabilities = nil })
+		ns := newNamespace()
+		b.start()
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+
+		Consistently(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+			g.Expect(vol.Finalizers).To(BeEmpty())
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		Expect(b.calls.count(createVolume)).To(BeZero())
+	})
+})

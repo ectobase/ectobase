@@ -161,8 +161,6 @@ func newVolume(namespace, name, class, size, pool string) *storagev1alpha1.Volum
 // newGrant creates, as the instance controller would, a VolumeAttachment
 // named name of vol at epoch, labelled with vol's pool and UID. placed sets
 // its poolRef, as the machine scheduler would.
-//
-//nolint:unused // the reconciler specs, which come next, use it; drop this directive then
 func newGrant(vol *storagev1alpha1.Volume, name string, epoch int64, placed bool) *runtimev1alpha1.VolumeAttachment {
 	va := &runtimev1alpha1.VolumeAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: vol.Namespace, Name: name, Labels: map[string]string{
@@ -238,8 +236,6 @@ func (r *recorder) Invoke(ctx context.Context, method string, args, reply any, o
 }
 
 // count is how many calls to method were made.
-//
-//nolint:unused // the reconciler specs, which come next, use it; drop this directive then
 func (r *recorder) count(method string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -253,8 +249,6 @@ func (r *recorder) count(method string) int {
 }
 
 // failWith makes every later call to method fail with err; nil lets them through again.
-//
-//nolint:unused // the reconciler specs, which come next, use it; drop this directive then
 func (r *recorder) failWith(method string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
