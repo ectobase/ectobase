@@ -10,6 +10,8 @@ import "ectobase/eri/core/v1alpha1/core.proto";
 // VolumeNode stages a published volume on a host. Node tier: it never fences.
 service VolumeNode {
   rpc Stage(StageRequest) returns (StageResponse);
+  // Promote switches a MIGRATION_TARGET staging to active.
+  rpc Promote(PromoteRequest) returns (PromoteResponse);
   rpc Unstage(UnstageRequest) returns (UnstageResponse);
 }
 
@@ -28,6 +30,13 @@ message StageResponse {
   // decrypted reports whether the device is already decrypted.
   bool decrypted = 2;
 }
+
+message PromoteRequest {
+  string attachment_id = 1;
+  string volume_id = 2;
+  int64 epoch = 3;
+}
+message PromoteResponse {}
 
 message UnstageRequest {
   string attachment_id = 1;

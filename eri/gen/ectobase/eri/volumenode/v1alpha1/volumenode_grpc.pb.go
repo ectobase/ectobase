@@ -23,6 +23,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	VolumeNode_Stage_FullMethodName   = "/ectobase.eri.volumenode.v1alpha1.VolumeNode/Stage"
+	VolumeNode_Promote_FullMethodName = "/ectobase.eri.volumenode.v1alpha1.VolumeNode/Promote"
 	VolumeNode_Unstage_FullMethodName = "/ectobase.eri.volumenode.v1alpha1.VolumeNode/Unstage"
 )
 
@@ -33,6 +34,8 @@ const (
 // VolumeNode stages a published volume on a host. Node tier: it never fences.
 type VolumeNodeClient interface {
 	Stage(ctx context.Context, in *StageRequest, opts ...grpc.CallOption) (*StageResponse, error)
+	// Promote switches a MIGRATION_TARGET staging to active.
+	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	Unstage(ctx context.Context, in *UnstageRequest, opts ...grpc.CallOption) (*UnstageResponse, error)
 }
 
@@ -48,6 +51,16 @@ func (c *volumeNodeClient) Stage(ctx context.Context, in *StageRequest, opts ...
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(StageResponse)
 	err := c.cc.Invoke(ctx, VolumeNode_Stage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *volumeNodeClient) Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PromoteResponse)
+	err := c.cc.Invoke(ctx, VolumeNode_Promote_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -71,6 +84,8 @@ func (c *volumeNodeClient) Unstage(ctx context.Context, in *UnstageRequest, opts
 // VolumeNode stages a published volume on a host. Node tier: it never fences.
 type VolumeNodeServer interface {
 	Stage(context.Context, *StageRequest) (*StageResponse, error)
+	// Promote switches a MIGRATION_TARGET staging to active.
+	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	Unstage(context.Context, *UnstageRequest) (*UnstageResponse, error)
 	mustEmbedUnimplementedVolumeNodeServer()
 }
@@ -84,6 +99,9 @@ type UnimplementedVolumeNodeServer struct{}
 
 func (UnimplementedVolumeNodeServer) Stage(context.Context, *StageRequest) (*StageResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Stage not implemented")
+}
+func (UnimplementedVolumeNodeServer) Promote(context.Context, *PromoteRequest) (*PromoteResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Promote not implemented")
 }
 func (UnimplementedVolumeNodeServer) Unstage(context.Context, *UnstageRequest) (*UnstageResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Unstage not implemented")
@@ -127,6 +145,24 @@ func _VolumeNode_Stage_Handler(srv interface{}, ctx context.Context, dec func(in
 	return interceptor(ctx, in, info, handler)
 }
 
+func _VolumeNode_Promote_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PromoteRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VolumeNodeServer).Promote(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VolumeNode_Promote_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VolumeNodeServer).Promote(ctx, req.(*PromoteRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _VolumeNode_Unstage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(UnstageRequest)
 	if err := dec(in); err != nil {
@@ -155,6 +191,10 @@ var VolumeNode_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Stage",
 			Handler:    _VolumeNode_Stage_Handler,
+		},
+		{
+			MethodName: "Promote",
+			Handler:    _VolumeNode_Promote_Handler,
 		},
 		{
 			MethodName: "Unstage",

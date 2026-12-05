@@ -117,6 +117,28 @@ func VolumeNode(t *testing.T, dial Dialer) {
 		expectReason(t, err, eristatus.ReasonConflict)
 	})
 
+	t.Run("dual-hold, then Promote, then the old holder is STALE_EPOCH", func(t *testing.T) {
+		c, vol := client(t), unique("vol")
+		src := stageReq(unique("att"), vol, 1, active)
+		dst := stageReq(unique("att"), vol, 2, target)
+		_, err := stage(t, c, src)
+		expectOK(t, err, "Stage active")
+		_, err = stage(t, c, dst)
+		expectOK(t, err, "Stage target")
+		_, err = stage(t, c, src)
+		expectOK(t, err, "re-Stage active during dual-hold")
+		_, err = stage(t, c, dst)
+		expectOK(t, err, "re-Stage target during dual-hold")
+
+		promote := &volumenodev1alpha1.PromoteRequest{AttachmentId: dst.GetAttachmentId(), VolumeId: vol, Epoch: 2}
+		_, err = c.Promote(t.Context(), promote)
+		expectOK(t, err, "Promote")
+		_, err = c.Promote(t.Context(), promote)
+		expectOK(t, err, "repeated Promote (no-op)")
+		_, err = stage(t, c, src)
+		expectReason(t, err, eristatus.ReasonStaleEpoch)
+	})
+
 	t.Run("Unstage always succeeds", func(t *testing.T) {
 		c, vol := client(t), unique("vol")
 		_, err := c.Unstage(t.Context(), &volumenodev1alpha1.UnstageRequest{AttachmentId: unique("att"), VolumeId: unique("vol"), Epoch: 1})

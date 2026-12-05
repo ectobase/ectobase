@@ -85,6 +85,22 @@ func (f *VolumeNode) Stage(_ context.Context, req *volumenodev1alpha1.StageReque
 	return proto.CloneOf(resp), nil
 }
 
+func (f *VolumeNode) Promote(_ context.Context, req *volumenodev1alpha1.PromoteRequest) (*volumenodev1alpha1.PromoteResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.staged[req.GetAttachmentId()]
+	if !ok {
+		return nil, status.Errorf(codes.NotFound, "attachment %s not found", req.GetAttachmentId())
+	}
+	if s.req.GetVolumeId() != req.GetVolumeId() || s.req.GetEpoch() != req.GetEpoch() {
+		return nil, eristatus.Conflict("attachment %s is staged for another volume or epoch", req.GetAttachmentId())
+	}
+	if err := f.tracker.Promote(req.GetVolumeId(), req.GetEpoch()); err != nil {
+		return nil, err
+	}
+	return &volumenodev1alpha1.PromoteResponse{}, nil
+}
+
 func (f *VolumeNode) Unstage(_ context.Context, req *volumenodev1alpha1.UnstageRequest) (*volumenodev1alpha1.UnstageResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

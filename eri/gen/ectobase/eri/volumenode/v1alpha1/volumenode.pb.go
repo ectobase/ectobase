@@ -171,6 +171,102 @@ func (x *StageResponse) GetDecrypted() bool {
 	return false
 }
 
+type PromoteRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AttachmentId  string                 `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	VolumeId      string                 `protobuf:"bytes,2,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
+	Epoch         int64                  `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PromoteRequest) Reset() {
+	*x = PromoteRequest{}
+	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PromoteRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PromoteRequest) ProtoMessage() {}
+
+func (x *PromoteRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PromoteRequest.ProtoReflect.Descriptor instead.
+func (*PromoteRequest) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *PromoteRequest) GetAttachmentId() string {
+	if x != nil {
+		return x.AttachmentId
+	}
+	return ""
+}
+
+func (x *PromoteRequest) GetVolumeId() string {
+	if x != nil {
+		return x.VolumeId
+	}
+	return ""
+}
+
+func (x *PromoteRequest) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+type PromoteResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PromoteResponse) Reset() {
+	*x = PromoteResponse{}
+	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PromoteResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PromoteResponse) ProtoMessage() {}
+
+func (x *PromoteResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PromoteResponse.ProtoReflect.Descriptor instead.
+func (*PromoteResponse) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP(), []int{3}
+}
+
 type UnstageRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	AttachmentId  string                 `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
@@ -182,7 +278,7 @@ type UnstageRequest struct {
 
 func (x *UnstageRequest) Reset() {
 	*x = UnstageRequest{}
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[2]
+	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -194,7 +290,7 @@ func (x *UnstageRequest) String() string {
 func (*UnstageRequest) ProtoMessage() {}
 
 func (x *UnstageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[2]
+	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -207,7 +303,7 @@ func (x *UnstageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnstageRequest.ProtoReflect.Descriptor instead.
 func (*UnstageRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP(), []int{2}
+	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *UnstageRequest) GetAttachmentId() string {
@@ -239,7 +335,7 @@ type UnstageResponse struct {
 
 func (x *UnstageResponse) Reset() {
 	*x = UnstageResponse{}
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[3]
+	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -251,7 +347,7 @@ func (x *UnstageResponse) String() string {
 func (*UnstageResponse) ProtoMessage() {}
 
 func (x *UnstageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[3]
+	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -264,7 +360,7 @@ func (x *UnstageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnstageResponse.ProtoReflect.Descriptor instead.
 func (*UnstageResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP(), []int{3}
+	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP(), []int{5}
 }
 
 var File_ectobase_eri_volumenode_v1alpha1_volumenode_proto protoreflect.FileDescriptor
@@ -287,14 +383,20 @@ const file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDesc = "" +
 	"\rStageResponse\x12@\n" +
 	"\x06device\x18\x01 \x01(\v2(.ectobase.eri.core.v1alpha1.VolumeDeviceR\x06device\x12\x1c\n" +
 	"\tdecrypted\x18\x02 \x01(\bR\tdecrypted\"h\n" +
+	"\x0ePromoteRequest\x12#\n" +
+	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12\x1b\n" +
+	"\tvolume_id\x18\x02 \x01(\tR\bvolumeId\x12\x14\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x11\n" +
+	"\x0fPromoteResponse\"h\n" +
 	"\x0eUnstageRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12\x1b\n" +
 	"\tvolume_id\x18\x02 \x01(\tR\bvolumeId\x12\x14\n" +
 	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x11\n" +
-	"\x0fUnstageResponse2\xe6\x01\n" +
+	"\x0fUnstageResponse2\xd6\x02\n" +
 	"\n" +
 	"VolumeNode\x12h\n" +
 	"\x05Stage\x12..ectobase.eri.volumenode.v1alpha1.StageRequest\x1a/.ectobase.eri.volumenode.v1alpha1.StageResponse\x12n\n" +
+	"\aPromote\x120.ectobase.eri.volumenode.v1alpha1.PromoteRequest\x1a1.ectobase.eri.volumenode.v1alpha1.PromoteResponse\x12n\n" +
 	"\aUnstage\x120.ectobase.eri.volumenode.v1alpha1.UnstageRequest\x1a1.ectobase.eri.volumenode.v1alpha1.UnstageResponseB\xb4\x02\n" +
 	"$com.ectobase.eri.volumenode.v1alpha1B\x0fVolumenodeProtoP\x01ZXgithub.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1;volumenodev1alpha1\xa2\x02\x03EEV\xaa\x02 Ectobase.Eri.Volumenode.V1alpha1\xca\x02 Ectobase\\Eri\\Volumenode\\V1alpha1\xe2\x02,Ectobase\\Eri\\Volumenode\\V1alpha1\\GPBMetadata\xea\x02#Ectobase::Eri::Volumenode::V1alpha1b\x06proto3"
 
@@ -310,28 +412,32 @@ func file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP() []byte
 	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescData
 }
 
-var file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_goTypes = []any{
 	(*StageRequest)(nil),              // 0: ectobase.eri.volumenode.v1alpha1.StageRequest
 	(*StageResponse)(nil),             // 1: ectobase.eri.volumenode.v1alpha1.StageResponse
-	(*UnstageRequest)(nil),            // 2: ectobase.eri.volumenode.v1alpha1.UnstageRequest
-	(*UnstageResponse)(nil),           // 3: ectobase.eri.volumenode.v1alpha1.UnstageResponse
-	(v1alpha1.GrantMode)(0),           // 4: ectobase.eri.core.v1alpha1.GrantMode
-	(*v1alpha1.VolumeConnection)(nil), // 5: ectobase.eri.core.v1alpha1.VolumeConnection
-	(*v1alpha1.AtRestKey)(nil),        // 6: ectobase.eri.core.v1alpha1.AtRestKey
-	(*v1alpha1.VolumeDevice)(nil),     // 7: ectobase.eri.core.v1alpha1.VolumeDevice
+	(*PromoteRequest)(nil),            // 2: ectobase.eri.volumenode.v1alpha1.PromoteRequest
+	(*PromoteResponse)(nil),           // 3: ectobase.eri.volumenode.v1alpha1.PromoteResponse
+	(*UnstageRequest)(nil),            // 4: ectobase.eri.volumenode.v1alpha1.UnstageRequest
+	(*UnstageResponse)(nil),           // 5: ectobase.eri.volumenode.v1alpha1.UnstageResponse
+	(v1alpha1.GrantMode)(0),           // 6: ectobase.eri.core.v1alpha1.GrantMode
+	(*v1alpha1.VolumeConnection)(nil), // 7: ectobase.eri.core.v1alpha1.VolumeConnection
+	(*v1alpha1.AtRestKey)(nil),        // 8: ectobase.eri.core.v1alpha1.AtRestKey
+	(*v1alpha1.VolumeDevice)(nil),     // 9: ectobase.eri.core.v1alpha1.VolumeDevice
 }
 var file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_depIdxs = []int32{
-	4, // 0: ectobase.eri.volumenode.v1alpha1.StageRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
-	5, // 1: ectobase.eri.volumenode.v1alpha1.StageRequest.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
-	6, // 2: ectobase.eri.volumenode.v1alpha1.StageRequest.encryption:type_name -> ectobase.eri.core.v1alpha1.AtRestKey
-	7, // 3: ectobase.eri.volumenode.v1alpha1.StageResponse.device:type_name -> ectobase.eri.core.v1alpha1.VolumeDevice
+	6, // 0: ectobase.eri.volumenode.v1alpha1.StageRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
+	7, // 1: ectobase.eri.volumenode.v1alpha1.StageRequest.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
+	8, // 2: ectobase.eri.volumenode.v1alpha1.StageRequest.encryption:type_name -> ectobase.eri.core.v1alpha1.AtRestKey
+	9, // 3: ectobase.eri.volumenode.v1alpha1.StageResponse.device:type_name -> ectobase.eri.core.v1alpha1.VolumeDevice
 	0, // 4: ectobase.eri.volumenode.v1alpha1.VolumeNode.Stage:input_type -> ectobase.eri.volumenode.v1alpha1.StageRequest
-	2, // 5: ectobase.eri.volumenode.v1alpha1.VolumeNode.Unstage:input_type -> ectobase.eri.volumenode.v1alpha1.UnstageRequest
-	1, // 6: ectobase.eri.volumenode.v1alpha1.VolumeNode.Stage:output_type -> ectobase.eri.volumenode.v1alpha1.StageResponse
-	3, // 7: ectobase.eri.volumenode.v1alpha1.VolumeNode.Unstage:output_type -> ectobase.eri.volumenode.v1alpha1.UnstageResponse
-	6, // [6:8] is the sub-list for method output_type
-	4, // [4:6] is the sub-list for method input_type
+	2, // 5: ectobase.eri.volumenode.v1alpha1.VolumeNode.Promote:input_type -> ectobase.eri.volumenode.v1alpha1.PromoteRequest
+	4, // 6: ectobase.eri.volumenode.v1alpha1.VolumeNode.Unstage:input_type -> ectobase.eri.volumenode.v1alpha1.UnstageRequest
+	1, // 7: ectobase.eri.volumenode.v1alpha1.VolumeNode.Stage:output_type -> ectobase.eri.volumenode.v1alpha1.StageResponse
+	3, // 8: ectobase.eri.volumenode.v1alpha1.VolumeNode.Promote:output_type -> ectobase.eri.volumenode.v1alpha1.PromoteResponse
+	5, // 9: ectobase.eri.volumenode.v1alpha1.VolumeNode.Unstage:output_type -> ectobase.eri.volumenode.v1alpha1.UnstageResponse
+	7, // [7:10] is the sub-list for method output_type
+	4, // [4:7] is the sub-list for method input_type
 	4, // [4:4] is the sub-list for extension type_name
 	4, // [4:4] is the sub-list for extension extendee
 	0, // [0:4] is the sub-list for field type_name
@@ -348,7 +454,7 @@ func file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDesc), len(file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
