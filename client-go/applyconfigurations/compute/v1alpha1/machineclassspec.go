@@ -19,6 +19,9 @@ type MachineClassSpecApplyConfiguration struct {
 	// Recovery is copied into each instance with the resources, and fixed
 	// for that instance. Nil means FenceAndRecover.
 	Recovery *MachineClassRecoveryApplyConfiguration `json:"recovery,omitempty"`
+	// Migration is copied into each instance with the resources. Nil allows
+	// Live and Offline.
+	Migration *MachineClassMigrationApplyConfiguration `json:"migration,omitempty"`
 }
 
 // MachineClassSpecApplyConfiguration constructs a declarative configuration of the MachineClassSpec type for use with
@@ -40,5 +43,13 @@ func (b *MachineClassSpecApplyConfiguration) WithResources(value v1.ResourceList
 // If called multiple times, the Recovery field is set to the value of the last call.
 func (b *MachineClassSpecApplyConfiguration) WithRecovery(value *MachineClassRecoveryApplyConfiguration) *MachineClassSpecApplyConfiguration {
 	b.Recovery = value
+	return b
+}
+
+// WithMigration sets the Migration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Migration field is set to the value of the last call.
+func (b *MachineClassSpecApplyConfiguration) WithMigration(value *MachineClassMigrationApplyConfiguration) *MachineClassSpecApplyConfiguration {
+	b.Migration = value
 	return b
 }

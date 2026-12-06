@@ -83,6 +83,85 @@ const (
 	MachineStateTerminated MachineState = "Terminated"
 )
 
+// MigrationMode is how a Machine moves to another host.
+type MigrationMode string
+
+const (
+	// MigrationModeLive moves the running machine with a live memory transfer.
+	MigrationModeLive MigrationMode = "Live"
+	// MigrationModeOffline stops the machine, fences its epoch and boots the
+	// next one fresh.
+	MigrationModeOffline MigrationMode = "Offline"
+	// MigrationModeAuto, asked for by annotation only, is Live where possible
+	// and Offline otherwise.
+	MigrationModeAuto MigrationMode = "Auto"
+)
+
+// MigrationPhase is how far a migration attempt got.
+type MigrationPhase string
+
+const (
+	// MigrationPhasePreparing: a live target is expanded, placed, granted and
+	// prepared.
+	MigrationPhasePreparing MigrationPhase = "Preparing"
+	// MigrationPhaseMigrating: the source has the target's endpoint and
+	// transfers the machine.
+	MigrationPhaseMigrating MigrationPhase = "Migrating"
+	// MigrationPhaseSwitchingOver: the epoch is advanced (or about to be) to
+	// the target epoch, which is to run.
+	MigrationPhaseSwitchingOver MigrationPhase = "SwitchingOver"
+	// MigrationPhaseRollingBack: a live attempt releases its target; the
+	// source keeps running.
+	MigrationPhaseRollingBack MigrationPhase = "RollingBack"
+	// MigrationPhaseStopping: an offline attempt stops the source, then
+	// fences it.
+	MigrationPhaseStopping MigrationPhase = "Stopping"
+)
+
+// MigrationTrigger is what asked for a migration.
+type MigrationTrigger string
+
+const (
+	// MigrationTriggerManual: the compute.ectobase.dev/migrate annotation.
+	MigrationTriggerManual MigrationTrigger = "Manual"
+	// MigrationTriggerDrain: the source host drains.
+	MigrationTriggerDrain MigrationTrigger = "Drain"
+)
+
+// MachineMigrationStatus is the lifecycle controller's account of a
+// Machine's migration. An attempt is in progress while Phase is set; its
+// fields are cleared when it ends, the others are kept.
+type MachineMigrationStatus struct {
+	// TargetEpoch is the epoch the attempt moves the Machine to: above
+	// status.epoch, and equal to it once the switchover advanced the epoch.
+	TargetEpoch int64
+	Phase       MigrationPhase
+	// Mode is the mode the attempt runs in, chosen when it started.
+	Mode    MigrationMode
+	Trigger MigrationTrigger
+	// TargetPool and TargetHost are the attempt's optional hints.
+	TargetPool string
+	TargetHost string
+	// SourceHost is the host the source epoch ran on when the attempt started.
+	SourceHost string
+	StartTime  *metav1.Time
+	Message    string
+
+	// LastAttemptEpoch is the target epoch of the latest attempt. No later
+	// attempt, and no recovery, takes an epoch at or below it.
+	LastAttemptEpoch int64
+	// SourceEpoch is the epoch LiveAttempts and TargetTimedOut count from.
+	SourceEpoch int64
+	// LiveAttempts counts the live attempts from SourceEpoch that rolled back
+	// with Migrate failing.
+	LiveAttempts int32
+	// TargetTimedOut is set once a live attempt from SourceEpoch rolled back
+	// as no compatible target became Ready in time.
+	TargetTimedOut bool
+	// EndTime is when the latest attempt ended.
+	EndTime *metav1.Time
+}
+
 type MachineStatus struct {
 	// State is the observed lifecycle state.
 	State MachineState
@@ -90,9 +169,13 @@ type MachineStatus struct {
 	Host string
 	// Epoch is the current realization epoch; 0 means not yet expanded.
 	Epoch int64
-	// Conditions holds VolumesReady, written by the instance controller, and
+	// Migration is the lifecycle controller's account of the Machine's
+	// migration; nil until the Machine was first asked to migrate.
+	Migration *MachineMigrationStatus
+	// Conditions holds VolumesReady, written by the instance controller,
 	// Recovery, written by the lifecycle controller while it recovers the
-	// Machine from a lost host or pool or on the recover annotation.
+	// Machine from a lost host or pool or on the recover annotation, and
+	// Migration, written by the lifecycle controller while it migrates it.
 	Conditions []metav1.Condition
 }
 

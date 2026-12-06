@@ -18,6 +18,10 @@ type VolumeClassSpec struct {
 	// AllowExpansion lets the Volumes of the class grow.
 	// +optional
 	AllowExpansion bool `json:"allowExpansion,omitempty"`
+	// LiveMigration says the backend supports dual-hold and Promote, so a
+	// live migration can hold a Volume of the class from two hosts at once.
+	// +optional
+	LiveMigration bool `json:"liveMigration,omitempty"`
 }
 
 // +genclient

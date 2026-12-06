@@ -18,9 +18,13 @@ type MachineStatusApplyConfiguration struct {
 	Host *string `json:"host,omitempty"`
 	// Epoch is the current realization epoch; 0 means not yet expanded.
 	Epoch *int64 `json:"epoch,omitempty"`
-	// Conditions holds VolumesReady, written by the instance controller, and
+	// Migration is the lifecycle controller's account of the Machine's
+	// migration; nil until the Machine was first asked to migrate.
+	Migration *MachineMigrationStatusApplyConfiguration `json:"migration,omitempty"`
+	// Conditions holds VolumesReady, written by the instance controller,
 	// Recovery, written by the lifecycle controller while it recovers the
-	// Machine from a lost host or pool or on the recover annotation.
+	// Machine from a lost host or pool or on the recover annotation, and
+	// Migration, written by the lifecycle controller while it migrates it.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
@@ -51,6 +55,14 @@ func (b *MachineStatusApplyConfiguration) WithHost(value string) *MachineStatusA
 // If called multiple times, the Epoch field is set to the value of the last call.
 func (b *MachineStatusApplyConfiguration) WithEpoch(value int64) *MachineStatusApplyConfiguration {
 	b.Epoch = &value
+	return b
+}
+
+// WithMigration sets the Migration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Migration field is set to the value of the last call.
+func (b *MachineStatusApplyConfiguration) WithMigration(value *MachineMigrationStatusApplyConfiguration) *MachineStatusApplyConfiguration {
+	b.Migration = value
 	return b
 }
 

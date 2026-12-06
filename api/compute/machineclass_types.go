@@ -31,6 +31,13 @@ type MachineClassRecovery struct {
 	Policy RecoveryPolicy
 }
 
+// MachineClassMigration is how Machines of the class may migrate.
+type MachineClassMigration struct {
+	// Modes are the modes allowed, Live and Offline; none means the class
+	// never migrates.
+	Modes []MigrationMode
+}
+
 // MachineClassSpec describes the resources a Machine of this class gets.
 type MachineClassSpec struct {
 	// Resources are the resources (cpu, memory) a Machine of this class gets.
@@ -38,6 +45,9 @@ type MachineClassSpec struct {
 	// Recovery is copied into each instance with the resources, and fixed
 	// for that instance. Nil means FenceAndRecover.
 	Recovery *MachineClassRecovery
+	// Migration is copied into each instance with the resources. Nil allows
+	// Live and Offline.
+	Migration *MachineClassMigration
 }
 
 // +genclient

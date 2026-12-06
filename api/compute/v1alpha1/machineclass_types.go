@@ -32,6 +32,15 @@ type MachineClassRecovery struct {
 	Policy RecoveryPolicy `json:"policy,omitempty"`
 }
 
+// MachineClassMigration is how Machines of the class may migrate.
+type MachineClassMigration struct {
+	// Modes are the modes allowed, Live and Offline; none means the class
+	// never migrates.
+	// +optional
+	// +listType=set
+	Modes []MigrationMode `json:"modes,omitempty"`
+}
+
 // MachineClassSpec describes the resources a Machine of this class gets.
 type MachineClassSpec struct {
 	// Resources are the resources (cpu, memory) a Machine of this class gets.
@@ -40,6 +49,10 @@ type MachineClassSpec struct {
 	// for that instance. Nil means FenceAndRecover.
 	// +optional
 	Recovery *MachineClassRecovery `json:"recovery,omitempty"`
+	// Migration is copied into each instance with the resources. Nil allows
+	// Live and Offline.
+	// +optional
+	Migration *MachineClassMigration `json:"migration,omitempty"`
 }
 
 // +genclient

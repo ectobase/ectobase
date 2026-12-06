@@ -66,6 +66,24 @@ func TestValidateMachineClass(t *testing.T) {
 			mutate:  func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{Policy: "Pray"} },
 			wantErr: "spec.recovery.policy: Unsupported value",
 		},
+		{
+			name:   "live and offline",
+			mutate: func(c *MachineClass) { c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeLive, MigrationModeOffline}} },
+		},
+		{name: "offline only", mutate: func(c *MachineClass) { c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeOffline}} }},
+		{name: "never migrates", mutate: func(c *MachineClass) { c.Spec.Migration = &MachineClassMigration{} }},
+		{
+			name:    "Auto is no class mode",
+			mutate:  func(c *MachineClass) { c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeAuto}} },
+			wantErr: "spec.migration.modes[0]: Unsupported value",
+		},
+		{
+			name: "a mode twice",
+			mutate: func(c *MachineClass) {
+				c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeLive, MigrationModeLive}}
+			},
+			wantErr: "spec.migration.modes[1]: Duplicate value",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

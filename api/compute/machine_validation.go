@@ -6,6 +6,7 @@ package compute
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
@@ -35,6 +36,7 @@ func (o *Machine) ValidateUpdate(_ context.Context, old runtime.Object) field.Er
 	if prev, ok := old.(*Machine); ok {
 		errs = append(errs, validateBootVolumeUpdate(o, prev)...)
 		errs = append(errs, validateEpochUpdate(o, prev)...)
+		errs = append(errs, validateLastAttemptUpdate(o, prev)...)
 	}
 	return errs
 }
@@ -118,6 +120,7 @@ func validateMachine(m *Machine) field.ErrorList {
 		}
 	}
 
+	errs = append(errs, validateMigrationStatus(m)...)
 	return errs
 }
 
@@ -133,4 +136,73 @@ func validateChildName(name string, seen sets.Set[string], p *field.Path) field.
 	}
 	seen.Insert(name)
 	return errs
+}
+
+// validateMigrationStatus checks status.migration (migration spec §2): the
+// phase, mode and trigger of an attempt in progress, and its target epoch,
+// which stays above status.epoch until the switchover advances the epoch to
+// it. An ended attempt keeps its counters, never a target.
+func validateMigrationStatus(m *Machine) field.ErrorList {
+	st := m.Status.Migration
+	if st == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	p := field.NewPath("status", "migration")
+	phases := []MigrationPhase{MigrationPhasePreparing, MigrationPhaseMigrating, MigrationPhaseSwitchingOver, MigrationPhaseRollingBack, MigrationPhaseStopping}
+	if st.Phase != "" && !slices.Contains(phases, st.Phase) {
+		errs = append(errs, field.NotSupported(p.Child("phase"), st.Phase, phases))
+	}
+	modes := []MigrationMode{MigrationModeLive, MigrationModeOffline}
+	if st.Mode != "" && !slices.Contains(modes, st.Mode) {
+		errs = append(errs, field.NotSupported(p.Child("mode"), st.Mode, modes))
+	}
+	triggers := []MigrationTrigger{MigrationTriggerManual, MigrationTriggerDrain}
+	if st.Trigger != "" && !slices.Contains(triggers, st.Trigger) {
+		errs = append(errs, field.NotSupported(p.Child("trigger"), st.Trigger, triggers))
+	}
+	if st.LiveAttempts < 0 {
+		errs = append(errs, field.Invalid(p.Child("liveAttempts"), st.LiveAttempts, "must not be negative"))
+	}
+	if st.Phase == "" {
+		if st.TargetEpoch != 0 {
+			errs = append(errs, field.Invalid(p.Child("targetEpoch"), st.TargetEpoch, "must be 0 while no migration is in progress"))
+		}
+		return errs
+	}
+	if st.Mode == "" {
+		errs = append(errs, field.Required(p.Child("mode"), "a migration in progress has a mode"))
+	}
+	if st.Trigger == "" {
+		errs = append(errs, field.Required(p.Child("trigger"), "a migration in progress has a trigger"))
+	}
+	switch {
+	case st.TargetEpoch > m.Status.Epoch:
+	case st.TargetEpoch == m.Status.Epoch && st.Phase == MigrationPhaseSwitchingOver:
+	default:
+		errs = append(errs, field.Invalid(p.Child("targetEpoch"), st.TargetEpoch,
+			fmt.Sprintf("must be above status.epoch %d, or equal to it once switching over", m.Status.Epoch)))
+	}
+	if st.LastAttemptEpoch < st.TargetEpoch {
+		errs = append(errs, field.Invalid(p.Child("lastAttemptEpoch"), st.LastAttemptEpoch, fmt.Sprintf("must be at least targetEpoch %d", st.TargetEpoch)))
+	}
+	return errs
+}
+
+// validateLastAttemptUpdate keeps status.migration.lastAttemptEpoch from
+// going down: an epoch an attempt took is never handed out again, by a later
+// attempt or by recovery.
+func validateLastAttemptUpdate(m, old *Machine) field.ErrorList {
+	if old.Status.Migration == nil {
+		return nil
+	}
+	var last int64
+	if m.Status.Migration != nil {
+		last = m.Status.Migration.LastAttemptEpoch
+	}
+	if last < old.Status.Migration.LastAttemptEpoch {
+		return field.ErrorList{field.Invalid(field.NewPath("status", "migration", "lastAttemptEpoch"), last,
+			fmt.Sprintf("may not decrease below %d", old.Status.Migration.LastAttemptEpoch))}
+	}
+	return nil
 }

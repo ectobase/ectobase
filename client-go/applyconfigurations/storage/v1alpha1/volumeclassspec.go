@@ -17,6 +17,9 @@ type VolumeClassSpecApplyConfiguration struct {
 	Parameters map[string]string `json:"parameters,omitempty"`
 	// AllowExpansion lets the Volumes of the class grow.
 	AllowExpansion *bool `json:"allowExpansion,omitempty"`
+	// LiveMigration says the backend supports dual-hold and Promote, so a
+	// live migration can hold a Volume of the class from two hosts at once.
+	LiveMigration *bool `json:"liveMigration,omitempty"`
 }
 
 // VolumeClassSpecApplyConfiguration constructs a declarative configuration of the VolumeClassSpec type for use with
@@ -52,5 +55,13 @@ func (b *VolumeClassSpecApplyConfiguration) WithParameters(entries map[string]st
 // If called multiple times, the AllowExpansion field is set to the value of the last call.
 func (b *VolumeClassSpecApplyConfiguration) WithAllowExpansion(value bool) *VolumeClassSpecApplyConfiguration {
 	b.AllowExpansion = &value
+	return b
+}
+
+// WithLiveMigration sets the LiveMigration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the LiveMigration field is set to the value of the last call.
+func (b *VolumeClassSpecApplyConfiguration) WithLiveMigration(value bool) *VolumeClassSpecApplyConfiguration {
+	b.LiveMigration = &value
 	return b
 }

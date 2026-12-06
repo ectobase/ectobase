@@ -95,6 +95,99 @@ const (
 	MachineStateTerminated MachineState = "Terminated"
 )
 
+// MigrationMode is how a Machine moves to another host.
+type MigrationMode string
+
+const (
+	// MigrationModeLive moves the running machine with a live memory transfer.
+	MigrationModeLive MigrationMode = "Live"
+	// MigrationModeOffline stops the machine, fences its epoch and boots the
+	// next one fresh.
+	MigrationModeOffline MigrationMode = "Offline"
+	// MigrationModeAuto, asked for by annotation only, is Live where possible
+	// and Offline otherwise.
+	MigrationModeAuto MigrationMode = "Auto"
+)
+
+// MigrationPhase is how far a migration attempt got.
+type MigrationPhase string
+
+const (
+	// MigrationPhasePreparing: a live target is expanded, placed, granted and
+	// prepared.
+	MigrationPhasePreparing MigrationPhase = "Preparing"
+	// MigrationPhaseMigrating: the source has the target's endpoint and
+	// transfers the machine.
+	MigrationPhaseMigrating MigrationPhase = "Migrating"
+	// MigrationPhaseSwitchingOver: the epoch is advanced (or about to be) to
+	// the target epoch, which is to run.
+	MigrationPhaseSwitchingOver MigrationPhase = "SwitchingOver"
+	// MigrationPhaseRollingBack: a live attempt releases its target; the
+	// source keeps running.
+	MigrationPhaseRollingBack MigrationPhase = "RollingBack"
+	// MigrationPhaseStopping: an offline attempt stops the source, then
+	// fences it.
+	MigrationPhaseStopping MigrationPhase = "Stopping"
+)
+
+// MigrationTrigger is what asked for a migration.
+type MigrationTrigger string
+
+const (
+	// MigrationTriggerManual: the compute.ectobase.dev/migrate annotation.
+	MigrationTriggerManual MigrationTrigger = "Manual"
+	// MigrationTriggerDrain: the source host drains.
+	MigrationTriggerDrain MigrationTrigger = "Drain"
+)
+
+// MachineMigrationStatus is the lifecycle controller's account of a
+// Machine's migration. An attempt is in progress while phase is set; its
+// fields are cleared when it ends, the others are kept.
+type MachineMigrationStatus struct {
+	// TargetEpoch is the epoch the attempt moves the Machine to: above
+	// status.epoch, and equal to it once the switchover advanced the epoch.
+	// +optional
+	TargetEpoch int64 `json:"targetEpoch,omitempty"`
+	// +optional
+	Phase MigrationPhase `json:"phase,omitempty"`
+	// Mode is the mode the attempt runs in, chosen when it started.
+	// +optional
+	Mode MigrationMode `json:"mode,omitempty"`
+	// +optional
+	Trigger MigrationTrigger `json:"trigger,omitempty"`
+	// TargetPool and TargetHost are the attempt's optional hints.
+	// +optional
+	TargetPool string `json:"targetPool,omitempty"`
+	// +optional
+	TargetHost string `json:"targetHost,omitempty"`
+	// SourceHost is the host the source epoch ran on when the attempt started.
+	// +optional
+	SourceHost string `json:"sourceHost,omitempty"`
+	// +optional
+	StartTime *metav1.Time `json:"startTime,omitempty"`
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// LastAttemptEpoch is the target epoch of the latest attempt. No later
+	// attempt, and no recovery, takes an epoch at or below it.
+	// +optional
+	LastAttemptEpoch int64 `json:"lastAttemptEpoch,omitempty"`
+	// SourceEpoch is the epoch liveAttempts and targetTimedOut count from.
+	// +optional
+	SourceEpoch int64 `json:"sourceEpoch,omitempty"`
+	// LiveAttempts counts the live attempts from sourceEpoch that rolled back
+	// with Migrate failing.
+	// +optional
+	LiveAttempts int32 `json:"liveAttempts,omitempty"`
+	// TargetTimedOut is set once a live attempt from sourceEpoch rolled back
+	// as no compatible target became Ready in time.
+	// +optional
+	TargetTimedOut bool `json:"targetTimedOut,omitempty"`
+	// EndTime is when the latest attempt ended.
+	// +optional
+	EndTime *metav1.Time `json:"endTime,omitempty"`
+}
+
 type MachineStatus struct {
 	// +optional
 	State MachineState `json:"state,omitempty" protobuf:"bytes,1,opt,name=state,casttype=MachineState"`
@@ -104,9 +197,14 @@ type MachineStatus struct {
 	// Epoch is the current realization epoch; 0 means not yet expanded.
 	// +optional
 	Epoch int64 `json:"epoch,omitempty"`
-	// Conditions holds VolumesReady, written by the instance controller, and
+	// Migration is the lifecycle controller's account of the Machine's
+	// migration; nil until the Machine was first asked to migrate.
+	// +optional
+	Migration *MachineMigrationStatus `json:"migration,omitempty"`
+	// Conditions holds VolumesReady, written by the instance controller,
 	// Recovery, written by the lifecycle controller while it recovers the
-	// Machine from a lost host or pool or on the recover annotation.
+	// Machine from a lost host or pool or on the recover annotation, and
+	// Migration, written by the lifecycle controller while it migrates it.
 	// +optional
 	// +listType=map
 	// +listMapKey=type

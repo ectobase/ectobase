@@ -31,12 +31,16 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.MachineApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineClass"):
 		return &computev1alpha1.MachineClassApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachineClassMigration"):
+		return &computev1alpha1.MachineClassMigrationApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineClassRecovery"):
 		return &computev1alpha1.MachineClassRecoveryApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineClassSpec"):
 		return &computev1alpha1.MachineClassSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineInterface"):
 		return &computev1alpha1.MachineInterfaceApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachineMigrationStatus"):
+		return &computev1alpha1.MachineMigrationStatusApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachinePool"):
 		return &computev1alpha1.MachinePoolApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachinePoolClassStatus"):

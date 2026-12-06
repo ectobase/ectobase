@@ -5,6 +5,7 @@ package compute
 
 import (
 	"context"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -36,6 +37,19 @@ func validateMachineClass(c *MachineClass) field.ErrorList {
 	}
 	if r := c.Spec.Recovery; r != nil {
 		errs = append(errs, validateRecoveryPolicy(r.Policy, field.NewPath("spec", "recovery", "policy"))...)
+	}
+	if mig := c.Spec.Migration; mig != nil {
+		modes, seen := []MigrationMode{MigrationModeLive, MigrationModeOffline}, sets.New[MigrationMode]()
+		for i, mode := range mig.Modes {
+			path := field.NewPath("spec", "migration", "modes").Index(i)
+			if !slices.Contains(modes, mode) {
+				errs = append(errs, field.NotSupported(path, mode, modes))
+			}
+			if seen.Has(mode) {
+				errs = append(errs, field.Duplicate(path, mode))
+			}
+			seen.Insert(mode)
+		}
 	}
 	return errs
 }

@@ -258,3 +258,117 @@ func TestValidateMachineUpdateNeverLowersTheEpoch(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateMachineMigrationStatus(t *testing.T) {
+	now := metav1.Now()
+	attempt := func(phase MigrationPhase, target int64) *MachineMigrationStatus {
+		return &MachineMigrationStatus{
+			TargetEpoch: target, LastAttemptEpoch: target, SourceEpoch: 2, Phase: phase,
+			Mode: MigrationModeLive, Trigger: MigrationTriggerManual, StartTime: &now,
+		}
+	}
+	with := func(st *MachineMigrationStatus, mutate func(*MachineMigrationStatus)) *MachineMigrationStatus {
+		mutate(st)
+		return st
+	}
+	tests := []struct {
+		name    string
+		epoch   int64
+		st      *MachineMigrationStatus
+		wantErr string
+	}{
+		{name: "none", epoch: 2},
+		{name: "preparing above the epoch", epoch: 2, st: attempt(MigrationPhasePreparing, 3)},
+		{name: "migrating past burned epochs", epoch: 2, st: attempt(MigrationPhaseMigrating, 5)},
+		{name: "rolling back before the advance", epoch: 2, st: attempt(MigrationPhaseRollingBack, 3)},
+		{name: "offline, stopping", epoch: 2, st: with(attempt(MigrationPhaseStopping, 3), func(s *MachineMigrationStatus) { s.Mode = MigrationModeOffline })},
+		{name: "switching over before the advance", epoch: 2, st: attempt(MigrationPhaseSwitchingOver, 3)},
+		{name: "switching over after the advance", epoch: 3, st: attempt(MigrationPhaseSwitchingOver, 3)},
+		{
+			name: "preparing at the epoch", epoch: 3, st: attempt(MigrationPhasePreparing, 3),
+			wantErr: "status.migration.targetEpoch: Invalid value",
+		},
+		{
+			name: "rolling back after the advance", epoch: 3, st: attempt(MigrationPhaseRollingBack, 3),
+			wantErr: "status.migration.targetEpoch: Invalid value",
+		},
+		{
+			name: "switching over below the epoch", epoch: 4, st: attempt(MigrationPhaseSwitchingOver, 3),
+			wantErr: "status.migration.targetEpoch: Invalid value",
+		},
+		{
+			name: "last attempt below the target", epoch: 2,
+			st:      with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.LastAttemptEpoch = 2 }),
+			wantErr: "status.migration.lastAttemptEpoch: Invalid value",
+		},
+		{
+			name: "unknown phase", epoch: 2, st: attempt("Wandering", 3),
+			wantErr: "status.migration.phase: Unsupported value",
+		},
+		{
+			name: "Auto is no chosen mode", epoch: 2,
+			st:      with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.Mode = MigrationModeAuto }),
+			wantErr: "status.migration.mode: Unsupported value",
+		},
+		{
+			name: "no mode", epoch: 2,
+			st:      with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.Mode = "" }),
+			wantErr: "status.migration.mode: Required value",
+		},
+		{
+			name: "unknown trigger", epoch: 2,
+			st:      with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.Trigger = "Rebalance" }),
+			wantErr: "status.migration.trigger: Unsupported value",
+		},
+		{
+			name: "no trigger", epoch: 2,
+			st:      with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.Trigger = "" }),
+			wantErr: "status.migration.trigger: Required value",
+		},
+		{
+			name: "ended, keeping its counters", epoch: 3,
+			st: &MachineMigrationStatus{LastAttemptEpoch: 4, SourceEpoch: 3, LiveAttempts: 2, TargetTimedOut: true, EndTime: &now},
+		},
+		{
+			name: "ended with a target", epoch: 3, st: &MachineMigrationStatus{TargetEpoch: 4, LastAttemptEpoch: 4},
+			wantErr: "status.migration.targetEpoch: Invalid value",
+		},
+		{
+			name: "negative live attempts", epoch: 3, st: &MachineMigrationStatus{LastAttemptEpoch: 4, LiveAttempts: -1},
+			wantErr: "status.migration.liveAttempts: Invalid value",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := validMachine()
+			m.Status.Epoch, m.Status.Migration = tt.epoch, tt.st
+			old := validMachine()
+			old.Status.Epoch = tt.epoch
+			expectErr(t, m.Validate(context.Background()), tt.wantErr)
+			expectErr(t, m.ValidateUpdate(context.Background(), old), tt.wantErr)
+		})
+	}
+}
+
+func TestValidateMachineUpdateNeverLowersTheLastAttemptEpoch(t *testing.T) {
+	ended := func(last int64) *MachineMigrationStatus { return &MachineMigrationStatus{LastAttemptEpoch: last} }
+	tests := []struct {
+		name     string
+		old, new *MachineMigrationStatus
+		wantErr  string
+	}{
+		{name: "first attempt", old: nil, new: ended(2)},
+		{name: "unchanged", old: ended(2), new: ended(2)},
+		{name: "raised", old: ended(2), new: ended(4)},
+		{name: "lowered", old: ended(4), new: ended(3), wantErr: "status.migration.lastAttemptEpoch: Invalid value"},
+		{name: "dropped", old: ended(4), new: nil, wantErr: "status.migration.lastAttemptEpoch: Invalid value"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			old, m := validMachine(), validMachine()
+			old.Status.Epoch, m.Status.Epoch = 1, 1
+			old.Status.Migration, m.Status.Migration = tt.old, tt.new
+			expectErr(t, m.ValidateUpdate(context.Background(), old), tt.wantErr)
+		})
+	}
+}

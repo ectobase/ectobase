@@ -28,10 +28,12 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.Machine{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_Machine(ref),
 		v1alpha1.MachineClass{}.OpenAPIModelName():                   schema_ectobase_api_compute_v1alpha1_MachineClass(ref),
 		v1alpha1.MachineClassList{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineClassList(ref),
+		v1alpha1.MachineClassMigration{}.OpenAPIModelName():          schema_ectobase_api_compute_v1alpha1_MachineClassMigration(ref),
 		v1alpha1.MachineClassRecovery{}.OpenAPIModelName():           schema_ectobase_api_compute_v1alpha1_MachineClassRecovery(ref),
 		v1alpha1.MachineClassSpec{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineClassSpec(ref),
 		v1alpha1.MachineInterface{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineInterface(ref),
 		v1alpha1.MachineList{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_MachineList(ref),
+		v1alpha1.MachineMigrationStatus{}.OpenAPIModelName():         schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref),
 		v1alpha1.MachinePool{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_MachinePool(ref),
 		v1alpha1.MachinePoolClassStatus{}.OpenAPIModelName():         schema_ectobase_api_compute_v1alpha1_MachinePoolClassStatus(ref),
 		v1alpha1.MachinePoolList{}.OpenAPIModelName():                schema_ectobase_api_compute_v1alpha1_MachinePoolList(ref),
@@ -568,6 +570,38 @@ func schema_ectobase_api_compute_v1alpha1_MachineClassList(ref common.ReferenceC
 	}
 }
 
+func schema_ectobase_api_compute_v1alpha1_MachineClassMigration(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "MachineClassMigration is how Machines of the class may migrate.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"modes": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Modes are the modes allowed, Live and Offline; none means the class never migrates.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_compute_v1alpha1_MachineClassRecovery(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -615,12 +649,18 @@ func schema_ectobase_api_compute_v1alpha1_MachineClassSpec(ref common.ReferenceC
 							Ref:         ref(v1alpha1.MachineClassRecovery{}.OpenAPIModelName()),
 						},
 					},
+					"migration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Migration is copied into each instance with the resources. Nil allows Live and Offline.",
+							Ref:         ref(v1alpha1.MachineClassMigration{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"resources"},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.MachineClassRecovery{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName()},
+			v1alpha1.MachineClassMigration{}.OpenAPIModelName(), v1alpha1.MachineClassRecovery{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName()},
 	}
 }
 
@@ -698,6 +738,112 @@ func schema_ectobase_api_compute_v1alpha1_MachineList(ref common.ReferenceCallba
 		},
 		Dependencies: []string{
 			v1alpha1.Machine{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "MachineMigrationStatus is the lifecycle controller's account of a Machine's migration. An attempt is in progress while phase is set; its fields are cleared when it ends, the others are kept.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"targetEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TargetEpoch is the epoch the attempt moves the Machine to: above status.epoch, and equal to it once the switchover advanced the epoch.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"phase": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+					"mode": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Mode is the mode the attempt runs in, chosen when it started.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"trigger": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+					"targetPool": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TargetPool and TargetHost are the attempt's optional hints.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"targetHost": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+					"sourceHost": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SourceHost is the host the source epoch ran on when the attempt started.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"startTime": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"message": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+					"lastAttemptEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LastAttemptEpoch is the target epoch of the latest attempt. No later attempt, and no recovery, takes an epoch at or below it.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"sourceEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SourceEpoch is the epoch liveAttempts and targetTimedOut count from.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"liveAttempts": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LiveAttempts counts the live attempts from sourceEpoch that rolled back with Migrate failing.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"targetTimedOut": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TargetTimedOut is set once a live attempt from sourceEpoch rolled back as no compatible target became Ready in time.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"endTime": {
+						SchemaProps: spec.SchemaProps{
+							Description: "EndTime is when the latest attempt ended.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
 	}
 }
 
@@ -1004,6 +1150,12 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							Format:      "int64",
 						},
 					},
+					"migration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Migration is the lifecycle controller's account of the Machine's migration; nil until the Machine was first asked to migrate.",
+							Ref:         ref(v1alpha1.MachineMigrationStatus{}.OpenAPIModelName()),
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1014,7 +1166,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions holds VolumesReady, written by the instance controller, and Recovery, written by the lifecycle controller while it recovers the Machine from a lost host or pool or on the recover annotation.",
+							Description: "Conditions holds VolumesReady, written by the instance controller, Recovery, written by the lifecycle controller while it recovers the Machine from a lost host or pool or on the recover annotation, and Migration, written by the lifecycle controller while it migrates it.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1029,7 +1181,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 			},
 		},
 		Dependencies: []string{
-			metav1.Condition{}.OpenAPIModelName()},
+			v1alpha1.MachineMigrationStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -2748,6 +2900,13 @@ func schema_ectobase_api_storage_v1alpha1_VolumeClassSpec(ref common.ReferenceCa
 					"allowExpansion": {
 						SchemaProps: spec.SchemaProps{
 							Description: "AllowExpansion lets the Volumes of the class grow.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"liveMigration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LiveMigration says the backend supports dual-hold and Promote, so a live migration can hold a Volume of the class from two hosts at once.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
