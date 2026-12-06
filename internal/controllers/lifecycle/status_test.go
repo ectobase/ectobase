@@ -121,3 +121,12 @@ func TestBackingOffAndInstanceGoneHaveTheirOwnReasons(t *testing.T) {
 		t.Errorf("InstanceGone reason = %q, want %q", c.Reason, computev1alpha1.ReasonInstanceGone)
 	}
 }
+
+func TestAdvancingTo(t *testing.T) {
+	if got := AdvancingTo(2, 5).Message; got != "epoch 2 is fenced; the Machine moved to epoch 5" {
+		t.Errorf("AdvancingTo: %q", got)
+	}
+	if Advancing(2) != AdvancingTo(2, 3) {
+		t.Error("Advancing moves to the next epoch")
+	}
+}

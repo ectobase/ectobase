@@ -82,8 +82,14 @@ func InstanceGone(f *runtimev1alpha1.Fence) metav1.Condition {
 // Advancing is the Recovery condition once epoch is fenced and the Machine
 // moved to the next.
 func Advancing(epoch int64) metav1.Condition {
+	return AdvancingTo(epoch, epoch+1)
+}
+
+// AdvancingTo is the Recovery condition once epoch is fenced and the Machine
+// moved to epoch to: the next one an attempt has not burned (see NextEpoch).
+func AdvancingTo(epoch, to int64) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonAdvancing,
-		Message: fmt.Sprintf("epoch %d is fenced; the Machine moved to epoch %d", epoch, epoch+1)}
+		Message: fmt.Sprintf("epoch %d is fenced; the Machine moved to epoch %d", epoch, to)}
 }
 
 // BackingOff is the Recovery condition while the Machine, fenced by its

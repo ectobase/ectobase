@@ -9,6 +9,11 @@
 //     the Fence to be Complete, advances Machine.status.epoch (backing off
 //     between the advances of one Machine), and releases the broker's hold on
 //     the fenced epoch's grants, before a deleted Machine goes too
+//   - the same Machine reconciler migrates a Machine asked to (migration
+//     spec): live, with a target instance, a hand-off of its endpoint and an
+//     epoch advance as the commit point, rolled back while that is not
+//     reached; or offline, by stopping and fencing the source, then
+//     advancing
 package lifecycle
 
 // FieldManager is the server-side-apply field manager of the lifecycle
@@ -16,3 +21,10 @@ package lifecycle
 // condition and the Machine's FinalizerRelease, a Fence's Complete
 // condition and FinalizerRelease, and a MachinePool's Lost condition.
 const FieldManager = "ectobase-lifecycle"
+
+// MigrationFieldManager is the field manager of the lifecycle controller's
+// migration (migration spec §2): it owns Machine.status.migration and the
+// Migration condition, and the source instance's spec.migration. A manager
+// of its own keeps FieldManager's applies (epoch and Recovery) and these from
+// removing each other's fields.
+const MigrationFieldManager = "ectobase-lifecycle-migration"

@@ -1,0 +1,367 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package lifecycle
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+const (
+	live    = computev1alpha1.MigrationModeLive
+	offline = computev1alpha1.MigrationModeOffline
+	auto    = computev1alpha1.MigrationModeAuto
+)
+
+// migratingMachine is web at epoch 2, annotated as given.
+func migratingMachine(annotations map[string]string) *computev1alpha1.Machine {
+	return &computev1alpha1.Machine{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web", UID: "m-uid", Generation: 3, ResourceVersion: "41", Annotations: annotations},
+		Status:     computev1alpha1.MachineStatus{Epoch: 2},
+	}
+}
+
+// sourceInstance is web.e2 on host-1, a live-migration host of group g1,
+// of a class that allows modes (nil: no migration stanza).
+func sourceInstance(modes []runtimev1alpha1.MigrationMode) *runtimev1alpha1.MachineInstance {
+	inst := &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e2"},
+		Spec:       runtimev1alpha1.MachineInstanceSpec{Epoch: 2, Class: runtimev1alpha1.InstanceClass{Name: "small"}},
+		Status: runtimev1alpha1.MachineInstanceStatus{
+			Host: "host-1", State: runtimev1alpha1.InstanceStateRunning,
+			HostCapabilities: []string{runtimev1alpha1.HostCapabilityLiveMigration}, HostMigrationGroup: "g1",
+		},
+	}
+	if modes != nil {
+		inst.Spec.Class.Migration = &runtimev1alpha1.InstanceClassMigration{Modes: modes}
+	}
+	return inst
+}
+
+func TestRequested(t *testing.T) {
+	if got := Requested(migratingMachine(nil), sourceInstance(nil)); got != nil {
+		t.Errorf("nothing asks: %+v", got)
+	}
+	got := Requested(migratingMachine(map[string]string{
+		computev1alpha1.AnnotationMigrate:     "2",
+		computev1alpha1.AnnotationMigratePool: "pool-b",
+		computev1alpha1.AnnotationMigrateHost: "host-9",
+	}), nil)
+	want := Request{Trigger: computev1alpha1.MigrationTriggerManual, Mode: auto, Pool: "pool-b", Host: "host-9"}
+	if got == nil || *got != want {
+		t.Errorf("the annotation at the epoch: %+v, want %+v", got, want)
+	}
+	if got := Requested(migratingMachine(map[string]string{computev1alpha1.AnnotationMigrate: "1"}), nil); got != nil {
+		t.Errorf("an annotation naming an earlier epoch means nothing: %+v", got)
+	}
+	got = Requested(migratingMachine(map[string]string{computev1alpha1.AnnotationMigrate: "2", computev1alpha1.AnnotationMigrateMode: "Offline"}), nil)
+	if got == nil || got.Mode != offline {
+		t.Errorf("the mode annotation: %+v", got)
+	}
+	draining := sourceInstance(nil)
+	draining.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrain}}
+	got = Requested(migratingMachine(nil), draining)
+	if got == nil || *got != (Request{Trigger: computev1alpha1.MigrationTriggerDrain, Mode: auto}) {
+		t.Errorf("a drain: %+v", got)
+	}
+	both := migratingMachine(map[string]string{computev1alpha1.AnnotationMigrate: "2"})
+	if !StillRequested(both, draining, computev1alpha1.MigrationTriggerDrain) || !StillRequested(both, draining, computev1alpha1.MigrationTriggerManual) {
+		t.Error("an attempt asked by either keeps being asked while both ask")
+	}
+	if StillRequested(migratingMachine(nil), sourceInstance(nil), computev1alpha1.MigrationTriggerDrain) {
+		t.Error("a drain that ended asks for nothing")
+	}
+}
+
+func TestModeAllowed(t *testing.T) {
+	for _, tt := range []struct {
+		modes         []runtimev1alpha1.MigrationMode
+		live, offline bool
+	}{
+		{modes: nil, live: true, offline: true},
+		{modes: []runtimev1alpha1.MigrationMode{}, live: false, offline: false},
+		{modes: []runtimev1alpha1.MigrationMode{runtimev1alpha1.MigrationModeOffline}, live: false, offline: true},
+		{modes: []runtimev1alpha1.MigrationMode{runtimev1alpha1.MigrationModeLive}, live: true, offline: false},
+	} {
+		inst := sourceInstance(tt.modes)
+		if ModeAllowed(inst, live) != tt.live || ModeAllowed(inst, offline) != tt.offline {
+			t.Errorf("modes %v: live %v, offline %v", tt.modes, ModeAllowed(inst, live), ModeAllowed(inst, offline))
+		}
+	}
+}
+
+func TestLiveRefusal(t *testing.T) {
+	net := func(live bool) []runtimev1alpha1.NetworkAttachment {
+		return []runtimev1alpha1.NetworkAttachment{{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.eth0"}, Status: runtimev1alpha1.NetworkAttachmentStatus{LiveMigration: live}}}
+	}
+	vol := func(live bool) []runtimev1alpha1.VolumeAttachment {
+		return []runtimev1alpha1.VolumeAttachment{{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.data"}, Status: runtimev1alpha1.VolumeAttachmentStatus{LiveMigration: live}}}
+	}
+	noCapability := sourceInstance(nil)
+	noCapability.Status.HostCapabilities = nil
+	noGroup := sourceInstance(nil)
+	noGroup.Status.HostMigrationGroup = ""
+	for _, tt := range []struct {
+		name string
+		inst *runtimev1alpha1.MachineInstance
+		nets []runtimev1alpha1.NetworkAttachment
+		vols []runtimev1alpha1.VolumeAttachment
+		want string
+	}{
+		{name: "possible", inst: sourceInstance(nil), nets: net(true), vols: vol(true)},
+		{name: "the class", inst: sourceInstance([]runtimev1alpha1.MigrationMode{runtimev1alpha1.MigrationModeOffline}), nets: net(true), want: "class small"},
+		{name: "a network grant", inst: sourceInstance(nil), nets: net(false), vols: vol(true), want: "web.e2.eth0"},
+		{name: "a volume grant", inst: sourceInstance(nil), nets: net(true), vols: vol(false), want: "web.e2.data"},
+		{name: "the host's capability", inst: noCapability, want: "host host-1 does not support live migration"},
+		{name: "the host's group", inst: noGroup, want: "host host-1 reports no migration group"},
+	} {
+		got := LiveRefusal(tt.inst, tt.nets, tt.vols)
+		if (tt.want == "") != (got == "") || !strings.Contains(got, tt.want) {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestChooseMode is the table of migration spec §2a.
+func TestChooseMode(t *testing.T) {
+	const refused = "host host-1 does not support live migration"
+	for _, tt := range []struct {
+		name        string
+		requested   computev1alpha1.MigrationMode
+		liveRefusal string
+		offline     bool
+		fallBack    bool
+		want        computev1alpha1.MigrationMode
+		blocked     string
+	}{
+		{name: "Live, possible", requested: live, want: live},
+		{name: "Live, not possible", requested: live, liveRefusal: refused, offline: true, blocked: refused},
+		{name: "Offline, allowed", requested: offline, liveRefusal: refused, offline: true, want: offline},
+		{name: "Offline, not allowed", requested: offline, blocked: "does not allow Offline"},
+		{name: "Auto, live possible", requested: auto, offline: true, want: live},
+		{name: "Auto, live possible but fell back", requested: auto, offline: true, fallBack: true, want: offline},
+		{name: "Auto, live not possible", requested: auto, liveRefusal: refused, offline: true, want: offline},
+		{name: "Auto, nothing possible", requested: auto, liveRefusal: refused, blocked: refused + ", and the class does not allow Offline"},
+		{name: "Auto, fell back, no Offline", requested: auto, fallBack: true, blocked: "an earlier live attempt from this epoch failed, and the class does not allow Offline"},
+		{name: "unknown", requested: "Teleport", offline: true, blocked: `unknown migration mode "Teleport"`},
+	} {
+		got, blocked := ChooseMode(tt.requested, tt.liveRefusal, tt.offline, tt.fallBack)
+		if got != tt.want || (tt.blocked == "") != (blocked == "") || !strings.Contains(blocked, tt.blocked) {
+			t.Errorf("%s: %q, blocked %q; want %q, blocked %q", tt.name, got, blocked, tt.want, tt.blocked)
+		}
+	}
+}
+
+func TestFallsBack(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		st   *computev1alpha1.MachineMigrationStatus
+		want bool
+	}{
+		{name: "never migrated", st: nil},
+		{name: "one failed Migrate", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, LiveAttempts: 1}},
+		{name: "two failed Migrates", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, LiveAttempts: 2}, want: true},
+		{name: "a target that timed out", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, TargetTimedOut: true}, want: true},
+		{name: "counted from an earlier epoch", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 1, LiveAttempts: 5, TargetTimedOut: true}},
+	} {
+		if got := FallsBack(tt.st, 2); got != tt.want {
+			t.Errorf("%s: %v", tt.name, got)
+		}
+	}
+}
+
+// TestNextEpoch pins that no epoch an attempt took is handed out again.
+func TestNextEpoch(t *testing.T) {
+	m := migratingMachine(nil)
+	if got := NextEpoch(m); got != 3 {
+		t.Errorf("never migrated: %d", got)
+	}
+	m.Status.Migration = &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 5}
+	if got := NextEpoch(m); got != 6 {
+		t.Errorf("after burning 3 to 5: %d", got)
+	}
+	m.Status.Epoch = 7
+	if got := NextEpoch(m); got != 8 {
+		t.Errorf("after recovery moved past them: %d", got)
+	}
+}
+
+func TestStartAndEnd(t *testing.T) {
+	now := metav1.NewTime(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
+	m := migratingMachine(nil)
+	m.Status.Migration = &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 4, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true}
+	req := Request{Trigger: computev1alpha1.MigrationTriggerManual, Mode: auto, Pool: "pool-b", Host: "host-9"}
+
+	st := Start(m, req, live, "host-1", now)
+	want := computev1alpha1.MachineMigrationStatus{
+		TargetEpoch: 5, LastAttemptEpoch: 5, Phase: computev1alpha1.MigrationPhasePreparing, Mode: live,
+		Trigger: computev1alpha1.MigrationTriggerManual, TargetPool: "pool-b", TargetHost: "host-9", SourceHost: "host-1",
+		StartTime: &now, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true,
+	}
+	if !reflect.DeepEqual(*st, want) {
+		t.Errorf("Start = %+v, want %+v", *st, want)
+	}
+	if got := Start(m, req, offline, "host-1", now); got.Phase != computev1alpha1.MigrationPhaseStopping {
+		t.Errorf("an offline attempt starts Stopping, not %q", got.Phase)
+	}
+	m.Status.Migration.SourceEpoch = 1
+	if got := Start(m, req, live, "host-1", now); got.LiveAttempts != 0 || got.TargetTimedOut || got.SourceEpoch != 2 {
+		t.Errorf("counters of an earlier epoch carried over: %+v", got)
+	}
+
+	later := metav1.NewTime(now.Add(time.Minute))
+	ended := End(st, later)
+	if !reflect.DeepEqual(*ended, computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 5, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true, EndTime: &later}) {
+		t.Errorf("End = %+v", *ended)
+	}
+	if computev1alpha1.MigrationActive(ended) {
+		t.Error("an ended attempt is not active")
+	}
+}
+
+func TestRollbackCause(t *testing.T) {
+	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	attempt := func(mutate func(*LiveAttempt)) LiveAttempt {
+		a := LiveAttempt{
+			Phase: computev1alpha1.MigrationPhaseMigrating, Requested: true, Endpoint: "fake://t",
+			Started: start, Now: start.Add(time.Minute), PrepareTimeout: 5 * time.Minute, MigrationTimeout: 30 * time.Minute,
+		}
+		mutate(&a)
+		return a
+	}
+	report := func(endpoint string, phase runtimev1alpha1.InstanceMigrationPhase) *runtimev1alpha1.InstanceMigrationStatus {
+		return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: phase, Message: "boom"}
+	}
+	for _, tt := range []struct {
+		name string
+		a    LiveAttempt
+		want string
+		// failed and timedOut are the counters the cause sets.
+		failed, timedOut bool
+	}{
+		{name: "nothing wrong", a: attempt(func(*LiveAttempt) {})},
+		{name: "the source is gone", a: attempt(func(a *LiveAttempt) { a.SourceGone = true }), want: "the source instance is gone"},
+		{name: "the source's host is lost", a: attempt(func(a *LiveAttempt) { a.SourceRecovery = runtimev1alpha1.FenceReasonHostLost }), want: "being recovered (HostLost)"},
+		{name: "the target's host is lost", a: attempt(func(a *LiveAttempt) { a.TargetLost = "the target's host host-2 is lost" }), want: "host-2 is lost"},
+		{name: "cancelled", a: attempt(func(a *LiveAttempt) { a.Requested = false }), want: "cancelled"},
+		{name: "Migrate failed", a: attempt(func(a *LiveAttempt) { a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationFailed) }), want: "Migrate failed: boom", failed: true},
+		{name: "Migrate cancelled", a: attempt(func(a *LiveAttempt) { a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationCancelled) }), want: "Migrate was cancelled"},
+		{name: "an earlier attempt's failure", a: attempt(func(a *LiveAttempt) { a.Source = report("fake://old", runtimev1alpha1.InstanceMigrationFailed) })},
+		{
+			name: "no target in time",
+			a: attempt(func(a *LiveAttempt) {
+				a.Phase, a.Endpoint, a.Now = computev1alpha1.MigrationPhasePreparing, "", start.Add(5*time.Minute)
+			}),
+			want: "no compatible target became Ready within 5m0s", timedOut: true,
+		},
+		{
+			name: "prepared, the hand-off pending",
+			a: attempt(func(a *LiveAttempt) {
+				a.Phase, a.Now = computev1alpha1.MigrationPhasePreparing, start.Add(6*time.Minute)
+			}),
+		},
+		{
+			name: "too long migrating",
+			a:    attempt(func(a *LiveAttempt) { a.Now = start.Add(30 * time.Minute) }),
+			want: "did not finish within 30m0s", failed: true,
+		},
+		{
+			name: "a finished transfer outranks every cause",
+			a: attempt(func(a *LiveAttempt) {
+				a.Requested, a.SourceRecovery, a.Now = false, runtimev1alpha1.FenceReasonHostLost, start.Add(time.Hour)
+				a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationSucceeded)
+			}),
+		},
+	} {
+		got, ok := RollbackCause(tt.a)
+		if ok != (tt.want != "") || !strings.Contains(got.Message, tt.want) || got.MigrateFailed != tt.failed || got.TargetTimedOut != tt.timedOut {
+			t.Errorf("%s: %+v, %v", tt.name, got, ok)
+		}
+	}
+}
+
+func TestDeadline(t *testing.T) {
+	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	a := LiveAttempt{Phase: computev1alpha1.MigrationPhasePreparing, Started: start, PrepareTimeout: time.Minute, MigrationTimeout: time.Hour}
+	if got := a.Deadline(); !got.Equal(start.Add(time.Minute)) {
+		t.Errorf("unprepared: %v", got)
+	}
+	a.Endpoint = "fake://t"
+	if got := a.Deadline(); !got.Equal(start.Add(time.Hour)) {
+		t.Errorf("prepared: %v", got)
+	}
+}
+
+func TestOfflineRollbackCause(t *testing.T) {
+	if _, ok := OfflineRollbackCause(true, "", ""); ok {
+		t.Error("nothing wrong rolls back")
+	}
+	for _, tt := range []struct {
+		requested bool
+		recovery  runtimev1alpha1.FenceReason
+		missing   string
+		want      string
+	}{
+		{requested: true, recovery: runtimev1alpha1.FenceReasonPoolLost, want: "being recovered (PoolLost)"},
+		{requested: false, want: "cancelled"},
+		{requested: true, missing: "pool-x", want: "the target pool pool-x does not exist"},
+	} {
+		got, ok := OfflineRollbackCause(tt.requested, tt.recovery, tt.missing)
+		if !ok || !strings.Contains(got, tt.want) {
+			t.Errorf("%+v: %q, %v", tt, got, ok)
+		}
+	}
+}
+
+func TestTargetLost(t *testing.T) {
+	target := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Host: "host-2"}}
+	if got := TargetLost(nil, nil); got != "" {
+		t.Errorf("no target: %q", got)
+	}
+	if got := TargetLost(target, nil); got != "" {
+		t.Errorf("a live target: %q", got)
+	}
+	target.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue}}
+	if got := TargetLost(target, nil); !strings.Contains(got, "host host-2 is lost") {
+		t.Errorf("a lost host: %q", got)
+	}
+	target.Status.Conditions = nil
+	pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "pool-b"},
+		Status: computev1alpha1.MachinePoolStatus{Conditions: []metav1.Condition{{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue}}}}
+	if got := TargetLost(target, pool); !strings.Contains(got, "pool pool-b is lost") {
+		t.Errorf("a lost pool: %q", got)
+	}
+}
+
+func TestDrainBusy(t *testing.T) {
+	migrating := func(uid string, trigger computev1alpha1.MigrationTrigger, host string, phase computev1alpha1.MigrationPhase) computev1alpha1.Machine {
+		return computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{UID: types.UID(uid)},
+			Status: computev1alpha1.MachineStatus{Migration: &computev1alpha1.MachineMigrationStatus{
+				Phase: phase, Trigger: trigger, SourceHost: host,
+			}},
+		}
+	}
+	machines := []computev1alpha1.Machine{
+		migrating("a", computev1alpha1.MigrationTriggerDrain, "host-1", computev1alpha1.MigrationPhaseMigrating),
+		migrating("b", computev1alpha1.MigrationTriggerDrain, "host-1", computev1alpha1.MigrationPhaseStopping),
+		migrating("c", computev1alpha1.MigrationTriggerManual, "host-1", computev1alpha1.MigrationPhasePreparing),
+		migrating("d", computev1alpha1.MigrationTriggerDrain, "host-2", computev1alpha1.MigrationPhasePreparing),
+		migrating("e", computev1alpha1.MigrationTriggerDrain, "host-1", ""),
+	}
+	if got := DrainBusy(machines, "host-1", "x"); got != 2 {
+		t.Errorf("host-1: %d, want the two drain attempts in progress from it", got)
+	}
+	if got := DrainBusy(machines, "host-1", "a"); got != 1 {
+		t.Errorf("host-1 as seen by a: %d, want b alone", got)
+	}
+}

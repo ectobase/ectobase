@@ -1,0 +1,197 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package lifecycle
+
+import (
+	"fmt"
+	"strings"
+
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+)
+
+// MigrationProgress is the Migration condition of the attempt st in
+// progress: False, with its phase as the reason, and its message carried.
+func MigrationProgress(st *computev1alpha1.MachineMigrationStatus) metav1.Condition {
+	var msg string
+	switch st.Phase {
+	case computev1alpha1.MigrationPhasePreparing:
+		msg = fmt.Sprintf("preparing epoch %d on a target host", st.TargetEpoch)
+	case computev1alpha1.MigrationPhaseMigrating:
+		msg = fmt.Sprintf("migrating live to epoch %d", st.TargetEpoch)
+	case computev1alpha1.MigrationPhaseSwitchingOver:
+		msg = fmt.Sprintf("switching over to epoch %d (%s)", st.TargetEpoch, strings.ToLower(string(st.Mode)))
+	case computev1alpha1.MigrationPhaseRollingBack:
+		msg = fmt.Sprintf("rolling back epoch %d", st.TargetEpoch)
+	case computev1alpha1.MigrationPhaseStopping:
+		msg = fmt.Sprintf("stopping epoch %d to move it offline to epoch %d", st.SourceEpoch, st.TargetEpoch)
+	}
+	if st.Message != "" {
+		msg += ": " + st.Message
+	}
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: string(st.Phase), Message: msg}
+}
+
+// MigrationBlocked is the Migration condition of a Machine asked to migrate
+// that cannot: why names the level that refuses.
+func MigrationBlocked(why string) metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonBlocked, Message: why}
+}
+
+// MigrationQueued is the Migration condition of a Machine waiting for its
+// draining host's migration concurrency: busy of host's Machines migrate
+// away from it already, at most limit at once.
+func MigrationQueued(host string, busy, limit int) metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonQueued,
+		Message: fmt.Sprintf("host %s drains: %d of its Machines migrate away from it, at most %d at once", host, busy, limit)}
+}
+
+// MigrationSucceeded is the Migration condition once the attempt st moved
+// the Machine to epoch: it runs there, or, with recovering set, the epoch is
+// being recovered, which only recovery handles after the commit point.
+func MigrationSucceeded(st *computev1alpha1.MachineMigrationStatus, epoch int64, recovering runtimev1alpha1.FenceReason) metav1.Condition {
+	mode := strings.ToLower(string(st.Mode))
+	msg := fmt.Sprintf("%s: the Machine runs at epoch %d", mode, epoch)
+	if recovering != "" {
+		msg = fmt.Sprintf("%s: switched over to epoch %d, which is being recovered (%s)", mode, epoch, recovering)
+	}
+	return metav1.Condition{Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonSucceeded, Message: msg}
+}
+
+// MigrationRolledBack is the Migration condition once an attempt rolled back
+// for cause.
+func MigrationRolledBack(cause string) metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonRolledBack, Message: cause}
+}
+
+// MigrationStatus returns the Machine status MigrationFieldManager owns,
+// whole: status.migration st (nil: none) and the Migration condition c (nil:
+// none), stamped with m's generation and keeping its lastTransitionTime while
+// its status holds. The apply carries m's UID and resourceVersion, so an
+// attempt computed from a stale read never lands. It returns nil when m
+// already shows exactly that.
+func MigrationStatus(m *computev1alpha1.Machine, st *computev1alpha1.MachineMigrationStatus, c *metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
+	prev := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionMigration)
+	var stamped *metav1.Condition
+	if c != nil {
+		s := stampMigration(m, *c, prev, now)
+		stamped = &s
+	}
+	if apiequality.Semantic.DeepEqual(st, m.Status.Migration) && sameCondition(prev, stamped) {
+		return nil
+	}
+	status := computeac.MachineStatus()
+	if st != nil {
+		status.WithMigration(migrationApply(st))
+	}
+	if stamped != nil {
+		status.WithConditions(conditionApply(*stamped))
+	}
+	return computeac.Machine(m.Name, m.Namespace).
+		WithUID(m.UID).
+		WithResourceVersion(m.ResourceVersion).
+		WithStatus(status)
+}
+
+// stampMigration completes c as m's Migration condition: its type, m's
+// generation, and prev's lastTransitionTime while its status holds.
+func stampMigration(m *computev1alpha1.Machine, c metav1.Condition, prev *metav1.Condition, now metav1.Time) metav1.Condition {
+	c.Type = computev1alpha1.ConditionMigration
+	c.ObservedGeneration = m.Generation
+	c.LastTransitionTime = now
+	if prev != nil && prev.Status == c.Status {
+		c.LastTransitionTime = prev.LastTransitionTime
+	}
+	return c
+}
+
+// sameCondition reports whether a and b say the same, both nil included.
+func sameCondition(a, b *metav1.Condition) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Status == b.Status && a.Reason == b.Reason && a.Message == b.Message && a.ObservedGeneration == b.ObservedGeneration
+}
+
+// EpochStatus returns the Machine status FieldManager owns with epoch: the
+// commit point of a migration (spec §3.7.2, §3a.4). It carries the Recovery
+// condition exactly as m shows it, since FieldManager owns it too and a
+// migration changes nothing recovery reported. The apply carries m's UID and
+// resourceVersion.
+func EpochStatus(m *computev1alpha1.Machine, epoch int64) *computeac.MachineApplyConfiguration {
+	status := computeac.MachineStatus().WithEpoch(epoch)
+	if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery); c != nil {
+		status.WithConditions(conditionApply(*c))
+	}
+	return computeac.Machine(m.Name, m.Namespace).
+		WithUID(m.UID).
+		WithResourceVersion(m.ResourceVersion).
+		WithStatus(status)
+}
+
+// migrationApply returns st as an apply configuration; its zero fields are
+// left out, which removes them under the manager that owned them.
+func migrationApply(st *computev1alpha1.MachineMigrationStatus) *computeac.MachineMigrationStatusApplyConfiguration {
+	a := computeac.MachineMigrationStatus()
+	if st.TargetEpoch != 0 {
+		a.WithTargetEpoch(st.TargetEpoch)
+	}
+	if st.Phase != "" {
+		a.WithPhase(st.Phase)
+	}
+	if st.Mode != "" {
+		a.WithMode(st.Mode)
+	}
+	if st.Trigger != "" {
+		a.WithTrigger(st.Trigger)
+	}
+	if st.TargetPool != "" {
+		a.WithTargetPool(st.TargetPool)
+	}
+	if st.TargetHost != "" {
+		a.WithTargetHost(st.TargetHost)
+	}
+	if st.SourceHost != "" {
+		a.WithSourceHost(st.SourceHost)
+	}
+	if st.StartTime != nil {
+		a.WithStartTime(*st.StartTime)
+	}
+	if st.Message != "" {
+		a.WithMessage(st.Message)
+	}
+	if st.LastAttemptEpoch != 0 {
+		a.WithLastAttemptEpoch(st.LastAttemptEpoch)
+	}
+	if st.SourceEpoch != 0 {
+		a.WithSourceEpoch(st.SourceEpoch)
+	}
+	if st.LiveAttempts != 0 {
+		a.WithLiveAttempts(st.LiveAttempts)
+	}
+	if st.TargetTimedOut {
+		a.WithTargetTimedOut(true)
+	}
+	if st.EndTime != nil {
+		a.WithEndTime(*st.EndTime)
+	}
+	return a
+}
+
+// conditionApply returns c as an apply configuration.
+func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
+	return metav1ac.Condition().
+		WithType(c.Type).
+		WithStatus(c.Status).
+		WithReason(c.Reason).
+		WithMessage(c.Message).
+		WithObservedGeneration(c.ObservedGeneration).
+		WithLastTransitionTime(c.LastTransitionTime)
+}

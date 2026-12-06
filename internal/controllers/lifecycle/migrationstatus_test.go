@@ -1,0 +1,105 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package lifecycle
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+)
+
+func TestMigrationProgress(t *testing.T) {
+	st := &computev1alpha1.MachineMigrationStatus{TargetEpoch: 3, SourceEpoch: 2, Mode: live}
+	for phase, want := range map[computev1alpha1.MigrationPhase]string{
+		computev1alpha1.MigrationPhasePreparing:     "preparing epoch 3",
+		computev1alpha1.MigrationPhaseMigrating:     "migrating live to epoch 3",
+		computev1alpha1.MigrationPhaseSwitchingOver: "switching over to epoch 3",
+		computev1alpha1.MigrationPhaseRollingBack:   "rolling back epoch 3",
+		computev1alpha1.MigrationPhaseStopping:      "stopping epoch 2",
+	} {
+		st.Phase = phase
+		c := MigrationProgress(st)
+		if c.Status != metav1.ConditionFalse || c.Reason != string(phase) || !strings.Contains(c.Message, want) {
+			t.Errorf("%s: %+v", phase, c)
+		}
+	}
+	st.Phase, st.Message = computev1alpha1.MigrationPhaseStopping, "fencing epoch 2"
+	if c := MigrationProgress(st); !strings.Contains(c.Message, "fencing epoch 2") {
+		t.Errorf("the attempt's message is carried: %q", c.Message)
+	}
+}
+
+func TestMigrationSucceeded(t *testing.T) {
+	if c := MigrationSucceeded(&computev1alpha1.MachineMigrationStatus{Mode: offline}, 3, ""); c.Status != metav1.ConditionTrue ||
+		c.Reason != computev1alpha1.ReasonSucceeded || !strings.HasPrefix(c.Message, "offline") {
+		t.Errorf("offline: %+v", c)
+	}
+	if c := MigrationSucceeded(&computev1alpha1.MachineMigrationStatus{Mode: live}, 3, "HostLost"); !strings.Contains(c.Message, "being recovered (HostLost)") {
+		t.Errorf("recovered after the switchover: %+v", c)
+	}
+}
+
+func TestMigrationStatus(t *testing.T) {
+	now := metav1.NewTime(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
+	earlier := metav1.NewTime(now.Add(-time.Hour))
+	m := migratingMachine(nil)
+	st := &computev1alpha1.MachineMigrationStatus{
+		TargetEpoch: 3, LastAttemptEpoch: 3, SourceEpoch: 2, Phase: computev1alpha1.MigrationPhasePreparing,
+		Mode: live, Trigger: computev1alpha1.MigrationTriggerManual, StartTime: &earlier,
+	}
+	c := MigrationProgress(st)
+
+	got := MigrationStatus(m, st, &c, now)
+	if got == nil || *got.UID != m.UID || *got.ResourceVersion != "41" {
+		t.Fatalf("the apply is guarded by the UID and the resourceVersion read: %+v", got)
+	}
+	if *got.Status.Migration.TargetEpoch != 3 || *got.Status.Migration.Phase != computev1alpha1.MigrationPhasePreparing || !got.Status.Migration.StartTime.Equal(&earlier) {
+		t.Errorf("migration: %+v", got.Status.Migration)
+	}
+	if len(got.Status.Conditions) != 1 || *got.Status.Conditions[0].ObservedGeneration != 3 || !got.Status.Conditions[0].LastTransitionTime.Equal(&now) {
+		t.Errorf("condition: %+v", got.Status.Conditions)
+	}
+	if got.Status.Epoch != nil {
+		t.Error("the epoch belongs to the lifecycle controller's other field manager")
+	}
+
+	shown := m.DeepCopy()
+	shown.Status.Migration = st.DeepCopy()
+	stamped := c
+	stamped.Type, stamped.ObservedGeneration, stamped.LastTransitionTime = computev1alpha1.ConditionMigration, 3, earlier
+	meta.SetStatusCondition(&shown.Status.Conditions, stamped)
+	if got := MigrationStatus(shown, st, &c, now); got != nil {
+		t.Errorf("nothing to write when the Machine shows it: %+v", got)
+	}
+	if got := MigrationStatus(shown, st, nil, now); got == nil || len(got.Status.Conditions) != 0 {
+		t.Errorf("a condition left out is written as removed: %+v", got)
+	}
+	moved := *st
+	moved.Phase = computev1alpha1.MigrationPhaseMigrating
+	mc := MigrationProgress(&moved)
+	got = MigrationStatus(shown, &moved, &mc, now)
+	if got == nil || !got.Status.Conditions[0].LastTransitionTime.Equal(&earlier) {
+		t.Errorf("a condition whose status holds keeps its transition time: %+v", got)
+	}
+}
+
+func TestEpochStatus(t *testing.T) {
+	m := migratingMachine(nil)
+	got := EpochStatus(m, 3)
+	if *got.Status.Epoch != 3 || len(got.Status.Conditions) != 0 || *got.ResourceVersion != "41" || *got.UID != m.UID {
+		t.Errorf("no Recovery condition: %+v", got)
+	}
+	recovered := metav1.Condition{Type: computev1alpha1.ConditionRecovery, Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonRecovered,
+		Message: "the Machine runs at epoch 2", ObservedGeneration: 1, LastTransitionTime: metav1.Now()}
+	m.Status.Conditions = []metav1.Condition{recovered}
+	got = EpochStatus(m, 3)
+	if len(got.Status.Conditions) != 1 || *got.Status.Conditions[0].Reason != computev1alpha1.ReasonRecovered || *got.Status.Conditions[0].ObservedGeneration != 1 {
+		t.Errorf("the Recovery condition is carried as the Machine shows it: %+v", got.Status.Conditions)
+	}
+}

@@ -1,0 +1,350 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package lifecycle
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+// Request is what asks a Machine to migrate away from its current epoch.
+type Request struct {
+	Trigger computev1alpha1.MigrationTrigger
+	// Mode is the mode asked for: Live, Offline or Auto, or an unknown value,
+	// which ChooseMode blocks.
+	Mode computev1alpha1.MigrationMode
+	// Pool and Host are a manual request's optional hints.
+	Pool, Host string
+}
+
+// Requested returns what asks m, at epoch N whose instance is inst (nil if
+// none), to migrate, or nil (migration spec §2):
+//  1. the annotation compute.ectobase.dev/migrate naming N: Manual, in the
+//     mode compute.ectobase.dev/migrate-mode names (Auto without it), with
+//     the migrate-pool and migrate-host hints
+//  2. inst's MigrationRequested, which its pool sets while its host drains:
+//     Drain, Auto, without hints
+func Requested(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) *Request {
+	if manualRequest(m) {
+		mode := computev1alpha1.MigrationMode(m.Annotations[computev1alpha1.AnnotationMigrateMode])
+		if mode == "" {
+			mode = computev1alpha1.MigrationModeAuto
+		}
+		return &Request{
+			Trigger: computev1alpha1.MigrationTriggerManual,
+			Mode:    mode,
+			Pool:    m.Annotations[computev1alpha1.AnnotationMigratePool],
+			Host:    m.Annotations[computev1alpha1.AnnotationMigrateHost],
+		}
+	}
+	if drainRequest(inst) {
+		return &Request{Trigger: computev1alpha1.MigrationTriggerDrain, Mode: computev1alpha1.MigrationModeAuto}
+	}
+	return nil
+}
+
+// StillRequested reports whether what started an attempt, trigger, still
+// asks m, at its epoch whose instance is inst, to migrate. Its removal before
+// the switchover cancels the attempt.
+func StillRequested(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, trigger computev1alpha1.MigrationTrigger) bool {
+	switch trigger {
+	case computev1alpha1.MigrationTriggerManual:
+		return manualRequest(m)
+	case computev1alpha1.MigrationTriggerDrain:
+		return drainRequest(inst)
+	default:
+		return false
+	}
+}
+
+// manualRequest reports whether m's migrate annotation names its epoch.
+func manualRequest(m *computev1alpha1.Machine) bool {
+	v, ok := m.Annotations[computev1alpha1.AnnotationMigrate]
+	return ok && m.Status.Epoch > 0 && v == strconv.FormatInt(m.Status.Epoch, 10)
+}
+
+// drainRequest reports whether inst's pool asks for its migration.
+func drainRequest(inst *runtimev1alpha1.MachineInstance) bool {
+	return inst != nil && meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
+}
+
+// ModeAllowed reports whether inst's class allows mode: a class without a
+// migration stanza allows Live and Offline, one with it the modes it lists.
+func ModeAllowed(inst *runtimev1alpha1.MachineInstance, mode computev1alpha1.MigrationMode) bool {
+	mig := inst.Spec.Class.Migration
+	if mig == nil {
+		return mode == computev1alpha1.MigrationModeLive || mode == computev1alpha1.MigrationModeOffline
+	}
+	return slices.Contains(mig.Modes, runtimev1alpha1.MigrationMode(mode))
+}
+
+// LiveRefusal names the level that refuses a live migration from inst, whose
+// grants at its epoch are nets and vols, or returns "" when Live is possible
+// (migration spec §2a): the class, every grant's data plane, and the source
+// host, which must report the live-migration capability and a migration
+// group, as the broker reflects them.
+func LiveRefusal(inst *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) string {
+	if !ModeAllowed(inst, computev1alpha1.MigrationModeLive) {
+		return fmt.Sprintf("class %s does not allow Live", inst.Spec.Class.Name)
+	}
+	for i := range nets {
+		if !nets[i].Status.LiveMigration {
+			return fmt.Sprintf("network attachment %s cannot be held from two hosts", nets[i].Name)
+		}
+	}
+	for i := range vols {
+		if !vols[i].Status.LiveMigration {
+			return fmt.Sprintf("volume attachment %s cannot be held from two hosts", vols[i].Name)
+		}
+	}
+	if !slices.Contains(inst.Status.HostCapabilities, runtimev1alpha1.HostCapabilityLiveMigration) {
+		return fmt.Sprintf("host %s does not support live migration", inst.Status.Host)
+	}
+	if inst.Status.HostMigrationGroup == "" {
+		return fmt.Sprintf("host %s reports no migration group", inst.Status.Host)
+	}
+	return ""
+}
+
+// ChooseMode is the mode table (migration spec §2a): the mode an attempt
+// requested in requested starts in, or "" and why it is Blocked. liveRefusal
+// is LiveRefusal's answer, offline whether the class allows Offline, and
+// fallBack whether earlier live attempts from this epoch make Auto go
+// Offline (see FallsBack).
+func ChooseMode(requested computev1alpha1.MigrationMode, liveRefusal string, offline, fallBack bool) (computev1alpha1.MigrationMode, string) {
+	switch requested {
+	case computev1alpha1.MigrationModeLive:
+		if liveRefusal != "" {
+			return "", "Live was asked for, but " + liveRefusal
+		}
+		return computev1alpha1.MigrationModeLive, ""
+	case computev1alpha1.MigrationModeOffline:
+		if !offline {
+			return "", "Offline was asked for, but the class does not allow Offline"
+		}
+		return computev1alpha1.MigrationModeOffline, ""
+	case computev1alpha1.MigrationModeAuto:
+		if liveRefusal == "" && !fallBack {
+			return computev1alpha1.MigrationModeLive, ""
+		}
+		if offline {
+			return computev1alpha1.MigrationModeOffline, ""
+		}
+		why := liveRefusal
+		if why == "" {
+			why = "an earlier live attempt from this epoch failed"
+		}
+		return "", why + ", and the class does not allow Offline"
+	default:
+		return "", fmt.Sprintf("unknown migration mode %q", requested)
+	}
+}
+
+// FallsBack reports whether an Auto attempt of a Machine at epoch goes
+// Offline after its earlier live attempts from that epoch: one rolled back
+// as no compatible target became Ready in time, or Migrate failed on two.
+func FallsBack(st *computev1alpha1.MachineMigrationStatus, epoch int64) bool {
+	return st != nil && st.SourceEpoch == epoch && (st.TargetTimedOut || st.LiveAttempts >= 2)
+}
+
+// NextEpoch is the epoch m moves to next, by a migration or by recovery:
+// above its epoch and above every epoch an attempt ever took, so a burned
+// target epoch, which its hosts tombstoned, is never handed out again.
+func NextEpoch(m *computev1alpha1.Machine) int64 {
+	next := m.Status.Epoch
+	if st := m.Status.Migration; st != nil && st.LastAttemptEpoch > next {
+		next = st.LastAttemptEpoch
+	}
+	return next + 1
+}
+
+// Start returns the status.migration of an attempt that starts at now from
+// m's epoch, on sourceHost, in mode, for req: it targets NextEpoch, which
+// becomes its last attempt; it starts Preparing (Live) or Stopping
+// (Offline); the counters of earlier attempts carry over while they count
+// from the same epoch.
+func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.MigrationMode, sourceHost string, now metav1.Time) *computev1alpha1.MachineMigrationStatus {
+	target := NextEpoch(m)
+	st := &computev1alpha1.MachineMigrationStatus{
+		TargetEpoch:      target,
+		LastAttemptEpoch: target,
+		Phase:            computev1alpha1.MigrationPhasePreparing,
+		Mode:             mode,
+		Trigger:          req.Trigger,
+		TargetPool:       req.Pool,
+		TargetHost:       req.Host,
+		SourceHost:       sourceHost,
+		StartTime:        &now,
+		SourceEpoch:      m.Status.Epoch,
+	}
+	if mode == computev1alpha1.MigrationModeOffline {
+		st.Phase = computev1alpha1.MigrationPhaseStopping
+	}
+	if prev := m.Status.Migration; prev != nil && prev.SourceEpoch == m.Status.Epoch {
+		st.LiveAttempts, st.TargetTimedOut = prev.LiveAttempts, prev.TargetTimedOut
+	}
+	return st
+}
+
+// End returns st ended at now: the attempt's own fields cleared, what later
+// attempts need kept.
+func End(st *computev1alpha1.MachineMigrationStatus, now metav1.Time) *computev1alpha1.MachineMigrationStatus {
+	return &computev1alpha1.MachineMigrationStatus{
+		LastAttemptEpoch: st.LastAttemptEpoch,
+		SourceEpoch:      st.SourceEpoch,
+		LiveAttempts:     st.LiveAttempts,
+		TargetTimedOut:   st.TargetTimedOut,
+		EndTime:          &now,
+	}
+}
+
+// Cause is why a live attempt rolls back.
+type Cause struct {
+	Message string
+	// MigrateFailed counts the attempt in liveAttempts: Migrate reported
+	// Failed, or the attempt timed out while migrating.
+	MigrateFailed bool
+	// TargetTimedOut: no target became Ready within the prepare timeout.
+	TargetTimedOut bool
+}
+
+// LiveAttempt is what the lifecycle controller knows of a live attempt in
+// progress that has not switched over.
+type LiveAttempt struct {
+	Phase computev1alpha1.MigrationPhase
+	// Requested: what started the attempt still asks for it.
+	Requested bool
+	// SourceGone: the source epoch's instance is gone.
+	SourceGone bool
+	// SourceRecovery is the source epoch's recovery trigger, "" if none.
+	SourceRecovery runtimev1alpha1.FenceReason
+	// TargetLost says why the target is lost (see TargetLost), "" if it is not.
+	TargetLost string
+	// Endpoint is the target's endpoint, "" until it is prepared.
+	Endpoint string
+	// Source is the migration the source reports, nil if none.
+	Source *runtimev1alpha1.InstanceMigrationStatus
+	// Started is the attempt's startTime, Now the time of the pass.
+	Started, Now                     time.Time
+	PrepareTimeout, MigrationTimeout time.Duration
+}
+
+// SourceSucceeded reports whether the source reports its migration to a's
+// endpoint Succeeded.
+func (a LiveAttempt) SourceSucceeded() bool {
+	return a.sourceReports(runtimev1alpha1.InstanceMigrationSucceeded)
+}
+
+// sourceReports reports whether the source reports phase for a's endpoint; a
+// report of an earlier attempt, to another endpoint, says nothing about a.
+func (a LiveAttempt) sourceReports(phase runtimev1alpha1.InstanceMigrationPhase) bool {
+	return a.Endpoint != "" && a.Source != nil && a.Source.TargetEndpoint == a.Endpoint && a.Source.Phase == phase
+}
+
+// Deadline is when a's next timeout falls: the prepare timeout while no
+// target is prepared, the migration timeout otherwise.
+func (a LiveAttempt) Deadline() time.Time {
+	if a.Endpoint == "" {
+		return a.Started.Add(min(a.PrepareTimeout, a.MigrationTimeout))
+	}
+	return a.Started.Add(a.MigrationTimeout)
+}
+
+// RollbackCause returns why a rolls back (migration spec §3.8), or false
+// while it goes on. In order: the source gone, the source epoch's recovery,
+// the target lost, the trigger gone (cancel), Migrate Failed or Cancelled,
+// the prepare timeout, the migration timeout. A source that reports its
+// transfer Succeeded is never rolled back: the switchover follows.
+func RollbackCause(a LiveAttempt) (Cause, bool) {
+	if a.SourceSucceeded() {
+		return Cause{}, false
+	}
+	switch {
+	case a.SourceGone:
+		return Cause{Message: "the source instance is gone"}, true
+	case a.SourceRecovery != "":
+		return Cause{Message: fmt.Sprintf("the source epoch is being recovered (%s)", a.SourceRecovery)}, true
+	case a.TargetLost != "":
+		return Cause{Message: a.TargetLost}, true
+	case !a.Requested:
+		return Cause{Message: "cancelled: nothing asks for the migration any more"}, true
+	case a.sourceReports(runtimev1alpha1.InstanceMigrationFailed):
+		return Cause{Message: "Migrate failed: " + a.Source.Message, MigrateFailed: true}, true
+	case a.sourceReports(runtimev1alpha1.InstanceMigrationCancelled):
+		return Cause{Message: "Migrate was cancelled: " + a.Source.Message}, true
+	}
+	elapsed := a.Now.Sub(a.Started)
+	if a.Endpoint == "" && elapsed >= a.PrepareTimeout {
+		return Cause{Message: fmt.Sprintf("no compatible target became Ready within %s", a.PrepareTimeout), TargetTimedOut: true}, true
+	}
+	if elapsed >= a.MigrationTimeout {
+		return Cause{Message: fmt.Sprintf("the migration did not finish within %s", a.MigrationTimeout),
+			MigrateFailed: a.Phase == computev1alpha1.MigrationPhaseMigrating}, true
+	}
+	return Cause{}, false
+}
+
+// OfflineRollbackCause returns why an offline attempt that has no Fence yet
+// rolls back (migration spec §3a), or false: the source epoch's recovery,
+// the trigger gone (cancel), or a pool hint, missingPool, naming no pool.
+// Once its Fence exists, an offline attempt runs forward.
+func OfflineRollbackCause(requested bool, sourceRecovery runtimev1alpha1.FenceReason, missingPool string) (string, bool) {
+	switch {
+	case sourceRecovery != "":
+		return fmt.Sprintf("the source epoch is being recovered (%s)", sourceRecovery), true
+	case !requested:
+		return "cancelled: nothing asks for the migration any more", true
+	case missingPool != "":
+		return fmt.Sprintf("the target pool %s does not exist", missingPool), true
+	}
+	return "", false
+}
+
+// TargetLost says why a live target, whose MachinePool is pool (nil if
+// unplaced or unknown), is lost, or returns "": its pool asks for its
+// recovery (its host is lost), or its pool is Lost.
+func TargetLost(target *runtimev1alpha1.MachineInstance, pool *computev1alpha1.MachinePool) string {
+	if target == nil {
+		return ""
+	}
+	if meta.IsStatusConditionTrue(target.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested) {
+		return fmt.Sprintf("the target's host %s is lost", target.Status.Host)
+	}
+	if pool != nil && meta.IsStatusConditionTrue(pool.Status.Conditions, computev1alpha1.ConditionLost) {
+		return fmt.Sprintf("the target's pool %s is lost", pool.Name)
+	}
+	return ""
+}
+
+// Endpoint returns the endpoint a live target reports, "" until it is
+// prepared.
+func Endpoint(target *runtimev1alpha1.MachineInstance) string {
+	if target == nil || target.Status.Migration == nil {
+		return ""
+	}
+	return target.Status.Migration.Endpoint
+}
+
+// DrainBusy counts the Machines among machines, self left out, whose attempt
+// in progress was started by the drain of host, their source host.
+func DrainBusy(machines []computev1alpha1.Machine, host string, self types.UID) int {
+	busy := 0
+	for i := range machines {
+		st := machines[i].Status.Migration
+		if machines[i].UID != self && computev1alpha1.MigrationActive(st) &&
+			st.Trigger == computev1alpha1.MigrationTriggerDrain && st.SourceHost == host {
+			busy++
+		}
+	}
+	return busy
+}
