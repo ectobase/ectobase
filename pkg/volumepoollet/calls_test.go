@@ -35,34 +35,6 @@ var (
 		errors.New("the object has been modified; please apply your changes to the latest version and try again"))
 )
 
-func TestIsGone(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"not found", apierrors.NewNotFound(volumesResource, "data"), true},
-		{"deleted", errDeleted, true},
-		{"deleted, wrapped", fmt.Errorf("applying: %w", errDeleted), true},
-		{"re-created", errRecreated, true},
-		{"re-created, wrapped", fmt.Errorf("applying: %w", errRecreated), true},
-		{"a stale resourceVersion", errChanged, false},
-		{"another conflict", apierrors.NewConflict(volumesResource, "data", errors.New("Apply failed with 1 conflict")), false},
-		{"another invalid field", apierrors.NewInvalid(volumeKind, "data", field.ErrorList{
-			field.Invalid(field.NewPath("status", "phase"), "Lost", "unsupported value"),
-		}), false},
-		{"an invalid uid besides another invalid field", apierrors.NewInvalid(volumeKind, "data", field.ErrorList{
-			field.Invalid(field.NewPath("metadata", "uid"), "v-uid", "field is immutable"),
-			field.Invalid(field.NewPath("status", "phase"), "Lost", "unsupported value"),
-		}), false},
-		{"another error", errors.New("connection refused"), false},
-	} {
-		if got := isGone(tc.err); got != tc.want {
-			t.Errorf("isGone(%s) = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
 func TestIsStale(t *testing.T) {
 	if !isStale(fmt.Errorf("applying: %w", errChanged)) {
 		t.Fatal("a stale resourceVersion was not recognized")

@@ -23,6 +23,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 )
 
 // endpointsRetry is how soon a Volume or grant is reconciled again while the
@@ -49,34 +50,6 @@ func endStale(res ctrl.Result, err error) (ctrl.Result, error) {
 	return res, err
 }
 
-// isGone reports whether an apply guarded by a UID failed because its object
-// is gone. The apiserver answers such an apply:
-//   - 409 Conflict, "uid mismatch", when no object of the name exists: the
-//     apply would create one, and the UID precondition refuses that
-//   - 422 Invalid on metadata.uid alone ("field is immutable"), when the
-//     object was re-created under the name with another UID
-//   - 404 NotFound, which a delete racing the apply may still produce
-//
-// Any other conflict (a stale resourceVersion, a field manager conflict)
-// or invalid field is not a gone object.
-func isGone(err error) bool {
-	switch {
-	case apierrors.IsNotFound(err):
-		return true
-	case apierrors.IsConflict(err):
-		return strings.Contains(err.Error(), "uid mismatch")
-	case apierrors.IsInvalid(err):
-		var status apierrors.APIStatus
-		if !errors.As(err, &status) || status.Status().Details == nil {
-			return false
-		}
-		causes := status.Status().Details.Causes
-		return len(causes) == 1 && causes[0].Field == "metadata.uid"
-	default:
-		return false
-	}
-}
-
 // optimisticLockMsg is the apiserver's message for a write guarded by a
 // resourceVersion that is no longer the object's.
 const optimisticLockMsg = "the object has been modified"
@@ -91,7 +64,7 @@ func isStale(err error) bool {
 // statusApplyError is the error of a failed status apply: one wrapping
 // errStale when its object is gone or changed since it was read.
 func statusApplyError(what string, err error) error {
-	if isGone(err) || isStale(err) {
+	if applyutil.IsGone(err) || isStale(err) {
 		return fmt.Errorf("writing %s: %w: %w", what, errStale, err)
 	}
 	return fmt.Errorf("writing %s: %w", what, err)
@@ -159,9 +132,9 @@ func setFinalizer(ctx context.Context, c client.Client, obj client.Object, want 
 	}
 	if err := c.Apply(ctx, apply, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		switch {
-		case !want && isGone(err):
+		case !want && applyutil.IsGone(err):
 			return nil
-		case isGone(err) || isStale(err):
+		case applyutil.IsGone(err) || isStale(err):
 			return fmt.Errorf("applying the finalizer of %s: %w: %w", obj.GetName(), errStale, err)
 		default:
 			return fmt.Errorf("applying the finalizer of %s: %w", obj.GetName(), err)

@@ -5,13 +5,17 @@ package fakes
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -119,5 +123,92 @@ func TestFenceEnforcesNetworkEnforcersOnly(t *testing.T) {
 	}
 	if strings.Join(applied, ",") != "evpn" {
 		t.Fatalf("applied %v, want evpn alone: sriov is enforced already, and the volume pool is not a network provider", applied)
+	}
+}
+
+// fenceClient returns a client holding fence whose status applies go to
+// apply instead.
+func fenceClient(t *testing.T, fence *runtimev1alpha1.Fence, apply func(*runtimeac.FenceApplyConfiguration, *client.SubResourceApplyOptions) error) client.Client {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	return crfake.NewClientBuilder().WithScheme(scheme).WithObjects(fence).
+		WithStatusSubresource(&runtimev1alpha1.Fence{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+				return apply(obj.(*runtimeac.FenceApplyConfiguration), (&client.SubResourceApplyOptions{}).ApplyOpts(opts))
+			},
+		}).Build()
+}
+
+// TestFenceEnforcersApplyUnderTheirOwnManagers pins that each network
+// enforcer the fake provider stands in for applies its entry under its own
+// field manager (Decision 2): an apply removes what its manager owned and
+// left out, so two enforcers sharing a manager would remove each other's
+// entries.
+func TestFenceEnforcersApplyUnderTheirOwnManagers(t *testing.T) {
+	fence := &runtimev1alpha1.Fence{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1", UID: types.UID("f-uid")},
+		Spec:       runtimev1alpha1.FenceSpec{Enforcers: []string{"evpn", "sriov"}},
+	}
+	managers := map[string]string{}
+	c := fenceClient(t, fence, func(ac *runtimeac.FenceApplyConfiguration, opts *client.SubResourceApplyOptions) error {
+		if len(ac.Status.Enforcers) != 1 {
+			t.Errorf("an apply of %d entries, want each enforcer's own entry alone", len(ac.Status.Enforcers))
+		}
+		for _, e := range ac.Status.Enforcers {
+			managers[*e.Name] = opts.FieldManager
+		}
+		return nil
+	})
+	p := &Provider{Client: c}
+	if _, err := p.reconcileFence(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fence)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"evpn", "sriov"} {
+		if got, want := managers[name], runtimev1alpha1.FenceEnforcerFieldManager(name); got != want {
+			t.Errorf("%s applied under %q, want %q", name, got, want)
+		}
+	}
+}
+
+// TestFenceGoneMeanwhileIsDone pins that an apply to a Fence that went
+// after it was read is done, as the volumepoollet's isGone has it: the UID
+// precondition answers 409 "uid mismatch" for a deleted Fence and 422 on
+// metadata.uid for one re-created under its name. Any other refusal is an
+// error.
+func TestFenceGoneMeanwhileIsDone(t *testing.T) {
+	fencesResource := runtimev1alpha1.Resource("fences")
+	fenceKind := schema.GroupKind{Group: runtimev1alpha1.GroupName, Kind: "Fence"}
+	for _, tc := range []struct {
+		name    string
+		err     error
+		wantErr bool
+	}{
+		{"not found", apierrors.NewNotFound(fencesResource, "web.e1"), false},
+		{"deleted", apierrors.NewConflict(fencesResource, "web.e1",
+			errors.New("uid mismatch: the provided object specified uid f-uid, and no existing object was found")), false},
+		{"re-created", apierrors.NewInvalid(fenceKind, "web.e1", field.ErrorList{
+			field.Invalid(field.NewPath("metadata", "uid"), "f-uid", "field is immutable"),
+		}), false},
+		{"another conflict", apierrors.NewConflict(fencesResource, "web.e1", errors.New("Apply failed with 1 conflict")), true},
+		{"another invalid field", apierrors.NewInvalid(fenceKind, "web.e1", field.ErrorList{
+			field.Invalid(field.NewPath("status", "enforcers"), "x", "invalid"),
+		}), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fence := &runtimev1alpha1.Fence{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1", UID: types.UID("f-uid")},
+				Spec:       runtimev1alpha1.FenceSpec{Enforcers: []string{"evpn"}},
+			}
+			c := fenceClient(t, fence, func(*runtimeac.FenceApplyConfiguration, *client.SubResourceApplyOptions) error { return tc.err })
+			p := &Provider{Client: c}
+			_, err := p.reconcileFence(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fence)})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("reconcileFence = %v, want an error: %v", err, tc.wantErr)
+			}
+		})
 	}
 }

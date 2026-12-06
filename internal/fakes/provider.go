@@ -179,8 +179,9 @@ func (p *Provider) reconcileNetwork(ctx context.Context, req reconcile.Request) 
 
 // reconcileFence applies Enforced for every network enforcer of the Fence
 // that has not reported it yet, each under its own field manager and guarded
-// by the Fence's UID. A real network provider would call NetworkRuntime.Fence
-// for each of the Fence's interfaces first.
+// by the Fence's UID; a Fence gone meanwhile (applyutil.IsGone) is done. A
+// real network provider would call NetworkRuntime.Fence for each of the
+// Fence's interfaces first.
 func (p *Provider) reconcileFence(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	fence := &runtimev1alpha1.Fence{}
 	if err := p.Get(ctx, req.NamespacedName, fence); err != nil {
@@ -202,7 +203,7 @@ func (p *Provider) reconcileFence(ctx context.Context, req reconcile.Request) (r
 				WithPhase(runtimev1alpha1.FenceEnforcerEnforced).
 				WithMessage("the fake network provider cut the machine's interfaces off up to the fenced epoch")))
 		if err := p.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(name)), client.ForceOwnership); err != nil {
-			return reconcile.Result{}, client.IgnoreNotFound(err)
+			return reconcile.Result{}, applyutil.IgnoreGone(err)
 		}
 	}
 	return reconcile.Result{}, nil
