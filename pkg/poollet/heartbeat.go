@@ -146,19 +146,19 @@ func (h *heartbeat) NeedLeaderElection() bool { return false }
 
 func (h *heartbeat) beat(ctx context.Context) {
 	log := ctrl.LoggerFrom(ctx).WithName("heartbeat").WithValues("host", h.opts.HostName)
-	kinds, checkErr := h.check(ctx)
+	caps, checkErr := h.check(ctx)
 	usableErr := checkErr
 	if usableErr == nil {
 		usableErr = h.eps.stalled(time.Now(), h.opts.LeaseDuration)
 	}
-	if err := h.applyHost(ctx, HostReady(usableErr)); err != nil {
+	if err := h.applyHost(ctx, HostReady(usableErr), MigrationLabels(caps)); err != nil {
 		h.eps.set(false, nil)
 		log.Error(err, "registering the host")
 		return
 	}
 	// Only the check gates the instance reconciler: stalled calls do not, so
 	// it keeps calling, and the first call that returns clears the stall.
-	h.eps.set(checkErr == nil, kinds)
+	h.eps.set(checkErr == nil, DeviceKinds(caps))
 	if usableErr != nil {
 		log.Info("the host's ERI endpoints are not usable", "reason", usableErr.Error())
 		return
@@ -168,9 +168,10 @@ func (h *heartbeat) beat(ctx context.Context) {
 	}
 }
 
-// check probes and contract-checks every endpoint, and returns the device
-// kinds the MachineRuntime consumes.
-func (h *heartbeat) check(ctx context.Context) ([]corev1alpha1.DeviceKind, error) {
+// check probes and contract-checks every endpoint, and returns the
+// MachineRuntime's capabilities: the device kinds it consumes, and its live
+// migration capability and group, which label the Host.
+func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, h.opts.LeaseDuration/4)
 	defer cancel()
 	caps, err := CheckEndpoint(ctx, h.opts.MachineRuntime, machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName)
@@ -182,16 +183,20 @@ func (h *heartbeat) check(ctx context.Context) ([]corev1alpha1.DeviceKind, error
 			return nil, fmt.Errorf("NetworkNode endpoint: %w", err)
 		}
 	}
-	return DeviceKinds(caps), nil
+	return caps, nil
 }
 
 // applyHost applies the Host, which the poollet owns and so creates by apply,
-// then its Ready condition. Ready keeps its lastTransitionTime while its
-// status holds, so an unchanged beat changes nothing, though it still sends
-// both applies, each a no-op.
-func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition) error {
+// with migration's labels added to its own (see MigrationLabels), then its
+// Ready condition. Ready keeps its lastTransitionTime while its status holds,
+// so an unchanged beat changes nothing, though it still sends both applies,
+// each a no-op. The labels follow every beat: one the MachineRuntime no
+// longer reports goes, as the apply leaves it out.
+func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migration map[string]string) error {
+	labels := h.opts.hostLabels()
+	maps.Copy(labels, migration)
 	host := runtimeac.Host(h.opts.HostName).
-		WithLabels(h.opts.hostLabels()).
+		WithLabels(labels).
 		WithSpec(runtimeac.HostSpec().WithResources(h.opts.Resources.DeepCopy()))
 	if err := h.client.Apply(ctx, host, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("applying host: %w", err)

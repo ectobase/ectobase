@@ -71,4 +71,26 @@ var _ = Describe("host registration", func() {
 			return apierrors.IsNotFound(pool.Get(ctx, leaseKey(h.name), &coordinationv1.Lease{}))
 		}).WithTimeout(3 * time.Second).Should(BeTrue())
 	})
+
+	It("labels its Host with its MachineRuntime's live migration and group, and follows a change at the next beat", func() {
+		h := newFakeHost()
+		h.start()
+		labels := func(g Gomega) map[string]string {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			return host.Labels
+		}
+		Eventually(func(g Gomega) {
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelLiveMigration, "true"))
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelMigrationGroup, "fake"))
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, testPool))
+		}).Should(Succeed())
+
+		h.machines.SetMigrationGroup("rack-b")
+		Eventually(func(g Gomega) {
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelMigrationGroup, "rack-b"))
+		}).Should(Succeed())
+		h.machines.SetMigrationGroup("")
+		Eventually(func(g Gomega) { g.Expect(labels(g)).NotTo(HaveKey(runtimev1alpha1.LabelMigrationGroup)) }).Should(Succeed())
+	})
 })

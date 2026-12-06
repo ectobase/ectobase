@@ -20,6 +20,8 @@ package poollet
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -27,6 +29,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
@@ -42,6 +45,41 @@ var ErrInvalid = errors.New("invalid")
 // CapabilityDeviceKinds is the Identity capability that lists the network
 // device kinds an endpoint plumbs or consumes, as comma-separated DeviceKind names.
 const CapabilityDeviceKinds = "eri.ectobase.dev/device-kinds"
+
+// CapabilityLiveMigration and CapabilityMigrationGroup are the MachineRuntime
+// capabilities that make a host a live migration's source or target
+// (migration spec §2): "true" when it supports live migration, and an opaque
+// group two endpoints share when live migration between them is supported.
+const (
+	CapabilityLiveMigration  = "eri.ectobase.dev/live-migration"
+	CapabilityMigrationGroup = "eri.ectobase.dev/migration-group"
+)
+
+// MigrationLabels are the Host labels a MachineRuntime's capabilities give:
+// runtime.ectobase.dev/live-migration=true when it supports live migration,
+// and runtime.ectobase.dev/migration-group with its group (see
+// GroupLabelValue). The host scheduler matches a live target by both.
+func MigrationLabels(capabilities map[string]string) map[string]string {
+	labels := map[string]string{}
+	if capabilities[CapabilityLiveMigration] == "true" {
+		labels[runtimev1alpha1.LabelLiveMigration] = "true"
+	}
+	if group := capabilities[CapabilityMigrationGroup]; group != "" {
+		labels[runtimev1alpha1.LabelMigrationGroup] = GroupLabelValue(group)
+	}
+	return labels
+}
+
+// GroupLabelValue is a migration group as a label value: the group itself
+// when it is one, otherwise "h-" and the first 20 hex digits of its SHA-256.
+// Core never interprets the group; it only compares it.
+func GroupLabelValue(group string) string {
+	if len(validation.IsValidLabelValue(group)) == 0 {
+		return group
+	}
+	sum := sha256.Sum256([]byte(group))
+	return "h-" + hex.EncodeToString(sum[:])[:20]
+}
 
 // interfaceModel is the guest-facing model of every interface the poollet creates.
 const interfaceModel = "virtio"
