@@ -44,16 +44,25 @@ func Labels(m *computev1alpha1.Machine, epoch int64) map[string]string {
 }
 
 // ExpandInstance returns the MachineInstance fields the instance controller
-// owns for m at epoch, realized with the resolved class.
-func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alpha1.InstanceClass) *runtimeac.MachineInstanceApplyConfiguration {
+// owns for m at epoch, realized with the resolved class (its recovery
+// included). previousPool, when not empty, is the pool the previous epoch's
+// instance was placed on; the scheduler prefers it.
+func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alpha1.InstanceClass, previousPool string) *runtimeac.MachineInstanceApplyConfiguration {
+	instanceClass := runtimeac.InstanceClass().
+		WithName(class.Name).
+		WithResources(class.Resources.DeepCopy())
+	if class.Recovery != nil {
+		instanceClass.WithRecovery(runtimeac.InstanceRecovery().WithPolicy(class.Recovery.Policy))
+	}
 	spec := runtimeac.MachineInstanceSpec().
 		WithMachineRef(runtimeac.MachineReference().WithName(m.Name).WithUID(m.UID)).
 		WithEpoch(epoch).
 		WithRole(runtimev1alpha1.RoleActive).
 		WithPower(instancePower(m.Spec.Power)).
-		WithClass(runtimeac.InstanceClass().
-			WithName(class.Name).
-			WithResources(class.Resources.DeepCopy()))
+		WithClass(instanceClass)
+	if previousPool != "" {
+		spec.WithPreviousPoolRef(runtimeac.LocalObjectReference().WithName(previousPool))
+	}
 	if sel := applyutil.LabelSelector(m.Spec.MachinePoolSelector); sel != nil {
 		spec.WithPoolSelector(sel)
 	}

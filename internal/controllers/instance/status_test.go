@@ -38,13 +38,13 @@ func TestProjectStatus(t *testing.T) {
 		return shown
 	}
 
-	t.Run("no instance yet is Pending, with every field written", func(t *testing.T) {
-		assertJSON(t, ProjectStatus(m, 1, nil, volumesReady, now), `{
+	t.Run("no instance yet is Pending, with every owned field written and no epoch", func(t *testing.T) {
+		assertJSON(t, ProjectStatus(m, nil, volumesReady, now), `{
 			"kind": "Machine",
 			"apiVersion": "compute.ectobase.dev/v1alpha1",
 			"metadata": {"name": "web-0", "namespace": "tenant-a", "resourceVersion": "7"},
 			"status": {
-				"state": "Pending", "host": "", "epoch": 1,
+				"state": "Pending", "host": "",
 				"conditions": [{
 					"type": "VolumesReady", "status": "True", "reason": "VolumesReady",
 					"message": "every volume has its attachment",
@@ -55,19 +55,22 @@ func TestProjectStatus(t *testing.T) {
 	})
 
 	t.Run("an instance without a state is Pending", func(t *testing.T) {
-		got := ProjectStatus(m, 1, &runtimev1alpha1.MachineInstance{}, volumesReady, now)
+		got := ProjectStatus(m, &runtimev1alpha1.MachineInstance{}, volumesReady, now)
 		if got == nil || *got.Status.State != computev1alpha1.MachineStatePending {
 			t.Fatalf("got %+v, want state Pending", got)
 		}
 	})
 
 	t.Run("projects the instance's state and host, and clears a host it no longer reports", func(t *testing.T) {
-		got := ProjectStatus(m, 1, running, volumesReady, now)
-		if got == nil || *got.Status.State != computev1alpha1.MachineStateRunning || *got.Status.Host != "host-1" || *got.Status.Epoch != 1 {
-			t.Fatalf("got %+v, want Running on host-1 at epoch 1", got)
+		got := ProjectStatus(m, running, volumesReady, now)
+		if got == nil || *got.Status.State != computev1alpha1.MachineStateRunning || *got.Status.Host != "host-1" {
+			t.Fatalf("got %+v, want Running on host-1", got)
+		}
+		if got.Status.Epoch != nil {
+			t.Fatalf("the projection writes the epoch %d; the lifecycle controller owns it", *got.Status.Epoch)
 		}
 		stopped := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{State: runtimev1alpha1.InstanceStateStopped}}
-		got = ProjectStatus(shows(), 1, stopped, volumesReady, now)
+		got = ProjectStatus(shows(), stopped, volumesReady, now)
 		if got == nil || got.Status.Host == nil || *got.Status.Host != "" {
 			t.Fatalf("got %+v, want the host written empty", got)
 		}
@@ -76,14 +79,14 @@ func TestProjectStatus(t *testing.T) {
 	t.Run("keeps the condition's transition time while its status holds", func(t *testing.T) {
 		shown := shows()
 		shown.Status.State = computev1alpha1.MachineStateStopped
-		got := ProjectStatus(shown, 1, running, volumesReady, now)
+		got := ProjectStatus(shown, running, volumesReady, now)
 		if got == nil || !got.Status.Conditions[0].LastTransitionTime.Equal(&earlier) {
 			t.Fatalf("got %+v, want lastTransitionTime %v", got, earlier)
 		}
 	})
 
 	t.Run("reports a volume problem with a new transition time", func(t *testing.T) {
-		got := ProjectStatus(shows(), 1, running, inUse, now)
+		got := ProjectStatus(shows(), running, inUse, now)
 		if got == nil {
 			t.Fatal("a changed condition was not projected")
 		}
@@ -102,7 +105,6 @@ func TestProjectStatus(t *testing.T) {
 		{"only the state differs", func(m *computev1alpha1.Machine) { m.Status.State = computev1alpha1.MachineStateStopped }},
 		{"only the host differs", func(m *computev1alpha1.Machine) { m.Status.Host = "host-2" }},
 		{"only the host differs, shown empty", func(m *computev1alpha1.Machine) { m.Status.Host = "" }},
-		{"only the epoch differs", func(m *computev1alpha1.Machine) { m.Status.Epoch = 2 }},
 		{"only the condition's reason differs", func(m *computev1alpha1.Machine) {
 			m.Status.Conditions[0].Reason = computev1alpha1.ReasonVolumeInUse
 		}},
@@ -113,12 +115,12 @@ func TestProjectStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			shown := shows()
 			tc.shown(shown)
-			got := ProjectStatus(shown, 1, running, volumesReady, now)
+			got := ProjectStatus(shown, running, volumesReady, now)
 			if got == nil {
 				t.Fatal("ProjectStatus = nil, want the instance's status projected")
 			}
-			if *got.Status.State != computev1alpha1.MachineStateRunning || got.Status.Host == nil || *got.Status.Host != "host-1" || *got.Status.Epoch != 1 {
-				t.Fatalf("got %+v, want Running on host-1 at epoch 1", got.Status)
+			if *got.Status.State != computev1alpha1.MachineStateRunning || got.Status.Host == nil || *got.Status.Host != "host-1" || got.Status.Epoch != nil {
+				t.Fatalf("got %+v, want Running on host-1 and no epoch", got.Status)
 			}
 			c := got.Status.Conditions[0]
 			if *c.Reason != computev1alpha1.ReasonVolumesReady || *c.Message != volumesReady.Message || *c.ObservedGeneration != 0 || !c.LastTransitionTime.Equal(&earlier) {
@@ -127,8 +129,16 @@ func TestProjectStatus(t *testing.T) {
 		})
 	}
 
+	t.Run("leaves an epoch it does not own alone", func(t *testing.T) {
+		shown := shows()
+		shown.Status.Epoch = 2
+		if got := ProjectStatus(shown, running, volumesReady, now); got != nil {
+			t.Fatalf("a Machine whose only change is its epoch was projected: %+v", got)
+		}
+	})
+
 	t.Run("nothing when the Machine already shows it", func(t *testing.T) {
-		if got := ProjectStatus(shows(), 1, running, volumesReady, now); got != nil {
+		if got := ProjectStatus(shows(), running, volumesReady, now); got != nil {
 			t.Fatalf("an unchanged status was projected again: %+v", got)
 		}
 	})

@@ -22,6 +22,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 )
 
 // FieldManager is the server-side-apply field manager of the instance controller.
@@ -34,6 +35,13 @@ const foreignRetry = 5 * time.Second
 // epochRetry is how soon a Machine is reconciled again after a Volume changed
 // while its next attachment epoch was taken.
 const epochRetry = time.Second
+
+// EpochFieldManager is the field manager under which the instance controller
+// initialises Machine.status.epoch to 1. The lifecycle controller owns the
+// epoch from then on (recovery spec §2). A manager of its own keeps the
+// instance controller's other status applies, which leave the epoch out,
+// from removing it: an apply removes what its manager owned and left out.
+const EpochFieldManager = "ectobase-instance-controller-epoch"
 
 // Reconciler expands a Machine into its MachineInstance and grants for the
 // current epoch. It writes only the fields it owns, so fields written by
@@ -72,12 +80,28 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: foreignRetry}, nil
 	}
 
+	// The instance controller writes the epoch only to initialise it, and
+	// only once no instance of an earlier incarnation holds the name.
+	if m.Status.Epoch == 0 {
+		if err := r.initEpoch(ctx, m); err != nil {
+			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+				// A stale read of the Machine, or a Machine gone: look again.
+				return ctrl.Result{RequeueAfter: epochRetry}, nil
+			}
+			return ctrl.Result{}, fmt.Errorf("initialising the machine's epoch: %w", err)
+		}
+	}
+
 	class, err := r.resolveClass(ctx, m, existing, found)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	inst := ExpandInstance(m, epoch, class)
+	previous, err := r.previousPool(ctx, m, epoch, existing, found)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	inst := ExpandInstance(m, epoch, class, previous)
 	if err := r.Apply(ctx, inst, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return ctrl.Result{}, fmt.Errorf("applying machine instance: %w", err)
 	}
@@ -133,6 +157,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.prune(ctx, m, epoch, keepNets, keepVols); err != nil {
 		return ctrl.Result{}, err
 	}
+	// The current epoch is applied: what the lifecycle controller advanced
+	// the Machine past goes.
+	if err := r.pruneOlderEpochs(ctx, m, epoch); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	// Machine.status projects the current-epoch instance. The instance was
 	// read before the apply above; its status changes re-enqueue the Machine
@@ -141,11 +170,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if found {
 		current = existing
 	}
-	if status := ProjectStatus(m, epoch, current, VolumesReady(volumes.issues), metav1.Now()); status != nil {
+	if status := ProjectStatus(m, current, VolumesReady(volumes.issues), metav1.Now()); status != nil {
 		if err := r.Status().Apply(ctx, status, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 			if apierrors.IsConflict(err) {
-				// Stale read of the Machine; retry quietly once the cache
-				// catches up rather than clobbering a newer epoch.
+				// Stale read of the Machine; retry quietly once the cache catches up.
 				return ctrl.Result{RequeueAfter: time.Second}, nil
 			}
 			return ctrl.Result{}, fmt.Errorf("applying machine status: %w", err)
@@ -190,9 +218,10 @@ func (r *Reconciler) belongsToOther(ctx context.Context, obj client.Object, key 
 	return found && !ownedBy(obj, uid), err
 }
 
-// resolveClass returns the class the instance is realized with. It is read
-// from the MachineClass once, when the instance is first expanded, and kept
-// afterwards, so later edits to the class don't change a running instance.
+// resolveClass returns the class the instance is realized with, its recovery
+// policy included. It is read from the MachineClass once, when the instance is
+// first expanded, and kept afterwards, so later edits to the class don't
+// change a running instance.
 func (r *Reconciler) resolveClass(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, found bool) (runtimev1alpha1.InstanceClass, error) {
 	if found && inst.Spec.Class.Name != "" {
 		return inst.Spec.Class, nil
@@ -201,11 +230,15 @@ func (r *Reconciler) resolveClass(ctx context.Context, m *computev1alpha1.Machin
 	if err := r.Get(ctx, client.ObjectKey{Name: m.Spec.MachineClassRef.Name}, class); err != nil {
 		return runtimev1alpha1.InstanceClass{}, fmt.Errorf("getting machine class %q: %w", m.Spec.MachineClassRef.Name, err)
 	}
-	return runtimev1alpha1.InstanceClass{Name: class.Name, Resources: class.Spec.Resources.DeepCopy()}, nil
+	resolved := runtimev1alpha1.InstanceClass{Name: class.Name, Resources: class.Spec.Resources.DeepCopy()}
+	if rec := class.Spec.Recovery; rec != nil && rec.Policy != "" {
+		resolved.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicy(rec.Policy)}
+	}
+	return resolved, nil
 }
 
-// prune deletes this epoch's grants that are no longer desired. Grants of
-// other epochs are left to the lifecycle controller.
+// prune deletes this epoch's grants that are no longer desired. Earlier
+// epochs go whole (see pruneOlderEpochs).
 func (r *Reconciler) prune(ctx context.Context, m *computev1alpha1.Machine, epoch int64, keepNets, keepVols sets.Set[string]) error {
 	selector := client.MatchingLabels{
 		runtimev1alpha1.LabelMachineUID: string(m.UID),
@@ -314,4 +347,94 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&storagev1alpha1.Volume{}, volumeToMachines).
 		Watches(&computev1alpha1.MachineClass{}, classToMachines).
 		Complete(r)
+}
+
+// initEpoch sets m's status.epoch to 1 under EpochFieldManager, guarded by
+// m's UID and the resourceVersion it was read at, and records on m what it
+// wrote: the pass goes on at epoch 1, and its own status apply is guarded by
+// the resourceVersion this one answered with.
+func (r *Reconciler) initEpoch(ctx context.Context, m *computev1alpha1.Machine) error {
+	obj := computeac.Machine(m.Name, m.Namespace).
+		WithUID(m.UID).
+		WithResourceVersion(m.ResourceVersion).
+		WithStatus(computeac.MachineStatus().WithEpoch(1))
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(EpochFieldManager), client.ForceOwnership); err != nil {
+		return err
+	}
+	m.Status.Epoch = 1
+	if obj.ResourceVersion != nil {
+		m.ResourceVersion = *obj.ResourceVersion
+	}
+	return nil
+}
+
+// previousPool returns the pool to record as the instance's previousPoolRef.
+// It is decided once, when the instance of epoch is first expanded: the pool
+// the instance of the epoch before was placed on, if it is this Machine's and
+// placed. An existing instance keeps what it records.
+func (r *Reconciler) previousPool(ctx context.Context, m *computev1alpha1.Machine, epoch int64, existing *runtimev1alpha1.MachineInstance, found bool) (string, error) {
+	if found {
+		if ref := existing.Spec.PreviousPoolRef; ref != nil {
+			return ref.Name, nil
+		}
+		return "", nil
+	}
+	if epoch <= 1 {
+		return "", nil
+	}
+	prev := &runtimev1alpha1.MachineInstance{}
+	ok, err := r.lookup(ctx, prev, client.ObjectKey{Namespace: m.Namespace, Name: InstanceName(m, epoch-1)})
+	if err != nil || !ok || !ownedBy(prev, m.UID) || prev.Spec.PoolRef == nil {
+		return "", err
+	}
+	return prev.Spec.PoolRef.Name, nil
+}
+
+// pruneOlderEpochs deletes m's instances and grants of epochs below epoch,
+// each guarded by its UID. The lifecycle controller advanced the Machine
+// past them once their Fence was Complete; their grants stay held by their
+// finalizers until each holder let go.
+func (r *Reconciler) pruneOlderEpochs(ctx context.Context, m *computev1alpha1.Machine, epoch int64) error {
+	if epoch <= 1 {
+		return nil
+	}
+	ofMachine := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}
+	var objs []client.Object
+	nets := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.List(ctx, nets, client.InNamespace(m.Namespace), ofMachine); err != nil {
+		return fmt.Errorf("listing network attachments: %w", err)
+	}
+	for i := range nets.Items {
+		objs = append(objs, &nets.Items[i])
+	}
+	vols := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, vols, client.InNamespace(m.Namespace), ofMachine); err != nil {
+		return fmt.Errorf("listing volume attachments: %w", err)
+	}
+	for i := range vols.Items {
+		objs = append(objs, &vols.Items[i])
+	}
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, instances, client.InNamespace(m.Namespace), ofMachine); err != nil {
+		return fmt.Errorf("listing instances: %w", err)
+	}
+	for i := range instances.Items {
+		objs = append(objs, &instances.Items[i])
+	}
+	for _, obj := range objs {
+		if !olderEpoch(obj, epoch) || !obj.GetDeletionTimestamp().IsZero() {
+			continue
+		}
+		uid := obj.GetUID()
+		if err := r.Delete(ctx, obj, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return fmt.Errorf("pruning %s of an earlier epoch: %w", obj.GetName(), err)
+		}
+	}
+	return nil
+}
+
+// olderEpoch reports whether obj's epoch label names an epoch below epoch.
+func olderEpoch(obj client.Object, epoch int64) bool {
+	e, err := strconv.ParseInt(obj.GetLabels()[runtimev1alpha1.LabelEpoch], 10, 64)
+	return err == nil && e < epoch
 }

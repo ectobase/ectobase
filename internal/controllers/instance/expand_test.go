@@ -88,7 +88,7 @@ func TestGrantNamesAreUnambiguous(t *testing.T) {
 }
 
 func TestExpandInstance(t *testing.T) {
-	assertJSON(t, ExpandInstance(testMachine(), 2, testClass()), `{
+	assertJSON(t, ExpandInstance(testMachine(), 2, testClass(), ""), `{
 		"kind": "MachineInstance",
 		"apiVersion": "runtime.ectobase.dev/v1alpha1",
 		"metadata": {
@@ -220,8 +220,8 @@ func TestExpandGrantsVolumes(t *testing.T) {
 }
 
 func TestExpandIsDeterministic(t *testing.T) {
-	a, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass()))
-	b, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass()))
+	a, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass(), ""))
+	b, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass(), ""))
 	if string(a) != string(b) {
 		t.Fatalf("ExpandInstance is not deterministic:\n%s\n%s", a, b)
 	}
@@ -236,11 +236,28 @@ func TestExpandIsDeterministic(t *testing.T) {
 
 func TestExpandInstancePower(t *testing.T) {
 	m := testMachine()
-	if got := *ExpandInstance(m, 1, testClass()).Spec.Power; got != runtimev1alpha1.PowerOn {
+	if got := *ExpandInstance(m, 1, testClass(), "").Spec.Power; got != runtimev1alpha1.PowerOn {
 		t.Fatalf("power of a Machine without one = %q, want On", got)
 	}
 	m.Spec.Power = computev1alpha1.PowerOff
-	if got := *ExpandInstance(m, 1, testClass()).Spec.Power; got != runtimev1alpha1.PowerOff {
+	if got := *ExpandInstance(m, 1, testClass(), "").Spec.Power; got != runtimev1alpha1.PowerOff {
 		t.Fatalf("power = %q, want Off", got)
+	}
+}
+
+func TestExpandInstanceCarriesTheClassRecoveryAndThePreviousPool(t *testing.T) {
+	class := testClass()
+	class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyWait}
+	got := ExpandInstance(testMachine(), 2, class, "pool-a")
+	if got.Spec.Class.Recovery == nil || *got.Spec.Class.Recovery.Policy != runtimev1alpha1.RecoveryPolicyWait {
+		t.Fatalf("class = %+v, want the Wait policy copied", got.Spec.Class)
+	}
+	if got.Spec.PreviousPoolRef == nil || *got.Spec.PreviousPoolRef.Name != "pool-a" {
+		t.Fatalf("previousPoolRef = %+v, want pool-a", got.Spec.PreviousPoolRef)
+	}
+
+	first := ExpandInstance(testMachine(), 1, testClass(), "")
+	if first.Spec.Class.Recovery != nil || first.Spec.PreviousPoolRef != nil {
+		t.Fatalf("an instance without either got %+v and %+v", first.Spec.Class.Recovery, first.Spec.PreviousPoolRef)
 	}
 }

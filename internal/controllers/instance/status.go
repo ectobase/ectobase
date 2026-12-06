@@ -17,15 +17,16 @@ import (
 //   - the state of the current-epoch instance (nil while it does not
 //     exist), Pending until the instance reports one
 //   - its host
-//   - the epoch
 //   - volumesReady, stamped with m's generation, keeping its
 //     lastTransitionTime unless its status flips (then it is now)
 //
-// It returns nil when m already shows exactly that. The apply carries m's
+// The epoch is not among them: the instance controller only initialises it
+// (see Reconciler.initEpoch), and the lifecycle controller owns it. It
+// returns nil when m already shows exactly that. The apply carries m's
 // resourceVersion, so a stale read of the Machine never overwrites a newer
-// epoch. Every field is written, empty ones included, so a host the instance no
-// longer reports is cleared on the Machine explicitly.
-func ProjectStatus(m *computev1alpha1.Machine, epoch int64, inst *runtimev1alpha1.MachineInstance, volumesReady metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
+// projection. Every field is written, empty ones included, so a host the
+// instance no longer reports is cleared on the Machine explicitly.
+func ProjectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
 	state, host := computev1alpha1.MachineStatePending, ""
 	if inst != nil {
 		if inst.Status.State != "" {
@@ -41,7 +42,7 @@ func ProjectStatus(m *computev1alpha1.Machine, epoch int64, inst *runtimev1alpha
 	if prev != nil && prev.Status == volumesReady.Status {
 		volumesReady.LastTransitionTime = prev.LastTransitionTime
 		if prev.Reason == volumesReady.Reason && prev.Message == volumesReady.Message && prev.ObservedGeneration == volumesReady.ObservedGeneration &&
-			m.Status.Epoch == epoch && m.Status.State == state && m.Status.Host == host {
+			m.Status.State == state && m.Status.Host == host {
 			return nil
 		}
 	}
@@ -49,7 +50,6 @@ func ProjectStatus(m *computev1alpha1.Machine, epoch int64, inst *runtimev1alpha
 	status := computeac.MachineStatus().
 		WithState(state).
 		WithHost(host).
-		WithEpoch(epoch).
 		WithConditions(metav1ac.Condition().
 			WithType(volumesReady.Type).
 			WithStatus(volumesReady.Status).
