@@ -111,7 +111,8 @@ func networkSubject(inst *runtimev1alpha1.MachineInstance, iface string) *corev1
 }
 
 // AttachRequest plumbs inst's interface iface through its grant copy na, in
-// ACTIVE mode at the instance's epoch, accepting the given device kinds.
+// the instance's mode (see InstanceGrantMode) at the instance's epoch,
+// accepting the given device kinds.
 func AttachRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runtimev1alpha1.NetworkAttachment, kinds []corev1alpha1.DeviceKind) (*networknodev1alpha1.AttachRequest, error) {
 	id, err := attachmentID(na)
 	if err != nil {
@@ -121,7 +122,7 @@ func AttachRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runt
 		AttachmentId:        id,
 		Subject:             networkSubject(inst, iface),
 		Epoch:               inst.Spec.Epoch,
-		Mode:                corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+		Mode:                InstanceGrantMode(inst),
 		Context:             bytes.Clone(na.Status.Context),
 		AcceptedDeviceKinds: slices.Clone(kinds),
 	}, nil
@@ -226,9 +227,10 @@ func machineVolume(v runtimev1alpha1.InstanceVolume, vols map[string]*runtimev1a
 	}
 }
 
-// CreateMachineRequest creates inst's machine in ACTIVE mode, with resources
-// from its class, power from its spec, and the given interfaces and volumes.
-// A repeated create returns the current machine (ERI create identity).
+// CreateMachineRequest creates inst's machine in the instance's mode (see
+// InstanceGrantMode), with resources from its class, power from its spec, and
+// the given interfaces and volumes. A repeated create returns the current
+// machine (ERI create identity).
 func CreateMachineRequest(inst *runtimev1alpha1.MachineInstance, ifaces []*machinev1alpha1.Interface, vols []*machinev1alpha1.Volume) (*machinev1alpha1.CreateMachineRequest, error) {
 	ref, err := MachineRef(inst)
 	if err != nil {
@@ -240,7 +242,7 @@ func CreateMachineRequest(inst *runtimev1alpha1.MachineInstance, ifaces []*machi
 	}
 	return &machinev1alpha1.CreateMachineRequest{
 		Ref:  ref,
-		Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+		Mode: InstanceGrantMode(inst),
 		Spec: &machinev1alpha1.MachineSpec{
 			Resources:  &machinev1alpha1.Resources{CpuMillis: cpu, MemoryBytes: mem},
 			Power:      Power(inst.Spec.Power),

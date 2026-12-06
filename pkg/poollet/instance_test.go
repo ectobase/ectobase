@@ -788,15 +788,43 @@ var _ = Describe("instance reconciler", func() {
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 	})
 
-	It("reports a MigrationTarget instance Unsupported and calls nothing", func() {
+	It("realizes a MigrationTarget instance as a target: attaches and creates it in that mode, prepares it, and reports its endpoint", func() {
 		h := newFakeHost()
 		h.start()
-		newGrants(newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget
-		}), fakes.VolumeContext)
+			i.Spec.Epoch = 2
+		})
+		newGrants(inst, fakes.VolumeContext)
 
-		expectReason("web", runtimev1alpha1.ReasonUnsupported)
-		Consistently(h.calls.all).WithTimeout(2 * time.Second).Should(BeEmpty())
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			g.Expect(got.Status.Migration).NotTo(BeNil())
+			g.Expect(got.Status.Migration.Endpoint).To(Equal("fake://ci-web"))
+			g.Expect(got.Status.State).To(Equal(runtimev1alpha1.InstanceStatePending), "AWAITING_MIGRATION")
+			c := ready(g, "web")
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonAwaitingMigration))
+			g.Expect(got.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
+		}).Should(Succeed())
+
+		attach := h.calls.last(networknodev1alpha1.NetworkNode_Attach_FullMethodName).(*networknodev1alpha1.AttachRequest)
+		Expect(attach.GetMode()).To(Equal(corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET))
+		Expect(attach.GetEpoch()).To(Equal(int64(2)))
+		create := h.calls.last(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName).(*machinev1alpha1.CreateMachineRequest)
+		Expect(create.GetMode()).To(Equal(corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET))
+		methods := h.calls.methods()
+		Expect(slices.Index(methods, machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName)).
+			To(BeNumerically("<", slices.Index(methods, machinev1alpha1.MachineRuntime_PrepareMigration_FullMethodName)))
+		Consistently(func() int { return h.calls.count(machinev1alpha1.MachineRuntime_UpdatePower_FullMethodName) }).
+			WithTimeout(2*time.Second).Should(BeZero(), "a target's power waits for its promotion")
+
+		By("releasing it on delete, which tombstones its target epoch on the host")
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Expect(h.machineCount()).To(BeZero())
+		Expect(h.network.AttachmentIDs()).To(BeEmpty())
 	})
 
 	It("reconciles soon after the host's endpoints pass their check, without waiting for a resync", func() {

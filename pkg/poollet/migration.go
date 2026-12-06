@@ -1,0 +1,177 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package poollet
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+)
+
+// MigrationFieldManager is the field manager under which the poollet writes
+// an instance's migration report: status.migration and the Promoted
+// condition. A manager of its own keeps InstanceStatus's apply, which leaves
+// both out, from removing them.
+const MigrationFieldManager = "ectobase-poollet-migration"
+
+// promotedMessage is the message of the Promoted condition.
+const promotedMessage = "the machine and its interfaces are promoted on this host"
+
+// InstanceGrantMode is the ERI mode inst's interfaces and machine are
+// acquired in: MIGRATION_TARGET for a MigrationTarget instance, ACTIVE
+// otherwise.
+func InstanceGrantMode(inst *runtimev1alpha1.MachineInstance) corev1alpha1.GrantMode {
+	if inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
+		return corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET
+	}
+	return corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
+}
+
+// Promoted reports whether inst's Promoted condition is True.
+func Promoted(inst *runtimev1alpha1.MachineInstance) bool {
+	return meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionPromoted)
+}
+
+// promotedCondition is the Promoted condition of inst, stamped with its
+// generation. It keeps its lastTransitionTime while inst shows it True
+// already, and takes now otherwise.
+func promotedCondition(inst *runtimev1alpha1.MachineInstance, now metav1.Time) metav1.Condition {
+	c := metav1.Condition{Type: runtimev1alpha1.ConditionPromoted, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonPromoted,
+		Message: promotedMessage, ObservedGeneration: inst.Generation, LastTransitionTime: now}
+	if prev := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionPromoted); prev != nil && prev.Status == metav1.ConditionTrue {
+		c.LastTransitionTime = prev.LastTransitionTime
+	}
+	return c
+}
+
+// MigrationReport returns the status MigrationFieldManager owns on inst,
+// whole: the migration report mig (nil: none), and the Promoted condition
+// while promoted, stamped with inst's generation and keeping its
+// lastTransitionTime once True. It returns nil when inst already shows
+// exactly that.
+func MigrationReport(inst *runtimev1alpha1.MachineInstance, mig *runtimev1alpha1.InstanceMigrationStatus, promoted bool, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
+	prev := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionPromoted)
+	var c *metav1.Condition
+	if promoted {
+		cond := promotedCondition(inst, now)
+		c = &cond
+	}
+	samePromoted := prev == nil && c == nil ||
+		prev != nil && c != nil && prev.Status == c.Status && prev.Reason == c.Reason && prev.Message == c.Message && prev.ObservedGeneration == c.ObservedGeneration
+	if samePromoted && apiequality.Semantic.DeepEqual(mig, inst.Status.Migration) {
+		return nil
+	}
+	status := runtimeac.MachineInstanceStatus()
+	if mig != nil {
+		report := runtimeac.InstanceMigrationStatus()
+		if mig.Endpoint != "" {
+			report.WithEndpoint(mig.Endpoint)
+		}
+		if mig.TargetEndpoint != "" {
+			report.WithTargetEndpoint(mig.TargetEndpoint)
+		}
+		if mig.Phase != "" {
+			report.WithPhase(mig.Phase)
+		}
+		if mig.Message != "" {
+			report.WithMessage(mig.Message)
+		}
+		status.WithMigration(report)
+	}
+	if c != nil {
+		status.WithConditions(metav1ac.Condition().
+			WithType(c.Type).
+			WithStatus(c.Status).
+			WithReason(c.Reason).
+			WithMessage(c.Message).
+			WithObservedGeneration(c.ObservedGeneration).
+			WithLastTransitionTime(c.LastTransitionTime))
+	}
+	return runtimeac.MachineInstance(inst.Name, inst.Namespace).WithUID(inst.UID).WithStatus(status)
+}
+
+// reconcileTarget readies a MigrationTarget instance to receive its Machine
+// (migration spec §4): finalizers, then Attach and CreateMachine in
+// MIGRATION_TARGET mode, then PrepareMigration, whose endpoint it reports in
+// status.migration.endpoint, with Ready=False/AwaitingMigration. Its machine
+// is AWAITING_MIGRATION, which is Pending. Its power is left to its
+// promotion.
+//
+// A target never hot-unplugs: a grant copy it no longer names keeps its
+// finalizer until the target is released or, promoted, reconciled as Active.
+func (r *instanceReconciler) reconcileTarget(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (ctrl.Result, error) {
+	if Held(inst) {
+		return ctrl.Result{}, nil
+	}
+	if err := r.setFinalizer(ctx, inst, true); err != nil {
+		return ctrl.Result{}, ignoreErrGone(err)
+	}
+	nets, vols, ready, err := r.grants(ctx, inst)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !ready {
+		// Grant copy changes re-enqueue the instance.
+		return ctrl.Result{}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
+			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonWaitingForGrants,
+			Message: "waiting for every grant copy to be Ready at the instance's epoch",
+		})
+	}
+	machine, err := r.realize(ctx, inst, nets, vols)
+	if errors.Is(err, errGone) {
+		return ctrl.Result{}, nil
+	}
+	if err != nil {
+		return r.fail(ctx, inst, err)
+	}
+	ref, err := MachineRef(inst)
+	if err != nil {
+		return r.fail(ctx, inst, err)
+	}
+	prepared, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.PrepareMigration, &machinev1alpha1.PrepareMigrationRequest{Ref: ref})
+	if err != nil {
+		return r.fail(ctx, inst, fmt.Errorf("preparing the migration: %w", err))
+	}
+	if err := r.setMigration(ctx, inst, &runtimev1alpha1.InstanceMigrationStatus{Endpoint: prepared.GetEndpoint()}, false); err != nil {
+		return ctrl.Result{}, err
+	}
+	// The ERI has no watch: observe the machine again after the resync interval.
+	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, State(machine.GetState()), metav1.Condition{
+		Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonAwaitingMigration,
+		Message: "the machine waits to receive its live migration",
+	})
+}
+
+// setMigration applies the migration report (see MigrationReport) under
+// MigrationFieldManager, and records on inst what it wrote, so a later write
+// of the same pass starts from it. An instance gone meanwhile is done.
+func (r *instanceReconciler) setMigration(ctx context.Context, inst *runtimev1alpha1.MachineInstance, mig *runtimev1alpha1.InstanceMigrationStatus, promoted bool) error {
+	now := metav1.Now()
+	obj := MigrationReport(inst, mig, promoted, now)
+	if obj == nil {
+		return nil
+	}
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(MigrationFieldManager), client.ForceOwnership); err != nil {
+		return ignoreGone(fmt.Errorf("writing the migration report: %w", err))
+	}
+	inst.Status.Migration = mig.DeepCopy()
+	if promoted {
+		meta.SetStatusCondition(&inst.Status.Conditions, promotedCondition(inst, now))
+	} else {
+		meta.RemoveStatusCondition(&inst.Status.Conditions, runtimev1alpha1.ConditionPromoted)
+	}
+	return nil
+}

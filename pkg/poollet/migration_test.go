@@ -7,10 +7,15 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 )
 
 func TestMigrationLabels(t *testing.T) {
@@ -48,5 +53,72 @@ func TestGroupLabelValue(t *testing.T) {
 	}
 	if GroupLabelValue(long) != got || GroupLabelValue(long+"!") == got {
 		t.Error("the hash is stable for a value and differs between values")
+	}
+}
+
+func TestInstanceGrantMode(t *testing.T) {
+	inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Role: runtimev1alpha1.RoleActive}}
+	if got := InstanceGrantMode(inst); got != corev1alpha1.GrantMode_GRANT_MODE_ACTIVE {
+		t.Errorf("Active: %v", got)
+	}
+	inst.Spec.Role = runtimev1alpha1.RoleMigrationTarget
+	if got := InstanceGrantMode(inst); got != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
+		t.Errorf("MigrationTarget: %v", got)
+	}
+}
+
+// A target's interfaces and machine are acquired in MIGRATION_TARGET mode.
+func TestRequestsTakeTheInstancesMode(t *testing.T) {
+	inst := &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Name: "web.e2", Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "ci"}},
+		Spec: runtimev1alpha1.MachineInstanceSpec{
+			MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m"}, Epoch: 2, Role: runtimev1alpha1.RoleMigrationTarget,
+			Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
+			}},
+		},
+	}
+	na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.eth0", Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "cn"}}}
+	attach, err := AttachRequest(inst, "eth0", na, nil)
+	if err != nil || attach.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
+		t.Errorf("Attach: %v, %v", attach.GetMode(), err)
+	}
+	create, err := CreateMachineRequest(inst, nil, nil)
+	if err != nil || create.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
+		t.Errorf("CreateMachine: %v, %v", create.GetMode(), err)
+	}
+}
+
+func TestMigrationReport(t *testing.T) {
+	now := metav1.NewTime(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
+	earlier := metav1.NewTime(now.Add(-time.Hour))
+	inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e2", UID: "i-uid", Generation: 4}}
+	mig := &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://ci-web"}
+
+	got := MigrationReport(inst, mig, false, now)
+	if got == nil || *got.UID != "i-uid" || *got.Status.Migration.Endpoint != "fake://ci-web" || len(got.Status.Conditions) != 0 {
+		t.Fatalf("a target's endpoint, guarded by the UID: %+v", got)
+	}
+	inst.Status.Migration = mig.DeepCopy()
+	if got := MigrationReport(inst, mig, false, now); got != nil {
+		t.Fatalf("nothing to write when the instance shows it: %+v", got)
+	}
+
+	got = MigrationReport(inst, mig, true, now)
+	if got == nil || len(got.Status.Conditions) != 1 {
+		t.Fatalf("Promoted: %+v", got)
+	}
+	c := got.Status.Conditions[0]
+	if *c.Type != runtimev1alpha1.ConditionPromoted || *c.Status != metav1.ConditionTrue || *c.ObservedGeneration != 4 || !c.LastTransitionTime.Equal(&now) {
+		t.Fatalf("Promoted condition: %+v", c)
+	}
+	inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionPromoted, Status: metav1.ConditionTrue,
+		Reason: runtimev1alpha1.ReasonPromoted, Message: *c.Message, ObservedGeneration: 4, LastTransitionTime: earlier}}
+	if got := MigrationReport(inst, mig, true, now); got != nil {
+		t.Fatalf("Promoted shown already: %+v", got)
+	}
+	got = MigrationReport(inst, nil, true, now)
+	if got == nil || got.Status.Migration != nil || !got.Status.Conditions[0].LastTransitionTime.Equal(&earlier) {
+		t.Fatalf("a report left out goes; Promoted keeps its transition time: %+v", got)
 	}
 }

@@ -71,7 +71,11 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 		return ctrl.Result{}, r.release(ctx, inst)
 	}
-	if inst.Spec.Role != runtimev1alpha1.RoleActive {
+	switch inst.Spec.Role {
+	case runtimev1alpha1.RoleActive:
+	case runtimev1alpha1.RoleMigrationTarget:
+		return r.reconcileTarget(ctx, inst)
+	default:
 		return ctrl.Result{}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
 			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonUnsupported,
 			Message: fmt.Sprintf("the poollet does not act on %s instances", inst.Spec.Role),
@@ -127,7 +131,9 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 // without calling the host first, so an invalid instance acquires nothing.
 // It then attaches every interface, creates the machine, and corrects its
 // power. Every call is idempotent, so a reconcile after a partial failure
-// simply repeats the sequence.
+// simply repeats the sequence. A MigrationTarget instance is acquired in
+// MIGRATION_TARGET mode (see InstanceGrantMode), and its power is not
+// corrected.
 func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) (*machinev1alpha1.Machine, error) {
 	ref, err := MachineRef(inst)
 	if err != nil {
@@ -187,7 +193,8 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		return nil, fmt.Errorf("creating machine: %w", err)
 	}
 	machine := created.GetMachine()
-	if want := Power(inst.Spec.Power); machine.GetPower() != want {
+	// A migration target's power follows its promotion.
+	if want := Power(inst.Spec.Power); inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget && machine.GetPower() != want {
 		updated, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.UpdatePower, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: want})
 		if err != nil {
 			return nil, fmt.Errorf("updating power: %w", err)
