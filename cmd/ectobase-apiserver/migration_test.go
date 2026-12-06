@@ -70,6 +70,50 @@ var _ = Describe("migration fields", func() {
 		Expect(got.Status.Migration).To(Equal(&computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 2, SourceEpoch: 1}))
 	})
 
+	It("rejects a malformed migrate or recover annotation, and a hint that names no Host or pool", func() {
+		machine := func(annotations map[string]string) *computev1alpha1.Machine {
+			return &computev1alpha1.Machine{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, GenerateName: "web-", Annotations: annotations},
+				Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"}},
+			}
+		}
+		for _, bad := range []map[string]string{
+			{computev1alpha1.AnnotationMigrate: "01"},
+			{computev1alpha1.AnnotationMigrate: "0"},
+			{computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigrateMode: "Fast"},
+			{computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigrateHost: "host.example"},
+			{computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigratePool: "Pool_B"},
+			{computev1alpha1.AnnotationRecover: "one"},
+		} {
+			err := k8sClient.Create(ctx, machine(bad))
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "create with %v: expected Invalid, got %v", bad, err)
+		}
+
+		m := machine(map[string]string{
+			computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigrateMode: "Offline",
+			computev1alpha1.AnnotationMigrateHost: "host-2", computev1alpha1.AnnotationMigratePool: "pool-b",
+		})
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+
+		By("an update that makes a hint invalid")
+		m.Annotations[computev1alpha1.AnnotationMigrateHost] = "host-2.example"
+		err := k8sClient.Update(ctx, m)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "an invalid host hint on update: expected Invalid, got %v", err)
+
+		By("a status whose attempt carries a hint that names no Host")
+		Expect(k8sClient.Status().Apply(ctx, computeac.Machine(m.Name, ns.Name).WithUID(m.UID).
+			WithStatus(computeac.MachineStatus().WithEpoch(1)), client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
+		attempt := func(host string) *computeac.MachineApplyConfiguration {
+			return computeac.Machine(m.Name, ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().
+				WithMigration(computeac.MachineMigrationStatus().WithTargetEpoch(2).WithLastAttemptEpoch(2).WithSourceEpoch(1).
+					WithPhase(computev1alpha1.MigrationPhasePreparing).WithMode(computev1alpha1.MigrationModeLive).
+					WithTrigger(computev1alpha1.MigrationTriggerManual).WithTargetHost(host)))
+		}
+		err = k8sClient.Status().Apply(ctx, attempt("host_2"), client.FieldOwner("test-migration"), client.ForceOwnership)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "an invalid status.migration.targetHost: expected Invalid, got %v", err)
+		Expect(k8sClient.Status().Apply(ctx, attempt("host-2"), client.FieldOwner("test-migration"), client.ForceOwnership)).To(Succeed())
+	})
+
 	It("carries a class's migration modes, an empty list included, and a VolumeClass's live migration", func() {
 		never := &computev1alpha1.MachineClass{
 			ObjectMeta: metav1.ObjectMeta{GenerateName: "pinned-"},

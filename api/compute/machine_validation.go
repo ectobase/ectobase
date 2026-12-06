@@ -120,6 +120,7 @@ func validateMachine(m *Machine) field.ErrorList {
 		}
 	}
 
+	errs = append(errs, ValidateMachineAnnotations(m.Annotations, field.NewPath("metadata", "annotations"))...)
 	errs = append(errs, validateMigrationStatus(m)...)
 	return errs
 }
@@ -163,6 +164,13 @@ func validateMigrationStatus(m *Machine) field.ErrorList {
 	}
 	if st.LiveAttempts < 0 {
 		errs = append(errs, field.Invalid(p.Child("liveAttempts"), st.LiveAttempts, "must not be negative"))
+	}
+	// The hints name a Host and a MachinePool: DNS-1123 labels.
+	if st.TargetHost != "" {
+		errs = append(errs, validateLabelName(st.TargetHost, p.Child("targetHost"))...)
+	}
+	if st.TargetPool != "" {
+		errs = append(errs, validateLabelName(st.TargetPool, p.Child("targetPool"))...)
 	}
 	if st.Phase == "" {
 		if st.TargetEpoch != 0 {

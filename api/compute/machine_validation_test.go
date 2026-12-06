@@ -337,6 +337,20 @@ func TestValidateMachineMigrationStatus(t *testing.T) {
 			name: "negative live attempts", epoch: 3, st: &MachineMigrationStatus{LastAttemptEpoch: 4, LiveAttempts: -1},
 			wantErr: "status.migration.liveAttempts: Invalid value",
 		},
+		{
+			name: "with its hints", epoch: 2,
+			st: with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.TargetHost, s.TargetPool = "host-9", "pool-b" }),
+		},
+		{
+			name: "a target host that is not a label", epoch: 2,
+			st:      with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.TargetHost = "host.example" }),
+			wantErr: "status.migration.targetHost: Invalid value",
+		},
+		{
+			name: "a target pool that is not a label", epoch: 2,
+			st:      with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.TargetPool = "Pool_B" }),
+			wantErr: "status.migration.targetPool: Invalid value",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -369,6 +383,52 @@ func TestValidateMachineUpdateNeverLowersTheLastAttemptEpoch(t *testing.T) {
 			old.Status.Epoch, m.Status.Epoch = 1, 1
 			old.Status.Migration, m.Status.Migration = tt.old, tt.new
 			expectErr(t, m.ValidateUpdate(context.Background(), old), tt.wantErr)
+		})
+	}
+}
+
+func TestValidateMachineAnnotations(t *testing.T) {
+	tests := []struct {
+		name        string
+		annotations map[string]string
+		wantErr     string
+	}{
+		{name: "none"},
+		{name: "unrelated", annotations: map[string]string{"example.com/note": "anything at all"}},
+		{
+			name: "a full migrate request",
+			annotations: map[string]string{
+				AnnotationMigrate: "2", AnnotationMigrateMode: "Live", AnnotationMigrateHost: "host-9", AnnotationMigratePool: "pool-b",
+			},
+		},
+		{name: "Offline", annotations: map[string]string{AnnotationMigrate: "1", AnnotationMigrateMode: "Offline"}},
+		{name: "Auto", annotations: map[string]string{AnnotationMigrate: "12", AnnotationMigrateMode: "Auto"}},
+		{name: "a recover request", annotations: map[string]string{AnnotationRecover: "3"}},
+		{name: "migrate zero", annotations: map[string]string{AnnotationMigrate: "0"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate]: Invalid value"},
+		{name: "migrate leading zero", annotations: map[string]string{AnnotationMigrate: "02"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate]: Invalid value"},
+		{name: "migrate negative", annotations: map[string]string{AnnotationMigrate: "-2"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate]: Invalid value"},
+		{name: "migrate signed", annotations: map[string]string{AnnotationMigrate: "+2"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate]: Invalid value"},
+		{name: "migrate not a number", annotations: map[string]string{AnnotationMigrate: "now"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate]: Invalid value"},
+		{name: "migrate empty", annotations: map[string]string{AnnotationMigrate: ""}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate]: Invalid value"},
+		{name: "migrate beyond int64", annotations: map[string]string{AnnotationMigrate: "9223372036854775808"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate]: Invalid value"},
+		{name: "migrate at int64's max", annotations: map[string]string{AnnotationMigrate: "9223372036854775807"}},
+		{name: "unknown mode", annotations: map[string]string{AnnotationMigrate: "2", AnnotationMigrateMode: "live"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-mode]: Unsupported value"},
+		{name: "empty mode", annotations: map[string]string{AnnotationMigrateMode: ""}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-mode]: Unsupported value"},
+		{name: "host not a label", annotations: map[string]string{AnnotationMigrate: "2", AnnotationMigrateHost: "host.example"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-host]: Invalid value"},
+		{name: "host upper case", annotations: map[string]string{AnnotationMigrateHost: "Host-9"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-host]: Invalid value"},
+		{name: "empty host", annotations: map[string]string{AnnotationMigrateHost: ""}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-host]: Invalid value"},
+		{name: "pool not a label", annotations: map[string]string{AnnotationMigratePool: "pool_b"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-pool]: Invalid value"},
+		{name: "pool longer than a label", annotations: map[string]string{AnnotationMigratePool: strings.Repeat("p", 64)}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-pool]: Invalid value"},
+		{name: "recover zero", annotations: map[string]string{AnnotationRecover: "0"}, wantErr: "metadata.annotations[compute.ectobase.dev/recover]: Invalid value"},
+		{name: "recover leading zero", annotations: map[string]string{AnnotationRecover: "03"}, wantErr: "metadata.annotations[compute.ectobase.dev/recover]: Invalid value"},
+		{name: "recover not a number", annotations: map[string]string{AnnotationRecover: "yes"}, wantErr: "metadata.annotations[compute.ectobase.dev/recover]: Invalid value"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := validMachine()
+			m.Annotations = tt.annotations
+			expectErr(t, m.Validate(context.Background()), tt.wantErr)
+			expectErr(t, m.ValidateUpdate(context.Background(), validMachine()), tt.wantErr)
 		})
 	}
 }

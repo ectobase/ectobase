@@ -3,6 +3,12 @@
 
 package v1alpha1
 
+import (
+	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	"github.com/ectobase/ectobase/api/compute"
+)
+
 const (
 	// ConditionMigration reports, on a Machine, the lifecycle controller's
 	// migration of it (migration spec §2).
@@ -31,20 +37,32 @@ const (
 	ReasonQueued = "Queued"
 
 	// AnnotationMigrate on a Machine asks the lifecycle controller to
-	// migrate it away from the epoch its value names. It is ignored once
-	// status.epoch is past that epoch; removing it before the switchover
-	// cancels the migration.
-	AnnotationMigrate = "compute.ectobase.dev/migrate"
-	// AnnotationMigratePool optionally names the MachinePool to migrate to.
-	AnnotationMigratePool = "compute.ectobase.dev/migrate-pool"
-	// AnnotationMigrateHost optionally names the Host to migrate to.
-	AnnotationMigrateHost = "compute.ectobase.dev/migrate-host"
+	// migrate it away from the epoch its value names, a positive integer
+	// without leading zeros. It is ignored once status.epoch is past that
+	// epoch; removing it before the switchover cancels the migration. The
+	// apiserver rejects a malformed value, and an invalid hint or mode.
+	AnnotationMigrate = compute.AnnotationMigrate
+	// AnnotationMigratePool optionally names the MachinePool to migrate to:
+	// a DNS-1123 label.
+	AnnotationMigratePool = compute.AnnotationMigratePool
+	// AnnotationMigrateHost optionally names the Host to migrate to: a
+	// DNS-1123 label.
+	AnnotationMigrateHost = compute.AnnotationMigrateHost
 	// AnnotationMigrateMode is Live, Offline or Auto (the default).
-	AnnotationMigrateMode = "compute.ectobase.dev/migrate-mode"
+	AnnotationMigrateMode = compute.AnnotationMigrateMode
 )
 
 // MigrationActive reports whether st is an attempt in progress: its phase is
 // set.
 func MigrationActive(st *MachineMigrationStatus) bool {
 	return st != nil && st.Phase != ""
+}
+
+// InvalidAnnotations returns what the apiserver's validation finds wrong
+// with the lifecycle annotations among annotations (migrate, migrate-mode,
+// migrate-host, migrate-pool and recover), or nil. The apiserver rejects a
+// Machine carrying them; a controller that meets one anyway treats it as a
+// refusal, never as no request.
+func InvalidAnnotations(annotations map[string]string) error {
+	return compute.ValidateMachineAnnotations(annotations, field.NewPath("metadata", "annotations")).ToAggregate()
 }

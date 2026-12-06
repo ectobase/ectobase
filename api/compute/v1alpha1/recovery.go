@@ -3,6 +3,8 @@
 
 package v1alpha1
 
+import "github.com/ectobase/ectobase/api/compute"
+
 const (
 	// ConditionRecovery reports, on a Machine, the lifecycle controller's
 	// recovery of its current epoch from a lost host or pool.
@@ -35,7 +37,8 @@ const (
 	ReasonLeaseExpired = "LeaseExpired"
 
 	// AnnotationRecover on a Machine asks the lifecycle controller to recover
-	// it away from the epoch its value names, whatever the recovery policy.
+	// it away from the epoch its value names, a positive integer without
+	// leading zeros, whatever the recovery policy.
 	// It is ignored once status.epoch is past that epoch.
-	AnnotationRecover = "compute.ectobase.dev/recover"
+	AnnotationRecover = compute.AnnotationRecover
 )
