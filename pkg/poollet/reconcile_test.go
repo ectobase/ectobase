@@ -5,6 +5,7 @@ package poollet
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -85,7 +86,9 @@ func boundGrant(mutate ...func(*runtimev1alpha1.NetworkAttachment)) *runtimev1al
 
 // harness is a reconciler on a fake client and a fake host. Applies never
 // reach the fake client: applyErr decides each apply's answer, and every
-// apply that succeeds is recorded.
+// apply that succeeds is recorded. A finalizer drop (a JSON patch, see
+// applyutil.DropFinalizer) is taken as an apply of no finalizer to its
+// object, and is answered and recorded as one.
 type harness struct {
 	r        *instanceReconciler
 	machines *fake.MachineRuntime
@@ -125,6 +128,22 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 			SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
 				return apply(obj)
 			},
+			Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, patch client.Patch, _ ...client.PatchOption) error {
+				if patch.Type() != types.JSONPatchType {
+					return fmt.Errorf("unexpected %s patch of %s", patch.Type(), obj.GetName())
+				}
+				switch o := obj.(type) {
+				case *runtimev1alpha1.MachineInstance:
+					return apply(runtimeac.MachineInstance(o.Name, o.Namespace))
+				case *runtimev1alpha1.NetworkAttachment:
+					return apply(runtimeac.NetworkAttachment(o.Name, o.Namespace))
+				case *runtimev1alpha1.VolumeAttachment:
+					return apply(runtimeac.VolumeAttachment(o.Name, o.Namespace))
+				default:
+					return fmt.Errorf("unexpected patch of %T", obj)
+				}
+			},
+
 		}).Build()
 	eps := &endpoints{}
 	eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP})

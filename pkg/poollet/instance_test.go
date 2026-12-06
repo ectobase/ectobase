@@ -311,6 +311,31 @@ var _ = Describe("instance reconciler", func() {
 		Expect(na.Finalizers).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
 	})
 
+	It("drops only its own finalizer from an instance deleted in the foreground", func() {
+		h := newFakeHost()
+		h.start()
+		inst := newInstance("web", h.name)
+		newGrants(inst, fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+
+		Expect(pool.Delete(ctx, inst, client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
+		DeferCleanup(func() {
+			// No garbage collector runs here to remove foregroundDeletion.
+			got := &runtimev1alpha1.MachineInstance{}
+			if err := pool.Get(ctx, key("web"), got); err == nil {
+				patch := client.MergeFrom(got.DeepCopy())
+				got.Finalizers = nil
+				Expect(client.IgnoreNotFound(pool.Patch(ctx, got, patch))).To(Succeed())
+			}
+		})
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed(), "the foreground deletion ended before the garbage collector ran")
+			g.Expect(got.Finalizers).To(ConsistOf(metav1.FinalizerDeleteDependents))
+		}).Should(Succeed())
+		Expect(h.machineCount()).To(BeZero())
+	})
+
 	// running starts a poollet on a fresh fake host, and brings instance
 	// web to Running on it.
 	running := func(mutate ...func(*fakeHost)) (*fakeHost, *runtimev1alpha1.MachineInstance) {

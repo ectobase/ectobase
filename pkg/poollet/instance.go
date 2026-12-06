@@ -25,6 +25,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
 )
@@ -549,9 +550,12 @@ func ignoreErrGone(err error) error {
 }
 
 // setFinalizer adds (want) or drops the poollet's finalizer on an instance, a
-// network grant copy or a volume grant copy, by a server-side apply guarded
-// by the object's UID. The finalizer is the only field the poollet applies
-// on these objects, so dropping it is applying none.
+// network grant copy or a volume grant copy. It is added by a server-side
+// apply guarded by the object's UID: the finalizer is the only field the
+// poollet applies on these objects. It is dropped by
+// applyutil.DropFinalizer, which removes that entry alone: an apply of no
+// finalizer would also remove the foregroundDeletion or orphan finalizer of
+// the object's deletion.
 //
 // Adding it to an object that is gone returns an error wrapping errGone, so
 // the caller acquires nothing. Dropping it from one that is gone is done.
@@ -559,34 +563,34 @@ func (r *instanceReconciler) setFinalizer(ctx context.Context, obj client.Object
 	if controllerutil.ContainsFinalizer(obj, runtimev1alpha1.FinalizerPoollet) == want {
 		return nil
 	}
-	var finalizers []string
-	if want {
-		finalizers = []string{runtimev1alpha1.FinalizerPoollet}
+	if !want {
+		if err := applyutil.DropFinalizer(ctx, r.Client, r.reader, obj, runtimev1alpha1.FinalizerPoollet); err != nil {
+			return fmt.Errorf("dropping the finalizer of %s: %w", obj.GetName(), err)
+		}
+		return nil
 	}
+	finalizer := runtimev1alpha1.FinalizerPoollet
 	var apply runtime.ApplyConfiguration
 	switch o := obj.(type) {
 	case *runtimev1alpha1.MachineInstance:
-		apply = runtimeac.MachineInstance(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizers...)
+		apply = runtimeac.MachineInstance(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizer)
 	case *runtimev1alpha1.NetworkAttachment:
-		apply = runtimeac.NetworkAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizers...)
+		apply = runtimeac.NetworkAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizer)
 	case *runtimev1alpha1.VolumeAttachment:
-		apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizers...)
+		apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizer)
 	default:
 		return fmt.Errorf("the poollet puts no finalizer on %T", obj)
 	}
 	if err := r.Apply(ctx, apply, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		if want && isGone(err) {
+		if isGone(err) {
 			return fmt.Errorf("adding the finalizer to %s: %w: %w", obj.GetName(), errGone, err)
 		}
-		return ignoreGone(fmt.Errorf("applying the finalizer of %s: %w", obj.GetName(), err))
+		return fmt.Errorf("applying the finalizer of %s: %w", obj.GetName(), err)
 	}
-	if want {
-		controllerutil.AddFinalizer(obj, runtimev1alpha1.FinalizerPoollet)
-	} else {
-		controllerutil.RemoveFinalizer(obj, runtimev1alpha1.FinalizerPoollet)
-	}
+	controllerutil.AddFinalizer(obj, finalizer)
 	return nil
 }
+
 
 // setStatus applies the status the poollet owns (see InstanceStatus).
 func (r *instanceReconciler) setStatus(ctx context.Context, inst *runtimev1alpha1.MachineInstance, state runtimev1alpha1.InstanceState, ready metav1.Condition) error {
