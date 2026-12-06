@@ -111,3 +111,13 @@ func TestFencingNamesWhatItWaitsFor(t *testing.T) {
 		t.Fatalf("condition = %+v, want AwaitingOperator naming the annotation", c)
 	}
 }
+
+func TestBackingOffAndInstanceGoneHaveTheirOwnReasons(t *testing.T) {
+	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 2, Reason: runtimev1alpha1.FenceReasonHostLost}}
+	if c := BackingOff(f, time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)); c.Reason != computev1alpha1.ReasonBackingOff {
+		t.Errorf("BackingOff reason = %q, want %q", c.Reason, computev1alpha1.ReasonBackingOff)
+	}
+	if c := InstanceGone(f); c.Reason != computev1alpha1.ReasonInstanceGone {
+		t.Errorf("InstanceGone reason = %q, want %q", c.Reason, computev1alpha1.ReasonInstanceGone)
+	}
+}

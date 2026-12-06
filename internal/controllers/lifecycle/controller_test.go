@@ -145,6 +145,7 @@ var _ = Describe("lifecycle controller", func() {
 		requestRecovery("web.e2")
 		Eventually(func(g Gomega) {
 			g.Expect(lifecycle.Complete(fenceOf(g, "web.e2"))).To(BeTrue())
+			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonBackingOff))
 			g.Expect(recoveryOf(g, m).Message).To(ContainSubstring("backs off"))
 		}).Should(Succeed())
 		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).
@@ -177,7 +178,7 @@ var _ = Describe("lifecycle controller", func() {
 		Eventually(func(g Gomega) {
 			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue(), "the enforcers are done, instance or not")
 			c := recoveryOf(g, m)
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonInstanceGone))
 			g.Expect(c.Message).To(ContainSubstring("instance is gone"))
 			g.Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=1"))
 		}).Should(Succeed())

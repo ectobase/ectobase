@@ -60,7 +60,7 @@ func AwaitingOperator(epoch int64, trigger runtimev1alpha1.FenceReason, fenced b
 func InstanceGone(f *runtimev1alpha1.Fence) metav1.Condition {
 	return metav1.Condition{
 		Status: metav1.ConditionFalse,
-		Reason: computev1alpha1.ReasonAwaitingOperator,
+		Reason: computev1alpha1.ReasonInstanceGone,
 		Message: fmt.Sprintf("epoch %d is fenced (%s), but its instance is gone, and its recovery policy with it: annotate %s=%d to recover",
 			f.Spec.Epoch, f.Spec.Reason, computev1alpha1.AnnotationRecover, f.Spec.Epoch),
 	}
@@ -75,10 +75,9 @@ func Advancing(epoch int64) metav1.Condition {
 
 // BackingOff is the Recovery condition while the Machine, fenced by its
 // Complete Fence f, waits until next before it advances again (see
-// NextAdvance). The API has no reason of its own for it: it is Advancing,
-// the step it waits to take.
+// NextAdvance).
 func BackingOff(f *runtimev1alpha1.Fence, next time.Time) metav1.Condition {
-	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonAdvancing,
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonBackingOff,
 		Message: fmt.Sprintf("epoch %d is fenced (%s); the Machine advanced moments ago and backs off: it moves to epoch %d at %s",
 			f.Spec.Epoch, f.Spec.Reason, f.Spec.Epoch+1, next.UTC().Format(time.RFC3339))}
 }
