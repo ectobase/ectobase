@@ -450,7 +450,16 @@ var _ = Describe("hostwatch", func() {
 			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 			Grace:          grace,
 		}
+		By("taking no Host for deleted that the apiserver still has")
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+		Expect(err).NotTo(HaveOccurred())
+		c, _ := recoveryOf(Default, inst.Name)
+		Expect(c).To(BeNil(), "a Host on the server is not gone, whatever the cache shows")
+		Expect(finalizersOf(Default, inst)).To(ConsistOf(runtimev1alpha1.FinalizerPoollet))
+
+		By("deleting the Host on the server")
+		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
+		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 		Expect(err).NotTo(HaveOccurred())
 		c, generation := recoveryOf(Default, inst.Name)
 		Expect(c).NotTo(BeNil(), "read past the cache")
@@ -472,7 +481,16 @@ var _ = Describe("hostwatch", func() {
 			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 			Grace:          grace,
 		}
+		By("releasing nothing while the apiserver still has the Host")
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+		Expect(err).NotTo(HaveOccurred())
+		for _, obj := range []client.Object{inst, na, va} {
+			Expect(finalizersOf(Default, obj)).To(ConsistOf(runtimev1alpha1.FinalizerPoollet), "%s: held while its Host is there", obj.GetName())
+		}
+
+		By("deleting the Host on the server")
+		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
+		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 		Expect(err).NotTo(HaveOccurred())
 		for _, obj := range []client.Object{inst, na, va} {
 			Expect(finalizersOf(Default, obj)).To(BeEmpty(), "%s: the poollet's hold is released", obj.GetName())

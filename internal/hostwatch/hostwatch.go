@@ -56,31 +56,38 @@ type Reconciler struct {
 	Grace time.Duration
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
-	// APIReader reads past the cache; nil means Client. A deleted Host's
-	// copies are released from what the apiserver shows, not the cache.
+	// APIReader reads past the cache; nil means Client. A Host is taken for
+	// deleted, and its copies are released, from what the apiserver shows,
+	// not the cache.
 	APIReader client.Reader
 
 	// leases times the hosts' Lease renewals by the local clock.
 	leases liveness.Observer
 }
 
-// Reconcile looks at the Host named req.Name. A Host that is gone is taken
-// for Lost, whether it was or not: the copies bound to it ask for recovery,
-// read past the cache, and only then are released, so that no copy's hold
-// goes before its recovery was asked. Asking for the recovery of an instance
-// whose host in fact still runs is safe: recovery fences first. Otherwise a Host not Lost yet is checked against its Lease
-// and the grace period, and requeued for the moment it would be Lost; a
-// Lost Host asks for the recovery of the instance copies bound to it.
+// Reconcile looks at the Host named req.Name. A Host that is gone, as the
+// apiserver shows it, is taken for Lost, whether it was or not: the copies
+// bound to it ask for recovery, read past the cache, and only then are
+// released, so that no copy's hold goes before its recovery was asked.
+// Asking for the recovery of an instance whose host in fact still runs is
+// safe: recovery fences first. Otherwise a Host not Lost yet is checked
+// against its Lease and the grace period, and requeued for the moment it
+// would be Lost; a Lost Host asks for the recovery of the instance copies
+// bound to it.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	host := &runtimev1alpha1.Host{}
 	if err := r.Get(ctx, req.NamespacedName, host); err != nil {
-		if apierrors.IsNotFound(err) {
-			if err := r.requestRecovery(ctx, r.reader(), req.Name, fmt.Sprintf("host %s is gone", req.Name)); err != nil {
-				return ctrl.Result{}, err
-			}
-			return ctrl.Result{}, r.releaseCopies(ctx, req.Name)
+		if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, err
+		gone, err := r.hostGone(ctx, req.Name)
+		if err != nil || !gone {
+			return ctrl.Result{}, err
+		}
+		if err := r.requestRecovery(ctx, r.reader(), req.Name, fmt.Sprintf("host %s is gone", req.Name)); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.releaseCopies(ctx, req.Name)
 	}
 	if !hostscheduler.HostLost(host) {
 		lease := &coordinationv1.Lease{}
@@ -102,6 +109,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	return ctrl.Result{}, r.requestRecovery(ctx, r.Client, host.Name, fmt.Sprintf("host %s is lost", host.Name))
+}
+
+// hostGone reports whether the apiserver has no Host named name. The cache
+// missing a Host is no evidence that it is gone: it may not have seen it
+// yet. A Host the apiserver still has is not released; the cache catching
+// up enqueues it again.
+func (r *Reconciler) hostGone(ctx context.Context, name string) (bool, error) {
+	err := r.reader().Get(ctx, client.ObjectKey{Name: name}, &runtimev1alpha1.Host{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("confirming that host %s is gone: %w", name, err)
+	}
+	ctrl.LoggerFrom(ctx).Info("keeping a host the cache does not show: the apiserver has it", "host", name)
+	return false, nil
 }
 
 // setLost applies the Host's Lost condition, guarded by its UID. A Host gone
