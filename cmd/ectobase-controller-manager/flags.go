@@ -59,3 +59,6 @@ func parseFlags(args []string) (*config, error) {
 	}
 	return c, nil
 }
+
+// usage is the command line, as printed when it does not parse.
+const usage = "usage: ectobase-controller-manager [--leader-elect=false] [--leader-election-namespace=NS] [--pool-grace=5m] [--pool-lease-namespace=NS] [--advance-backoff=10s] [--max-advance-backoff=5m]"

@@ -32,7 +32,7 @@ import (
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-controller-manager [--leader-elect=false] [--leader-election-namespace=NS] [--pool-grace=5m] [--pool-lease-namespace=NS]")
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(0)
 	}
 	if err != nil {

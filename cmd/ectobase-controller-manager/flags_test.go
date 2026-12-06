@@ -4,6 +4,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,14 @@ func TestParseFlagsRejects(t *testing.T) {
 	} {
 		if _, err := parseFlags(args); err == nil {
 			t.Errorf("%s: parseFlags accepted %v", name, args)
+		}
+	}
+}
+
+func TestUsageNamesTheLifecycleFlags(t *testing.T) {
+	for _, flag := range []string{"--leader-elect", "--leader-election-namespace", "--pool-grace", "--pool-lease-namespace", "--advance-backoff", "--max-advance-backoff"} {
+		if !strings.Contains(usage, flag+"=") {
+			t.Errorf("the usage line does not name %s: %s", flag, usage)
 		}
 	}
 }
