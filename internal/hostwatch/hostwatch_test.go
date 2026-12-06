@@ -391,6 +391,50 @@ var _ = Describe("hostwatch", func() {
 		}).WithTimeout(time.Second).Should(Succeed())
 	})
 
+	It("asks for the recovery of what is bound to a Host deleted before it was Lost", func() {
+		h := newHost("n")
+		// Expired for a while, but not Lost yet: the hostwatch saw the Lease
+		// only now, so it waits a whole Lease duration plus grace.
+		renew(h, 10*time.Second, 5)
+		inst := newCopy("web.e1", h)
+		terminating := newCopy("old.e1", h)
+		Expect(pool.Delete(ctx, terminating)).To(Succeed()) // held by the poollet's finalizer
+		Expect(isLost(Default, h)).To(BeFalse())
+
+		By("deleting the Host before it is Lost")
+		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
+		Eventually(func(g Gomega) {
+			r, generation := recoveryOf(g, inst.Name)
+			g.Expect(r).NotTo(BeNil())
+			g.Expect(r.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(r.Reason).To(Equal(runtimev1alpha1.ReasonHostLost))
+			g.Expect(r.ObservedGeneration).To(Equal(generation))
+			g.Expect(finalizersOf(g, inst)).To(BeEmpty(), "its copies are released as well")
+		}).Should(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key(terminating.Name), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound),
+			"a copy being deleted is released, and not asked to recover")
+	})
+
+	It("asks for recovery before it releases a deleted Host's copies, by what the apiserver shows", func() {
+		h := newHost("o")
+		renew(h, 0, 40)
+		inst := newCopy("web.e1", h)
+		// A hostwatch whose cache shows the Host gone and no copy bound to it.
+		r := &hostwatch.Reconciler{
+			Client:         emptyCache{Client: pool, goneHost: h},
+			APIReader:      pool,
+			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+			Grace:          grace,
+		}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+		Expect(err).NotTo(HaveOccurred())
+		c, generation := recoveryOf(Default, inst.Name)
+		Expect(c).NotTo(BeNil(), "read past the cache")
+		Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		Expect(c.ObservedGeneration).To(Equal(generation))
+		Expect(finalizersOf(Default, inst)).To(BeEmpty())
+	})
+
 	It("releases a deleted Host's copies by what the apiserver shows, not its cache", func() {
 		h := newHost("m")
 		renew(h, 0, 40)
@@ -428,6 +472,27 @@ func (c staleCache) Get(ctx context.Context, key client.ObjectKey, obj client.Ob
 	}
 	obj.SetFinalizers(nil)
 	return nil
+}
+
+// emptyCache reads as a cache that has seen goneHost deleted and no instance
+// copy at all.
+type emptyCache struct {
+	client.Client
+	goneHost string
+}
+
+func (c emptyCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*runtimev1alpha1.Host); ok && key.Name == c.goneHost {
+		return apierrors.NewNotFound(runtimev1alpha1.Resource("hosts"), key.Name)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c emptyCache) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*runtimev1alpha1.MachineInstanceList); ok {
+		return nil
+	}
+	return c.Client.List(ctx, list, opts...)
 }
 
 func (c staleCache) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {

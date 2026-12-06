@@ -8,9 +8,10 @@
 //     (RecoveryRequested=True/HostLost), which the broker reflects up
 //   - a Lost Host stays Lost when it returns: its instances may have moved.
 //     An operator clears the condition to put it back in service.
-//   - deleting a Host is the operator's "this host is gone": the poollet
-//     finalizers of the copies bound to it are released, since their poollet
-//     can never release them
+//   - deleting a Host is the operator's "this host is gone": every instance
+//     copy bound to it asks for recovery as if it were Lost, then the poollet
+//     finalizers of the copies are released, since their poollet can never
+//     release them
 package hostwatch
 
 import (
@@ -64,14 +65,20 @@ type Reconciler struct {
 	leases liveness.Observer
 }
 
-// Reconcile looks at the Host named req.Name. A Host that is gone releases
-// its copies. Otherwise a Host not Lost yet is checked against its Lease
+// Reconcile looks at the Host named req.Name. A Host that is gone is taken
+// for Lost, whether it was or not: the copies bound to it ask for recovery,
+// read past the cache, and only then are released, so that no copy's hold
+// goes before its recovery was asked. Asking for the recovery of an instance
+// whose host in fact still runs is safe: recovery fences first. Otherwise a Host not Lost yet is checked against its Lease
 // and the grace period, and requeued for the moment it would be Lost; a
 // Lost Host asks for the recovery of the instance copies bound to it.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	host := &runtimev1alpha1.Host{}
 	if err := r.Get(ctx, req.NamespacedName, host); err != nil {
 		if apierrors.IsNotFound(err) {
+			if err := r.requestRecovery(ctx, r.reader(), req.Name, fmt.Sprintf("host %s is gone", req.Name)); err != nil {
+				return ctrl.Result{}, err
+			}
 			return ctrl.Result{}, r.releaseCopies(ctx, req.Name)
 		}
 		return ctrl.Result{}, err
@@ -95,7 +102,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	return ctrl.Result{}, r.requestRecovery(ctx, host.Name)
+	return ctrl.Result{}, r.requestRecovery(ctx, r.Client, host.Name, fmt.Sprintf("host %s is lost", host.Name))
 }
 
 // setLost applies the Host's Lost condition, guarded by its UID. A Host gone
@@ -120,12 +127,12 @@ func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, le
 }
 
 // requestRecovery applies RecoveryRequested=True/HostLost to every instance
-// copy bound to host and not being deleted, stamped with the copy's
-// generation so the broker reflects it. A copy that shows it already, at its
-// generation, is left alone.
-func (r *Reconciler) requestRecovery(ctx context.Context, host string) error {
+// copy bound to host and not being deleted, as reader lists them, stamped
+// with the copy's generation so the broker reflects it; msg says why. A copy
+// that shows it already, at its generation, is left alone.
+func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, host, msg string) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
+	if err := reader.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
 		return fmt.Errorf("listing the instances bound to host %s: %w", host, err)
 	}
 	for i := range instances.Items {
@@ -144,7 +151,7 @@ func (r *Reconciler) requestRecovery(ctx context.Context, host string) error {
 			WithType(runtimev1alpha1.ConditionRecoveryRequested).
 			WithStatus(metav1.ConditionTrue).
 			WithReason(runtimev1alpha1.ReasonHostLost).
-			WithMessage(fmt.Sprintf("host %s is lost", host)).
+			WithMessage(msg).
 			WithObservedGeneration(inst.Generation).
 			WithLastTransitionTime(transition)
 		obj := runtimeac.MachineInstance(inst.Name, inst.Namespace).
