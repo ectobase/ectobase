@@ -117,9 +117,16 @@ func (p *Provider) reconcileNetwork(ctx context.Context, req reconcile.Request) 
 	status := runtimeac.NetworkAttachmentStatus().
 		WithPhase(runtimev1alpha1.GrantPhaseConstrained).
 		WithAllowedTopology(topology...)
-	if na.Spec.PoolRef != nil && !heldReady {
+	switch {
+	case na.Spec.PoolRef != nil && !heldReady:
 		status.WithPhase(runtimev1alpha1.GrantPhaseReady).
 			WithContext([]byte("fake-context:" + na.Spec.PoolRef.Name)...)
+	case na.Status.Phase == runtimev1alpha1.GrantPhaseReady:
+		// Phases only move forward, and the status apply removes every field
+		// it omits: a grant held once it was Ready keeps its phase and context.
+		status.WithPhase(runtimev1alpha1.GrantPhaseReady).WithContext(na.Status.Context...)
+	case len(na.Status.Context) > 0:
+		status.WithContext(na.Status.Context...)
 	}
 	err := p.Status().Apply(ctx, runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).WithStatus(status),
 		client.FieldOwner(ProviderFieldManager), client.ForceOwnership)
