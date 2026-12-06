@@ -8,6 +8,7 @@ package scheduler
 import (
 	"fmt"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
@@ -24,6 +25,9 @@ type Request struct {
 	// Topologies holds, per grant, the selectors of which the pool must match
 	// at least one. An empty entry allows any pool.
 	Topologies [][]labels.Selector
+	// PreviousPool is the pool the previous epoch's instance ran on; among
+	// the pools that fit, it is preferred.
+	PreviousPool string
 }
 
 // BuildRequest derives the placement request for inst, given each grant's
@@ -36,6 +40,9 @@ func BuildRequest(inst *runtimev1alpha1.MachineInstance, topologies [][]metav1.L
 			return Request{}, fmt.Errorf("invalid pool selector: %w", err)
 		}
 		req.PoolSelector = sel
+	}
+	if ref := inst.Spec.PreviousPoolRef; ref != nil {
+		req.PreviousPool = ref.Name
 	}
 	for i, terms := range topologies {
 		sels := []labels.Selector{}
@@ -72,12 +79,12 @@ type Candidate struct {
 
 // Rejections counts why pools were not feasible.
 type Rejections struct {
-	Selector, Topology, Class, Full int
+	Lost, Selector, Topology, Class, Full int
 }
 
 func (r Rejections) String() string {
-	return fmt.Sprintf("no pool fits: %d excluded by pool selector, %d outside grant topology, %d do not offer class, %d without capacity",
-		r.Selector, r.Topology, r.Class, r.Full)
+	return fmt.Sprintf("no pool fits: %d lost, %d excluded by pool selector, %d outside grant topology, %d do not offer class, %d without capacity",
+		r.Lost, r.Selector, r.Topology, r.Class, r.Full)
 }
 
 // Feasible returns the pools that can take req. placed maps a pool name to
@@ -89,6 +96,11 @@ func Feasible(req Request, pools []computev1alpha1.MachinePool, placed map[strin
 	)
 	for i := range pools {
 		pool := &pools[i]
+		if PoolLost(pool) {
+			// A Lost pool takes nothing, whatever capacity it last reported.
+			rejections.Lost++
+			continue
+		}
 		set := labels.Set(pool.Labels)
 		if !req.PoolSelector.Matches(set) {
 			rejections.Selector++
@@ -145,4 +157,24 @@ func Choose(candidates []Candidate) (Candidate, bool) {
 		}
 	}
 	return best, true
+}
+
+// PoolLost reports whether the lifecycle controller declared p lost
+// (Lost=True). Only an operator clears it.
+func PoolLost(p *computev1alpha1.MachinePool) bool {
+	return meta.IsStatusConditionTrue(p.Status.Conditions, computev1alpha1.ConditionLost)
+}
+
+// Prefer returns the candidate on pool, the previous epoch's pool, if it is
+// one: a recovered instance goes back where it ran when it fits there.
+func Prefer(candidates []Candidate, pool string) (Candidate, bool) {
+	if pool == "" {
+		return Candidate{}, false
+	}
+	for _, c := range candidates {
+		if c.Pool == pool {
+			return c, true
+		}
+	}
+	return Candidate{}, false
 }

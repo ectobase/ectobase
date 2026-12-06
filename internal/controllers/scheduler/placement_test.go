@@ -141,3 +141,53 @@ func TestChoose(t *testing.T) {
 		t.Fatalf("Choose = %+v, want pool a (most available, name tie-break)", got)
 	}
 }
+
+func lostPool(name string, lbls map[string]string, classes ...computev1alpha1.MachinePoolClassStatus) computev1alpha1.MachinePool {
+	p := pool(name, lbls, classes...)
+	p.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonLeaseExpired}}
+	return p
+}
+
+func TestFeasibleLeavesLostPoolsOut(t *testing.T) {
+	cleared := pool("cleared", nil, small(5, 0))
+	cleared.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionFalse, Reason: "Returned"}}
+	pools := []computev1alpha1.MachinePool{lostPool("lost", nil, small(9, 0)), cleared}
+
+	candidates, rejections := Feasible(Request{Class: "small", PoolSelector: labels.Everything()}, pools, nil)
+	if len(candidates) != 1 || candidates[0].Pool != "cleared" {
+		t.Fatalf("candidates = %+v, want only the pool whose Lost was cleared", candidates)
+	}
+	if rejections != (Rejections{Lost: 1}) {
+		t.Fatalf("rejections = %+v, want one Lost", rejections)
+	}
+	if msg := rejections.String(); !strings.Contains(msg, "1 lost") {
+		t.Fatalf("unexpected rejection message %q", msg)
+	}
+}
+
+func TestBuildRequestCarriesThePreviousPool(t *testing.T) {
+	inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{
+		Class:           runtimev1alpha1.InstanceClass{Name: "small"},
+		PreviousPoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+	}}
+	req, err := BuildRequest(inst, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.PreviousPool != "pool-a" {
+		t.Fatalf("PreviousPool = %q, want pool-a", req.PreviousPool)
+	}
+}
+
+func TestPrefer(t *testing.T) {
+	candidates := []Candidate{{Pool: "a", Available: 9}, {Pool: "b", Available: 1}}
+	if got, ok := Prefer(candidates, "b"); !ok || got.Pool != "b" {
+		t.Fatalf("Prefer(b) = %+v, %v; want b, the previous pool, though it has less room", got, ok)
+	}
+	if _, ok := Prefer(candidates, "c"); ok {
+		t.Fatal("a previous pool that is not a candidate was preferred")
+	}
+	if _, ok := Prefer(candidates, ""); ok {
+		t.Fatal("no previous pool was preferred")
+	}
+}

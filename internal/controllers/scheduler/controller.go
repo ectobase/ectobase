@@ -116,7 +116,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	candidates, rejections := Feasible(request, pools.Items, placed)
-	choice, ok := Choose(candidates)
+	choice, ok := Prefer(candidates, request.PreviousPool)
+	if !ok {
+		choice, ok = Choose(candidates)
+	}
 	if !ok {
 		// Pool changes re-enqueue unplaced instances.
 		return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonUnschedulable, rejections.String())
