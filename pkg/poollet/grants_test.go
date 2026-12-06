@@ -17,13 +17,11 @@ func TestVolumeReadyFor(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1", UID: "pool-web"},
 		Spec:       runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"}, Epoch: 1},
 	}
-	// copied is a Ready volume grant copy for inst, of Machine m-web, at the
-	// volume's epoch 7.
+	// copied is a Ready volume grant copy owned by inst, at the volume's epoch 7.
 	copied := func(mutate func(*runtimev1alpha1.VolumeAttachment)) *runtimev1alpha1.VolumeAttachment {
 		va := &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1.root", Labels: map[string]string{
-				runtimev1alpha1.LabelMachineUID: "m-web",
-			}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1.root",
+				OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web.e1", UID: "pool-web"}}},
 			Spec:   runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "web.e1", Volume: "root", Epoch: 7},
 			Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady},
 		}
@@ -44,14 +42,14 @@ func TestVolumeReadyFor(t *testing.T) {
 			ts := metav1.NewTime(time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC))
 			va.DeletionTimestamp = &ts
 		}, false},
-		{"of an earlier incarnation of the Machine", func(va *runtimev1alpha1.VolumeAttachment) {
-			va.Labels[runtimev1alpha1.LabelMachineUID] = "m-web-earlier"
+		{"owned by the instance copy of an earlier incarnation", func(va *runtimev1alpha1.VolumeAttachment) {
+			va.OwnerReferences[0].UID = "pool-web-earlier"
 		}, false},
-		{"of no Machine", func(va *runtimev1alpha1.VolumeAttachment) { va.Labels = nil }, false},
-		{"owned by the instance", func(va *runtimev1alpha1.VolumeAttachment) {
-			va.Labels = nil
-			va.OwnerReferences = []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web.e1", UID: "pool-web"}}
-		}, true},
+		{"owned by no instance", func(va *runtimev1alpha1.VolumeAttachment) { va.OwnerReferences = nil }, false},
+		{"carrying only the Machine's UID label", func(va *runtimev1alpha1.VolumeAttachment) {
+			va.OwnerReferences = nil
+			va.Labels = map[string]string{runtimev1alpha1.LabelMachineUID: "m-web"}
+		}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

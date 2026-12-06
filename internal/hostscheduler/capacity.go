@@ -184,23 +184,21 @@ func Bindable(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1a
 // not being deleted. Its epoch is the volume's, taken from the Volume's
 // counter in central, not the instance's, so the copy is matched to inst by
 // its instanceName instead, which names inst at its epoch. A Machine
-// re-created under its name reuses that name, so the copy must also belong
-// to inst: be owned by it, or carry its Machine's UID.
+// re-created under its name reuses that name, so the copy must also be owned
+// by inst (see grantOf).
 func volumeReadyFor(va *runtimev1alpha1.VolumeAttachment, inst *runtimev1alpha1.MachineInstance) bool {
 	return va.DeletionTimestamp.IsZero() && va.Status.Phase == runtimev1alpha1.GrantPhaseReady &&
 		va.Spec.InstanceName == inst.Name && grantOf(va, inst)
 }
 
-// grantOf reports whether the grant copy belongs to inst: inst owns it, or it
-// carries the UID of inst's Machine.
+// grantOf reports whether the grant copy belongs to inst: an owner reference
+// carries inst's UID. The broker owns every grant copy it delivers by its
+// instance copy, and a Machine re-created under its name gets a new instance
+// copy, so a lingering copy of the earlier incarnation never matches.
 func grantOf(grant metav1.Object, inst *runtimev1alpha1.MachineInstance) bool {
-	for _, ref := range grant.GetOwnerReferences() {
-		if ref.UID == inst.UID {
-			return true
-		}
-	}
-	uid := grant.GetLabels()[runtimev1alpha1.LabelMachineUID]
-	return uid != "" && uid == string(inst.Spec.MachineRef.UID)
+	return slices.ContainsFunc(grant.GetOwnerReferences(), func(ref metav1.OwnerReference) bool {
+		return ref.UID == inst.UID
+	})
 }
 
 func readyAt(phase runtimev1alpha1.GrantPhase, grantEpoch, epoch int64) bool {

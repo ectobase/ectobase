@@ -101,7 +101,12 @@ var _ = Describe("instance reconciler", func() {
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: vol.AttachmentName, Labels: map[string]string{
 					runtimev1alpha1.LabelCentralUID: "cv-" + volume,
 					runtimev1alpha1.LabelMachineUID: string(inst.Spec.MachineRef.UID),
-				}},
+				},
+					// The broker owns every grant copy by its instance copy.
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID,
+					}},
+				},
 				Spec: runtimev1alpha1.VolumeAttachmentSpec{
 					VolumeRef:    runtimev1alpha1.LocalObjectReference{Name: volume},
 					InstanceName: inst.Name, Volume: vol.Name,
@@ -209,7 +214,7 @@ var _ = Describe("instance reconciler", func() {
 		Expect(pool.Get(ctx, key("web.root"), va)).To(Succeed())
 		Expect(pool.Delete(ctx, va)).To(Succeed())
 		replaced := &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: va.Namespace, Name: va.Name, Labels: va.Labels},
+			ObjectMeta: metav1.ObjectMeta{Namespace: va.Namespace, Name: va.Name, Labels: va.Labels, OwnerReferences: va.OwnerReferences},
 			Spec:       va.Spec,
 		}
 		replaced.Spec.Epoch = 7

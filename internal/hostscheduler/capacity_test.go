@@ -222,11 +222,11 @@ func TestBindable(t *testing.T) {
 			Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: phase},
 		}}
 	}
-	// va is the root volume grant copy, Ready or not, for the named instance
-	// of Machine m-web. Its epoch is the volume's own (7), not the instance's (1).
+	// va is the root volume grant copy, Ready or not, for the named instance,
+	// owned by the instance copy uid-web. Its epoch is the volume's own (7), not the instance's (1).
 	va := func(phase runtimev1alpha1.GrantPhase, instance string, mutate ...func(*runtimev1alpha1.VolumeAttachment)) map[string]*runtimev1alpha1.VolumeAttachment {
 		copied := &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m-web"}},
+			ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: "uid-web"}}},
 			Spec:       runtimev1alpha1.VolumeAttachmentSpec{InstanceName: instance, Epoch: 7},
 			Status:     runtimev1alpha1.VolumeAttachmentStatus{Phase: phase},
 		}
@@ -236,12 +236,12 @@ func TestBindable(t *testing.T) {
 		return map[string]*runtimev1alpha1.VolumeAttachment{"web.root": copied}
 	}
 	ready := runtimev1alpha1.GrantPhaseReady
-	ofEarlierMachine := func(va *runtimev1alpha1.VolumeAttachment) {
-		va.Labels[runtimev1alpha1.LabelMachineUID] = "m-web-earlier"
+	ofEarlierInstance := func(va *runtimev1alpha1.VolumeAttachment) {
+		va.OwnerReferences[0].UID = "uid-web-earlier"
 	}
-	ownedOnly := func(va *runtimev1alpha1.VolumeAttachment) {
-		va.Labels = nil
-		va.OwnerReferences = []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: "uid-web"}}
+	labelledOnly := func(va *runtimev1alpha1.VolumeAttachment) {
+		va.OwnerReferences = nil
+		va.Labels = map[string]string{runtimev1alpha1.LabelMachineUID: "m-web"}
 	}
 	deleting := func(va *runtimev1alpha1.VolumeAttachment) {
 		ts := metav1.NewTime(now)
@@ -261,10 +261,10 @@ func TestBindable(t *testing.T) {
 		{"a network grant of another epoch", nil, na(ready, 2), va(ready, "web"), false},
 		{"a volume grant of another instance", nil, na(ready, 1), va(ready, "web-old"), false},
 		{"a volume grant not Ready", nil, na(ready, 1), va(runtimev1alpha1.GrantPhaseConstrained, "web"), false},
-		{"a volume grant of an earlier incarnation of the Machine", nil, na(ready, 1), va(ready, "web", ofEarlierMachine), false},
-		{"a volume grant owned by the instance", nil, na(ready, 1), va(ready, "web", ownedOnly), true},
-		{"a volume grant naming the instance, of no Machine", nil, na(ready, 1), va(ready, "web", func(va *runtimev1alpha1.VolumeAttachment) {
-			va.Labels = nil
+		{"a volume grant of an earlier incarnation of the Machine", nil, na(ready, 1), va(ready, "web", ofEarlierInstance), false},
+		{"a volume grant carrying only the Machine's UID label", nil, na(ready, 1), va(ready, "web", labelledOnly), false},
+		{"a volume grant naming the instance, owned by none", nil, na(ready, 1), va(ready, "web", func(va *runtimev1alpha1.VolumeAttachment) {
+			va.OwnerReferences = nil
 		}), false},
 		{"a volume grant being deleted", nil, na(ready, 1), va(ready, "web", deleting), false},
 		{"already bound", func(i *runtimev1alpha1.MachineInstance) {
