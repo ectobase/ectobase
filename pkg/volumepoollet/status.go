@@ -31,6 +31,37 @@ func granted() metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady, Message: "the volume is published to the attachment"}
 }
 
+// grantedAsTarget is a VolumeAttachment's Ready condition once it is
+// published as a live migration's target: its mark that a later mode flip
+// to Active needs a Promote (see PromoteNeeded).
+func grantedAsTarget() metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonMigrationTarget,
+		Message: "the volume is published to the attachment as a live migration's target"}
+}
+
+// grantFacts are what a VolumeAttachment's status says beyond its
+// publication: whether a live migration can hold it from two hosts (its
+// VolumeClass's liveMigration), and the epoch it was promoted at.
+type grantFacts struct {
+	liveMigration bool
+	promotedEpoch int64
+}
+
+// factsOf returns the facts va shows.
+func factsOf(va *runtimev1alpha1.VolumeAttachment) grantFacts {
+	return grantFacts{liveMigration: va.Status.LiveMigration, promotedEpoch: va.Status.PromotedEpoch}
+}
+
+// PromoteNeeded reports whether va was published as a live migration's
+// target (Ready=True/MigrationTarget) and its mode turned Active since: its
+// holder is promoted before it is published again, as an ACTIVE Publish of
+// an unpromoted target holder conflicts.
+func PromoteNeeded(va *runtimev1alpha1.VolumeAttachment) bool {
+	c := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady)
+	return va.Spec.Mode == runtimev1alpha1.GrantModeActive && c != nil && c.Status == metav1.ConditionTrue &&
+		c.Reason == runtimev1alpha1.ReasonMigrationTarget
+}
+
 // pendingPlacement is a constrained VolumeAttachment's Ready condition while
 // the scheduler has not placed it.
 func pendingPlacement() metav1.Condition {
@@ -131,6 +162,7 @@ func VolumeStatus(vol *storagev1alpha1.Volume, phase storagev1alpha1.VolumePhase
 //   - its allowed topology, the pool's reachability as the only term
 //   - its context, when there is one
 //   - its Ready condition
+//   - and facts (see grantFacts)
 //
 // An empty context is left out, which removes the one the volumepoollet
 // wrote. Every caller passes either the connection Publish just returned, or
@@ -138,10 +170,11 @@ func VolumeStatus(vol *storagev1alpha1.Volume, phase storagev1alpha1.VolumePhase
 // (see VolumeStatus): a grant superseded or constrained again keeps its
 // context. Ready is stamped as in VolumeStatus. GrantStatus returns nil when
 // va already shows exactly that.
-func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.GrantPhase, topology metav1.LabelSelector, grantContext []byte, ready metav1.Condition, now metav1.Time) *runtimeac.VolumeAttachmentApplyConfiguration {
+func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.GrantPhase, topology metav1.LabelSelector, grantContext []byte, ready metav1.Condition, facts grantFacts, now metav1.Time) *runtimeac.VolumeAttachmentApplyConfiguration {
 	prev := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady)
 	sameTopology := len(va.Status.AllowedTopology) == 1 && equality.Semantic.DeepEqual(va.Status.AllowedTopology[0], topology)
-	if stamp(&ready, prev, va.Generation, now) && va.Status.Phase == phase && sameTopology && bytes.Equal(va.Status.Context, grantContext) {
+	if stamp(&ready, prev, va.Generation, now) && va.Status.Phase == phase && sameTopology && bytes.Equal(va.Status.Context, grantContext) &&
+		factsOf(va) == facts {
 		return nil
 	}
 	status := runtimeac.VolumeAttachmentStatus().
@@ -150,6 +183,13 @@ func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.Gra
 		WithConditions(conditionApply(ready))
 	if len(grantContext) > 0 {
 		status.WithContext(grantContext...)
+	}
+	// A false or zero fact is left out, which removes it.
+	if facts.liveMigration {
+		status.WithLiveMigration(true)
+	}
+	if facts.promotedEpoch > 0 {
+		status.WithPromotedEpoch(facts.promotedEpoch)
 	}
 	apply := runtimeac.VolumeAttachment(va.Name, va.Namespace).
 		WithUID(va.UID).

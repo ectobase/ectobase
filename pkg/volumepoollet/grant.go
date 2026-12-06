@@ -94,6 +94,7 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if HeldGrant(va) {
 		return ctrl.Result{}, nil
 	}
+	facts := grantFacts{liveMigration: r.liveMigration(ctx, vol), promotedEpoch: va.Status.PromotedEpoch}
 
 	if va.Spec.PoolRef == nil {
 		// Constrain, without overwriting a later phase.
@@ -101,7 +102,7 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if va.Status.Phase == runtimev1alpha1.GrantPhaseReady {
 			phase = runtimev1alpha1.GrantPhaseReady
 		}
-		return ctrl.Result{}, r.setStatus(ctx, va, phase, va.Status.Context, pendingPlacement())
+		return ctrl.Result{}, r.setStatus(ctx, va, phase, va.Status.Context, pendingPlacement(), facts)
 	}
 
 	// The finalizer keeps the grant until it is unpublished: it must be on
@@ -110,6 +111,22 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := setFinalizer(ctx, r.Client, r.reader, va, true); err != nil {
 		return ctrl.Result{}, err
 	}
+	// A target publication whose mode turned Active is promoted first
+	// (migration spec §3.7.4): its holder then answers an ACTIVE Publish, and
+	// the backend answers STALE_EPOCH to the source's epoch. STALE_EPOCH or
+	// FENCED on Promote is Superseded.
+	if PromoteNeeded(va) {
+		promote, err := PromoteRequest(va)
+		if err != nil {
+			return r.fail(ctx, va, err)
+		}
+		if _, err := eriCall(ctx, r.callTimeout, r.volumes.Promote, promote); err != nil {
+			return r.fail(ctx, va, fmt.Errorf("promoting: %w", err))
+		}
+		facts.promotedEpoch = va.Spec.Epoch
+	}
+	// Publish in the grant's mode: MIGRATION_TARGET holds the volume next to
+	// its active holder (the dual hold of migration spec §3.3).
 	pub, err := PublishRequest(va)
 	if err != nil {
 		return r.fail(ctx, va, err)
@@ -122,8 +139,23 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err != nil {
 		return r.fail(ctx, va, err)
 	}
+	ready := granted()
+	if va.Spec.Mode == runtimev1alpha1.GrantModeMigrationTarget {
+		ready = grantedAsTarget()
+	}
 	// The ERI has no watch: publish again after the resync interval.
-	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, runtimev1alpha1.GrantPhaseReady, grantContext, granted())
+	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, runtimev1alpha1.GrantPhaseReady, grantContext, ready, facts)
+}
+
+// liveMigration reports whether vol's VolumeClass lets a live migration hold
+// its Volumes from two hosts at once; a class the cache does not show does
+// not.
+func (r *grantReconciler) liveMigration(ctx context.Context, vol *storagev1alpha1.Volume) bool {
+	class := &storagev1alpha1.VolumeClass{}
+	if err := r.Get(ctx, client.ObjectKey{Name: vol.Spec.VolumeClassRef.Name}, class); err != nil {
+		return false
+	}
+	return class.Spec.LiveMigration
 }
 
 // fail reacts to a failed Publish as its outcome says (spec §6):
@@ -142,7 +174,7 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 		phase = runtimev1alpha1.GrantPhaseConstrained
 	}
 	if VolumeLost(err) {
-		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, phase, va.Status.Context, notReady(ReasonVolumeLost, err.Error()))
+		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, phase, va.Status.Context, notReady(ReasonVolumeLost, err.Error()), factsOf(va))
 	}
 	outcome := poollet.Classify(err)
 	if outcome == poollet.Transient {
@@ -152,7 +184,7 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 	if outcome == poollet.Conflict {
 		result.RequeueAfter = r.resync
 	}
-	return result, r.setStatus(ctx, va, phase, va.Status.Context, notReady(outcome.Reason(), err.Error()))
+	return result, r.setStatus(ctx, va, phase, va.Status.Context, notReady(outcome.Reason(), err.Error()), factsOf(va))
 }
 
 // release unpublishes va with the ids and epoch it was published with, then
@@ -178,8 +210,8 @@ func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.Volum
 // setStatus applies the status the volumepoollet owns on va (see
 // GrantStatus), with the pool's reachability as its allowed topology, and
 // records what it wrote on va, as the Volume's setStatus does.
-func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.GrantPhase, grantContext []byte, ready metav1.Condition) error {
-	obj := GrantStatus(va, phase, r.reachableFrom, grantContext, ready, metav1.Now())
+func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.GrantPhase, grantContext []byte, ready metav1.Condition, facts grantFacts) error {
+	obj := GrantStatus(va, phase, r.reachableFrom, grantContext, ready, facts, metav1.Now())
 	if obj == nil {
 		return nil
 	}
@@ -194,6 +226,7 @@ func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.Vol
 		va.Status.Context = grantContext
 	}
 	meta.SetStatusCondition(&va.Status.Conditions, written)
+	va.Status.LiveMigration, va.Status.PromotedEpoch = facts.liveMigration, facts.promotedEpoch
 	return nil
 }
 

@@ -164,3 +164,13 @@ func FenceRequests(f *runtimev1alpha1.Fence, pool string) []*volumeruntimev1alph
 	}
 	return reqs
 }
+
+// PromoteRequest promotes va's publication, held as a live migration's
+// target, to active: the same ids and epoch as its Publish.
+func PromoteRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alpha1.PromoteRequest, error) {
+	attachment, volume, epoch, err := grantIDs(va)
+	if err != nil {
+		return nil, err
+	}
+	return &volumeruntimev1alpha1.PromoteRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch}, nil
+}

@@ -29,7 +29,8 @@ import (
 )
 
 const (
-	// Class is the VolumeClass Start creates; its provisioner is Provisioner.
+	// Class is the VolumeClass Start creates; its provisioner is Provisioner,
+	// and it allows live migration.
 	Class = "standard"
 	// Provisioner is the provisioner of Class, which the volumepoollet serves.
 	Provisioner = "fake.storage.ectobase.dev"
@@ -56,7 +57,7 @@ type Storage struct {
 func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme *runtime.Scheme, pool string) *Storage {
 	class := &storagev1alpha1.VolumeClass{
 		ObjectMeta: metav1.ObjectMeta{Name: Class},
-		Spec:       storagev1alpha1.VolumeClassSpec{Provisioner: Provisioner, AllowExpansion: true},
+		Spec:       storagev1alpha1.VolumeClassSpec{Provisioner: Provisioner, AllowExpansion: true, LiveMigration: true},
 	}
 	if err := central.Create(ctx, class); err != nil && !apierrors.IsAlreadyExists(err) {
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())

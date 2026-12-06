@@ -318,10 +318,10 @@ func TestSetStatusRecordsWhatItWrote(t *testing.T) {
 		Type: runtimev1alpha1.ConditionReady, Status: conflict.Status, Reason: conflict.Reason, Message: conflict.Message, ObservedGeneration: 1,
 	}}
 	h = newHarness(t, va)
-	if err := h.grants.setStatus(t.Context(), va, runtimev1alpha1.GrantPhaseReady, []byte("ctx2"), granted()); err != nil {
+	if err := h.grants.setStatus(t.Context(), va, runtimev1alpha1.GrantPhaseReady, []byte("ctx2"), granted(), grantFacts{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.grants.setStatus(t.Context(), va, runtimev1alpha1.GrantPhaseReady, []byte("ctx2"), conflict); err != nil {
+	if err := h.grants.setStatus(t.Context(), va, runtimev1alpha1.GrantPhaseReady, []byte("ctx2"), conflict, grantFacts{}); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(h.applies()); n != 2 {

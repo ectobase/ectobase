@@ -61,7 +61,7 @@ func TestVolumeStatus(t *testing.T) {
 
 func TestGrantStatus(t *testing.T) {
 	topology := metav1.LabelSelector{MatchLabels: map[string]string{"zone": "a"}}
-	got := GrantStatus(testGrant(), runtimev1alpha1.GrantPhaseConstrained, topology, nil, pendingPlacement(), now)
+	got := GrantStatus(testGrant(), runtimev1alpha1.GrantPhaseConstrained, topology, nil, pendingPlacement(), grantFacts{}, now)
 	if got == nil {
 		t.Fatal("a new status was not written")
 	}
@@ -84,10 +84,10 @@ func TestGrantStatus(t *testing.T) {
 			Message: granted().Message, ObservedGeneration: 3, LastTransitionTime: earlier,
 		}},
 	}
-	if got := GrantStatus(shown, runtimev1alpha1.GrantPhaseReady, topology, []byte("ctx"), granted(), now); got != nil {
+	if got := GrantStatus(shown, runtimev1alpha1.GrantPhaseReady, topology, []byte("ctx"), granted(), grantFacts{}, now); got != nil {
 		t.Fatalf("an unchanged status was written again: %+v", got)
 	}
-	got = GrantStatus(shown, runtimev1alpha1.GrantPhaseReady, topology, []byte("ctx2"), granted(), now)
+	got = GrantStatus(shown, runtimev1alpha1.GrantPhaseReady, topology, []byte("ctx2"), granted(), grantFacts{}, now)
 	if got == nil || string(got.Status.Context) != "ctx2" {
 		t.Fatalf("got %+v, want the new context", got)
 	}
@@ -199,5 +199,28 @@ func TestPoolStatus(t *testing.T) {
 	still := PoolStatus(pool, nil, 100*gi, 0, reach, nil, now)
 	if !still.Conditions[0].LastTransitionTime.Equal(&earlier) {
 		t.Fatal("Ready lost its transition time while its status held")
+	}
+}
+
+func TestGrantStatusCarriesItsFacts(t *testing.T) {
+	topology := metav1.LabelSelector{}
+	shown := testGrant()
+	shown.Status = runtimev1alpha1.VolumeAttachmentStatus{
+		Phase: runtimev1alpha1.GrantPhaseReady, AllowedTopology: []metav1.LabelSelector{topology}, Context: []byte("ctx"),
+		Conditions: []metav1.Condition{{
+			Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady,
+			Message: granted().Message, ObservedGeneration: 3, LastTransitionTime: earlier,
+		}},
+	}
+	got := GrantStatus(shown, runtimev1alpha1.GrantPhaseReady, topology, []byte("ctx"), granted(), grantFacts{liveMigration: true, promotedEpoch: 4}, now)
+	if got == nil || !*got.Status.LiveMigration || *got.Status.PromotedEpoch != 4 {
+		t.Fatalf("got %+v, want liveMigration and promotedEpoch written", got)
+	}
+	shown.Status.LiveMigration, shown.Status.PromotedEpoch = true, 4
+	if got := GrantStatus(shown, runtimev1alpha1.GrantPhaseReady, topology, []byte("ctx"), granted(), grantFacts{liveMigration: true, promotedEpoch: 4}, now); got != nil {
+		t.Fatalf("an unchanged status was written again: %+v", got)
+	}
+	if got := GrantStatus(shown, runtimev1alpha1.GrantPhaseReady, topology, []byte("ctx"), granted(), grantFacts{}, now); got == nil || got.Status.LiveMigration != nil {
+		t.Fatalf("a fact that went is left out, which removes it: %+v", got)
 	}
 }
