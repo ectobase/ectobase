@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"reflect"
 	goruntime "runtime"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
@@ -27,6 +29,7 @@ import (
 	"go.opendefense.cloud/kit/envtest"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
@@ -64,9 +67,11 @@ func StartPool(scheme *runtime.Scheme) (client.Client, *rest.Config) {
 	return c, cfg
 }
 
-// centralOnlyRuntimeKinds are the runtime.ectobase.dev kinds a pool cluster
-// does not serve.
-var centralOnlyRuntimeKinds = map[string]bool{"Fence": true, "FenceList": true}
+// centralOnly reports whether a pool cluster does not serve the
+// runtime.ectobase.dev kind: one of runtimeapi.CentralOnlyKinds, or its list.
+func centralOnly(kind string) bool {
+	return slices.Contains(runtimeapi.CentralOnlyKinds, strings.TrimSuffix(kind, "List"))
+}
 
 // poolScheme is what a pool cluster serves, for waiting until it is ready:
 // apiserver-kit's envtest waits until every kind its client's scheme knows in
@@ -80,7 +85,7 @@ func poolScheme() *runtime.Scheme {
 	utilruntime.Must(runtimev1alpha1.AddToScheme(all))
 	gv := runtimev1alpha1.SchemeGroupVersion
 	for kind, typ := range all.KnownTypes(gv) {
-		if !centralOnlyRuntimeKinds[kind] {
+		if !centralOnly(kind) {
 			s.AddKnownTypeWithName(gv.WithKind(kind), reflect.New(typ).Interface().(runtime.Object))
 		}
 	}

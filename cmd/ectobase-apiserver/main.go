@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"slices"
 
 	"github.com/spf13/pflag"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"go.opendefense.cloud/kit/apiserver"
+	"go.opendefense.cloud/kit/apiserver/resource"
 
 	"github.com/ectobase/ectobase/api/compute"
 	computeinstall "github.com/ectobase/ectobase/api/compute/install"
@@ -70,10 +72,7 @@ func main() {
 			// Storage is central only: pools reach volumes through grants.
 			With(apiserver.Resource(&storage.Volume{}, storagev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&storage.VolumeClass{}, storagev1alpha1.SchemeGroupVersion)).
-			With(apiserver.Resource(&storage.VolumePool{}, storagev1alpha1.SchemeGroupVersion)).
-			// Fences are central only: the lifecycle controller and the
-			// enforcers work against central, and the broker never copies them.
-			With(apiserver.Resource(&runtimeapi.Fence{}, runtimev1alpha1.SchemeGroupVersion))
+			With(apiserver.Resource(&storage.VolumePool{}, storagev1alpha1.SchemeGroupVersion))
 	case "runtime":
 		// A pool cluster serves only the runtime group.
 	default:
@@ -81,11 +80,15 @@ func main() {
 		os.Exit(2)
 	}
 
+	// Every cluster serves the runtime group; a pool cluster leaves out its
+	// central-only kinds (runtimeapi.CentralOnlyKinds).
+	for _, r := range runtimeResources() {
+		if groups == "all" || !slices.Contains(runtimeapi.CentralOnlyKinds, r.kind) {
+			b = b.With(r.handler)
+		}
+	}
+
 	code := b.
-		With(apiserver.Resource(&runtimeapi.MachineInstance{}, runtimev1alpha1.SchemeGroupVersion)).
-		With(apiserver.Resource(&runtimeapi.NetworkAttachment{}, runtimev1alpha1.SchemeGroupVersion)).
-		With(apiserver.Resource(&runtimeapi.VolumeAttachment{}, runtimev1alpha1.SchemeGroupVersion)).
-		With(apiserver.Resource(&runtimeapi.Host{}, runtimev1alpha1.SchemeGroupVersion)).
 		// The MutatingAdmissionPolicy and ValidatingAdmissionPolicy admission
 		// plugins are enabled by default by the generic apiserver library, but
 		// rely on watching the admissionregistration.k8s.io/v1alpha1 resources
@@ -122,4 +125,29 @@ func servedGroups(args []string) (string, error) {
 		return "", fmt.Errorf("parsing --groups: %w", err)
 	}
 	return *groups, nil
+}
+
+// kindResource is a resource of the runtime group with its kind.
+type kindResource struct {
+	kind    string
+	handler apiserver.ResourceHandler
+}
+
+// runtimeResources are every resource of the runtime group.
+func runtimeResources() []kindResource {
+	return []kindResource{
+		runtimeResource(&runtimeapi.MachineInstance{}),
+		runtimeResource(&runtimeapi.NetworkAttachment{}),
+		runtimeResource(&runtimeapi.VolumeAttachment{}),
+		runtimeResource(&runtimeapi.Host{}),
+		runtimeResource(&runtimeapi.Fence{}),
+	}
+}
+
+// runtimeResource is obj's runtime group resource, its kind the name of its type.
+func runtimeResource[E resource.Object, T resource.ObjectWithDeepCopy[E]](obj T) kindResource {
+	return kindResource{
+		kind:    reflect.TypeOf(obj).Elem().Name(),
+		handler: apiserver.Resource(obj, runtimev1alpha1.SchemeGroupVersion),
+	}
 }
