@@ -282,6 +282,8 @@ func ended(r *runtimev1alpha1.InstanceMigrationStatus) bool {
 //     A refusal that is not transient is reported as Failed. Nor is Migrate
 //     called while the instance reports the migration to the endpoint ended
 //     (see reportedMigration): a refusal leaves the machine without one.
+//     A migration to another endpoint that still runs is cancelled first:
+//     a Migrate while one runs elsewhere is refused.
 //   - no target endpoint while the machine's migration runs: CancelMigration
 //
 // It returns the report to write: the machine's migration, or what inst
@@ -303,6 +305,13 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 		}
 		if reported != nil {
 			return reported, nil
+		}
+		if mig.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
+			// The endpoint was replaced while the migration to the old one
+			// runs: a Migrate to another endpoint would be refused.
+			if _, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CancelMigration, &machinev1alpha1.CancelMigrationRequest{Ref: ref}); err != nil {
+				return nil, fmt.Errorf("cancelling the migration to %s: %w", mig.GetTargetEndpoint(), err)
+			}
 		}
 		resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Migrate, &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint})
 		if err != nil {

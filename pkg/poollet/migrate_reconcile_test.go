@@ -413,3 +413,28 @@ func TestSupersededMigrateIsHeld(t *testing.T) {
 		})
 	}
 }
+
+// A target endpoint replaced while the migration to the old one still runs
+// cancels that migration first: a Migrate to another endpoint while one runs
+// is refused (CONFLICT), which would report the new migration Failed.
+func TestReplacedEndpointCancelsTheRunningMigrationFirst(t *testing.T) {
+	h := newHarness(t, boundInstance(migratingTo("fake://new")), boundGrant())
+	h.acquire(t)
+	h.migrate(t, "fake://old", fake.MigrationNeverFinishes)
+
+	h.reconcileOK(t)
+	if got := h.calls.count(cancelMethod); got != 1 {
+		t.Errorf("%d CancelMigration calls, want 1", got)
+	}
+	got, err := h.machineC.GetMachine(context.Background(), &machinev1alpha1.GetMachineRequest{Id: "ci-web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := got.GetMachine().GetMigration(); m.GetTargetEndpoint() != "fake://new" || m.GetPhase() != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
+		t.Errorf("the machine's migration is %v to %q, want it Running to fake://new", m.GetPhase(), m.GetTargetEndpoint())
+	}
+	report, _ := h.migrationReport()
+	if report == nil || *report.TargetEndpoint != "fake://new" || *report.Phase != runtimev1alpha1.InstanceMigrationRunning {
+		t.Errorf("migration report %+v, want the migration to fake://new Running", report)
+	}
+}
