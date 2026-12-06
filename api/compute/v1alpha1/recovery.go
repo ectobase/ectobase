@@ -17,6 +17,14 @@ const (
 	ReasonAwaitingOperator = "AwaitingOperator"
 	// ReasonAdvancing: the epoch is fenced and the Machine moved to the next.
 	ReasonAdvancing = "Advancing"
+	// ReasonBackingOff: the epoch is fenced, but the Machine advanced moments
+	// ago and its new epochs keep getting lost: the controller waits out the
+	// Machine's advance backoff before it moves to the next epoch.
+	ReasonBackingOff = "BackingOff"
+	// ReasonInstanceGone: the epoch is fenced, but its instance was deleted
+	// after its Fence, and the recovery policy with it: only the
+	// compute.ectobase.dev/recover annotation moves the Machine on.
+	ReasonInstanceGone = "InstanceGone"
 	// ReasonRecovered (True): the Machine runs at the epoch it moved to.
 	ReasonRecovered = "Recovered"
 
