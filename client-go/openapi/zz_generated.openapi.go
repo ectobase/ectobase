@@ -1014,7 +1014,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions holds VolumesReady.",
+							Description: "Conditions holds VolumesReady, written by the instance controller, and Recovery, written by the lifecycle controller while it recovers the Machine from a lost host or pool or on the recover annotation.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

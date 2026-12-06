@@ -18,7 +18,9 @@ type MachineStatusApplyConfiguration struct {
 	Host *string `json:"host,omitempty"`
 	// Epoch is the current realization epoch; 0 means not yet expanded.
 	Epoch *int64 `json:"epoch,omitempty"`
-	// Conditions holds VolumesReady.
+	// Conditions holds VolumesReady, written by the instance controller, and
+	// Recovery, written by the lifecycle controller while it recovers the
+	// Machine from a lost host or pool or on the recover annotation.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
