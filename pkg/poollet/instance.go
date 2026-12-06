@@ -325,6 +325,10 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 // boots from (the instance's first volume, or one the machine reports with
 // the boot order) keeps its copy until the machine is deleted.
 //
+// Nothing is unplugged while a live migration holds the machine (see
+// MigrationHolds): the copies stay held, and no condition is reported, so the
+// reconcile goes on to report the migration.
+//
 // It returns the Ready condition to report while a copy stays held for one
 // of those reasons (BootVolumeInUse, VolumeDetachFailed), or nil once every
 // removed volume is released.
@@ -363,6 +367,12 @@ func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *ru
 	got, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.GetMachine, &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
 	if ignoreERINotFound(err) != nil {
 		return detachFailed(fmt.Errorf("reading the machine to unplug a removed volume: %w", err)), nil
+	}
+	if MigrationHolds(inst, got.GetMachine()) {
+		// The machine is left as it is while its migration holds it: every
+		// removed volume keeps its copy until the migration ends Failed or
+		// Cancelled, or the source's epoch is pruned.
+		return nil, nil
 	}
 	plugged := map[string]*machinev1alpha1.Volume{}
 	for _, v := range got.GetMachine().GetVolumes() {

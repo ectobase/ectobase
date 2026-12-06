@@ -10,6 +10,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	"github.com/ectobase/ectobase/internal/fakes"
 )
 
 // These tests drive a live migration's source and target through the
@@ -43,6 +44,11 @@ func migratingTo(endpoint string) func(*runtimev1alpha1.MachineInstance) {
 // reporting makes boundInstance show the migration report r.
 func reporting(r runtimev1alpha1.InstanceMigrationStatus) func(*runtimev1alpha1.MachineInstance) {
 	return func(inst *runtimev1alpha1.MachineInstance) { inst.Status.Migration = &r }
+}
+
+// connected gives a volume grant copy a volume context realize can decode.
+func connected(va *runtimev1alpha1.VolumeAttachment) {
+	va.Status.Context = fakes.VolumeContext(va.Spec.VolumeRef.Name)
 }
 
 func powered(p runtimev1alpha1.Power) func(*runtimev1alpha1.MachineInstance) {
@@ -176,6 +182,51 @@ func TestSourcePowerFollowsItsMigration(t *testing.T) {
 			h.reconcileOK(t)
 			if got := h.calls.count(updatePower); (got > 0) != tt.corrected {
 				t.Errorf("%d UpdatePower calls, want power corrected=%v", got, tt.corrected)
+			}
+		})
+	}
+}
+
+// A running or succeeded migration holds the machine as it is: no power
+// change and no hot-unplug reaches it, so the source neither changes under
+// the hypervisor's transfer nor loses a disk the target took over. A
+// migration that ended Failed lets both through again.
+func TestMigrationHoldsPowerAndVolumes(t *testing.T) {
+	tests := []struct {
+		name     string
+		endpoint string
+		outcome  fake.MigrationOutcome
+		held     bool
+	}{
+		{name: "running", endpoint: testEndpoint, outcome: fake.MigrationNeverFinishes, held: true},
+		{name: "running, the target endpoint withdrawn", outcome: fake.MigrationNeverFinishes, held: true},
+		{name: "succeeded", endpoint: testEndpoint, outcome: fake.MigrationSucceeds, held: true},
+		{name: "succeeded, the target endpoint withdrawn", outcome: fake.MigrationSucceeds, held: true},
+		{name: "failed", endpoint: testEndpoint, outcome: fake.MigrationFails},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mutate := []func(*runtimev1alpha1.MachineInstance){withVolumes("root"), powered(runtimev1alpha1.PowerOff)}
+			if tt.endpoint != "" {
+				mutate = append(mutate, migratingTo(tt.endpoint))
+			}
+			h := newHarness(t, boundInstance(mutate...), boundGrant(withFinalizer), volumeGrant("root", connected), volumeGrant("data", connected))
+			h.running(t, "root", "data")
+			h.migrate(t, testEndpoint, tt.outcome)
+
+			// One pass: a withdrawn endpoint's running migration is cancelled
+			// at its end, which lets the next pass through.
+			h.reconcileOK(t)
+			unplugged := h.calls.count(detachVolume) > 0
+			applied, _ := h.volumeFinalizerApplied("web.data")
+			if tt.held && (unplugged || applied || len(h.plugged(t)) != 2) {
+				t.Errorf("the removed volume was unplugged (DetachVolume %v, its copy let go %v) under a %s migration", unplugged, applied, tt.name)
+			}
+			if !tt.held && (!unplugged || !applied) {
+				t.Errorf("the removed volume stayed plugged (DetachVolume %v, its copy let go %v) after the migration failed", unplugged, applied)
+			}
+			if got := h.calls.count(updatePower) > 0; got == tt.held {
+				t.Errorf("power changed %v, want %v", got, !tt.held)
 			}
 		})
 	}
