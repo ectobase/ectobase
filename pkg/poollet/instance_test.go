@@ -829,6 +829,29 @@ var _ = Describe("instance reconciler", func() {
 		Expect(h.network.AttachmentIDs()).To(BeEmpty())
 	})
 
+	It("prepares a MigrationTarget once, across resyncs and a restart", func() {
+		h := newFakeHost()
+		stop := h.start()
+		newGrants(newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget
+			i.Spec.Epoch = 2
+		}), fakes.VolumeContext)
+		expectReason("web", runtimev1alpha1.ReasonAwaitingMigration)
+		prepare := machinev1alpha1.MachineRuntime_PrepareMigration_FullMethodName
+		creates := func() int { return h.calls.count(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName) }
+		prepares := func() int { return h.calls.count(prepare) }
+
+		seen := creates()
+		Eventually(creates).Should(BeNumerically(">=", seen+3), "the target is reconciled every resync")
+		Expect(prepares()).To(Equal(1), "a repeated PrepareMigration may tear down the receiver")
+
+		stop()
+		seen = creates()
+		h.start()
+		Eventually(creates).Should(BeNumerically(">=", seen+3))
+		Expect(prepares()).To(Equal(1), "the endpoint the target reported outlives the restart")
+	})
+
 	It("reconciles soon after the host's endpoints pass their check, without waiting for a resync", func() {
 		h := newFakeHost()
 		probe := identityv1alpha1.Identity_Probe_FullMethodName

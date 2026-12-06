@@ -362,3 +362,25 @@ func TestEndedMigrationIsNotStartedAgain(t *testing.T) {
 		})
 	}
 }
+
+// aTarget makes boundInstance a MigrationTarget at epoch 2.
+func aTarget(inst *runtimev1alpha1.MachineInstance) {
+	inst.Spec.Epoch, inst.Spec.Role = 2, runtimev1alpha1.RoleMigrationTarget
+}
+
+// A target prepares once: the ERI does not promise PrepareMigration is
+// idempotent, and a repeated one may tear down the receiver the source
+// migrates to. The endpoint it reported, which outlives a poollet restart,
+// says it prepared.
+func TestTargetIsPreparedOnce(t *testing.T) {
+	h := newHarness(t, boundInstance(aTarget, reporting(runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://ci-web"})), boundGrant(atEpoch2))
+	for range 3 {
+		h.reconcileOK(t)
+	}
+	if got := h.calls.count(prepareMethod); got != 0 {
+		t.Errorf("%d PrepareMigration calls for a target that reported its endpoint, want none", got)
+	}
+	if got := h.calls.count(createMachine); got == 0 {
+		t.Error("the prepared target was not realized")
+	}
+}

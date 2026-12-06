@@ -107,10 +107,10 @@ func MigrationReport(inst *runtimev1alpha1.MachineInstance, mig *runtimev1alpha1
 
 // reconcileTarget readies a MigrationTarget instance to receive its Machine
 // (migration spec §4): finalizers, then Attach and CreateMachine in
-// MIGRATION_TARGET mode, then PrepareMigration, whose endpoint it reports in
-// status.migration.endpoint, with Ready=False/AwaitingMigration. Its machine
-// is AWAITING_MIGRATION, which is Pending. Its power is left to its
-// promotion.
+// MIGRATION_TARGET mode, then PrepareMigration, once (see prepare), whose
+// endpoint it reports in status.migration.endpoint, with
+// Ready=False/AwaitingMigration. Its machine is AWAITING_MIGRATION, which is
+// Pending. Its power is left to its promotion.
 //
 // A target never hot-unplugs: a grant copy it no longer names keeps its
 // finalizer until the target is released or, promoted, reconciled as Active.
@@ -135,22 +135,58 @@ func (r *instanceReconciler) reconcileTarget(ctx context.Context, inst *runtimev
 	if err != nil {
 		return r.fail(ctx, inst, err)
 	}
-	ref, err := MachineRef(inst)
-	if err != nil {
+	if err := r.prepare(ctx, inst); err != nil {
+		if errors.Is(err, errGone) {
+			return ctrl.Result{}, nil
+		}
 		return r.fail(ctx, inst, err)
-	}
-	prepared, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.PrepareMigration, &machinev1alpha1.PrepareMigrationRequest{Ref: ref})
-	if err != nil {
-		return r.fail(ctx, inst, fmt.Errorf("preparing the migration: %w", err))
-	}
-	if err := r.setMigration(ctx, inst, &runtimev1alpha1.InstanceMigrationStatus{Endpoint: prepared.GetEndpoint()}, false); err != nil {
-		return ctrl.Result{}, err
 	}
 	// The ERI has no watch: observe the machine again after the resync interval.
 	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, State(machine.GetState()), metav1.Condition{
 		Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonAwaitingMigration,
 		Message: "the machine waits to receive its live migration",
 	})
+}
+
+// prepare calls PrepareMigration for the target inst, and reports the
+// endpoint it returns, unless inst reports an endpoint already. A target is
+// prepared once: the ERI does not promise PrepareMigration is idempotent,
+// and a repeated one may tear down the receiver the source migrates to. The
+// reported endpoint outlives a poollet restart; one the cache does not show
+// yet is read past it, so a reconcile queued before it was written does not
+// prepare again.
+func (r *instanceReconciler) prepare(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
+	if prepared(inst) {
+		return nil
+	}
+	latest := &runtimev1alpha1.MachineInstance{}
+	if err := r.reader.Get(ctx, client.ObjectKeyFromObject(inst), latest); err != nil {
+		if apierrors.IsNotFound(err) {
+			return errGone
+		}
+		return fmt.Errorf("reading the migration report: %w", err)
+	}
+	if latest.UID != inst.UID {
+		return errGone
+	}
+	if prepared(latest) {
+		return nil
+	}
+	ref, err := MachineRef(inst)
+	if err != nil {
+		return err
+	}
+	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.PrepareMigration, &machinev1alpha1.PrepareMigrationRequest{Ref: ref})
+	if err != nil {
+		return fmt.Errorf("preparing the migration: %w", err)
+	}
+	return r.setMigration(ctx, inst, &runtimev1alpha1.InstanceMigrationStatus{Endpoint: resp.GetEndpoint()}, false)
+}
+
+// prepared reports whether inst reports the endpoint its PrepareMigration
+// returned.
+func prepared(inst *runtimev1alpha1.MachineInstance) bool {
+	return inst.Status.Migration != nil && inst.Status.Migration.Endpoint != ""
 }
 
 // setMigration applies the migration report (see MigrationReport) under
