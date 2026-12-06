@@ -200,6 +200,31 @@ func TestValidateMachineInstance(t *testing.T) {
 			wantErr: "status.hostMigrationGroup: Invalid value",
 		},
 		{
+			name: "a duplicate class migration mode",
+			mutate: func(i *MachineInstance) {
+				i.Spec.Class.Migration = &InstanceClassMigration{Modes: []MigrationMode{MigrationModeLive, MigrationModeLive}}
+			},
+			wantErr: "spec.class.migration.modes[1]: Duplicate value",
+		},
+		{
+			name: "a migration that succeeded",
+			mutate: func(i *MachineInstance) {
+				i.Status.Migration = &InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: InstanceMigrationSucceeded}
+			},
+		},
+		{
+			name: "a migration that failed",
+			mutate: func(i *MachineInstance) {
+				i.Status.Migration = &InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: InstanceMigrationFailed, Message: "connection reset"}
+			},
+		},
+		{
+			name: "a migration that was cancelled",
+			mutate: func(i *MachineInstance) {
+				i.Status.Migration = &InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: InstanceMigrationCancelled}
+			},
+		},
+		{
 			name:    "an unknown migration phase",
 			mutate:  func(i *MachineInstance) { i.Status.Migration = &InstanceMigrationStatus{Phase: "Paused"} },
 			wantErr: "status.migration.phase: Unsupported value",
