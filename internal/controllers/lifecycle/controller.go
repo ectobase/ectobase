@@ -17,10 +17,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -419,7 +422,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&runtimev1alpha1.Fence{}, toMachine).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, toMachine).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, toMachine).
-		Watches(&computev1alpha1.MachinePool{}, poolToMachines).
+		Watches(&computev1alpha1.MachinePool{}, poolToMachines, builder.WithPredicates(lostChanged())).
 		WithOptions(controllerOptions()).
 		Complete(r)
 }
@@ -429,4 +432,36 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // once (recovery spec §5).
 func controllerOptions() controller.Options {
 	return controller.Options{MaxConcurrentReconciles: 1}
+}
+
+// lostChanged lets through only the MachinePool events that can change a
+// trigger: a pool seen Lost for the first time (a new pool, or the initial
+// list after a restart), and an update that changed its Lost condition, its
+// status or its lastTransitionTime. Capacity reports, the bulk of a pool's
+// updates, enqueue nothing. A pool deleted triggers nothing.
+func lostChanged() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool {
+			c := lostOf(e.Object)
+			return c != nil && c.Status == metav1.ConditionTrue
+		},
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			old, cur := lostOf(e.ObjectOld), lostOf(e.ObjectNew)
+			if old == nil || cur == nil {
+				return old != cur
+			}
+			return old.Status != cur.Status || !old.LastTransitionTime.Equal(&cur.LastTransitionTime)
+		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+}
+
+// lostOf returns obj's Lost condition if obj is a MachinePool that has one.
+func lostOf(obj client.Object) *metav1.Condition {
+	pool, ok := obj.(*computev1alpha1.MachinePool)
+	if !ok {
+		return nil
+	}
+	return meta.FindStatusCondition(pool.Status.Conditions, computev1alpha1.ConditionLost)
 }
