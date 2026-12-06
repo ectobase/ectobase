@@ -25,6 +25,10 @@ type Request struct {
 	Mode computev1alpha1.MigrationMode
 	// Pool and Host are a manual request's optional hints.
 	Pool, Host string
+	// Blocked, when set, says why the request cannot start: a manual
+	// request whose annotations the apiserver would reject. The Machine is
+	// Blocked with it; Mode, Pool and Host are then unset.
+	Blocked string
 }
 
 // Requested returns what asks m, at epoch N whose instance is inst (nil if
@@ -34,8 +38,22 @@ type Request struct {
 //     the migrate-pool and migrate-host hints
 //  2. inst's MigrationRequested, which its pool sets while its host drains:
 //     Drain, Auto, without hints
+//
+// The apiserver rejects malformed migrate annotations; one met anyway is
+// never ignored. A migrate annotation that names no epoch, or one naming N
+// with an invalid mode or hint, is a Manual request Blocked with the reason,
+// which keeps a drain from starting under it too. An annotation naming
+// another epoch means nothing, its hints included.
 func Requested(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) *Request {
+	if v, ok := m.Annotations[computev1alpha1.AnnotationMigrate]; ok {
+		if err := computev1alpha1.InvalidAnnotations(map[string]string{computev1alpha1.AnnotationMigrate: v}); err != nil {
+			return blockedRequest(err)
+		}
+	}
 	if manualRequest(m) {
+		if err := computev1alpha1.InvalidAnnotations(migrateAnnotations(m)); err != nil {
+			return blockedRequest(err)
+		}
 		mode := computev1alpha1.MigrationMode(m.Annotations[computev1alpha1.AnnotationMigrateMode])
 		if mode == "" {
 			mode = computev1alpha1.MigrationModeAuto
@@ -51,6 +69,24 @@ func Requested(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance
 		return &Request{Trigger: computev1alpha1.MigrationTriggerDrain, Mode: computev1alpha1.MigrationModeAuto}
 	}
 	return nil
+}
+
+// blockedRequest is a Manual request whose annotations err rejects.
+func blockedRequest(err error) *Request {
+	return &Request{Trigger: computev1alpha1.MigrationTriggerManual, Blocked: "invalid migrate annotations: " + err.Error()}
+}
+
+// migrateAnnotations returns m's migrate annotations, leaving out the rest,
+// recover's included: they do not ask for a migration.
+func migrateAnnotations(m *computev1alpha1.Machine) map[string]string {
+	out := map[string]string{}
+	for _, key := range []string{computev1alpha1.AnnotationMigrate, computev1alpha1.AnnotationMigrateMode,
+		computev1alpha1.AnnotationMigratePool, computev1alpha1.AnnotationMigrateHost} {
+		if v, ok := m.Annotations[key]; ok {
+			out[key] = v
+		}
+	}
+	return out
 }
 
 // StillRequested reports whether what started an attempt, trigger, still

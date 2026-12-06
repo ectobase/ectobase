@@ -82,6 +82,58 @@ func TestRequested(t *testing.T) {
 	}
 }
 
+func TestRequestedBlocksInvalidAnnotations(t *testing.T) {
+	draining := sourceInstance(nil)
+	draining.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrain}}
+	for _, tt := range []struct {
+		name        string
+		annotations map[string]string
+		inst        *runtimev1alpha1.MachineInstance
+		want        string // substring of Blocked
+	}{
+		{name: "a leading zero", annotations: map[string]string{computev1alpha1.AnnotationMigrate: "02"}, want: computev1alpha1.AnnotationMigrate},
+		{name: "no number", annotations: map[string]string{computev1alpha1.AnnotationMigrate: "two"}, want: computev1alpha1.AnnotationMigrate},
+		{name: "empty", annotations: map[string]string{computev1alpha1.AnnotationMigrate: ""}, want: computev1alpha1.AnnotationMigrate},
+		{
+			name:        "a host hint that is no label",
+			annotations: map[string]string{computev1alpha1.AnnotationMigrate: "2", computev1alpha1.AnnotationMigrateHost: "host.example"},
+			want:        computev1alpha1.AnnotationMigrateHost,
+		},
+		{
+			name:        "a pool hint that is no label",
+			annotations: map[string]string{computev1alpha1.AnnotationMigrate: "2", computev1alpha1.AnnotationMigratePool: "Pool_B"},
+			want:        computev1alpha1.AnnotationMigratePool,
+		},
+		{
+			name:        "an unknown mode",
+			annotations: map[string]string{computev1alpha1.AnnotationMigrate: "2", computev1alpha1.AnnotationMigrateMode: "Fast"},
+			want:        computev1alpha1.AnnotationMigrateMode,
+		},
+		{
+			name:        "a malformed epoch over a drain",
+			annotations: map[string]string{computev1alpha1.AnnotationMigrate: "+2"},
+			inst:        draining,
+			want:        computev1alpha1.AnnotationMigrate,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Requested(migratingMachine(tt.annotations), tt.inst)
+			if got == nil {
+				t.Fatal("an invalid annotation is ignored; want Blocked")
+			}
+			if got.Trigger != computev1alpha1.MigrationTriggerManual || !strings.Contains(got.Blocked, tt.want) {
+				t.Errorf("got %+v, want a Manual request Blocked naming %s", got, tt.want)
+			}
+		})
+	}
+	if got := Requested(migratingMachine(map[string]string{computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigrateHost: "host.example"}), nil); got != nil {
+		t.Errorf("an annotation naming an earlier epoch means nothing, its hints included: %+v", got)
+	}
+	if got := Requested(migratingMachine(map[string]string{computev1alpha1.AnnotationMigrateHost: "host.example"}), draining); got == nil || got.Trigger != computev1alpha1.MigrationTriggerDrain || got.Blocked != "" {
+		t.Errorf("a drain takes no hints, so a stray one blocks nothing: %+v", got)
+	}
+}
+
 func TestModeAllowed(t *testing.T) {
 	for _, tt := range []struct {
 		modes         []runtimev1alpha1.MigrationMode
