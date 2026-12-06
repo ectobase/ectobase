@@ -10,10 +10,12 @@ import (
 // MachinePoolSpec is empty for now; topology is expressed through the pool's labels.
 type MachinePoolSpec struct{}
 
-// MachinePoolStatus is reported by the pool.
+// MachinePoolStatus is reported by the pool, and by the lifecycle controller.
 type MachinePoolStatus struct {
 	// Classes reports the pool's capacity per machine class.
 	Classes []MachinePoolClassStatus
+	// Conditions holds Lost, written by the lifecycle controller.
+	Conditions []metav1.Condition
 }
 
 // MachinePoolClassStatus is the pool's capacity for one machine class.

@@ -228,3 +228,33 @@ func TestValidateMachineUpdateKeepsTheBootVolume(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateMachineUpdateNeverLowersTheEpoch(t *testing.T) {
+	tests := []struct {
+		name     string
+		old, new int64
+		wantErr  string
+	}{
+		{name: "unchanged", old: 2, new: 2},
+		{name: "initialised", old: 0, new: 1},
+		{name: "advanced", old: 2, new: 3},
+		{name: "lowered", old: 3, new: 2, wantErr: "status.epoch: Invalid value"},
+		{name: "dropped", old: 3, new: 0, wantErr: "status.epoch: Invalid value"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			old, m := validMachine(), validMachine()
+			old.Status.Epoch, m.Status.Epoch = tt.old, tt.new
+			errs := m.ValidateUpdate(context.Background(), old).ToAggregate()
+			if tt.wantErr == "" {
+				if errs != nil {
+					t.Fatalf("unexpected error: %v", errs)
+				}
+				return
+			}
+			if errs == nil || !strings.Contains(errs.Error(), tt.wantErr) {
+				t.Fatalf("want error containing %q, got %v", tt.wantErr, errs)
+			}
+		})
+	}
+}

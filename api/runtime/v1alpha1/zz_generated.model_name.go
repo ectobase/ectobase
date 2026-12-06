@@ -44,6 +44,11 @@ func (in InstanceInterface) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in InstanceRecovery) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.InstanceRecovery"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in InstanceVolume) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.InstanceVolume"
 }

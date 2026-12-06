@@ -5,13 +5,20 @@
 
 package v1alpha1
 
+import (
+	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
+)
+
 // MachinePoolStatusApplyConfiguration represents a declarative configuration of the MachinePoolStatus type for use
 // with apply.
 //
-// MachinePoolStatus is reported by the pool.
+// MachinePoolStatus is reported by the pool, and by the lifecycle controller.
 type MachinePoolStatusApplyConfiguration struct {
 	// Classes reports the pool's capacity per machine class.
 	Classes []MachinePoolClassStatusApplyConfiguration `json:"classes,omitempty"`
+	// Conditions holds Lost, written by the lifecycle controller. Only an
+	// operator clears it.
+	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // MachinePoolStatusApplyConfiguration constructs a declarative configuration of the MachinePoolStatus type for use with
@@ -29,6 +36,19 @@ func (b *MachinePoolStatusApplyConfiguration) WithClasses(values ...*MachinePool
 			panic("nil value passed to WithClasses")
 		}
 		b.Classes = append(b.Classes, *values[i])
+	}
+	return b
+}
+
+// WithConditions adds the given value to the Conditions field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Conditions field.
+func (b *MachinePoolStatusApplyConfiguration) WithConditions(values ...*v1.ConditionApplyConfiguration) *MachinePoolStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithConditions")
+		}
+		b.Conditions = append(b.Conditions, *values[i])
 	}
 	return b
 }

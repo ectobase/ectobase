@@ -34,6 +34,9 @@ func validateMachineClass(c *MachineClass) field.ErrorList {
 			errs = append(errs, field.Invalid(p.Key(string(name)), q.String(), "must be greater than zero"))
 		}
 	}
+	if r := c.Spec.Recovery; r != nil {
+		errs = append(errs, validateRecoveryPolicy(r.Policy, field.NewPath("spec", "recovery", "policy"))...)
+	}
 	return errs
 }
 
@@ -67,4 +70,15 @@ func validateMachinePool(p *MachinePool) field.ErrorList {
 		}
 	}
 	return errs
+}
+
+// validateRecoveryPolicy accepts an empty policy (FenceAndRecover) and the
+// three named ones.
+func validateRecoveryPolicy(p RecoveryPolicy, path *field.Path) field.ErrorList {
+	switch p {
+	case "", RecoveryPolicyFenceAndRecover, RecoveryPolicyWait, RecoveryPolicyManual:
+		return nil
+	default:
+		return field.ErrorList{field.NotSupported(path, p, []RecoveryPolicy{RecoveryPolicyFenceAndRecover, RecoveryPolicyWait, RecoveryPolicyManual})}
+	}
 }

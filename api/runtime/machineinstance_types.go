@@ -20,6 +20,9 @@ type MachineInstanceSpec struct {
 	PoolSelector *metav1.LabelSelector
 	// PoolRef is the pool the scheduler placed the instance on.
 	PoolRef *LocalObjectReference
+	// PreviousPoolRef is the pool the previous epoch's instance was placed
+	// on. The scheduler prefers it among the pools that fit.
+	PreviousPoolRef *LocalObjectReference
 	// HostRef is the host the host scheduler bound the instance to. It is
 	// set only on a pool-cluster copy.
 	HostRef    *LocalObjectReference

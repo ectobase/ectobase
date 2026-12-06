@@ -28,6 +28,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.Machine{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_Machine(ref),
 		v1alpha1.MachineClass{}.OpenAPIModelName():                   schema_ectobase_api_compute_v1alpha1_MachineClass(ref),
 		v1alpha1.MachineClassList{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineClassList(ref),
+		v1alpha1.MachineClassRecovery{}.OpenAPIModelName():           schema_ectobase_api_compute_v1alpha1_MachineClassRecovery(ref),
 		v1alpha1.MachineClassSpec{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineClassSpec(ref),
 		v1alpha1.MachineInterface{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineInterface(ref),
 		v1alpha1.MachineList{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_MachineList(ref),
@@ -48,6 +49,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.HostStatus{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_HostStatus(ref),
 		runtimev1alpha1.InstanceClass{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_InstanceClass(ref),
 		runtimev1alpha1.InstanceInterface{}.OpenAPIModelName():       schema_ectobase_api_runtime_v1alpha1_InstanceInterface(ref),
+		runtimev1alpha1.InstanceRecovery{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_InstanceRecovery(ref),
 		runtimev1alpha1.InstanceVolume{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_InstanceVolume(ref),
 		runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName():    schema_ectobase_api_runtime_v1alpha1_LocalObjectReference(ref),
 		runtimev1alpha1.MachineInstance{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_MachineInstance(ref),
@@ -559,6 +561,26 @@ func schema_ectobase_api_compute_v1alpha1_MachineClassList(ref common.ReferenceC
 	}
 }
 
+func schema_ectobase_api_compute_v1alpha1_MachineClassRecovery(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "MachineClassRecovery is how Machines of the class recover from a lost host or pool.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"policy": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Policy is empty or one of FenceAndRecover, Wait and Manual; empty means FenceAndRecover.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_compute_v1alpha1_MachineClassSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -580,12 +602,18 @@ func schema_ectobase_api_compute_v1alpha1_MachineClassSpec(ref common.ReferenceC
 							},
 						},
 					},
+					"recovery": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Recovery is copied into each instance with the resources, and fixed for that instance. Nil means FenceAndRecover.",
+							Ref:         ref(v1alpha1.MachineClassRecovery{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"resources"},
 			},
 		},
 		Dependencies: []string{
-			resource.Quantity{}.OpenAPIModelName()},
+			v1alpha1.MachineClassRecovery{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName()},
 	}
 }
 
@@ -814,7 +842,7 @@ func schema_ectobase_api_compute_v1alpha1_MachinePoolStatus(ref common.Reference
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "MachinePoolStatus is reported by the pool.",
+				Description: "MachinePoolStatus is reported by the pool, and by the lifecycle controller.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"classes": {
@@ -838,11 +866,32 @@ func schema_ectobase_api_compute_v1alpha1_MachinePoolStatus(ref common.Reference
 							},
 						},
 					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions holds Lost, written by the lifecycle controller. Only an operator clears it.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.MachinePoolClassStatus{}.OpenAPIModelName()},
+			v1alpha1.MachinePoolClassStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -1287,12 +1336,18 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceClass(ref common.ReferenceCall
 							},
 						},
 					},
+					"recovery": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Recovery is the class's recovery, copied with its resources; nil means FenceAndRecover.",
+							Ref:         ref(runtimev1alpha1.InstanceRecovery{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"name", "resources"},
 			},
 		},
 		Dependencies: []string{
-			resource.Quantity{}.OpenAPIModelName()},
+			runtimev1alpha1.InstanceRecovery{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName()},
 	}
 }
 
@@ -1319,6 +1374,25 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceInterface(ref common.Reference
 					},
 				},
 				Required: []string{"name", "attachmentName"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_InstanceRecovery(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "InstanceRecovery is the recovery an instance's class asked for.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"policy": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+				},
 			},
 		},
 	}
@@ -1524,6 +1598,12 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 					"poolRef": {
 						SchemaProps: spec.SchemaProps{
 							Description: "PoolRef is the pool the scheduler placed the instance on.",
+							Ref:         ref(runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
+						},
+					},
+					"previousPoolRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PreviousPoolRef is the pool the previous epoch's instance was placed on, set by the instance controller when it expands the next epoch. The scheduler prefers it among the pools that fit.",
 							Ref:         ref(runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
 						},
 					},

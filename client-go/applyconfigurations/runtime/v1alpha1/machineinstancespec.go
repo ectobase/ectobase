@@ -26,6 +26,10 @@ type MachineInstanceSpecApplyConfiguration struct {
 	PoolSelector *v1.LabelSelectorApplyConfiguration `json:"poolSelector,omitempty"`
 	// PoolRef is the pool the scheduler placed the instance on.
 	PoolRef *LocalObjectReferenceApplyConfiguration `json:"poolRef,omitempty"`
+	// PreviousPoolRef is the pool the previous epoch's instance was placed
+	// on, set by the instance controller when it expands the next epoch. The
+	// scheduler prefers it among the pools that fit.
+	PreviousPoolRef *LocalObjectReferenceApplyConfiguration `json:"previousPoolRef,omitempty"`
 	// HostRef is the host the host scheduler bound the instance to. It is
 	// set only on a pool-cluster copy.
 	HostRef    *LocalObjectReferenceApplyConfiguration `json:"hostRef,omitempty"`
@@ -94,6 +98,14 @@ func (b *MachineInstanceSpecApplyConfiguration) WithPoolSelector(value *v1.Label
 // If called multiple times, the PoolRef field is set to the value of the last call.
 func (b *MachineInstanceSpecApplyConfiguration) WithPoolRef(value *LocalObjectReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
 	b.PoolRef = value
+	return b
+}
+
+// WithPreviousPoolRef sets the PreviousPoolRef field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the PreviousPoolRef field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithPreviousPoolRef(value *LocalObjectReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
+	b.PreviousPoolRef = value
 	return b
 }
 

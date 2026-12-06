@@ -59,4 +59,18 @@ const (
 	// released while its machine runs. A boot volume is never hot-unplugged:
 	// its grant copy stays held until the machine is deleted.
 	ReasonBootVolumeInUse = "BootVolumeInUse"
+
+	// ConditionLost reports, on a Host, that the hostwatch declared it lost:
+	// its Lease stayed expired longer than the host grace period. It stays
+	// True after the host returns; only an operator clears it.
+	ConditionLost = "Lost"
+	// ReasonLeaseExpired: the Lease was not renewed in time.
+	ReasonLeaseExpired = "LeaseExpired"
+
+	// ConditionRecoveryRequested reports, on an instance, that its pool asks
+	// central to recover it away from its epoch. The hostwatch sets it on a
+	// pool copy; the broker reflects it to central.
+	ConditionRecoveryRequested = "RecoveryRequested"
+	// ReasonHostLost: the host the instance is bound to is lost.
+	ReasonHostLost = "HostLost"
 )

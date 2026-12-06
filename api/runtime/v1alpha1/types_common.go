@@ -52,10 +52,34 @@ type EmptyDiskSource struct {
 	Size *resource.Quantity `json:"size,omitempty"`
 }
 
+// RecoveryPolicy is what the lifecycle controller does with an instance whose
+// host or pool is lost. It mirrors the compute group's.
+type RecoveryPolicy string
+
+const (
+	// RecoveryPolicyFenceAndRecover fences the lost epoch, then advances. An
+	// empty policy means this.
+	RecoveryPolicyFenceAndRecover RecoveryPolicy = "FenceAndRecover"
+	// RecoveryPolicyWait fences the lost epoch, then waits for an operator.
+	RecoveryPolicyWait RecoveryPolicy = "Wait"
+	// RecoveryPolicyManual waits for an operator before anything else.
+	RecoveryPolicyManual RecoveryPolicy = "Manual"
+)
+
+// InstanceRecovery is the recovery an instance's class asked for.
+type InstanceRecovery struct {
+	// +optional
+	Policy RecoveryPolicy `json:"policy,omitempty"`
+}
+
 // InstanceClass is the machine class an instance was resolved with.
 type InstanceClass struct {
 	Name      string              `json:"name"`
 	Resources corev1.ResourceList `json:"resources"`
+	// Recovery is the class's recovery, copied with its resources; nil means
+	// FenceAndRecover.
+	// +optional
+	Recovery *InstanceRecovery `json:"recovery,omitempty"`
 }
 
 // GrantPhase is a grant's progress through the provider pipeline.

@@ -31,6 +31,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.MachineApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineClass"):
 		return &computev1alpha1.MachineClassApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachineClassRecovery"):
+		return &computev1alpha1.MachineClassRecoveryApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineClassSpec"):
 		return &computev1alpha1.MachineClassSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineInterface"):
@@ -65,6 +67,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.InstanceClassApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceInterface"):
 		return &applyconfigurationsruntimev1alpha1.InstanceInterfaceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceRecovery"):
+		return &applyconfigurationsruntimev1alpha1.InstanceRecoveryApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceVolume"):
 		return &applyconfigurationsruntimev1alpha1.InstanceVolumeApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("LocalObjectReference"):

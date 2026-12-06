@@ -16,6 +16,9 @@ import (
 type InstanceClassApplyConfiguration struct {
 	Name      *string          `json:"name,omitempty"`
 	Resources *v1.ResourceList `json:"resources,omitempty"`
+	// Recovery is the class's recovery, copied with its resources; nil means
+	// FenceAndRecover.
+	Recovery *InstanceRecoveryApplyConfiguration `json:"recovery,omitempty"`
 }
 
 // InstanceClassApplyConfiguration constructs a declarative configuration of the InstanceClass type for use with
@@ -37,5 +40,13 @@ func (b *InstanceClassApplyConfiguration) WithName(value string) *InstanceClassA
 // If called multiple times, the Resources field is set to the value of the last call.
 func (b *InstanceClassApplyConfiguration) WithResources(value v1.ResourceList) *InstanceClassApplyConfiguration {
 	b.Resources = &value
+	return b
+}
+
+// WithRecovery sets the Recovery field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Recovery field is set to the value of the last call.
+func (b *InstanceClassApplyConfiguration) WithRecovery(value *InstanceRecoveryApplyConfiguration) *InstanceClassApplyConfiguration {
+	b.Recovery = value
 	return b
 }

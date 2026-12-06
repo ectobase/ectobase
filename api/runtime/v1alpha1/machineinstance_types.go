@@ -23,6 +23,11 @@ type MachineInstanceSpec struct {
 	// PoolRef is the pool the scheduler placed the instance on.
 	// +optional
 	PoolRef *LocalObjectReference `json:"poolRef,omitempty"`
+	// PreviousPoolRef is the pool the previous epoch's instance was placed
+	// on, set by the instance controller when it expands the next epoch. The
+	// scheduler prefers it among the pools that fit.
+	// +optional
+	PreviousPoolRef *LocalObjectReference `json:"previousPoolRef,omitempty"`
 	// HostRef is the host the host scheduler bound the instance to. It is
 	// set only on a pool-cluster copy.
 	// +optional

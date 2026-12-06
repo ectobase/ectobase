@@ -131,6 +131,20 @@ func TestValidateMachineInstance(t *testing.T) {
 			mutate:  func(i *MachineInstance) { i.Spec.Power = "Suspended" },
 			wantErr: "spec.power: Unsupported value",
 		},
+		{
+			name:   "a class recovery policy",
+			mutate: func(i *MachineInstance) { i.Spec.Class.Recovery = &InstanceRecovery{Policy: RecoveryPolicyWait} },
+		},
+		{name: "a class recovery without a policy", mutate: func(i *MachineInstance) { i.Spec.Class.Recovery = &InstanceRecovery{} }},
+		{
+			name:    "an unknown class recovery policy",
+			mutate:  func(i *MachineInstance) { i.Spec.Class.Recovery = &InstanceRecovery{Policy: "Pray"} },
+			wantErr: "spec.class.recovery.policy: Unsupported value",
+		},
+		{
+			name:   "a previous pool",
+			mutate: func(i *MachineInstance) { i.Spec.PreviousPoolRef = &LocalObjectReference{Name: "pool-a"} },
+		},
 		{name: "unbound", mutate: func(i *MachineInstance) { i.Spec.HostRef = nil }},
 		{
 			name:    "hostRef without a name",

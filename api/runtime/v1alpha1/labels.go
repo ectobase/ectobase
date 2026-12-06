@@ -36,3 +36,13 @@ const FinalizerPoollet = "runtime.ectobase.dev/poollet"
 // renew their hosts' Leases, one per Host and named after it, unless
 // configured otherwise.
 const DefaultHostLeaseNamespace = "ectobase-system"
+
+// DefaultPoolLeaseNamespace is the central namespace in which each broker
+// renews one Lease per pool it serves, named by PoolLeaseName.
+const DefaultPoolLeaseNamespace = "ectobase-system"
+
+// PoolLeasePrefix starts the name of every pool Lease.
+const PoolLeasePrefix = "pool-"
+
+// PoolLeaseName is the name of pool's Lease in central: "pool-<pool>".
+func PoolLeaseName(pool string) string { return PoolLeasePrefix + pool }

@@ -28,13 +28,27 @@ func (o *Machine) Validate(_ context.Context) field.ErrorList {
 	return validateMachine(o)
 }
 
-// ValidateUpdate implements apiserver-kit's ValidateUpdater (update).
+// ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
+// status update).
 func (o *Machine) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
 	errs := validateMachine(o)
 	if prev, ok := old.(*Machine); ok {
 		errs = append(errs, validateBootVolumeUpdate(o, prev)...)
+		errs = append(errs, validateEpochUpdate(o, prev)...)
 	}
 	return errs
+}
+
+// validateEpochUpdate keeps status.epoch from going down. An epoch the
+// Machine left was fenced; going back to it would hand the fenced epoch out
+// again. Since status applies remove what their manager leaves out, this
+// also rejects an apply that would drop the epoch.
+func validateEpochUpdate(m, old *Machine) field.ErrorList {
+	if m.Status.Epoch < old.Status.Epoch {
+		return field.ErrorList{field.Invalid(field.NewPath("status", "epoch"), m.Status.Epoch,
+			fmt.Sprintf("may not decrease below %d", old.Status.Epoch))}
+	}
+	return nil
 }
 
 // validateBootVolumeUpdate keeps a Machine's boot volume, the first entry of

@@ -54,6 +54,18 @@ func TestValidateMachineClass(t *testing.T) {
 			mutate:  func(c *MachineClass) { c.Spec.Resources[corev1.ResourceMemory] = resource.MustParse("0") },
 			wantErr: "spec.resources[memory]: Invalid value",
 		},
+		{
+			name:   "explicit FenceAndRecover",
+			mutate: func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{Policy: RecoveryPolicyFenceAndRecover} },
+		},
+		{name: "Wait", mutate: func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{Policy: RecoveryPolicyWait} }},
+		{name: "Manual", mutate: func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{Policy: RecoveryPolicyManual} }},
+		{name: "recovery without a policy", mutate: func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{} }},
+		{
+			name:    "unknown policy",
+			mutate:  func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{Policy: "Pray"} },
+			wantErr: "spec.recovery.policy: Unsupported value",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
