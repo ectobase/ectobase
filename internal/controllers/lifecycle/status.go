@@ -1,0 +1,96 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package lifecycle
+
+import (
+	"fmt"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+)
+
+// Fencing is the Recovery condition while f waits for its enforcers: Fencing,
+// or FenceFailed once one reported Failed. Its message names the failures and
+// what is still missing.
+func Fencing(f *runtimev1alpha1.Fence) metav1.Condition {
+	missing, failed := Unenforced(f)
+	msg := fmt.Sprintf("fencing epoch %d (%s)", f.Spec.Epoch, f.Spec.Reason)
+	reason := computev1alpha1.ReasonFencing
+	if len(failed) > 0 {
+		reason = computev1alpha1.ReasonFenceFailed
+		parts := make([]string, 0, len(failed))
+		for _, e := range failed {
+			parts = append(parts, fmt.Sprintf("%s: %s", e.Name, e.Message))
+		}
+		msg += "; failed: " + strings.Join(parts, "; ")
+	}
+	if len(missing) > 0 {
+		msg += "; waiting for: " + strings.Join(missing, ", ")
+	}
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: reason, Message: msg}
+}
+
+// AwaitingOperator is the Recovery condition while the policy waits for the
+// operator's annotation: after fencing the epoch (Wait), or before anything
+// (Manual).
+func AwaitingOperator(epoch int64, trigger runtimev1alpha1.FenceReason, fenced bool) metav1.Condition {
+	policy, state := computev1alpha1.RecoveryPolicyManual, "is not recovered"
+	if fenced {
+		policy, state = computev1alpha1.RecoveryPolicyWait, "is fenced"
+	}
+	return metav1.Condition{
+		Status: metav1.ConditionFalse,
+		Reason: computev1alpha1.ReasonAwaitingOperator,
+		Message: fmt.Sprintf("epoch %d %s (%s); the recovery policy is %s: annotate %s=%d to recover",
+			epoch, state, trigger, policy, computev1alpha1.AnnotationRecover, epoch),
+	}
+}
+
+// Advancing is the Recovery condition once epoch is fenced and the Machine
+// moved to the next.
+func Advancing(epoch int64) metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonAdvancing,
+		Message: fmt.Sprintf("epoch %d is fenced; the Machine moved to epoch %d", epoch, epoch+1)}
+}
+
+// Recovered is the Recovery condition once the Machine runs at epoch.
+func Recovered(epoch int64) metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonRecovered,
+		Message: fmt.Sprintf("the Machine runs at epoch %d", epoch)}
+}
+
+// RecoveryStatus returns the Machine status the lifecycle controller owns,
+// whole: epoch and the Recovery condition c, stamped with m's generation, its
+// lastTransitionTime kept while its status holds. The apply carries m's UID
+// and resourceVersion, so an epoch computed from a stale read never lands.
+// It returns nil when m already shows exactly that.
+func RecoveryStatus(m *computev1alpha1.Machine, epoch int64, c metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
+	c.Type = computev1alpha1.ConditionRecovery
+	c.ObservedGeneration = m.Generation
+	c.LastTransitionTime = now
+	if prev := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery); prev != nil && prev.Status == c.Status {
+		c.LastTransitionTime = prev.LastTransitionTime
+		if prev.Reason == c.Reason && prev.Message == c.Message && prev.ObservedGeneration == c.ObservedGeneration && m.Status.Epoch == epoch {
+			return nil
+		}
+	}
+	return computeac.Machine(m.Name, m.Namespace).
+		WithUID(m.UID).
+		WithResourceVersion(m.ResourceVersion).
+		WithStatus(computeac.MachineStatus().
+			WithEpoch(epoch).
+			WithConditions(metav1ac.Condition().
+				WithType(c.Type).
+				WithStatus(c.Status).
+				WithReason(c.Reason).
+				WithMessage(c.Message).
+				WithObservedGeneration(c.ObservedGeneration).
+				WithLastTransitionTime(c.LastTransitionTime)))
+}

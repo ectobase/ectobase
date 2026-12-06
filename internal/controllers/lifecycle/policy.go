@@ -1,0 +1,109 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package lifecycle
+
+import (
+	"strconv"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+// Action is what the lifecycle controller does about a trigger.
+type Action int
+
+const (
+	// AwaitOperator reports Recovery=False/AwaitingOperator and does nothing else.
+	AwaitOperator Action = iota + 1
+	// FenceThenHold fences the epoch, then reports AwaitingOperator.
+	FenceThenHold
+	// FenceThenAdvance fences the epoch, then advances the Machine to the next.
+	FenceThenAdvance
+)
+
+func (a Action) String() string {
+	switch a {
+	case AwaitOperator:
+		return "AwaitOperator"
+	case FenceThenHold:
+		return "FenceThenHold"
+	case FenceThenAdvance:
+		return "FenceThenAdvance"
+	default:
+		return "Action(" + strconv.Itoa(int(a)) + ")"
+	}
+}
+
+// Decide is the policy table (recovery spec §4). The operator's annotation
+// always fences and advances. A lost host or pool does what the policy says:
+// FenceAndRecover (also the empty policy) fences and advances, Wait fences
+// and holds, Manual only reports that it waits.
+func Decide(policy runtimev1alpha1.RecoveryPolicy, trigger runtimev1alpha1.FenceReason) Action {
+	if trigger == runtimev1alpha1.FenceReasonManual {
+		return FenceThenAdvance
+	}
+	switch policy {
+	case runtimev1alpha1.RecoveryPolicyWait:
+		return FenceThenHold
+	case runtimev1alpha1.RecoveryPolicyManual:
+		return AwaitOperator
+	default:
+		return FenceThenAdvance
+	}
+}
+
+// PolicyOf is the recovery policy inst was expanded with, from its class.
+// An instance without one, or no instance, is FenceAndRecover.
+func PolicyOf(inst *runtimev1alpha1.MachineInstance) runtimev1alpha1.RecoveryPolicy {
+	if inst == nil || inst.Spec.Class.Recovery == nil || inst.Spec.Class.Recovery.Policy == "" {
+		return runtimev1alpha1.RecoveryPolicyFenceAndRecover
+	}
+	return inst.Spec.Class.Recovery.Policy
+}
+
+// Trigger is why m must leave its current epoch N, or "" if nothing asks it
+// to. inst is m's instance at N (nil if there is none), fence the Fence of N
+// (nil if there is none), and poolLost whether inst's pool is Lost. In order:
+//  1. the annotation compute.ectobase.dev/recover naming N: Manual
+//  2. a Fence of N: its reason. A fenced epoch is cut off at the backends and
+//     must be left even if what triggered the Fence went away.
+//  3. inst's RecoveryRequested, which its pool sets when its host is lost:
+//     HostLost
+//  4. inst's pool being Lost: PoolLost
+func Trigger(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, fence *runtimev1alpha1.Fence, poolLost bool) runtimev1alpha1.FenceReason {
+	switch {
+	case RecoveryAsked(m):
+		return runtimev1alpha1.FenceReasonManual
+	case fence != nil:
+		return fence.Spec.Reason
+	case inst != nil && meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested):
+		return runtimev1alpha1.FenceReasonHostLost
+	case poolLost:
+		return runtimev1alpha1.FenceReasonPoolLost
+	default:
+		return ""
+	}
+}
+
+// RecoveryAsked reports whether m's compute.ectobase.dev/recover annotation
+// names its current epoch. Once the epoch moved past it, it means nothing.
+func RecoveryAsked(m *computev1alpha1.Machine) bool {
+	v, ok := m.Annotations[computev1alpha1.AnnotationRecover]
+	return ok && m.Status.Epoch > 0 && v == strconv.FormatInt(m.Status.Epoch, 10)
+}
+
+// Reached reports whether inst runs as its power asks: Running, or Stopped
+// when it is powered off. A recovered Machine is one whose new epoch did.
+func Reached(inst *runtimev1alpha1.MachineInstance) bool {
+	if inst == nil {
+		return false
+	}
+	want := runtimev1alpha1.InstanceStateRunning
+	if inst.Spec.Power == runtimev1alpha1.PowerOff {
+		want = runtimev1alpha1.InstanceStateStopped
+	}
+	return inst.Status.State == want
+}

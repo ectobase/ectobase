@@ -1,0 +1,131 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package lifecycle
+
+import (
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+func TestDecide(t *testing.T) {
+	const (
+		host   = runtimev1alpha1.FenceReasonHostLost
+		pool   = runtimev1alpha1.FenceReasonPoolLost
+		manual = runtimev1alpha1.FenceReasonManual
+	)
+	tests := []struct {
+		policy  runtimev1alpha1.RecoveryPolicy
+		trigger runtimev1alpha1.FenceReason
+		want    Action
+	}{
+		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, host, FenceThenAdvance},
+		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, pool, FenceThenAdvance},
+		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, manual, FenceThenAdvance},
+		{"", host, FenceThenAdvance},
+		{"", pool, FenceThenAdvance},
+		{runtimev1alpha1.RecoveryPolicyWait, host, FenceThenHold},
+		{runtimev1alpha1.RecoveryPolicyWait, pool, FenceThenHold},
+		{runtimev1alpha1.RecoveryPolicyWait, manual, FenceThenAdvance},
+		{runtimev1alpha1.RecoveryPolicyManual, host, AwaitOperator},
+		{runtimev1alpha1.RecoveryPolicyManual, pool, AwaitOperator},
+		{runtimev1alpha1.RecoveryPolicyManual, manual, FenceThenAdvance},
+	}
+	for _, tt := range tests {
+		if got := Decide(tt.policy, tt.trigger); got != tt.want {
+			t.Errorf("Decide(%q, %q) = %v, want %v", tt.policy, tt.trigger, got, tt.want)
+		}
+	}
+}
+
+func TestPolicyOf(t *testing.T) {
+	if got := PolicyOf(nil); got != runtimev1alpha1.RecoveryPolicyFenceAndRecover {
+		t.Errorf("no instance: %q", got)
+	}
+	inst := &runtimev1alpha1.MachineInstance{}
+	if got := PolicyOf(inst); got != runtimev1alpha1.RecoveryPolicyFenceAndRecover {
+		t.Errorf("no recovery: %q", got)
+	}
+	inst.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{}
+	if got := PolicyOf(inst); got != runtimev1alpha1.RecoveryPolicyFenceAndRecover {
+		t.Errorf("empty policy: %q", got)
+	}
+	inst.Spec.Class.Recovery.Policy = runtimev1alpha1.RecoveryPolicyManual
+	if got := PolicyOf(inst); got != runtimev1alpha1.RecoveryPolicyManual {
+		t.Errorf("Manual: %q", got)
+	}
+}
+
+func TestTrigger(t *testing.T) {
+	machine := func(epoch int64, annotation string) *computev1alpha1.Machine {
+		m := &computev1alpha1.Machine{Status: computev1alpha1.MachineStatus{Epoch: epoch}}
+		if annotation != "" {
+			m.Annotations = map[string]string{computev1alpha1.AnnotationRecover: annotation}
+		}
+		return m
+	}
+	requested := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Conditions: []metav1.Condition{{
+		Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonHostLost,
+	}}}}
+	notRequested := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Conditions: []metav1.Condition{{
+		Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionFalse, Reason: "Returned",
+	}}}}
+	fenced := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Reason: runtimev1alpha1.FenceReasonPoolLost}}
+
+	tests := []struct {
+		name     string
+		m        *computev1alpha1.Machine
+		inst     *runtimev1alpha1.MachineInstance
+		fence    *runtimev1alpha1.Fence
+		poolLost bool
+		want     runtimev1alpha1.FenceReason
+	}{
+		{name: "nothing", m: machine(1, ""), inst: notRequested},
+		{name: "no instance", m: machine(1, "")},
+		{name: "the annotation names the epoch", m: machine(2, "2"), want: runtimev1alpha1.FenceReasonManual},
+		{name: "the annotation names an earlier epoch", m: machine(2, "1")},
+		{name: "the annotation is no number", m: machine(2, "now")},
+		{name: "the annotation outranks a host loss", m: machine(1, "1"), inst: requested, want: runtimev1alpha1.FenceReasonManual},
+		{name: "a Fence of the epoch", m: machine(1, ""), fence: fenced, want: runtimev1alpha1.FenceReasonPoolLost},
+		{name: "a Fence outranks a host loss", m: machine(1, ""), inst: requested, fence: fenced, want: runtimev1alpha1.FenceReasonPoolLost},
+		{name: "the pool asks for recovery", m: machine(1, ""), inst: requested, want: runtimev1alpha1.FenceReasonHostLost},
+		{name: "the host loss outranks the pool loss", m: machine(1, ""), inst: requested, poolLost: true, want: runtimev1alpha1.FenceReasonHostLost},
+		{name: "the pool is lost", m: machine(1, ""), inst: notRequested, poolLost: true, want: runtimev1alpha1.FenceReasonPoolLost},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Trigger(tt.m, tt.inst, tt.fence, tt.poolLost); got != tt.want {
+				t.Fatalf("Trigger = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReached(t *testing.T) {
+	inst := func(power runtimev1alpha1.Power, state runtimev1alpha1.InstanceState) *runtimev1alpha1.MachineInstance {
+		return &runtimev1alpha1.MachineInstance{
+			Spec:   runtimev1alpha1.MachineInstanceSpec{Power: power},
+			Status: runtimev1alpha1.MachineInstanceStatus{State: state},
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		inst *runtimev1alpha1.MachineInstance
+		want bool
+	}{
+		{"no instance", nil, false},
+		{"running", inst(runtimev1alpha1.PowerOn, runtimev1alpha1.InstanceStateRunning), true},
+		{"running, power unset", inst("", runtimev1alpha1.InstanceStateRunning), true},
+		{"pending", inst(runtimev1alpha1.PowerOn, runtimev1alpha1.InstanceStatePending), false},
+		{"stopped and off", inst(runtimev1alpha1.PowerOff, runtimev1alpha1.InstanceStateStopped), true},
+		{"running but off", inst(runtimev1alpha1.PowerOff, runtimev1alpha1.InstanceStateRunning), false},
+	} {
+		if got := Reached(tt.inst); got != tt.want {
+			t.Errorf("%s: Reached = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
