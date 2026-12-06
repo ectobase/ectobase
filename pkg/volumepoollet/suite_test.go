@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -220,6 +221,8 @@ type recorder struct {
 	mu     sync.Mutex
 	calls  []string
 	faults map[string]error
+	// fenced holds the volume of every Fence call, in order.
+	fenced []string
 }
 
 var identityMethods = "/" + identityv1alpha1.Identity_ServiceDesc.ServiceName + "/"
@@ -228,6 +231,9 @@ func (r *recorder) Invoke(ctx context.Context, method string, args, reply any, o
 	if !strings.HasPrefix(method, identityMethods) {
 		r.mu.Lock()
 		r.calls = append(r.calls, method)
+		if fr, ok := args.(*volumeruntimev1alpha1.FenceRequest); ok {
+			r.fenced = append(r.fenced, fr.GetVolumeId())
+		}
 		err := r.faults[method]
 		r.mu.Unlock()
 		if err != nil {
@@ -248,6 +254,13 @@ func (r *recorder) count(method string) int {
 		}
 	}
 	return n
+}
+
+// fencedVolumes returns the volume of every Fence call made, in order.
+func (r *recorder) fencedVolumes() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.fenced)
 }
 
 // failWith makes every later call to method fail with err; nil lets them through again.

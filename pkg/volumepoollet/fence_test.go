@@ -92,6 +92,58 @@ var _ = Describe("fence enforcement", func() {
 		}).Should(Succeed())
 	})
 
+	It("lets two volumepoollets enforce one Fence side by side, each reporting its own entry under its own field manager", func() {
+		a, b := newBackend(), newBackend()
+		ns := newNamespace()
+		a.start()
+		b.start()
+		volA := newVolume(ns, "data-a", a.class, "10Gi", a.pool)
+		volB := newVolume(ns, "data-b", b.class, "10Gi", b.pool)
+		for _, vol := range []*storagev1alpha1.Volume{volA, volB} {
+			Eventually(func(g Gomega) {
+				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+				g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+			}).Should(Succeed())
+		}
+
+		enforcerA, enforcerB := runtimev1alpha1.VolumePoolEnforcer(a.pool), runtimev1alpha1.VolumePoolEnforcer(b.pool)
+		f := newFence(ns, []runtimev1alpha1.FenceVolume{
+			{VolumeUID: volA.UID, UpToEpoch: 2, Pool: a.pool},
+			{VolumeUID: volB.UID, UpToEpoch: 5, Pool: b.pool},
+		}, enforcerA, enforcerB)
+
+		// Both volumepoollets share the field manager ectobase-volumepoollet:
+		// an entry applied under it would be removed by the other pool's
+		// apply, which leaves it out, and the two would take turns.
+		bothEnforced := func(g Gomega) {
+			for _, name := range []string{enforcerA, enforcerB} {
+				e := entryOf(g, f, name)
+				g.Expect(e).NotTo(BeNil(), "the entry of %s", name)
+				g.Expect(e.Phase).To(Equal(runtimev1alpha1.FenceEnforcerEnforced))
+			}
+			g.Expect(f.Status.Enforcers).To(HaveLen(2))
+		}
+		Eventually(bothEnforced).Should(Succeed())
+		// Each backend is called for its own volume only, one Fence call per
+		// enforcement pass. A pass the other pool's report triggers before
+		// the cache shows this pool's own entry may fence once more; after
+		// that the calls stop, where two pools taking turns never would.
+		Consistently(func(g Gomega) {
+			bothEnforced(g)
+			g.Expect(a.calls.fencedVolumes()).To(SatisfyAll(HaveEach(Equal(string(volA.UID))), WithTransform(func(s []string) int { return len(s) }, BeNumerically("<=", 2))),
+				"pool a's backend is called for pool a's volume, and the calls stop")
+			g.Expect(b.calls.fencedVolumes()).To(SatisfyAll(HaveEach(Equal(string(volB.UID))), WithTransform(func(s []string) int { return len(s) }, BeNumerically("<=", 2))),
+				"pool b's backend is called for pool b's volume, and the calls stop")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		for _, name := range []string{enforcerA, enforcerB} {
+			Expect(f.ManagedFields).To(ContainElement(SatisfyAll(
+				HaveField("Manager", runtimev1alpha1.FenceEnforcerFieldManager(name)),
+				HaveField("Subresource", "status"),
+			)), "the entry of %s is its own manager's", name)
+		}
+	})
+
 	It("leaves alone a Fence that does not name it, and the volumes of other pools", func() {
 		b := newBackend()
 		ns := newNamespace()
