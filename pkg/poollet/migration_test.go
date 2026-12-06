@@ -16,6 +16,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
 func TestMigrationLabels(t *testing.T) {
@@ -120,5 +121,33 @@ func TestMigrationReport(t *testing.T) {
 	got = MigrationReport(inst, nil, true, now)
 	if got == nil || got.Status.Migration != nil || !got.Status.Conditions[0].LastTransitionTime.Equal(&earlier) {
 		t.Fatalf("a report left out goes; Promoted keeps its transition time: %+v", got)
+	}
+}
+
+func TestMigrationOf(t *testing.T) {
+	if MigrationOf(nil) != nil || MigrationOf(&machinev1alpha1.MigrationStatus{}) != nil {
+		t.Error("no migration, or an unspecified phase, reports nothing")
+	}
+	for phase, want := range map[machinev1alpha1.MigrationPhase]runtimev1alpha1.InstanceMigrationPhase{
+		machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING:   runtimev1alpha1.InstanceMigrationRunning,
+		machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED: runtimev1alpha1.InstanceMigrationSucceeded,
+		machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED:    runtimev1alpha1.InstanceMigrationFailed,
+		machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED: runtimev1alpha1.InstanceMigrationCancelled,
+	} {
+		got := MigrationOf(&machinev1alpha1.MigrationStatus{Phase: phase, TargetEndpoint: "fake://t", Message: "m"})
+		if got == nil || *got != (runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: want, Message: "m"}) {
+			t.Errorf("%v: %+v", phase, got)
+		}
+	}
+}
+
+func TestTargetEndpoint(t *testing.T) {
+	inst := &runtimev1alpha1.MachineInstance{}
+	if got := TargetEndpoint(inst); got != "" {
+		t.Errorf("none: %q", got)
+	}
+	inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://t"}
+	if got := TargetEndpoint(inst); got != "fake://t" {
+		t.Errorf("set: %q", got)
 	}
 }

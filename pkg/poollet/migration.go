@@ -175,3 +175,71 @@ func (r *instanceReconciler) setMigration(ctx context.Context, inst *runtimev1al
 	}
 	return nil
 }
+
+// TargetEndpoint is the endpoint the lifecycle controller asks inst, a live
+// migration's source, to migrate to; "" when it asks for none.
+func TargetEndpoint(inst *runtimev1alpha1.MachineInstance) string {
+	if inst.Spec.Migration == nil {
+		return ""
+	}
+	return inst.Spec.Migration.TargetEndpoint
+}
+
+// MigrationOf is the report of a machine's ERI migration m: the endpoint it
+// migrates to, its phase and message; nil without a migration.
+func MigrationOf(m *machinev1alpha1.MigrationStatus) *runtimev1alpha1.InstanceMigrationStatus {
+	var phase runtimev1alpha1.InstanceMigrationPhase
+	switch m.GetPhase() {
+	case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING:
+		phase = runtimev1alpha1.InstanceMigrationRunning
+	case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED:
+		phase = runtimev1alpha1.InstanceMigrationSucceeded
+	case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED:
+		phase = runtimev1alpha1.InstanceMigrationFailed
+	case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED:
+		phase = runtimev1alpha1.InstanceMigrationCancelled
+	default:
+		return nil
+	}
+	return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: m.GetTargetEndpoint(), Phase: phase, Message: m.GetMessage()}
+}
+
+// migrateSource drives the source side of a live migration of inst, whose
+// machine, as realize observed it, is machine (migration spec §4):
+//   - a target endpoint the machine does not migrate to yet: Migrate, which
+//     is idempotent. A migration to the endpoint is never started again, a
+//     Failed one included: a terminal phase allows a new Migrate, and a
+//     repeated one would restart it before the lifecycle controller saw it.
+//     A refusal that is not transient is reported as Failed.
+//   - no target endpoint while the machine's migration runs: CancelMigration
+//
+// It returns the report to write: the machine's migration, or what inst
+// shows while the machine reports none.
+func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) (*runtimev1alpha1.InstanceMigrationStatus, error) {
+	ref, err := MachineRef(inst)
+	if err != nil {
+		return inst.Status.Migration, nil // realize found it valid; nothing ran under another ref
+	}
+	endpoint, mig := TargetEndpoint(inst), machine.GetMigration()
+	switch {
+	case endpoint != "" && mig.GetTargetEndpoint() != endpoint:
+		resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Migrate, &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint})
+		if err != nil {
+			if Classify(err) == Transient {
+				return nil, fmt.Errorf("migrating to %s: %w", endpoint, err)
+			}
+			return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: runtimev1alpha1.InstanceMigrationFailed, Message: err.Error()}, nil
+		}
+		mig = resp.GetMigration()
+	case endpoint == "" && mig.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING:
+		resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CancelMigration, &machinev1alpha1.CancelMigrationRequest{Ref: ref})
+		if err != nil {
+			return nil, fmt.Errorf("cancelling the migration: %w", err)
+		}
+		mig = resp.GetMigration()
+	}
+	if report := MigrationOf(mig); report != nil {
+		return report, nil
+	}
+	return inst.Status.Migration, nil
+}

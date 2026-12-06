@@ -21,6 +21,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
@@ -863,5 +864,78 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(inst.Finalizers).To(BeEmpty())
 			g.Expect(h.calls.all()).To(BeEmpty())
 		}).WithTimeout(3 * time.Second).Should(Succeed())
+	})
+
+	// setTargetEndpoint asks the copy name to migrate to endpoint ("": to
+	// stop), as the broker delivers the lifecycle controller's hand-off.
+	setTargetEndpoint := func(name, endpoint string) {
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
+			inst.Spec.Migration = nil
+			if endpoint != "" {
+				inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint}
+			}
+			g.Expect(pool.Update(ctx, inst)).To(Succeed())
+		}).Should(Succeed())
+	}
+	migrationOf := func(g Gomega, name string) *runtimev1alpha1.InstanceMigrationStatus {
+		inst := &runtimev1alpha1.MachineInstance{}
+		g.Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
+		return inst.Status.Migration
+	}
+	expectMigration := func(name, endpoint string, phase runtimev1alpha1.InstanceMigrationPhase) {
+		Eventually(func(g Gomega) {
+			m := migrationOf(g, name)
+			g.Expect(m).NotTo(BeNil())
+			g.Expect(m.TargetEndpoint).To(Equal(endpoint))
+			g.Expect(m.Phase).To(Equal(phase))
+		}).Should(Succeed())
+	}
+	hooked := func(outcome fake.MigrationOutcome) func(*fakeHost) {
+		return func(h *fakeHost) {
+			h.machines.MigrationHook = func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome { return outcome }
+		}
+	}
+
+	It("migrates a source to the endpoint it is given, once, and reports the phase", func() {
+		h := newFakeHost()
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+
+		setTargetEndpoint("web", "fake://target")
+		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationSucceeded)
+		migrate := h.calls.last(machinev1alpha1.MachineRuntime_Migrate_FullMethodName).(*machinev1alpha1.MigrateRequest)
+		Expect(migrate.GetRef().GetId()).To(Equal("ci-web"))
+		Expect(migrate.GetTargetEndpoint()).To(Equal("fake://target"))
+		Consistently(func() int { return h.calls.count(machinev1alpha1.MachineRuntime_Migrate_FullMethodName) }).
+			WithTimeout(3*time.Second).Should(Equal(1), "a migration to the endpoint is not started again")
+	})
+
+	It("reports a failed migration, and does not start it again", func() {
+		h := newFakeHost(hooked(fake.MigrationFails))
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+
+		setTargetEndpoint("web", "fake://target")
+		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationFailed)
+		Consistently(func() int { return h.calls.count(machinev1alpha1.MachineRuntime_Migrate_FullMethodName) }).
+			WithTimeout(3*time.Second).Should(Equal(1), "a Failed migration waits for the lifecycle controller's rollback")
+	})
+
+	It("cancels a running migration once its target endpoint is withdrawn, and keeps the machine running", func() {
+		h := newFakeHost(hooked(fake.MigrationNeverFinishes))
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+
+		setTargetEndpoint("web", "fake://target")
+		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationRunning)
+		setTargetEndpoint("web", "")
+		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationCancelled)
+		Expect(h.calls.count(machinev1alpha1.MachineRuntime_CancelMigration_FullMethodName)).To(BeNumerically(">=", 1))
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
 })

@@ -122,8 +122,16 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err != nil {
 		return r.fail(ctx, inst, err)
 	}
+	report, err := r.migrateSource(ctx, inst, machine)
+	if err != nil {
+		return ctrl.Result{}, err // transient: backoff
+	}
+	if err := r.setMigration(ctx, inst, report, Promoted(inst)); err != nil {
+		return ctrl.Result{}, err
+	}
 	state := State(machine.GetState())
-	// The ERI has no watch: observe the machine again after the resync interval.
+	// The ERI has no watch: observe the machine, and its migration, again
+	// after the resync interval.
 	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, state, ReadyFor(inst.Spec.Power, state))
 }
 
