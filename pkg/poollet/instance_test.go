@@ -994,6 +994,20 @@ var _ = Describe("instance reconciler", func() {
 		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationFailed)
 	})
 
+	It("reports a Migrate answered STALE_EPOCH Failed and the instance Superseded, and calls the host no more", func() {
+		h := newFakeHost()
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+		h.calls.failWith(machinev1alpha1.MachineRuntime_Migrate_FullMethodName, eristatus.StaleEpoch("injected"))
+
+		setTargetEndpoint("web", "fake://target")
+		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationFailed)
+		expectReason("web", runtimev1alpha1.ReasonSuperseded)
+		settled := len(h.calls.all())
+		Consistently(func() int { return len(h.calls.all()) }).WithTimeout(3 * time.Second).Should(Equal(settled))
+	})
+
 	It("cancels a running migration once its target endpoint is withdrawn, and keeps the machine running", func() {
 		h := newFakeHost(hooked(fake.MigrationNeverFinishes))
 		h.start()

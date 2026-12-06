@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -136,8 +137,8 @@ func (r *instanceReconciler) reconcileTarget(ctx context.Context, inst *runtimev
 		return r.fail(ctx, inst, err)
 	}
 	if err := r.prepare(ctx, inst); err != nil {
-		if errors.Is(err, errGone) {
-			return ctrl.Result{}, nil
+		if res, ok := lagging(err, r.resync); ok {
+			return res, nil
 		}
 		return r.fail(ctx, inst, err)
 	}
@@ -154,23 +155,17 @@ func (r *instanceReconciler) reconcileTarget(ctx context.Context, inst *runtimev
 // and a repeated one may tear down the receiver the source migrates to. The
 // reported endpoint outlives a poollet restart; one the cache does not show
 // yet is read past it, so a reconcile queued before it was written does not
-// prepare again.
+// prepare again, and ends with errLagging.
 func (r *instanceReconciler) prepare(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
 	if prepared(inst) {
 		return nil
 	}
-	latest := &runtimev1alpha1.MachineInstance{}
-	if err := r.reader.Get(ctx, client.ObjectKeyFromObject(inst), latest); err != nil {
-		if apierrors.IsNotFound(err) {
-			return errGone
-		}
-		return fmt.Errorf("reading the migration report: %w", err)
-	}
-	if latest.UID != inst.UID {
-		return errGone
+	latest, err := r.latest(ctx, inst)
+	if err != nil {
+		return err
 	}
 	if prepared(latest) {
-		return nil
+		return errLagging
 	}
 	ref, err := MachineRef(inst)
 	if err != nil {
@@ -290,7 +285,10 @@ func ended(r *runtimev1alpha1.InstanceMigrationStatus) bool {
 //   - no target endpoint while the machine's migration runs: CancelMigration
 //
 // It returns the report to write: the machine's migration, or what inst
-// shows while the machine reports none.
+// shows while the machine reports none. An error comes without a report to
+// retry with backoff, and with one, the Failed report of a Migrate answered
+// STALE_EPOCH or FENCED, for fail to report Superseded once the report is
+// written.
 func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) (*runtimev1alpha1.InstanceMigrationStatus, error) {
 	ref, err := MachineRef(inst)
 	if err != nil {
@@ -308,8 +306,12 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 		}
 		resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Migrate, &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint})
 		if err != nil {
-			if Classify(err) == Transient {
-				return nil, fmt.Errorf("migrating to %s: %w", endpoint, err)
+			err = fmt.Errorf("migrating to %s: %w", endpoint, err)
+			switch Classify(err) {
+			case Transient:
+				return nil, err
+			case Superseded:
+				return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: runtimev1alpha1.InstanceMigrationFailed, Message: err.Error()}, err
 			}
 			return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: runtimev1alpha1.InstanceMigrationFailed, Message: err.Error()}, nil
 		}
@@ -332,7 +334,8 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 // otherwise. A refused Migrate is reported Failed in the instance's status
 // alone, so a report the cache does not show yet is read past it: a
 // reconcile queued before the report was written must not call Migrate
-// again.
+// again, and ends with errLagging, as it would undo what was written since,
+// a Superseded Ready included.
 func (r *instanceReconciler) reportedMigration(ctx context.Context, inst *runtimev1alpha1.MachineInstance, endpoint string) (*runtimev1alpha1.InstanceMigrationStatus, error) {
 	endedAt := func(m *runtimev1alpha1.InstanceMigrationStatus) bool {
 		return m != nil && m.TargetEndpoint == endpoint && (m.Phase == runtimev1alpha1.InstanceMigrationSucceeded || ended(m))
@@ -340,17 +343,49 @@ func (r *instanceReconciler) reportedMigration(ctx context.Context, inst *runtim
 	if endedAt(inst.Status.Migration) {
 		return inst.Status.Migration, nil
 	}
+	latest, err := r.latest(ctx, inst)
+	if err != nil {
+		return nil, err
+	}
+	if endedAt(latest.Status.Migration) {
+		return nil, errLagging
+	}
+	return nil, nil
+}
+
+// errLagging stops a pass that read its instance past the cache and found a
+// migration report the cache does not show yet. The pass acted on an older
+// version, and stops before it writes anything; the newer version's event
+// enqueues the instance again.
+var errLagging = errors.New("the cache lags behind the instance's migration report")
+
+// lagging is the result that ends a pass stopped by errGone or errLagging,
+// and whether err is one of them. A lagging pass looks again soon, should the
+// event have been missed.
+func lagging(err error, resync time.Duration) (ctrl.Result, bool) {
+	switch {
+	case errors.Is(err, errGone):
+		return ctrl.Result{}, true
+	case errors.Is(err, errLagging):
+		return ctrl.Result{RequeueAfter: min(endpointsRetry, resync)}, true
+	}
+	return ctrl.Result{}, false
+}
+
+// latest reads inst past the cache. An instance deleted or replaced since is
+// errGone.
+func (r *instanceReconciler) latest(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.MachineInstance, error) {
 	latest := &runtimev1alpha1.MachineInstance{}
 	if err := r.reader.Get(ctx, client.ObjectKeyFromObject(inst), latest); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, nil
+			return nil, errGone
 		}
-		return nil, fmt.Errorf("reading the migration report: %w", err)
+		return nil, fmt.Errorf("reading the instance: %w", err)
 	}
-	if latest.UID == inst.UID && endedAt(latest.Status.Migration) {
-		return latest.Status.Migration, nil
+	if latest.UID != inst.UID {
+		return nil, errGone
 	}
-	return nil, nil
+	return latest, nil
 }
 
 // NeedsPromote reports whether inst is a migration target whose role turned

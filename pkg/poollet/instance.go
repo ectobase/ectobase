@@ -141,9 +141,22 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err != nil {
 		return r.fail(ctx, inst, err)
 	}
-	report, err := r.migrateSource(ctx, inst, machine)
-	if err != nil {
-		return ctrl.Result{}, err // transient: backoff
+	report, migrateErr := r.migrateSource(ctx, inst, machine)
+	if res, ok := lagging(migrateErr, r.resync); ok {
+		return res, nil
+	}
+	if migrateErr != nil && report == nil {
+		return ctrl.Result{}, migrateErr // backoff
+	}
+	if migrateErr != nil {
+		// A STALE_EPOCH or FENCED Migrate: Superseded, then reported
+		// Failed. Superseded goes first, so a pass that sees the report
+		// sees the instance held too, and cannot report it Ready again.
+		res, err := r.fail(ctx, inst, migrateErr)
+		if err != nil {
+			return res, err
+		}
+		return res, r.setMigration(ctx, inst, report, Promoted(inst))
 	}
 	if err := r.setMigration(ctx, inst, report, Promoted(inst)); err != nil {
 		return ctrl.Result{}, err

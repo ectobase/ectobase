@@ -12,6 +12,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
@@ -382,5 +383,33 @@ func TestTargetIsPreparedOnce(t *testing.T) {
 	}
 	if got := h.calls.count(createMachine); got == 0 {
 		t.Error("the prepared target was not realized")
+	}
+}
+
+// A Migrate the host answers STALE_EPOCH or FENCED is reported Failed, and
+// the instance Superseded, as fail does for any call: it is held, and
+// Migrate is not called again.
+func TestSupersededMigrateIsHeld(t *testing.T) {
+	for name, refusal := range map[string]error{
+		"STALE_EPOCH": eristatus.StaleEpoch("a newer epoch holds the machine"),
+		"FENCED":      eristatus.Fenced("the machine is fenced"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, boundInstance(migratingTo(testEndpoint)), boundGrant())
+			h.acquire(t)
+			h.calls.failWith(migrateMethod, refusal)
+
+			res, err := h.reconcile(t)
+			if err != nil || res.RequeueAfter != 0 {
+				t.Errorf("reconcile = %+v, %v, want neither a retry nor a requeue", res, err)
+			}
+			if got := h.readyReason(); got != runtimev1alpha1.ReasonSuperseded {
+				t.Errorf("Ready reason %q, want %s", got, runtimev1alpha1.ReasonSuperseded)
+			}
+			report, _ := h.migrationReport()
+			if report == nil || *report.TargetEndpoint != testEndpoint || *report.Phase != runtimev1alpha1.InstanceMigrationFailed {
+				t.Errorf("migration report %+v, want the migration to %s Failed", report, testEndpoint)
+			}
+		})
 	}
 }
