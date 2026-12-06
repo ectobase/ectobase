@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -318,5 +319,36 @@ var _ = Describe("scheduler", func() {
 			g.Expect(va.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
 			g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
 		}).Should(Succeed())
+	})
+
+	// newRecovered creates, as the instance controller expands a Machine's
+	// next epoch, an instance of class "small" restricted to this spec's
+	// pools, with no grants, whose previous epoch ran on the pool previous.
+	newRecovered := func(name, previous string) {
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef:      runtimev1alpha1.MachineReference{Name: name, UID: "m-" + types.UID(name)},
+				Epoch:           2,
+				Role:            runtimev1alpha1.RoleActive,
+				Power:           runtimev1alpha1.PowerOn,
+				Class:           runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
+				PoolSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
+				PreviousPoolRef: &runtimev1alpha1.LocalObjectReference{Name: poolName(previous)},
+			},
+		}
+		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
+	}
+
+	It("places a recovered instance back on its previous pool when it fits there, over a roomier one", func() {
+		newPool("roomy", nil, 10, 0)
+		newPool("previous", nil, 2, 0)
+		newRecovered("web.e2", "previous")
+		Eventually(instancePool).WithArguments("web.e2").Should(Equal(poolName("previous")))
+
+		By("placing it elsewhere when its previous pool is full")
+		newPool("full", nil, 0, 0)
+		newRecovered("db.e2", "full")
+		Eventually(instancePool).WithArguments("db.e2").Should(Equal(poolName("roomy")))
 	})
 })
