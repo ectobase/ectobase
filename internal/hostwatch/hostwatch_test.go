@@ -390,4 +390,52 @@ var _ = Describe("hostwatch", func() {
 			g.Expect(r).To(BeNil())
 		}).WithTimeout(time.Second).Should(Succeed())
 	})
+
+	It("releases a deleted Host's copies by what the apiserver shows, not its cache", func() {
+		h := newHost("m")
+		renew(h, 0, 40)
+		inst := newCopy("web.e1", h)
+		na, va := newGrantCopies(inst)
+		// A hostwatch whose cache shows the Host gone, and its copies
+		// without the poollet's hold, which the poollet has put on since.
+		r := &hostwatch.Reconciler{
+			Client:         staleCache{Client: pool, goneHost: h},
+			APIReader:      pool,
+			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+			Grace:          grace,
+		}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+		Expect(err).NotTo(HaveOccurred())
+		for _, obj := range []client.Object{inst, na, va} {
+			Expect(finalizersOf(Default, obj)).To(BeEmpty(), "%s: the poollet's hold is released", obj.GetName())
+		}
+	})
 })
+
+// staleCache reads as a cache that has seen goneHost deleted but none of the
+// finalizers on the copies.
+type staleCache struct {
+	client.Client
+	goneHost string
+}
+
+func (c staleCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*runtimev1alpha1.Host); ok && key.Name == c.goneHost {
+		return apierrors.NewNotFound(runtimev1alpha1.Resource("hosts"), key.Name)
+	}
+	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	obj.SetFinalizers(nil)
+	return nil
+}
+
+func (c staleCache) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	return meta.EachListItem(list, func(obj runtime.Object) error {
+		obj.(client.Object).SetFinalizers(nil)
+		return nil
+	})
+}

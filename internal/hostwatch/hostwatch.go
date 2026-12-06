@@ -56,6 +56,9 @@ type Reconciler struct {
 	Grace time.Duration
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
+	// APIReader reads past the cache; nil means Client. A deleted Host's
+	// copies are released from what the apiserver shows, not the cache.
+	APIReader client.Reader
 
 	// leases times the hosts' Lease renewals by the local clock.
 	leases liveness.Observer
@@ -158,15 +161,20 @@ func (r *Reconciler) requestRecovery(ctx context.Context, host string) error {
 // releaseCopies drops the poollet's finalizer from every instance copy bound
 // to host, a Host that is gone, and from the network and volume grant copies
 // those instances name, grants first. Their poollet can never release them.
+//
+// Everything is read past the cache: the poollet may have put its finalizer
+// on a copy after the cache last saw it, and nothing enqueues the Host again
+// for a grant copy's change, so a hold the cache does not show yet would
+// never be released.
 func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
+	if err := r.reader().List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
 		return fmt.Errorf("listing the instances bound to host %s: %w", host, err)
 	}
 	for i := range instances.Items {
 		inst := &instances.Items[i]
 		nets := &runtimev1alpha1.NetworkAttachmentList{}
-		if err := r.List(ctx, nets, client.InNamespace(inst.Namespace)); err != nil {
+		if err := r.reader().List(ctx, nets, client.InNamespace(inst.Namespace)); err != nil {
 			return fmt.Errorf("listing network attachment copies: %w", err)
 		}
 		for j := range nets.Items {
@@ -177,7 +185,7 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
 			}
 		}
 		vols := &runtimev1alpha1.VolumeAttachmentList{}
-		if err := r.List(ctx, vols, client.InNamespace(inst.Namespace)); err != nil {
+		if err := r.reader().List(ctx, vols, client.InNamespace(inst.Namespace)); err != nil {
 			return fmt.Errorf("listing volume attachment copies: %w", err)
 		}
 		for j := range vols.Items {
@@ -220,6 +228,14 @@ func (r *Reconciler) dropPoolletHold(ctx context.Context, obj client.Object) err
 	return nil
 }
 
+// reader reads past the cache.
+func (r *Reconciler) reader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
+}
+
 func (r *Reconciler) grace() time.Duration {
 	if r.Grace > 0 {
 		return r.Grace
@@ -239,8 +255,12 @@ func (r *Reconciler) now() time.Time {
 // copy bound to a Lost or deleted Host is handled as soon as it appears.
 // A leader-election runnable forgets every renewal seen before this
 // leadership began, so nothing is Lost before a whole Lease duration plus
-// grace has passed under it (Frozen, see liveness.Observer).
+// grace has passed under it (Frozen, see liveness.Observer). Unless one is
+// set, it reads past the cache through the manager's APIReader.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.APIReader == nil {
+		r.APIReader = mgr.GetAPIReader()
+	}
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
 		r.leases.Reset()
 		<-ctx.Done()
