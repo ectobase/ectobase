@@ -1032,6 +1032,69 @@ var _ = Describe("instance reconciler", func() {
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
 
+	// turnedActive creates web on h as a MigrationTarget at epoch 2, waits
+	// for its endpoint, and turns its role Active, as the instance controller
+	// does once the epoch reaches it.
+	turnedActive := func(h *fakeHost) {
+		newGrants(newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget
+			i.Spec.Epoch = 2
+		}), fakes.VolumeContext)
+		Eventually(func(g Gomega) {
+			m := migrationOf(g, "web")
+			g.Expect(m).NotTo(BeNil())
+			g.Expect(m.Endpoint).NotTo(BeEmpty())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			got.Spec.Role = runtimev1alpha1.RoleActive
+			g.Expect(pool.Update(ctx, got)).To(Succeed())
+		}).Should(Succeed())
+	}
+	promoted := func(g Gomega) bool {
+		got := &runtimev1alpha1.MachineInstance{}
+		g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+		return poollet.Promoted(got)
+	}
+	machinePromote := machinev1alpha1.MachineRuntime_Promote_FullMethodName
+
+	It("holds a target whose Promote is answered STALE_EPOCH Superseded, and calls the host no more, across a restart", func() {
+		h := newFakeHost()
+		h.calls.failWith(machinePromote, eristatus.StaleEpoch("injected"))
+		stop := h.start()
+		turnedActive(h)
+
+		expectReason("web", runtimev1alpha1.ReasonSuperseded)
+		settled := len(h.calls.all())
+		Consistently(func() int { return len(h.calls.all()) }).WithTimeout(3 * time.Second).Should(Equal(settled))
+		stop()
+		h.start()
+		Consistently(func(g Gomega) {
+			g.Expect(h.calls.all()).To(HaveLen(settled))
+			g.Expect(promoted(g)).To(BeFalse())
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		expectReason("web", runtimev1alpha1.ReasonSuperseded)
+	})
+
+	It("retries a Promote that fails transiently, across a restart, until the target is promoted", func() {
+		h := newFakeHost()
+		h.calls.failWith(machinePromote, unavailable)
+		stop := h.start()
+		turnedActive(h)
+
+		Eventually(func() int { return h.calls.count(machinePromote) }).Should(BeNumerically(">=", 3))
+		Consistently(promoted).WithTimeout(time.Second).Should(BeFalse())
+		stop()
+		seen := h.calls.count(machinePromote)
+		h.start()
+		Eventually(func() int { return h.calls.count(machinePromote) }).Should(BeNumerically(">=", seen+2), "the restarted poollet promotes it still")
+
+		h.calls.failWith(machinePromote, nil)
+		Eventually(promoted).Should(BeTrue())
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+	})
+
 	It("promotes a target whose role turns Active: its interfaces first, then its machine, then reports Promoted and runs it", func() {
 		h := newFakeHost()
 		h.start()

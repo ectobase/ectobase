@@ -9,6 +9,9 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
@@ -436,5 +439,64 @@ func TestReplacedEndpointCancelsTheRunningMigrationFirst(t *testing.T) {
 	report, _ := h.migrationReport()
 	if report == nil || *report.TargetEndpoint != "fake://new" || *report.Phase != runtimev1alpha1.InstanceMigrationRunning {
 		t.Errorf("migration report %+v, want the migration to fake://new Running", report)
+	}
+}
+
+// A target takes its instance's finalizer before it calls the host: without
+// it, nothing would release what PrepareMigration readied.
+func TestTargetTakesItsFinalizerFirst(t *testing.T) {
+	h := newHarness(t, boundInstance(aTarget), boundGrant(atEpoch2))
+	h.applyErr = goneOn("MachineInstance", apierrors.NewNotFound(schema.GroupResource{Group: runtimev1alpha1.GroupName, Resource: "machineinstances"}, "web"))
+
+	h.reconcileOK(t)
+	if got := h.calls.count(prepareMethod) + h.calls.count(createMachine); got != 0 {
+		t.Errorf("%d CreateMachine and PrepareMigration calls for a target whose finalizer could not be added, want none", got)
+	}
+	h.expectEmpty(t)
+}
+
+// A target held Superseded, or Invalid at its generation, calls the host no
+// more, as an Active instance does not.
+func TestHeldTargetCallsNothing(t *testing.T) {
+	for _, reason := range []string{runtimev1alpha1.ReasonSuperseded, runtimev1alpha1.ReasonInvalid} {
+		t.Run(reason, func(t *testing.T) {
+			inst := boundInstance(aTarget)
+			inst.Generation = 3
+			inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse,
+				Reason: reason, ObservedGeneration: 3, LastTransitionTime: metav1.Now()}}
+			h := newHarness(t, inst, boundGrant(atEpoch2))
+
+			h.reconcileOK(t)
+			if got := h.calls.count(createMachine) + h.calls.count(prepareMethod); got != 0 {
+				t.Errorf("%d CreateMachine and PrepareMigration calls for a held target, want none", got)
+			}
+			if applied, _ := h.finalizerApplied("web.eth0"); applied {
+				t.Error("a held target took its grant copy")
+			}
+		})
+	}
+}
+
+func unheld(va *runtimev1alpha1.VolumeAttachment) { va.Finalizers = nil }
+
+// Promote puts the finalizer on every grant copy before its first call, as
+// realize does: a copy replaced since the target took it is otherwise
+// promoted unheld.
+func TestPromoteHoldsEveryGrantCopy(t *testing.T) {
+	h := newHarness(t, boundInstance(promotable, withVolumes("root")), boundGrant(atEpoch2), volumeGrant("root", connected, unheld))
+	h.target(t, "root")
+	h.calls.failWith(promoteMachine, status.Error(codes.Unavailable, "injected"))
+
+	if _, err := h.reconcile(t); err == nil {
+		t.Fatal("reconcile succeeded although Promote failed")
+	}
+	if applied, set := h.finalizerApplied("web.eth0"); !applied || !set {
+		t.Errorf("web.eth0's finalizer applied=%v set=%v, want it set", applied, set)
+	}
+	if applied, set := h.volumeFinalizerApplied("web.root"); !applied || !set {
+		t.Errorf("web.root's finalizer applied=%v set=%v, want it set", applied, set)
+	}
+	if got := h.calls.count(createMachine); got != 0 {
+		t.Errorf("%d CreateMachine calls before the promotion, want none", got)
 	}
 }
