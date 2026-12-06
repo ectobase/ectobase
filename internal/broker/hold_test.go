@@ -22,9 +22,10 @@ import (
 
 // TestHoldIsGuardedByTheResourceVersionRead pins that the broker never puts
 // its finalizer on a grant that started being deleted after its cache read
-// it (recovery spec §8): the apiserver accepts a new finalizer on an object
-// being deleted, so the hold carries the resourceVersion it read, the
-// apiserver refuses it, and the grant is not delivered. Its release is
+// it (recovery spec §8): the hold carries the resourceVersion it read, the
+// apiserver refuses it, and the grant is not delivered. The apiserver also
+// refuses a new finalizer on a terminating object outright (see
+// terminating_test.go); the guard is defence in depth. Its release is
 // unconditional for the grant's UID.
 func TestHoldIsGuardedByTheResourceVersionRead(t *testing.T) {
 	scheme := runtime.NewScheme()

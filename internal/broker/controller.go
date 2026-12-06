@@ -247,10 +247,12 @@ func (r *Reconciler) holdCentralGrant(ctx context.Context, original client.Objec
 // finalizer on a central grant, guarded by its UID. The finalizer is the only
 // field the broker applies on central grants, so dropping it is applying none.
 //
-// Setting it is also guarded by the resourceVersion the grant was read at:
-// the apiserver accepts a new finalizer on an object being deleted, and a
+// Setting it is also guarded by the resourceVersion the grant was read at: a
 // grant that started being deleted since the cache read it must never be
-// held again (recovery spec §8). Dropping it needs only the UID.
+// held again (recovery spec §8). The apiserver already refuses a new
+// finalizer on an object being deleted (422, Forbidden), so the guard is
+// defence in depth: it also refuses a hold on a grant changed in any other
+// way since the read. Dropping it needs only the UID.
 func centralGrantFinalizer(grant client.Object, want bool) (runtime.ApplyConfiguration, error) {
 	var finalizers []string
 	if want {
