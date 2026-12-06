@@ -67,14 +67,20 @@ func TestValidateMachineClass(t *testing.T) {
 			wantErr: "spec.recovery.policy: Unsupported value",
 		},
 		{
-			name:   "live and offline",
-			mutate: func(c *MachineClass) { c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeLive, MigrationModeOffline}} },
+			name: "live and offline",
+			mutate: func(c *MachineClass) {
+				c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeLive, MigrationModeOffline}}
+			},
 		},
-		{name: "offline only", mutate: func(c *MachineClass) { c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeOffline}} }},
+		{name: "offline only", mutate: func(c *MachineClass) {
+			c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeOffline}}
+		}},
 		{name: "never migrates", mutate: func(c *MachineClass) { c.Spec.Migration = &MachineClassMigration{} }},
 		{
-			name:    "Auto is no class mode",
-			mutate:  func(c *MachineClass) { c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeAuto}} },
+			name: "Auto is no class mode",
+			mutate: func(c *MachineClass) {
+				c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeAuto}}
+			},
 			wantErr: "spec.migration.modes[0]: Unsupported value",
 		},
 		{
