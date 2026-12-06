@@ -6,6 +6,7 @@ package fake
 import (
 	"context"
 	"maps"
+	"sync"
 
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 )
@@ -14,13 +15,34 @@ import (
 type Identity struct {
 	identityv1alpha1.UnimplementedIdentityServer
 
-	// Provider, Services and Capabilities are reported by GetInfo.
+	// Provider, Services and Capabilities are reported by GetInfo. Set
+	// Capabilities before the fake serves; change it while it serves through
+	// SetCapability.
 	Provider     string
 	Services     []string
 	Capabilities map[string]string
+
+	mu sync.RWMutex
+}
+
+// SetCapability reports value under key from now on; an empty value removes
+// the key. It is safe while the fake serves.
+func (i *Identity) SetCapability(key, value string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if value == "" {
+		delete(i.Capabilities, key)
+		return
+	}
+	if i.Capabilities == nil {
+		i.Capabilities = map[string]string{}
+	}
+	i.Capabilities[key] = value
 }
 
 func (i *Identity) GetInfo(context.Context, *identityv1alpha1.GetInfoRequest) (*identityv1alpha1.GetInfoResponse, error) {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
 	return &identityv1alpha1.GetInfoResponse{
 		Provider:        i.Provider,
 		Version:         "fake",

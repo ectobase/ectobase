@@ -56,7 +56,7 @@ type MachineRuntime struct {
 	// MigrationHook, when set, decides how each migration this fake starts as
 	// the source ends. It is called once per started migration, with the
 	// fake's lock held, so it must not call the fake. Nil: every migration
-	// succeeds.
+	// succeeds. Set it before the fake serves, or through SetMigrationHook.
 	MigrationHook func(source *machinev1alpha1.MachineRef, targetEndpoint string) MigrationOutcome
 	// StateDelay, when positive, makes state progress asynchronously: the
 	// observed power, and with it RUNNING or STOPPED, follows a power change
@@ -101,6 +101,9 @@ func NewMachineRuntime() *MachineRuntime {
 			Services: []string{machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName},
 			Capabilities: map[string]string{
 				"eri.ectobase.dev/live-migration": "true",
+				// Every fake host is in one migration group unless a test
+				// says otherwise (SetMigrationGroup).
+				"eri.ectobase.dev/migration-group": "fake",
 				// The fake consumes tap devices and native "fake" volume connections.
 				"eri.ectobase.dev/device-kinds":   corev1alpha1.DeviceKind_DEVICE_KIND_TAP.String(),
 				"eri.ectobase.dev/volume-drivers": "fake",
@@ -513,4 +516,18 @@ func (f *MachineRuntime) Exec(stream grpc.BidiStreamingServer[machinev1alpha1.Ex
 			return err
 		}
 	}
+}
+
+// SetMigrationHook replaces MigrationHook; it is safe while the fake serves.
+func (f *MachineRuntime) SetMigrationHook(hook func(source *machinev1alpha1.MachineRef, targetEndpoint string) MigrationOutcome) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.MigrationHook = hook
+}
+
+// SetMigrationGroup reports group as the host's migration group
+// (eri.ectobase.dev/migration-group) from now on; an empty group reports
+// none. It is safe while the fake serves.
+func (f *MachineRuntime) SetMigrationGroup(group string) {
+	f.SetCapability("eri.ectobase.dev/migration-group", group)
 }
