@@ -4,8 +4,12 @@
 package broker
 
 import (
+	"slices"
+
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -13,22 +17,57 @@ import (
 )
 
 // reflectedConditions are the pool copy's conditions the broker reflects to
-// central: its host scheduler's and poollet's, and the hostwatch's request
-// to recover the instance from a lost host.
+// central: its host scheduler's and poollet's (Ready, Promoted), and the
+// hostwatch's requests to recover the instance from a lost host and to
+// migrate it away from a draining one.
 var reflectedConditions = []string{
 	runtimev1alpha1.ConditionHostScheduled,
 	runtimev1alpha1.ConditionReady,
 	runtimev1alpha1.ConditionRecoveryRequested,
+	runtimev1alpha1.ConditionMigrationRequested,
+	runtimev1alpha1.ConditionPromoted,
 }
 
-// CentralStatus returns the status the broker owns on a central instance, all
-// in one apply, so Delivered and the reflection are written together and
-// central never shows one updated without the other. Every field the broker
-// owns is in every apply, the last value kept where nothing newer is known.
-// That status is:
+// withdrawnConditions are reflected conditions that go from central once
+// the copy, known, no longer has them: a drain that ends stops asking for a
+// migration. Every other condition keeps central's last reflection.
+var withdrawnConditions = sets.New(runtimev1alpha1.ConditionMigrationRequested)
+
+// HostFacts are what central learns of the host an instance's copy is bound
+// to (migration spec §6): its capabilities, its migration group, and whether
+// it drains. Central replicates no Host.
+type HostFacts struct {
+	Capabilities   []string
+	MigrationGroup string
+	Draining       bool
+}
+
+// FactsOf returns h's facts: the live-migration capability when it is
+// labelled live-migration=true, its migration-group label, and spec.drain.
+func FactsOf(h *runtimev1alpha1.Host) *HostFacts {
+	f := &HostFacts{MigrationGroup: h.Labels[runtimev1alpha1.LabelMigrationGroup], Draining: h.Spec.Drain}
+	if h.Labels[runtimev1alpha1.LabelLiveMigration] == "true" {
+		f.Capabilities = []string{runtimev1alpha1.HostCapabilityLiveMigration}
+	}
+	return f
+}
+
+// CentralStatus is CentralStatusWith without host facts: central's last
+// reflection of them is kept.
+func CentralStatus(central, copied *runtimev1alpha1.MachineInstance, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
+	return CentralStatusWith(central, copied, nil, now)
+}
+
+// CentralStatusWith returns the status the broker owns on a central
+// instance, all in one apply, so Delivered and the reflection are written
+// together and central never shows one updated without the other. Every
+// field the broker owns is in every apply, the last value kept where nothing
+// newer is known. That status is:
 //   - Delivered
-//   - what the instance's pool copy reports: its host, its state, and its
-//     HostScheduled, Ready and RecoveryRequested conditions
+//   - what the instance's pool copy reports: its host, its state, its
+//     migration report, and its HostScheduled, Ready, RecoveryRequested,
+//     MigrationRequested and Promoted conditions
+//   - facts, those of the host the copy is bound to (nil: unknown)
 //
 // copied is the pool copy as of its latest generation, or nil while it is not
 // known; the last reflection is then kept. A copy's condition is reflected
@@ -44,7 +83,7 @@ var reflectedConditions = []string{
 //
 // It returns nil when central already shows exactly that. now is the
 // transition time of a Delivered condition central does not show as True yet.
-func CentralStatus(central, copied *runtimev1alpha1.MachineInstance, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
+func CentralStatusWith(central, copied *runtimev1alpha1.MachineInstance, facts *HostFacts, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
 	delivered := metav1.Condition{
 		Type:               runtimev1alpha1.ConditionDelivered,
 		Status:             metav1.ConditionTrue,
@@ -65,10 +104,14 @@ func CentralStatus(central, copied *runtimev1alpha1.MachineInstance, now metav1.
 	for _, t := range reflectedConditions {
 		c := meta.FindStatusCondition(central.Status.Conditions, t)
 		if copied != nil {
-			if pc := meta.FindStatusCondition(copied.Status.Conditions, t); pc != nil && pc.ObservedGeneration == copied.Generation {
+			pc := meta.FindStatusCondition(copied.Status.Conditions, t)
+			switch {
+			case pc != nil && pc.ObservedGeneration == copied.Generation:
 				reflected := *pc
 				reflected.ObservedGeneration = central.Generation
 				c = &reflected
+			case pc == nil && withdrawnConditions.Has(t):
+				c = nil
 			}
 		}
 		if c != nil {
@@ -76,12 +119,50 @@ func CentralStatus(central, copied *runtimev1alpha1.MachineInstance, now metav1.
 		}
 	}
 
-	if host == central.Status.Host && state == central.Status.State && shows(central.Status.Conditions, conditions) {
+	migration := central.Status.Migration
+	if copied != nil {
+		migration = copied.Status.Migration
+	}
+	if facts == nil {
+		facts = &HostFacts{Capabilities: central.Status.HostCapabilities, MigrationGroup: central.Status.HostMigrationGroup, Draining: central.Status.HostDraining}
+	}
+
+	if host == central.Status.Host && state == central.Status.State && shows(central.Status.Conditions, conditions) &&
+		len(conditions) == reflectedCount(central.Status.Conditions) &&
+		apiequality.Semantic.DeepEqual(migration, central.Status.Migration) &&
+		slices.Equal(facts.Capabilities, central.Status.HostCapabilities) &&
+		facts.MigrationGroup == central.Status.HostMigrationGroup && facts.Draining == central.Status.HostDraining {
 		return nil
 	}
 	// Host and state are written even when empty, so a cleared host is
 	// written as cleared.
 	status := runtimeac.MachineInstanceStatus().WithHost(host).WithState(state)
+	if migration != nil {
+		report := runtimeac.InstanceMigrationStatus()
+		if migration.Endpoint != "" {
+			report.WithEndpoint(migration.Endpoint)
+		}
+		if migration.TargetEndpoint != "" {
+			report.WithTargetEndpoint(migration.TargetEndpoint)
+		}
+		if migration.Phase != "" {
+			report.WithPhase(migration.Phase)
+		}
+		if migration.Message != "" {
+			report.WithMessage(migration.Message)
+		}
+		status.WithMigration(report)
+	}
+	// An empty fact is left out, which removes it: the broker owns them.
+	if len(facts.Capabilities) > 0 {
+		status.WithHostCapabilities(facts.Capabilities...)
+	}
+	if facts.MigrationGroup != "" {
+		status.WithHostMigrationGroup(facts.MigrationGroup)
+	}
+	if facts.Draining {
+		status.WithHostDraining(true)
+	}
 	for _, c := range conditions {
 		status.WithConditions(metav1ac.Condition().
 			WithType(c.Type).
@@ -112,6 +193,18 @@ func shows(have, want []metav1.Condition) bool {
 		}
 	}
 	return true
+}
+
+// reflectedCount counts the Delivered and reflected conditions among have: a
+// withdrawn one makes central show more than the broker writes.
+func reflectedCount(have []metav1.Condition) int {
+	n := 0
+	for _, c := range have {
+		if c.Type == runtimev1alpha1.ConditionDelivered || slices.Contains(reflectedConditions, c.Type) {
+			n++
+		}
+	}
+	return n
 }
 
 // reflectedCopy returns the pool copy whose status CentralStatus may reflect,

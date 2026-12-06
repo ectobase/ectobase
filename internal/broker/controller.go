@@ -31,9 +31,9 @@ import (
 
 // Reconciler delivers instances placed on Pools from central into this pool
 // cluster and keeps the copies in sync. It also reflects what each pool copy
-// reports (its host, state, and HostScheduled and Ready conditions) back onto
-// the central instance's status, next to Delivered (see CentralStatus). It
-// runs in the pool cluster.
+// reports (its host, state, migration report and conditions, and the facts of
+// its host) back onto the central instance's status, next to Delivered (see
+// CentralStatusWith). It runs in the pool cluster.
 type Reconciler struct {
 	// Central reads from central's pool-filtered cache and writes to central.
 	Central client.Client
@@ -533,11 +533,32 @@ func (r *Reconciler) setStatus(ctx context.Context, inst, copied *runtimev1alpha
 }
 
 func (r *Reconciler) applyStatus(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance) error {
-	obj := CentralStatus(inst, copied, metav1.Now())
+	facts, err := r.hostFacts(ctx, copied)
+	if err != nil {
+		return err
+	}
+	obj := CentralStatusWith(inst, copied, facts, metav1.Now())
 	if obj == nil {
 		return nil
 	}
 	return r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership)
+}
+
+// hostFacts returns the facts of the Host the copy copied is bound to, from
+// the pool cluster's cache, or nil, keeping central's last reflection, while
+// the copy is unknown or unbound or its Host is not found.
+func (r *Reconciler) hostFacts(ctx context.Context, copied *runtimev1alpha1.MachineInstance) (*HostFacts, error) {
+	if copied == nil || copied.Spec.HostRef == nil {
+		return nil, nil
+	}
+	h := &runtimev1alpha1.Host{}
+	if err := r.Pool.Get(ctx, client.ObjectKey{Name: copied.Spec.HostRef.Name}, h); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading host %s: %w", copied.Spec.HostRef.Name, err)
+	}
+	return FactsOf(h), nil
 }
 
 // optimisticLockMsg is the apiserver's message for a write guarded by a
@@ -605,6 +626,20 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, centralCluster cluster.C
 			WatchesRawSource(source.Kind(c, &runtimev1alpha1.NetworkAttachment{}, byNetworkInstance)).
 			WatchesRawSource(source.Kind(c, &runtimev1alpha1.VolumeAttachment{}, byVolumeInstance))
 	}
+	// A Host's labels (its migration capability and group) and its drain are
+	// reflected onto every central instance whose copy is bound to it.
+	byHost := handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, h *runtimev1alpha1.Host) []reconcile.Request {
+		copies := &runtimev1alpha1.MachineInstanceList{}
+		if err := r.Pool.List(ctx, copies, client.MatchingLabels{runtimev1alpha1.LabelHost: h.Name}); err != nil {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for i := range copies.Items {
+			reqs = append(reqs, instanceRequest(copies.Items[i].Namespace, copies.Items[i].Name)...)
+		}
+		return reqs
+	})
+	b = b.WatchesRawSource(source.Kind(mgr.GetCache(), &runtimev1alpha1.Host{}, byHost))
 	return b.Complete(r)
 }
 

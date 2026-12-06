@@ -4,6 +4,7 @@
 package broker
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -266,5 +267,82 @@ func TestCentralStatusReflectsRecoveryRequested(t *testing.T) {
 				t.Fatal("a request not current for the copy was reflected")
 			}
 		}
+	}
+}
+
+func TestCentralStatusReflectsTheMigrationReportAndHostFacts(t *testing.T) {
+	central := centralInstance(2, cond(runtimev1alpha1.ConditionDelivered, metav1.ConditionTrue, runtimev1alpha1.ReasonDelivered, 1, earlier))
+	copied := poolCopy(5,
+		cond(runtimev1alpha1.ConditionMigrationRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonDrain, 5, later),
+		cond(runtimev1alpha1.ConditionPromoted, metav1.ConditionTrue, runtimev1alpha1.ReasonPromoted, 5, later))
+	copied.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: runtimev1alpha1.InstanceMigrationRunning}
+	facts := &HostFacts{Capabilities: []string{runtimev1alpha1.HostCapabilityLiveMigration}, MigrationGroup: "g1", Draining: true}
+
+	got := CentralStatusWith(central, copied, facts, later)
+	if got == nil {
+		t.Fatal("CentralStatusWith = nil, want a status")
+	}
+	if *got.Status.Migration.TargetEndpoint != "fake://t" || *got.Status.Migration.Phase != runtimev1alpha1.InstanceMigrationRunning {
+		t.Errorf("migration = %+v", got.Status.Migration)
+	}
+	if !slices.Equal(got.Status.HostCapabilities, []string{runtimev1alpha1.HostCapabilityLiveMigration}) ||
+		*got.Status.HostMigrationGroup != "g1" || !*got.Status.HostDraining {
+		t.Errorf("host facts: %v %v %v", got.Status.HostCapabilities, got.Status.HostMigrationGroup, got.Status.HostDraining)
+	}
+	types := map[string]bool{}
+	for _, c := range got.Status.Conditions {
+		types[*c.Type] = true
+	}
+	if !types[runtimev1alpha1.ConditionMigrationRequested] || !types[runtimev1alpha1.ConditionPromoted] {
+		t.Errorf("conditions %v, want MigrationRequested and Promoted reflected", types)
+	}
+}
+
+func TestCentralStatusWithdrawsAMigrationRequestTheCopyNoLongerHas(t *testing.T) {
+	asked := cond(runtimev1alpha1.ConditionMigrationRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonDrain, 3, earlier)
+	ready := cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 3, earlier)
+	central := centralInstance(3, cond(runtimev1alpha1.ConditionDelivered, metav1.ConditionTrue, runtimev1alpha1.ReasonDelivered, 3, earlier), asked, ready)
+	central.Status.HostDraining = true
+	copied := poolCopy(7) // the drain ended: no MigrationRequested, and no Ready at all
+
+	got := CentralStatusWith(central, copied, &HostFacts{}, later)
+	if got == nil {
+		t.Fatal("CentralStatusWith = nil, want the request withdrawn")
+	}
+	for _, c := range got.Status.Conditions {
+		if *c.Type == runtimev1alpha1.ConditionMigrationRequested {
+			t.Fatal("MigrationRequested is still reflected")
+		}
+	}
+	readyKept := false
+	for _, c := range got.Status.Conditions {
+		readyKept = readyKept || *c.Type == runtimev1alpha1.ConditionReady
+	}
+	if !readyKept {
+		t.Error("Ready keeps central's last reflection while the copy has none, as before")
+	}
+	if got.Status.HostDraining != nil {
+		t.Error("an empty fact is left out, which removes it")
+	}
+}
+
+func TestCentralStatusKeepsTheLastHostFactsWhileUnknown(t *testing.T) {
+	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
+	central.Status.HostCapabilities, central.Status.HostMigrationGroup = []string{runtimev1alpha1.HostCapabilityLiveMigration}, "g1"
+	if got := CentralStatusWith(central, copied, nil, later); got != nil {
+		t.Fatalf("unknown facts keep central's reflection: %+v", got)
+	}
+}
+
+func TestFactsOf(t *testing.T) {
+	h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
+		runtimev1alpha1.LabelLiveMigration: "true", runtimev1alpha1.LabelMigrationGroup: "g1",
+	}}, Spec: runtimev1alpha1.HostSpec{Drain: true}}
+	got := FactsOf(h)
+	if !slices.Equal(got.Capabilities, []string{runtimev1alpha1.HostCapabilityLiveMigration}) || got.MigrationGroup != "g1" || !got.Draining {
+		t.Fatalf("FactsOf = %+v", got)
+	}
+	if got := FactsOf(&runtimev1alpha1.Host{}); len(got.Capabilities) != 0 || got.MigrationGroup != "" || got.Draining {
+		t.Fatalf("a plain host: %+v", got)
 	}
 }
