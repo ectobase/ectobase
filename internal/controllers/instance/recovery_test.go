@@ -5,6 +5,7 @@ package instance_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -205,16 +206,16 @@ var _ = Describe("instance controller and a recovery", func() {
 		obj := computeac.Machine(m.Name, ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithEpoch(epoch))
 		Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
 	}
-	// fence creates the Fence of epoch 1 of the Machine with uid, as the
+	// fence creates the Fence of epoch of the Machine web with uid, as the
 	// lifecycle controller does.
-	fence := func(uid types.UID) {
+	fence := func(uid types.UID, epoch int64) {
 		Expect(k8sClient.Create(ctx, &runtimev1alpha1.Fence{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: fmt.Sprintf("web.e%d", epoch)},
 			Spec: runtimev1alpha1.FenceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: uid},
-				Epoch:      1,
+				Epoch:      epoch,
 				Reason:     runtimev1alpha1.FenceReasonHostLost,
-				Network:    &runtimev1alpha1.FenceNetwork{MachineUID: uid, UpToEpoch: 1, Interfaces: []string{"eth0"}},
+				Network:    &runtimev1alpha1.FenceNetwork{MachineUID: uid, UpToEpoch: epoch, Interfaces: []string{"eth0"}},
 				Enforcers:  []string{"evpn"},
 			},
 		})).To(Succeed())
@@ -288,7 +289,7 @@ var _ = Describe("instance controller and a recovery", func() {
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeNotFound))
 		}).Should(Succeed())
 
-		fence(m.UID)
+		fence(m.UID, 1)
 		By("the volume becoming available, and an interface added, after the Fence was derived")
 		newVolume("late")
 		Eventually(func(g Gomega) {
@@ -312,9 +313,46 @@ var _ = Describe("instance controller and a recovery", func() {
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth1"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
 	})
 
+	It("shows the current epoch's state and host after an advance, even when that epoch is fenced at once", func() {
+		m := newMachine("small", []string{"eth0"})
+		e1 := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), e1)).To(Succeed())
+		reported := runtimeac.MachineInstance("web.e1", ns.Name).WithUID(e1.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			WithHost("host-1").WithState(runtimev1alpha1.InstanceStateRunning))
+		Expect(k8sClient.Status().Apply(ctx, reported, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
+		status := func(g Gomega) computev1alpha1.MachineStatus {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			return got.Status
+		}
+		Eventually(func(g Gomega) {
+			s := status(g)
+			g.Expect(s.State).To(Equal(computev1alpha1.MachineStateRunning))
+			g.Expect(s.Host).To(Equal("host-1"))
+		}).Should(Succeed())
+		volumesReady := meta.FindStatusCondition(status(Default).Conditions, computev1alpha1.ConditionVolumesReady)
+		Expect(volumesReady).NotTo(BeNil())
+
+		By("fencing epoch 2 before the instance controller ever sees the Machine at it")
+		fence(m.UID, 2)
+		advance(m, 2)
+		Eventually(func(g Gomega) {
+			s := status(g)
+			g.Expect(s.Epoch).To(Equal(int64(2)))
+			g.Expect(s.State).To(Equal(computev1alpha1.MachineStatePending), "epoch 2 has not reported: epoch 1's state is not its")
+			g.Expect(s.Host).To(BeEmpty(), "epoch 2 runs on no host yet")
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			notFound(g, "web.e2", &runtimev1alpha1.MachineInstance{})
+			s := status(g)
+			g.Expect(s.State).To(Equal(computev1alpha1.MachineStatePending))
+			g.Expect(meta.FindStatusCondition(s.Conditions, computev1alpha1.ConditionVolumesReady)).To(Equal(volumesReady), "frozen at a fenced epoch")
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+	})
+
 	It("is not stopped by a Fence of an earlier incarnation of the Machine", func() {
 		m := newMachine("small", []string{"eth0"}, "late")
-		fence("earlier-incarnation")
+		fence("earlier-incarnation", 1)
 		newVolume("late")
 		Eventually(func(g Gomega) {
 			va := &runtimev1alpha1.VolumeAttachment{}

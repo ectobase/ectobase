@@ -61,3 +61,35 @@ func ProjectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 		WithResourceVersion(m.ResourceVersion).
 		WithStatus(status)
 }
+
+// ProjectFenced returns the Machine status the instance controller writes in
+// a pass at a fenced epoch, whose status is otherwise frozen (Decision 22a):
+// nil, unless m shows a state or host that cannot be the epoch's. While the
+// epoch's instance inst has not reported (or does not exist, as at an epoch
+// fenced before it was expanded), the epoch is Pending on no host; anything
+// else m shows is an earlier epoch's, left from before the advance. That is
+// replaced, with VolumesReady applied exactly as m shows it, as the apply
+// leaves out nothing the instance controller owns.
+func ProjectFenced(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) *computeac.MachineApplyConfiguration {
+	if inst != nil && inst.Status.State != "" {
+		return nil
+	}
+	if m.Status.State == computev1alpha1.MachineStatePending && m.Status.Host == "" {
+		return nil
+	}
+	status := computeac.MachineStatus().
+		WithState(computev1alpha1.MachineStatePending).
+		WithHost("")
+	if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionVolumesReady); c != nil {
+		status.WithConditions(metav1ac.Condition().
+			WithType(c.Type).
+			WithStatus(c.Status).
+			WithReason(c.Reason).
+			WithMessage(c.Message).
+			WithObservedGeneration(c.ObservedGeneration).
+			WithLastTransitionTime(c.LastTransitionTime))
+	}
+	return computeac.Machine(m.Name, m.Namespace).
+		WithResourceVersion(m.ResourceVersion).
+		WithStatus(status)
+}

@@ -94,11 +94,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// Once the lifecycle controller fenced this epoch, nothing new is granted
 	// at it: a grant created after the Fence was derived (one that waited on
-	// its Volume, say) would not be cut off by it. The epoch's next is.
+	// its Volume, say) would not be cut off by it. The epoch's next is. Its
+	// status is frozen, but for an earlier epoch's state and host, which an
+	// epoch fenced right after the advance would otherwise keep showing.
 	if fenced, err := r.fenced(ctx, m, epoch); err != nil {
 		return ctrl.Result{}, err
 	} else if fenced {
-		return ctrl.Result{}, r.pruneOlderEpochs(ctx, m, epoch)
+		if err := r.pruneOlderEpochs(ctx, m, epoch); err != nil {
+			return ctrl.Result{}, err
+		}
+		var current *runtimev1alpha1.MachineInstance
+		if found {
+			current = existing
+		}
+		return r.applyStatus(ctx, ProjectFenced(m, current))
 	}
 
 	class, err := r.resolveClass(ctx, m, epoch, existing, found)
@@ -179,18 +188,28 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if found {
 		current = existing
 	}
-	if status := ProjectStatus(m, current, VolumesReady(volumes.issues), metav1.Now()); status != nil {
-		if err := r.Status().Apply(ctx, status, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-			if apierrors.IsConflict(err) {
-				// Stale read of the Machine; retry quietly once the cache catches up.
-				return ctrl.Result{RequeueAfter: time.Second}, nil
-			}
-			return ctrl.Result{}, fmt.Errorf("applying machine status: %w", err)
-		}
+	if res, err := r.applyStatus(ctx, ProjectStatus(m, current, VolumesReady(volumes.issues), metav1.Now())); err != nil || res.RequeueAfter > 0 {
+		return res, err
 	}
 
 	if volumes.foreign {
 		return ctrl.Result{RequeueAfter: foreignRetry}, nil
+	}
+	return ctrl.Result{}, nil
+}
+
+// applyStatus applies the Machine status the instance controller projected,
+// if any. A stale read of the Machine is retried quietly once the cache
+// catches up.
+func (r *Reconciler) applyStatus(ctx context.Context, status *computeac.MachineApplyConfiguration) (ctrl.Result, error) {
+	if status == nil {
+		return ctrl.Result{}, nil
+	}
+	if err := r.Status().Apply(ctx, status, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		return ctrl.Result{}, fmt.Errorf("applying machine status: %w", err)
 	}
 	return ctrl.Result{}, nil
 }

@@ -143,3 +143,65 @@ func TestProjectStatus(t *testing.T) {
 		}
 	})
 }
+
+func TestProjectFenced(t *testing.T) {
+	earlier := metav1.NewTime(time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC))
+	// advanced is a Machine just moved to epoch 2 that still shows epoch 1
+	// running on host-1.
+	advanced := testMachine()
+	advanced.ResourceVersion = "9"
+	advanced.Generation = 3
+	advanced.Status = computev1alpha1.MachineStatus{
+		State: computev1alpha1.MachineStateRunning, Host: "host-1", Epoch: 2,
+		Conditions: []metav1.Condition{{
+			Type: computev1alpha1.ConditionVolumesReady, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonVolumeInUse,
+			Message: "in use", ObservedGeneration: 2, LastTransitionTime: earlier,
+		}},
+	}
+
+	t.Run("an epoch without an instance replaces an earlier epoch's state and host, VolumesReady as shown", func(t *testing.T) {
+		assertJSON(t, ProjectFenced(advanced, nil), `{
+			"kind": "Machine",
+			"apiVersion": "compute.ectobase.dev/v1alpha1",
+			"metadata": {"name": "web-0", "namespace": "tenant-a", "resourceVersion": "9"},
+			"status": {
+				"state": "Pending", "host": "",
+				"conditions": [{
+					"type": "VolumesReady", "status": "False", "reason": "VolumeInUse", "message": "in use",
+					"observedGeneration": 2, "lastTransitionTime": "2026-12-05T09:00:00Z"
+				}]
+			}
+		}`)
+	})
+
+	t.Run("an instance that has not reported is Pending too", func(t *testing.T) {
+		got := ProjectFenced(advanced, &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Host: "host-2"}})
+		if got == nil || *got.Status.State != computev1alpha1.MachineStatePending || *got.Status.Host != "" {
+			t.Fatalf("got %+v, want Pending on no host", got)
+		}
+	})
+
+	t.Run("frozen once the epoch's instance reported", func(t *testing.T) {
+		reported := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Host: "host-2", State: runtimev1alpha1.InstanceStateStopped}}
+		if got := ProjectFenced(advanced, reported); got != nil {
+			t.Fatalf("a fenced epoch's status was projected: %+v", got)
+		}
+	})
+
+	t.Run("nothing when the Machine already shows Pending on no host", func(t *testing.T) {
+		pending := advanced.DeepCopy()
+		pending.Status.State, pending.Status.Host = computev1alpha1.MachineStatePending, ""
+		if got := ProjectFenced(pending, nil); got != nil {
+			t.Fatalf("an unchanged status was projected again: %+v", got)
+		}
+	})
+
+	t.Run("a Machine without VolumesReady gets none", func(t *testing.T) {
+		bare := advanced.DeepCopy()
+		bare.Status.Conditions = nil
+		got := ProjectFenced(bare, nil)
+		if got == nil || len(got.Status.Conditions) != 0 {
+			t.Fatalf("got %+v, want state and host only", got)
+		}
+	})
+}
