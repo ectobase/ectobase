@@ -229,7 +229,10 @@ func (r *Reconciler) place(ctx context.Context, namespace string, grants []grant
 
 // placed counts, per pool, the instances of class central has placed there:
 // those the cache shows with a poolRef, plus assumed placements the cache has
-// not caught up with yet.
+// not caught up with yet. A terminating instance does not count, as the
+// pool's allocated count leaves its terminating copies out: the room it
+// still holds on a host until its poollet released it is out of the pool's
+// allocatable already (hostscheduler.Capacity).
 func (r *Reconciler) placed(ctx context.Context, class string) (map[string]int64, error) {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, instances); err != nil {
@@ -247,7 +250,7 @@ func (r *Reconciler) placed(ctx context.Context, class string) (map[string]int64
 			continue
 		}
 		delete(r.assumed, inst.UID) // the cache has caught up
-		if inst.Spec.Class.Name == class {
+		if inst.Spec.Class.Name == class && inst.DeletionTimestamp.IsZero() {
 			counts[inst.Spec.PoolRef.Name]++
 		}
 	}
@@ -392,11 +395,14 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&runtimev1alpha1.NetworkAttachment{}, grantToInstance).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, grantToInstance).
 		Watches(&computev1alpha1.MachinePool{}, poolToUnplaced).
-		// A deleted instance frees its slot even if its pool never accounted
-		// for it, in which case no pool status change would follow.
+		// A deleted instance, or one that starts terminating, frees its slot
+		// even if its pool never accounted for it, in which case no pool
+		// status change would follow.
 		Watches(&runtimev1alpha1.MachineInstance{}, poolToUnplaced, builder.WithPredicates(predicate.Funcs{
-			CreateFunc:  func(event.CreateEvent) bool { return false },
-			UpdateFunc:  func(event.UpdateEvent) bool { return false },
+			CreateFunc: func(event.CreateEvent) bool { return false },
+			UpdateFunc: func(e event.UpdateEvent) bool {
+				return e.ObjectOld.GetDeletionTimestamp().IsZero() && !e.ObjectNew.GetDeletionTimestamp().IsZero()
+			},
 			DeleteFunc:  func(event.DeleteEvent) bool { return true },
 			GenericFunc: func(event.GenericEvent) bool { return false },
 		})).

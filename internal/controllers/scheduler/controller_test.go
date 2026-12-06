@@ -351,4 +351,28 @@ var _ = Describe("scheduler", func() {
 		newRecovered("db.e2", "full")
 		Eventually(instancePool).WithArguments("db.e2").Should(Equal(poolName("roomy")))
 	})
+
+	It("does not count a terminating instance against its pool, and places a waiting one once it starts terminating", func() {
+		newPool("a", nil, 1, 0)
+		one := newMachine("one", "eth0")
+		Eventually(instancePool).WithArguments("one.e1").Should(Equal(poolName("a")))
+		newMachine("two", "eth0")
+		Eventually(scheduledReason).WithArguments("two.e1").Should(Equal(runtimev1alpha1.ReasonUnschedulable))
+
+		By("deleting the first instance, held by a finalizer, before its pool accounted for it")
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("one.e1"), inst)).To(Succeed())
+		hold := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).WithFinalizers("test.ectobase.dev/hold")
+		Expect(k8sClient.Apply(ctx, hold, client.FieldOwner("test-holder"), client.ForceOwnership)).To(Succeed())
+		DeferCleanup(func() {
+			release := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID)
+			Expect(client.IgnoreNotFound(k8sClient.Apply(ctx, release, client.FieldOwner("test-holder"), client.ForceOwnership))).To(Succeed())
+		})
+		// The instance controller would re-create it once it is gone.
+		Expect(k8sClient.Delete(ctx, one)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
+
+		By("placing the waiting instance on the room the terminating one no longer takes, without any pool change")
+		Eventually(instancePool).WithArguments("two.e1").Should(Equal(poolName("a")))
+	})
 })
