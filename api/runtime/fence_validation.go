@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -19,6 +20,10 @@ import (
 // volumePoolEnforcerPrefix starts a volumepoollet's enforcer name,
 // volumepool/<pool> (v1alpha1.VolumePoolEnforcerPrefix).
 const volumePoolEnforcerPrefix = "volumepool/"
+
+// fenceConditionComplete is the Fence condition the lifecycle controller
+// sets once every enforcer is Enforced (v1alpha1.ConditionComplete).
+const fenceConditionComplete = "Complete"
 
 // Validate implements apiserver-kit's Validater (create).
 func (o *Fence) Validate(_ context.Context) field.ErrorList {
@@ -120,7 +125,7 @@ func validateFence(f *Fence) field.ErrorList {
 			errs = append(errs, field.Invalid(p.Child("pool"), v.Pool, "spec.enforcers must name its enforcer, "+volumePoolEnforcerPrefix+v.Pool))
 		}
 	}
-	reported := sets.New[string]()
+	reported, enforced := sets.New[string](), sets.New[string]()
 	for i, e := range f.Status.Enforcers {
 		p := field.NewPath("status", "enforcers").Index(i)
 		switch {
@@ -134,11 +139,25 @@ func validateFence(f *Fence) field.ErrorList {
 			}
 		}
 		reported.Insert(e.Name)
+		if e.Phase == FenceEnforcerEnforced {
+			enforced.Insert(e.Name)
+		}
 		switch e.Phase {
 		case FenceEnforcerEnforced, FenceEnforcerFailed:
 		default:
 			errs = append(errs, field.NotSupported(p.Child("phase"), e.Phase,
 				[]FenceEnforcerPhase{FenceEnforcerEnforced, FenceEnforcerFailed}))
+		}
+	}
+	// Complete stands in for every enforcer's confirmation: it may be True
+	// only once each enforcer the Fence names reports Enforced.
+	for i, c := range f.Status.Conditions {
+		if c.Type != fenceConditionComplete || c.Status != metav1.ConditionTrue {
+			continue
+		}
+		if missing := sets.New(f.Spec.Enforcers...).Difference(enforced); missing.Len() > 0 {
+			errs = append(errs, field.Invalid(field.NewPath("status", "conditions").Index(i), c.Status,
+				fmt.Sprintf("a Fence is Complete only once every enforcer reports Enforced; not yet: %s", strings.Join(sets.List(missing), ", "))))
 		}
 	}
 	return errs

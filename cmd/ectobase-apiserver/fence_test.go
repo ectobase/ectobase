@@ -80,4 +80,44 @@ var _ = Describe("fences", func() {
 		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, runtimev1alpha1.ConditionComplete)).To(BeTrue())
 		Expect(got.Spec.Enforcers).To(HaveLen(2), "a status apply keeps the spec")
 	})
+
+	It("refuses Complete until every enforcer it names reports Enforced, and keeps it so", func() {
+		report := func(enforcer string, phase runtimev1alpha1.FenceEnforcerPhase) error {
+			obj := runtimeac.Fence(fence.Name, ns.Name).WithUID(fence.UID).WithStatus(runtimeac.FenceStatus().
+				WithEnforcers(runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(phase).WithMessage(string(phase))))
+			return k8sClient.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)
+		}
+		complete := func() error {
+			obj := runtimeac.Fence(fence.Name, ns.Name).WithUID(fence.UID).WithStatus(runtimeac.FenceStatus().
+				WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionComplete).WithStatus(metav1.ConditionTrue).
+					WithReason(runtimev1alpha1.ReasonEnforced).WithMessage("done").WithLastTransitionTime(metav1.Now())))
+			return k8sClient.Status().Apply(ctx, obj, client.FieldOwner("test-lifecycle"), client.ForceOwnership)
+		}
+
+		err := complete()
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "no enforcer reported: expected Invalid, got %v", err)
+		Expect(report("evpn", runtimev1alpha1.FenceEnforcerEnforced)).To(Succeed())
+		err = complete()
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "one enforcer missing: expected Invalid, got %v", err)
+		Expect(report(runtimev1alpha1.VolumePoolEnforcer("vpool-a"), runtimev1alpha1.FenceEnforcerFailed)).To(Succeed())
+		err = complete()
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "one enforcer Failed: expected Invalid, got %v", err)
+
+		Expect(report(runtimev1alpha1.VolumePoolEnforcer("vpool-a"), runtimev1alpha1.FenceEnforcerEnforced)).To(Succeed())
+		Expect(complete()).To(Succeed())
+
+		By("an enforcer's entry cannot fall back once the Fence is Complete")
+		err = report(runtimev1alpha1.VolumePoolEnforcer("vpool-a"), runtimev1alpha1.FenceEnforcerFailed)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
+		got := &runtimev1alpha1.Fence{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fence), got)).To(Succeed())
+		Expect(runtimev1alpha1.EnforcerStatus(got, runtimev1alpha1.VolumePoolEnforcer("vpool-a")).Phase).To(Equal(runtimev1alpha1.FenceEnforcerEnforced))
+	})
+
+	It("refuses a Fence not named after the epoch it fences", func() {
+		other := fence.DeepCopy()
+		other.ObjectMeta = metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2"}
+		err := k8sClient.Create(ctx, other)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
+	})
 })

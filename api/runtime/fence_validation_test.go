@@ -189,3 +189,68 @@ func TestValidateFenceUpdateKeepsTheSpec(t *testing.T) {
 		})
 	}
 }
+
+func complete(status metav1.ConditionStatus) metav1.Condition {
+	return metav1.Condition{Type: "Complete", Status: status, Reason: "Enforced", LastTransitionTime: metav1.Now()}
+}
+
+// TestValidateFenceComplete pins that a Fence is Complete only once every
+// enforcer it names reports Enforced: nothing advances past a Fence that an
+// enforcer has not cut off.
+func TestValidateFenceComplete(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(f *Fence)
+		wantErr string
+	}{
+		{
+			name: "complete once every enforcer is Enforced",
+			mutate: func(f *Fence) {
+				f.Status.Enforcers[1].Phase = FenceEnforcerEnforced
+				f.Status.Conditions = []metav1.Condition{complete(metav1.ConditionTrue)}
+			},
+		},
+		{
+			name:   "not complete while an enforcer failed",
+			mutate: func(f *Fence) { f.Status.Conditions = []metav1.Condition{complete(metav1.ConditionFalse)} },
+		},
+		{
+			name:    "complete while an enforcer failed",
+			mutate:  func(f *Fence) { f.Status.Conditions = []metav1.Condition{complete(metav1.ConditionTrue)} },
+			wantErr: "status.conditions[0]: Invalid value",
+		},
+		{
+			name: "complete while an enforcer has not reported",
+			mutate: func(f *Fence) {
+				f.Status.Enforcers = f.Status.Enforcers[:1]
+				f.Status.Conditions = []metav1.Condition{complete(metav1.ConditionTrue)}
+			},
+			wantErr: "status.conditions[0]: Invalid value",
+		},
+		{
+			name: "complete on an entry of an enforcer the Fence does not name",
+			mutate: func(f *Fence) {
+				f.Status.Enforcers[1].Name = "volumepool/vpool-b"
+				f.Status.Enforcers[1].Phase = FenceEnforcerEnforced
+				f.Status.Conditions = []metav1.Condition{complete(metav1.ConditionTrue)}
+			},
+			wantErr: "status.conditions[0]: Invalid value",
+		},
+		{
+			name: "complete with nothing to enforce",
+			mutate: func(f *Fence) {
+				f.Spec.Network, f.Spec.Volumes, f.Spec.Enforcers, f.Status.Enforcers = nil, nil, nil, nil
+				f.Status.Conditions = []metav1.Condition{complete(metav1.ConditionTrue)}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := validFence()
+			tt.mutate(f)
+			old := validFence()
+			old.Spec = f.Spec
+			checkValidation(t, f.Validate(context.Background()), f.ValidateUpdate(context.Background(), old), tt.wantErr)
+		})
+	}
+}
