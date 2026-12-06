@@ -111,33 +111,27 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := setFinalizer(ctx, r.Client, r.reader, va, true); err != nil {
 		return ctrl.Result{}, err
 	}
-	// A target publication whose mode turned Active is promoted first
-	// (migration spec §3.7.4): its holder then answers an ACTIVE Publish, and
-	// the backend answers STALE_EPOCH to the source's epoch. STALE_EPOCH or
-	// FENCED on Promote is Superseded.
-	if PromoteNeeded(va) {
-		promote, err := PromoteRequest(va)
-		if err != nil {
-			return r.fail(ctx, va, err)
-		}
-		if _, err := eriCall(ctx, r.callTimeout, r.volumes.Promote, promote); err != nil {
-			return r.fail(ctx, va, fmt.Errorf("promoting: %w", err))
-		}
-		facts.promotedEpoch = va.Spec.Epoch
-	}
 	// Publish in the grant's mode: MIGRATION_TARGET holds the volume next to
 	// its active holder (the dual hold of migration spec §3.3).
 	pub, err := PublishRequest(va)
 	if err != nil {
-		return r.fail(ctx, va, err)
+		return r.fail(ctx, va, err, facts)
 	}
 	published, err := eriCall(ctx, r.callTimeout, r.volumes.Publish, pub)
 	if err != nil {
-		return r.fail(ctx, va, fmt.Errorf("publishing: %w", err))
+		err = fmt.Errorf("publishing: %w", err)
+	}
+	// A target publication whose mode turned Active is promoted once its
+	// ACTIVE Publish conflicts (see PromoteOnConflict).
+	if PromoteOnConflict(va, err) {
+		published, err = r.promote(ctx, va, pub, err, &facts)
+	}
+	if err != nil {
+		return r.fail(ctx, va, err, facts)
 	}
 	grantContext, err := GrantContext(published.GetConnection())
 	if err != nil {
-		return r.fail(ctx, va, err)
+		return r.fail(ctx, va, err, facts)
 	}
 	ready := granted()
 	if va.Spec.Mode == runtimev1alpha1.GrantModeMigrationTarget {
@@ -150,6 +144,32 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 // liveMigration reports whether vol's VolumeClass lets a live migration hold
 // its Volumes from two hosts at once; a class the cache does not show does
 // not.
+// promote answers the CONFLICT an ACTIVE Publish of va got (see
+// PromoteOnConflict): a target publication whose mode turned Active is
+// promoted (migration spec §3.7.4), its promote recorded in facts, and then
+// published again, which its promoted holder answers. A Promote that finds
+// no target of va's at its epoch leaves the Publish's conflict as the
+// outcome; STALE_EPOCH or FENCED on Promote is Superseded, and a transient
+// error is retried.
+func (r *grantReconciler) promote(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, pub *volumeruntimev1alpha1.PublishRequest, conflict error, facts *grantFacts) (*volumeruntimev1alpha1.PublishResponse, error) {
+	req, err := PromoteRequest(va)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := eriCall(ctx, r.callTimeout, r.volumes.Promote, req); err != nil {
+		if o := poollet.Classify(err); (o == poollet.Superseded || o == poollet.Transient) && !VolumeLost(err) {
+			return nil, fmt.Errorf("promoting: %w", err)
+		}
+		return nil, conflict
+	}
+	facts.promotedEpoch = va.Spec.Epoch
+	published, err := eriCall(ctx, r.callTimeout, r.volumes.Publish, pub)
+	if err != nil {
+		return nil, fmt.Errorf("publishing: %w", err)
+	}
+	return published, nil
+}
+
 func (r *grantReconciler) liveMigration(ctx context.Context, vol *storagev1alpha1.Volume) bool {
 	class := &storagev1alpha1.VolumeClass{}
 	if err := r.Get(ctx, client.ObjectKey{Name: vol.Spec.VolumeClassRef.Name}, class); err != nil {
@@ -167,24 +187,32 @@ func (r *grantReconciler) liveMigration(ctx context.Context, vol *storagev1alpha
 //   - NotFound: the backend lost the Volume. Ready=False/VolumeLost, retried
 //     after the resync interval; the Volume reports it too.
 //
-// The phase and the context stay as they are.
-func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, err error) (ctrl.Result, error) {
+// The phase and the context stay as they are. facts are what this pass
+// found, a promote above all (see PromoteOnConflict), and are written with
+// every outcome: a transient one writes them, with Ready as va shows it,
+// when they changed.
+func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, err error, facts grantFacts) (ctrl.Result, error) {
 	phase := va.Status.Phase
 	if phase == "" {
 		phase = runtimev1alpha1.GrantPhaseConstrained
 	}
 	if VolumeLost(err) {
-		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, phase, va.Status.Context, notReady(ReasonVolumeLost, err.Error()), factsOf(va))
+		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, phase, va.Status.Context, notReady(ReasonVolumeLost, err.Error()), facts)
 	}
 	outcome := poollet.Classify(err)
 	if outcome == poollet.Transient {
+		if ready := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady); ready != nil && facts != factsOf(va) {
+			if serr := r.setStatus(ctx, va, phase, va.Status.Context, *ready, facts); serr != nil {
+				return ctrl.Result{}, errors.Join(err, serr)
+			}
+		}
 		return ctrl.Result{}, err
 	}
 	var result ctrl.Result
 	if outcome == poollet.Conflict {
 		result.RequeueAfter = r.resync
 	}
-	return result, r.setStatus(ctx, va, phase, va.Status.Context, notReady(outcome.Reason(), err.Error()), factsOf(va))
+	return result, r.setStatus(ctx, va, phase, va.Status.Context, notReady(outcome.Reason(), err.Error()), facts)
 }
 
 // release unpublishes va with the ids and epoch it was published with, then

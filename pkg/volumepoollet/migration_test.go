@@ -4,7 +4,12 @@
 package volumepoollet
 
 import (
+	"context"
 	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -18,25 +23,30 @@ import (
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
 
-func TestPromoteNeeded(t *testing.T) {
+func TestPromoteOnConflict(t *testing.T) {
 	va := placedGrant()
-	ready := func(reason string) []metav1.Condition {
-		return []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: reason}}
+	va.Spec.Epoch = 2
+	conflict, modeConflict := eristatus.Conflict("taken"), eristatus.ModeConflict("no target")
+	if !PromoteOnConflict(va, conflict) || !PromoteOnConflict(va, modeConflict) {
+		t.Error("an Active grant not promoted at its epoch whose Publish conflicted")
 	}
-	if PromoteNeeded(va) {
-		t.Error("an Active grant never published")
+	if PromoteOnConflict(va, nil) {
+		t.Error("a Publish that went through")
 	}
-	va.Status.Conditions = ready(runtimev1alpha1.ReasonMigrationTarget)
-	if !PromoteNeeded(va) {
-		t.Error("a grant published as a target whose mode turned Active")
+	if PromoteOnConflict(va, eristatus.StaleEpoch("stale")) || PromoteOnConflict(va, status.Error(codes.Unavailable, "down")) {
+		t.Error("a Publish that failed otherwise")
 	}
 	va.Spec.Mode = runtimev1alpha1.GrantModeMigrationTarget
-	if PromoteNeeded(va) {
+	if PromoteOnConflict(va, conflict) {
 		t.Error("a target still")
 	}
-	va.Spec.Mode, va.Status.Conditions = runtimev1alpha1.GrantModeActive, ready(runtimev1alpha1.ReasonReady)
-	if PromoteNeeded(va) {
-		t.Error("a grant published Active")
+	va.Spec.Mode, va.Status.PromotedEpoch = runtimev1alpha1.GrantModeActive, 2
+	if PromoteOnConflict(va, conflict) {
+		t.Error("a grant promoted at its epoch already")
+	}
+	va.Status.PromotedEpoch = 1
+	if !PromoteOnConflict(va, conflict) {
+		t.Error("a grant promoted at an earlier epoch only")
 	}
 }
 
@@ -109,5 +119,168 @@ func TestGrantPublishedAsATargetIsPromotedOnceItTurnsActive(t *testing.T) {
 	}
 	if _, err := h.backend.Publish(ctx, source); eristatus.Reason(err) != eristatus.ReasonStaleEpoch {
 		t.Fatalf("a Publish at the old epoch after the promote: %v, want STALE_EPOCH", err)
+	}
+}
+
+// publishedTarget is a harness holding web.e2.root, a grant published as the
+// live migration target of web.e1.root's volume at epoch 2, with the source
+// va-1 active at epoch 1. It returns the harness and the target's key.
+func publishedTarget(t *testing.T) (*harness, ctrl.Request) {
+	t.Helper()
+	vol := placedVolume()
+	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
+	class := standardClass()
+	class.Spec.LiveMigration = true
+	target := placedGrant()
+	target.Name, target.UID, target.Spec.InstanceName = "web.e2.root", "va-2", "web.e2"
+	target.Spec.Epoch, target.Spec.Mode = 2, runtimev1alpha1.GrantModeMigrationTarget
+	target.Finalizers = []string{storagev1alpha1.FinalizerVolumePoollet}
+	h := newHarness(t, vol, class, target)
+	ctx := t.Context()
+	if _, err := h.backend.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.backend.Publish(ctx, sourcePublish); err != nil {
+		t.Fatal(err)
+	}
+	key := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "web.e2.root"}}
+	if _, err := h.grants.Reconcile(ctx, key); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if got := h.lastGrantStatus(); got == nil || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonMigrationTarget {
+		t.Fatalf("a target publication: %+v", got)
+	}
+	return h, key
+}
+
+// sourcePublish is the source's publication in publishedTarget.
+var sourcePublish = &volumeruntimev1alpha1.PublishRequest{AttachmentId: "va-1", VolumeId: "v-uid", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE}
+
+// lastGrantStatus returns the last VolumeAttachment status apply.
+func (h *harness) lastGrantStatus() *runtimeac.VolumeAttachmentApplyConfiguration {
+	applies := h.applies()
+	for i := len(applies) - 1; i >= 0; i-- {
+		if va, ok := applies[i].(*runtimeac.VolumeAttachmentApplyConfiguration); ok && va.Status != nil {
+			return va
+		}
+	}
+	return nil
+}
+
+// flip turns the grant at key Active, as the instance controller does once
+// the epoch reaches it, and stores ready as its Ready condition, as an
+// earlier pass may have left it.
+func (h *harness) flip(t *testing.T, key ctrl.Request, ready metav1.Condition) {
+	t.Helper()
+	ctx := t.Context()
+	va := &runtimev1alpha1.VolumeAttachment{}
+	if err := h.grants.Get(ctx, key.NamespacedName, va); err != nil {
+		t.Fatal(err)
+	}
+	va.Spec.Mode = runtimev1alpha1.GrantModeActive
+	if err := h.grants.Update(ctx, va); err != nil {
+		t.Fatal(err)
+	}
+	va.Status.Phase, va.Status.Context, va.Status.LiveMigration = runtimev1alpha1.GrantPhaseReady, []byte("ctx"), true
+	ready.Type, ready.ObservedGeneration, ready.LastTransitionTime = runtimev1alpha1.ConditionReady, va.Generation, metav1.Now()
+	va.Status.Conditions = []metav1.Condition{ready}
+	if err := h.grants.Status().Update(ctx, va); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestFlippedTargetIsPromotedWhateverItsReadyShows is the reviewer's
+// experiment: a failed pass overwrote Ready's MigrationTarget reason, yet the
+// flipped target is promoted and turns Ready, as the backend's CONFLICT to
+// its ACTIVE Publish says it still holds the target.
+func TestFlippedTargetIsPromotedWhateverItsReadyShows(t *testing.T) {
+	h, key := publishedTarget(t)
+	h.flip(t, key, notReady(runtimev1alpha1.ReasonConflict, "publishing: taken"))
+	if _, err := h.grants.Reconcile(t.Context(), key); err != nil {
+		t.Fatalf("Reconcile after the flip: %v", err)
+	}
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Promote_FullMethodName); n != 1 {
+		t.Fatalf("%d Promote calls, want one", n)
+	}
+	got := h.lastGrantStatus()
+	if got == nil || got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 2 ||
+		*got.Status.Conditions[0].Status != metav1.ConditionTrue || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonReady {
+		t.Fatalf("after the flip: %+v, want Ready=True/Ready, promotedEpoch 2", got)
+	}
+}
+
+// promoteThenFail is a client connection whose Publish calls fail with err
+// once a Promote went through.
+type promoteThenFail struct {
+	*countingConn
+	err      error
+	promoted bool
+}
+
+func (c *promoteThenFail) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	if method == volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName && c.promoted {
+		return c.err
+	}
+	err := c.countingConn.Invoke(ctx, method, args, reply, opts...)
+	if method == volumeruntimev1alpha1.VolumeRuntime_Promote_FullMethodName && err == nil {
+		c.promoted = true
+	}
+	return err
+}
+
+// TestPromotedEpochSurvivesAFailedPublish: a Publish that fails after the
+// Promote went through keeps the promote in the status it writes, or writes
+// it alone when the failure is transient.
+func TestPromotedEpochSurvivesAFailedPublish(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err    error
+		reason string
+	}{
+		"invalid":   {status.Error(codes.InvalidArgument, "bad"), runtimev1alpha1.ReasonInvalid},
+		"conflict":  {eristatus.Conflict("taken"), runtimev1alpha1.ReasonConflict},
+		"transient": {status.Error(codes.Unavailable, "down"), runtimev1alpha1.ReasonMigrationTarget},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, key := publishedTarget(t)
+			h.flip(t, key, grantedAsTarget())
+			h.grants.volumes = volumeruntimev1alpha1.NewVolumeRuntimeClient(&promoteThenFail{countingConn: h.calls, err: tc.err})
+			_, _ = h.grants.Reconcile(t.Context(), key)
+			if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Promote_FullMethodName); n != 1 {
+				t.Fatalf("%d Promote calls, want one", n)
+			}
+			got := h.lastGrantStatus()
+			if got == nil || got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 2 || *got.Status.Conditions[0].Reason != tc.reason {
+				t.Fatalf("after the failed Publish: %+v, want Ready reason %s and promotedEpoch 2", got, tc.reason)
+			}
+			if got.Status.LiveMigration == nil || !*got.Status.LiveMigration {
+				t.Fatalf("the failed pass dropped liveMigration: %+v", got.Status)
+			}
+		})
+	}
+}
+
+// TestConflictOfAGrantHoldingNoTargetIsReportedAsSuch: an ACTIVE Publish
+// that conflicts because another holder is the target at the grant's epoch
+// tries a Promote, which finds nothing of the grant's to promote: the grant
+// reports the Publish's Conflict, not the Promote's NotFound as a lost
+// volume, and claims no promote.
+func TestConflictOfAGrantHoldingNoTargetIsReportedAsSuch(t *testing.T) {
+	h, _ := publishedTarget(t)
+	other := placedGrant()
+	other.Name, other.UID, other.Spec.InstanceName, other.Spec.Epoch = "web.e3.root", "va-3", "web.e3", 2
+	other.Finalizers = []string{storagev1alpha1.FinalizerVolumePoollet}
+	if err := h.grants.Create(t.Context(), other); err != nil {
+		t.Fatal(err)
+	}
+	key := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(other)}
+	if _, err := h.grants.Reconcile(t.Context(), key); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	got := h.lastGrantStatus()
+	if got == nil || *got.Name != "web.e3.root" || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonConflict || got.Status.PromotedEpoch != nil {
+		t.Fatalf("got %+v, want Ready=False/Conflict and no promotedEpoch", got)
+	}
+	if !h.backend.Usable("va-1") || !h.backend.Usable("va-2") {
+		t.Fatal("the source and the target still hold the volume")
 	}
 }

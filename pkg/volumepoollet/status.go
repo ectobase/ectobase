@@ -19,6 +19,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/pkg/poollet"
 )
 
 // available is a Volume's Ready condition once it is Available.
@@ -32,8 +33,8 @@ func granted() metav1.Condition {
 }
 
 // grantedAsTarget is a VolumeAttachment's Ready condition once it is
-// published as a live migration's target: its mark that a later mode flip
-// to Active needs a Promote (see PromoteNeeded).
+// published as a live migration's target. It is not what a later Promote
+// goes by (see PromoteOnConflict): a failed pass overwrites it.
 func grantedAsTarget() metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonMigrationTarget,
 		Message: "the volume is published to the attachment as a live migration's target"}
@@ -52,14 +53,23 @@ func factsOf(va *runtimev1alpha1.VolumeAttachment) grantFacts {
 	return grantFacts{liveMigration: va.Status.LiveMigration, promotedEpoch: va.Status.PromotedEpoch}
 }
 
-// PromoteNeeded reports whether va was published as a live migration's
-// target (Ready=True/MigrationTarget) and its mode turned Active since: its
-// holder is promoted before it is published again, as an ACTIVE Publish of
-// an unpromoted target holder conflicts.
-func PromoteNeeded(va *runtimev1alpha1.VolumeAttachment) bool {
-	c := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady)
-	return va.Spec.Mode == runtimev1alpha1.GrantModeActive && c != nil && c.Status == metav1.ConditionTrue &&
-		c.Reason == runtimev1alpha1.ReasonMigrationTarget
+// PromoteOnConflict reports whether publishErr, from an ACTIVE Publish of
+// va, calls for a Promote: it is CONFLICT or MODE_CONFLICT, and va was not
+// promoted at its epoch yet. The backend answers so to the ACTIVE Publish of
+// a holder it still holds as an unpromoted MIGRATION_TARGET: a target
+// publication whose mode turned Active.
+//
+// Decision: the backend's answer, not a mark in va's status, says a holder
+// is an unpromoted target. Ready's MigrationTarget reason is overwritten by
+// any failed pass, and the status has no field for "published as a target
+// at epoch E". A conflict of any other cause gets a Promote the backend
+// refuses, as va holds no target at its epoch, and keeps its Conflict.
+// What the backend's answer can't tell is a promote that went through while
+// its promotedEpoch was never written (the volumepoollet stopped in between):
+// the next ACTIVE Publish succeeds, and promotedEpoch stays unset.
+func PromoteOnConflict(va *runtimev1alpha1.VolumeAttachment, publishErr error) bool {
+	return publishErr != nil && va.Spec.Mode == runtimev1alpha1.GrantModeActive && va.Status.PromotedEpoch < va.Spec.Epoch &&
+		poollet.Classify(publishErr) == poollet.Conflict
 }
 
 // pendingPlacement is a constrained VolumeAttachment's Ready condition while
