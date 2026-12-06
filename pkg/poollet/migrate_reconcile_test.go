@@ -1,0 +1,182 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package poollet
+
+import (
+	"context"
+	"testing"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+)
+
+// These tests drive a live migration's source and target through the
+// reconciler, against the fake host, in states the pool envtest reaches
+// only by chance.
+
+const testEndpoint = "fake://target"
+
+var (
+	updatePower     = machinev1alpha1.MachineRuntime_UpdatePower_FullMethodName
+	migrateMethod   = machinev1alpha1.MachineRuntime_Migrate_FullMethodName
+	cancelMethod    = machinev1alpha1.MachineRuntime_CancelMigration_FullMethodName
+	detachVolume    = machinev1alpha1.MachineRuntime_DetachVolume_FullMethodName
+	prepareMethod   = machinev1alpha1.MachineRuntime_PrepareMigration_FullMethodName
+	promoteMachine  = machinev1alpha1.MachineRuntime_Promote_FullMethodName
+	createMachine   = machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName
+	migrationPhases = map[fake.MigrationOutcome]machinev1alpha1.MigrationPhase{
+		fake.MigrationSucceeds:      machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED,
+		fake.MigrationFails:         machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED,
+		fake.MigrationNeverFinishes: machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING,
+	}
+)
+
+// migratingTo makes boundInstance a source asked to migrate to endpoint.
+func migratingTo(endpoint string) func(*runtimev1alpha1.MachineInstance) {
+	return func(inst *runtimev1alpha1.MachineInstance) {
+		inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint}
+	}
+}
+
+// reporting makes boundInstance show the migration report r.
+func reporting(r runtimev1alpha1.InstanceMigrationStatus) func(*runtimev1alpha1.MachineInstance) {
+	return func(inst *runtimev1alpha1.MachineInstance) { inst.Status.Migration = &r }
+}
+
+func powered(p runtimev1alpha1.Power) func(*runtimev1alpha1.MachineInstance) {
+	return func(inst *runtimev1alpha1.MachineInstance) { inst.Spec.Power = p }
+}
+
+// migrate makes the fake host's machine of boundInstance migrate to endpoint,
+// ending as outcome says.
+func (h *harness) migrate(t *testing.T, endpoint string, outcome fake.MigrationOutcome) {
+	t.Helper()
+	ref, err := MachineRef(boundInstance())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.machines.SetMigrationHook(func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome { return outcome })
+	resp, err := h.machineC.Migrate(context.Background(), &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := resp.GetMigration().GetPhase(), migrationPhases[outcome]; got != want {
+		t.Fatalf("the fake's migration is %v, want %v", got, want)
+	}
+}
+
+// cancel cancels the fake host's running migration of boundInstance.
+func (h *harness) cancel(t *testing.T) {
+	t.Helper()
+	ref, err := MachineRef(boundInstance())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.machineC.CancelMigration(context.Background(), &machinev1alpha1.CancelMigrationRequest{Ref: ref}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// power sets the fake host's machine of boundInstance to p behind the
+// reconciler's back, as the hypervisor stopping it would.
+func (h *harness) power(t *testing.T, p machinev1alpha1.Power) {
+	t.Helper()
+	ref, err := MachineRef(boundInstance())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.machineC.UpdatePower(context.Background(), &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: p}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (h *harness) reconcileOK(t *testing.T) {
+	t.Helper()
+	if _, err := h.reconcile(t); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+}
+
+// A source whose migration succeeded has handed its Machine to the target:
+// powering it on again would run a second copy (migration spec §4). Its
+// power is left alone while a migration to its target endpoint may still
+// run, and for good once one succeeded; only a migration that ended Failed
+// or Cancelled gives the instance its power back.
+func TestSourcePowerFollowsItsMigration(t *testing.T) {
+	tests := []struct {
+		name string
+		inst *runtimev1alpha1.MachineInstance
+		// setup brings the fake host's machine, stopped by its hypervisor
+		// afterwards, into the test's state.
+		setup     func(*testing.T, *harness)
+		corrected bool
+	}{
+		{
+			name:  "succeeded, the target endpoint still set",
+			inst:  boundInstance(migratingTo(testEndpoint)),
+			setup: func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationSucceeds) },
+		},
+		{
+			name:  "succeeded, the target endpoint withdrawn",
+			inst:  boundInstance(),
+			setup: func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationSucceeds) },
+		},
+		{
+			name: "succeeded as the instance reports, the machine reporting no migration",
+			inst: boundInstance(reporting(runtimev1alpha1.InstanceMigrationStatus{
+				TargetEndpoint: testEndpoint, Phase: runtimev1alpha1.InstanceMigrationSucceeded,
+			})),
+			setup: func(*testing.T, *harness) {},
+		},
+		{
+			name:  "handed off, the migration not started yet",
+			inst:  boundInstance(migratingTo(testEndpoint)),
+			setup: func(*testing.T, *harness) {},
+		},
+		{
+			name:      "failed",
+			inst:      boundInstance(migratingTo(testEndpoint)),
+			setup:     func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationFails) },
+			corrected: true,
+		},
+		{
+			name: "cancelled",
+			inst: boundInstance(migratingTo(testEndpoint)),
+			setup: func(t *testing.T, h *harness) {
+				h.migrate(t, testEndpoint, fake.MigrationNeverFinishes)
+				h.cancel(t)
+			},
+			corrected: true,
+		},
+		{
+			name: "refused, which the instance reports Failed",
+			inst: boundInstance(migratingTo(testEndpoint), reporting(runtimev1alpha1.InstanceMigrationStatus{
+				TargetEndpoint: testEndpoint, Phase: runtimev1alpha1.InstanceMigrationFailed, Message: "refused",
+			})),
+			setup:     func(*testing.T, *harness) {},
+			corrected: true,
+		},
+		{
+			name:      "no migration",
+			inst:      boundInstance(),
+			setup:     func(*testing.T, *harness) {},
+			corrected: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, tt.inst, boundGrant())
+			h.acquire(t)
+			tt.setup(t, h)
+			h.power(t, machinev1alpha1.Power_POWER_OFF)
+
+			h.reconcileOK(t)
+			h.reconcileOK(t)
+			if got := h.calls.count(updatePower); (got > 0) != tt.corrected {
+				t.Errorf("%d UpdatePower calls, want power corrected=%v", got, tt.corrected)
+			}
+		})
+	}
+}

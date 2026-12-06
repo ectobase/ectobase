@@ -205,6 +205,46 @@ func MigrationOf(m *machinev1alpha1.MigrationStatus) *runtimev1alpha1.InstanceMi
 	return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: m.GetTargetEndpoint(), Phase: phase, Message: m.GetMessage()}
 }
 
+// MigrationHolds reports whether a live migration holds inst's machine, as
+// the host reports it in machine, as it is: the poollet then neither
+// corrects its power nor hot-unplugs a volume from it. It holds:
+//   - while the machine reports a migration Running, whatever the
+//     instance's target endpoint
+//   - for good once the machine, or the instance's report, shows a migration
+//     Succeeded, even after the target endpoint is withdrawn: the Machine
+//     runs on the target, and powering the source on again would run a
+//     second copy. Only the prune of the source's epoch ends it.
+//   - while the instance has a target endpoint, until the migration to it
+//     ended Failed or Cancelled, as the machine reports it, or as the
+//     instance reports it when the machine reports no migration to it (a
+//     refused Migrate)
+//
+// Only the node tier's manager stands between a migrated-away source and its
+// power: the host never learns of the promotion elsewhere (ERI spec §7.3).
+func MigrationHolds(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) bool {
+	mig, report := machine.GetMigration(), inst.Status.Migration
+	switch mig.GetPhase() {
+	case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING, machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED:
+		return true
+	}
+	if report != nil && report.Phase == runtimev1alpha1.InstanceMigrationSucceeded {
+		return true
+	}
+	endpoint := TargetEndpoint(inst)
+	if endpoint == "" {
+		return false
+	}
+	if mig.GetTargetEndpoint() == endpoint {
+		return !ended(MigrationOf(mig))
+	}
+	return report == nil || report.TargetEndpoint != endpoint || !ended(report)
+}
+
+// ended reports whether the migration report r ended Failed or Cancelled.
+func ended(r *runtimev1alpha1.InstanceMigrationStatus) bool {
+	return r != nil && (r.Phase == runtimev1alpha1.InstanceMigrationFailed || r.Phase == runtimev1alpha1.InstanceMigrationCancelled)
+}
+
 // migrateSource drives the source side of a live migration of inst, whose
 // machine, as realize observed it, is machine (migration spec §4):
 //   - a target endpoint the machine does not migrate to yet: Migrate, which

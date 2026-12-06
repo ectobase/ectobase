@@ -152,7 +152,8 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 // power. Every call is idempotent, so a reconcile after a partial failure
 // simply repeats the sequence. A MigrationTarget instance is acquired in
 // MIGRATION_TARGET mode (see InstanceGrantMode), and its power is not
-// corrected.
+// corrected; nor is a source's while its migration holds it (see
+// MigrationHolds).
 func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) (*machinev1alpha1.Machine, error) {
 	ref, err := MachineRef(inst)
 	if err != nil {
@@ -212,8 +213,9 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		return nil, fmt.Errorf("creating machine: %w", err)
 	}
 	machine := created.GetMachine()
-	// A migration target's power follows its promotion.
-	if want := Power(inst.Spec.Power); inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget && machine.GetPower() != want {
+	// A migration target's power follows its promotion, and a source's is
+	// held by its migration (see MigrationHolds).
+	if want := Power(inst.Spec.Power); inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget && !MigrationHolds(inst, machine) && machine.GetPower() != want {
 		updated, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.UpdatePower, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: want})
 		if err != nil {
 			return nil, fmt.Errorf("updating power: %w", err)

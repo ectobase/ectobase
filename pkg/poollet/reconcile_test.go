@@ -95,6 +95,8 @@ type harness struct {
 	network  *fake.NetworkNode
 	machineC machinev1alpha1.MachineRuntimeClient
 	networkC networknodev1alpha1.NetworkNodeClient
+	// calls counts the reconciler's ERI calls.
+	calls *methodLog
 
 	mu       sync.Mutex
 	applyErr func(obj runtime.ApplyConfiguration) error
@@ -146,8 +148,10 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		}).Build()
 	eps := &endpoints{}
 	eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP})
-	h.machineC = machinev1alpha1.NewMachineRuntimeClient(fake.Serve(t, h.machines.Register))
-	h.networkC = networknodev1alpha1.NewNetworkNodeClient(fake.Serve(t, h.network.Register))
+	machines, network := fake.Serve(t, h.machines.Register), fake.Serve(t, h.network.Register)
+	h.machineC = machinev1alpha1.NewMachineRuntimeClient(machines)
+	h.networkC = networknodev1alpha1.NewNetworkNodeClient(network)
+	h.calls = &methodLog{}
 	h.r = &instanceReconciler{
 		Client:      c,
 		reader:      c,
@@ -155,10 +159,59 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		resync:      DefaultResyncInterval,
 		callTimeout: DefaultCallTimeout,
 		eps:         eps,
-		machines:    h.machineC,
-		network:     h.networkC,
+		machines:    machinev1alpha1.NewMachineRuntimeClient(&countingConn{ClientConnInterface: machines, log: h.calls}),
+		network:     networknodev1alpha1.NewNetworkNodeClient(&countingConn{ClientConnInterface: network, log: h.calls}),
 	}
 	return h
+}
+
+// methodLog counts the ERI calls the reconciler makes, by full method name,
+// and fails the methods it has a fault for. The harness's own setup calls,
+// through machineC and networkC, are not counted.
+type methodLog struct {
+	mu     sync.Mutex
+	counts map[string]int
+	faults map[string]error
+}
+
+func (l *methodLog) count(method string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.counts[method]
+}
+
+// failWith makes every later call to method fail with err; nil lets the
+// calls through again.
+func (l *methodLog) failWith(method string, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.faults == nil {
+		l.faults = map[string]error{}
+	}
+	l.faults[method] = err
+}
+
+func (l *methodLog) called(method string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.counts == nil {
+		l.counts = map[string]int{}
+	}
+	l.counts[method]++
+	return l.faults[method]
+}
+
+// countingConn records every call on its methodLog.
+type countingConn struct {
+	grpc.ClientConnInterface
+	log *methodLog
+}
+
+func (c *countingConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	if err := c.log.called(method); err != nil {
+		return err
+	}
+	return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
 }
 
 // apiserver makes the reconciler's uncached reads see objs, while its cache

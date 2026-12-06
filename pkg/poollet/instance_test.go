@@ -913,6 +913,34 @@ var _ = Describe("instance reconciler", func() {
 			WithTimeout(3*time.Second).Should(Equal(1), "a migration to the endpoint is not started again")
 	})
 
+	It("never powers a source on again once its migration succeeded, its target endpoint set or withdrawn", func() {
+		h := newFakeHost()
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+		setTargetEndpoint("web", "fake://target")
+		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationSucceeded)
+
+		By("stopping the source behind the poollet's back, as its hypervisor does once the Machine moved")
+		_, err := h.rawMachines.UpdatePower(ctx, &machinev1alpha1.UpdatePowerRequest{
+			Ref:   &machinev1alpha1.MachineRef{Id: "ci-web", MachineId: "m-web", Epoch: 1},
+			Power: machinev1alpha1.Power_POWER_OFF,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		stopped := func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			g.Expect(inst.Status.State).To(Equal(runtimev1alpha1.InstanceStateStopped))
+			g.Expect(h.calls.count(machinev1alpha1.MachineRuntime_UpdatePower_FullMethodName)).To(BeZero(), "a second copy of the Machine would run")
+		}
+		Eventually(stopped).Should(Succeed())
+		Consistently(stopped).WithTimeout(3 * time.Second).Should(Succeed())
+
+		By("withdrawing the target endpoint, which leaves the source to its prune")
+		setTargetEndpoint("web", "")
+		Consistently(stopped).WithTimeout(3 * time.Second).Should(Succeed())
+	})
+
 	It("reports a failed migration, and does not start it again", func() {
 		h := newFakeHost(hooked(fake.MigrationFails))
 		h.start()
