@@ -440,7 +440,9 @@ func TestValidateMachineUpdateStartsAnAttemptPastBurnedEpochs(t *testing.T) {
 			Mode: MigrationModeLive, Trigger: MigrationTriggerManual,
 		}
 	}
-	ended := func(last int64) *MachineMigrationStatus { return &MachineMigrationStatus{LastAttemptEpoch: last, SourceEpoch: 2} }
+	ended := func(last int64) *MachineMigrationStatus {
+		return &MachineMigrationStatus{LastAttemptEpoch: last, SourceEpoch: 2}
+	}
 	tests := []struct {
 		name     string
 		old, new *MachineMigrationStatus
