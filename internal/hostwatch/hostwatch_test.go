@@ -350,6 +350,30 @@ var _ = Describe("hostwatch", func() {
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 
+	It("keeps the foregroundDeletion of a copy deleted in the foreground when it releases a deleted Host's copies", func() {
+		h := newHost("p")
+		renew(h, 0, 40)
+		inst := newCopy("web.e1", h)
+		Expect(pool.Delete(ctx, inst, client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
+		DeferCleanup(func() {
+			// No garbage collector runs here to remove foregroundDeletion.
+			live := &runtimev1alpha1.MachineInstance{}
+			if err := pool.Get(ctx, key(inst.Name), live); err == nil {
+				patch := client.MergeFrom(live.DeepCopy())
+				live.Finalizers = nil
+				Expect(client.IgnoreNotFound(pool.Patch(ctx, live, patch))).To(Succeed())
+			}
+		})
+		Expect(finalizersOf(Default, inst)).To(ConsistOf(runtimev1alpha1.FinalizerPoollet, metav1.FinalizerDeleteDependents))
+
+		By("deleting the Host")
+		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key(inst.Name), &runtimev1alpha1.MachineInstance{})).To(Succeed(), "the foreground deletion ended before the garbage collector ran")
+			g.Expect(finalizersOf(g, inst)).To(ConsistOf(metav1.FinalizerDeleteDependents))
+		}).Should(Succeed())
+	})
+
 	It("asks again for the recovery of a copy whose generation moved on", func() {
 		h := newHost("k")
 		inst := newCopy("web.e1", h)

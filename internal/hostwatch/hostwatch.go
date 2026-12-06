@@ -23,7 +23,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -35,9 +34,9 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/liveness"
-	"github.com/ectobase/ectobase/pkg/poollet"
 )
 
 // FieldManager is the server-side-apply field manager of the hostwatch: it
@@ -210,26 +209,15 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
 }
 
 // dropPoolletHold drops the poollet's finalizer from obj, standing in for
-// the poollet: an apply under the poollet's field manager that carries only
-// obj's UID. The finalizer is the only field the poollet applies on the
-// object itself, so nothing else changes. An object gone is done.
+// the poollet (see applyutil.DropFinalizer): only that entry goes, whichever
+// field manager put it there, so another party's finalizer, and the
+// foregroundDeletion or orphan finalizer of the copy's deletion, stay. An
+// object gone is done.
 func (r *Reconciler) dropPoolletHold(ctx context.Context, obj client.Object) error {
 	if !controllerutil.ContainsFinalizer(obj, runtimev1alpha1.FinalizerPoollet) {
 		return nil
 	}
-	var apply runtime.ApplyConfiguration
-	switch o := obj.(type) {
-	case *runtimev1alpha1.MachineInstance:
-		apply = runtimeac.MachineInstance(o.Name, o.Namespace).WithUID(o.UID)
-	case *runtimev1alpha1.NetworkAttachment:
-		apply = runtimeac.NetworkAttachment(o.Name, o.Namespace).WithUID(o.UID)
-	case *runtimev1alpha1.VolumeAttachment:
-		apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID)
-	default:
-		return fmt.Errorf("the poollet holds no %T", obj)
-	}
-	if err := r.Apply(ctx, apply, client.FieldOwner(poollet.FieldManager), client.ForceOwnership); err != nil &&
-		!apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+	if err := applyutil.DropFinalizer(ctx, r.Client, r.reader(), obj, runtimev1alpha1.FinalizerPoollet); err != nil {
 		return fmt.Errorf("releasing the poollet's hold on %s: %w", obj.GetName(), err)
 	}
 	return nil
