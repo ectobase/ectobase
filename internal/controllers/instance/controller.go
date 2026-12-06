@@ -118,14 +118,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil || stop != nil {
 		return orZero(stop), err
 	}
+	// A live target that cannot be expanded (its name held by an earlier
+	// incarnation, an error) holds back nothing of the current epoch: its
+	// pruning and its status projection go on, and the target's outcome ends
+	// the pass.
+	var targetStop *ctrl.Result
+	var targetErr error
 	if target := LiveTarget(m); target > 0 {
 		var source *runtimev1alpha1.MachineInstance
 		if found {
 			source = existing
 		}
-		if stop, err := r.expandTarget(ctx, m, target, source); err != nil || stop != nil {
-			return orZero(stop), err
-		}
+		targetStop, targetErr = r.expandTarget(ctx, m, target, source)
 	}
 
 	// The current epoch is applied: what the lifecycle controller advanced
@@ -144,6 +148,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if res, err := r.applyStatus(ctx, ProjectStatus(m, current, VolumesReady(volumes.issues), metav1.Now())); err != nil || res.RequeueAfter > 0 {
 		return res, err
+	}
+	if targetErr != nil || targetStop != nil {
+		return orZero(targetStop), targetErr
 	}
 
 	if volumes.foreign {
@@ -328,7 +335,10 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 
 // instanceBelow returns m's instance of the highest epoch below epoch, as
 // reader shows it, or nil: the instance of epoch-1 when it is m's, else the
-// highest one listed. Epochs a migration attempt burned leave gaps.
+// highest one listed. Epochs a migration attempt burned leave gaps. An
+// instance being deleted is taken only when no other is left: a rolled-back
+// target, still terminating while its pool releases it, is no epoch the
+// Machine ran at, and its pool is not the one to prefer.
 func instanceBelow(ctx context.Context, reader client.Reader, m *computev1alpha1.Machine, epoch int64) (*runtimev1alpha1.MachineInstance, error) {
 	if epoch <= 1 {
 		return nil, nil
@@ -338,20 +348,31 @@ func instanceBelow(ctx context.Context, reader client.Reader, m *computev1alpha1
 	if err != nil {
 		return nil, fmt.Errorf("reading the instance of epoch %d: %w", epoch-1, err)
 	}
-	if ok && ownedBy(prev, m.UID) {
+	if ok && ownedBy(prev, m.UID) && prev.DeletionTimestamp.IsZero() {
 		return prev, nil
 	}
 	list := &runtimev1alpha1.MachineInstanceList{}
 	if err := reader.List(ctx, list, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
 		return nil, fmt.Errorf("listing the instances below epoch %d: %w", epoch, err)
 	}
-	var best *runtimev1alpha1.MachineInstance
+	var best, terminating *runtimev1alpha1.MachineInstance
 	for i := range list.Items {
 		it := &list.Items[i]
-		if !ownedBy(it, m.UID) || it.Spec.Epoch >= epoch || (best != nil && best.Spec.Epoch >= it.Spec.Epoch) {
+		if !ownedBy(it, m.UID) || it.Spec.Epoch >= epoch {
 			continue
 		}
-		best = it
+		if !it.DeletionTimestamp.IsZero() {
+			if terminating == nil || terminating.Spec.Epoch < it.Spec.Epoch {
+				terminating = it
+			}
+			continue
+		}
+		if best == nil || best.Spec.Epoch < it.Spec.Epoch {
+			best = it
+		}
+	}
+	if best == nil {
+		return terminating, nil
 	}
 	return best, nil
 }
@@ -584,15 +605,16 @@ func (r *Reconciler) previousPool(ctx context.Context, m *computev1alpha1.Machin
 // pruneEpochs deletes m's instances and grants of other epochs than epoch,
 // each guarded by its UID (migration spec §3.7.6, §3.8):
 //   - below epoch, what the lifecycle controller advanced the Machine past,
-//     once no migration is in progress: a live migration's source stays
-//     until the Machine runs at its target, an offline one's until its new
-//     epoch runs, which keeps that new epoch off the source's host
-//   - above epoch, every epoch but the live target LiveTarget keeps: a
-//     rolled-back target, or an epoch an attempt burned
+//     unless a migration keeps them (see KeepsOlderEpochs): a live
+//     migration's source stays until the Machine runs at its target, an
+//     offline one's only until the advance
+//   - above epoch, every epoch an attempt the read shows took (see burned)
+//     but the live target LiveTarget keeps: a rolled-back target, or an
+//     epoch an attempt burned
 //
 // Grants stay held by their finalizers until each holder let go.
 func (r *Reconciler) pruneEpochs(ctx context.Context, m *computev1alpha1.Machine, epoch int64) error {
-	keepOlder, target := computev1alpha1.MigrationActive(m.Status.Migration), LiveTarget(m)
+	keepOlder, target := KeepsOlderEpochs(m), LiveTarget(m)
 	ofMachine := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}
 	var objs []client.Object
 	nets := &runtimev1alpha1.NetworkAttachmentList{}
@@ -621,7 +643,7 @@ func (r *Reconciler) pruneEpochs(ctx context.Context, m *computev1alpha1.Machine
 		if !ok || !obj.GetDeletionTimestamp().IsZero() {
 			continue
 		}
-		if stale := (e < epoch && !keepOlder) || (e > epoch && e != target); !stale {
+		if stale := (e < epoch && !keepOlder) || (e > epoch && e != target && burned(m, e)); !stale {
 			continue
 		}
 		uid := obj.GetUID()
@@ -636,4 +658,14 @@ func (r *Reconciler) pruneEpochs(ctx context.Context, m *computev1alpha1.Machine
 func epochLabel(obj client.Object) (int64, bool) {
 	e, err := strconv.ParseInt(obj.GetLabels()[runtimev1alpha1.LabelEpoch], 10, 64)
 	return e, err == nil
+}
+
+// burned reports whether epoch e, above m's, was taken by a migration attempt
+// m's status shows: at most its lastAttemptEpoch. Only those are the pass's
+// to prune: a Machine read from before an attempt started (a cache behind
+// the apiserver) shows none, and must not take its live target for a stale
+// epoch.
+func burned(m *computev1alpha1.Machine, e int64) bool {
+	st := m.Status.Migration
+	return st != nil && e <= st.LastAttemptEpoch
 }

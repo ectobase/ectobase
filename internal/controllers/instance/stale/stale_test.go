@@ -20,6 +20,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
@@ -290,6 +291,50 @@ var _ = Describe("instance controller under a stale cache", func() {
 		va, err := getGrant("web.e1.root")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(va.Spec.Epoch).To(Equal(int64(1)))
+	})
+
+	It("keeps a live target that a Machine read from before its attempt does not show", func() {
+		newVolume("data")
+		m := newMachine("web", "data", "eth0")
+		settle("web")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+		before := m.DeepCopy()
+
+		By("starting a live attempt to epoch 2 from a source of group g1, and expanding its target")
+		src := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), src)).To(Succeed())
+		report := runtimeac.MachineInstance(src.Name, ns.Name).WithUID(src.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			WithHost("host-1").WithState(runtimev1alpha1.InstanceStateRunning).
+			WithHostCapabilities(runtimev1alpha1.HostCapabilityLiveMigration).WithHostMigrationGroup("g1"))
+		Expect(k8sClient.Status().Apply(ctx, report, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
+		attempt := computeac.Machine("web", ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithMigration(
+			computeac.MachineMigrationStatus().WithTargetEpoch(2).WithLastAttemptEpoch(2).WithSourceEpoch(1).
+				WithPhase(computev1alpha1.MigrationPhaseMigrating).WithMode(computev1alpha1.MigrationModeLive).
+				WithTrigger(computev1alpha1.MigrationTriggerManual)))
+		Expect(k8sClient.Status().Apply(ctx, attempt, client.FieldOwner(lifecycle.MigrationFieldManager), client.ForceOwnership)).To(Succeed())
+		settle("web")
+		target := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e2"), target)).To(Succeed())
+		Expect(target.Spec.Role).To(Equal(runtimev1alpha1.RoleMigrationTarget))
+
+		By("a pass that reads the Machine as it was before the attempt")
+		reader := newStaleClient(k8sClient)
+		reader.Freeze(before)
+		_, err := reconcile(&instance.Reconciler{Client: reader, APIReader: k8sClient}, "web")
+		Expect(err).NotTo(HaveOccurred())
+
+		got := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e2"), got)).To(Succeed())
+		Expect(got.UID).To(Equal(target.UID))
+		Expect(got.DeletionTimestamp).To(BeNil(), "an epoch above no attempt the read shows is not the read's to prune")
+		for _, name := range []string{"web.e2.root"} {
+			va, err := getGrant(name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(va.DeletionTimestamp).To(BeNil(), name)
+		}
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.e2.eth0"), na)).To(Succeed())
+		Expect(na.DeletionTimestamp).To(BeNil())
 	})
 })
 

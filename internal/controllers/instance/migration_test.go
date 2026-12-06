@@ -65,6 +65,33 @@ func TestOfflinePowerOff(t *testing.T) {
 	}
 }
 
+// TestKeepsOlderEpochs pins that an offline attempt keeps its source only
+// until its advance: kept bound, the source would keep the new epoch off the
+// only host with room for good, a Machine stopped and fenced with nothing to
+// time it out.
+func TestKeepsOlderEpochs(t *testing.T) {
+	m := testMachine()
+	m.Status.Epoch = 2
+	for _, tt := range []struct {
+		name string
+		st   *computev1alpha1.MachineMigrationStatus
+		want bool
+	}{
+		{name: "no migration"},
+		{name: "ended", st: &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 2}},
+		{name: "live, migrating", st: attempt(computev1alpha1.MigrationModeLive, computev1alpha1.MigrationPhaseMigrating, 3), want: true},
+		{name: "live, advanced", st: attempt(computev1alpha1.MigrationModeLive, computev1alpha1.MigrationPhaseSwitchingOver, 2), want: true},
+		{name: "offline, stopping", st: attempt(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhaseStopping, 3), want: true},
+		{name: "offline, fenced, not advanced", st: attempt(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhaseSwitchingOver, 3), want: true},
+		{name: "offline, advanced", st: attempt(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhaseSwitchingOver, 2)},
+	} {
+		m.Status.Migration = tt.st
+		if got := KeepsOlderEpochs(m); got != tt.want {
+			t.Errorf("%s: %v", tt.name, got)
+		}
+	}
+}
+
 func TestExpandInstanceWithOptions(t *testing.T) {
 	class := testClass()
 	class.Migration = &runtimev1alpha1.InstanceClassMigration{}

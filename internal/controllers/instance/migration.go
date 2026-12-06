@@ -25,6 +25,24 @@ func LiveTarget(m *computev1alpha1.Machine) int64 {
 	}
 }
 
+// KeepsOlderEpochs reports whether m's epochs below its current one are kept
+// rather than pruned (migration spec §3.7.6, §3a.5): while a live attempt is
+// in progress, its source stays until the Machine runs at the target; an
+// offline attempt keeps its source only until the advance. After it, the
+// Fence has cut the source off and no rollback follows, so nothing needs
+// it; kept bound, it would keep the new epoch off its host, the only one
+// that may have room, with nothing to time the attempt out. Pruned, it frees
+// that host once released, so at worst the Machine comes back on it.
+// Recovery keeps nothing: without an attempt in progress, older epochs go at
+// once.
+func KeepsOlderEpochs(m *computev1alpha1.Machine) bool {
+	st := m.Status.Migration
+	if !computev1alpha1.MigrationActive(st) {
+		return false
+	}
+	return st.Mode != computev1alpha1.MigrationModeOffline || st.TargetEpoch > m.Status.Epoch
+}
+
 // OfflinePowerOff reports whether m's current epoch is powered off by an
 // offline migration (migration spec §3a.2): an Offline attempt in progress
 // that has not advanced and is not rolling back. The Machine's own

@@ -5,12 +5,15 @@ package instance_test
 
 import (
 	"context"
+	"encoding/json"
+	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -18,6 +21,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -85,6 +89,17 @@ var _ = Describe("instance controller and migration", func() {
 			WithHostCapabilities(runtimev1alpha1.HostCapabilityLiveMigration).WithHostMigrationGroup("g1"))
 		Expect(k8sClient.Status().Apply(ctx, report, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
 	}
+	// fence creates the Fence of m's epoch, reason Migration, as the
+	// lifecycle controller derives it.
+	fence := func(m *computev1alpha1.Machine, epoch int64) {
+		got := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		nets := &runtimev1alpha1.NetworkAttachmentList{}
+		Expect(k8sClient.List(ctx, nets, client.InNamespace(ns.Name), client.MatchingLabels{
+			runtimev1alpha1.LabelMachineUID: string(m.UID), runtimev1alpha1.LabelEpoch: strconv.FormatInt(epoch, 10),
+		})).To(Succeed())
+		Expect(k8sClient.Create(ctx, lifecycle.FenceFor(got, epoch, runtimev1alpha1.FenceReasonMigration, nets.Items, nil))).To(Succeed())
+	}
 	gone := func(obj client.Object, name string) {
 		Eventually(k8sClient.Get).WithArguments(ctx, key(name), obj).Should(Satisfy(apierrors.IsNotFound), name)
 	}
@@ -133,6 +148,17 @@ var _ = Describe("instance controller and migration", func() {
 			g.Expect(va.Spec.Mode).To(Equal(runtimev1alpha1.GrantModeMigrationTarget))
 			g.Expect(va.Spec.Epoch).To(BeNumerically(">", source.Spec.Epoch), "above the source's volume epoch: a dual hold")
 		}).Should(Succeed())
+		targetVA := &runtimev1alpha1.VolumeAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.e2.data"), targetVA)).To(Succeed())
+		Consistently(func(g Gomega) {
+			inst, va := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("web.e2"), inst)).To(Succeed())
+			g.Expect(inst.UID).To(Equal(target.UID), "the live target is kept, never pruned and expanded anew")
+			g.Expect(inst.DeletionTimestamp).To(BeNil())
+			g.Expect(k8sClient.Get(ctx, key("web.e2.data"), va)).To(Succeed())
+			g.Expect(va.UID).To(Equal(targetVA.UID))
+			g.Expect(va.Spec.Epoch).To(Equal(targetVA.Spec.Epoch), "its volume epoch is taken once")
+		}).WithTimeout(2 * time.Second).Should(Succeed())
 
 		By("switching over: the phase, then the epoch")
 		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhaseSwitchingOver, target: 2})
@@ -191,7 +217,12 @@ var _ = Describe("instance controller and migration", func() {
 		}
 		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseStopping, target: 2})
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOff))
-		Expect(m.Spec.Power).To(BeEmpty(), "the Machine's own power is untouched")
+		got := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		Expect(got.Spec.Power).To(BeEmpty(), "the Machine's own power is untouched")
+		for _, mf := range got.ManagedFields {
+			Expect(ownsSpecPower(mf)).To(BeFalse(), "no manager owns the Machine's spec.power: %s", mf.Manager)
+		}
 
 		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseRollingBack, target: 2})
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOn))
@@ -201,7 +232,17 @@ var _ = Describe("instance controller and migration", func() {
 		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseStopping, target: 3, pool: "pool-b", host: "host-9"})
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOff))
 		Expect(k8sClient.Delete(ctx, inherited)).To(Succeed())
+		keptOff := func(g Gomega) {
+			g.Expect(power(g, "web.e1")).To(Equal(runtimev1alpha1.PowerOff))
+		}
+
+		By("fencing the source: it stays, and stays Off")
+		fence(m, 1)
+		Consistently(keptOff).WithTimeout(2*time.Second).Should(Succeed(), "fenced")
 		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseSwitchingOver, target: 3, pool: "pool-b", host: "host-9"})
+		Consistently(keptOff).WithTimeout(2*time.Second).Should(Succeed(), "switching over, not advanced: the source is kept until the advance")
+
+		By("advancing: the source goes, Off until it is gone")
 		advanceTo(m, 3)
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
@@ -213,5 +254,133 @@ var _ = Describe("instance controller and migration", func() {
 			g.Expect(inst.Spec.TargetHostRef.Name).To(Equal("host-9"))
 		}).Should(Succeed())
 		Expect(k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound), "the burned epoch was never expanded")
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			err := k8sClient.Get(ctx, key("web.e1"), inst)
+			if err == nil {
+				g.Expect(inst.Spec.Power).To(Equal(runtimev1alpha1.PowerOff), "Off until it is gone")
+			}
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(),
+				"pruned at once, though the attempt has not ended: its host becomes eligible for the new epoch once released")
+		}).Should(Succeed())
+		gone(&runtimev1alpha1.NetworkAttachment{}, "web.e1.eth0")
+		gone(&runtimev1alpha1.VolumeAttachment{}, "web.e1.data")
+	})
+
+	It("grants nothing more at a fenced epoch while a live target exists", func() {
+		m := newMachine("small")
+		placeSource()
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhaseMigrating, target: 2})
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
+
+		fence(m, 1)
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			got.Spec.Interfaces = append(got.Spec.Interfaces, computev1alpha1.MachineInterface{
+				Name: "eth1", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"},
+			})
+			g.Expect(k8sClient.Update(ctx, got)).To(Succeed())
+		}).Should(Succeed())
+		Consistently(k8sClient.Get).WithArguments(ctx, key("web.e1.eth1"), &runtimev1alpha1.NetworkAttachment{}).WithTimeout(2*time.Second).
+			Should(Satisfy(apierrors.IsNotFound), "a grant made after the Fence was derived would not be cut off by it")
+	})
+
+	It("takes the pool to prefer from the source, not from a rolled-back target still terminating", func() {
+		m := newMachine("small")
+		placeSource()
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhasePreparing, target: 2})
+		failed := &runtimev1alpha1.MachineInstance{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), failed).Should(Succeed())
+		held := runtimeac.MachineInstance(failed.Name, ns.Name).WithUID(failed.UID).WithFinalizers(runtimev1alpha1.FinalizerBroker).
+			WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName("pool-b")))
+		Expect(k8sClient.Apply(ctx, held, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
+		DeferCleanup(func() {
+			release := runtimeac.MachineInstance(failed.Name, ns.Name).WithUID(failed.UID)
+			Expect(client.IgnoreNotFound(k8sClient.Apply(ctx, release, client.FieldOwner("test-broker"), client.ForceOwnership))).To(Succeed())
+		})
+
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhaseRollingBack, target: 2})
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("web.e2"), failed)).To(Succeed())
+			g.Expect(failed.DeletionTimestamp).NotTo(BeNil())
+		}).Should(Succeed())
+		migrate(m, attempt{target: 2})
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseSwitchingOver, target: 3})
+		advanceTo(m, 3)
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(k8sClient.Get(ctx, key("web.e3"), inst)).To(Succeed())
+			g.Expect(inst.Spec.PreviousPoolRef).NotTo(BeNil())
+			g.Expect(inst.Spec.PreviousPoolRef.Name).To(Equal("pool-a"), "the source's pool, not the failed target's")
+		}).Should(Succeed())
+	})
+
+	It("copies the class's migration modes into the instance", func() {
+		for name, mig := range map[string]*computev1alpha1.MachineClassMigration{
+			"offline-only": {Modes: []computev1alpha1.MigrationMode{computev1alpha1.MigrationModeOffline}},
+			"never":        {},
+		} {
+			class := &computev1alpha1.MachineClass{
+				ObjectMeta: metav1.ObjectMeta{Name: ns.Name + "-" + name},
+				Spec: computev1alpha1.MachineClassSpec{
+					Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+					Migration: mig,
+				},
+			}
+			Expect(k8sClient.Create(ctx, class)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, ctx, class)
+			Expect(k8sClient.Create(ctx, &computev1alpha1.Machine{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+				Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: class.Name}},
+			})).To(Succeed())
+		}
+		m := newMachine("small")
+		Eventually(func(g Gomega) {
+			only, never, plain := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.MachineInstance{}
+			g.Expect(k8sClient.Get(ctx, key("offline-only.e1"), only)).To(Succeed())
+			g.Expect(only.Spec.Class.Migration).To(Equal(&runtimev1alpha1.InstanceClassMigration{Modes: []runtimev1alpha1.MigrationMode{runtimev1alpha1.MigrationModeOffline}}))
+			g.Expect(k8sClient.Get(ctx, key("never.e1"), never)).To(Succeed())
+			g.Expect(never.Spec.Class.Migration).NotTo(BeNil(), "a class that never migrates keeps its stanza")
+			g.Expect(never.Spec.Class.Migration.Modes).To(BeEmpty())
+			g.Expect(k8sClient.Get(ctx, key(m.Name+".e1"), plain)).To(Succeed())
+			g.Expect(plain.Spec.Class.Migration).To(BeNil(), "no stanza: Live and Offline")
+		}).Should(Succeed())
+	})
+
+	It("projects the current epoch and prunes while the live target cannot be expanded", func() {
+		m := newMachine("small")
+		Expect(k8sClient.Create(ctx, &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2", Labels: map[string]string{
+				runtimev1alpha1.LabelMachineUID: "an-earlier-web", runtimev1alpha1.LabelMachine: "web",
+			}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: types.UID("an-earlier-web")},
+				Epoch:      2,
+				Role:       runtimev1alpha1.RoleActive,
+				Power:      runtimev1alpha1.PowerOn,
+				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
+			},
+		})).To(Succeed())
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhasePreparing, target: 2})
+		placeSource()
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.Host).To(Equal("host-1"), "the source's status is projected though the target's name is held")
+		}).Should(Succeed())
 	})
 })
+
+// ownsSpecPower reports whether mf owns a Machine's spec.power.
+func ownsSpecPower(mf metav1.ManagedFieldsEntry) bool {
+	if mf.FieldsV1 == nil {
+		return false
+	}
+	var fields map[string]map[string]any
+	if err := json.Unmarshal(mf.FieldsV1.GetRawBytes(), &fields); err != nil {
+		return false
+	}
+	_, ok := fields["f:spec"]["f:power"]
+	return ok
+}
