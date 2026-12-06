@@ -299,3 +299,27 @@ var _ = Describe("grant reconciler", func() {
 		Expect(b.volumes.VolumeIDs()).To(BeEmpty())
 	})
 })
+
+var _ = Describe("grant reconciler's liveMigration", func() {
+	It("carries a change of its Volume's class to a grant that does not resync", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start(func(o *volumepoollet.Options) { o.ResyncInterval = time.Hour })
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+		va := newGrant(vol, "web.e1.root", 1, true)
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, va).Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(va.Status.LiveMigration).To(BeFalse())
+		}).Should(Succeed())
+
+		By("letting the class hold its Volumes from two hosts")
+		class := &storagev1alpha1.VolumeClass{}
+		Expect(central.Get(ctx, client.ObjectKey{Name: b.class}, class)).To(Succeed())
+		class.Spec.LiveMigration = true
+		Expect(central.Update(ctx, class)).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed())
+			g.Expect(va.Status.LiveMigration).To(BeTrue())
+		}).WithTimeout(10 * time.Second).Should(Succeed())
+	})
+})

@@ -102,7 +102,8 @@ func (c *countingConn) count(method string) int {
 // backend. Applies never reach the fake client: they are recorded, and
 // applyErr decides each apply's answer. A finalizer drop (a JSON patch, see
 // applyutil.DropFinalizer) is taken as an apply of no finalizer to its
-// object, and is answered and recorded as one.
+// object, and is answered and recorded as one. getErr, when set, decides
+// each Get's answer before the fake client gives one.
 type harness struct {
 	volumes *volumeReconciler
 	grants  *grantReconciler
@@ -111,6 +112,7 @@ type harness struct {
 
 	mu       sync.Mutex
 	applyErr func(obj runtime.ApplyConfiguration) error
+	getErr   func(obj client.Object) error
 	applied  []runtime.ApplyConfiguration
 }
 
@@ -142,6 +144,17 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
 		WithStatusSubresource(&storagev1alpha1.Volume{}, &runtimev1alpha1.VolumeAttachment{}).
 		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				h.mu.Lock()
+				getErr := h.getErr
+				h.mu.Unlock()
+				if getErr != nil {
+					if err := getErr(obj); err != nil {
+						return err
+					}
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
 			Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
 				return apply(obj)
 			},

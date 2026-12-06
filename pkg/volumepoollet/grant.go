@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -94,8 +95,18 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if HeldGrant(va) {
 		return ctrl.Result{}, nil
 	}
-	facts := grantFacts{liveMigration: r.liveMigration(ctx, vol), promotedEpoch: va.Status.PromotedEpoch}
+	live, classErr := r.liveMigration(ctx, va, vol)
+	result, err := r.grant(ctx, va, grantFacts{liveMigration: live, promotedEpoch: va.Status.PromotedEpoch})
+	if err == nil && classErr != nil {
+		// The pass kept the liveMigration va shows: read the class again.
+		return ctrl.Result{}, classErr
+	}
+	return result, err
+}
 
+// grant constrains or publishes va, a grant not held of an Available
+// Volume, and writes facts with what it finds (see Reconcile).
+func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, facts grantFacts) (ctrl.Result, error) {
 	if va.Spec.PoolRef == nil {
 		// Constrain, without overwriting a later phase.
 		phase := runtimev1alpha1.GrantPhaseConstrained
@@ -141,9 +152,6 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, runtimev1alpha1.GrantPhaseReady, grantContext, ready, facts)
 }
 
-// liveMigration reports whether vol's VolumeClass lets a live migration hold
-// its Volumes from two hosts at once; a class the cache does not show does
-// not.
 // promote answers the CONFLICT an ACTIVE Publish of va got (see
 // PromoteOnConflict): a target publication whose mode turned Active is
 // promoted (migration spec §3.7.4), its promote recorded in facts, and then
@@ -170,12 +178,18 @@ func (r *grantReconciler) promote(ctx context.Context, va *runtimev1alpha1.Volum
 	return published, nil
 }
 
-func (r *grantReconciler) liveMigration(ctx context.Context, vol *storagev1alpha1.Volume) bool {
+// liveMigration reports whether vol's VolumeClass lets a live migration hold
+// its Volumes from two hosts at once; a class that is gone does not. A class
+// that can't be read keeps the value va shows, with the read's error.
+func (r *grantReconciler) liveMigration(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, vol *storagev1alpha1.Volume) (bool, error) {
 	class := &storagev1alpha1.VolumeClass{}
 	if err := r.Get(ctx, client.ObjectKey{Name: vol.Spec.VolumeClassRef.Name}, class); err != nil {
-		return false
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return va.Status.LiveMigration, fmt.Errorf("reading VolumeClass %s: %w", vol.Spec.VolumeClassRef.Name, err)
 	}
-	return class.Spec.LiveMigration
+	return class.Spec.LiveMigration, nil
 }
 
 // fail reacts to a failed Publish as its outcome says (spec §6):
@@ -259,7 +273,9 @@ func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.Vol
 }
 
 // SetupWithManager registers the reconciler. A Volume maps to its grants,
-// those labelled with its UID, so they move on once it is Available.
+// those labelled with its UID, so they move on once it is Available. A
+// VolumeClass maps to the grants of its Volumes, so their liveMigration
+// follows it without waiting for the resync.
 func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	volumeToGrants := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		grants := &runtimev1alpha1.VolumeAttachmentList{}
@@ -273,10 +289,37 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return reqs
 	})
+	classToGrants := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		vols := &storagev1alpha1.VolumeList{}
+		if err := r.List(ctx, vols); err != nil {
+			return nil
+		}
+		ofClass := map[string]bool{}
+		for i := range vols.Items {
+			if vols.Items[i].Spec.VolumeClassRef.Name == obj.GetName() {
+				ofClass[string(vols.Items[i].UID)] = true
+			}
+		}
+		if len(ofClass) == 0 {
+			return nil
+		}
+		grants := &runtimev1alpha1.VolumeAttachmentList{}
+		if err := r.List(ctx, grants); err != nil {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for i := range grants.Items {
+			if ofClass[grants.Items[i].Labels[storagev1alpha1.LabelVolumeUID]] {
+				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&grants.Items[i])})
+			}
+		}
+		return reqs
+	})
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("volumepoollet-grant").
 		For(&runtimev1alpha1.VolumeAttachment{}).
 		Watches(&storagev1alpha1.Volume{}, volumeToGrants).
+		Watches(&storagev1alpha1.VolumeClass{}, classToGrants).
 		Complete(r)
 }
 

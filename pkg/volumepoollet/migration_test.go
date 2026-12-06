@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -282,5 +283,89 @@ func TestConflictOfAGrantHoldingNoTargetIsReportedAsSuch(t *testing.T) {
 	}
 	if !h.backend.Usable("va-1") || !h.backend.Usable("va-2") {
 		t.Fatal("the source and the target still hold the volume")
+	}
+}
+
+// activeGrant is a harness holding placedGrant, Active at epoch 1 and
+// showing liveMigration shown, of a created Volume of a class whose
+// liveMigration is class.
+func activeGrant(t *testing.T, class, shown bool) *harness {
+	t.Helper()
+	vol := placedVolume()
+	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
+	sc := standardClass()
+	sc.Spec.LiveMigration = class
+	va := placedGrant()
+	va.Finalizers = []string{storagev1alpha1.FinalizerVolumePoollet}
+	va.Status.LiveMigration = shown
+	h := newHarness(t, vol, sc, va)
+	if _, err := h.backend.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestGrantLiveMigrationIsItsClass(t *testing.T) {
+	h := activeGrant(t, false, true)
+	if _, err := h.grants.Reconcile(t.Context(), grantKey); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if got := h.lastGrantStatus(); got == nil || got.Status.LiveMigration != nil {
+		t.Fatalf("got %+v, want liveMigration removed: the class does not allow it", got)
+	}
+
+	h = activeGrant(t, true, false)
+	if _, err := h.grants.Reconcile(t.Context(), grantKey); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if got := h.lastGrantStatus(); got == nil || got.Status.LiveMigration == nil || !*got.Status.LiveMigration {
+		t.Fatalf("got %+v, want liveMigration: the class allows it", got)
+	}
+}
+
+// TestFailedGrantWritesItsClassLiveMigration: a failed Publish writes the
+// liveMigration its class says, not the one the grant shows.
+func TestFailedGrantWritesItsClassLiveMigration(t *testing.T) {
+	h := activeGrant(t, true, false)
+	h.calls.failWith(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName, status.Error(codes.InvalidArgument, "bad"))
+	if _, err := h.grants.Reconcile(t.Context(), grantKey); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	got := h.lastGrantStatus()
+	if got == nil || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonInvalid || got.Status.LiveMigration == nil || !*got.Status.LiveMigration {
+		t.Fatalf("got %+v, want Ready=False/Invalid with the class's liveMigration", got)
+	}
+}
+
+// TestGrantKeepsLiveMigrationWhileItsClassCannotBeRead: a class read that
+// fails other than NotFound keeps the liveMigration the grant shows, and
+// the pass is retried; a class that is gone does not allow it.
+func TestGrantKeepsLiveMigrationWhileItsClassCannotBeRead(t *testing.T) {
+	h := activeGrant(t, false, true)
+	h.getErr = func(obj client.Object) error {
+		if _, ok := obj.(*storagev1alpha1.VolumeClass); ok {
+			return apierrors.NewServerTimeout(storagev1alpha1.Resource("volumeclasses"), "get", 1)
+		}
+		return nil
+	}
+	if _, err := h.grants.Reconcile(t.Context(), grantKey); err == nil {
+		t.Fatal("a pass that could not read the class is not retried")
+	}
+	if got := h.lastGrantStatus(); got == nil || got.Status.LiveMigration == nil || !*got.Status.LiveMigration {
+		t.Fatalf("got %+v, want the grant published with the liveMigration it shows", got)
+	}
+
+	h = activeGrant(t, false, true)
+	h.getErr = func(obj client.Object) error {
+		if _, ok := obj.(*storagev1alpha1.VolumeClass); ok {
+			return apierrors.NewNotFound(storagev1alpha1.Resource("volumeclasses"), "standard")
+		}
+		return nil
+	}
+	if _, err := h.grants.Reconcile(t.Context(), grantKey); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if got := h.lastGrantStatus(); got == nil || got.Status.LiveMigration != nil {
+		t.Fatalf("got %+v, want liveMigration removed: the class is gone", got)
 	}
 }
