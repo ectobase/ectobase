@@ -408,14 +408,63 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 
 		gone(&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.eth0"}})
 		gone(&runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})
-		// No garbage collector runs here to remove foregroundDeletion, and the
-		// apply that drops FinalizerRelease drops that unowned entry with it.
-		got := &computev1alpha1.Machine{}
-		if err := k8sClient.Get(ctx, key("web"), got); err == nil {
-			Expect(got.Finalizers).NotTo(ContainElement(lifecycle.FinalizerRelease), "the Machine is let go")
-		} else {
-			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
-		}
+		// No garbage collector runs here to remove foregroundDeletion: the
+		// Machine is let go, and its foreground deletion still waits for the
+		// garbage collector. Dropping FinalizerRelease must not drop that
+		// unowned entry with it, as an apply that carries no finalizer would.
+		Expect(live().Finalizers).To(ConsistOf(metav1.FinalizerDeleteDependents))
+	})
+
+	It("lets no Fence go that the cache shows incomplete while the apiserver has it Complete", func() {
+		f := newFence(m.UID, func(f *runtimev1alpha1.Fence) {
+			f.Spec.Network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: 1, Interfaces: []string{"eth0"}}
+			f.Spec.Enforcers = []string{"evpn"}
+		})
+		na := newGrant()
+		By("holding the Fence and the Machine, as the lifecycle controller does")
+		Expect(k8sClient.Apply(ctx, runtimeac.Fence(f.Name, ns.Name).WithUID(f.UID).WithFinalizers(lifecycle.FinalizerRelease),
+			client.FieldOwner(lifecycle.FieldManager), client.ForceOwnership)).To(Succeed())
+		Expect(k8sClient.Apply(ctx, computeac.Machine("web", ns.Name).WithUID(m.UID).WithFinalizers(lifecycle.FinalizerRelease),
+			client.FieldOwner(lifecycle.FieldManager), client.ForceOwnership)).To(Succeed())
+
+		By("freezing the Fence incomplete, then completing it on the server")
+		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
+		Expect(lifecycle.Complete(f)).To(BeFalse())
+		reader.FreezeFence(f)
+		enforce("evpn")
+		completeAsTest(f)
+
+		By("deleting the Machine")
+		Expect(k8sClient.Delete(ctx, live())).To(Succeed())
+		res := reconcile()
+		Expect(res.RequeueAfter).To(Equal(time.Second), "the Fence the cache showed is looked at again shortly")
+		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
+		Expect(f.Finalizers).To(ContainElement(lifecycle.FinalizerRelease),
+			"a Complete Fence the cache showed incomplete was let go while a grant it covers is held")
+		Expect(live().Finalizers).To(ContainElement(lifecycle.FinalizerRelease), "the Machine went before what its Fence covers")
+
+		By("thawing the cache: the covered grant is released, then the Fence and the Machine")
+		reader.Thaw()
+		settle(5)
+		gone(na)
+		gone(&computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}})
+		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
+		Expect(f.Finalizers).NotTo(ContainElement(lifecycle.FinalizerRelease))
+	})
+
+	It("drops the broker's finalizer from a covered grant being deleted, whichever manager owns it", func() {
+		na := fencedUnderWait()
+		By("handing the finalizer's ownership to another manager")
+		Expect(k8sClient.Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).WithFinalizers(runtimev1alpha1.FinalizerBroker),
+			client.FieldOwner("test-other-broker"), client.ForceOwnership)).To(Succeed())
+		Expect(k8sClient.Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID),
+			client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
+		Expect(na.Finalizers).To(ConsistOf(runtimev1alpha1.FinalizerBroker))
+
+		Expect(k8sClient.Delete(ctx, na)).To(Succeed())
+		settle(3)
+		gone(na)
 	})
 
 	It("lets a Fence go whose Machine is gone, once what it covers is released", func() {

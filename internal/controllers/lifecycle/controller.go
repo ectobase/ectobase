@@ -13,7 +13,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -31,7 +30,6 @@ import (
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
-	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 )
 
@@ -608,7 +606,7 @@ func (r *Reconciler) releaseFence(ctx context.Context, m *computev1alpha1.Machin
 	going := deleting || !f.DeletionTimestamp.IsZero()
 	if !Complete(f) {
 		if going {
-			return false, r.letFenceGo(ctx, f)
+			return r.letFenceGo(ctx, f)
 		}
 		return false, nil
 	}
@@ -650,7 +648,7 @@ func (r *Reconciler) releaseFence(ctx context.Context, m *computev1alpha1.Machin
 		return true, err
 	}
 	if done {
-		return false, r.letFenceGo(ctx, f)
+		return r.letFenceGo(ctx, f)
 	}
 	if going {
 		return true, nil
@@ -698,17 +696,26 @@ func (r *Reconciler) holdFence(ctx context.Context, f *runtimev1alpha1.Fence) (b
 	return true, nil
 }
 
-// letFenceGo removes FinalizerRelease from f by an apply that carries only
-// f's UID, under the field manager that put it there.
-func (r *Reconciler) letFenceGo(ctx context.Context, f *runtimev1alpha1.Fence) error {
+// letFenceGo removes FinalizerRelease from f (see applyutil.DropFinalizer),
+// guarded by the resourceVersion f was read at: the decision to let f go was
+// taken on that f. The cache may show f incomplete while the apiserver has
+// it Complete already, covering grants the broker still holds; letting that
+// Fence go would leave nothing to release them. A Fence changed since it was
+// read is not let go: it reports f still held, and the next pass decides on
+// what it shows then.
+func (r *Reconciler) letFenceGo(ctx context.Context, f *runtimev1alpha1.Fence) (bool, error) {
 	if !controllerutil.ContainsFinalizer(f, FinalizerRelease) {
-		return nil
+		return false, nil
 	}
-	obj := runtimeac.Fence(f.Name, f.Namespace).WithUID(f.UID)
-	if err := r.Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil && !applyutil.IsGone(err) {
-		return fmt.Errorf("letting the fence %s go: %w", f.Name, err)
+	err := applyutil.DropFinalizer(ctx, r.Client, r.APIReader, f, FinalizerRelease, applyutil.IfUnchanged())
+	if errors.Is(err, applyutil.ErrChanged) {
+		ctrl.LoggerFrom(ctx).Info("keeping a fence the cache shows stale", "fence", f.Name)
+		return true, nil
 	}
-	return nil
+	if err != nil {
+		return true, fmt.Errorf("letting the fence %s go: %w", f.Name, err)
+	}
+	return false, nil
 }
 
 // refusedFinalizer reports whether err is the apiserver refusing a new
@@ -784,8 +791,9 @@ func (r *Reconciler) holdDeletion(ctx context.Context, m *computev1alpha1.Machin
 
 // finalize lets a Machine being deleted go once nothing its Complete Fences
 // cover still holds the broker's finalizer, and its Fences are let go (see
-// releaseFenced): it removes FinalizerRelease by an apply that carries only
-// m's UID, under the field manager that put it there. A Fence that never
+// releaseFenced): it removes FinalizerRelease, and only that entry (see
+// applyutil.DropFinalizer): a foreground or orphaning deletion keeps its
+// foregroundDeletion or orphan finalizer. A Fence that never
 // completed covers nothing: what it would have fenced is released by its
 // pool, as without a Fence. The Fences are released even when m no longer
 // carries FinalizerRelease.
@@ -801,32 +809,20 @@ func (r *Reconciler) finalize(ctx context.Context, m *computev1alpha1.Machine) (
 	if !controllerutil.ContainsFinalizer(m, FinalizerRelease) {
 		return ctrl.Result{}, nil
 	}
-	obj := computeac.Machine(m.Name, m.Namespace).WithUID(m.UID)
-	if err := r.Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil && !applyutil.IsGone(err) {
+	if err := applyutil.DropFinalizer(ctx, r.Client, r.APIReader, m, FinalizerRelease); err != nil {
 		return ctrl.Result{}, fmt.Errorf("letting %s go: %w", m.Name, err)
 	}
 	return ctrl.Result{}, nil
 }
 
 // dropBrokerHold drops the broker's finalizer from a grant being deleted,
-// standing in for the broker: an apply under the broker's field manager that
-// carries only the grant's UID, as the broker's own release does. The
-// finalizer is the only field the broker applies on central grants.
+// standing in for the broker (see applyutil.DropFinalizer): only that entry
+// goes, whichever field manager put it there.
 func (r *Reconciler) dropBrokerHold(ctx context.Context, grant client.Object) error {
 	if grant.GetDeletionTimestamp().IsZero() || !controllerutil.ContainsFinalizer(grant, runtimev1alpha1.FinalizerBroker) {
 		return nil
 	}
-	var apply runtime.ApplyConfiguration
-	switch g := grant.(type) {
-	case *runtimev1alpha1.NetworkAttachment:
-		apply = runtimeac.NetworkAttachment(g.Name, g.Namespace).WithUID(g.UID)
-	case *runtimev1alpha1.VolumeAttachment:
-		apply = runtimeac.VolumeAttachment(g.Name, g.Namespace).WithUID(g.UID)
-	default:
-		return fmt.Errorf("the broker holds no %T", grant)
-	}
-	if err := r.Apply(ctx, apply, client.FieldOwner(broker.FieldManager), client.ForceOwnership); err != nil &&
-		!applyutil.IsGone(err) && !apierrors.IsConflict(err) {
+	if err := applyutil.DropFinalizer(ctx, r.Client, r.APIReader, grant, runtimev1alpha1.FinalizerBroker); err != nil {
 		return fmt.Errorf("releasing the broker's hold on %s: %w", grant.GetName(), err)
 	}
 	return nil

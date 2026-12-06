@@ -14,6 +14,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -43,8 +44,8 @@ var _ = BeforeSuite(func() {
 // staleClient reads through to the apiserver, except that:
 //   - Machines frozen with Freeze read as that snapshot, even after they
 //     changed on the server
-//   - Fences frozen with FreezeFence read as that snapshot, even after they
-//     changed on the server or were replaced under their name
+//   - Fences frozen with FreezeFence read and list as that snapshot, even
+//     after they changed on the server or were replaced under their name
 //   - while HideInstances is on, no MachineInstance is found, as in a cache
 //     that has not seen them yet
 //   - while HideGrants is on, lists of NetworkAttachments and
@@ -147,5 +148,34 @@ func (c *staleClient) List(ctx context.Context, list client.ObjectList, opts ...
 			return nil
 		}
 	}
-	return c.Client.List(ctx, list, opts...)
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	if fences, ok := list.(*runtimev1alpha1.FenceList); ok {
+		c.freezeListed(fences, opts)
+	}
+	return nil
+}
+
+// freezeListed shows the frozen Fences in fences as their snapshots: in
+// place of the Fence of the name, or added when the selection matches one.
+func (c *staleClient) freezeListed(fences *runtimev1alpha1.FenceList, opts []client.ListOption) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	listed := map[client.ObjectKey]bool{}
+	for i := range fences.Items {
+		key := client.ObjectKeyFromObject(&fences.Items[i])
+		if f, frozen := c.frozenFences[key]; frozen {
+			fences.Items[i] = *f.DeepCopy()
+			listed[key] = true
+		}
+	}
+	o := (&client.ListOptions{}).ApplyOptions(opts)
+	for key, f := range c.frozenFences {
+		if listed[key] || (o.Namespace != "" && o.Namespace != key.Namespace) ||
+			(o.LabelSelector != nil && !o.LabelSelector.Matches(labels.Set(f.Labels))) {
+			continue
+		}
+		fences.Items = append(fences.Items, *f.DeepCopy())
+	}
 }
