@@ -4,6 +4,7 @@
 package lifecycle
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,13 @@ func TestPlacedBeforeLost(t *testing.T) {
 	created := func(at time.Time) *runtimev1alpha1.MachineInstance {
 		return &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(at)}}
 	}
+	// scheduled is an instance created at createdAt, by the apiserver's
+	// clock, and placed at at, by the scheduler's, the pool reconciler's.
+	scheduled := func(createdAt, at time.Time) *runtimev1alpha1.MachineInstance {
+		inst := created(createdAt)
+		inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionScheduled, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(at)}}
+		return inst
+	}
 	for _, tt := range []struct {
 		name string
 		inst *runtimev1alpha1.MachineInstance
@@ -65,9 +73,25 @@ func TestPlacedBeforeLost(t *testing.T) {
 		{"created after the pool was Lost", created(lostAt.Add(time.Second)), pool(metav1.ConditionTrue), false},
 		{"on a pool that is not Lost", created(lostAt.Add(-time.Minute)), pool(metav1.ConditionFalse), false},
 		{"on a pool without the condition", created(lostAt.Add(-time.Minute)), pool(""), false},
+		{"scheduled before the pool was Lost", scheduled(lostAt.Add(-time.Hour), lostAt.Add(-time.Minute)), pool(metav1.ConditionTrue), true},
+		{"scheduled the second the pool was Lost", scheduled(lostAt.Add(-time.Hour), lostAt), pool(metav1.ConditionTrue), true},
+		{"created before the pool was Lost, but scheduled after", scheduled(lostAt.Add(-time.Minute), lostAt.Add(time.Second)), pool(metav1.ConditionTrue), false},
+		{"scheduled before, though the apiserver's clock runs ahead", scheduled(lostAt.Add(time.Hour), lostAt.Add(-time.Minute)), pool(metav1.ConditionTrue), true},
 	} {
 		if got := PlacedBeforeLost(tt.inst, tt.pool); got != tt.want {
 			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestPlacedOnLostPool(t *testing.T) {
+	c := PlacedOnLostPool(3, "pool-a")
+	if c.Status != metav1.ConditionFalse || c.Reason != computev1alpha1.ReasonAwaitingOperator {
+		t.Errorf("condition = %+v, want Recovery=False/AwaitingOperator", c)
+	}
+	for _, want := range []string{"epoch 3", "pool-a", "after it was Lost", computev1alpha1.AnnotationRecover + "=3"} {
+		if !strings.Contains(c.Message, want) {
+			t.Errorf("message %q does not name %q", c.Message, want)
 		}
 	}
 }

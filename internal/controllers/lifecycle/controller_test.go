@@ -135,6 +135,47 @@ var _ = Describe("lifecycle controller", func() {
 		}).WithTimeout(advanceBackoff + 3*time.Second).Should(Succeed())
 	})
 
+	It("reports an instance scheduled onto a pool after it was Lost, and leaves it to the operator", func() {
+		m := newMachine("small")
+		e1 := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), e1)).To(Succeed())
+		pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "late-" + ns.Name}}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, pool)
+
+		By("declaring the pool Lost a second after epoch 1 was created")
+		lostAt := metav1.NewTime(e1.CreationTimestamp.Add(time.Second))
+		Eventually(time.Now).Should(BeTemporally(">", lostAt.Add(time.Second)))
+		lost := computeac.MachinePool(pool.Name).WithStatus(computeac.MachinePoolStatus().WithConditions(metav1ac.Condition().
+			WithType(computev1alpha1.ConditionLost).WithStatus(metav1.ConditionTrue).WithReason(computev1alpha1.ReasonLeaseExpired).
+			WithMessage("test").WithLastTransitionTime(lostAt)))
+		Expect(k8sClient.Status().Apply(ctx, lost, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
+
+		By("scheduling epoch 1 onto it now, as a scheduler whose cache has not seen Lost yet")
+		scheduled := runtimeac.MachineInstance("web.e1", ns.Name).WithUID(e1.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionScheduled).WithStatus(metav1.ConditionTrue).
+				WithReason("Scheduled").WithMessage("test").WithLastTransitionTime(metav1.Now())))
+		Expect(k8sClient.Status().Apply(ctx, scheduled, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+		placement := runtimeac.MachineInstance("web.e1", ns.Name).WithUID(e1.UID).
+			WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool.Name)))
+		Expect(k8sClient.Apply(ctx, placement, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			c := recoveryOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+			g.Expect(c.Message).To(ContainSubstring(pool.Name))
+			g.Expect(c.Message).To(ContainSubstring("after it was Lost"))
+			g.Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=1"))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			noFence(g, "web.e1")
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)), "created before the loss, but scheduled after it: no victim")
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		annotate(m, "1")
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+	})
+
 	It("backs off between the advances of a Machine whose new epochs keep getting lost", func() {
 		m := newMachine("small")
 		requestRecovery("web.e1")

@@ -54,6 +54,19 @@ func AwaitingOperator(epoch int64, trigger runtimev1alpha1.FenceReason, fenced b
 	}
 }
 
+// PlacedOnLostPool is the Recovery condition of an epoch placed on pool after
+// it was Lost: no victim of the loss, so nothing recovers it automatically,
+// and placement is sticky, so it stays there until the pool returns or the
+// operator's annotation moves the Machine on.
+func PlacedOnLostPool(epoch int64, pool string) metav1.Condition {
+	return metav1.Condition{
+		Status: metav1.ConditionFalse,
+		Reason: computev1alpha1.ReasonAwaitingOperator,
+		Message: fmt.Sprintf("epoch %d was placed on pool %s after it was Lost, and stays there: annotate %s=%d to recover",
+			epoch, pool, computev1alpha1.AnnotationRecover, epoch),
+	}
+}
+
 // InstanceGone is the Recovery condition once the Fence f of an epoch whose
 // instance is gone is Complete: the recovery policy was the instance's, so
 // nothing but the operator's annotation moves the Machine on.

@@ -86,7 +86,8 @@ type Reconciler struct {
 //     Complete Fence, is held (FinalizerRelease) until that is done (see
 //     releaseFence). A Fence whose Machine is gone, or is an earlier
 //     incarnation, is released as one of a Machine being deleted.
-//  2. without a trigger: report Recovered once epoch N runs
+//  2. without a trigger: report Recovered once epoch N runs, or
+//     AwaitingOperator while it is placed on a pool after that was Lost
 //  3. with one, per the policy table: report AwaitingOperator; or create the
 //     Fence of N and report Fencing; or, once every enforcer reported,
 //     mark the Fence Complete; then hold (AwaitingOperator) or advance the
@@ -143,13 +144,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	poolLost, err := r.poolLost(ctx, inst)
+	poolLost, late, err := r.poolLost(ctx, inst)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	trigger := Trigger(m, inst, fence, poolLost)
 	if trigger == "" {
+		if late != "" {
+			// Nothing recovers it, and nothing moves it: the operator is told.
+			return r.setRecovery(ctx, m, epoch, PlacedOnLostPool(epoch, late))
+		}
 		return r.settle(ctx, m, inst)
 	}
 	if inst == nil && trigger != runtimev1alpha1.FenceReasonManual {
@@ -372,32 +377,54 @@ func fenceOfEpoch(f *runtimev1alpha1.Fence, m *computev1alpha1.Machine, epoch in
 
 // poolLost reports whether inst is a victim of its pool's loss: placed on a
 // MachinePool that is Lost, and placed before it was (see PlacedBeforeLost).
-func (r *Reconciler) poolLost(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (bool, error) {
+// An inst placed on a Lost pool after its loss is no victim; it reports that
+// pool's name as late.
+func (r *Reconciler) poolLost(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (victim bool, late string, err error) {
 	if inst == nil || inst.Spec.PoolRef == nil {
-		return false, nil
+		return false, "", nil
 	}
 	pool := &computev1alpha1.MachinePool{}
 	if err := r.Get(ctx, client.ObjectKey{Name: inst.Spec.PoolRef.Name}, pool); err != nil {
-		return false, client.IgnoreNotFound(err)
+		return false, "", client.IgnoreNotFound(err)
 	}
-	return PlacedBeforeLost(inst, pool), nil
+	if !meta.IsStatusConditionTrue(pool.Status.Conditions, computev1alpha1.ConditionLost) {
+		return false, "", nil
+	}
+	if PlacedBeforeLost(inst, pool) {
+		return true, "", nil
+	}
+	return false, pool.Name, nil
 }
 
 // PlacedBeforeLost reports whether pool is Lost and inst may have been placed
-// on it before it was: inst was created no later than the Lost condition's
-// lastTransitionTime (both have a resolution of a second). An instance is
-// placed after it is created, so one created later was placed on a pool
-// already Lost: it is no victim of the loss and has nothing there to
-// recover; it needs placing elsewhere, which the scheduler's exclusion of
-// Lost pools gives. Without this, an epoch placed on a Lost pool (by a
-// scheduler whose cache had not seen Lost yet) would be fenced and advanced
-// at once, and its successor too, without end.
+// on it before it was: inst was placed (PlacedAt) no later than the Lost
+// condition's lastTransitionTime (both have a resolution of a second). Both
+// times come from one clock, the controller-manager's, where the scheduler
+// and the pool reconciler run; only an instance without a Scheduled
+// condition is compared by its creation, the apiserver's clock. One placed
+// later was placed on a pool already Lost: it is no victim of the loss and
+// has nothing there to recover. Placement is sticky, so it waits there for
+// the pool's return or the operator (see PlacedOnLostPool). Without this, an
+// epoch placed on a Lost pool (by a scheduler whose cache had not seen Lost
+// yet) would be fenced and advanced at once, and its successor too, without
+// end.
 func PlacedBeforeLost(inst *runtimev1alpha1.MachineInstance, pool *computev1alpha1.MachinePool) bool {
 	lost := meta.FindStatusCondition(pool.Status.Conditions, computev1alpha1.ConditionLost)
 	if lost == nil || lost.Status != metav1.ConditionTrue {
 		return false
 	}
-	return !inst.CreationTimestamp.After(lost.LastTransitionTime.Time)
+	return !PlacedAt(inst).After(lost.LastTransitionTime.Time)
+}
+
+// PlacedAt is when inst was placed, as far as the lifecycle controller can
+// tell: the lastTransitionTime of its Scheduled condition, which the
+// scheduler sets by the controller-manager's clock, and its creation, a
+// lower bound of its placement, while it has none.
+func PlacedAt(inst *runtimev1alpha1.MachineInstance) time.Time {
+	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled); c != nil {
+		return c.LastTransitionTime.Time
+	}
+	return inst.CreationTimestamp.Time
 }
 
 // createFence creates the Fence of m's epoch, derived from what the apiserver
