@@ -43,6 +43,7 @@ func TestTypeConverterResolvesServedKinds(t *testing.T) {
 		{runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkAttachment"), &runtimev1alpha1.NetworkAttachment{}, &runtimev1alpha1.NetworkAttachmentList{}},
 		{runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachment"), &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.VolumeAttachmentList{}},
 		{runtimev1alpha1.SchemeGroupVersion.WithKind("Host"), &runtimev1alpha1.Host{}, &runtimev1alpha1.HostList{}},
+		{runtimev1alpha1.SchemeGroupVersion.WithKind("Fence"), &runtimev1alpha1.Fence{}, &runtimev1alpha1.FenceList{}},
 		{storagev1alpha1.SchemeGroupVersion.WithKind("Volume"), &storagev1alpha1.Volume{}, &storagev1alpha1.VolumeList{}},
 		{storagev1alpha1.SchemeGroupVersion.WithKind("VolumeClass"), &storagev1alpha1.VolumeClass{}, &storagev1alpha1.VolumeClassList{}},
 		{storagev1alpha1.SchemeGroupVersion.WithKind("VolumePool"), &storagev1alpha1.VolumePool{}, &storagev1alpha1.VolumePoolList{}},

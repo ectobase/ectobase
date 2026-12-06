@@ -1,0 +1,108 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package runtime
+
+import (
+	"context"
+
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	kruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+// Validate implements apiserver-kit's Validater (create).
+func (o *Fence) Validate(_ context.Context) field.ErrorList {
+	return validateFence(o)
+}
+
+// ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
+// status update). A Fence's spec is immutable: enforcers act on what it
+// said when it was created, and a Fence that could be widened afterwards
+// could fence an epoch that is still in use.
+func (o *Fence) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
+	errs := validateFence(o)
+	if prev, ok := old.(*Fence); ok && !apiequality.Semantic.DeepEqual(o.Spec, prev.Spec) {
+		errs = append(errs, field.Forbidden(field.NewPath("spec"), "a Fence's spec is immutable"))
+	}
+	return errs
+}
+
+func validateFence(f *Fence) field.ErrorList {
+	var errs field.ErrorList
+	spec := field.NewPath("spec")
+	if f.Spec.MachineRef.Name == "" {
+		errs = append(errs, field.Required(spec.Child("machineRef", "name"), ""))
+	}
+	if f.Spec.MachineRef.UID == "" {
+		errs = append(errs, field.Required(spec.Child("machineRef", "uid"), ""))
+	}
+	if f.Spec.Epoch < 1 {
+		errs = append(errs, field.Invalid(spec.Child("epoch"), f.Spec.Epoch, "must be at least 1"))
+	}
+	switch f.Spec.Reason {
+	case FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual:
+	default:
+		errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason,
+			[]FenceReason{FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual}))
+	}
+	// A Fence never fences beyond the epoch it is for.
+	if n := f.Spec.Network; n != nil {
+		p := spec.Child("network")
+		if n.MachineUID != f.Spec.MachineRef.UID {
+			errs = append(errs, field.Invalid(p.Child("machineUID"), n.MachineUID, "must be the fenced Machine's UID"))
+		}
+		if n.UpToEpoch != f.Spec.Epoch {
+			errs = append(errs, field.Invalid(p.Child("upToEpoch"), n.UpToEpoch, "must be the fenced epoch"))
+		}
+	}
+	volumes := sets.New[types.UID]()
+	for i, v := range f.Spec.Volumes {
+		p := spec.Child("volumes").Index(i)
+		switch {
+		case v.VolumeUID == "":
+			errs = append(errs, field.Required(p.Child("volumeUID"), ""))
+		case volumes.Has(v.VolumeUID):
+			errs = append(errs, field.Duplicate(p.Child("volumeUID"), v.VolumeUID))
+		}
+		volumes.Insert(v.VolumeUID)
+		if v.UpToEpoch < 1 {
+			errs = append(errs, field.Invalid(p.Child("upToEpoch"), v.UpToEpoch, "must be at least 1"))
+		}
+		for _, msg := range validation.IsDNS1123Label(v.Pool) {
+			errs = append(errs, field.Invalid(p.Child("pool"), v.Pool, msg))
+		}
+	}
+	enforcers := sets.New[string]()
+	for i, e := range f.Spec.Enforcers {
+		p := spec.Child("enforcers").Index(i)
+		for _, msg := range validation.IsQualifiedName(e) {
+			errs = append(errs, field.Invalid(p, e, msg))
+		}
+		if enforcers.Has(e) {
+			errs = append(errs, field.Duplicate(p, e))
+		}
+		enforcers.Insert(e)
+	}
+	reported := sets.New[string]()
+	for i, e := range f.Status.Enforcers {
+		p := field.NewPath("status", "enforcers").Index(i)
+		switch {
+		case e.Name == "":
+			errs = append(errs, field.Required(p.Child("name"), ""))
+		case reported.Has(e.Name):
+			errs = append(errs, field.Duplicate(p.Child("name"), e.Name))
+		}
+		reported.Insert(e.Name)
+		switch e.Phase {
+		case FenceEnforcerEnforced, FenceEnforcerFailed:
+		default:
+			errs = append(errs, field.NotSupported(p.Child("phase"), e.Phase,
+				[]FenceEnforcerPhase{FenceEnforcerEnforced, FenceEnforcerFailed}))
+		}
+	}
+	return errs
+}

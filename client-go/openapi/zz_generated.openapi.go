@@ -43,6 +43,13 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.NetworkAttachmentSource{}.OpenAPIModelName():        schema_ectobase_api_compute_v1alpha1_NetworkAttachmentSource(ref),
 		v1alpha1.TypedObjectReference{}.OpenAPIModelName():           schema_ectobase_api_compute_v1alpha1_TypedObjectReference(ref),
 		runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref),
+		runtimev1alpha1.Fence{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_Fence(ref),
+		runtimev1alpha1.FenceEnforcerStatus{}.OpenAPIModelName():     schema_ectobase_api_runtime_v1alpha1_FenceEnforcerStatus(ref),
+		runtimev1alpha1.FenceList{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_FenceList(ref),
+		runtimev1alpha1.FenceNetwork{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_FenceNetwork(ref),
+		runtimev1alpha1.FenceSpec{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref),
+		runtimev1alpha1.FenceStatus{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_FenceStatus(ref),
+		runtimev1alpha1.FenceVolume{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_FenceVolume(ref),
 		runtimev1alpha1.Host{}.OpenAPIModelName():                    schema_ectobase_api_runtime_v1alpha1_Host(ref),
 		runtimev1alpha1.HostList{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_HostList(ref),
 		runtimev1alpha1.HostSpec{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_HostSpec(ref),
@@ -1146,6 +1153,354 @@ func schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref common.ReferenceCa
 		},
 		Dependencies: []string{
 			resource.Quantity{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_Fence(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "Fence cuts one epoch of one Machine off at the shared backends. It lives in central only, is named <machine>.e<epoch>, and is owned by the Machine.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.FenceSpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.FenceStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.FenceSpec{}.OpenAPIModelName(), runtimev1alpha1.FenceStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_FenceEnforcerStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "FenceEnforcerStatus is one enforcer's report.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"phase": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"message": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+				},
+				Required: []string{"name", "phase"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_FenceList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "FenceList is a list of Fence objects.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.Fence{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.Fence{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_FenceNetwork(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "FenceNetwork is the network part of a Fence: subjects {machineUID, interface}, fenced up to UpToEpoch.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"machineUID": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"upToEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int64",
+						},
+					},
+					"interfaces": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"machineUID", "upToEpoch"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "FenceSpec lists what to cut off at the shared backends for one epoch of one Machine: one Fence per instance epoch, each entry mapping onto an ERI fence verb (subject, up_to_epoch). It is immutable, and never fences beyond what the epoch's own grants held.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"machineRef": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.MachineReference{}.OpenAPIModelName()),
+						},
+					},
+					"epoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Epoch is the fenced machine epoch.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"network": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Network fences the Machine's interfaces up to Epoch.",
+							Ref:         ref(runtimev1alpha1.FenceNetwork{}.OpenAPIModelName()),
+						},
+					},
+					"volumes": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Volumes fences each volume the epoch held, up to the volume epoch of the epoch's attachment of it.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.FenceVolume{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"enforcers": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Enforcers must each report Enforced before the Fence is Complete: a network grant's provider label, and volumepool/<pool> per volume pool.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"machineRef", "epoch", "reason"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.FenceNetwork{}.OpenAPIModelName(), runtimev1alpha1.FenceVolume{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_FenceStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "FenceStatus is reported by the enforcers and the lifecycle controller.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"enforcers": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Enforcers holds one entry per enforcer; each enforcer applies only its own, under its own field manager (FenceEnforcerFieldManager).",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.FenceEnforcerStatus{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions holds Complete, written by the lifecycle controller once every enforcer in spec.enforcers reported Enforced.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.FenceEnforcerStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_FenceVolume(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "FenceVolume is one volume of a Fence.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"volumeUID": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"upToEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int64",
+						},
+					},
+					"pool": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Pool is the VolumePool whose volumepoollet enforces it.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"volumeUID", "upToEpoch", "pool"},
+			},
+		},
 	}
 }
 

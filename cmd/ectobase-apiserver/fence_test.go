@@ -1,0 +1,83 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main_test
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"go.opendefense.cloud/kit/envtest"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("fences", func() {
+	ctx := envtest.Context()
+
+	var (
+		ns    *corev1.Namespace
+		fence *runtimev1alpha1.Fence
+	)
+	BeforeEach(func() {
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "fence-"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, ns)
+		fence = &runtimev1alpha1.Fence{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"},
+			Spec: runtimev1alpha1.FenceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"},
+				Epoch:      1,
+				Reason:     runtimev1alpha1.FenceReasonHostLost,
+				Network:    &runtimev1alpha1.FenceNetwork{MachineUID: "m-uid", UpToEpoch: 1, Interfaces: []string{"eth0"}},
+				Volumes:    []runtimev1alpha1.FenceVolume{{VolumeUID: "v-uid", UpToEpoch: 3, Pool: "vpool-a"}},
+				Enforcers:  []string{"evpn", runtimev1alpha1.VolumePoolEnforcer("vpool-a")},
+			},
+		}
+		Expect(k8sClient.Create(ctx, fence)).To(Succeed())
+	})
+
+	It("serves namespaced Fences in central and keeps their spec as created", func() {
+		changed := fence.DeepCopy()
+		changed.Spec.Volumes[0].UpToEpoch = 4
+		err := k8sClient.Update(ctx, changed)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "raising a volume's fenced epoch: expected Invalid, got %v", err)
+
+		got := &runtimev1alpha1.Fence{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fence), got)).To(Succeed())
+		Expect(got.Spec.Volumes[0].UpToEpoch).To(Equal(int64(3)))
+	})
+
+	It("merges each enforcer's own entry and the Complete condition", func() {
+		report := func(enforcer string, phase runtimev1alpha1.FenceEnforcerPhase) {
+			obj := runtimeac.Fence(fence.Name, ns.Name).WithUID(fence.UID).WithStatus(runtimeac.FenceStatus().
+				WithEnforcers(runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(phase).WithMessage(string(phase))))
+			Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)),
+				client.ForceOwnership)).To(Succeed())
+		}
+		report("evpn", runtimev1alpha1.FenceEnforcerEnforced)
+		report(runtimev1alpha1.VolumePoolEnforcer("vpool-a"), runtimev1alpha1.FenceEnforcerFailed)
+		report(runtimev1alpha1.VolumePoolEnforcer("vpool-a"), runtimev1alpha1.FenceEnforcerEnforced)
+		complete := runtimeac.Fence(fence.Name, ns.Name).WithUID(fence.UID).WithStatus(runtimeac.FenceStatus().
+			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionComplete).WithStatus(metav1.ConditionTrue).
+				WithReason(runtimev1alpha1.ReasonEnforced).WithMessage("done").WithLastTransitionTime(metav1.Now())))
+		Expect(k8sClient.Status().Apply(ctx, complete, client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
+
+		got := &runtimev1alpha1.Fence{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fence), got)).To(Succeed())
+		Expect(got.Status.Enforcers).To(ConsistOf(
+			runtimev1alpha1.FenceEnforcerStatus{Name: "evpn", Phase: runtimev1alpha1.FenceEnforcerEnforced, Message: "Enforced"},
+			runtimev1alpha1.FenceEnforcerStatus{Name: "volumepool/vpool-a", Phase: runtimev1alpha1.FenceEnforcerEnforced, Message: "Enforced"},
+		))
+		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, runtimev1alpha1.ConditionComplete)).To(BeTrue())
+		Expect(got.Spec.Enforcers).To(HaveLen(2), "a status apply keeps the spec")
+	})
+})

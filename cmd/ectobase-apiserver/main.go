@@ -70,7 +70,10 @@ func main() {
 			// Storage is central only: pools reach volumes through grants.
 			With(apiserver.Resource(&storage.Volume{}, storagev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&storage.VolumeClass{}, storagev1alpha1.SchemeGroupVersion)).
-			With(apiserver.Resource(&storage.VolumePool{}, storagev1alpha1.SchemeGroupVersion))
+			With(apiserver.Resource(&storage.VolumePool{}, storagev1alpha1.SchemeGroupVersion)).
+			// Fences are central only: the lifecycle controller and the
+			// enforcers work against central, and the broker never copies them.
+			With(apiserver.Resource(&runtimeapi.Fence{}, runtimev1alpha1.SchemeGroupVersion))
 	case "runtime":
 		// A pool cluster serves only the runtime group.
 	default:

@@ -11,6 +11,8 @@ import (
 
 // Interface provides access to all the informers in this group version.
 type Interface interface {
+	// Fences returns a FenceInformer.
+	Fences() TypedFenceInformer
 	// Hosts returns a HostInformer.
 	Hosts() TypedHostInformer
 	// MachineInstances returns a MachineInstanceInformer.
@@ -30,6 +32,11 @@ type version struct {
 // New returns a new Interface.
 func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakListOptions internalinterfaces.TweakListOptionsFunc) Interface {
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
+}
+
+// Fences returns a TypedFenceInformer.
+func (v *version) Fences() TypedFenceInformer {
+	return &fenceInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
 // Hosts returns a TypedHostInformer.

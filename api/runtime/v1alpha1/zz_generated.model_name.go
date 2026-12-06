@@ -14,6 +14,41 @@ func (in EmptyDiskSource) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in Fence) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.Fence"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in FenceEnforcerStatus) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.FenceEnforcerStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in FenceList) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.FenceList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in FenceNetwork) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.FenceNetwork"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in FenceSpec) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.FenceSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in FenceStatus) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.FenceStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in FenceVolume) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.FenceVolume"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Host) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.Host"
 }

@@ -15,6 +15,7 @@ import (
 
 type RuntimeV1alpha1Interface interface {
 	RESTClient() rest.Interface
+	FencesGetter
 	HostsGetter
 	MachineInstancesGetter
 	NetworkAttachmentsGetter
@@ -24,6 +25,10 @@ type RuntimeV1alpha1Interface interface {
 // RuntimeV1alpha1Client is used to interact with features provided by the runtime.ectobase.dev group.
 type RuntimeV1alpha1Client struct {
 	restClient rest.Interface
+}
+
+func (c *RuntimeV1alpha1Client) Fences(namespace string) FenceInterface {
+	return newFences(c, namespace)
 }
 
 func (c *RuntimeV1alpha1Client) Hosts() HostInterface {

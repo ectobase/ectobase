@@ -1,0 +1,148 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package runtime
+
+import (
+	"context"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+func validFence() *Fence {
+	return &Fence{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1"},
+		Spec: FenceSpec{
+			MachineRef: MachineReference{Name: "web", UID: "m-uid"},
+			Epoch:      1,
+			Reason:     FenceReasonHostLost,
+			Network:    &FenceNetwork{MachineUID: "m-uid", UpToEpoch: 1, Interfaces: []string{"eth0"}},
+			Volumes:    []FenceVolume{{VolumeUID: "v-uid", UpToEpoch: 3, Pool: "vpool-a"}},
+			Enforcers:  []string{"evpn", "volumepool/vpool-a"},
+		},
+		Status: FenceStatus{Enforcers: []FenceEnforcerStatus{
+			{Name: "evpn", Phase: FenceEnforcerEnforced},
+			{Name: "volumepool/vpool-a", Phase: FenceEnforcerFailed, Message: "backend down"},
+		}},
+	}
+}
+
+func TestValidateFence(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(f *Fence)
+		wantErr string
+	}{
+		{name: "valid", mutate: func(*Fence) {}},
+		{name: "no network", mutate: func(f *Fence) { f.Spec.Network = nil }},
+		{name: "nothing to fence", mutate: func(f *Fence) { f.Spec.Network, f.Spec.Volumes, f.Spec.Enforcers = nil, nil, nil }},
+		{name: "pool lost", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonPoolLost }},
+		{name: "manual", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonManual }},
+		{
+			name:    "no machine name",
+			mutate:  func(f *Fence) { f.Spec.MachineRef.Name = "" },
+			wantErr: "spec.machineRef.name: Required value",
+		},
+		{
+			name:    "no machine uid",
+			mutate:  func(f *Fence) { f.Spec.MachineRef.UID = ""; f.Spec.Network = nil },
+			wantErr: "spec.machineRef.uid: Required value",
+		},
+		{
+			name:    "epoch zero",
+			mutate:  func(f *Fence) { f.Spec.Epoch = 0; f.Spec.Network.UpToEpoch = 0 },
+			wantErr: "spec.epoch: Invalid value",
+		},
+		{
+			name:    "unknown reason",
+			mutate:  func(f *Fence) { f.Spec.Reason = "Bored" },
+			wantErr: "spec.reason: Unsupported value",
+		},
+		{
+			name:    "network of another machine",
+			mutate:  func(f *Fence) { f.Spec.Network.MachineUID = "other" },
+			wantErr: "spec.network.machineUID: Invalid value",
+		},
+		{
+			name:    "network fenced above the epoch",
+			mutate:  func(f *Fence) { f.Spec.Network.UpToEpoch = 2 },
+			wantErr: "spec.network.upToEpoch: Invalid value",
+		},
+		{
+			name:    "volume without a uid",
+			mutate:  func(f *Fence) { f.Spec.Volumes[0].VolumeUID = "" },
+			wantErr: "spec.volumes[0].volumeUID: Required value",
+		},
+		{
+			name:    "a volume twice",
+			mutate:  func(f *Fence) { f.Spec.Volumes = append(f.Spec.Volumes, f.Spec.Volumes[0]) },
+			wantErr: "spec.volumes[1].volumeUID: Duplicate value",
+		},
+		{
+			name:    "volume epoch zero",
+			mutate:  func(f *Fence) { f.Spec.Volumes[0].UpToEpoch = 0 },
+			wantErr: "spec.volumes[0].upToEpoch: Invalid value",
+		},
+		{
+			name:    "volume pool not a label",
+			mutate:  func(f *Fence) { f.Spec.Volumes[0].Pool = "Pool_A" },
+			wantErr: "spec.volumes[0].pool: Invalid value",
+		},
+		{
+			name:    "an enforcer twice",
+			mutate:  func(f *Fence) { f.Spec.Enforcers = append(f.Spec.Enforcers, "evpn") },
+			wantErr: "spec.enforcers[2]: Duplicate value",
+		},
+		{
+			name:    "an enforcer that is no qualified name",
+			mutate:  func(f *Fence) { f.Spec.Enforcers[0] = "ev pn" },
+			wantErr: "spec.enforcers[0]: Invalid value",
+		},
+		{
+			name:    "an enforcer entry twice",
+			mutate:  func(f *Fence) { f.Status.Enforcers = append(f.Status.Enforcers, f.Status.Enforcers[0]) },
+			wantErr: "status.enforcers[2].name: Duplicate value",
+		},
+		{
+			name:    "an enforcer entry without a name",
+			mutate:  func(f *Fence) { f.Status.Enforcers[0].Name = "" },
+			wantErr: "status.enforcers[0].name: Required value",
+		},
+		{
+			name:    "an unknown enforcer phase",
+			mutate:  func(f *Fence) { f.Status.Enforcers[0].Phase = "Trying" },
+			wantErr: "status.enforcers[0].phase: Unsupported value",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := validFence()
+			tt.mutate(f)
+			old := validFence()
+			old.Spec = f.Spec // an update that keeps the spec checks the same fields
+			checkValidation(t, f.Validate(context.Background()), f.ValidateUpdate(context.Background(), old), tt.wantErr)
+		})
+	}
+}
+
+func TestValidateFenceUpdateKeepsTheSpec(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(f *Fence)
+		wantErr string
+	}{
+		{name: "status only", mutate: func(f *Fence) { f.Status.Enforcers[1].Phase = FenceEnforcerEnforced }},
+		{name: "reason changed", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonManual }, wantErr: "spec: Forbidden"},
+		{name: "volume epoch raised", mutate: func(f *Fence) { f.Spec.Volumes[0].UpToEpoch = 4 }, wantErr: "spec: Forbidden"},
+		{name: "enforcer added", mutate: func(f *Fence) { f.Spec.Enforcers = append(f.Spec.Enforcers, "other") }, wantErr: "spec: Forbidden"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := validFence()
+			tt.mutate(f)
+			errs := f.ValidateUpdate(context.Background(), validFence())
+			checkValidation(t, errs, errs, tt.wantErr)
+		})
+	}
+}

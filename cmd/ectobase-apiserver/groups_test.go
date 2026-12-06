@@ -17,7 +17,7 @@ import (
 )
 
 var _ = Describe("--groups=runtime", Ordered, func() {
-	It("serves the runtime group and neither the compute nor the storage group", func(ctx SpecContext) {
+	It("serves the runtime group without Fences, and neither the compute nor the storage group", func(ctx SpecContext) {
 		pool, _ := testenv.StartPool(testenv.Scheme())
 
 		Expect(pool.List(ctx, &runtimev1alpha1.MachineInstanceList{})).To(Succeed())
@@ -30,5 +30,9 @@ var _ = Describe("--groups=runtime", Ordered, func() {
 		err = pool.List(ctx, &storagev1alpha1.VolumeList{})
 		Expect(err).To(HaveOccurred())
 		Expect(meta.IsNoMatchError(err) || apierrors.IsNotFound(err)).To(BeTrue(), "expected storage to be unserved, got %v", err)
+
+		err = pool.List(ctx, &runtimev1alpha1.FenceList{})
+		Expect(err).To(HaveOccurred())
+		Expect(meta.IsNoMatchError(err) || apierrors.IsNotFound(err)).To(BeTrue(), "expected Fences to be unserved in a pool cluster, got %v", err)
 	})
 })

@@ -1,0 +1,94 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package runtime
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+)
+
+// FenceReason is why an epoch is fenced.
+type FenceReason string
+
+const (
+	FenceReasonHostLost FenceReason = "HostLost"
+	FenceReasonPoolLost FenceReason = "PoolLost"
+	FenceReasonManual   FenceReason = "Manual"
+)
+
+// FenceEnforcerPhase is how far one enforcer got with a Fence.
+type FenceEnforcerPhase string
+
+const (
+	FenceEnforcerEnforced FenceEnforcerPhase = "Enforced"
+	FenceEnforcerFailed   FenceEnforcerPhase = "Failed"
+)
+
+// FenceSpec lists what to cut off at the shared backends for one epoch of
+// one Machine. It is immutable.
+type FenceSpec struct {
+	MachineRef MachineReference
+	// Epoch is the fenced machine epoch.
+	Epoch  int64
+	Reason FenceReason
+	// Network fences the Machine's interfaces up to Epoch.
+	Network *FenceNetwork
+	// Volumes fences each volume the epoch held up to the volume epoch of
+	// its attachment.
+	Volumes []FenceVolume
+	// Enforcers must each report Enforced before the Fence is Complete.
+	Enforcers []string
+}
+
+// FenceNetwork is the network part of a Fence.
+type FenceNetwork struct {
+	MachineUID types.UID
+	UpToEpoch  int64
+	Interfaces []string
+}
+
+// FenceVolume is one volume of a Fence.
+type FenceVolume struct {
+	VolumeUID types.UID
+	UpToEpoch int64
+	// Pool is the VolumePool whose volumepoollet enforces it.
+	Pool string
+}
+
+// FenceStatus is reported by the enforcers and the lifecycle controller.
+type FenceStatus struct {
+	// Enforcers holds one entry per enforcer, each applied by that enforcer.
+	Enforcers []FenceEnforcerStatus
+	// Conditions holds Complete, written by the lifecycle controller.
+	Conditions []metav1.Condition
+}
+
+// FenceEnforcerStatus is one enforcer's report.
+type FenceEnforcerStatus struct {
+	Name    string
+	Phase   FenceEnforcerPhase
+	Message string
+}
+
+// +genclient
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// Fence cuts one epoch of one Machine off at the shared backends.
+type Fence struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec   FenceSpec
+	Status FenceStatus
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// FenceList is a list of Fence objects.
+type FenceList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []Fence
+}

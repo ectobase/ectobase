@@ -5,6 +5,14 @@
 
 package v1alpha1
 
+// FenceListerExpansion allows custom methods to be added to
+// FenceLister.
+type FenceListerExpansion interface{}
+
+// FenceNamespaceListerExpansion allows custom methods to be added to
+// FenceNamespaceLister.
+type FenceNamespaceListerExpansion interface{}
+
 // HostListerExpansion allows custom methods to be added to
 // HostLister.
 type HostListerExpansion interface{}

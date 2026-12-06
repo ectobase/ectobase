@@ -5,6 +5,8 @@
 
 package v1alpha1
 
+type FenceExpansion interface{}
+
 type HostExpansion interface{}
 
 type MachineInstanceExpansion interface{}

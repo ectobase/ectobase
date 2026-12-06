@@ -57,6 +57,18 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		// Group=runtime.ectobase.dev, Version=v1alpha1
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("EmptyDiskSource"):
 		return &applyconfigurationsruntimev1alpha1.EmptyDiskSourceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("Fence"):
+		return &applyconfigurationsruntimev1alpha1.FenceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("FenceEnforcerStatus"):
+		return &applyconfigurationsruntimev1alpha1.FenceEnforcerStatusApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("FenceNetwork"):
+		return &applyconfigurationsruntimev1alpha1.FenceNetworkApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("FenceSpec"):
+		return &applyconfigurationsruntimev1alpha1.FenceSpecApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("FenceStatus"):
+		return &applyconfigurationsruntimev1alpha1.FenceStatusApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("FenceVolume"):
+		return &applyconfigurationsruntimev1alpha1.FenceVolumeApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("Host"):
 		return &applyconfigurationsruntimev1alpha1.HostApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostSpec"):

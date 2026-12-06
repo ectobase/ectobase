@@ -9,11 +9,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	goruntime "runtime"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -48,14 +50,42 @@ func Start(scheme *runtime.Scheme) (client.Client, *rest.Config) {
 }
 
 // StartPool boots a pool cluster's apiserver: the same binary run with
-// --groups=runtime, serving only runtime.ectobase.dev.
+// --groups=runtime, serving only runtime.ectobase.dev, without the
+// central-only kinds. The returned client uses scheme.
 func StartPool(scheme *runtime.Scheme) (client.Client, *rest.Config) {
 	dir := ginkgo.GinkgoT().TempDir()
 	const runtimeAPIService = "v1alpha1.runtime.ectobase.dev.yaml"
 	raw, err := os.ReadFile(filepath.Join(repoRoot(), "config", "apiservice", runtimeAPIService))
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	gomega.Expect(os.WriteFile(filepath.Join(dir, runtimeAPIService), raw, 0o600)).To(gomega.Succeed())
-	return start(scheme, dir, envtest.ProcessArgs{"groups": {"runtime"}})
+	_, cfg := start(poolScheme(), dir, envtest.ProcessArgs{"groups": {"runtime"}})
+	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	return c, cfg
+}
+
+// centralOnlyRuntimeKinds are the runtime.ectobase.dev kinds a pool cluster
+// does not serve.
+var centralOnlyRuntimeKinds = map[string]bool{"Fence": true, "FenceList": true}
+
+// poolScheme is what a pool cluster serves, for waiting until it is ready:
+// apiserver-kit's envtest waits until every kind its client's scheme knows in
+// a served group version is discoverable, and a pool cluster never serves
+// the central-only ones.
+func poolScheme() *runtime.Scheme {
+	s := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(s))
+	utilruntime.Must(apiregistrationv1.AddToScheme(s))
+	all := runtime.NewScheme()
+	utilruntime.Must(runtimev1alpha1.AddToScheme(all))
+	gv := runtimev1alpha1.SchemeGroupVersion
+	for kind, typ := range all.KnownTypes(gv) {
+		if !centralOnlyRuntimeKinds[kind] {
+			s.AddKnownTypeWithName(gv.WithKind(kind), reflect.New(typ).Interface().(runtime.Object))
+		}
+	}
+	metav1.AddToGroupVersion(s, gv)
+	return s
 }
 
 func start(scheme *runtime.Scheme, apiServiceDir string, args envtest.ProcessArgs) (client.Client, *rest.Config) {
