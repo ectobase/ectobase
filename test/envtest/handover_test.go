@@ -275,7 +275,7 @@ var _ = Describe("Volume handover", func() {
 		restarted := false
 		DeferCleanup(func() {
 			if !restarted {
-				hostA.start()
+				hostA.returnToService()
 			}
 		})
 		Expect(central.Delete(ctx, a)).To(Succeed())
@@ -295,7 +295,7 @@ var _ = Describe("Volume handover", func() {
 		Expect(storage.Backend.AttachmentIDs()).To(HaveLen(1), "only a's attachment is published")
 
 		By("starting the first Machine's poollet again")
-		hostA.start()
+		hostA.returnToService()
 		restarted = true
 
 		expectRunning(b)

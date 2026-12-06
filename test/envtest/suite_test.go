@@ -3,14 +3,18 @@
 
 // Package envtest_test runs the whole of core against fake ERI hosts:
 //   - central runs the instance controller, the scheduler, the fake network
-//     provider, the volume scheduler and a volumepoollet on a fake
-//     VolumeRuntime
-//   - the pool cluster runs the broker, with the host scheduler and the
-//     capacity reporter, and two poollets on fake hosts
+//     provider, the lifecycle controllers, the volume scheduler and a
+//     volumepoollet on a fake VolumeRuntime
+//   - the pool cluster runs the broker, with the host scheduler, the capacity
+//     reporter, the hostwatch and the pool Lease renewer, and two poollets on
+//     fake hosts
+//
+// The pool loss spec starts a second pool cluster of its own.
 package envtest_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,24 +23,31 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
 	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
+	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/teststorage"
 	"github.com/ectobase/ectobase/pkg/poollet"
@@ -47,22 +58,39 @@ import (
 
 const goldenPool = "pool-a"
 
+// Recovery timings, short so the recovery specs run in seconds: a host is
+// Lost hostGrace after its Lease (hostLease long) expired, a pool poolGrace
+// after its Lease (poolLease long) did.
+const (
+	hostLease = 8 * time.Second
+	hostGrace = 2 * time.Second
+	poolLease = 6 * time.Second
+	poolGrace = 4 * time.Second
+)
+
 // fakeHost is one fake ERI host and the poollet that runs it.
 type fakeHost struct {
-	name     string
-	machines machinev1alpha1.MachineRuntimeClient
-	network  *fake.NetworkNode
+	name, pool string
+	machines   machinev1alpha1.MachineRuntimeClient
+	network    *fake.NetworkNode
 
 	machineConn, networkConn grpc.ClientConnInterface
-	poolCfg                  *rest.Config
+	// client and cfg reach the host's pool cluster.
+	client client.Client
+	cfg    *rest.Config
 	// stop stops the host's poollet; start runs a new one.
 	stop func()
 }
 
 var (
-	central, pool client.Client
-	hosts         []*fakeHost
-	storage       *teststorage.Storage
+	central, pool       client.Client
+	centralCfg, poolCfg *rest.Config
+	scheme              *runtime.Scheme
+	hosts               []*fakeHost
+	storage             *teststorage.Storage
+	// stopGoldenBroker stops the golden pool's broker; startGoldenBroker
+	// runs a new one.
+	stopGoldenBroker func()
 )
 
 func TestGoldenPath(t *testing.T) {
@@ -74,16 +102,22 @@ func TestGoldenPath(t *testing.T) {
 
 var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
-	scheme := testenv.Scheme()
+	scheme = testenv.Scheme()
 
-	By("starting central with the instance controller, the scheduler and the fake network provider")
-	c, centralCfg := testenv.Start(scheme)
-	central = c
+	By("starting central with the instance controller, the scheduler, the fake network provider and the lifecycle controllers")
+	central, centralCfg = testenv.Start(scheme)
+	Expect(central.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultPoolLeaseNamespace}})).To(Succeed())
 	centralMgr, err := ctrl.NewManager(centralCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&instance.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&scheduler.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&fakes.Provider{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
+	Expect((&lifecycle.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
+	Expect((&lifecycle.PoolReconciler{
+		Client:         centralMgr.GetClient(),
+		LeaseNamespace: runtimev1alpha1.DefaultPoolLeaseNamespace,
+		Grace:          poolGrace,
+	}).SetupWithManager(centralMgr)).To(Succeed())
 	testenv.RunManager(centralMgr)
 
 	By("starting central's storage: the volume scheduler and a volumepoollet on a fake VolumeRuntime")
@@ -101,72 +135,122 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		ObjectMeta: metav1.ObjectMeta{Name: goldenPool, Labels: map[string]string{"golden": goldenPool}},
 	})).To(Succeed())
 
-	By("starting the pool cluster with the broker, the host scheduler and the capacity reporter")
-	p, poolCfg := testenv.StartPool(scheme)
-	pool = p
+	By("starting the pool cluster with the broker, the host scheduler, the capacity reporter, the hostwatch and the pool Lease renewer")
+	pool, poolCfg = testenv.StartPool(scheme)
 	Expect(pool.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultHostLeaseNamespace}})).To(Succeed())
-	// The same manager options as cmd/ectobase-broker: Leases are cached in
-	// the lease namespace only.
-	poolMgr, err := ctrl.NewManager(poolCfg, ctrl.Options{
-		Scheme:  scheme,
-		Metrics: metricsserver.Options{BindAddress: "0"},
-		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{runtimev1alpha1.DefaultHostLeaseNamespace: {}}},
-		}},
-	})
-	Expect(err).NotTo(HaveOccurred())
-	centralCluster, err := broker.NewCentralCluster(centralCfg, scheme, []string{goldenPool})
-	Expect(err).NotTo(HaveOccurred())
-	Expect(poolMgr.Add(centralCluster)).To(Succeed())
-	Expect((&broker.Reconciler{
-		Central:       centralCluster.GetClient(),
-		CentralReader: centralCluster.GetAPIReader(),
-		Pool:          poolMgr.GetClient(),
-		Pools:         sets.New(goldenPool),
-	}).SetupWithManager(poolMgr, centralCluster)).To(Succeed())
-	Expect((&hostscheduler.Reconciler{
-		Client:         poolMgr.GetClient(),
-		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
-	}).SetupWithManager(poolMgr)).To(Succeed())
-	Expect((&broker.CapacityReporter{
-		Central:        centralCluster.GetClient(),
-		Pool:           poolMgr.GetClient(),
-		Pools:          sets.New(goldenPool),
-		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
-	}).SetupWithManager(poolMgr, centralCluster)).To(Succeed())
-	testenv.RunManager(poolMgr)
+	startGoldenBroker()
+	DeferCleanup(func() { stopGoldenBroker() })
 
 	By("starting two poollets on fake hosts of 2 cpu and 2Gi each")
 	for _, name := range []string{"host-1", "host-2"} {
-		machines, network := fake.NewMachineRuntime(), fake.NewNetworkNode()
-		h := &fakeHost{
-			name:        name,
-			machineConn: fake.Serve(GinkgoT(), machines.Register),
-			networkConn: fake.Serve(GinkgoT(), network.Register),
-			network:     network,
-			poolCfg:     poolCfg,
-		}
-		h.machines = machinev1alpha1.NewMachineRuntimeClient(h.machineConn)
+		h := newFakeHost(name, goldenPool, pool, poolCfg)
 		h.start()
 		DeferCleanup(func() { h.stop() })
 		hosts = append(hosts, h)
 	}
 })
 
+// startGoldenBroker runs a new broker for the golden pool.
+func startGoldenBroker() { stopGoldenBroker = startBroker(poolCfg, goldenPool) }
+
+// startBroker runs, against the pool cluster at cfg, what cmd/ectobase-broker
+// runs for pool name: the broker, the host scheduler, the capacity reporter,
+// the hostwatch and the pool Lease renewer, until the returned func is
+// called. Every call builds a new manager, so a spec can stop a pool's
+// broker and start it again.
+func startBroker(cfg *rest.Config, name string) func() {
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme:  scheme,
+		Metrics: metricsserver.Options{BindAddress: "0"},
+		// Brokers run one after another, or side by side, in this process:
+		// controller names are otherwise unique per process.
+		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+		// The same manager options as cmd/ectobase-broker: Leases are cached
+		// in the lease namespace only.
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{runtimev1alpha1.DefaultHostLeaseNamespace: {}}},
+		}},
+	})
+	Expect(err).NotTo(HaveOccurred())
+	centralCluster, err := broker.NewCentralCluster(centralCfg, scheme, []string{name})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(mgr.Add(centralCluster)).To(Succeed())
+	pools := sets.New(name)
+	Expect((&broker.Reconciler{
+		Central:       centralCluster.GetClient(),
+		CentralReader: centralCluster.GetAPIReader(),
+		Pool:          mgr.GetClient(),
+		Pools:         pools,
+	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
+	Expect((&hostscheduler.Reconciler{
+		Client:         mgr.GetClient(),
+		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+	}).SetupWithManager(mgr)).To(Succeed())
+	Expect((&broker.CapacityReporter{
+		Central:        centralCluster.GetClient(),
+		Pool:           mgr.GetClient(),
+		Pools:          pools,
+		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
+	Expect((&hostwatch.Reconciler{
+		Client:         mgr.GetClient(),
+		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+		Grace:          hostGrace,
+	}).SetupWithManager(mgr)).To(Succeed())
+	Expect(mgr.Add(&broker.PoolLeaseRenewer{
+		Central:   centralCluster.GetClient(),
+		Pools:     pools,
+		Namespace: runtimev1alpha1.DefaultPoolLeaseNamespace,
+		Duration:  poolLease,
+	})).To(Succeed())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer GinkgoRecover()
+		defer close(done)
+		Expect(mgr.Start(ctx)).To(Succeed())
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			cancel()
+			<-done
+		})
+	}
+}
+
+// newFakeHost serves a fake host named name of pool, whose pool cluster c
+// at cfg reaches; start runs its poollet.
+func newFakeHost(name, poolName string, c client.Client, cfg *rest.Config) *fakeHost {
+	machines, network := fake.NewMachineRuntime(), fake.NewNetworkNode()
+	h := &fakeHost{
+		name:        name,
+		pool:        poolName,
+		machineConn: fake.Serve(GinkgoT(), machines.Register),
+		networkConn: fake.Serve(GinkgoT(), network.Register),
+		network:     network,
+		client:      c,
+		cfg:         cfg,
+	}
+	h.machines = machinev1alpha1.NewMachineRuntimeClient(h.machineConn)
+	return h
+}
+
 // start runs a poollet for h until stop is called.
 func (h *fakeHost) start() {
 	pl, err := poollet.New(poollet.Options{
 		HostName: h.name,
-		Pool:     goldenPool,
+		Pool:     h.pool,
 		Resources: corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("2"),
 			corev1.ResourceMemory: resource.MustParse("2Gi"),
 		},
-		Config:         h.poolCfg,
+		Config:         h.cfg,
 		MachineRuntime: h.machineConn,
 		NetworkNode:    h.networkConn,
 		ResyncInterval: time.Second,
-		LeaseDuration:  8 * time.Second,
+		LeaseDuration:  hostLease,
 	})
 	Expect(err).NotTo(HaveOccurred())
 	pctx, cancel := context.WithCancel(context.Background())
@@ -180,4 +264,41 @@ func (h *fakeHost) start() {
 		cancel()
 		<-done
 	}
+}
+
+// returnToService runs h's poollet again and, as an operator would, puts its
+// Host back in service: once its Lease is live, a Lost condition the
+// hostwatch set while the poollet was away is cleared. A hostwatch pass that
+// saw the expired Lease may still land after the first clear, so the host
+// must stay in service for a whole grace period.
+func (h *fakeHost) returnToService() {
+	ctx := context.Background()
+	h.start()
+	Eventually(func(g Gomega) {
+		lease := &coordinationv1.Lease{}
+		g.Expect(h.client.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)).To(Succeed())
+		g.Expect(hostscheduler.Live(lease, time.Now())).To(BeTrue())
+	}).Should(Succeed())
+	Eventually(func(g Gomega) {
+		if hostLost(g, h) {
+			clear := runtimeac.Host(h.name).WithStatus(runtimeac.HostStatus().WithConditions(returned()))
+			g.Expect(h.client.Status().Apply(ctx, clear, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
+		}
+		g.Consistently(func(g Gomega) { g.Expect(hostLost(g, h)).To(BeFalse()) }).
+			WithTimeout(hostGrace + time.Second).WithPolling(200 * time.Millisecond).Should(Succeed())
+	}).WithTimeout(30 * time.Second).Should(Succeed())
+}
+
+// hostLost reports whether h's Host is Lost.
+func hostLost(g Gomega, h *fakeHost) bool {
+	host := &runtimev1alpha1.Host{}
+	g.Expect(h.client.Get(context.Background(), client.ObjectKey{Name: h.name}, host)).To(Succeed())
+	return hostscheduler.HostLost(host)
+}
+
+// returned is the Lost=False an operator applies to put a host or pool back
+// in service.
+func returned() *metav1ac.ConditionApplyConfiguration {
+	return metav1ac.Condition().WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).
+		WithReason("Returned").WithMessage("an operator put it back in service").WithLastTransitionTime(metav1.Now())
 }

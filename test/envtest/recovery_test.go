@@ -1,0 +1,333 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package envtest_test
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	"github.com/ectobase/ectobase/internal/teststorage"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// recoveryTimeout bounds a recovery: a Lease running out, a grace period,
+// fencing, advancing, and the next epoch booting.
+const recoveryTimeout = 90 * time.Second
+
+// goldenOnly selects the golden pool.
+var goldenOnly = &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenPool}}
+
+// recoveryMachine creates the Machine name of class in namespace, on the
+// pools selector selects, with the interface eth0, an emptyDisk boot volume
+// and the volume data naming vol.
+func recoveryMachine(namespace, name, class string, vol *storagev1alpha1.Volume, selector *metav1.LabelSelector) *computev1alpha1.Machine {
+	m := &computev1alpha1.Machine{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec: computev1alpha1.MachineSpec{
+			MachineClassRef:     computev1alpha1.LocalObjectReference{Name: class},
+			MachinePoolSelector: selector,
+			Interfaces:          []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
+			Volumes: []computev1alpha1.MachineVolume{
+				{Name: "boot", EmptyDisk: &computev1alpha1.EmptyDiskSource{Size: resource.NewQuantity(1<<30, resource.BinarySI)}},
+				{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}},
+			},
+		},
+	}
+	Expect(central.Create(context.Background(), m)).To(Succeed())
+	return m
+}
+
+// waitRunning waits until m runs on a host at epoch, and returns it as read.
+// The Machine's state and host are projected from its current epoch's
+// instance by another writer than the one that advances its epoch, so for a
+// moment after an advance they still show the epoch before: the instance of
+// epoch must show the same state and host.
+func waitRunning(m *computev1alpha1.Machine, epoch int64) *computev1alpha1.Machine {
+	got := &computev1alpha1.Machine{}
+	Eventually(func(g Gomega) {
+		g.Expect(central.Get(context.Background(), client.ObjectKeyFromObject(m), got)).To(Succeed())
+		g.Expect(got.Status.Epoch).To(Equal(epoch))
+		g.Expect(got.Status.State).To(Equal(computev1alpha1.MachineStateRunning))
+		g.Expect(got.Status.Host).NotTo(BeEmpty())
+		inst := &runtimev1alpha1.MachineInstance{}
+		g.Expect(central.Get(context.Background(), client.ObjectKey{Namespace: m.Namespace, Name: fmt.Sprintf("%s.e%d", m.Name, epoch)}, inst)).To(Succeed())
+		g.Expect(inst.Status.State).To(Equal(runtimev1alpha1.InstanceStateRunning))
+		g.Expect(inst.Status.Host).To(Equal(got.Status.Host))
+	}).WithTimeout(recoveryTimeout).Should(Succeed())
+	return got
+}
+
+// hostNamed returns the fake host name among hs.
+func hostNamed(hs []*fakeHost, name string) *fakeHost {
+	for _, h := range hs {
+		if h.name == name {
+			return h
+		}
+	}
+	Fail("no fake host " + name)
+	return nil
+}
+
+// machineOn reports whether h has a machine of m.
+func machineOn(g Gomega, h *fakeHost, m *computev1alpha1.Machine) bool {
+	resp, err := h.machines.ListMachines(context.Background(), &machinev1alpha1.ListMachinesRequest{})
+	g.Expect(err).NotTo(HaveOccurred())
+	return slices.ContainsFunc(resp.GetMachines(), func(machine *machinev1alpha1.Machine) bool {
+		return machine.GetRef().GetMachineId() == string(m.UID)
+	})
+}
+
+// usableHolders returns "<host>/<machine id>" for every machine, across hs,
+// that has vol's disk plugged with an attachment the fake backend still lets
+// act: published, and neither superseded nor fenced. A fenced zombie keeps
+// its disk plugged (there is no power fencing) but holds nothing usable.
+func usableHolders(vol *storagev1alpha1.Volume, hs []*fakeHost) ([]string, error) {
+	var holders []string
+	for _, h := range hs {
+		resp, err := h.machines.ListMachines(context.Background(), &machinev1alpha1.ListMachinesRequest{})
+		if err != nil {
+			return nil, err
+		}
+		for _, machine := range resp.GetMachines() {
+			for _, v := range machine.GetVolumes() {
+				conn := v.GetDevice().GetConnection()
+				if conn.GetHandle() == string(vol.UID) && storage.Backend.Usable(string(conn.GetCredential())) {
+					holders = append(holders, h.name+"/"+machine.GetRef().GetMachineId())
+				}
+			}
+		}
+	}
+	slices.Sort(holders)
+	return holders, nil
+}
+
+// atMostOneHolder checks, every 20ms until the spec ends, that no two
+// machines on the hosts hs returns hold a usable claim on vol's disk, and
+// returns a func that reports the first violation, if any.
+func atMostOneHolder(vol *storagev1alpha1.Volume, hs func() []*fakeHost) func() error {
+	var (
+		mu    sync.Mutex
+		first error
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer GinkgoRecover()
+		defer close(done)
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			holders, err := usableHolders(vol, hs())
+			if err != nil || len(holders) <= 1 {
+				continue // a failed poll proves nothing either way
+			}
+			mu.Lock()
+			if first == nil {
+				first = fmt.Errorf("machines %v hold Volume %s at once", holders, vol.Name)
+			}
+			mu.Unlock()
+		}
+	}()
+	DeferCleanup(func() {
+		cancel()
+		<-done
+	})
+	return func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		return first
+	}
+}
+
+// releaseMachine deletes m and, as central's garbage collector would (envtest
+// runs none), its instances, grants and Fences of every epoch up to epoch,
+// then waits until its last instance's copy is gone from poolClient's
+// cluster, its grants are gone from central, and no host runs it.
+func releaseMachine(m *computev1alpha1.Machine, epoch int64, poolClient client.Client, hs []*fakeHost) {
+	ctx := context.Background()
+	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: m.Namespace, Name: name} }
+	Expect(client.IgnoreNotFound(central.Delete(ctx, m))).To(Succeed())
+	for e := int64(1); e <= epoch; e++ {
+		at := fmt.Sprintf("%s.e%d", m.Name, e)
+		for _, obj := range []client.Object{
+			&runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: m.Namespace, Name: at}},
+			&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: m.Namespace, Name: at + ".eth0"}},
+			&runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: m.Namespace, Name: at + ".data"}},
+			&runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: m.Namespace, Name: at}},
+		} {
+			Expect(client.IgnoreNotFound(central.Delete(ctx, obj))).To(Succeed())
+		}
+	}
+	last := fmt.Sprintf("%s.e%d", m.Name, epoch)
+	Eventually(poolClient.Get).WithArguments(ctx, key(last), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+	for e := int64(1); e <= epoch; e++ {
+		Eventually(central.Get).WithArguments(ctx, key(fmt.Sprintf("%s.e%d.data", m.Name, e)), &runtimev1alpha1.VolumeAttachment{}).
+			Should(Satisfy(apierrors.IsNotFound))
+	}
+	Eventually(func(g Gomega) {
+		for _, h := range hs {
+			g.Expect(machineOn(g, h, m)).To(BeFalse(), h.name)
+		}
+	}).Should(Succeed())
+}
+
+// deleteVolume deletes vol and waits until its backend no longer has it.
+func deleteVolume(vol *storagev1alpha1.Volume) {
+	ctx := context.Background()
+	Expect(central.Delete(ctx, vol)).To(Succeed())
+	Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(vol), &storagev1alpha1.Volume{}).Should(Satisfy(apierrors.IsNotFound))
+}
+
+// expectFenced checks that the Fence name is Complete, for reason, every
+// enforcer it names having reported Enforced.
+func expectFenced(namespace, name string, reason runtimev1alpha1.FenceReason, enforcers ...string) {
+	f := &runtimev1alpha1.Fence{}
+	Expect(central.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, f)).To(Succeed())
+	Expect(f.Spec.Reason).To(Equal(reason))
+	Expect(f.Spec.Enforcers).To(ConsistOf(enforcers))
+	Expect(lifecycle.Complete(f)).To(BeTrue())
+	missing, failed := lifecycle.Unenforced(f)
+	Expect(missing).To(BeEmpty())
+	Expect(failed).To(BeEmpty())
+}
+
+var _ = Describe("recovery", func() {
+	ctx := context.Background()
+	var ns *corev1.Namespace
+
+	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+
+	BeforeEach(func() {
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "recovery-"}}
+		Expect(central.Create(ctx, ns)).To(Succeed())
+	})
+
+	It("moves a Machine whose host is lost to the pool's other host, at the Volume's next epoch", func() {
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		m := waitRunning(recoveryMachine(ns.Name, "rec", "small", vol, goldenOnly), 1)
+		first := &runtimev1alpha1.VolumeAttachment{}
+		Expect(central.Get(ctx, key("rec.e1.data"), first)).To(Succeed())
+		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
+		lostHost := hostNamed(hosts, m.Status.Host)
+
+		By("stopping the poollet of the Machine's host")
+		lostHost.stop()
+		back := false
+		DeferCleanup(func() {
+			if !back {
+				lostHost.returnToService()
+			}
+		})
+
+		m = waitRunning(m, 2)
+		Expect(m.Status.Host).NotTo(Equal(lostHost.name), "a Lost host gets nothing")
+		expectFenced(ns.Name, "rec.e1", runtimev1alpha1.FenceReasonHostLost, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		second := &runtimev1alpha1.VolumeAttachment{}
+		Expect(central.Get(ctx, key("rec.e2.data"), second)).To(Succeed())
+		Expect(second.Spec.Epoch).To(Equal(first.Spec.Epoch+1), "the next holder takes the Volume's next epoch, above the fence")
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(central.Get(ctx, key("rec.e2"), inst)).To(Succeed())
+		Expect(inst.Spec.PreviousPoolRef.Name).To(Equal(goldenPool))
+		Expect(inst.Spec.PoolRef.Name).To(Equal(goldenPool), "host loss stays in the pool")
+
+		By("releasing epoch 1's Volume lock through the fence")
+		Eventually(central.Get).WithArguments(ctx, key("rec.e1.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(storage.Backend.AttachmentIDs).Should(Equal([]string{string(second.UID)}))
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRecovered))
+		}).Should(Succeed())
+
+		By("starting the lost host's poollet again, which cleans up its epoch-1 machine")
+		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeTrue()) }).Should(Succeed(), "the zombie still runs while its poollet is away")
+		lostHost.returnToService()
+		back = true
+		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).Should(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key("rec.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Expect(violation()).NotTo(HaveOccurred())
+
+		releaseMachine(m, 2, pool, hosts)
+		deleteVolume(vol)
+		Expect(violation()).NotTo(HaveOccurred())
+	})
+
+	It("leaves a Machine whose class says Manual waiting for the operator, and recovers it on the annotation", func() {
+		class := &computev1alpha1.MachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "manual"},
+			Spec: computev1alpha1.MachineClassSpec{
+				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+				Recovery:  &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyManual},
+			},
+		}
+		Expect(central.Create(ctx, class)).To(Succeed())
+		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		m := waitRunning(recoveryMachine(ns.Name, "man", "manual", vol, goldenOnly), 1)
+		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
+		lostHost := hostNamed(hosts, m.Status.Host)
+
+		By("stopping the poollet of the Machine's host")
+		lostHost.stop()
+		back := false
+		DeferCleanup(func() {
+			if !back {
+				lostHost.returnToService()
+			}
+		})
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+		}).WithTimeout(recoveryTimeout).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			g.Expect(m.Status.Epoch).To(Equal(int64(1)))
+			err := central.Get(ctx, key("man.e1"), &runtimev1alpha1.Fence{})
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Manual policy fences nothing on its own: %v", err)
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		By("annotating the Machine as an operator")
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			m.Annotations = map[string]string{computev1alpha1.AnnotationRecover: "1"}
+			g.Expect(central.Update(ctx, m)).To(Succeed())
+		}).Should(Succeed())
+		m = waitRunning(m, 2)
+		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
+		expectFenced(ns.Name, "man.e1", runtimev1alpha1.FenceReasonManual, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+
+		lostHost.returnToService()
+		back = true
+		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).Should(Succeed())
+		Expect(violation()).NotTo(HaveOccurred())
+
+		releaseMachine(m, 2, pool, hosts)
+		deleteVolume(vol)
+	})
+})
