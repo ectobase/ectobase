@@ -12,6 +12,10 @@
 //     copy bound to it asks for recovery as if it were Lost, then the poollet
 //     finalizers of the copies are released, since their poollet can never
 //     release them
+//   - a draining Host (spec.drain) asks central to migrate every Active
+//     instance copy bound to it (MigrationRequested=True/Drain), and reports
+//     Drained: False with how many copies are still bound, True once none
+//     is. Both are taken back once the drain is unset.
 package hostwatch
 
 import (
@@ -42,6 +46,13 @@ import (
 // FieldManager is the server-side-apply field manager of the hostwatch: it
 // owns a Host's Lost condition and an instance copy's RecoveryRequested.
 const FieldManager = "ectobase-hostwatch"
+
+// DrainFieldManager is the field manager under which the hostwatch carries a
+// host's drain (migration spec §2, §3a): an instance copy's
+// MigrationRequested and the Host's Drained. A manager of its own keeps the
+// applies under FieldManager (Lost, RecoveryRequested), which leave both out,
+// from removing them.
+const DrainFieldManager = "ectobase-hostwatch-drain"
 
 // DefaultGrace is how long a host's Lease must stay expired before the host
 // is Lost, unless configured otherwise (--host-grace).
@@ -88,6 +99,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, r.releaseCopies(ctx, req.Name)
+	}
+	if err := r.drain(ctx, host); err != nil {
+		return ctrl.Result{}, err
 	}
 	if !hostscheduler.HostLost(host) {
 		lease := &coordinationv1.Lease{}
@@ -305,4 +319,94 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&coordinationv1.Lease{}, byLease).
 		Watches(&runtimev1alpha1.MachineInstance{}, byHostLabel).
 		Complete(r)
+}
+
+// drain carries host's drain onto its copies and itself: while spec.drain is
+// set, MigrationRequested=True/Drain on every Active copy bound to it and not
+// being deleted, and Drained, False with the number of copies still bound
+// (any role, terminating ones included), True once none is. Otherwise both
+// are taken back. Everything is applied under DrainFieldManager.
+func (r *Reconciler) drain(ctx context.Context, host *runtimev1alpha1.Host) error {
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host.Name}); err != nil {
+		return fmt.Errorf("listing the instances bound to host %s: %w", host.Name, err)
+	}
+	for i := range instances.Items {
+		inst := &instances.Items[i]
+		want := host.Spec.Drain && inst.DeletionTimestamp.IsZero() && inst.Spec.Role == runtimev1alpha1.RoleActive
+		if err := r.requestMigration(ctx, inst, want, host.Name); err != nil {
+			return err
+		}
+	}
+	return r.setDrained(ctx, host, len(instances.Items))
+}
+
+// requestMigration applies MigrationRequested=True/Drain to inst (want),
+// stamped with its generation so the broker reflects it, or takes it back.
+// A copy that already shows what is wanted is left alone; one gone meanwhile
+// is done.
+func (r *Reconciler) requestMigration(ctx context.Context, inst *runtimev1alpha1.MachineInstance, want bool, host string) error {
+	prev := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
+	status := runtimeac.MachineInstanceStatus()
+	switch {
+	case want:
+		transition := metav1.Now()
+		if prev != nil && prev.Status == metav1.ConditionTrue {
+			if prev.Reason == runtimev1alpha1.ReasonDrain && prev.ObservedGeneration == inst.Generation {
+				return nil
+			}
+			transition = prev.LastTransitionTime
+		}
+		status.WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionMigrationRequested).
+			WithStatus(metav1.ConditionTrue).
+			WithReason(runtimev1alpha1.ReasonDrain).
+			WithMessage(fmt.Sprintf("host %s drains", host)).
+			WithObservedGeneration(inst.Generation).
+			WithLastTransitionTime(transition))
+	case prev == nil:
+		return nil
+	}
+	obj := runtimeac.MachineInstance(inst.Name, inst.Namespace).WithUID(inst.UID).WithStatus(status)
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(DrainFieldManager), client.ForceOwnership); err != nil &&
+		!apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return fmt.Errorf("asking for the migration of %s: %w", inst.Name, err)
+	}
+	return nil
+}
+
+// setDrained applies host's Drained condition while it drains, bound copies
+// being bound to it, or takes it back once it does not.
+func (r *Reconciler) setDrained(ctx context.Context, host *runtimev1alpha1.Host, bound int) error {
+	prev := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionDrained)
+	status := runtimeac.HostStatus()
+	switch {
+	case host.Spec.Drain:
+		c := metav1.Condition{Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrained, Message: "no instance is bound to the host"}
+		if bound > 0 {
+			c.Status, c.Reason, c.Message = metav1.ConditionFalse, runtimev1alpha1.ReasonDraining, fmt.Sprintf("%d instance(s) are still bound to the host", bound)
+		}
+		transition := metav1.Now()
+		if prev != nil && prev.Status == c.Status {
+			if prev.Reason == c.Reason && prev.Message == c.Message && prev.ObservedGeneration == host.Generation {
+				return nil
+			}
+			transition = prev.LastTransitionTime
+		}
+		status.WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionDrained).
+			WithStatus(c.Status).
+			WithReason(c.Reason).
+			WithMessage(c.Message).
+			WithObservedGeneration(host.Generation).
+			WithLastTransitionTime(transition))
+	case prev == nil:
+		return nil
+	}
+	obj := runtimeac.Host(host.Name).WithUID(host.UID).WithStatus(status)
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(DrainFieldManager), client.ForceOwnership); err != nil &&
+		!apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return fmt.Errorf("reporting host %s drained: %w", host.Name, err)
+	}
+	return nil
 }
