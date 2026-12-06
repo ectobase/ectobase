@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -100,6 +101,11 @@ func TestDeliverable(t *testing.T) {
 		{name: "a grant missing", inst: instance("pool-a"), grants: Grants{Network: readyOn("pool-a").Network}},
 		{name: "a grant Ready but not placed", inst: instance("pool-a"), grants: readyOn("")},
 		{name: "a grant Ready on a different pool", inst: instance("pool-a"), grants: readyOn("pool-b")},
+		{name: "a grant being deleted", inst: instance("pool-a"), grants: func() Grants {
+			g := readyOn("pool-a")
+			g.Volume["web.e1.root"].DeletionTimestamp = &metav1.Time{Time: time.Now()}
+			return g
+		}()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

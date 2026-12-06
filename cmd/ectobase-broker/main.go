@@ -83,6 +83,7 @@ func main() {
 		Central:       central.GetClient(),
 		CentralReader: central.GetAPIReader(),
 		Pool:          mgr.GetClient(),
+		PoolReader:    mgr.GetAPIReader(),
 		Pools:         served,
 	}).SetupWithManager(mgr, central); err != nil {
 		log.Error(err, "setting up broker")

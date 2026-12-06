@@ -29,19 +29,19 @@ type Grants struct {
 
 // Deliverable reports whether inst may be delivered to this pool cluster for
 // the first time: it is placed on one of pools and every grant it names is
-// Ready on that same pool. A grant's Ready is only meaningful for the pool its
-// provider made it Ready on.
+// Ready on that same pool and not being deleted. A grant's Ready is only
+// meaningful for the pool its provider made it Ready on.
 func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, pools sets.Set[string]) bool {
 	if inst.Spec.PoolRef == nil || !pools.Has(inst.Spec.PoolRef.Name) {
 		return false
 	}
 	pool := inst.Spec.PoolRef.Name
-	readyOnPool := func(phase runtimev1alpha1.GrantPhase, ref *runtimev1alpha1.LocalObjectReference) bool {
-		return phase == runtimev1alpha1.GrantPhaseReady && ref != nil && ref.Name == pool
+	readyOnPool := func(grant metav1.Object, phase runtimev1alpha1.GrantPhase, ref *runtimev1alpha1.LocalObjectReference) bool {
+		return grant.GetDeletionTimestamp().IsZero() && phase == runtimev1alpha1.GrantPhaseReady && ref != nil && ref.Name == pool
 	}
 	for _, iface := range inst.Spec.Interfaces {
 		na, ok := grants.Network[iface.AttachmentName]
-		if !ok || !readyOnPool(na.Status.Phase, na.Spec.PoolRef) {
+		if !ok || !readyOnPool(na, na.Status.Phase, na.Spec.PoolRef) {
 			return false
 		}
 	}
@@ -50,7 +50,7 @@ func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, pools set
 			continue
 		}
 		va, ok := grants.Volume[vol.AttachmentName]
-		if !ok || !readyOnPool(va.Status.Phase, va.Spec.PoolRef) {
+		if !ok || !readyOnPool(va, va.Status.Phase, va.Spec.PoolRef) {
 			return false
 		}
 	}

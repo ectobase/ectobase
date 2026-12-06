@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -42,26 +43,42 @@ type Reconciler struct {
 	CentralReader client.Reader
 	// Pool reads and writes the pool cluster.
 	Pool client.Client
+	// PoolReader reads the pool cluster uncached. It confirms that a grant
+	// copy is gone before the central grant's finalizer is dropped: the
+	// cache can lag behind the copy's deletion, and dropping the finalizer
+	// too early would let central hand the grant's resource to another
+	// holder while this pool still uses it. SetupWithManager defaults it to
+	// the manager's.
+	PoolReader client.Reader
 	// Pools are the pools this broker serves.
 	Pools sets.Set[string]
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	if err := r.deliver(ctx, req); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, r.releaseCentralGrants(ctx, req.Namespace, req.Name)
+}
+
+// deliver delivers the central instance named by req, keeps its copy in
+// sync, or deletes the copy (see Decide).
+func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) error {
 	// A central that cannot be read is an error, never absence.
 	central, err := getOrNil(ctx, r.Central, req.NamespacedName, &runtimev1alpha1.MachineInstance{})
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("reading central instance: %w", err)
+		return fmt.Errorf("reading central instance: %w", err)
 	}
 	replica, err := getOrNil(ctx, r.Pool, req.NamespacedName, &runtimev1alpha1.MachineInstance{})
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("reading pool copy: %w", err)
+		return fmt.Errorf("reading pool copy: %w", err)
 	}
 
 	var grants Grants
 	deliverable := false
 	if central != nil {
 		if grants, err = r.centralGrants(ctx, central); err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 		deliverable = Deliverable(central, grants, r.Pools)
 	}
@@ -71,7 +88,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// The cache only suggests the original is gone; a live read decides.
 		gone, err := r.originalGone(ctx, replica, &runtimev1alpha1.MachineInstance{})
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 		if !gone {
 			// Placement is sticky, so a live original the cache does not show
@@ -79,15 +96,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			// Either is misconfiguration, never a reason to delete or update.
 			log.FromContext(ctx).Info("keeping the copy: its central original is live but not on a served pool",
 				"pools", sets.List(r.Pools))
-			return ctrl.Result{}, nil
+			return nil
 		}
 		// The deletion re-enqueues the instance, so a new incarnation is
 		// delivered on the next reconcile.
-		return ctrl.Result{}, r.deleteReplica(ctx, replica)
+		return r.deleteReplica(ctx, replica)
 	case Sync:
-		return ctrl.Result{}, r.sync(ctx, central, replica, grants)
+		return r.sync(ctx, central, replica, grants)
 	default:
-		return ctrl.Result{}, nil
+		return nil
 	}
 }
 
@@ -146,7 +163,7 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 	keepNets, keepVols := sets.New[string](), sets.New[string]()
 	for _, na := range grants.Network {
 		keepNets.Insert(na.Name)
-		if stale, err := r.replaceStaleGrant(ctx, na, &runtimev1alpha1.NetworkAttachment{}); err != nil || stale {
+		if deliver, err := r.deliverable(ctx, na, &runtimev1alpha1.NetworkAttachment{}); err != nil || !deliver {
 			if err != nil {
 				return err
 			}
@@ -162,7 +179,7 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 	}
 	for _, va := range grants.Volume {
 		keepVols.Insert(va.Name)
-		if stale, err := r.replaceStaleGrant(ctx, va, &runtimev1alpha1.VolumeAttachment{}); err != nil || stale {
+		if deliver, err := r.deliverable(ctx, va, &runtimev1alpha1.VolumeAttachment{}); err != nil || !deliver {
 			if err != nil {
 				return err
 			}
@@ -181,6 +198,147 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 	}
 
 	return r.setStatus(ctx, inst, copied)
+}
+
+// deliverable reports whether the copy of the central grant original may be
+// applied now, reading the copy into copied:
+//   - a grant being deleted is not: releaseCentralGrants deletes its copy
+//   - a copy of an earlier incarnation of the grant is replaced first (see
+//     replaceStaleGrant)
+//   - the broker's finalizer goes onto the central grant before its copy is
+//     applied (see holdCentralGrant); a grant that is gone is not delivered
+func (r *Reconciler) deliverable(ctx context.Context, original, copied client.Object) (bool, error) {
+	if !original.GetDeletionTimestamp().IsZero() {
+		return false, nil
+	}
+	if stale, err := r.replaceStaleGrant(ctx, original, copied); err != nil || stale {
+		return false, err
+	}
+	held, err := r.holdCentralGrant(ctx, original)
+	return held, err
+}
+
+// holdCentralGrant puts the broker's finalizer on a central grant before its
+// copy is applied, by a server-side apply guarded by the grant's UID. The
+// finalizer keeps the central grant, and with it the resource it grants (a
+// Volume's attachment, a network's address), until its copy is gone from the
+// pool cluster (see releaseCentralGrant): central never hands the resource to
+// another holder while this pool may still use it. It reports false, and
+// nothing is delivered, when the grant is gone.
+func (r *Reconciler) holdCentralGrant(ctx context.Context, original client.Object) (bool, error) {
+	if controllerutil.ContainsFinalizer(original, runtimev1alpha1.FinalizerBroker) {
+		return true, nil
+	}
+	apply, err := centralGrantFinalizer(original, true)
+	if err != nil {
+		return false, err
+	}
+	if err := r.Central.Apply(ctx, apply, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+			return false, nil // gone; its deletion re-enqueues the instance
+		}
+		return false, fmt.Errorf("holding central grant %s: %w", original.GetName(), err)
+	}
+	controllerutil.AddFinalizer(original, runtimev1alpha1.FinalizerBroker)
+	return true, nil
+}
+
+// centralGrantFinalizer is the apply that sets (want) or drops the broker's
+// finalizer on a central grant, guarded by its UID. The finalizer is the only
+// field the broker applies on central grants, so dropping it is applying none.
+func centralGrantFinalizer(grant client.Object, want bool) (runtime.ApplyConfiguration, error) {
+	var finalizers []string
+	if want {
+		finalizers = []string{runtimev1alpha1.FinalizerBroker}
+	}
+	switch g := grant.(type) {
+	case *runtimev1alpha1.NetworkAttachment:
+		return runtimeac.NetworkAttachment(g.Name, g.Namespace).WithUID(g.UID).WithFinalizers(finalizers...), nil
+	case *runtimev1alpha1.VolumeAttachment:
+		return runtimeac.VolumeAttachment(g.Name, g.Namespace).WithUID(g.UID).WithFinalizers(finalizers...), nil
+	default:
+		return nil, fmt.Errorf("the broker puts no finalizer on %T", grant)
+	}
+}
+
+// releaseCentralGrants lets go of the central grants of the instance named
+// instance that are being deleted: each one's copy is deleted, and once the
+// pool cluster no longer has it, the broker's finalizer is dropped from the
+// grant (see releaseCentralGrant). It runs on every reconcile, whatever
+// became of the instance: its grants may outlive it.
+func (r *Reconciler) releaseCentralGrants(ctx context.Context, namespace, instance string) error {
+	nets := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.Central.List(ctx, nets, client.InNamespace(namespace)); err != nil {
+		return fmt.Errorf("listing central network attachments: %w", err)
+	}
+	for i := range nets.Items {
+		if na := &nets.Items[i]; na.Spec.InstanceName == instance && !na.DeletionTimestamp.IsZero() {
+			if err := r.releaseCentralGrant(ctx, na, &runtimev1alpha1.NetworkAttachment{}, &runtimev1alpha1.NetworkAttachment{}); err != nil {
+				return err
+			}
+		}
+	}
+	vols := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.Central.List(ctx, vols, client.InNamespace(namespace)); err != nil {
+		return fmt.Errorf("listing central volume attachments: %w", err)
+	}
+	for i := range vols.Items {
+		if va := &vols.Items[i]; va.Spec.InstanceName == instance && !va.DeletionTimestamp.IsZero() {
+			if err := r.releaseCentralGrant(ctx, va, &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.VolumeAttachment{}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// releaseCentralGrant releases original, a central grant being deleted.
+// copied and live are empty objects of its kind, to read its copy and,
+// live, the grant itself into.
+//
+// Its copy, as an uncached read of the pool cluster shows it, is deleted
+// (UID precondition) once a live read of central confirms the grant is
+// being deleted, gone or replaced (see grantReleased). The copy may be held
+// by the poollet's finalizer until the host no longer uses it; its deletion
+// re-enqueues the instance. Only once the uncached read shows no copy of
+// this grant (NotFound, or a copy of another incarnation, which is never
+// adopted) is the broker's finalizer dropped, which lets central release
+// the grant. A grant this broker never delivered carries no finalizer, and
+// nothing waits for it.
+func (r *Reconciler) releaseCentralGrant(ctx context.Context, original, copied, live client.Object) error {
+	err := r.PoolReader.Get(ctx, client.ObjectKeyFromObject(original), copied)
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return fmt.Errorf("reading the copy of %s: %w", original.GetName(), err)
+	case copied.GetLabels()[runtimev1alpha1.LabelCentralUID] == string(original.GetUID()):
+		if copied.GetDeletionTimestamp().IsZero() {
+			released, err := r.grantReleased(ctx, copied, live)
+			if err != nil {
+				return err
+			}
+			if !released {
+				log.FromContext(ctx).Info("keeping a grant copy: its central original is live", "grant", copied.GetName())
+				return nil
+			}
+			if err := deleteExact(ctx, r.Pool, copied); err != nil {
+				return err
+			}
+		}
+		return nil // the copy's deletion re-enqueues the instance
+	}
+	if !controllerutil.ContainsFinalizer(original, runtimev1alpha1.FinalizerBroker) {
+		return nil
+	}
+	apply, err := centralGrantFinalizer(original, false)
+	if err != nil {
+		return err
+	}
+	if err := r.Central.Apply(ctx, apply, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil &&
+		!apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return fmt.Errorf("releasing central grant %s: %w", original.GetName(), err)
+	}
+	return nil
 }
 
 // replaceStaleGrant reads the pool copy of the central grant original into
@@ -268,20 +426,33 @@ func (r *Reconciler) pruneGrants(ctx context.Context, namespace, instance string
 }
 
 // pruneUnwanted deletes the copy of a grant the central instance no longer
-// shows, but only once a live read of central shows the grant's original gone
-// or replaced. A live original missing from the cache has lost its pool label,
-// which is misconfiguration, not deletion: its copy is kept.
+// shows, but only once a live read of central shows the grant's original
+// being deleted, gone or replaced (see grantReleased). A live original missing
+// from the cache has lost its pool label, which is misconfiguration, not
+// deletion: its copy is kept.
 func (r *Reconciler) pruneUnwanted(ctx context.Context, copied, original client.Object) error {
-	gone, err := r.originalGone(ctx, copied, original)
+	released, err := r.grantReleased(ctx, copied, original)
 	if err != nil {
 		return err
 	}
-	if !gone {
+	if !released {
 		log.FromContext(ctx).Info("keeping a grant copy: its central original is live but not on a served pool",
 			"grant", copied.GetName(), "pools", sets.List(r.Pools))
 		return nil
 	}
 	return deleteExact(ctx, r.Pool, copied)
+}
+
+// grantReleased is originalGone for a grant copy, which also goes while its
+// original is being deleted: the broker's finalizer holds that original
+// until the copy is gone (see releaseCentralGrant), so the copy has to go
+// first.
+func (r *Reconciler) grantReleased(ctx context.Context, copied, original client.Object) (bool, error) {
+	gone, err := r.originalGone(ctx, copied, original)
+	if err != nil || gone {
+		return gone, err
+	}
+	return !original.GetDeletionTimestamp().IsZero(), nil
 }
 
 // originalGone reads the central original of copied live, bypassing the
@@ -402,6 +573,9 @@ func deleteExact(ctx context.Context, c client.Client, obj client.Object) error 
 // Every watch is a source.Kind, a syncing source: the controller starts no
 // worker before all of them, central's included, have synced.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, centralCluster cluster.Cluster) error {
+	if r.PoolReader == nil {
+		r.PoolReader = mgr.GetAPIReader()
+	}
 	byName := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, inst *runtimev1alpha1.MachineInstance) []reconcile.Request {
 		return instanceRequest(inst.Namespace, inst.Name)
 	})

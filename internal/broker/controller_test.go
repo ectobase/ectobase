@@ -5,6 +5,7 @@ package broker_test
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -230,6 +231,17 @@ var _ = Describe("broker", func() {
 			original := newObj()
 			Expect(central.Get(ctx, key(name), original)).To(Succeed())
 			Expect(central.Delete(ctx, original)).To(Succeed())
+			By("dropping the broker's finalizer from it, as a grant delivered before the broker held its grants has none")
+			Eventually(func(g Gomega) {
+				held := newObj()
+				err := central.Get(ctx, key(name), held)
+				if apierrors.IsNotFound(err) || (err == nil && held.GetUID() != original.GetUID()) {
+					return
+				}
+				g.Expect(err).NotTo(HaveOccurred())
+				held.SetFinalizers(slices.DeleteFunc(held.GetFinalizers(), func(f string) bool { return f == runtimev1alpha1.FinalizerBroker }))
+				g.Expect(central.Update(ctx, held)).To(Succeed())
+			}).Should(Succeed())
 			Eventually(func(g Gomega) {
 				fresh := newObj()
 				g.Expect(central.Get(ctx, key(name), fresh)).To(Succeed())
@@ -267,6 +279,96 @@ var _ = Describe("broker", func() {
 		Entry("VolumeAttachment", "web.e1.root", func() client.Object { return &runtimev1alpha1.VolumeAttachment{} }),
 	)
 
+	DescribeTable("holds a central grant it delivered until its copy is gone from the pool cluster",
+		func(name string, newObj func() client.Object) {
+			newMachine("web", servedPool)
+			original := newObj()
+			Eventually(func(g Gomega) {
+				g.Expect(pool.Get(ctx, key(name), newObj())).To(Succeed())
+				g.Expect(central.Get(ctx, key(name), original)).To(Succeed())
+				g.Expect(original.GetFinalizers()).To(ContainElement(runtimev1alpha1.FinalizerBroker))
+			}).Should(Succeed())
+
+			By("holding the copy with a finalizer, as the poollet does while its machine uses it")
+			const hold = "broker-test/hold"
+			copied := newObj()
+			Eventually(func(g Gomega) {
+				g.Expect(pool.Get(ctx, key(name), copied)).To(Succeed())
+				copied.SetFinalizers(append(copied.GetFinalizers(), hold))
+				g.Expect(pool.Update(ctx, copied)).To(Succeed())
+			}).Should(Succeed())
+
+			By("deleting the central grant, whose copy is deleted and its central original kept")
+			Expect(central.Delete(ctx, original)).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(pool.Get(ctx, key(name), copied)).To(Succeed())
+				g.Expect(copied.GetDeletionTimestamp()).NotTo(BeNil())
+			}).Should(Succeed())
+			Consistently(func(g Gomega) {
+				held := newObj()
+				g.Expect(central.Get(ctx, key(name), held)).To(Succeed())
+				g.Expect(held.GetUID()).To(Equal(original.GetUID()))
+				g.Expect(held.GetFinalizers()).To(ContainElement(runtimev1alpha1.FinalizerBroker))
+			}).WithTimeout(3 * time.Second).Should(Succeed())
+
+			By("a broker whose pool cache no longer shows the copy, while the pool cluster still has it")
+			blind := &broker.Reconciler{
+				Central:       central,
+				CentralReader: central,
+				Pool:          poolAbsentClient{Client: pool},
+				PoolReader:    pool,
+				Pools:         sets.New(servedPool),
+			}
+			_, err := blind.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
+			Expect(err).NotTo(HaveOccurred())
+			held := newObj()
+			Expect(central.Get(ctx, key(name), held)).To(Succeed())
+			Expect(held.GetFinalizers()).To(ContainElement(runtimev1alpha1.FinalizerBroker), "only an uncached read decides that the copy is gone")
+
+			By("letting the copy go, after which the central grant is released")
+			Eventually(func(g Gomega) {
+				g.Expect(pool.Get(ctx, key(name), copied)).To(Succeed())
+				copied.SetFinalizers(nil)
+				g.Expect(pool.Update(ctx, copied)).To(Succeed())
+			}).Should(Succeed())
+			Eventually(func(g Gomega) {
+				got := newObj()
+				err := central.Get(ctx, key(name), got)
+				if err == nil {
+					g.Expect(got.GetUID()).NotTo(Equal(original.GetUID()), "the central grant is still there")
+					return
+				}
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			}).Should(Succeed())
+		},
+		Entry("NetworkAttachment", "web.e1.eth0", func() client.Object { return &runtimev1alpha1.NetworkAttachment{} }),
+		Entry("VolumeAttachment", "web.e1.root", func() client.Object { return &runtimev1alpha1.VolumeAttachment{} }),
+	)
+
+	It("puts no finalizer on a grant it never delivered, so nothing waits for it", func() {
+		newMachine("db", otherPool)
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, key("db.e1.eth0"), na)).To(Succeed())
+			g.Expect(na.Spec.PoolRef).NotTo(BeNil())
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(central.Get(ctx, key("db.e1.eth0"), na)).To(Succeed())
+			g.Expect(na.Finalizers).NotTo(ContainElement(runtimev1alpha1.FinalizerBroker))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		Expect(central.Delete(ctx, na)).To(Succeed())
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.NetworkAttachment{}
+			err := central.Get(ctx, key("db.e1.eth0"), got)
+			if err == nil {
+				g.Expect(got.UID).NotTo(Equal(na.UID))
+				return
+			}
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		}).Should(Succeed())
+	})
+
 	It("re-creates a copy deleted in the pool cluster", func() {
 		newMachine("web", servedPool)
 		replica := &runtimev1alpha1.MachineInstance{}
@@ -288,6 +390,7 @@ var _ = Describe("broker", func() {
 			Central:       failingClient{Client: central},
 			CentralReader: failingClient{Client: central},
 			Pool:          pool,
+			PoolReader:    pool,
 			Pools:         sets.New(servedPool),
 		}
 		_, err := unreachable.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
@@ -299,6 +402,7 @@ var _ = Describe("broker", func() {
 			Central:       absentClient{Client: central},
 			CentralReader: failingClient{Client: central},
 			Pool:          pool,
+			PoolReader:    pool,
 			Pools:         sets.New(servedPool),
 		}
 		_, err = unconfirmed.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
@@ -364,6 +468,7 @@ var _ = Describe("broker", func() {
 				Central:       wrong.GetClient(),
 				CentralReader: wrong.GetAPIReader(),
 				Pool:          pool,
+				PoolReader:    pool,
 				Pools:         sets.New("pool-z"),
 			}
 			_, err = misconfigured.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
@@ -453,4 +558,23 @@ func (failingClient) Get(context.Context, client.ObjectKey, client.Object, ...cl
 
 func (failingClient) List(context.Context, client.ObjectList, ...client.ListOption) error {
 	return errUnreachable
+}
+
+// poolAbsentClient stands in for a pool cache that shows no grant copy.
+type poolAbsentClient struct{ client.Client }
+
+func (c poolAbsentClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	switch obj.(type) {
+	case *runtimev1alpha1.NetworkAttachment, *runtimev1alpha1.VolumeAttachment:
+		return apierrors.NewNotFound(runtimev1alpha1.Resource("grants"), key.Name)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c poolAbsentClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	switch list.(type) {
+	case *runtimev1alpha1.NetworkAttachmentList, *runtimev1alpha1.VolumeAttachmentList:
+		return nil
+	}
+	return c.Client.List(ctx, list, opts...)
 }

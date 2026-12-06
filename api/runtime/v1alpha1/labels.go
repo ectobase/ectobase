@@ -21,6 +21,11 @@ const (
 	LabelHost = "runtime.ectobase.dev/host"
 )
 
+// FinalizerBroker holds a central grant the broker delivered until its copy
+// is gone from the pool cluster, so central never hands the grant's resource
+// to another holder while the pool may still use it.
+const FinalizerBroker = "runtime.ectobase.dev/broker"
+
 // FinalizerPoollet holds an instance copy, the network grant copies its
 // poollet attached, and the volume grant copies its machine uses, until the
 // poollet has released them on its host: detached the interface, and deleted
