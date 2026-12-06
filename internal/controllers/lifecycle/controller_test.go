@@ -288,6 +288,77 @@ var _ = Describe("lifecycle controller", func() {
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web"), &computev1alpha1.Machine{}).Should(Satisfy(apierrors.IsNotFound))
 	})
 
+	// fencedUnderWait makes the Machine web of the Wait class, has the broker
+	// hold its grant web.e1.eth0 when held, and waits until epoch 1 is fenced
+	// and held for the operator.
+	fencedUnderWait := func(held bool) (*computev1alpha1.Machine, *runtimev1alpha1.NetworkAttachment) {
+		m := newMachine("careful")
+		grant := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), grant)).To(Succeed())
+		if held {
+			holdAsBroker(grant)
+		}
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) {
+			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue())
+			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+		}).Should(Succeed())
+		return m, grant
+	}
+
+	It("releases a fenced grant whose Fence was deleted before it, and lets the Machine go", func() {
+		m, grant := fencedUnderWait(true)
+		Expect(fenceOf(Default, "web.e1").Finalizers).To(ConsistOf(lifecycle.FinalizerRelease), "a Complete Fence is held")
+
+		By("deleting the Fence, then the grant, then the Machine")
+		Expect(k8sClient.Delete(ctx, fenceOf(Default, "web.e1"))).To(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(fenceOf(g, "web.e1").Finalizers).To(ContainElement(lifecycle.FinalizerRelease))
+		}).WithTimeout(time.Second).Should(Succeed(), "held while it covers a grant the broker holds")
+		Expect(k8sClient.Delete(ctx, grant)).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).
+			Should(Satisfy(apierrors.IsNotFound), "the deleted Fence still stands in for the dead pool's release")
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.Fence{}).Should(Satisfy(apierrors.IsNotFound))
+		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web"), &computev1alpha1.Machine{}).Should(Satisfy(apierrors.IsNotFound))
+	})
+
+	It("releases what a Complete Fence covers when everything goes at once, the Fence first, as in a namespace's deletion", func() {
+		m, grant := fencedUnderWait(true)
+		for _, obj := range []client.Object{
+			fenceOf(Default, "web.e1"),
+			grant,
+			&runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}},
+			m,
+		} {
+			Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+		}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.Fence{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web"), &computev1alpha1.Machine{}).Should(Satisfy(apierrors.IsNotFound))
+	})
+
+	It("never holds a deleted Fence when the broker holds nothing it covers", func() {
+		fencedUnderWait(false)
+		Expect(fenceOf(Default, "web.e1").Finalizers).To(ConsistOf(lifecycle.FinalizerRelease), "a Complete Fence is held")
+		Expect(k8sClient.Delete(ctx, fenceOf(Default, "web.e1"))).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.Fence{}).Should(Satisfy(apierrors.IsNotFound))
+	})
+
+	It("holds the Fence of a Machine that stays until what it covers is gone after the advance, then keeps it unheld", func() {
+		m, _ := fencedUnderWait(true)
+		Expect(fenceOf(Default, "web.e1").Finalizers).To(ConsistOf(lifecycle.FinalizerRelease), "a Complete Fence is held")
+
+		annotate(m, "1")
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Finalizers).To(BeEmpty())
+			g.Expect(f.DeletionTimestamp).To(BeNil(), "the Fence stays for audit")
+		}).Should(Succeed())
+	})
+
 	It("only reports a lost host when the policy is Manual, until the operator asks", func() {
 		m := newMachine("manual")
 		requestRecovery("web.e1")

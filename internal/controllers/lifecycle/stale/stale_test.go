@@ -366,4 +366,74 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		err = k8sClient.Get(ctx, key("web"), &computev1alpha1.Machine{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Machine goes once the release is done: %v", err)
 	})
+
+	// settle reconciles until a pass asks for nothing more, at most n times.
+	settle := func(n int) {
+		for range n {
+			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+			Expect(err).NotTo(HaveOccurred())
+			if res.IsZero() {
+				return
+			}
+		}
+	}
+	// fencedUnderWait fences epoch 1 of web, which has the broker-held grant
+	// web.e1.eth0, under the Wait policy, and holds it for the operator.
+	fencedUnderWait := func() *runtimev1alpha1.NetworkAttachment {
+		newInstance(func(inst *runtimev1alpha1.MachineInstance) {
+			inst.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyWait}
+		})
+		na := newGrant()
+		reconcile() // creates the Fence, which waits for evpn
+		enforce("evpn")
+		reconcile() // completes it
+		reconcile() // holds the fenced epoch
+		Expect(recovery().Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+		return na
+	}
+	gone := func(obj client.Object) {
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s is still there: %v", obj.GetName(), err)
+	}
+
+	It("releases what a Complete Fence covers when the Machine is deleted in the foreground, its Fence gone first", func() {
+		na := fencedUnderWait()
+
+		By("deleting the Machine in the foreground: the garbage collector deletes its dependents first, the Fence among them")
+		Expect(k8sClient.Delete(ctx, live(), client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
+		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
+		Expect(k8sClient.Delete(ctx, na)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
+		settle(5)
+
+		gone(&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.eth0"}})
+		gone(&runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})
+		// No garbage collector runs here to remove foregroundDeletion, and the
+		// apply that drops FinalizerRelease drops that unowned entry with it.
+		got := &computev1alpha1.Machine{}
+		if err := k8sClient.Get(ctx, key("web"), got); err == nil {
+			Expect(got.Finalizers).NotTo(ContainElement(lifecycle.FinalizerRelease), "the Machine is let go")
+		} else {
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+		}
+	})
+
+	It("lets a Fence go whose Machine is gone, once what it covers is released", func() {
+		na := fencedUnderWait()
+
+		By("forcing the Machine away without its release, as an operator removing its finalizer does")
+		Expect(k8sClient.Delete(ctx, live())).To(Succeed())
+		forced := live()
+		patch := client.MergeFrom(forced.DeepCopy())
+		forced.Finalizers = nil
+		Expect(k8sClient.Patch(ctx, forced, patch)).To(Succeed())
+		gone(&computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}})
+
+		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
+		Expect(k8sClient.Delete(ctx, na)).To(Succeed())
+		settle(5)
+
+		gone(&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.eth0"}})
+		gone(&runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})
+	})
 })

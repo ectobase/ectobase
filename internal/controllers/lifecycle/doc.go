@@ -14,5 +14,5 @@ package lifecycle
 // FieldManager is the server-side-apply field manager of the lifecycle
 // controller. It owns Machine.status.epoch (once initialised), the Recovery
 // condition and the Machine's FinalizerRelease, a Fence's Complete
-// condition, and a MachinePool's Lost condition.
+// condition and FinalizerRelease, and a MachinePool's Lost condition.
 const FieldManager = "ectobase-lifecycle"
