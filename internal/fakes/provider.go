@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -40,7 +41,10 @@ const ProviderFieldManager = "fake-provider"
 // It reports every grant able to be held from two hosts
 // (status.liveMigration), unless told otherwise (DenyLiveMigration), and
 // records a promote once a grant it made Ready as a migration target turns
-// Active, as a real provider's NetworkRuntime.Promote would.
+// Active, as a real provider's NetworkRuntime.Promote would. That record is
+// kept in memory only: a provider started again forgets its targets, and
+// does not promote one that turns Active afterwards. It is dropped once its
+// grant is gone.
 type Provider struct {
 	client.Client
 
@@ -51,8 +55,9 @@ type Provider struct {
 	heldFences sets.Set[client.ObjectKey]
 	liveDenied sets.Set[client.ObjectKey]
 	// targets are the grants the provider made Ready in MigrationTarget
-	// mode; one that turns Active is promoted (status.promotedEpoch).
-	targets sets.Set[types.UID]
+	// mode, by name, with the UID of the incarnation; one that turns Active
+	// is promoted (status.promotedEpoch).
+	targets map[client.ObjectKey]types.UID
 }
 
 // heldFenceRetry is how soon a held Fence is looked at again, so releasing
@@ -153,13 +158,27 @@ func (p *Provider) promotedEpoch(na *runtimev1alpha1.NetworkAttachment, ready bo
 	switch {
 	case na.Spec.Mode == runtimev1alpha1.GrantModeMigrationTarget && ready:
 		if p.targets == nil {
-			p.targets = sets.New[types.UID]()
+			p.targets = map[client.ObjectKey]types.UID{}
 		}
-		p.targets.Insert(na.UID)
-	case na.Spec.Mode == runtimev1alpha1.GrantModeActive && p.targets.Has(na.UID):
+		p.targets[client.ObjectKeyFromObject(na)] = na.UID
+	case na.Spec.Mode == runtimev1alpha1.GrantModeActive && p.isTarget(na):
 		return na.Spec.Epoch
 	}
 	return na.Status.PromotedEpoch
+}
+
+// isTarget reports whether the provider made this incarnation of na Ready
+// as a migration target. Call it with p.mu held.
+func (p *Provider) isTarget(na *runtimev1alpha1.NetworkAttachment) bool {
+	uid, ok := p.targets[client.ObjectKeyFromObject(na)]
+	return ok && uid == na.UID
+}
+
+// forget drops the target record of the grant named key, which is gone.
+func (p *Provider) forget(key client.ObjectKey) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.targets, key)
 }
 
 // SetupWithManager registers the fake network provider and its Fence
@@ -198,6 +217,9 @@ func (p *Provider) constraint(key client.ObjectKey) (bool, bool, []*metav1ac.Lab
 func (p *Provider) reconcileNetwork(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	na := &runtimev1alpha1.NetworkAttachment{}
 	if err := p.Get(ctx, req.NamespacedName, na); err != nil {
+		if apierrors.IsNotFound(err) {
+			p.forget(req.NamespacedName)
+		}
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
 	held, heldReady, topology := p.constraint(req.NamespacedName)

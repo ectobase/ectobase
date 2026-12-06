@@ -273,3 +273,106 @@ func TestProviderReportsLiveMigrationAndRecordsPromotes(t *testing.T) {
 		t.Fatalf("a denied grant that was never a target: %+v", applied.Status)
 	}
 }
+
+// networkHarness is a Provider on a fake client holding objs, whose last
+// status apply is returned by the func it returns.
+func networkHarness(t *testing.T, objs ...client.Object) (*Provider, client.Client, func() *runtimeac.NetworkAttachmentApplyConfiguration) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	var applied *runtimeac.NetworkAttachmentApplyConfiguration
+	c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+		WithStatusSubresource(&runtimev1alpha1.NetworkAttachment{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
+				applied = obj.(*runtimeac.NetworkAttachmentApplyConfiguration)
+				return nil
+			},
+		}).Build()
+	return &Provider{Client: c}, c, func() *runtimeac.NetworkAttachmentApplyConfiguration { return applied }
+}
+
+// migrationTarget is a placed NetworkAttachment in MigrationTarget mode at epoch 2.
+func migrationTarget() *runtimev1alpha1.NetworkAttachment {
+	return &runtimev1alpha1.NetworkAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e2.eth0", UID: "na-2"},
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{
+			InstanceName: "web.e2", Interface: "eth0", Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget,
+			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+		},
+	}
+}
+
+func (p *Provider) pass(t *testing.T, key client.ObjectKey) {
+	t.Helper()
+	if _, err := p.reconcileNetwork(context.Background(), reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// turnActive flips the grant named key to Active, as the instance controller does.
+func turnActive(t *testing.T, c client.Client, key client.ObjectKey) {
+	t.Helper()
+	na := &runtimev1alpha1.NetworkAttachment{}
+	if err := c.Get(context.Background(), key, na); err != nil {
+		t.Fatal(err)
+	}
+	na.Spec.Mode = runtimev1alpha1.GrantModeActive
+	if err := c.Update(context.Background(), na); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestProviderPromotesOnlyTargetsItMadeReady: a target held at Constrained
+// was never Ready as a target, so its turn to Active is no promote.
+func TestProviderPromotesOnlyTargetsItMadeReady(t *testing.T) {
+	target := migrationTarget()
+	p, c, applied := networkHarness(t, target)
+	key := client.ObjectKeyFromObject(target)
+	p.HoldReady(key)
+	p.pass(t, key)
+	if got := applied(); got == nil || *got.Status.Phase != runtimev1alpha1.GrantPhaseConstrained {
+		t.Fatalf("a target held at Constrained: %+v", got)
+	}
+	turnActive(t, c, key)
+	p.Release(key)
+	p.pass(t, key)
+	if got := applied(); *got.Status.Phase != runtimev1alpha1.GrantPhaseReady || got.Status.PromotedEpoch != nil {
+		t.Fatalf("a grant never Ready as a target turned Active: %+v, want Ready with no promotedEpoch", got.Status)
+	}
+}
+
+// TestProviderForgetsTargetsThatAreGone: the record of a target goes with
+// its grant, and a grant re-created under its name is not promoted.
+func TestProviderForgetsTargetsThatAreGone(t *testing.T) {
+	target := migrationTarget()
+	p, c, applied := networkHarness(t, target)
+	key := client.ObjectKeyFromObject(target)
+	p.pass(t, key)
+	if err := c.Delete(context.Background(), target); err != nil {
+		t.Fatal(err)
+	}
+	p.pass(t, key)
+	if n := p.targetCount(); n != 0 {
+		t.Fatalf("%d targets recorded, want none: the grant is gone", n)
+	}
+
+	again := migrationTarget()
+	again.UID, again.ResourceVersion, again.Spec.Mode = "na-2b", "", runtimev1alpha1.GrantModeActive
+	if err := c.Create(context.Background(), again); err != nil {
+		t.Fatal(err)
+	}
+	p.pass(t, key)
+	if got := applied(); got.Status.PromotedEpoch != nil {
+		t.Fatalf("a grant re-created under a promoted target's name: %+v, want no promotedEpoch", got.Status)
+	}
+}
+
+// targetCount is how many targets p records.
+func (p *Provider) targetCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.targets)
+}
