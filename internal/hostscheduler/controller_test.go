@@ -275,6 +275,38 @@ var _ = Describe("host scheduler", func() {
 		Expect(hostOf("b")).To(Equal(h))
 	})
 
+	It("keeps two copies of one Machine off one host even before its cache shows the first bound", func() {
+		// As above, the Leases are hidden from the suite's scheduler.
+		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
+		renewIn(hiddenLeases, a, time.Now(), 40)
+		renewIn(hiddenLeases, b, time.Now(), 40)
+		sibling := func(name string, epoch int64, role runtimev1alpha1.Role) *runtimev1alpha1.MachineInstance {
+			inst := newInstance(name, "1", "1Gi")
+			inst.Labels[runtimev1alpha1.LabelMachineUID] = "m-web"
+			inst.Spec.Epoch, inst.Spec.Role = epoch, role
+			inst.Spec.MachineRef = runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"}
+			Expect(pool.Update(ctx, inst)).To(Succeed())
+			newGrant(inst, epoch, runtimev1alpha1.GrantPhaseReady)
+			return inst
+		}
+		e1, e2 := sibling("web-e1", 1, runtimev1alpha1.RoleActive), sibling("web-e2", 2, runtimev1alpha1.RoleActive)
+
+		r := &hostscheduler.Reconciler{
+			Client:         hostRefHidingClient{pool},
+			LeaseNamespace: hiddenLeases,
+		}
+		reconcile := func(inst *runtimev1alpha1.MachineInstance) {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)})
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		reconcile(e1)
+		Expect(hostOf("web-e1")).To(Equal(a), "the hosts tie, and a has the smaller name")
+		reconcile(e2)
+		Expect(hostOf("web-e2")).To(Equal(b),
+			"a is now the more allocated host and has room, but holds e1, which the listed instances do not show bound")
+	})
+
 	It("does not re-apply the binding of an instance its cache shows bound", func() {
 		inst := newInstance("web", "1", "1Gi")
 		inst.Labels[runtimev1alpha1.LabelHost] = hostName("a")

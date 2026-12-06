@@ -142,7 +142,10 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 
 // liveHosts returns pool's live hosts with their usage (the instances the
 // cache shows bound, plus the bindings this scheduler assumed), and every
-// instance copy the cache shows.
+// instance copy the cache shows, with the assumed bindings it does not show
+// yet folded into their spec.hostRef: SiblingHosts then sees a copy this
+// scheduler bound moments ago, so two copies of one Machine bound within one
+// cache lag never share a host.
 func (r *Reconciler) liveHosts(ctx context.Context, pool string) ([]HostInfo, []runtimev1alpha1.MachineInstance, error) {
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.List(ctx, hosts, client.MatchingLabels{runtimev1alpha1.LabelPool: pool}); err != nil {
@@ -159,7 +162,9 @@ func (r *Reconciler) liveHosts(ctx context.Context, pool string) ([]HostInfo, []
 	r.leases.Retain(r.LeaseNamespace, leases.Items)
 	now := r.now()
 	live := func(lease *coordinationv1.Lease) bool { return r.leases.Live(lease, now) }
-	return LiveHosts(pool, hosts.Items, leases.Items, r.usage(instances.Items), live), instances.Items, nil
+	used := r.usage(instances.Items)
+	r.foldAssumed(instances.Items)
+	return LiveHosts(pool, hosts.Items, leases.Items, used, live), instances.Items, nil
 }
 
 // usage is Usage plus the assumed bindings the cache does not show yet. An
@@ -183,6 +188,20 @@ func (r *Reconciler) usage(instances []runtimev1alpha1.MachineInstance) map[stri
 		AddUsage(used, a.host, a.resources)
 	}
 	return used
+}
+
+// foldAssumed sets, on each instance the cache shows unbound, the hostRef
+// this scheduler assumed for it. instances are the scheduler's own copies,
+// as listed; usage must have read them first, or it would take every
+// assumption as caught up.
+func (r *Reconciler) foldAssumed(instances []runtimev1alpha1.MachineInstance) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range instances {
+		if a, ok := r.assumed[instances[i].UID]; ok && instances[i].Spec.HostRef == nil {
+			instances[i].Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: a.host}
+		}
+	}
 }
 
 // binding returns the host inst is bound to: its hostRef, or else the host
