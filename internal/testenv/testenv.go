@@ -49,7 +49,19 @@ func Scheme() *runtime.Scheme {
 // Start boots central's aggregated apiserver (all API groups), waits until its
 // API groups are served, and registers its shutdown with Ginkgo.
 func Start(scheme *runtime.Scheme) (client.Client, *rest.Config) {
-	return start(scheme, filepath.Join(repoRoot(), "config", "apiservice"), nil)
+	c, cfg := start(scheme, filepath.Join(repoRoot(), "config", "apiservice"), nil)
+	centralConfig = cfg
+	return c, cfg
+}
+
+// centralConfig is the config of the central apiserver Start booted last.
+var centralConfig *rest.Config
+
+// CentralConfig returns the config of the central apiserver Start booted,
+// for specs that run managers of their own.
+func CentralConfig() *rest.Config {
+	gomega.Expect(centralConfig).NotTo(gomega.BeNil(), "testenv.Start has not run")
+	return rest.CopyConfig(centralConfig)
 }
 
 // StartPool boots a pool cluster's apiserver: the same binary run with
