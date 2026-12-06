@@ -34,23 +34,33 @@ func TestHolders(t *testing.T) {
 	tests := []struct {
 		name     string
 		attached []runtimev1alpha1.VolumeAttachment
-		want     []string
+		want     []Holder
 	}{
 		{name: "nobody", want: nil},
-		{name: "another Machine blocks", attached: []runtimev1alpha1.VolumeAttachment{attachment("db", "db-uid", false)}, want: []string{"db"}},
+		{name: "another Machine blocks", attached: []runtimev1alpha1.VolumeAttachment{attachment("db", "db-uid", false)}, want: []Holder{{Machine: "db"}}},
 		{name: "the same Machine passes", attached: []runtimev1alpha1.VolumeAttachment{attachment("web", "web-uid", false)}, want: nil},
-		{name: "a terminating attachment is ignored", attached: []runtimev1alpha1.VolumeAttachment{attachment("db", "db-uid", true)}, want: nil},
+		{name: "the same Machine's terminating attachment passes", attached: []runtimev1alpha1.VolumeAttachment{attachment("web", "web-uid", true)}, want: nil},
+		{
+			name:     "a terminating attachment blocks until it is gone",
+			attached: []runtimev1alpha1.VolumeAttachment{attachment("db", "db-uid", true)},
+			want:     []Holder{{Machine: "db", Releasing: true}},
+		},
+		{
+			name:     "a holder with a live attachment is not releasing",
+			attached: []runtimev1alpha1.VolumeAttachment{attachment("db", "db-uid", true), attachment("db", "db-uid", false)},
+			want:     []Holder{{Machine: "db"}},
+		},
 		{
 			name:     "an earlier incarnation of the same name blocks",
 			attached: []runtimev1alpha1.VolumeAttachment{attachment("web", "old-web-uid", false)},
-			want:     []string{"web"},
+			want:     []Holder{{Machine: "web"}},
 		},
 		{
 			name: "every holder once, sorted",
 			attached: []runtimev1alpha1.VolumeAttachment{
-				attachment("db", "db-uid", false), attachment("api", "api-uid", false), attachment("db", "db-uid", false),
+				attachment("db", "db-uid", false), attachment("api", "api-uid", true), attachment("db", "db-uid", false),
 			},
-			want: []string{"api", "db"},
+			want: []Holder{{Machine: "api", Releasing: true}, {Machine: "db"}},
 		},
 	}
 	for _, tt := range tests {
@@ -59,6 +69,14 @@ func TestHolders(t *testing.T) {
 				t.Fatalf("Holders = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestInUseMessage(t *testing.T) {
+	got := InUseMessage("shared", []Holder{{Machine: "api", Releasing: true}, {Machine: "db"}})
+	const want = "Volume shared is attached to Machine api (releasing it), Machine db"
+	if got != want {
+		t.Fatalf("InUseMessage = %q, want %q", got, want)
 	}
 }
 

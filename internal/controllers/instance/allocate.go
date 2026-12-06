@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -131,7 +130,8 @@ func (r *Reconciler) volumeGrants(ctx context.Context, m *computev1alpha1.Machin
 
 // allocate gives m a new attachment of the Volume at key. Past the cache, it
 // checks that the Volume exists, is not being deleted, and is held by no
-// other Machine (SingleWriter). Then it takes the Volume's next attachment
+// other Machine (SingleWriter, see Holders: an attachment being deleted
+// still holds it, until the host and the backend have let it go). Then it takes the Volume's next attachment
 // epoch by a status apply guarded by the resourceVersion it read.
 //
 // A Volume that changed in between returns errEpochRace. An epoch whose
@@ -157,8 +157,7 @@ func (r *Reconciler) allocate(ctx context.Context, m *computev1alpha1.Machine, k
 		return VolumeGrant{}, nil, fmt.Errorf("listing the attachments of volume %s: %w", key.Name, err)
 	}
 	if holders := Holders(attached.Items, m.UID); len(holders) > 0 {
-		return VolumeGrant{}, &VolumeIssue{Reason: computev1alpha1.ReasonVolumeInUse,
-			Message: fmt.Sprintf("Volume %s is attached to Machine %s", key.Name, strings.Join(holders, ", "))}, nil
+		return VolumeGrant{}, &VolumeIssue{Reason: computev1alpha1.ReasonVolumeInUse, Message: InUseMessage(key.Name, holders)}, nil
 	}
 
 	next := vol.Status.AttachmentEpoch + 1

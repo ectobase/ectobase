@@ -438,13 +438,30 @@ var _ = Describe("instance controller", func() {
 		}).Should(Succeed())
 		Consistently(hasAttachment).WithArguments(loser.Name + ".e1.data").WithTimeout(2 * time.Second).Should(BeFalse())
 
+		By("holding the holder's attachment, as its host and backend would while they let it go")
+		held := &runtimev1alpha1.VolumeAttachment{}
+		Expect(k8sClient.Get(ctx, key(winner.Name+".e1.data"), held)).To(Succeed())
+		held.Finalizers = append(held.Finalizers, "test.ectobase.dev/hold")
+		Expect(k8sClient.Update(ctx, held)).To(Succeed())
+
 		By("deleting the holder and, as envtest runs no garbage collector, its attachment")
 		Expect(k8sClient.Delete(ctx, winner)).To(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(winner), &computev1alpha1.Machine{}).
 			Should(Satisfy(apierrors.IsNotFound))
-		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{
-			Namespace: ns.Name, Name: winner.Name + ".e1.data",
-		}})).To(Succeed())
+		Expect(k8sClient.Delete(ctx, held)).To(Succeed())
+
+		By("keeping the other off the Volume until the holder's attachment is gone")
+		Eventually(func(g Gomega) {
+			c := volumesReady(g, loser.Name)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeInUse))
+			g.Expect(c.Message).To(ContainSubstring("Machine " + winner.Name + " (releasing it)"))
+		}).Should(Succeed())
+		Consistently(hasAttachment).WithArguments(loser.Name + ".e1.data").WithTimeout(2 * time.Second).Should(BeFalse())
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(held), held)).To(Succeed())
+			held.Finalizers = nil
+			g.Expect(k8sClient.Update(ctx, held)).To(Succeed())
+		}).Should(Succeed())
 
 		va := &runtimev1alpha1.VolumeAttachment{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key(loser.Name+".e1.data"), va).Should(Succeed())

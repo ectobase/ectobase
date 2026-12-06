@@ -5,11 +5,12 @@ package instance
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/sets"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -42,28 +43,63 @@ type VolumeIssue struct {
 	Message string
 }
 
-// Holders returns, sorted and once each, the names of the Machines other than
-// the one with machineUID that hold one of attached, the VolumeAttachments of
-// a Volume: those not being deleted. A Machine's own attachments of earlier
-// epochs do not block it (recovery and migration); an earlier incarnation of
-// a Machine of the same name does.
-func Holders(attached []runtimev1alpha1.VolumeAttachment, machineUID types.UID) []string {
-	holders := sets.New[string]()
+// Holder is a Machine, other than the one allocating, that holds a Volume
+// through one of its VolumeAttachments.
+type Holder struct {
+	// Machine is the holder's name.
+	Machine string
+	// Releasing is set while every attachment the holder has of the Volume
+	// is being deleted. It still holds the Volume until they are gone: the
+	// host may still have the disk plugged, and the backend may still have
+	// it published.
+	Releasing bool
+}
+
+// Holders returns, sorted by name and once each, the Machines other than
+// the one with machineUID that hold one of attached, the VolumeAttachments
+// of a Volume. Every attachment counts, one being deleted included: the
+// Volume is handed over only once the attachment is gone, which its
+// finalizers allow only after the host and the backend have let it go. A
+// Machine's own attachments of earlier epochs do not block it (recovery and
+// migration); an earlier incarnation of a Machine of the same name does.
+func Holders(attached []runtimev1alpha1.VolumeAttachment, machineUID types.UID) []Holder {
+	releasing := map[string]bool{}
 	for i := range attached {
 		va := &attached[i]
-		if !va.DeletionTimestamp.IsZero() || va.Labels[runtimev1alpha1.LabelMachineUID] == string(machineUID) {
+		if va.Labels[runtimev1alpha1.LabelMachineUID] == string(machineUID) {
 			continue
 		}
 		name := va.Labels[runtimev1alpha1.LabelMachine]
 		if name == "" {
 			name = va.Name
 		}
-		holders.Insert(name)
+		terminating := !va.DeletionTimestamp.IsZero()
+		if was, seen := releasing[name]; seen {
+			terminating = terminating && was
+		}
+		releasing[name] = terminating
 	}
-	if holders.Len() == 0 {
+	if len(releasing) == 0 {
 		return nil
 	}
-	return sets.List(holders)
+	holders := make([]Holder, 0, len(releasing))
+	for _, name := range slices.Sorted(maps.Keys(releasing)) {
+		holders = append(holders, Holder{Machine: name, Releasing: releasing[name]})
+	}
+	return holders
+}
+
+// InUseMessage is the VolumeInUse message for volume, held by holders.
+func InUseMessage(volume string, holders []Holder) string {
+	parts := make([]string, 0, len(holders))
+	for _, h := range holders {
+		part := "Machine " + h.Machine
+		if h.Releasing {
+			part += " (releasing it)"
+		}
+		parts = append(parts, part)
+	}
+	return fmt.Sprintf("Volume %s is attached to %s", volume, strings.Join(parts, ", "))
 }
 
 // VolumesReady is a Machine's VolumesReady condition, given why some of its
