@@ -1,0 +1,207 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package lifecycle_test runs the lifecycle controllers against central with
+// the instance controller and the fake network provider, which enforces
+// network Fences. No scheduler, broker or volumepoollet runs: specs play the
+// broker (its reflected conditions and its finalizer, under its field
+// manager) and the scheduler where they need them.
+package lifecycle_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	"github.com/ectobase/ectobase/internal/fakes"
+	"github.com/ectobase/ectobase/internal/testenv"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+const (
+	// poolGrace is the pool grace period of the suite's pool reconciler.
+	poolGrace = 2 * time.Second
+	// frozenLeases is a Lease namespace the suite's pool reconciler does
+	// not read, for the spec that drives a pool reconciler of its own.
+	frozenLeases = "frozen-leases"
+)
+
+var (
+	ctx       = context.Background()
+	k8sClient client.Client
+	provider  *fakes.Provider
+	// ns is the current spec's namespace.
+	ns *corev1.Namespace
+)
+
+func TestLifecycle(t *testing.T) {
+	SetDefaultEventuallyPollingInterval(100 * time.Millisecond)
+	SetDefaultEventuallyTimeout(20 * time.Second)
+	RegisterFailHandler(Fail)
+	RunSpecs(t, "lifecycle controller suite")
+}
+
+var _ = BeforeSuite(func() {
+	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
+	scheme := testenv.Scheme()
+	c, cfg := testenv.Start(scheme)
+	k8sClient = c
+	for _, name := range []string{runtimev1alpha1.DefaultPoolLeaseNamespace, frozenLeases} {
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
+	}
+	for name, policy := range map[string]computev1alpha1.RecoveryPolicy{
+		"small": "", "careful": computev1alpha1.RecoveryPolicyWait, "manual": computev1alpha1.RecoveryPolicyManual,
+	} {
+		class := &computev1alpha1.MachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
+			}},
+		}
+		if policy != "" {
+			class.Spec.Recovery = &computev1alpha1.MachineClassRecovery{Policy: policy}
+		}
+		Expect(k8sClient.Create(ctx, class)).To(Succeed())
+	}
+
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
+	Expect(err).NotTo(HaveOccurred())
+	Expect((&instance.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())
+	Expect((&lifecycle.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())
+	Expect((&lifecycle.PoolReconciler{
+		Client:         mgr.GetClient(),
+		LeaseNamespace: runtimev1alpha1.DefaultPoolLeaseNamespace,
+		Grace:          poolGrace,
+	}).SetupWithManager(mgr)).To(Succeed())
+	provider = &fakes.Provider{Client: mgr.GetClient()}
+	Expect(provider.SetupWithManager(mgr)).To(Succeed())
+	testenv.RunManager(mgr)
+	// The pool reconciler declares nothing Lost for a grace period after it starts.
+	time.Sleep(poolGrace)
+})
+
+var _ = BeforeEach(func() {
+	ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-"}}
+	Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+})
+
+func key(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+
+// newMachine creates the Machine web of class with the interface eth0 and
+// waits until the instance controller expanded its epoch 1.
+func newMachine(class string) *computev1alpha1.Machine {
+	m := &computev1alpha1.Machine{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
+		Spec: computev1alpha1.MachineSpec{
+			MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
+			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
+		},
+	}
+	Expect(k8sClient.Create(ctx, m)).To(Succeed())
+	Eventually(func(g Gomega) {
+		g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+		g.Expect(k8sClient.Get(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{})).To(Succeed())
+		g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Succeed())
+	}).Should(Succeed())
+	return m
+}
+
+// asBroker applies status to the central instance name, as the broker
+// reflects its pool copy, under the broker's field manager.
+func asBroker(name string, status *runtimeac.MachineInstanceStatusApplyConfiguration) {
+	inst := &runtimev1alpha1.MachineInstance{}
+	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+	obj := runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).WithStatus(status)
+	Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
+}
+
+// requestRecovery puts RecoveryRequested=True/HostLost on the central
+// instance name, as the broker reflects the hostwatch's request.
+func requestRecovery(name string) {
+	inst := &runtimev1alpha1.MachineInstance{}
+	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+	asBroker(name, runtimeac.MachineInstanceStatus().WithConditions(metav1ac.Condition().
+		WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
+		WithReason(runtimev1alpha1.ReasonHostLost).WithMessage("host host-1 is lost").
+		WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())))
+}
+
+// runs reports the central instance name Running on host-2.
+func runs(name string) {
+	asBroker(name, runtimeac.MachineInstanceStatus().WithHost("host-2").WithState(runtimev1alpha1.InstanceStateRunning))
+}
+
+// holdAsBroker puts the broker's finalizer on the central grant obj, as the
+// broker does before delivering it.
+func holdAsBroker(obj client.Object) {
+	var apply runtime.ApplyConfiguration
+	switch o := obj.(type) {
+	case *runtimev1alpha1.NetworkAttachment:
+		apply = runtimeac.NetworkAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerBroker)
+	case *runtimev1alpha1.VolumeAttachment:
+		apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerBroker)
+	}
+	Expect(k8sClient.Apply(ctx, apply, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
+}
+
+// annotate sets m's recover annotation to value.
+func annotate(m *computev1alpha1.Machine, value string) {
+	Eventually(func(g Gomega) {
+		got := &computev1alpha1.Machine{}
+		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		if got.Annotations == nil {
+			got.Annotations = map[string]string{}
+		}
+		got.Annotations[computev1alpha1.AnnotationRecover] = value
+		g.Expect(k8sClient.Update(ctx, got)).To(Succeed())
+	}).Should(Succeed())
+}
+
+func epochOf(g Gomega, m *computev1alpha1.Machine) int64 {
+	got := &computev1alpha1.Machine{}
+	g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+	return got.Status.Epoch
+}
+
+// recoveryOf returns m's Recovery condition; it fails g while there is none.
+func recoveryOf(g Gomega, m *computev1alpha1.Machine) *metav1.Condition {
+	got := &computev1alpha1.Machine{}
+	g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+	c := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionRecovery)
+	g.Expect(c).NotTo(BeNil())
+	return c
+}
+
+// fenceOf returns the Fence name; it fails g while there is none.
+func fenceOf(g Gomega, name string) *runtimev1alpha1.Fence {
+	f := &runtimev1alpha1.Fence{}
+	g.Expect(k8sClient.Get(ctx, key(name), f)).To(Succeed())
+	return f
+}
+
+// noFence checks that there is no Fence name.
+func noFence(g Gomega, name string) {
+	err := k8sClient.Get(ctx, key(name), &runtimev1alpha1.Fence{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "Fence %s: %v", name, err)
+}
