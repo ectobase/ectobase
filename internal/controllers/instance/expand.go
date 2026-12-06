@@ -43,25 +43,66 @@ func Labels(m *computev1alpha1.Machine, epoch int64) map[string]string {
 	}
 }
 
+// InstanceOptions are what an instance carries beyond its Machine and its
+// class.
+type InstanceOptions struct {
+	// Role is Active (the default) or MigrationTarget.
+	Role runtimev1alpha1.Role
+	// PowerOff overrides the Machine's power while an offline migration stops
+	// the instance.
+	PowerOff bool
+	// PreviousPool is the pool the scheduler prefers: a migration's hint, or
+	// the pool of the epoch before.
+	PreviousPool string
+	// MigrationGroup is, on a live target, the source host's migration group.
+	MigrationGroup string
+	// TargetHost is the host a migration's hint binds the instance to.
+	TargetHost string
+}
+
 // ExpandInstance returns the MachineInstance fields the instance controller
-// owns for m at epoch, realized with the resolved class (its recovery
-// included). previousPool, when not empty, is the pool the previous epoch's
-// instance was placed on; the scheduler prefers it.
+// owns for m at epoch, an Active instance realized with the resolved class
+// (its recovery and migration included). previousPool, when not empty, is
+// the pool the previous epoch's instance was placed on; the scheduler
+// prefers it.
 func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alpha1.InstanceClass, previousPool string) *runtimeac.MachineInstanceApplyConfiguration {
+	return ExpandInstanceWith(m, epoch, class, InstanceOptions{PreviousPool: previousPool})
+}
+
+// ExpandInstanceWith is ExpandInstance with the options opts.
+func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1alpha1.InstanceClass, opts InstanceOptions) *runtimeac.MachineInstanceApplyConfiguration {
 	instanceClass := runtimeac.InstanceClass().
 		WithName(class.Name).
 		WithResources(class.Resources.DeepCopy())
 	if class.Recovery != nil {
 		instanceClass.WithRecovery(runtimeac.InstanceRecovery().WithPolicy(class.Recovery.Policy))
 	}
+	if class.Migration != nil {
+		// An empty stanza stays: it means the class never migrates.
+		instanceClass.WithMigration(runtimeac.InstanceClassMigration().WithModes(class.Migration.Modes...))
+	}
+	role := opts.Role
+	if role == "" {
+		role = runtimev1alpha1.RoleActive
+	}
+	power := instancePower(m.Spec.Power)
+	if opts.PowerOff {
+		power = runtimev1alpha1.PowerOff
+	}
 	spec := runtimeac.MachineInstanceSpec().
 		WithMachineRef(runtimeac.MachineReference().WithName(m.Name).WithUID(m.UID)).
 		WithEpoch(epoch).
-		WithRole(runtimev1alpha1.RoleActive).
-		WithPower(instancePower(m.Spec.Power)).
+		WithRole(role).
+		WithPower(power).
 		WithClass(instanceClass)
-	if previousPool != "" {
-		spec.WithPreviousPoolRef(runtimeac.LocalObjectReference().WithName(previousPool))
+	if opts.PreviousPool != "" {
+		spec.WithPreviousPoolRef(runtimeac.LocalObjectReference().WithName(opts.PreviousPool))
+	}
+	if opts.MigrationGroup != "" {
+		spec.WithMigrationGroup(opts.MigrationGroup)
+	}
+	if opts.TargetHost != "" {
+		spec.WithTargetHostRef(runtimeac.LocalObjectReference().WithName(opts.TargetHost))
 	}
 	if sel := applyutil.LabelSelector(m.Spec.MachinePoolSelector); sel != nil {
 		spec.WithPoolSelector(sel)
@@ -93,8 +134,14 @@ func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alph
 		WithSpec(spec)
 }
 
-// ExpandGrants returns the NetworkAttachments and VolumeAttachments the
-// instance controller owns for m at epoch. Grants are owned by the
+// ExpandGrants is ExpandGrantsWith for an Active instance.
+func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
+	return ExpandGrantsWith(m, epoch, instanceUID, volumes, runtimev1alpha1.GrantModeActive)
+}
+
+// ExpandGrantsWith returns the NetworkAttachments and VolumeAttachments the
+// instance controller owns for m at epoch, held in mode: MigrationTarget for
+// a live target's, Active otherwise. Grants are owned by the
 // MachineInstance, so its UID must be known. emptyDisk volumes are host-local
 // and get no grant.
 //
@@ -105,7 +152,7 @@ func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alph
 // It also carries the Volume's UID and, once the Volume is placed, its
 // VolumePool, by which the pool's volumepoollet selects it. An entry with a
 // UID keeps an existing attachment, and its apply is guarded by that UID.
-func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
+func ExpandGrantsWith(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant, mode runtimev1alpha1.GrantMode) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
 	instance := InstanceName(m, epoch)
 	owner := controllerRef(runtimev1alpha1.SchemeGroupVersion.String(), "MachineInstance", instance, instanceUID)
 
@@ -116,7 +163,7 @@ func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID
 			WithInstanceName(instance).
 			WithInterface(iface.Name).
 			WithEpoch(epoch).
-			WithMode(runtimev1alpha1.GrantModeActive)
+			WithMode(mode)
 		if ref := iface.Attachment.Ref; ref != nil {
 			spec.WithBackendRef(runtimeac.TypedObjectReference().
 				WithAPIGroup(ref.APIGroup).
@@ -146,7 +193,7 @@ func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID
 			WithInstanceName(instance).
 			WithVolume(vol.Name).
 			WithEpoch(g.Epoch).
-			WithMode(runtimev1alpha1.GrantModeActive)
+			WithMode(mode)
 		labels := Labels(m, epoch)
 		labels[storagev1alpha1.LabelVolumeUID] = string(g.VolumeUID)
 		if g.Pool != "" {

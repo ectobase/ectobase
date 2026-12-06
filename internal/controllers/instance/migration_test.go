@@ -1,0 +1,102 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package instance
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+func attempt(mode computev1alpha1.MigrationMode, phase computev1alpha1.MigrationPhase, target int64) *computev1alpha1.MachineMigrationStatus {
+	return &computev1alpha1.MachineMigrationStatus{TargetEpoch: target, LastAttemptEpoch: target, Phase: phase, Mode: mode, Trigger: computev1alpha1.MigrationTriggerManual}
+}
+
+func TestLiveTarget(t *testing.T) {
+	m := testMachine()
+	m.Status.Epoch = 2
+	if got := LiveTarget(m); got != 0 {
+		t.Errorf("no migration: %d", got)
+	}
+	for phase, want := range map[computev1alpha1.MigrationPhase]int64{
+		computev1alpha1.MigrationPhasePreparing:     3,
+		computev1alpha1.MigrationPhaseMigrating:     3,
+		computev1alpha1.MigrationPhaseSwitchingOver: 3,
+		computev1alpha1.MigrationPhaseRollingBack:   0,
+	} {
+		m.Status.Migration = attempt(computev1alpha1.MigrationModeLive, phase, 3)
+		if got := LiveTarget(m); got != want {
+			t.Errorf("%s: %d, want %d", phase, got, want)
+		}
+	}
+	m.Status.Migration = attempt(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhaseStopping, 3)
+	if got := LiveTarget(m); got != 0 {
+		t.Errorf("an offline attempt has no target before its advance: %d", got)
+	}
+	m.Status.Migration = attempt(computev1alpha1.MigrationModeLive, computev1alpha1.MigrationPhaseSwitchingOver, 2)
+	if got := LiveTarget(m); got != 0 {
+		t.Errorf("after the advance the target is the current epoch: %d", got)
+	}
+}
+
+func TestOfflinePowerOff(t *testing.T) {
+	m := testMachine()
+	m.Status.Epoch = 2
+	for _, tt := range []struct {
+		name string
+		st   *computev1alpha1.MachineMigrationStatus
+		want bool
+	}{
+		{name: "no migration"},
+		{name: "stopping", st: attempt(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhaseStopping, 3), want: true},
+		{name: "fenced, switching over", st: attempt(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhaseSwitchingOver, 3), want: true},
+		{name: "rolling back", st: attempt(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhaseRollingBack, 3)},
+		{name: "advanced", st: attempt(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhaseSwitchingOver, 2)},
+		{name: "live", st: attempt(computev1alpha1.MigrationModeLive, computev1alpha1.MigrationPhaseMigrating, 3)},
+	} {
+		m.Status.Migration = tt.st
+		if got := OfflinePowerOff(m); got != tt.want {
+			t.Errorf("%s: %v", tt.name, got)
+		}
+	}
+}
+
+func TestExpandInstanceWithOptions(t *testing.T) {
+	class := testClass()
+	class.Migration = &runtimev1alpha1.InstanceClassMigration{}
+	got := ExpandInstanceWith(testMachine(), 3, class, InstanceOptions{
+		Role: runtimev1alpha1.RoleMigrationTarget, PowerOff: true, PreviousPool: "pool-b", MigrationGroup: "g1", TargetHost: "host-9",
+	})
+	s := got.Spec
+	if *s.Role != runtimev1alpha1.RoleMigrationTarget || *s.Power != runtimev1alpha1.PowerOff || *s.PreviousPoolRef.Name != "pool-b" ||
+		*s.MigrationGroup != "g1" || *s.TargetHostRef.Name != "host-9" {
+		t.Fatalf("spec = %+v", s)
+	}
+	raw, err := json.Marshal(s.Class)
+	if err != nil || !strings.Contains(string(raw), `"migration":{}`) {
+		t.Fatalf("a class that never migrates keeps its empty migration stanza: %s, %v", raw, err)
+	}
+
+	plain := ExpandInstanceWith(testMachine(), 1, testClass(), InstanceOptions{}).Spec
+	if *plain.Role != runtimev1alpha1.RoleActive || plain.MigrationGroup != nil || plain.TargetHostRef != nil || plain.Class.Migration != nil {
+		t.Fatalf("no options: %+v", plain)
+	}
+}
+
+func TestExpandGrantsWithMode(t *testing.T) {
+	nets, vols := ExpandGrantsWith(testMachine(), 3, "i-uid", testVolumes(), runtimev1alpha1.GrantModeMigrationTarget)
+	for _, na := range nets {
+		if *na.Spec.Mode != runtimev1alpha1.GrantModeMigrationTarget {
+			t.Errorf("%s: %s", *na.Name, *na.Spec.Mode)
+		}
+	}
+	for _, va := range vols {
+		if *va.Spec.Mode != runtimev1alpha1.GrantModeMigrationTarget {
+			t.Errorf("%s: %s", *va.Name, *va.Spec.Mode)
+		}
+	}
+}
