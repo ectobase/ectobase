@@ -4,6 +4,7 @@
 package lifecycle
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +87,50 @@ func TestMigrationStatus(t *testing.T) {
 	got = MigrationStatus(shown, &moved, &mc, now)
 	if got == nil || !got.Status.Conditions[0].LastTransitionTime.Equal(&earlier) {
 		t.Errorf("a condition whose status holds keeps its transition time: %+v", got)
+	}
+
+	// What an ended attempt keeps is written too: the Auto fallback and the
+	// burned epochs depend on it.
+	ended := &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 3, SourceEpoch: 2, LiveAttempts: 2, TargetTimedOut: true, EndTime: &now}
+	rc := MigrationRolledBack("cancelled")
+	got = MigrationStatus(shown, ended, &rc, now)
+	if got == nil || got.Status.Migration == nil {
+		t.Fatalf("an ended attempt: %+v", got)
+	}
+	kept := got.Status.Migration
+	switch {
+	case kept.LastAttemptEpoch == nil || *kept.LastAttemptEpoch != 3:
+		t.Errorf("lastAttemptEpoch: %v", kept.LastAttemptEpoch)
+	case kept.SourceEpoch == nil || *kept.SourceEpoch != 2:
+		t.Errorf("sourceEpoch: %v", kept.SourceEpoch)
+	case kept.LiveAttempts == nil || *kept.LiveAttempts != 2:
+		t.Errorf("liveAttempts: %v", kept.LiveAttempts)
+	case kept.TargetTimedOut == nil || !*kept.TargetTimedOut:
+		t.Errorf("targetTimedOut: %v", kept.TargetTimedOut)
+	case kept.EndTime == nil || !kept.EndTime.Equal(&now):
+		t.Errorf("endTime: %v", kept.EndTime)
+	case kept.TargetEpoch != nil || kept.Phase != nil || kept.Mode != nil || kept.Trigger != nil || kept.StartTime != nil:
+		t.Errorf("an ended attempt's own fields are left out: %+v", kept)
+	}
+}
+
+// TestMigrationApplyCarriesEveryField pins that migrationApply writes every
+// field of an attempt in progress: one left out would be removed.
+func TestMigrationApplyCarriesEveryField(t *testing.T) {
+	start := metav1.NewTime(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
+	st := &computev1alpha1.MachineMigrationStatus{
+		TargetEpoch: 3, LastAttemptEpoch: 3, SourceEpoch: 2, Phase: computev1alpha1.MigrationPhaseMigrating, Mode: live,
+		Trigger: computev1alpha1.MigrationTriggerDrain, TargetPool: "pool-b", TargetHost: "host-9", SourceHost: "host-1",
+		StartTime: &start, Message: "m", LiveAttempts: 1, TargetTimedOut: true, EndTime: &start,
+	}
+	a := migrationApply(st)
+	back := computev1alpha1.MachineMigrationStatus{
+		TargetEpoch: *a.TargetEpoch, LastAttemptEpoch: *a.LastAttemptEpoch, SourceEpoch: *a.SourceEpoch, Phase: *a.Phase, Mode: *a.Mode,
+		Trigger: *a.Trigger, TargetPool: *a.TargetPool, TargetHost: *a.TargetHost, SourceHost: *a.SourceHost,
+		StartTime: a.StartTime, Message: *a.Message, LiveAttempts: *a.LiveAttempts, TargetTimedOut: *a.TargetTimedOut, EndTime: a.EndTime,
+	}
+	if !reflect.DeepEqual(back, *st) {
+		t.Errorf("migrationApply = %+v, want %+v", back, *st)
 	}
 }
 

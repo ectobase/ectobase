@@ -48,6 +48,14 @@ const (
 	// advanceBackoff is the suite's shortest time between two automatic
 	// advances of one Machine.
 	advanceBackoff = 5 * time.Second
+	// The suite's migration timings: a live target has prepareTimeout to
+	// report its endpoint, a live attempt migrationTimeout to finish, an
+	// offline source stopTimeout to stop, and a rolled-back attempt waits
+	// retryDelay before the next.
+	prepareTimeout   = 6 * time.Second
+	migrationTimeout = 12 * time.Second
+	stopTimeout      = 5 * time.Second
+	retryDelay       = 3 * time.Second
 )
 
 var (
@@ -87,14 +95,31 @@ var _ = BeforeSuite(func() {
 		}
 		Expect(k8sClient.Create(ctx, class)).To(Succeed())
 	}
+	for name, modes := range map[string][]computev1alpha1.MigrationMode{
+		"offline": {computev1alpha1.MigrationModeOffline},
+		"pinned":  {},
+	} {
+		Expect(k8sClient.Create(ctx, &computev1alpha1.MachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: computev1alpha1.MachineClassSpec{
+				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+				Migration: &computev1alpha1.MachineClassMigration{Modes: modes},
+			},
+		})).To(Succeed())
+	}
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&instance.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&lifecycle.Reconciler{
-		Client:            mgr.GetClient(),
-		AdvanceBackoff:    advanceBackoff,
-		MaxAdvanceBackoff: 4 * advanceBackoff,
+		Client:             mgr.GetClient(),
+		AdvanceBackoff:     advanceBackoff,
+		MaxAdvanceBackoff:  4 * advanceBackoff,
+		PrepareTimeout:     prepareTimeout,
+		MigrationTimeout:   migrationTimeout,
+		OfflineStopTimeout: stopTimeout,
+		RetryDelay:         retryDelay,
+		DrainConcurrency:   1,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&lifecycle.PoolReconciler{
 		Client:         mgr.GetClient(),
@@ -118,18 +143,30 @@ func key(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.N
 // newMachine creates the Machine web of class with the interface eth0 and
 // waits until the instance controller expanded its epoch 1.
 func newMachine(class string) *computev1alpha1.Machine {
+	return newMachineNamed("web", class)
+}
+
+// newMachineNamed creates the Machine name of class with the interface eth0,
+// as mutate leaves it, and waits until the instance controller expanded its
+// epoch 1.
+func newMachineNamed(name, class string, mutate ...func(*computev1alpha1.Machine)) *computev1alpha1.Machine {
 	m := &computev1alpha1.Machine{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
 		Spec: computev1alpha1.MachineSpec{
 			MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
 			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
 		},
 	}
+	for _, f := range mutate {
+		f(m)
+	}
 	Expect(k8sClient.Create(ctx, m)).To(Succeed())
 	Eventually(func(g Gomega) {
 		g.Expect(epochOf(g, m)).To(Equal(int64(1)))
-		g.Expect(k8sClient.Get(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{})).To(Succeed())
-		g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Succeed())
+		g.Expect(k8sClient.Get(ctx, key(name+".e1"), &runtimev1alpha1.MachineInstance{})).To(Succeed())
+		na := &runtimev1alpha1.NetworkAttachment{}
+		g.Expect(k8sClient.Get(ctx, key(name+".e1.eth0"), na)).To(Succeed())
+		g.Expect(na.Status.Phase).NotTo(BeEmpty(), "the fake provider reported the grant, its liveMigration included")
 	}).Should(Succeed())
 	return m
 }

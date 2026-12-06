@@ -5,6 +5,7 @@ package lifecycle
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,7 +74,10 @@ func TestRequested(t *testing.T) {
 	if got == nil || *got != (Request{Trigger: computev1alpha1.MigrationTriggerDrain, Mode: auto}) {
 		t.Errorf("a drain: %+v", got)
 	}
-	both := migratingMachine(map[string]string{computev1alpha1.AnnotationMigrate: "2"})
+	both := migratingMachine(map[string]string{computev1alpha1.AnnotationMigrate: "2", computev1alpha1.AnnotationMigrateMode: "Live"})
+	if got := Requested(both, draining); got == nil || got.Trigger != computev1alpha1.MigrationTriggerManual || got.Mode != live {
+		t.Errorf("the annotation outranks a drain: %+v", got)
+	}
 	if !StillRequested(both, draining, computev1alpha1.MigrationTriggerDrain) || !StillRequested(both, draining, computev1alpha1.MigrationTriggerManual) {
 		t.Error("an attempt asked by either keeps being asked while both ask")
 	}
@@ -327,6 +331,58 @@ func TestRollbackCause(t *testing.T) {
 			want: "did not finish within 30m0s", failed: true,
 		},
 		{
+			name: "the source gone outranks its epoch's recovery",
+			a: attempt(func(a *LiveAttempt) {
+				a.SourceGone, a.SourceRecovery = true, runtimev1alpha1.FenceReasonHostLost
+			}),
+			want: "the source instance is gone",
+		},
+		{
+			name: "the target lost outranks a cancel",
+			a: attempt(func(a *LiveAttempt) {
+				a.TargetLost, a.Requested = "the target's host host-2 is lost", false
+			}),
+			want: "host-2 is lost",
+		},
+		{
+			name: "too long preparing, the endpoint reflected but not handed off yet: no failed Migrate",
+			a: attempt(func(a *LiveAttempt) {
+				a.Phase, a.Now = computev1alpha1.MigrationPhasePreparing, start.Add(30*time.Minute)
+			}),
+			want: "did not finish within 30m0s",
+		},
+		{
+			name: "migrating, the target's endpoint gone: no prepare timeout",
+			a: attempt(func(a *LiveAttempt) {
+				a.Endpoint, a.HandedOff, a.Now = "", "fake://t", start.Add(6*time.Minute)
+			}),
+		},
+		{
+			name: "migrating, the target's endpoint gone: Migrate failed to the endpoint handed off",
+			a: attempt(func(a *LiveAttempt) {
+				a.Endpoint, a.HandedOff, a.Now = "", "fake://t", start.Add(6*time.Minute)
+				a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationFailed)
+			}),
+			want: "Migrate failed: boom", failed: true,
+		},
+		{
+			// The reviewer's probe: a finished transfer whose target no longer
+			// shows its endpoint is never rolled back, which would delete the
+			// only running copy.
+			name: "migrating, the target's endpoint gone: Succeeded to the endpoint handed off",
+			a: attempt(func(a *LiveAttempt) {
+				a.Endpoint, a.HandedOff, a.Now = "", "fake://t", start.Add(6*time.Minute)
+				a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationSucceeded)
+			}),
+		},
+		{
+			name: "migrating: a report to a target endpoint that was never handed off says nothing",
+			a: attempt(func(a *LiveAttempt) {
+				a.Endpoint, a.HandedOff = "fake://new", "fake://t"
+				a.Source = report("fake://new", runtimev1alpha1.InstanceMigrationFailed)
+			}),
+		},
+		{
 			name: "a finished transfer outranks every cause",
 			a: attempt(func(a *LiveAttempt) {
 				a.Requested, a.SourceRecovery, a.Now = false, runtimev1alpha1.FenceReasonHostLost, start.Add(time.Hour)
@@ -335,6 +391,9 @@ func TestRollbackCause(t *testing.T) {
 		},
 	} {
 		got, ok := RollbackCause(tt.a)
+		if s := tt.a.Source; s != nil && s.Phase == runtimev1alpha1.InstanceMigrationSucceeded && !tt.a.SourceSucceeded() {
+			t.Errorf("%s: the source's Succeeded is not seen", tt.name)
+		}
 		if ok != (tt.want != "") || !strings.Contains(got.Message, tt.want) || got.MigrateFailed != tt.failed || got.TargetTimedOut != tt.timedOut {
 			t.Errorf("%s: %+v, %v", tt.name, got, ok)
 		}
@@ -350,6 +409,14 @@ func TestDeadline(t *testing.T) {
 	a.Endpoint = "fake://t"
 	if got := a.Deadline(); !got.Equal(start.Add(time.Hour)) {
 		t.Errorf("prepared: %v", got)
+	}
+	a.Endpoint, a.PrepareTimeout, a.MigrationTimeout = "", time.Hour, time.Minute
+	if got := a.Deadline(); !got.Equal(start.Add(time.Minute)) {
+		t.Errorf("unprepared, a migration timeout below the prepare timeout: %v", got)
+	}
+	a.Phase, a.HandedOff, a.PrepareTimeout, a.MigrationTimeout = computev1alpha1.MigrationPhaseMigrating, "fake://t", time.Minute, time.Hour
+	if got := a.Deadline(); !got.Equal(start.Add(time.Hour)) {
+		t.Errorf("migrating, the target's endpoint gone: %v, want the migration timeout", got)
 	}
 }
 
@@ -409,11 +476,62 @@ func TestDrainBusy(t *testing.T) {
 		migrating("c", computev1alpha1.MigrationTriggerManual, "host-1", computev1alpha1.MigrationPhasePreparing),
 		migrating("d", computev1alpha1.MigrationTriggerDrain, "host-2", computev1alpha1.MigrationPhasePreparing),
 		migrating("e", computev1alpha1.MigrationTriggerDrain, "host-1", ""),
+		migrating("f", computev1alpha1.MigrationTriggerDrain, "host-1", computev1alpha1.MigrationPhasePreparing),
+		migrating("g", computev1alpha1.MigrationTriggerDrain, "host-1", computev1alpha1.MigrationPhaseSwitchingOver),
 	}
-	if got := DrainBusy(machines, "host-1", "x"); got != 2 {
-		t.Errorf("host-1: %d, want the two drain attempts in progress from it", got)
+	// a and b migrate away from pool-a's host-1, f from pool-b's host-1, a
+	// host of the same name in another pool cluster; g's source is gone, so
+	// its pool is unknown.
+	pools := map[types.UID]string{"a": "pool-a", "b": "pool-a", "c": "pool-a", "d": "pool-a", "e": "pool-a", "f": "pool-b"}
+	poolOf := func(m *computev1alpha1.Machine) (string, bool) {
+		p, ok := pools[m.UID]
+		return p, ok
 	}
-	if got := DrainBusy(machines, "host-1", "a"); got != 1 {
-		t.Errorf("host-1 as seen by a: %d, want b alone", got)
+	hostA := DrainSource{Pool: "pool-a", Host: "host-1"}
+	if got := DrainBusy(machines, hostA, "x", poolOf); got != 3 {
+		t.Errorf("pool-a's host-1: %d, want a, b, and g, whose pool is unknown", got)
+	}
+	if got := DrainBusy(machines, hostA, "a", poolOf); got != 2 {
+		t.Errorf("pool-a's host-1 as seen by a: %d, want b and g", got)
+	}
+	if got := DrainBusy(machines, DrainSource{Pool: "pool-b", Host: "host-1"}, "x", poolOf); got != 2 {
+		t.Errorf("pool-b's host-1: %d, want f and g: a host name is unique only within its pool cluster", got)
+	}
+}
+
+// TestPendingDrains pins that the drain attempts this controller started
+// that the cache does not show yet count, by pool and host, and that no
+// entry outlives its use: it goes once the cache shows the attempt, once the
+// Machine is gone, or after drainStartTTL.
+func TestPendingDrains(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	hostA := DrainSource{Pool: "pool-a", Host: "host-1"}
+	machine := func(uid string, active bool) computev1alpha1.Machine {
+		m := computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{UID: types.UID(uid)}}
+		if active {
+			m.Status.Migration = &computev1alpha1.MachineMigrationStatus{Phase: computev1alpha1.MigrationPhasePreparing, Trigger: computev1alpha1.MigrationTriggerDrain}
+		}
+		return m
+	}
+	recent := now.Add(-time.Second)
+	starts := map[types.UID]drainStart{
+		"pending":    {source: hostA, at: recent},
+		"other-pool": {source: DrainSource{Pool: "pool-b", Host: "host-1"}, at: recent},
+		"shown":      {source: hostA, at: recent},
+		"gone":       {source: hostA, at: recent},
+		"stale":      {source: hostA, at: now.Add(-drainStartTTL - time.Second)},
+		"self":       {source: hostA, at: recent},
+	}
+	machines := []computev1alpha1.Machine{machine("pending", false), machine("other-pool", false), machine("shown", true), machine("stale", false), machine("self", false)}
+	if got := pendingDrains(starts, machines, hostA, "self", now); got != 1 {
+		t.Errorf("pending: %d, want the one the cache does not show yet, of pool-a's host-1", got)
+	}
+	var left []string
+	for uid := range starts {
+		left = append(left, string(uid))
+	}
+	slices.Sort(left)
+	if want := []string{"other-pool", "pending", "self"}; !reflect.DeepEqual(left, want) {
+		t.Errorf("entries left: %v, want %v", left, want)
 	}
 }

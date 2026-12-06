@@ -114,8 +114,13 @@ func TestFencingNamesWhatItWaitsFor(t *testing.T) {
 
 func TestBackingOffAndInstanceGoneHaveTheirOwnReasons(t *testing.T) {
 	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 2, Reason: runtimev1alpha1.FenceReasonHostLost}}
-	if c := BackingOff(f, time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)); c.Reason != computev1alpha1.ReasonBackingOff {
+	if c := BackingOff(f, time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC), 3); c.Reason != computev1alpha1.ReasonBackingOff {
 		t.Errorf("BackingOff reason = %q, want %q", c.Reason, computev1alpha1.ReasonBackingOff)
+	}
+	// After burned attempts the advance skips their epochs: the message
+	// names the epoch the advance sets (NextEpoch), not the fenced one's next.
+	if c := BackingOff(f, time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC), 5); !strings.Contains(c.Message, "it moves to epoch 5 at") {
+		t.Errorf("BackingOff message = %q, want it to name epoch 5", c.Message)
 	}
 	if c := InstanceGone(f); c.Reason != computev1alpha1.ReasonInstanceGone {
 		t.Errorf("InstanceGone reason = %q, want %q", c.Reason, computev1alpha1.ReasonInstanceGone)

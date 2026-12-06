@@ -94,11 +94,12 @@ func AdvancingTo(epoch, to int64) metav1.Condition {
 
 // BackingOff is the Recovery condition while the Machine, fenced by its
 // Complete Fence f, waits until next before it advances again (see
-// NextAdvance).
-func BackingOff(f *runtimev1alpha1.Fence, next time.Time) metav1.Condition {
+// NextAdvance), to epoch to: the epoch the advance sets (see NextEpoch),
+// past any an attempt burned.
+func BackingOff(f *runtimev1alpha1.Fence, next time.Time, to int64) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonBackingOff,
 		Message: fmt.Sprintf("epoch %d is fenced (%s); the Machine advanced moments ago and backs off: it moves to epoch %d at %s",
-			f.Spec.Epoch, f.Spec.Reason, f.Spec.Epoch+1, next.UTC().Format(time.RFC3339))}
+			f.Spec.Epoch, f.Spec.Reason, to, next.UTC().Format(time.RFC3339))}
 }
 
 // Recovered is the Recovery condition once the Machine runs at epoch.

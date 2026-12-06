@@ -1,0 +1,458 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package lifecycle_test
+
+import (
+	"strconv"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// reflection is the broker's whole reflection onto a central instance: every
+// field it owns, as CentralStatusWith writes them.
+type reflection struct {
+	host       string
+	state      runtimev1alpha1.InstanceState
+	live       bool
+	group      string
+	migration  *runtimev1alpha1.InstanceMigrationStatus
+	conditions []*metav1ac.ConditionApplyConfiguration
+}
+
+// reflectOnto applies r onto the central instance name as the broker.
+func reflectOnto(name string, r reflection) {
+	status := runtimeac.MachineInstanceStatus().WithHost(r.host).WithState(r.state).WithConditions(r.conditions...)
+	if r.live {
+		status.WithHostCapabilities(runtimev1alpha1.HostCapabilityLiveMigration)
+	}
+	if r.group != "" {
+		status.WithHostMigrationGroup(r.group)
+	}
+	if mig := r.migration; mig != nil {
+		report := runtimeac.InstanceMigrationStatus()
+		if mig.Endpoint != "" {
+			report.WithEndpoint(mig.Endpoint)
+		}
+		if mig.TargetEndpoint != "" {
+			report.WithTargetEndpoint(mig.TargetEndpoint)
+		}
+		if mig.Phase != "" {
+			report.WithPhase(mig.Phase)
+		}
+		if mig.Message != "" {
+			report.WithMessage(mig.Message)
+		}
+		status.WithMigration(report)
+	}
+	asBroker(name, status)
+}
+
+// source is name as a live migration's source: running on host-1, a
+// live-migration host of the group g1.
+func source(name string, mutate ...func(*reflection)) {
+	r := reflection{host: "host-1", state: runtimev1alpha1.InstanceStateRunning, live: true, group: "g1"}
+	for _, f := range mutate {
+		f(&r)
+	}
+	reflectOnto(name, r)
+}
+
+// prepared reports the target name prepared with endpoint, in state.
+func prepared(name, endpoint string, state runtimev1alpha1.InstanceState) {
+	reflectOnto(name, reflection{host: "host-2", state: state, migration: &runtimev1alpha1.InstanceMigrationStatus{Endpoint: endpoint}})
+}
+
+// migrating reports the source's migration to endpoint in phase.
+func migrating(endpoint string, phase runtimev1alpha1.InstanceMigrationPhase) func(*reflection) {
+	return func(r *reflection) {
+		r.migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: phase, Message: "reported by the source"}
+	}
+}
+
+// condition is a condition of name's central instance, current for it.
+func condition(name, t, reason string) *metav1ac.ConditionApplyConfiguration {
+	inst := &runtimev1alpha1.MachineInstance{}
+	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+	return metav1ac.Condition().WithType(t).WithStatus(metav1.ConditionTrue).WithReason(reason).WithMessage(reason).
+		WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())
+}
+
+// annotateMigrate asks m to migrate away from epoch value, with the given
+// further annotations (mode, hints); an empty value removes every migrate
+// annotation.
+func annotateMigrate(m *computev1alpha1.Machine, value string, extra map[string]string) {
+	Eventually(func(g Gomega) {
+		got := &computev1alpha1.Machine{}
+		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		if got.Annotations == nil {
+			got.Annotations = map[string]string{}
+		}
+		for _, k := range []string{computev1alpha1.AnnotationMigrate, computev1alpha1.AnnotationMigrateMode,
+			computev1alpha1.AnnotationMigratePool, computev1alpha1.AnnotationMigrateHost} {
+			delete(got.Annotations, k)
+		}
+		if value != "" {
+			got.Annotations[computev1alpha1.AnnotationMigrate] = value
+			for k, v := range extra {
+				got.Annotations[k] = v
+			}
+		}
+		g.Expect(k8sClient.Update(ctx, got)).To(Succeed())
+	}).Should(Succeed())
+}
+
+// migrationOf returns m's Migration condition (nil if none) and status.migration.
+func migrationOf(g Gomega, m *computev1alpha1.Machine) (*metav1.Condition, *computev1alpha1.MachineMigrationStatus) {
+	got := &computev1alpha1.Machine{}
+	g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+	return meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionMigration), got.Status.Migration
+}
+
+// expectMigration waits until m's Migration condition has reason and a
+// message containing message.
+func expectMigration(m *computev1alpha1.Machine, reason, message string) *computev1alpha1.MachineMigrationStatus {
+	var st *computev1alpha1.MachineMigrationStatus
+	Eventually(func(g Gomega) {
+		var c *metav1.Condition
+		c, st = migrationOf(g, m)
+		g.Expect(c).NotTo(BeNil())
+		g.Expect(c.Reason).To(Equal(reason))
+		g.Expect(c.Message).To(ContainSubstring(message))
+	}).Should(Succeed())
+	return st
+}
+
+// targetOf waits until m's live target at epoch exists, and returns it.
+func targetOf(m *computev1alpha1.Machine, epoch int64) *runtimev1alpha1.MachineInstance {
+	target := &runtimev1alpha1.MachineInstance{}
+	Eventually(func(g Gomega) {
+		g.Expect(k8sClient.Get(ctx, key(m.Name+".e"+strconv.FormatInt(epoch, 10)), target)).To(Succeed())
+		g.Expect(target.Spec.Role).To(Equal(runtimev1alpha1.RoleMigrationTarget))
+	}).Should(Succeed())
+	return target
+}
+
+var _ = Describe("lifecycle controller: live migration", func() {
+	It("migrates live: expands the target, hands its endpoint to the source, switches over at the commit point, and succeeds once the target runs", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+
+		st := expectMigration(m, computev1alpha1.ReasonPreparing, "preparing epoch 2")
+		Expect(st.Phase).To(Equal(computev1alpha1.MigrationPhasePreparing))
+		Expect(st.Mode).To(Equal(computev1alpha1.MigrationModeLive))
+		Expect(st.Trigger).To(Equal(computev1alpha1.MigrationTriggerManual))
+		Expect(st.TargetEpoch).To(Equal(int64(2)))
+		Expect(st.LastAttemptEpoch).To(Equal(int64(2)))
+		Expect(st.SourceHost).To(Equal("host-1"))
+		Expect(targetOf(m, 2).Spec.MigrationGroup).To(Equal("g1"))
+
+		By("reporting the target prepared, as its poollet does through the broker")
+		prepared("web.e2", "fake://web.e2", runtimev1alpha1.InstanceStatePending)
+		expectMigration(m, computev1alpha1.ReasonMigrating, "migrating live to epoch 2")
+		src := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), src)).To(Succeed())
+		Expect(src.Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://web.e2"}))
+		Expect(src.ManagedFields).To(ContainElement(HaveField("Manager", lifecycle.MigrationFieldManager)))
+
+		By("reporting the source's migration Succeeded")
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationSucceeded))
+		Eventually(func(g Gomega) {
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+			_, st := migrationOf(g, m)
+			g.Expect(st.Phase).To(Equal(computev1alpha1.MigrationPhaseSwitchingOver))
+			target := &runtimev1alpha1.MachineInstance{}
+			g.Expect(k8sClient.Get(ctx, key("web.e2"), target)).To(Succeed())
+			g.Expect(target.Spec.Role).To(Equal(runtimev1alpha1.RoleActive))
+		}).Should(Succeed())
+		Expect(k8sClient.Get(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{})).To(Succeed(), "the source stays until the Machine runs at the target")
+
+		By("reporting the target running")
+		prepared("web.e2", "fake://web.e2", runtimev1alpha1.InstanceStateRunning)
+		Eventually(func(g Gomega) {
+			c, st := migrationOf(g, m)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonSucceeded))
+			g.Expect(c.Message).To(HavePrefix("live"))
+			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+			g.Expect(st.LastAttemptEpoch).To(Equal(int64(2)))
+		}).Should(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Consistently(func(g Gomega) {
+			noFence(g, "web.e1")
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionRecovery)).To(BeNil(), "a migration reports nothing as recovery")
+		}).WithTimeout(time.Second).Should(Succeed(), "no Fence on success: after Promote the backends answer STALE_EPOCH to e(N)")
+	})
+
+	It("switches over a transfer that Succeeded to the endpoint handed off, though the target's endpoint went from its report", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		targetOf(m, 2)
+		prepared("web.e2", "fake://web.e2", runtimev1alpha1.InstanceStatePending)
+		expectMigration(m, computev1alpha1.ReasonMigrating, "")
+
+		By("the target's report losing its endpoint after the hand-off")
+		reflectOnto("web.e2", reflection{host: "host-2", state: runtimev1alpha1.InstanceStatePending})
+		Consistently(func(g Gomega) {
+			c, _ := migrationOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonMigrating), "a missing endpoint after Preparing is no prepare timeout")
+		}).WithTimeout(prepareTimeout + 2*time.Second).Should(Succeed())
+
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationSucceeded))
+		Eventually(func(g Gomega) {
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)), "the finished transfer switches over")
+			_, st := migrationOf(g, m)
+			g.Expect(st.TargetTimedOut).To(BeFalse())
+		}).Should(Succeed())
+		Expect(k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{})).To(Succeed(), "the only running copy is kept")
+	})
+
+	It("rolls back when the annotation is removed: takes the endpoint back from the source and deletes the target", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		targetOf(m, 2)
+		prepared("web.e2", "fake://web.e2", runtimev1alpha1.InstanceStatePending)
+		expectMigration(m, computev1alpha1.ReasonMigrating, "")
+
+		annotateMigrate(m, "", nil)
+		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
+		Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+		Expect(st.LastAttemptEpoch).To(Equal(int64(2)))
+		Expect(st.LiveAttempts).To(BeZero())
+		src := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), src)).To(Succeed())
+		Expect(src.Spec.Migration == nil || src.Spec.Migration.TargetEndpoint == "").To(BeTrue(), "the source's poollet cancels a migration in flight")
+		Expect(k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound))
+		Expect(k8sClient.Get(ctx, key("web.e2.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
+		Expect(epochOf(Default, m)).To(Equal(int64(1)))
+	})
+
+	It("rolls back when Migrate fails, counts the live attempt, and retries after the retry delay at a new epoch", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateMode: "Live"})
+		targetOf(m, 2)
+		prepared("web.e2", "fake://web.e2", runtimev1alpha1.InstanceStatePending)
+		expectMigration(m, computev1alpha1.ReasonMigrating, "")
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationFailed))
+
+		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "Migrate failed: reported by the source")
+		Expect(st.LiveAttempts).To(Equal(int32(1)))
+		Expect(st.SourceEpoch).To(Equal(int64(1)))
+
+		By("retrying, past the burned epoch 2, once the retry delay passed")
+		st = expectMigration(m, computev1alpha1.ReasonPreparing, "preparing epoch 3")
+		Expect(st.TargetEpoch).To(Equal(int64(3)))
+		Expect(st.LastAttemptEpoch).To(Equal(int64(3)))
+		Expect(st.LiveAttempts).To(Equal(int32(1)), "the counters of the epoch carry over")
+		targetOf(m, 3)
+		annotateMigrate(m, "", nil)
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
+	})
+
+	It("rolls back when no target is prepared in time, and the next Auto attempt goes offline", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		targetOf(m, 2)
+
+		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "no compatible target became Ready within 6s")
+		Expect(st.TargetTimedOut).To(BeTrue())
+		st = expectMigration(m, computev1alpha1.ReasonStopping, "move it offline to epoch 3")
+		Expect(st.Mode).To(Equal(computev1alpha1.MigrationModeOffline))
+		annotateMigrate(m, "", nil)
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
+	})
+
+	It("rolls back when the target's host is lost", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		targetOf(m, 2)
+		reflectOnto("web.e2", reflection{host: "host-2", conditions: []*metav1ac.ConditionApplyConfiguration{
+			condition("web.e2", runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost),
+		}})
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "the target's host host-2 is lost")
+		annotateMigrate(m, "", nil)
+	})
+
+	It("rolls back when the migration runs past its timeout, counting the live attempt", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateMode: "Live"})
+		targetOf(m, 2)
+		prepared("web.e2", "fake://web.e2", runtimev1alpha1.InstanceStatePending)
+		expectMigration(m, computev1alpha1.ReasonMigrating, "")
+
+		Eventually(func(g Gomega) {
+			c, st := migrationOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRolledBack))
+			g.Expect(c.Message).To(ContainSubstring("did not finish within 12s"))
+			g.Expect(st.LiveAttempts).To(Equal(int32(1)))
+		}).WithTimeout(migrationTimeout + 10*time.Second).Should(Succeed())
+		annotateMigrate(m, "", nil)
+	})
+
+	It("rolls back first when the source's host is lost, then recovers the Machine past the burned epoch", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		targetOf(m, 2)
+		prepared("web.e2", "fake://web.e2", runtimev1alpha1.InstanceStatePending)
+		expectMigration(m, computev1alpha1.ReasonMigrating, "")
+
+		requestRecovery("web.e1")
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "the source epoch is being recovered (HostLost)")
+		Eventually(func(g Gomega) {
+			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+			g.Expect(epochOf(g, m)).To(Equal(int64(3)), "recovery skips the epoch the attempt burned")
+			g.Expect(recoveryOf(g, m).Message).To(ContainSubstring("moved to epoch 3"))
+		}).Should(Succeed())
+	})
+
+	It("ends a migration whose switchover advanced once the new epoch needs recovery, and lets recovery take it", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		targetOf(m, 2)
+		prepared("web.e2", "fake://web.e2", runtimev1alpha1.InstanceStatePending)
+		expectMigration(m, computev1alpha1.ReasonMigrating, "")
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationSucceeded))
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+
+		requestRecovery("web.e2")
+		Eventually(func(g Gomega) {
+			c, st := migrationOf(g, m)
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonSucceeded))
+			g.Expect(c.Message).To(ContainSubstring("which is being recovered (HostLost)"))
+			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+			g.Expect(fenceOf(g, "web.e2").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+			g.Expect(epochOf(g, m)).To(Equal(int64(3)))
+		}).Should(Succeed())
+	})
+
+	It("reports Blocked: a class that never migrates, Live asked of a grant that cannot go live, a powered-off Machine; and clears it once nothing asks", func() {
+		pinned := newMachineNamed("pin", "pinned")
+		source("pin.e1")
+		annotateMigrate(pinned, "1", nil)
+		expectMigration(pinned, computev1alpha1.ReasonBlocked, "the class does not allow Offline")
+
+		provider.DenyLiveMigration(key("deny.e1.eth0"))
+		denied := newMachineNamed("deny", "small")
+		source("deny.e1")
+		annotateMigrate(denied, "1", map[string]string{computev1alpha1.AnnotationMigrateMode: "Live"})
+		expectMigration(denied, computev1alpha1.ReasonBlocked, "network attachment deny.e1.eth0 cannot be held from two hosts")
+
+		off := newMachineNamed("off", "small", func(m *computev1alpha1.Machine) { m.Spec.Power = computev1alpha1.PowerOff })
+		source("off.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStateStopped })
+		annotateMigrate(off, "1", nil)
+		expectMigration(off, computev1alpha1.ReasonBlocked, "powered off")
+
+		Consistently(func(g Gomega) {
+			for _, name := range []string{"pin.e2", "deny.e2", "off.e2"} {
+				g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key(name), &runtimev1alpha1.MachineInstance{}))).To(BeTrue(), name)
+			}
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		annotateMigrate(pinned, "", nil)
+		Eventually(func(g Gomega) {
+			c, _ := migrationOf(g, pinned)
+			g.Expect(c).To(BeNil())
+		}).Should(Succeed())
+	})
+
+	It("starts no migration while the epoch is being recovered", func() {
+		provider.HoldFence(key("web.e1"))
+		DeferCleanup(provider.ReleaseFence, key("web.e1"))
+		m := newMachine("careful")
+		source("web.e1")
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) { fenceOf(g, "web.e1") }).Should(Succeed())
+
+		annotateMigrate(m, "1", nil)
+		expectMigration(m, computev1alpha1.ReasonBlocked, "epoch 1 is being recovered")
+		Consistently(func(g Gomega) {
+			_, st := migrationOf(g, m)
+			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+	})
+
+	It("migrates the Machines of a draining host one at a time, queueing the others", func() {
+		a, b := newMachineNamed("a", "small"), newMachineNamed("b", "small")
+		draining := func(name string) func(*reflection) {
+			return func(r *reflection) {
+				r.conditions = []*metav1ac.ConditionApplyConfiguration{condition(name, runtimev1alpha1.ConditionMigrationRequested, runtimev1alpha1.ReasonDrain)}
+			}
+		}
+		source("a.e1", draining("a.e1"))
+		source("b.e1", draining("b.e1"))
+
+		var first, second *computev1alpha1.Machine
+		Eventually(func(g Gomega) {
+			ca, sa := migrationOf(g, a)
+			cb, _ := migrationOf(g, b)
+			g.Expect(ca).NotTo(BeNil())
+			g.Expect(cb).NotTo(BeNil())
+			first, second = a, b
+			if !computev1alpha1.MigrationActive(sa) {
+				first, second = b, a
+			}
+			c1, s1 := migrationOf(g, first)
+			c2, _ := migrationOf(g, second)
+			g.Expect(c1.Reason).To(Equal(computev1alpha1.ReasonPreparing))
+			g.Expect(s1.Trigger).To(Equal(computev1alpha1.MigrationTriggerDrain))
+			g.Expect(c2.Reason).To(Equal(computev1alpha1.ReasonQueued))
+			g.Expect(c2.Message).To(ContainSubstring("host host-1 drains: 1 of its Machines migrate away from it, at most 1 at once"))
+		}).Should(Succeed())
+
+		By("ending the first: its host stops asking for it")
+		source(first.Name + ".e1")
+		expectMigration(first, computev1alpha1.ReasonRolledBack, "cancelled")
+		expectMigration(second, computev1alpha1.ReasonPreparing, "preparing epoch 2")
+	})
+
+	It("tells draining hosts of one name in two pools apart", func() {
+		a, b := newMachineNamed("a", "small"), newMachineNamed("b", "small")
+		for name, pool := range map[string]string{"a.e1": "pool-a", "b.e1": "pool-b"} {
+			inst := &runtimev1alpha1.MachineInstance{}
+			Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+			place := runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).
+				WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool)))
+			Expect(k8sClient.Apply(ctx, place, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+		}
+		for _, name := range []string{"a.e1", "b.e1"} {
+			source(name, func(r *reflection) {
+				r.conditions = []*metav1ac.ConditionApplyConfiguration{condition(name, runtimev1alpha1.ConditionMigrationRequested, runtimev1alpha1.ReasonDrain)}
+			})
+		}
+		for _, m := range []*computev1alpha1.Machine{a, b} {
+			st := expectMigration(m, computev1alpha1.ReasonPreparing, "preparing epoch 2")
+			Expect(st.SourceHost).To(Equal("host-1"))
+			Expect(st.Trigger).To(Equal(computev1alpha1.MigrationTriggerDrain))
+		}
+		source("a.e1")
+		source("b.e1")
+		expectMigration(a, computev1alpha1.ReasonRolledBack, "cancelled")
+		expectMigration(b, computev1alpha1.ReasonRolledBack, "cancelled")
+	})
+})

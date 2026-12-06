@@ -266,8 +266,12 @@ type LiveAttempt struct {
 	SourceRecovery runtimev1alpha1.FenceReason
 	// TargetLost says why the target is lost (see TargetLost), "" if it is not.
 	TargetLost string
-	// Endpoint is the target's endpoint, "" until it is prepared.
+	// Endpoint is the endpoint the target reports now, "" until it is
+	// prepared (or once its report is gone).
 	Endpoint string
+	// HandedOff is the endpoint the source was handed (its
+	// spec.migration.targetEndpoint), "" before the hand-off.
+	HandedOff string
 	// Source is the migration the source reports, nil if none.
 	Source *runtimev1alpha1.InstanceMigrationStatus
 	// Started is the attempt's startTime, Now the time of the pass.
@@ -276,21 +280,42 @@ type LiveAttempt struct {
 }
 
 // SourceSucceeded reports whether the source reports its migration to a's
-// endpoint Succeeded.
+// endpoint Succeeded (see migratesTo).
 func (a LiveAttempt) SourceSucceeded() bool {
 	return a.sourceReports(runtimev1alpha1.InstanceMigrationSucceeded)
 }
 
-// sourceReports reports whether the source reports phase for a's endpoint; a
-// report of an earlier attempt, to another endpoint, says nothing about a.
-func (a LiveAttempt) sourceReports(phase runtimev1alpha1.InstanceMigrationPhase) bool {
-	return a.Endpoint != "" && a.Source != nil && a.Source.TargetEndpoint == a.Endpoint && a.Source.Phase == phase
+// migratesTo is the endpoint the source's report must name to be about a:
+// once a is past Preparing, the endpoint it was handed, which the target
+// may no longer report; before, or while the cache does not show the
+// hand-off yet, the target's.
+func (a LiveAttempt) migratesTo() string {
+	if a.Phase != computev1alpha1.MigrationPhasePreparing && a.HandedOff != "" {
+		return a.HandedOff
+	}
+	return a.Endpoint
 }
 
-// Deadline is when a's next timeout falls: the prepare timeout while no
-// target is prepared, the migration timeout otherwise.
+// sourceReports reports whether the source reports phase for a's endpoint
+// (see migratesTo); a report of an earlier attempt, to another endpoint,
+// says nothing about a.
+func (a LiveAttempt) sourceReports(phase runtimev1alpha1.InstanceMigrationPhase) bool {
+	to := a.migratesTo()
+	return to != "" && a.Source != nil && a.Source.TargetEndpoint == to && a.Source.Phase == phase
+}
+
+// preparing reports whether a waits for its target: Preparing, and no
+// endpoint reported. Only then does the prepare timeout apply; a target
+// whose report goes later leaves a to the migration timeout.
+func (a LiveAttempt) preparing() bool {
+	return a.Phase == computev1alpha1.MigrationPhasePreparing && a.Endpoint == ""
+}
+
+// Deadline is when a's next timeout falls: the prepare timeout (or the
+// migration timeout, should it be shorter) while it waits for its target,
+// the migration timeout otherwise.
 func (a LiveAttempt) Deadline() time.Time {
-	if a.Endpoint == "" {
+	if a.preparing() {
 		return a.Started.Add(min(a.PrepareTimeout, a.MigrationTimeout))
 	}
 	return a.Started.Add(a.MigrationTimeout)
@@ -320,7 +345,7 @@ func RollbackCause(a LiveAttempt) (Cause, bool) {
 		return Cause{Message: "Migrate was cancelled: " + a.Source.Message}, true
 	}
 	elapsed := a.Now.Sub(a.Started)
-	if a.Endpoint == "" && elapsed >= a.PrepareTimeout {
+	if a.preparing() && elapsed >= a.PrepareTimeout {
 		return Cause{Message: fmt.Sprintf("no compatible target became Ready within %s", a.PrepareTimeout), TargetTimedOut: true}, true
 	}
 	if elapsed >= a.MigrationTimeout {
@@ -371,16 +396,66 @@ func Endpoint(target *runtimev1alpha1.MachineInstance) string {
 	return target.Status.Migration.Endpoint
 }
 
+// DrainSource is the host a drain attempt migrates away from: a host of a
+// pool. Host names are unique only within their pool cluster, so a host is
+// told apart by both.
+type DrainSource struct {
+	Pool, Host string
+}
+
 // DrainBusy counts the Machines among machines, self left out, whose attempt
-// in progress was started by the drain of host, their source host.
-func DrainBusy(machines []computev1alpha1.Machine, host string, self types.UID) int {
+// in progress was started by the drain of source: its sourceHost is
+// source's host, and poolOf names source's pool as the pool of the attempt's
+// source. An attempt whose pool poolOf cannot tell (its source instance is
+// gone) counts: a drain waits rather than overruns its concurrency.
+func DrainBusy(machines []computev1alpha1.Machine, source DrainSource, self types.UID, poolOf func(*computev1alpha1.Machine) (string, bool)) int {
 	busy := 0
 	for i := range machines {
-		st := machines[i].Status.Migration
-		if machines[i].UID != self && computev1alpha1.MigrationActive(st) &&
-			st.Trigger == computev1alpha1.MigrationTriggerDrain && st.SourceHost == host {
-			busy++
+		m := &machines[i]
+		st := m.Status.Migration
+		if m.UID == self || !computev1alpha1.MigrationActive(st) || st.Trigger != computev1alpha1.MigrationTriggerDrain || st.SourceHost != source.Host {
+			continue
 		}
+		if pool, known := poolOf(m); known && pool != source.Pool {
+			continue
+		}
+		busy++
 	}
 	return busy
+}
+
+// drainStartTTL bounds how long a drain start the cache does not show is
+// counted: the cache shows a status write long before.
+const drainStartTTL = time.Minute
+
+// drainStart is a drain attempt the lifecycle controller started: from
+// source, at at.
+type drainStart struct {
+	source DrainSource
+	at     time.Time
+}
+
+// pendingDrains counts the drain attempts from source among starts, self
+// left out, that machines (the cache) do not show yet, and drops from
+// starts every entry no longer needed: the cache shows its attempt, its
+// Machine is gone, or it is older than drainStartTTL. Without the last two,
+// an entry of a Machine deleted before the cache showed its attempt would
+// hold a slot of its host's drain for good.
+func pendingDrains(starts map[types.UID]drainStart, machines []computev1alpha1.Machine, source DrainSource, self types.UID, now time.Time) int {
+	shown := map[types.UID]bool{}
+	for i := range machines {
+		shown[machines[i].UID] = computev1alpha1.MigrationActive(machines[i].Status.Migration)
+	}
+	pending := 0
+	for uid, s := range starts {
+		active, exists := shown[uid]
+		if active || !exists || now.Sub(s.at) > drainStartTTL {
+			delete(starts, uid)
+			continue
+		}
+		if uid != self && s.source == source {
+			pending++
+		}
+	}
+	return pending
 }

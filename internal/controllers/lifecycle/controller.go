@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -76,6 +77,21 @@ type Reconciler struct {
 	AdvanceBackoff, MaxAdvanceBackoff time.Duration
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
+
+	// PrepareTimeout is how long a live target may take to report its
+	// endpoint, MigrationTimeout how long a live attempt may take, and
+	// OfflineStopTimeout how long an offline attempt waits for its source to
+	// stop before it fences it anyway (migration spec §3.8, §3a). RetryDelay
+	// is how long a rolled-back attempt waits before the next while its
+	// trigger persists. DrainConcurrency is how many Machines migrate away
+	// from one draining host at once. Zero means the Default* values.
+	PrepareTimeout, MigrationTimeout, OfflineStopTimeout, RetryDelay time.Duration
+	DrainConcurrency                                                 int
+
+	// mu guards drainStarts: the drain attempts this controller started that
+	// its cache may not show yet, by Machine UID (see pendingDrains).
+	mu          sync.Mutex
+	drainStarts map[types.UID]drainStart
 }
 
 // Reconcile drives one Machine at its current epoch N, one step per pass:
@@ -92,6 +108,12 @@ type Reconciler struct {
 //     Machine to N+1 (Advancing), backing off after a recent advance unless
 //     the operator's annotation asks. An epoch whose instance is gone has its
 //     Fence completed, and waits for the annotation.
+//
+// Migration (migration spec) runs within the same pass, before recovery:
+// a Migration Fence of the epoch is driven forward (offlineFenced); an
+// attempt in progress is driven (see migrate), a recovery trigger of its
+// source rolling it back first; a new attempt starts only while nothing
+// recovers the epoch.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	m := &computev1alpha1.Machine{}
 	if err := r.Get(ctx, req.NamespacedName, m); err != nil {
@@ -142,12 +164,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if fence != nil && fence.Spec.Reason == runtimev1alpha1.FenceReasonMigration {
+		// An offline migration's Fence runs forward, whatever else happens.
+		return r.offlineFenced(ctx, m, fence)
+	}
 	poolLost, late, err := r.poolLost(ctx, inst)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	trigger := Trigger(m, inst, fence, poolLost)
+	if res, handled, err := r.migrate(ctx, m, inst, fence, trigger); handled || err != nil {
+		return res, err
+	}
 	if trigger == "" {
 		if late != "" {
 			// Nothing recovers it, and nothing moves it: the operator is told.
@@ -206,7 +235,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 		if wait := next.Sub(r.now()); wait > 0 {
-			res, err := r.setRecovery(ctx, m, epoch, BackingOff(fence, next))
+			res, err := r.setRecovery(ctx, m, epoch, BackingOff(fence, next, NextEpoch(m)))
 			if err != nil || res.RequeueAfter > 0 {
 				return res, err
 			}
@@ -300,28 +329,44 @@ func (r *Reconciler) fenceWithoutInstance(ctx context.Context, m *computev1alpha
 	return r.setRecovery(ctx, m, f.Spec.Epoch, InstanceGone(f))
 }
 
-// advance moves m past the epoch of its Complete Fence f. As a last check
-// before the write, it reads f past the cache: the Fence on the server must
-// be f, still Complete, and enforced by every enforcer it names. Otherwise
-// it reports what the server's Fence waits for, and does not advance.
+// advance moves m past the epoch of its Complete Fence f, to the next epoch
+// no migration attempt burned (see NextEpoch). As a last check before the
+// write, it reads f past the cache (see fenceHolds). Otherwise it reports
+// what the server's Fence waits for, and does not advance.
 func (r *Reconciler) advance(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) (ctrl.Result, error) {
-	epoch := f.Spec.Epoch
-	live := &runtimev1alpha1.Fence{}
-	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(f), live); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{RequeueAfter: staleRetry}, nil
+	live, holds, err := r.fenceHolds(ctx, m, f)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !holds {
+		if live != nil {
+			if missing, failed := Unenforced(live); len(missing) > 0 || len(failed) > 0 {
+				ctrl.LoggerFrom(ctx).Info("the fence the cache shows Complete is not enforced on the server", "fence", f.Name)
+				return r.setRecovery(ctx, m, f.Spec.Epoch, Fencing(live))
+			}
 		}
-		return ctrl.Result{}, fmt.Errorf("reading the fence of epoch %d: %w", epoch, err)
-	}
-	if missing, failed := Unenforced(live); len(missing) > 0 || len(failed) > 0 {
-		ctrl.LoggerFrom(ctx).Info("the fence the cache shows Complete is not enforced on the server", "fence", f.Name)
-		return r.setRecovery(ctx, m, epoch, Fencing(live))
-	}
-	if live.UID != f.UID || !Complete(live) || !fenceOfEpoch(live, m, epoch) {
 		// The cache is behind the server; its catching up enqueues m again.
 		return ctrl.Result{RequeueAfter: staleRetry}, nil
 	}
-	return r.setRecovery(ctx, m, epoch+1, Advancing(epoch))
+	next := NextEpoch(m)
+	return r.setRecovery(ctx, m, next, AdvancingTo(f.Spec.Epoch, next))
+}
+
+// fenceHolds reads f past the cache and reports whether the apiserver's
+// Fence is still f, Complete, of m's epoch, and enforced by every enforcer it
+// names. live is the apiserver's Fence, nil when it is gone.
+func (r *Reconciler) fenceHolds(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) (*runtimev1alpha1.Fence, bool, error) {
+	live := &runtimev1alpha1.Fence{}
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(f), live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("reading the fence of epoch %d: %w", f.Spec.Epoch, err)
+	}
+	if missing, failed := Unenforced(live); len(missing) > 0 || len(failed) > 0 {
+		return live, false, nil
+	}
+	return live, live.UID == f.UID && Complete(live) && fenceOfEpoch(live, m, f.Spec.Epoch), nil
 }
 
 // currentInstance returns m's instance of epoch, or nil if there is none of
