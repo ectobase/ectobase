@@ -181,7 +181,7 @@ var _ = Describe("capacity reporter", func() {
 	It("reports a host added after its Lease", func() {
 		// The Lease comes first, so only the Host's own creation can say
 		// there is capacity now.
-		renew(ns.Name+"-h")
+		renew(ns.Name + "-h")
 		newCopy("queued", "small", resources("1", "1Gi"), "")
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 1)))
 		Consistently(capacity).WithArguments("small").WithTimeout(time.Second).Should(Equal(report("small", 0, 1)))
