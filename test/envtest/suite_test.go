@@ -14,11 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,11 +52,16 @@ type fakeHost struct {
 	name     string
 	machines machinev1alpha1.MachineRuntimeClient
 	network  *fake.NetworkNode
+
+	machineConn, networkConn grpc.ClientConnInterface
+	poolCfg                  *rest.Config
+	// stop stops the host's poollet; start runs a new one.
+	stop func()
 }
 
 var (
 	central, pool client.Client
-	hosts         []fakeHost
+	hosts         []*fakeHost
 	storage       *teststorage.Storage
 )
 
@@ -132,33 +139,45 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	By("starting two poollets on fake hosts of 2 cpu and 2Gi each")
 	for _, name := range []string{"host-1", "host-2"} {
 		machines, network := fake.NewMachineRuntime(), fake.NewNetworkNode()
-		machineConn := fake.Serve(GinkgoT(), machines.Register)
-		networkConn := fake.Serve(GinkgoT(), network.Register)
-		pl, err := poollet.New(poollet.Options{
-			HostName: name,
-			Pool:     goldenPool,
-			Resources: corev1.ResourceList{
-				corev1.ResourceCPU:    resource.MustParse("2"),
-				corev1.ResourceMemory: resource.MustParse("2Gi"),
-			},
-			Config:         poolCfg,
-			MachineRuntime: machineConn,
-			NetworkNode:    networkConn,
-			ResyncInterval: time.Second,
-			LeaseDuration:  8 * time.Second,
-		})
-		Expect(err).NotTo(HaveOccurred())
-		pctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() {
-			defer GinkgoRecover()
-			defer close(done)
-			Expect(pl.Start(pctx)).To(Succeed())
-		}()
-		DeferCleanup(func() {
-			cancel()
-			<-done
-		})
-		hosts = append(hosts, fakeHost{name: name, machines: machinev1alpha1.NewMachineRuntimeClient(machineConn), network: network})
+		h := &fakeHost{
+			name:        name,
+			machineConn: fake.Serve(GinkgoT(), machines.Register),
+			networkConn: fake.Serve(GinkgoT(), network.Register),
+			network:     network,
+			poolCfg:     poolCfg,
+		}
+		h.machines = machinev1alpha1.NewMachineRuntimeClient(h.machineConn)
+		h.start()
+		DeferCleanup(func() { h.stop() })
+		hosts = append(hosts, h)
 	}
 })
+
+// start runs a poollet for h until stop is called.
+func (h *fakeHost) start() {
+	pl, err := poollet.New(poollet.Options{
+		HostName: h.name,
+		Pool:     goldenPool,
+		Resources: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("2"),
+			corev1.ResourceMemory: resource.MustParse("2Gi"),
+		},
+		Config:         h.poolCfg,
+		MachineRuntime: h.machineConn,
+		NetworkNode:    h.networkConn,
+		ResyncInterval: time.Second,
+		LeaseDuration:  8 * time.Second,
+	})
+	Expect(err).NotTo(HaveOccurred())
+	pctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer GinkgoRecover()
+		defer close(done)
+		Expect(pl.Start(pctx)).To(Succeed())
+	}()
+	h.stop = func() {
+		cancel()
+		<-done
+	}
+}
