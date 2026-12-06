@@ -26,7 +26,7 @@ type MachineInstanceSpec struct {
 	Interfaces []InstanceInterface
 	// Volumes are the machine's disks, in the Machine's order. The first
 	// entry is the boot volume.
-	Volumes    []InstanceVolume
+	Volumes []InstanceVolume
 }
 
 // InstanceInterface links an interface to its NetworkAttachment.
