@@ -228,9 +228,10 @@ const (
 
 // nextAdvance returns when m may advance past the epoch of its Complete
 // Fence f: the zero time when f is m's first Fence, NextAdvance otherwise.
-// The last advance is taken as the creation of the epoch's instance inst, f's
-// own creation when there is none; the previous Fence is the one of m's
-// highest epoch below f's.
+// The last advance is taken as the creation of the epoch's instance inst,
+// which is never nil here: an automatic advance needs its policy, and an
+// epoch whose instance is gone waits for the operator (fenceWithoutInstance).
+// The previous Fence is the one of m's highest epoch below f's.
 func (r *Reconciler) nextAdvance(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, f *runtimev1alpha1.Fence) (time.Time, error) {
 	fences := &runtimev1alpha1.FenceList{}
 	if err := r.List(ctx, fences, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
@@ -247,11 +248,7 @@ func (r *Reconciler) nextAdvance(ctx context.Context, m *computev1alpha1.Machine
 	if previous == nil {
 		return time.Time{}, nil
 	}
-	advanced := f.CreationTimestamp.Time
-	if inst != nil {
-		advanced = inst.CreationTimestamp.Time
-	}
-	return NextAdvance(advanced, f.CreationTimestamp.Time, previous.CreationTimestamp.Time, r.backoff(), r.maxBackoff()), nil
+	return NextAdvance(inst.CreationTimestamp.Time, f.CreationTimestamp.Time, previous.CreationTimestamp.Time, r.backoff(), r.maxBackoff()), nil
 }
 
 // NextAdvance is when a Machine that last advanced at advanced may advance
