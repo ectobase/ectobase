@@ -15,11 +15,14 @@ import (
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 
@@ -240,5 +243,99 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(recovery()).NotTo(BeNil())
 		Expect(recovery().Reason).To(Equal(computev1alpha1.ReasonFencing))
 		Expect(recovery().Message).To(ContainSubstring("waiting for: evpn"))
+	})
+
+	// newGrant creates web's network grant web.e1.eth0 of the evpn provider,
+	// held by the broker's finalizer as a delivered grant is.
+	newGrant := func() *runtimev1alpha1.NetworkAttachment {
+		na := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.eth0", Labels: map[string]string{
+				runtimev1alpha1.LabelMachineUID: string(m.UID),
+				runtimev1alpha1.LabelMachine:    "web",
+				runtimev1alpha1.LabelEpoch:      "1",
+				runtimev1alpha1.LabelProvider:   "evpn",
+			}},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{
+				ClassName: "evpn", InstanceName: "web.e1", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			},
+		}
+		Expect(k8sClient.Create(ctx, na)).To(Succeed())
+		hold := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).WithFinalizers(runtimev1alpha1.FinalizerBroker)
+		Expect(k8sClient.Apply(ctx, hold, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
+		DeferCleanup(func() {
+			release := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID)
+			Expect(client.IgnoreNotFound(k8sClient.Apply(ctx, release, client.FieldOwner(broker.FieldManager), client.ForceOwnership))).To(Succeed())
+		})
+		return na
+	}
+	// enforce reports enforcer Enforced on the Fence web.e1, as it would.
+	enforce := func(enforcer string) {
+		f := &runtimev1alpha1.Fence{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
+		obj := runtimeac.Fence(f.Name, ns.Name).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithEnforcers(
+			runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(runtimev1alpha1.FenceEnforcerEnforced).WithMessage("test")))
+		Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)).To(Succeed())
+	}
+
+	It("derives the Fence from the grants the apiserver shows, not the cache's", func() {
+		newInstance(nil)
+		newGrant()
+		Expect(k8sClient.Create(ctx, &runtimev1alpha1.VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.data", Labels: map[string]string{
+				runtimev1alpha1.LabelMachineUID: string(m.UID),
+				runtimev1alpha1.LabelMachine:    "web",
+				runtimev1alpha1.LabelEpoch:      "1",
+				storagev1alpha1.LabelVolumeUID:  "v-data",
+				storagev1alpha1.LabelVolumePool: "vpool-a",
+			}},
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{
+				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: "web.e1", Volume: "data",
+				Epoch: 3, Mode: runtimev1alpha1.GrantModeActive,
+			},
+		})).To(Succeed())
+		reader.HideGrants()
+
+		reconcile()
+		f := &runtimev1alpha1.Fence{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
+		Expect(f.Spec.Network).To(Equal(&runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: 1, Interfaces: []string{"eth0"}}))
+		Expect(f.Spec.Volumes).To(Equal([]runtimev1alpha1.FenceVolume{{VolumeUID: "v-data", UpToEpoch: 3, Pool: "vpool-a"}}))
+		Expect(f.Spec.Enforcers).To(Equal([]string{"evpn", "volumepool/vpool-a"}), "grants the cache does not show yet are fenced all the same")
+		Expect(lifecycle.Complete(f)).To(BeFalse())
+	})
+
+	It("completes only the Fence it evaluated", func() {
+		newInstance(nil)
+		By("a Fence without enforcers, not Complete yet, which the cache keeps showing")
+		first := newFence(m.UID, nil)
+		reader.FreezeFence(first)
+
+		By("replacing it on the server")
+		Expect(k8sClient.Delete(ctx, first)).To(Succeed())
+		second := newFence(m.UID, nil)
+
+		reconcile()
+		Expect(k8sClient.Get(ctx, key("web.e1"), second)).To(Succeed())
+		Expect(lifecycle.Complete(second)).To(BeFalse(), "the Complete meant for the Fence the cache showed landed on its replacement")
+	})
+
+	It("drops the broker's hold only from grants being deleted", func() {
+		newInstance(func(inst *runtimev1alpha1.MachineInstance) {
+			inst.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyWait}
+		})
+		na := newGrant()
+		reconcile() // creates the Fence, which waits for evpn
+		enforce("evpn")
+		reconcile() // completes it
+		f := &runtimev1alpha1.Fence{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
+		Expect(lifecycle.Complete(f)).To(BeTrue())
+		reconcile() // holds the fenced epoch, and releases what is being deleted
+		Expect(recovery().Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
+		Expect(na.DeletionTimestamp.IsZero()).To(BeTrue())
+		Expect(controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerBroker)).To(BeTrue(),
+			"a covered grant nobody deletes keeps the broker's hold")
 	})
 })

@@ -26,6 +26,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 )
@@ -260,7 +261,8 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 }
 
 // complete marks f Complete, guarded by its UID: every enforcer it requires
-// reported Enforced. A Fence gone is done.
+// reported Enforced. A Fence gone, or replaced under its name, is done:
+// the replacement is evaluated in a pass of its own.
 func (r *Reconciler) complete(ctx context.Context, f *runtimev1alpha1.Fence) error {
 	obj := runtimeac.Fence(f.Name, f.Namespace).
 		WithUID(f.UID).
@@ -272,7 +274,7 @@ func (r *Reconciler) complete(ctx context.Context, f *runtimev1alpha1.Fence) err
 			WithObservedGeneration(f.Generation).
 			WithLastTransitionTime(metav1.Now())))
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil &&
-		!apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		!applyutil.IsGone(err) && !apierrors.IsConflict(err) {
 		return fmt.Errorf("completing the fence %s: %w", f.Name, err)
 	}
 	return nil
@@ -298,7 +300,7 @@ func (r *Reconciler) setRecovery(ctx context.Context, m *computev1alpha1.Machine
 		return ctrl.Result{}, nil
 	}
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+		if apierrors.IsConflict(err) || applyutil.IsGone(err) {
 			return ctrl.Result{RequeueAfter: staleRetry}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("writing the recovery status of %s: %w", m.Name, err)
@@ -374,7 +376,7 @@ func (r *Reconciler) dropBrokerHold(ctx context.Context, grant client.Object) er
 		return fmt.Errorf("the broker holds no %T", grant)
 	}
 	if err := r.Apply(ctx, apply, client.FieldOwner(broker.FieldManager), client.ForceOwnership); err != nil &&
-		!apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		!applyutil.IsGone(err) && !apierrors.IsConflict(err) {
 		return fmt.Errorf("releasing the broker's hold on %s: %w", grant.GetName(), err)
 	}
 	return nil
@@ -418,6 +420,13 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&runtimev1alpha1.NetworkAttachment{}, toMachine).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, toMachine).
 		Watches(&computev1alpha1.MachinePool{}, poolToMachines).
-		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
+		WithOptions(controllerOptions()).
 		Complete(r)
+}
+
+// controllerOptions are the Machine reconciler's controller options: one worker, so
+// two passes never decide about one Machine, or two Machines' Fences, at
+// once (recovery spec §5).
+func controllerOptions() controller.Options {
+	return controller.Options{MaxConcurrentReconciles: 1}
 }
