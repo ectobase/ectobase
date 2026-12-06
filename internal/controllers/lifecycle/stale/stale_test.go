@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -133,6 +134,35 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(live().Status.Epoch).To(Equal(int64(2)))
 	})
 
+	// newFence creates the Fence web.e1 of the Machine with uid at epoch 1,
+	// changed by mutate when it is not nil.
+	newFence := func(uid types.UID, mutate func(*runtimev1alpha1.Fence)) *runtimev1alpha1.Fence {
+		f := &runtimev1alpha1.Fence{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{
+				runtimev1alpha1.LabelMachineUID: string(uid),
+				runtimev1alpha1.LabelMachine:    "web",
+				runtimev1alpha1.LabelEpoch:      "1",
+			}},
+			Spec: runtimev1alpha1.FenceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: uid},
+				Epoch:      1,
+				Reason:     runtimev1alpha1.FenceReasonHostLost,
+			},
+		}
+		if mutate != nil {
+			mutate(f)
+		}
+		Expect(k8sClient.Create(ctx, f)).To(Succeed())
+		return f
+	}
+	// completeAsTest marks f Complete under a manager of the test's.
+	completeAsTest := func(f *runtimev1alpha1.Fence) {
+		complete := runtimeac.Fence(f.Name, ns.Name).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionComplete).WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonEnforced).
+			WithMessage("test").WithLastTransitionTime(metav1.Now())))
+		Expect(k8sClient.Status().Apply(ctx, complete, client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
+	}
+
 	recovery := func() *metav1.Condition {
 		return meta.FindStatusCondition(live().Status.Conditions, computev1alpha1.ConditionRecovery)
 	}
@@ -177,29 +207,38 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(recovery()).To(BeNil())
 	})
 
-	It("trusts no Fence of another epoch under the epoch's name", func() {
+	It("trusts no Fence of an earlier incarnation under the epoch's name", func() {
 		newInstance(nil)
-		f := &runtimev1alpha1.Fence{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{
-				runtimev1alpha1.LabelMachineUID: string(m.UID),
-				runtimev1alpha1.LabelMachine:    "web",
-				runtimev1alpha1.LabelEpoch:      "2",
-			}},
-			Spec: runtimev1alpha1.FenceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: m.UID},
-				Epoch:      2,
-				Reason:     runtimev1alpha1.FenceReasonHostLost,
-			},
-		}
-		Expect(k8sClient.Create(ctx, f)).To(Succeed())
-		complete := runtimeac.Fence(f.Name, ns.Name).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithConditions(metav1ac.Condition().
-			WithType(runtimev1alpha1.ConditionComplete).WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonEnforced).
-			WithMessage("test").WithLastTransitionTime(metav1.Now())))
-		Expect(k8sClient.Status().Apply(ctx, complete, client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
+		// The apiserver names a Fence after its own Machine and epoch, so
+		// what can hold the name is a Fence of an earlier incarnation.
+		f := newFence("earlier-incarnation", nil)
+		completeAsTest(f)
 
 		res := reconcile()
 		Expect(res.RequeueAfter).To(Equal(5*time.Second), "looked at again once the name is free")
-		Expect(live().Status.Epoch).To(Equal(int64(1)), "a Complete Fence of another epoch fences nothing of this one")
+		Expect(live().Status.Epoch).To(Equal(int64(1)), "a Complete Fence of another incarnation fences nothing of this one")
 		Expect(recovery()).To(BeNil())
+	})
+
+	It("advances only once the Fence as the apiserver shows it is Complete and enforced", func() {
+		newInstance(nil)
+		By("a Complete Fence without enforcers, which the cache keeps showing")
+		done := newFence(m.UID, nil)
+		completeAsTest(done)
+		Expect(k8sClient.Get(ctx, key("web.e1"), done)).To(Succeed())
+		reader.FreezeFence(done)
+
+		By("replacing it on the server with one whose enforcer has not reported")
+		Expect(k8sClient.Delete(ctx, done)).To(Succeed())
+		newFence(m.UID, func(f *runtimev1alpha1.Fence) {
+			f.Spec.Network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: 1, Interfaces: []string{"eth0"}}
+			f.Spec.Enforcers = []string{"evpn"}
+		})
+
+		reconcile()
+		Expect(live().Status.Epoch).To(Equal(int64(1)), "the Fence the cache shows Complete is not the one on the server")
+		Expect(recovery()).NotTo(BeNil())
+		Expect(recovery().Reason).To(Equal(computev1alpha1.ReasonFencing))
+		Expect(recovery().Message).To(ContainSubstring("waiting for: evpn"))
 	})
 })

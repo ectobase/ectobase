@@ -43,8 +43,13 @@ var _ = BeforeSuite(func() {
 // staleClient reads through to the apiserver, except that:
 //   - Machines frozen with Freeze read as that snapshot, even after they
 //     changed on the server
+//   - Fences frozen with FreezeFence read as that snapshot, even after they
+//     changed on the server or were replaced under their name
 //   - while HideInstances is on, no MachineInstance is found, as in a cache
 //     that has not seen them yet
+//   - while HideGrants is on, lists of NetworkAttachments and
+//     VolumeAttachments come back empty, as from a cache that has not seen
+//     them yet
 //
 // Writes always go to the server.
 type staleClient struct {
@@ -52,11 +57,31 @@ type staleClient struct {
 
 	mu            sync.Mutex
 	frozen        map[client.ObjectKey]*computev1alpha1.Machine
+	frozenFences  map[client.ObjectKey]*runtimev1alpha1.Fence
 	hideInstances bool
+	hideGrants    bool
 }
 
 func newStaleClient(c client.Client) *staleClient {
-	return &staleClient{Client: c, frozen: map[client.ObjectKey]*computev1alpha1.Machine{}}
+	return &staleClient{
+		Client:       c,
+		frozen:       map[client.ObjectKey]*computev1alpha1.Machine{},
+		frozenFences: map[client.ObjectKey]*runtimev1alpha1.Fence{},
+	}
+}
+
+// FreezeFence makes reads of f return this snapshot of it.
+func (c *staleClient) FreezeFence(f *runtimev1alpha1.Fence) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.frozenFences[client.ObjectKeyFromObject(f)] = f.DeepCopy()
+}
+
+// HideGrants makes every list of grants come back empty.
+func (c *staleClient) HideGrants() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.hideGrants = true
 }
 
 // Freeze makes reads of m return this snapshot of it.
@@ -78,7 +103,9 @@ func (c *staleClient) Thaw() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.frozen = map[client.ObjectKey]*computev1alpha1.Machine{}
+	c.frozenFences = map[client.ObjectKey]*runtimev1alpha1.Fence{}
 	c.hideInstances = false
+	c.hideGrants = false
 }
 
 func (c *staleClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -94,10 +121,31 @@ func (c *staleClient) Get(ctx context.Context, key client.ObjectKey, obj client.
 			f.DeepCopyInto(o)
 			return nil
 		}
+	case *runtimev1alpha1.Fence:
+		c.mu.Lock()
+		f, frozen := c.frozenFences[key]
+		c.mu.Unlock()
+		if frozen {
+			f.DeepCopyInto(o)
+			return nil
+		}
 	case *runtimev1alpha1.MachineInstance:
 		if hidden {
 			return apierrors.NewNotFound(runtimev1alpha1.SchemeGroupVersion.WithResource("machineinstances").GroupResource(), key.Name)
 		}
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c *staleClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	c.mu.Lock()
+	hidden := c.hideGrants
+	c.mu.Unlock()
+	switch list.(type) {
+	case *runtimev1alpha1.NetworkAttachmentList, *runtimev1alpha1.VolumeAttachmentList:
+		if hidden {
+			return nil
+		}
+	}
+	return c.Client.List(ctx, list, opts...)
 }

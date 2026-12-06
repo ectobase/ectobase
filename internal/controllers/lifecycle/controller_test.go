@@ -66,6 +66,31 @@ var _ = Describe("lifecycle controller", func() {
 		}).Should(Succeed())
 	})
 
+	It("neither completes nor advances past a Fence an enforcer reported Failed", func() {
+		provider.HoldFence(key("web.e1"))
+		DeferCleanup(provider.ReleaseFence, key("web.e1"))
+		m := newMachine("small")
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) { fenceOf(g, "web.e1") }).Should(Succeed())
+
+		By("evpn reporting Failed under its own field manager")
+		f := &runtimev1alpha1.Fence{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
+		failed := runtimeac.Fence(f.Name, f.Namespace).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithEnforcers(
+			runtimeac.FenceEnforcerStatus().WithName("evpn").WithPhase(runtimev1alpha1.FenceEnforcerFailed).WithMessage("backend down")))
+		Expect(k8sClient.Status().Apply(ctx, failed, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager("evpn")), client.ForceOwnership)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			c := recoveryOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
+			g.Expect(c.Message).To(ContainSubstring("evpn: backend down"))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeFalse(), "a Failed enforcer did not enforce the Fence")
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+	})
+
 	It("drops the broker's hold on the fenced epoch's grants only once the Fence is Complete", func() {
 		provider.HoldFence(key("web.e1"))
 		newMachine("small")

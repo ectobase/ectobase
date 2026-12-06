@@ -130,6 +130,30 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if action == FenceThenHold {
 		return r.setRecovery(ctx, m, epoch, AwaitingOperator(epoch, trigger, true))
 	}
+	return r.advance(ctx, m, fence)
+}
+
+// advance moves m past the epoch of its Complete Fence f. As a last check
+// before the write, it reads f past the cache: the Fence on the server must
+// be f, still Complete, and enforced by every enforcer it names. Otherwise
+// it reports what the server's Fence waits for, and does not advance.
+func (r *Reconciler) advance(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) (ctrl.Result, error) {
+	epoch := f.Spec.Epoch
+	live := &runtimev1alpha1.Fence{}
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(f), live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{RequeueAfter: staleRetry}, nil
+		}
+		return ctrl.Result{}, fmt.Errorf("reading the fence of epoch %d: %w", epoch, err)
+	}
+	if missing, failed := Unenforced(live); len(missing) > 0 || len(failed) > 0 {
+		ctrl.LoggerFrom(ctx).Info("the fence the cache shows Complete is not enforced on the server", "fence", f.Name)
+		return r.setRecovery(ctx, m, epoch, Fencing(live))
+	}
+	if live.UID != f.UID || !Complete(live) || !fenceOfEpoch(live, m, epoch) {
+		// The cache is behind the server; its catching up enqueues m again.
+		return ctrl.Result{RequeueAfter: staleRetry}, nil
+	}
 	return r.setRecovery(ctx, m, epoch+1, Advancing(epoch))
 }
 
