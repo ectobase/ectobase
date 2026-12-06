@@ -322,7 +322,6 @@ func (r *Reconciler) releaseCentralGrants(ctx context.Context, namespace, instan
 // foregroundDeletion or orphan finalizer of the grant's deletion stays. A
 // grant this broker never delivered carries no finalizer, and nothing waits
 // for it.
-
 func (r *Reconciler) releaseCentralGrant(ctx context.Context, original, copied, live client.Object) error {
 	err := r.PoolReader.Get(ctx, client.ObjectKeyFromObject(original), copied)
 	switch {

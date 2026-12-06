@@ -25,9 +25,9 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/applyutil"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 )
 
 // endpointsRetry is how soon an instance is reconciled again while the
@@ -590,7 +590,6 @@ func (r *instanceReconciler) setFinalizer(ctx context.Context, obj client.Object
 	controllerutil.AddFinalizer(obj, finalizer)
 	return nil
 }
-
 
 // setStatus applies the status the poollet owns (see InstanceStatus).
 func (r *instanceReconciler) setStatus(ctx context.Context, inst *runtimev1alpha1.MachineInstance, state runtimev1alpha1.InstanceState, ready metav1.Condition) error {

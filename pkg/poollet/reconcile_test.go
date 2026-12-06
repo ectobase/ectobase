@@ -143,7 +143,6 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 					return fmt.Errorf("unexpected patch of %T", obj)
 				}
 			},
-
 		}).Build()
 	eps := &endpoints{}
 	eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP})
