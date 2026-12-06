@@ -194,6 +194,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
 		reconcile()
 		Expect(live().Status.Epoch).To(Equal(int64(1)), "a missing instance is no FenceAndRecover policy")
+		Expect(recovery().Message).To(ContainSubstring("instance is gone"), "the operator is told why only the annotation recovers it")
 	})
 
 	It("trusts no instance of another Machine under the epoch's name", func() {

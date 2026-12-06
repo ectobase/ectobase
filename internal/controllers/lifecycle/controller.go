@@ -112,8 +112,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// the apiserver shows: nothing is decided without it (the default
 		// would advance a Machine whose policy may be Wait or Manual). Its
 		// creation enqueues the Machine; the annotation acts regardless.
-		ctrl.LoggerFrom(ctx).Info("waiting for the instance of the epoch to decide its recovery", "epoch", epoch, "trigger", trigger)
-		return ctrl.Result{}, nil
+		if fence == nil {
+			ctrl.LoggerFrom(ctx).Info("waiting for the instance of the epoch to decide its recovery", "epoch", epoch, "trigger", trigger)
+			return ctrl.Result{}, nil
+		}
+		// A fenced epoch's instance is not re-created: its Fence is still
+		// completed, which needs no policy, and the operator is asked.
+		return r.fenceWithoutInstance(ctx, m, fence)
 	}
 	action := Decide(PolicyOf(inst), trigger)
 	if action == AwaitOperator {
@@ -226,6 +231,21 @@ func (r *Reconciler) now() time.Time {
 		return r.Now()
 	}
 	return time.Now()
+}
+
+// fenceWithoutInstance drives the Fence f of an epoch whose instance is gone,
+// so that its recovery policy cannot be read: it reports Fencing while f
+// waits for its enforcers, completes it once they are done, and then waits
+// for the operator's annotation (Decision 24). It never advances: the policy
+// may have been Wait.
+func (r *Reconciler) fenceWithoutInstance(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) (ctrl.Result, error) {
+	if !Complete(f) {
+		if missing, failed := Unenforced(f); len(missing) > 0 || len(failed) > 0 {
+			return r.setRecovery(ctx, m, f.Spec.Epoch, Fencing(f))
+		}
+		return ctrl.Result{}, r.complete(ctx, f)
+	}
+	return r.setRecovery(ctx, m, f.Spec.Epoch, InstanceGone(f))
 }
 
 // advance moves m past the epoch of its Complete Fence f. As a last check

@@ -163,6 +163,30 @@ var _ = Describe("lifecycle controller", func() {
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(4))) }).Should(Succeed())
 	})
 
+	It("completes the Fence of an epoch whose instance is gone, then waits for the operator, as its policy is unknown", func() {
+		provider.HoldFence(key("web.e1"))
+		m := newMachine("small")
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonFencing)) }).Should(Succeed())
+
+		By("deleting the fenced epoch's instance, which the instance controller does not re-create")
+		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		provider.ReleaseFence(key("web.e1"))
+
+		Eventually(func(g Gomega) {
+			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue(), "the enforcers are done, instance or not")
+			c := recoveryOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+			g.Expect(c.Message).To(ContainSubstring("instance is gone"))
+			g.Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=1"))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(2 * time.Second).Should(Succeed())
+
+		annotate(m, "1")
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+	})
+
 	It("drops the broker's hold on the fenced epoch's grants only once the Fence is Complete", func() {
 		provider.HoldFence(key("web.e1"))
 		newMachine("small")

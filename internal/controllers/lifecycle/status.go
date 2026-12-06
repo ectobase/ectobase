@@ -54,6 +54,18 @@ func AwaitingOperator(epoch int64, trigger runtimev1alpha1.FenceReason, fenced b
 	}
 }
 
+// InstanceGone is the Recovery condition once the Fence f of an epoch whose
+// instance is gone is Complete: the recovery policy was the instance's, so
+// nothing but the operator's annotation moves the Machine on.
+func InstanceGone(f *runtimev1alpha1.Fence) metav1.Condition {
+	return metav1.Condition{
+		Status: metav1.ConditionFalse,
+		Reason: computev1alpha1.ReasonAwaitingOperator,
+		Message: fmt.Sprintf("epoch %d is fenced (%s), but its instance is gone, and its recovery policy with it: annotate %s=%d to recover",
+			f.Spec.Epoch, f.Spec.Reason, computev1alpha1.AnnotationRecover, f.Spec.Epoch),
+	}
+}
+
 // Advancing is the Recovery condition once epoch is fenced and the Machine
 // moved to the next.
 func Advancing(epoch int64) metav1.Condition {
