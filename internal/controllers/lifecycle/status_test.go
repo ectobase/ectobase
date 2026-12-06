@@ -54,6 +54,41 @@ func TestRecoveryStatus(t *testing.T) {
 	if got == nil || *got.Status.Conditions[0].Status != metav1.ConditionTrue || !got.Status.Conditions[0].LastTransitionTime.Equal(&now) {
 		t.Fatalf("got %+v, want Recovered at now", got)
 	}
+	got = RecoveryStatus(shown, 3, Advancing(1), now)
+	if got == nil || *got.Status.Epoch != 3 {
+		t.Fatalf("got %+v, want the epoch written: the condition is unchanged, the epoch is not", got)
+	}
+}
+
+func TestRecoveryStatusStampsTheGeneration(t *testing.T) {
+	now := metav1.NewTime(time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC))
+	m := testMachine()
+	m.Generation = 5
+	m.Status.Epoch = 1
+	got := RecoveryStatus(m, 1, Fencing(&runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 1, Reason: runtimev1alpha1.FenceReasonHostLost}}), now)
+	if got == nil || *got.Status.Conditions[0].ObservedGeneration != 5 {
+		t.Fatalf("got %+v, want the condition stamped with the Machine's generation 5", got)
+	}
+
+	shown := m.DeepCopy()
+	shown.Status.Conditions = []metav1.Condition{{
+		Type: computev1alpha1.ConditionRecovery, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonFencing,
+		Message: *got.Status.Conditions[0].Message, ObservedGeneration: 4, LastTransitionTime: now,
+	}}
+	if got := RecoveryStatus(shown, 1, Fencing(&runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 1, Reason: runtimev1alpha1.FenceReasonHostLost}}), now); got == nil {
+		t.Fatal("a condition stamped with an older generation was left as it is")
+	}
+}
+
+func TestAwaitingOperatorNamesThePolicy(t *testing.T) {
+	if c := AwaitingOperator(3, runtimev1alpha1.FenceReasonHostLost, true); !strings.Contains(c.Message, "is fenced") ||
+		!strings.Contains(c.Message, string(computev1alpha1.RecoveryPolicyWait)) {
+		t.Errorf("fenced: message %q, want the epoch fenced under the Wait policy", c.Message)
+	}
+	if c := AwaitingOperator(3, runtimev1alpha1.FenceReasonHostLost, false); !strings.Contains(c.Message, "is not recovered") ||
+		!strings.Contains(c.Message, string(computev1alpha1.RecoveryPolicyManual)) {
+		t.Errorf("not fenced: message %q, want the epoch not recovered under the Manual policy", c.Message)
+	}
 }
 
 func TestFencingNamesWhatItWaitsFor(t *testing.T) {

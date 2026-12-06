@@ -89,6 +89,7 @@ func TestTrigger(t *testing.T) {
 		{name: "the annotation names the epoch", m: machine(2, "2"), want: runtimev1alpha1.FenceReasonManual},
 		{name: "the annotation names an earlier epoch", m: machine(2, "1")},
 		{name: "the annotation is no number", m: machine(2, "now")},
+		{name: "the annotation names epoch 0 of a Machine not yet initialised", m: machine(0, "0")},
 		{name: "the annotation outranks a host loss", m: machine(1, "1"), inst: requested, want: runtimev1alpha1.FenceReasonManual},
 		{name: "a Fence of the epoch", m: machine(1, ""), fence: fenced, want: runtimev1alpha1.FenceReasonPoolLost},
 		{name: "a Fence outranks a host loss", m: machine(1, ""), inst: requested, fence: fenced, want: runtimev1alpha1.FenceReasonPoolLost},

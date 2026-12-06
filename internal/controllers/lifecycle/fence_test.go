@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -118,5 +119,68 @@ func TestUnenforcedAndComplete(t *testing.T) {
 	f.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionComplete, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonEnforced}}
 	if !Complete(f) {
 		t.Fatal("a Fence with Complete=True is not complete")
+	}
+}
+
+func TestFenceForKeepsTheHighestEpochOfAVolume(t *testing.T) {
+	for _, vols := range [][]runtimev1alpha1.VolumeAttachment{
+		{volume("data", "v-data", "vpool-a", 3), volume("again", "v-data", "vpool-a", 5)},
+		{volume("again", "v-data", "vpool-a", 5), volume("data", "v-data", "vpool-a", 3)},
+	} {
+		got := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonHostLost, nil, vols)
+		want := []runtimev1alpha1.FenceVolume{{VolumeUID: "v-data", UpToEpoch: 5, Pool: "vpool-a"}}
+		if !reflect.DeepEqual(got.Spec.Volumes, want) {
+			t.Errorf("volumes = %+v, want one entry up to the highest volume epoch the epoch held", got.Spec.Volumes)
+		}
+	}
+}
+
+func TestCovers(t *testing.T) {
+	m := testMachine()
+	ofMachine := func(labels map[string]string, uid string) map[string]string {
+		labels[runtimev1alpha1.LabelMachineUID] = uid
+		return labels
+	}
+	na := func(iface string, epoch int64, uid string) *runtimev1alpha1.NetworkAttachment {
+		g := network(iface, "evpn", "evpn")
+		g.Spec.Epoch = epoch
+		g.Labels = ofMachine(g.Labels, uid)
+		return &g
+	}
+	va := func(volumeUID, pool string, epoch int64, uid string) *runtimev1alpha1.VolumeAttachment {
+		g := volume("data", volumeUID, pool, epoch)
+		g.Labels = ofMachine(g.Labels, uid)
+		return &g
+	}
+	f := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost,
+		[]runtimev1alpha1.NetworkAttachment{*na("eth0", 2, "m-uid")},
+		[]runtimev1alpha1.VolumeAttachment{*va("v-data", "vpool-a", 4, "m-uid")})
+
+	for _, tt := range []struct {
+		name  string
+		grant client.Object
+		want  bool
+	}{
+		{"a listed interface at the fenced epoch", na("eth0", 2, "m-uid"), true},
+		{"a listed interface at an earlier epoch", na("eth0", 1, "m-uid"), true},
+		{"an interface the Fence does not list", na("eth1", 2, "m-uid"), false},
+		{"a listed interface above the fenced epoch", na("eth0", 3, "m-uid"), false},
+		{"another Machine's interface", na("eth0", 2, "other-uid"), false},
+		{"a listed volume at its fenced volume epoch", va("v-data", "vpool-a", 4, "m-uid"), true},
+		{"a listed volume below it", va("v-data", "vpool-a", 3, "m-uid"), true},
+		{"a listed volume above it", va("v-data", "vpool-a", 5, "m-uid"), false},
+		{"a volume the Fence does not list", va("v-other", "vpool-a", 1, "m-uid"), false},
+		{"a listed volume in another pool", va("v-data", "vpool-b", 4, "m-uid"), false},
+		{"a listed volume of another Machine", va("v-data", "vpool-a", 4, "other-uid"), false},
+		{"an attachment without a volume", va("", "vpool-a", 1, "m-uid"), false},
+	} {
+		if got := Covers(f, tt.grant); got != tt.want {
+			t.Errorf("%s: Covers = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+
+	noNetwork := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost, nil, nil)
+	if Covers(noNetwork, na("eth0", 2, "m-uid")) {
+		t.Error("a Fence without a network part covers a network grant")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -105,6 +106,38 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 			Enforcers:  enforcerList,
 		},
 	}
+}
+
+// Covers reports whether f cut grant off at its backend, so that a Complete f
+// stands in for the release its pool can no longer confirm:
+//   - a NetworkAttachment of f's Machine, of an interface f lists, at an epoch
+//     up to f's network upToEpoch
+//   - a VolumeAttachment of f's Machine, of a volume f lists (by its
+//     volume-uid label) in the same pool, at a volume epoch (spec.epoch) up to
+//     that volume's upToEpoch
+//
+// A grant of the fenced epoch created after f was derived (one that waited
+// on its Volume, say) is not covered, though it carries the epoch's labels.
+func Covers(f *runtimev1alpha1.Fence, grant client.Object) bool {
+	if grant.GetLabels()[runtimev1alpha1.LabelMachineUID] != string(f.Spec.MachineRef.UID) {
+		return false
+	}
+	switch g := grant.(type) {
+	case *runtimev1alpha1.NetworkAttachment:
+		n := f.Spec.Network
+		return n != nil && g.Spec.Epoch <= n.UpToEpoch && slices.Contains(n.Interfaces, g.Spec.Interface)
+	case *runtimev1alpha1.VolumeAttachment:
+		uid := g.Labels[storagev1alpha1.LabelVolumeUID]
+		if uid == "" {
+			return false
+		}
+		for _, v := range f.Spec.Volumes {
+			if string(v.VolumeUID) == uid {
+				return v.Pool == g.Labels[storagev1alpha1.LabelVolumePool] && g.Spec.Epoch <= v.UpToEpoch
+			}
+		}
+	}
+	return false
 }
 
 // Unenforced returns the enforcers f requires that have not reported
