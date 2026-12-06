@@ -139,35 +139,53 @@ func VolumeConnection(va *runtimev1alpha1.VolumeAttachment) (*corev1alpha1.Volum
 // Volumes returns inst's volumes as machine volumes. A grant's volume is
 // consumed natively, through the VolumeConnection its context encodes; an
 // emptyDisk is host-local scratch. vols holds the volume grant copies by name.
+//
+// The first volume is the boot volume (BootOrder); the others carry no boot
+// order.
 func Volumes(inst *runtimev1alpha1.MachineInstance, vols map[string]*runtimev1alpha1.VolumeAttachment) ([]*machinev1alpha1.Volume, error) {
 	out := make([]*machinev1alpha1.Volume, 0, len(inst.Spec.Volumes))
-	for _, v := range inst.Spec.Volumes {
-		switch {
-		case v.AttachmentName != "":
-			va, ok := vols[v.AttachmentName]
-			if !ok {
-				return nil, fmt.Errorf("volume %s: grant copy %s is not loaded", v.Name, v.AttachmentName)
-			}
-			conn, err := VolumeConnection(va)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, &machinev1alpha1.Volume{Name: v.Name, Device: &corev1alpha1.VolumeDevice{
-				Kind: &corev1alpha1.VolumeDevice_Connection{Connection: conn},
-			}})
-		case v.EmptyDisk != nil:
-			var size int64
-			if v.EmptyDisk.Size != nil {
-				size = v.EmptyDisk.Size.Value()
-			}
-			out = append(out, &machinev1alpha1.Volume{Name: v.Name, Device: &corev1alpha1.VolumeDevice{
-				Kind: &corev1alpha1.VolumeDevice_EmptyDisk{EmptyDisk: &corev1alpha1.EmptyDisk{SizeBytes: size}},
-			}})
-		default:
-			return nil, fmt.Errorf("%w: volume %s has no source", ErrInvalid, v.Name)
+	for i, v := range inst.Spec.Volumes {
+		vol, err := machineVolume(v, vols)
+		if err != nil {
+			return nil, err
 		}
+		if i == 0 {
+			vol.BootOrder = BootOrder
+		}
+		out = append(out, vol)
 	}
 	return out, nil
+}
+
+// BootOrder is the ERI boot order of an instance's boot volume, its first.
+const BootOrder = 1
+
+// machineVolume is the machine volume of the instance volume v.
+func machineVolume(v runtimev1alpha1.InstanceVolume, vols map[string]*runtimev1alpha1.VolumeAttachment) (*machinev1alpha1.Volume, error) {
+	switch {
+	case v.AttachmentName != "":
+		va, ok := vols[v.AttachmentName]
+		if !ok {
+			return nil, fmt.Errorf("volume %s: grant copy %s is not loaded", v.Name, v.AttachmentName)
+		}
+		conn, err := VolumeConnection(va)
+		if err != nil {
+			return nil, err
+		}
+		return &machinev1alpha1.Volume{Name: v.Name, Device: &corev1alpha1.VolumeDevice{
+			Kind: &corev1alpha1.VolumeDevice_Connection{Connection: conn},
+		}}, nil
+	case v.EmptyDisk != nil:
+		var size int64
+		if v.EmptyDisk.Size != nil {
+			size = v.EmptyDisk.Size.Value()
+		}
+		return &machinev1alpha1.Volume{Name: v.Name, Device: &corev1alpha1.VolumeDevice{
+			Kind: &corev1alpha1.VolumeDevice_EmptyDisk{EmptyDisk: &corev1alpha1.EmptyDisk{SizeBytes: size}},
+		}}, nil
+	default:
+		return nil, fmt.Errorf("%w: volume %s has no source", ErrInvalid, v.Name)
+	}
 }
 
 // CreateMachineRequest creates inst's machine in ACTIVE mode, with resources

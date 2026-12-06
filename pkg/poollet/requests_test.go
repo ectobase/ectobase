@@ -144,7 +144,7 @@ func TestVolumes(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("got %d volumes, want 2", len(got))
 	}
-	expectProto(t, got[0], &machinev1alpha1.Volume{Name: "root", Device: &corev1alpha1.VolumeDevice{
+	expectProto(t, got[0], &machinev1alpha1.Volume{Name: "root", BootOrder: 1, Device: &corev1alpha1.VolumeDevice{
 		Kind: &corev1alpha1.VolumeDevice_Connection{Connection: conn},
 	}})
 	expectProto(t, got[1], &machinev1alpha1.Volume{Name: "scratch", Device: &corev1alpha1.VolumeDevice{
@@ -241,5 +241,26 @@ func TestDeviceKinds(t *testing.T) {
 	}
 	if got := DeviceKinds(nil); len(got) != 0 {
 		t.Fatalf("DeviceKinds without the capability = %v, want none", got)
+	}
+}
+
+// TestVolumesBootFromTheFirst pins the boot volume convention: the first
+// volume of the instance, whatever its source, boots first; the others
+// carry no boot order.
+func TestVolumesBootFromTheFirst(t *testing.T) {
+	inst := testInstance()
+	inst.Spec.Volumes[0], inst.Spec.Volumes[1] = inst.Spec.Volumes[1], inst.Spec.Volumes[0]
+	conn := &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "web-root"}
+	vols := map[string]*runtimev1alpha1.VolumeAttachment{"web.e3.root": testVolumeGrant(encodedConnection(t, conn))}
+
+	got, err := Volumes(inst, vols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].GetName() != "scratch" || got[0].GetBootOrder() != 1 {
+		t.Fatalf("first volume %s has boot order %d, want scratch at 1", got[0].GetName(), got[0].GetBootOrder())
+	}
+	if got[1].GetBootOrder() != 0 {
+		t.Fatalf("volume %s has boot order %d, want 0", got[1].GetName(), got[1].GetBootOrder())
 	}
 }
