@@ -6,7 +6,9 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -55,6 +57,7 @@ type assumption struct {
 type grant struct {
 	name     string
 	uid      types.UID
+	rv       string
 	network  bool
 	poolRef  *runtimev1alpha1.LocalObjectReference
 	topology []metav1.LabelSelector
@@ -85,10 +88,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// label that was lost or predates the label. Applying an unchanged
 		// placement writes nothing.
 		if err := r.place(ctx, inst.Namespace, grants, pool); err != nil {
-			return ctrl.Result{}, ignoreGone(err)
+			return retryStale(err)
 		}
 		if err := r.placeInstance(ctx, inst, pool); err != nil {
-			return ctrl.Result{}, ignoreGone(err)
+			return retryStale(err)
 		}
 		return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
 			fmt.Sprintf("placed on pool %s", pool))
@@ -123,10 +126,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// A grant or the instance that is gone ends the placement: its deletion,
 	// or the instance spec change that removed it, re-enqueues the instance.
 	if err := r.place(ctx, inst.Namespace, grants, choice.Pool); err != nil {
-		return ctrl.Result{}, ignoreGone(err)
+		return retryStale(err)
 	}
 	if err := r.placeInstance(ctx, inst, choice.Pool); err != nil {
-		return ctrl.Result{}, ignoreGone(err)
+		return retryStale(err)
 	}
 	r.assume(inst.UID, choice.Pool, request.Class)
 
@@ -135,10 +138,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 // placeInstance applies inst's placement on pool: its poolRef and pool label,
-// guarded by inst's UID.
+// guarded by inst's UID and the resourceVersion it was read at (see place).
 func (r *Reconciler) placeInstance(ctx context.Context, inst *runtimev1alpha1.MachineInstance, pool string) error {
 	placement := runtimeac.MachineInstance(inst.Name, inst.Namespace).
 		WithUID(inst.UID).
+		WithResourceVersion(inst.ResourceVersion).
 		WithLabels(map[string]string{runtimev1alpha1.LabelPool: pool}).
 		WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool)))
 	if err := r.Apply(ctx, placement, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
@@ -169,7 +173,7 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 		if !constrained(na.Status.Phase) {
 			return nil, false, nil
 		}
-		grants = append(grants, grant{name: na.Name, uid: na.UID, network: true, poolRef: na.Spec.PoolRef, topology: na.Status.AllowedTopology})
+		grants = append(grants, grant{name: na.Name, uid: na.UID, rv: na.ResourceVersion, network: true, poolRef: na.Spec.PoolRef, topology: na.Status.AllowedTopology})
 	}
 	for _, vol := range inst.Spec.Volumes {
 		if vol.AttachmentName == "" {
@@ -185,12 +189,17 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 		if !constrained(va.Status.Phase) {
 			return nil, false, nil
 		}
-		grants = append(grants, grant{name: va.Name, uid: va.UID, poolRef: va.Spec.PoolRef, topology: va.Status.AllowedTopology})
+		grants = append(grants, grant{name: va.Name, uid: va.UID, rv: va.ResourceVersion, poolRef: va.Spec.PoolRef, topology: va.Status.AllowedTopology})
 	}
 	return grants, true, nil
 }
 
-// place sets poolRef on the given grants.
+// place sets poolRef on the given grants, each apply guarded by the grant's
+// UID and the resourceVersion it was read at. Placement is sticky, and a
+// cache that has not seen a placement yet, with no assumption to cover it
+// (after a leader change), would otherwise move it: the guard turns that into
+// a conflict, which is retried once the cache shows the placement (see
+// retryStale).
 func (r *Reconciler) place(ctx context.Context, namespace string, grants []grant, pool string) error {
 	ref := runtimeac.LocalObjectReference().WithName(pool)
 	for _, g := range grants {
@@ -198,11 +207,13 @@ func (r *Reconciler) place(ctx context.Context, namespace string, grants []grant
 		if g.network {
 			obj = runtimeac.NetworkAttachment(g.name, namespace).
 				WithUID(g.uid).
+				WithResourceVersion(g.rv).
 				WithLabels(map[string]string{runtimev1alpha1.LabelPool: pool}).
 				WithSpec(runtimeac.NetworkAttachmentSpec().WithPoolRef(ref))
 		} else {
 			obj = runtimeac.VolumeAttachment(g.name, namespace).
 				WithUID(g.uid).
+				WithResourceVersion(g.rv).
 				WithLabels(map[string]string{runtimev1alpha1.LabelPool: pool}).
 				WithSpec(runtimeac.VolumeAttachmentSpec().WithPoolRef(ref))
 		}
@@ -268,6 +279,25 @@ func (r *Reconciler) placement(inst *runtimev1alpha1.MachineInstance) (string, b
 	defer r.mu.Unlock()
 	a, ok := r.assumed[inst.UID]
 	return a.pool, ok
+}
+
+// staleRetry is how soon an instance is reconciled again after a placement
+// apply found an object changed since the cache read it.
+const staleRetry = time.Second
+
+// optimisticLockMsg is the apiserver's message for a write guarded by a
+// resourceVersion that is no longer the object's.
+const optimisticLockMsg = "the object has been modified"
+
+// retryStale ends a placement whose apply failed. An object changed since
+// the cache read it (a resourceVersion conflict) is not gone: the instance
+// is reconciled again shortly, once the cache has caught up. An object that
+// is gone ends the placement (see ignoreGone).
+func retryStale(err error) (ctrl.Result, error) {
+	if apierrors.IsConflict(err) && strings.Contains(err.Error(), optimisticLockMsg) {
+		return ctrl.Result{RequeueAfter: staleRetry}, nil
+	}
+	return ctrl.Result{}, ignoreGone(err)
 }
 
 // ignoreGone drops the errors of an apply whose object was deleted after the

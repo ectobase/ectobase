@@ -166,6 +166,35 @@ var _ = Describe("scheduler under a stale cache", func() {
 		Expect(grantPool("web.eth0")).To(Equal(poolName("a")))
 	})
 
+	It("keeps a placement sticky across a new reconciler with a stale cache", func() {
+		newPool("a", 1)
+		inst := newInstance("web", "", "")
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.eth0"), na)).To(Succeed())
+		reader.Freeze(inst)
+		reader.Freeze(na)
+		Expect(reconcile("web")).To(Succeed())
+		Expect(instancePool("web")).To(Equal(poolName("a")))
+
+		By("reconciling with a scheduler that has no assumption, a stale cache, and only pool b with room")
+		status := computeac.MachinePool(poolName("a")).WithStatus(computeac.MachinePoolStatus().WithClasses(
+			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(0).WithAllocated(1)))
+		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())
+		newPool("b", 1)
+		r = &scheduler.Reconciler{Client: reader}
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "the conflict of the stale placement is retried")
+		Expect(instancePool("web")).To(Equal(poolName("a")), "placement is sticky")
+		Expect(grantPool("web.eth0")).To(Equal(poolName("a")), "a grant does not move either")
+
+		By("reconciling once the cache has caught up")
+		reader.Thaw()
+		Expect(reconcile("web")).To(Succeed())
+		Expect(instancePool("web")).To(Equal(poolName("a")))
+		Expect(grantPool("web.eth0")).To(Equal(poolName("a")))
+	})
+
 	It("repairs a grant placed on a different pool than its instance", func() {
 		newPool("a", 2)
 		newPool("b", 2)

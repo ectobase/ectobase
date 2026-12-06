@@ -121,6 +121,13 @@ func retryStale(err error) (ctrl.Result, error) {
 // label apply goes first even if vol shows the label: its UID guard stops a
 // bind onto a Volume re-created under vol's name, which the cache has not
 // seen. A Volume that is gone or re-created returns errGone.
+//
+// Both applies are guarded by the resourceVersion vol was read at (the
+// status apply by the one the label apply answered with). Placement is
+// sticky, and a cache that has not seen a placement yet, with no assumption
+// to cover it (after a leader change), would otherwise move it: the guard
+// turns that into a conflict, which is retried once the cache shows the
+// placement.
 func (r *Reconciler) bind(ctx context.Context, vol *storagev1alpha1.Volume, pool string) error {
 	condition, changed := scheduled(vol, metav1.ConditionTrue, storagev1alpha1.ReasonScheduled, fmt.Sprintf("placed on volume pool %s", pool))
 	placed := !changed && vol.Status.VolumePoolRef != nil && vol.Status.VolumePoolRef.Name == pool
@@ -129,6 +136,7 @@ func (r *Reconciler) bind(ctx context.Context, vol *storagev1alpha1.Volume, pool
 	}
 	label := storageac.Volume(vol.Name, vol.Namespace).
 		WithUID(vol.UID).
+		WithResourceVersion(vol.ResourceVersion).
 		WithLabels(map[string]string{storagev1alpha1.LabelVolumePool: pool})
 	if err := r.Apply(ctx, label, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return gone(fmt.Errorf("labelling volume: %w", err))
@@ -136,8 +144,13 @@ func (r *Reconciler) bind(ctx context.Context, vol *storagev1alpha1.Volume, pool
 	if placed {
 		return nil
 	}
+	rv := vol.ResourceVersion
+	if label.ResourceVersion != nil {
+		rv = *label.ResourceVersion
+	}
 	status := storageac.Volume(vol.Name, vol.Namespace).
 		WithUID(vol.UID).
+		WithResourceVersion(rv).
 		WithStatus(storageac.VolumeStatus().
 			WithVolumePoolRef(storageac.LocalObjectReference().WithName(pool)).
 			WithConditions(condition))

@@ -321,6 +321,29 @@ var _ = Describe("volume scheduler", func() {
 		Expect(scheduled("data").Status).To(Equal(metav1.ConditionTrue))
 	})
 
+	It("keeps a placement sticky across a new reconciler with a stale cache", func() {
+		newPool("a", "10Gi", true)
+		vol := newVolume("data", "8Gi")
+		reader.Freeze(vol)
+		reconcile("data")
+		Expect(poolOf("data")).To(Equal(poolName("a")))
+
+		By("reconciling with a scheduler that has no assumption, a stale cache, and only pool b fitting")
+		report("a", "2Gi", true)
+		newPool("b", "100Gi", true)
+		r = &volumescheduler.Reconciler{Client: reader}
+		res := reconcileResult("data")
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "the conflict of the stale bind is retried")
+		Expect(poolOf("data")).To(Equal(poolName("a")), "placement is sticky")
+		Expect(get("data").Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumePool, poolName("a")))
+
+		By("reconciling once the cache has caught up")
+		reader.Thaw()
+		reconcile("data")
+		Expect(poolOf("data")).To(Equal(poolName("a")))
+		Expect(get("data").Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumePool, poolName("a")))
+	})
+
 	It("does not recreate a Volume deleted while the cache still shows it", func() {
 		newPool("a", "100Gi", true)
 		vol := newVolume("data", "10Gi")
