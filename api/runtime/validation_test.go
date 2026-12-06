@@ -185,6 +185,21 @@ func TestValidateMachineInstance(t *testing.T) {
 			},
 		},
 		{
+			name:    "a migration group that is no label value",
+			mutate:  func(i *MachineInstance) { i.Spec.MigrationGroup = "rack a" },
+			wantErr: "spec.migrationGroup: Invalid value",
+		},
+		{
+			name:    "a migration group longer than a label value",
+			mutate:  func(i *MachineInstance) { i.Spec.MigrationGroup = strings.Repeat("g", 64) },
+			wantErr: "spec.migrationGroup: Invalid value",
+		},
+		{
+			name:    "a host migration group that is no label value",
+			mutate:  func(i *MachineInstance) { i.Status.HostMigrationGroup = "rack/a" },
+			wantErr: "status.hostMigrationGroup: Invalid value",
+		},
+		{
 			name:    "an unknown migration phase",
 			mutate:  func(i *MachineInstance) { i.Status.Migration = &InstanceMigrationStatus{Phase: "Paused"} },
 			wantErr: "status.migration.phase: Unsupported value",
@@ -267,6 +282,44 @@ func TestValidateVolumeAttachmentUpdate(t *testing.T) {
 			tt.mutate(va)
 			errs := va.ValidateUpdate(context.Background(), valid())
 			checkValidation(t, errs, errs, tt.wantErr)
+		})
+	}
+}
+
+func TestValidatePromotedEpoch(t *testing.T) {
+	tests := []struct {
+		name     string
+		promoted int64
+		wantErr  string
+	}{
+		{name: "never promoted", promoted: 0},
+		{name: "promoted below the epoch", promoted: 3},
+		{name: "promoted at the epoch", promoted: 4},
+		{name: "promoted past the epoch", promoted: 5, wantErr: "status.promotedEpoch: Invalid value"},
+		{name: "negative", promoted: -1, wantErr: "status.promotedEpoch: Invalid value"},
+	}
+	for _, tt := range tests {
+		t.Run("volume, "+tt.name, func(t *testing.T) {
+			valid := func() *VolumeAttachment {
+				return &VolumeAttachment{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e4.root"},
+					Spec:       VolumeAttachmentSpec{VolumeRef: LocalObjectReference{Name: "data"}, InstanceName: "web.e4", Volume: "root", Epoch: 4, Mode: GrantModeActive},
+				}
+			}
+			va := valid()
+			va.Status.PromotedEpoch = tt.promoted
+			checkValidation(t, va.Validate(context.Background()), va.ValidateUpdate(context.Background(), valid()), tt.wantErr)
+		})
+		t.Run("network, "+tt.name, func(t *testing.T) {
+			valid := func() *NetworkAttachment {
+				return &NetworkAttachment{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e4.eth0"},
+					Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e4", Interface: "eth0", Epoch: 4, Mode: GrantModeActive},
+				}
+			}
+			na := valid()
+			na.Status.PromotedEpoch = tt.promoted
+			checkValidation(t, na.Validate(context.Background()), na.ValidateUpdate(context.Background(), valid()), tt.wantErr)
 		})
 	}
 }

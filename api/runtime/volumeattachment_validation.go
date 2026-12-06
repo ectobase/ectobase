@@ -15,13 +15,19 @@ import (
 // update). A VolumeAttachment's epoch and Volume are immutable: the epoch was
 // taken from that Volume's counter for this attachment alone, and ERI §7.2
 // forbids handing it out again. An attachment for another epoch or Volume is
-// a new attachment.
+// a new attachment. status.promotedEpoch is checked as on create.
 func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
+	errs := validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch)
 	prev, ok := old.(*VolumeAttachment)
 	if !ok {
-		return nil
+		return errs
 	}
 	spec := field.NewPath("spec")
-	errs := apimachineryvalidation.ValidateImmutableField(o.Spec.Epoch, prev.Spec.Epoch, spec.Child("epoch"))
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Epoch, prev.Spec.Epoch, spec.Child("epoch"))...)
 	return append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.VolumeRef, prev.Spec.VolumeRef, spec.Child("volumeRef"))...)
+}
+
+// Validate implements apiserver-kit's Validater (create).
+func (o *VolumeAttachment) Validate(_ context.Context) field.ErrorList {
+	return validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch)
 }

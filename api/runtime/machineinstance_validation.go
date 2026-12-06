@@ -55,6 +55,13 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 	if ref := inst.Spec.TargetHostRef; ref != nil {
 		errs = append(errs, validateHostName(ref.Name, spec.Child("targetHostRef", "name"))...)
 	}
+	// The migration groups are a Host label's value (the source's, copied).
+	if g := inst.Spec.MigrationGroup; g != "" {
+		errs = append(errs, validateLabelValue(g, spec.Child("migrationGroup"))...)
+	}
+	if g := inst.Status.HostMigrationGroup; g != "" {
+		errs = append(errs, validateLabelValue(g, status.Child("hostMigrationGroup"))...)
+	}
 	if mig := inst.Spec.Class.Migration; mig != nil {
 		modes, seen := []MigrationMode{MigrationModeLive, MigrationModeOffline}, map[MigrationMode]bool{}
 		for i, mode := range mig.Modes {
@@ -83,6 +90,16 @@ func validateHostName(name string, p *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	for _, msg := range validation.IsDNS1123Label(name) {
 		errs = append(errs, field.Invalid(p, name, msg))
+	}
+	return errs
+}
+
+// validateLabelValue checks a value copied from or matched against a label:
+// a valid label value.
+func validateLabelValue(v string, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	for _, msg := range validation.IsValidLabelValue(v) {
+		errs = append(errs, field.Invalid(p, v, msg))
 	}
 	return errs
 }

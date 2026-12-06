@@ -201,5 +201,22 @@ var _ = Describe("migration fields", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(na), gotNA)).To(Succeed())
 		Expect(gotNA.Status.LiveMigration).To(BeTrue())
 		Expect(gotNA.Status.PromotedEpoch).To(Equal(int64(2)))
+
+		By("refusing a promotion past the grant's epoch, and a migration group that is no label value")
+		err := k8sClient.Status().Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).
+			WithStatus(runtimeac.NetworkAttachmentStatus().WithPromotedEpoch(3)), client.FieldOwner("test-provider"), client.ForceOwnership)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a promotion past the epoch: expected Invalid, got %v", err)
+		va := &runtimev1alpha1.VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2.root"},
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "web-root"},
+				InstanceName: "web.e2", Volume: "root", Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget},
+		}
+		Expect(k8sClient.Create(ctx, va)).To(Succeed())
+		err = k8sClient.Status().Apply(ctx, runtimeac.VolumeAttachment(va.Name, ns.Name).WithUID(va.UID).
+			WithStatus(runtimeac.VolumeAttachmentStatus().WithPromotedEpoch(-1)), client.FieldOwner("test-provider"), client.ForceOwnership)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a negative promotion: expected Invalid, got %v", err)
+		err = k8sClient.Status().Apply(ctx, runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).
+			WithStatus(runtimeac.MachineInstanceStatus().WithHostMigrationGroup("rack a")), client.FieldOwner("test-broker"), client.ForceOwnership)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a host migration group with a space: expected Invalid, got %v", err)
 	})
 })
