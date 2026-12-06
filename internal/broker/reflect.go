@@ -31,6 +31,11 @@ var reflectedConditions = []string{runtimev1alpha1.ConditionHostScheduled, runti
 // keeps central's last reflection, observedGeneration and all, so a spec
 // change central just made is never reported as observed.
 //
+// The broker owns these fields, so a condition the apply leaves out is
+// removed from central. The apply is therefore guarded by central's
+// resourceVersion: what it carries over from central must be what central
+// shows (see Reconciler.setStatus).
+//
 // It returns nil when central already shows exactly that. now is the
 // transition time of a Delivered condition central does not show as True yet.
 func CentralStatus(central, copied *runtimev1alpha1.MachineInstance, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
@@ -80,9 +85,15 @@ func CentralStatus(central, copied *runtimev1alpha1.MachineInstance, now metav1.
 			WithObservedGeneration(c.ObservedGeneration).
 			WithLastTransitionTime(c.LastTransitionTime))
 	}
-	return runtimeac.MachineInstance(central.Name, central.Namespace).
+	obj := runtimeac.MachineInstance(central.Name, central.Namespace).
 		WithUID(central.UID).
 		WithStatus(status)
+	if central.ResourceVersion != "" {
+		// The conditions central shows are carried over, so the apply only
+		// holds while central still shows them.
+		obj.WithResourceVersion(central.ResourceVersion)
+	}
+	return obj
 }
 
 // shows reports whether have holds every condition in want, field for field.

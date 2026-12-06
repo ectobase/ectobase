@@ -6,6 +6,7 @@ package broker
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -322,16 +323,55 @@ func (r *Reconciler) ensureNamespace(ctx context.Context, name string) error {
 }
 
 // setStatus applies the status the broker owns on the central instance (see
-// CentralStatus), guarded by the instance's UID. It writes nothing when
-// central already shows it.
+// CentralStatus), guarded by the instance's UID and resourceVersion. It
+// writes nothing when central already shows it.
+//
+// inst comes from the central cache, which can lag behind the broker's own
+// last write. An apply computed from it would carry over conditions central
+// no longer shows that way, or leave out one the cache does not show yet,
+// removing it. The resourceVersion guard refuses such an apply, and the
+// status is then computed again from a live read of central.
 func (r *Reconciler) setStatus(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance) error {
+	err := r.applyStatus(ctx, inst, copied)
+	if !isStale(err) {
+		return ignoreGone(err)
+	}
+	live := &runtimev1alpha1.MachineInstance{}
+	if err := r.CentralReader.Get(ctx, client.ObjectKeyFromObject(inst), live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil // the instance is gone; its deletion re-enqueues it
+		}
+		return fmt.Errorf("reading the central instance live: %w", err)
+	}
+	if live.UID != inst.UID {
+		return nil // a new incarnation; its own events enqueue it
+	}
+	return ignoreGone(r.applyStatus(ctx, live, copied))
+}
+
+func (r *Reconciler) applyStatus(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance) error {
 	obj := CentralStatus(inst, copied, metav1.Now())
 	if obj == nil {
 		return nil
 	}
-	err := r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership)
+	return r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership)
+}
+
+// optimisticLockMsg is the apiserver's message for a write guarded by a
+// resourceVersion that is no longer the object's.
+const optimisticLockMsg = "the object has been modified"
+
+// isStale reports whether a write guarded by a resourceVersion failed
+// because the object changed since it was read.
+func isStale(err error) bool {
+	return apierrors.IsConflict(err) && strings.Contains(err.Error(), optimisticLockMsg)
+}
+
+// ignoreGone drops the error of a write whose object is gone: the UID
+// precondition answers 409 (or 404) instead of creating an orphan.
+func ignoreGone(err error) error {
 	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
-		return nil // the instance is gone; its deletion re-enqueues it
+		return nil // the object's deletion re-enqueues it
 	}
 	return err
 }
