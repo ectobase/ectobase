@@ -1372,7 +1372,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Volumes fences each volume the epoch held, up to the volume epoch of the epoch's attachment of it.",
+							Description: "Volumes fences each volume the epoch held, up to the volume epoch of the epoch's attachment of it: one entry per volume and pool, as a volume moved between pools may have an attachment in each.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

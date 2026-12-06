@@ -118,8 +118,15 @@ func TestValidateFence(t *testing.T) {
 			wantErr: "spec.volumes[0].volumeUID: Required value",
 		},
 		{
-			name:    "a volume twice",
-			mutate:  func(f *Fence) { f.Spec.Volumes = append(f.Spec.Volumes, f.Spec.Volumes[0]) },
+			name: "a volume in two pools",
+			mutate: func(f *Fence) {
+				f.Spec.Volumes = append(f.Spec.Volumes, FenceVolume{VolumeUID: "v-uid", UpToEpoch: 2, Pool: "vpool-b"})
+				f.Spec.Enforcers = append(f.Spec.Enforcers, "volumepool/vpool-b")
+			},
+		},
+		{
+			name:    "a volume twice in one pool",
+			mutate:  func(f *Fence) { f.Spec.Volumes = append(f.Spec.Volumes, FenceVolume{VolumeUID: "v-uid", UpToEpoch: 2, Pool: "vpool-a"}) },
 			wantErr: "spec.volumes[1].volumeUID: Duplicate value",
 		},
 		{

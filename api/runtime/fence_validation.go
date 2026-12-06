@@ -105,16 +105,22 @@ func validateFence(f *Fence) field.ErrorList {
 			interfaces.Insert(iface)
 		}
 	}
-	volumes := sets.New[types.UID]()
+	// A Volume appears once per pool: a Fence derived while it moved
+	// between pools lists it in each pool that holds an attachment of it.
+	type poolVolume struct {
+		uid  types.UID
+		pool string
+	}
+	volumes := sets.New[poolVolume]()
 	for i, v := range f.Spec.Volumes {
 		p := spec.Child("volumes").Index(i)
 		switch {
 		case v.VolumeUID == "":
 			errs = append(errs, field.Required(p.Child("volumeUID"), ""))
-		case volumes.Has(v.VolumeUID):
+		case volumes.Has(poolVolume{v.VolumeUID, v.Pool}):
 			errs = append(errs, field.Duplicate(p.Child("volumeUID"), v.VolumeUID))
 		}
-		volumes.Insert(v.VolumeUID)
+		volumes.Insert(poolVolume{v.VolumeUID, v.Pool})
 		if v.UpToEpoch < 1 {
 			errs = append(errs, field.Invalid(p.Child("upToEpoch"), v.UpToEpoch, "must be at least 1"))
 		}

@@ -43,7 +43,8 @@ type FenceSpec struct {
 	// +optional
 	Network *FenceNetwork `json:"network,omitempty"`
 	// Volumes fences each volume the epoch held, up to the volume epoch of
-	// the epoch's attachment of it.
+	// the epoch's attachment of it: one entry per volume and pool, as a
+	// volume moved between pools may have an attachment in each.
 	// +optional
 	// +listType=atomic
 	Volumes []FenceVolume `json:"volumes,omitempty"`

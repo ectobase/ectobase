@@ -35,7 +35,7 @@ type FenceSpec struct {
 	// Network fences the Machine's interfaces up to Epoch.
 	Network *FenceNetwork
 	// Volumes fences each volume the epoch held up to the volume epoch of
-	// its attachment.
+	// its attachment: one entry per volume and pool.
 	Volumes []FenceVolume
 	// Enforcers must each report Enforced before the Fence is Complete.
 	Enforcers []string

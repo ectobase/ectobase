@@ -24,7 +24,8 @@ type FenceSpecApplyConfiguration struct {
 	// Network fences the Machine's interfaces up to Epoch.
 	Network *FenceNetworkApplyConfiguration `json:"network,omitempty"`
 	// Volumes fences each volume the epoch held, up to the volume epoch of
-	// the epoch's attachment of it.
+	// the epoch's attachment of it: one entry per volume and pool, as a
+	// volume moved between pools may have an attachment in each.
 	Volumes []FenceVolumeApplyConfiguration `json:"volumes,omitempty"`
 	// Enforcers must each report Enforced before the Fence is Complete: a
 	// network grant's provider label, and volumepool/<pool> per volume pool.
