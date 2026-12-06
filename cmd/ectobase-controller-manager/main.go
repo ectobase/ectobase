@@ -79,9 +79,13 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&lifecycle.Reconciler{
-		Client:            mgr.GetClient(),
-		AdvanceBackoff:    c.advanceBackoff,
-		MaxAdvanceBackoff: c.maxAdvanceBackoff,
+		Client:             mgr.GetClient(),
+		AdvanceBackoff:     c.advanceBackoff,
+		MaxAdvanceBackoff:  c.maxAdvanceBackoff,
+		PrepareTimeout:     c.migrationPrepareTimeout,
+		MigrationTimeout:   c.migrationTimeout,
+		OfflineStopTimeout: c.offlineStopTimeout,
+		DrainConcurrency:   c.drainConcurrency,
 	}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up the lifecycle controller")
 		os.Exit(1)

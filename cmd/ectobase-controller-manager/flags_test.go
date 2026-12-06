@@ -42,16 +42,36 @@ func TestParseFlags(t *testing.T) {
 		c.advanceBackoff != 2*time.Second || c.maxAdvanceBackoff != time.Minute {
 		t.Errorf("set: %+v", c)
 	}
+	c, err = parseFlags(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.migrationPrepareTimeout != lifecycle.DefaultMigrationPrepareTimeout || c.migrationTimeout != lifecycle.DefaultMigrationTimeout ||
+		c.offlineStopTimeout != lifecycle.DefaultOfflineStopTimeout || c.drainConcurrency != lifecycle.DefaultDrainConcurrency {
+		t.Errorf("migration defaults: %+v", c)
+	}
+	c, err = parseFlags([]string{"--migration-prepare-timeout=1m", "--migration-timeout=10m", "--offline-stop-timeout=30s", "--drain-concurrency=3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.migrationPrepareTimeout != time.Minute || c.migrationTimeout != 10*time.Minute || c.offlineStopTimeout != 30*time.Second || c.drainConcurrency != 3 {
+		t.Errorf("migration flags: %+v", c)
+	}
 }
 
 func TestParseFlagsRejects(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no pool grace":            {"--pool-grace=0s"},
-		"no pool lease namespace":  {"--pool-lease-namespace="},
-		"no advance backoff":       {"--advance-backoff=0s"},
-		"negative advance backoff": {"--advance-backoff=-1s"},
-		"max below the backoff":    {"--advance-backoff=1m", "--max-advance-backoff=30s"},
-		"unknown flag":             {"--bogus"},
+		"no pool grace":                          {"--pool-grace=0s"},
+		"no pool lease namespace":                {"--pool-lease-namespace="},
+		"no advance backoff":                     {"--advance-backoff=0s"},
+		"negative advance backoff":               {"--advance-backoff=-1s"},
+		"max below the backoff":                  {"--advance-backoff=1m", "--max-advance-backoff=30s"},
+		"unknown flag":                           {"--bogus"},
+		"no prepare timeout":                     {"--migration-prepare-timeout=0s"},
+		"no migration timeout":                   {"--migration-timeout=0s"},
+		"a migration shorter than its preparing": {"--migration-prepare-timeout=10m", "--migration-timeout=5m"},
+		"no stop timeout":                        {"--offline-stop-timeout=0s"},
+		"no drain concurrency":                   {"--drain-concurrency=0"},
 	} {
 		if _, err := parseFlags(args); err == nil {
 			t.Errorf("%s: parseFlags accepted %v", name, args)
@@ -60,7 +80,8 @@ func TestParseFlagsRejects(t *testing.T) {
 }
 
 func TestUsageNamesTheLifecycleFlags(t *testing.T) {
-	for _, flag := range []string{"--leader-elect", "--leader-election-namespace", "--pool-grace", "--pool-lease-namespace", "--advance-backoff", "--max-advance-backoff"} {
+	for _, flag := range []string{"--leader-elect", "--leader-election-namespace", "--pool-grace", "--pool-lease-namespace", "--advance-backoff", "--max-advance-backoff",
+		"--migration-prepare-timeout", "--migration-timeout", "--offline-stop-timeout", "--drain-concurrency"} {
 		if !strings.Contains(usage, flag+"=") {
 			t.Errorf("the usage line does not name %s: %s", flag, usage)
 		}
