@@ -95,6 +95,16 @@ func New(opts Options) (*VolumePoollet, error) {
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the grant reconciler: %w", err)
 	}
+	if err := (&fenceReconciler{
+		Client:      mgr.GetClient(),
+		pool:        opts.Pool,
+		resync:      opts.ResyncInterval,
+		callTimeout: opts.CallTimeout,
+		eps:         eps,
+		volumes:     backend,
+	}).SetupWithManager(mgr); err != nil {
+		return nil, fmt.Errorf("setting up the fence reconciler: %w", err)
+	}
 	return &VolumePoollet{mgr: mgr}, nil
 }
 

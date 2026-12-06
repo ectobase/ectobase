@@ -146,3 +146,21 @@ func NeedsExpansion(vol *storagev1alpha1.Volume) bool {
 	}
 	return vol.Spec.Size.Cmp(*vol.Status.Capacity) > 0
 }
+
+// FenceRequests are the backend Fence calls f owes pool: one per volume of f
+// on pool, up to the volume epoch f gives it, with f's reason. A Fence
+// carries only epochs taken from the fenced instance's own grants.
+func FenceRequests(f *runtimev1alpha1.Fence, pool string) []*volumeruntimev1alpha1.FenceRequest {
+	var reqs []*volumeruntimev1alpha1.FenceRequest
+	for _, v := range f.Spec.Volumes {
+		if v.Pool != pool {
+			continue
+		}
+		reqs = append(reqs, &volumeruntimev1alpha1.FenceRequest{
+			VolumeId:  string(v.VolumeUID),
+			UpToEpoch: v.UpToEpoch,
+			Reason:    string(f.Spec.Reason),
+		})
+	}
+	return reqs
+}

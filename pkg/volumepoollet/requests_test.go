@@ -166,3 +166,29 @@ func TestCapacityAndExpansion(t *testing.T) {
 		t.Fatal("a grown Volume needs expansion")
 	}
 }
+
+func TestFenceRequests(t *testing.T) {
+	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{
+		Reason: runtimev1alpha1.FenceReasonPoolLost,
+		Volumes: []runtimev1alpha1.FenceVolume{
+			{VolumeUID: "v1", UpToEpoch: 3, Pool: "vpool-a"},
+			{VolumeUID: "v2", UpToEpoch: 5, Pool: "vpool-b"},
+			{VolumeUID: "v3", UpToEpoch: 1, Pool: "vpool-a"},
+		},
+	}}
+	got := FenceRequests(f, "vpool-a")
+	if len(got) != 2 {
+		t.Fatalf("%d requests, want one per volume of vpool-a", len(got))
+	}
+	for i, want := range []struct {
+		id    string
+		epoch int64
+	}{{"v1", 3}, {"v3", 1}} {
+		if got[i].GetVolumeId() != want.id || got[i].GetUpToEpoch() != want.epoch || got[i].GetReason() != "PoolLost" {
+			t.Errorf("request %d = %v, want %s up to %d for PoolLost", i, got[i], want.id, want.epoch)
+		}
+	}
+	if FenceRequests(f, "vpool-c") != nil {
+		t.Error("a pool with no volume in the Fence owes no call")
+	}
+}
