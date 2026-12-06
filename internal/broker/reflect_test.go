@@ -346,3 +346,32 @@ func TestFactsOf(t *testing.T) {
 		t.Fatalf("a plain host: %+v", got)
 	}
 }
+
+func TestCentralStatusClearsAMigrationReportTheCopyCleared(t *testing.T) {
+	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
+	central.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: runtimev1alpha1.InstanceMigrationRunning}
+	got := CentralStatusWith(central, copied, nil, later)
+	if got == nil {
+		t.Fatal("CentralStatusWith = nil, want the report cleared")
+	}
+	if got.Status.Migration != nil {
+		t.Fatalf("migration = %+v, want it left out, which removes it", got.Status.Migration)
+	}
+}
+
+func TestCentralStatusReflectsAChangeOfTheMigrationReportAlone(t *testing.T) {
+	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
+	central.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: runtimev1alpha1.InstanceMigrationRunning}
+	copied.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: runtimev1alpha1.InstanceMigrationSucceeded}
+	got := CentralStatusWith(central, copied, nil, later)
+	if got == nil {
+		t.Fatal("CentralStatusWith = nil, want the new phase written")
+	}
+	if *got.Status.Migration.Phase != runtimev1alpha1.InstanceMigrationSucceeded {
+		t.Fatalf("migration = %+v, want the copy's", got.Status.Migration)
+	}
+	copied.Status.Migration.Phase = runtimev1alpha1.InstanceMigrationRunning
+	if got := CentralStatusWith(central, copied, nil, later); got != nil {
+		t.Fatalf("an unchanged report was written again: %+v", got.Status)
+	}
+}
