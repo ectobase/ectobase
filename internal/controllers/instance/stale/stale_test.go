@@ -5,6 +5,7 @@ package stale_test
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -18,8 +19,10 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -287,5 +290,50 @@ var _ = Describe("instance controller under a stale cache", func() {
 		va, err := getGrant("web.e1.root")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(va.Spec.Epoch).To(Equal(int64(1)))
+	})
+})
+
+var _ = Describe("instance controller initialising the epoch from a stale read", func() {
+	ctx := context.Background()
+
+	It("requeues, and leaves the epoch to its owner, when the Machine moved on since it was read", func() {
+		class := &computev1alpha1.MachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "small"},
+			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
+			}},
+		}
+		if err := k8sClient.Create(ctx, class); err != nil && !apierrors.IsAlreadyExists(err) {
+			Expect(err).NotTo(HaveOccurred())
+		}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "instance-stale-epoch-"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, ns)
+		m := &computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
+			Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"}},
+		}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+
+		By("freezing the Machine at epoch 0 while the lifecycle controller moved it to 2")
+		reader := newStaleClient(k8sClient)
+		reader.Freeze(m)
+		moved := computeac.Machine("web", ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithEpoch(2))
+		Expect(k8sClient.Status().Apply(ctx, moved, client.FieldOwner(lifecycle.FieldManager), client.ForceOwnership)).To(Succeed())
+
+		res, err := (&instance.Reconciler{Client: reader, APIReader: k8sClient}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+		Expect(err).NotTo(HaveOccurred(), "a conflict on the initialisation is a requeue, not an error")
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+
+		got := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		Expect(got.Status.Epoch).To(Equal(int64(2)))
+		var owners []string
+		for _, f := range got.ManagedFields {
+			if f.FieldsV1 != nil && strings.Contains(string(f.FieldsV1.Raw), `"f:epoch"`) {
+				owners = append(owners, f.Manager)
+			}
+		}
+		Expect(owners).To(Equal([]string{lifecycle.FieldManager}), "the epoch's only owner is the lifecycle controller")
 	})
 })

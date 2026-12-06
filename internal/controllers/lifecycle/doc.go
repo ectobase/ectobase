@@ -9,3 +9,9 @@
 //     the Fence to be Complete, advances Machine.status.epoch, and releases
 //     the broker's hold on the fenced epoch's grants
 package lifecycle
+
+// FieldManager is the server-side-apply field manager of the lifecycle
+// controller. It owns Machine.status.epoch (once initialised) and the
+// Recovery condition, a Fence's Complete condition, and a MachinePool's Lost
+// condition.
+const FieldManager = "ectobase-lifecycle"

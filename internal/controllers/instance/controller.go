@@ -92,7 +92,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	class, err := r.resolveClass(ctx, m, existing, found)
+	// Once the lifecycle controller fenced this epoch, nothing new is granted
+	// at it: a grant created after the Fence was derived (one that waited on
+	// its Volume, say) would not be cut off by it. The epoch's next is.
+	if fenced, err := r.fenced(ctx, m, epoch); err != nil {
+		return ctrl.Result{}, err
+	} else if fenced {
+		return ctrl.Result{}, r.pruneOlderEpochs(ctx, m, epoch)
+	}
+
+	class, err := r.resolveClass(ctx, m, epoch, existing, found)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -219,12 +228,25 @@ func (r *Reconciler) belongsToOther(ctx context.Context, obj client.Object, key 
 }
 
 // resolveClass returns the class the instance is realized with, its recovery
-// policy included. It is read from the MachineClass once, when the instance is
-// first expanded, and kept afterwards, so later edits to the class don't
-// change a running instance.
-func (r *Reconciler) resolveClass(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, found bool) (runtimev1alpha1.InstanceClass, error) {
+// policy included. It is fixed per Machine incarnation: the instance of the
+// first epoch reads it from the MachineClass, every later epoch inherits it
+// from the instance of the epoch before, as the apiserver shows it, and an
+// existing instance keeps its own. Edits to the class, or its deletion,
+// therefore never change or block a recovery. Only when the instance of the
+// epoch before is gone too is the MachineClass read again.
+func (r *Reconciler) resolveClass(ctx context.Context, m *computev1alpha1.Machine, epoch int64, inst *runtimev1alpha1.MachineInstance, found bool) (runtimev1alpha1.InstanceClass, error) {
 	if found && inst.Spec.Class.Name != "" {
 		return inst.Spec.Class, nil
+	}
+	if epoch > 1 {
+		prev := &runtimev1alpha1.MachineInstance{}
+		ok, err := lookupIn(ctx, r.APIReader, prev, client.ObjectKey{Namespace: m.Namespace, Name: InstanceName(m, epoch-1)})
+		if err != nil {
+			return runtimev1alpha1.InstanceClass{}, fmt.Errorf("reading the instance of epoch %d: %w", epoch-1, err)
+		}
+		if ok && ownedBy(prev, m.UID) && prev.Spec.Class.Name != "" {
+			return *prev.Spec.Class.DeepCopy(), nil
+		}
 	}
 	class := &computev1alpha1.MachineClass{}
 	if err := r.Get(ctx, client.ObjectKey{Name: m.Spec.MachineClassRef.Name}, class); err != nil {
@@ -366,6 +388,20 @@ func (r *Reconciler) initEpoch(ctx context.Context, m *computev1alpha1.Machine) 
 		m.ResourceVersion = *obj.ResourceVersion
 	}
 	return nil
+}
+
+// fenced reports whether the Fence of m's epoch exists, as the apiserver
+// shows it: the Fence named after the epoch's instance, of this Machine (its
+// machineRef UID) and this epoch. A Fence left by an earlier incarnation of
+// the Machine does not count. The read goes past the cache, which may not
+// show a Fence created moments ago.
+func (r *Reconciler) fenced(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (bool, error) {
+	f := &runtimev1alpha1.Fence{}
+	ok, err := lookupIn(ctx, r.APIReader, f, client.ObjectKey{Namespace: m.Namespace, Name: InstanceName(m, epoch)})
+	if err != nil {
+		return false, fmt.Errorf("reading the fence of epoch %d: %w", epoch, err)
+	}
+	return ok && f.Spec.MachineRef.UID == m.UID && f.Spec.Epoch == epoch, nil
 }
 
 // previousPool returns the pool to record as the instance's previousPoolRef.

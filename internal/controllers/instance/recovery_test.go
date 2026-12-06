@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -163,5 +164,213 @@ var _ = Describe("instance controller across epochs", func() {
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
 		}).Should(Succeed())
+	})
+})
+
+var _ = Describe("instance controller and a recovery", func() {
+	ctx := context.Background()
+	var ns *corev1.Namespace
+
+	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+
+	// newMachine creates the Machine web of class small with the given
+	// interfaces and volumes, each volume naming the Volume of its name.
+	newMachine := func(class string, interfaces []string, volumes ...string) *computev1alpha1.Machine {
+		m := &computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
+			Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: class}},
+		}
+		for _, iface := range interfaces {
+			m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{
+				Name: iface, Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"},
+			})
+		}
+		for _, v := range volumes {
+			m.Spec.Volumes = append(m.Spec.Volumes, computev1alpha1.MachineVolume{Name: v, VolumeRef: &computev1alpha1.LocalObjectReference{Name: v}})
+		}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
+		return m
+	}
+	newVolume := func(name string) {
+		Expect(k8sClient.Create(ctx, &storagev1alpha1.Volume{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			Spec: storagev1alpha1.VolumeSpec{
+				VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"},
+				Size:           resource.MustParse("1Gi"),
+			},
+		})).To(Succeed())
+	}
+	advance := func(m *computev1alpha1.Machine, epoch int64) {
+		obj := computeac.Machine(m.Name, ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithEpoch(epoch))
+		Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
+	}
+	// fence creates the Fence of epoch 1 of the Machine with uid, as the
+	// lifecycle controller does.
+	fence := func(uid types.UID) {
+		Expect(k8sClient.Create(ctx, &runtimev1alpha1.Fence{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"},
+			Spec: runtimev1alpha1.FenceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: uid},
+				Epoch:      1,
+				Reason:     runtimev1alpha1.FenceReasonHostLost,
+				Network:    &runtimev1alpha1.FenceNetwork{MachineUID: uid, UpToEpoch: 1, Interfaces: []string{"eth0"}},
+				Enforcers:  []string{"evpn"},
+			},
+		})).To(Succeed())
+	}
+	notFound := func(g Gomega, name string, obj client.Object) {
+		err := k8sClient.Get(ctx, key(name), obj)
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s: %v", name, err)
+	}
+
+	BeforeEach(func() {
+		ensureSmall := &computev1alpha1.MachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "small"},
+			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
+			}},
+		}
+		if err := k8sClient.Create(ctx, ensureSmall); err != nil && !apierrors.IsAlreadyExists(err) {
+			Expect(err).NotTo(HaveOccurred())
+		}
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "recovery-"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, ns)
+	})
+
+	It("expands the next epoch with the class of the epoch before, whatever became of the MachineClass", func() {
+		class := &computev1alpha1.MachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "inherit-" + ns.Name},
+			Spec: computev1alpha1.MachineClassSpec{
+				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+				Recovery:  &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyWait},
+			},
+		}
+		Expect(k8sClient.Create(ctx, class)).To(Succeed())
+		m := newMachine(class.Name, []string{"eth0"})
+		e1 := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), e1)).To(Succeed())
+		Expect(e1.Spec.Class.Recovery).NotTo(BeNil())
+		Expect(e1.Spec.Class.Recovery.Policy).To(Equal(runtimev1alpha1.RecoveryPolicyWait))
+
+		By("editing the class: the next epoch keeps what the lost one ran with")
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.MachineClass{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(class), got)).To(Succeed())
+			got.Spec.Resources[corev1.ResourceCPU] = resource.MustParse("2")
+			got.Spec.Recovery = &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyManual}
+			g.Expect(k8sClient.Update(ctx, got)).To(Succeed())
+		}).Should(Succeed())
+		advance(m, 2)
+		e2 := &runtimev1alpha1.MachineInstance{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), e2).Should(Succeed())
+		Expect(e2.Spec.Class).To(Equal(e1.Spec.Class))
+
+		By("deleting the class: a recovery does not wait for it")
+		Expect(k8sClient.Delete(ctx, class)).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(class), &computev1alpha1.MachineClass{}).
+			Should(Satisfy(apierrors.IsNotFound))
+		advance(m, 3)
+		e3 := &runtimev1alpha1.MachineInstance{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e3"), e3).Should(Succeed())
+		Expect(e3.Spec.Class).To(Equal(e1.Spec.Class))
+	})
+
+	It("grants nothing new at an epoch once it is fenced, and grants it at the next", func() {
+		m := newMachine("small", []string{"eth0"}, "late")
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			c := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionVolumesReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeNotFound))
+		}).Should(Succeed())
+
+		fence(m.UID)
+		By("the volume becoming available, and an interface added, after the Fence was derived")
+		newVolume("late")
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			got.Spec.Interfaces = append(got.Spec.Interfaces, computev1alpha1.MachineInterface{
+				Name: "eth1", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"},
+			})
+			g.Expect(k8sClient.Update(ctx, got)).To(Succeed())
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			notFound(g, "web.e1.late", &runtimev1alpha1.VolumeAttachment{})
+			notFound(g, "web.e1.eth1", &runtimev1alpha1.NetworkAttachment{})
+			vol := &storagev1alpha1.Volume{}
+			g.Expect(k8sClient.Get(ctx, key("late"), vol)).To(Succeed())
+			g.Expect(vol.Status.AttachmentEpoch).To(BeZero(), "no volume epoch is taken at a fenced epoch")
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		advance(m, 2)
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.late"), &runtimev1alpha1.VolumeAttachment{}).Should(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth1"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
+	})
+
+	It("is not stopped by a Fence of an earlier incarnation of the Machine", func() {
+		m := newMachine("small", []string{"eth0"}, "late")
+		fence("earlier-incarnation")
+		newVolume("late")
+		Eventually(func(g Gomega) {
+			va := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("web.e1.late"), va)).To(Succeed())
+			g.Expect(va.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelMachineUID, string(m.UID)))
+		}).Should(Succeed())
+	})
+
+	It("prunes only this Machine's earlier epochs", func() {
+		m := newMachine("small", []string{"eth0"})
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
+		labelled := func(uid, machine string) map[string]string {
+			return map[string]string{
+				runtimev1alpha1.LabelMachineUID: uid,
+				runtimev1alpha1.LabelMachine:    machine,
+				runtimev1alpha1.LabelEpoch:      "1",
+			}
+		}
+		strangers := map[string]client.Object{
+			// an earlier incarnation of web left a grant under its name
+			"web.e1.old": &runtimev1alpha1.NetworkAttachment{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.old", Labels: labelled("earlier-incarnation", "web")},
+				Spec: runtimev1alpha1.NetworkAttachmentSpec{
+					ClassName: "evpn", InstanceName: "web.e1", Interface: "old", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				},
+			},
+			// another Machine at its epoch 1
+			"db.e1": &runtimev1alpha1.MachineInstance{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "db.e1", Labels: labelled("db-uid", "db")},
+				Spec: runtimev1alpha1.MachineInstanceSpec{
+					MachineRef: runtimev1alpha1.MachineReference{Name: "db", UID: "db-uid"},
+					Epoch:      1,
+					Role:       runtimev1alpha1.RoleActive,
+					Class:      runtimev1alpha1.InstanceClass{Name: "small"},
+				},
+			},
+			"db.e1.eth0": &runtimev1alpha1.NetworkAttachment{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "db.e1.eth0", Labels: labelled("db-uid", "db")},
+				Spec: runtimev1alpha1.NetworkAttachmentSpec{
+					ClassName: "evpn", InstanceName: "db.e1", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				},
+			},
+		}
+		for _, obj := range strangers {
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+		}
+
+		advance(m, 2)
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		Consistently(func(g Gomega) {
+			for name, obj := range strangers {
+				got := obj.DeepCopyObject().(client.Object)
+				g.Expect(k8sClient.Get(ctx, key(name), got)).To(Succeed(), name)
+				g.Expect(got.GetDeletionTimestamp().IsZero()).To(BeTrue(), "%s is not this Machine's to prune", name)
+			}
+		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 })
