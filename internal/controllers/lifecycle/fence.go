@@ -31,9 +31,10 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 // fences beyond what the epoch held:
 //   - network: m's interfaces at the epoch, up to the epoch, when it has
 //     network grants
-//   - one volume entry per volume grant the volumepoollet can have published
-//     (one labelled with its Volume's UID and pool), up to that grant's own
-//     volume epoch
+//   - one volume entry per volume and pool that the volumepoollet can have
+//     published (a grant labelled with its Volume's UID and pool), up to the
+//     highest volume epoch of the grants of that volume in that pool: a
+//     volume whose grants name two pools is fenced in both
 //   - enforcers: each network grant's provider label (its class when it has
 //     none), and volumepool/<pool> for every volume's pool
 //
@@ -56,17 +57,24 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 		network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: epoch, Interfaces: sets.List(interfaces)}
 	}
 
-	byVolume := map[types.UID]runtimev1alpha1.FenceVolume{}
+	// One entry per volume and pool: every pool that may hold a publication
+	// of the volume fences it in its own backend.
+	type volumeInPool struct {
+		uid  types.UID
+		pool string
+	}
+	byVolume := map[volumeInPool]runtimev1alpha1.FenceVolume{}
 	for i := range vols {
 		uid, pool := vols[i].Labels[storagev1alpha1.LabelVolumeUID], vols[i].Labels[storagev1alpha1.LabelVolumePool]
 		if uid == "" || pool == "" {
 			continue // never published: the volumepoollet selects and publishes by both
 		}
 		v := runtimev1alpha1.FenceVolume{VolumeUID: types.UID(uid), UpToEpoch: vols[i].Spec.Epoch, Pool: pool}
-		if prev, ok := byVolume[v.VolumeUID]; ok && prev.UpToEpoch > v.UpToEpoch {
+		k := volumeInPool{v.VolumeUID, pool}
+		if prev, ok := byVolume[k]; ok && prev.UpToEpoch > v.UpToEpoch {
 			v = prev
 		}
-		byVolume[v.VolumeUID] = v
+		byVolume[k] = v
 		enforcers.Insert(runtimev1alpha1.VolumePoolEnforcer(pool))
 	}
 	var volumes []runtimev1alpha1.FenceVolume
@@ -74,7 +82,10 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 		volumes = append(volumes, v)
 	}
 	slices.SortFunc(volumes, func(a, b runtimev1alpha1.FenceVolume) int {
-		return strings.Compare(string(a.VolumeUID), string(b.VolumeUID))
+		if c := strings.Compare(string(a.VolumeUID), string(b.VolumeUID)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Pool, b.Pool)
 	})
 
 	var enforcerList []string
@@ -112,9 +123,9 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 // stands in for the release its pool can no longer confirm:
 //   - a NetworkAttachment of f's Machine, of an interface f lists, at an epoch
 //     up to f's network upToEpoch
-//   - a VolumeAttachment of f's Machine, of a volume f lists (by its
-//     volume-uid label) in the same pool, at a volume epoch (spec.epoch) up to
-//     that volume's upToEpoch
+//   - a VolumeAttachment of f's Machine whose volume f lists in the grant's
+//     own pool (its volume-uid and volume-pool labels), at a volume epoch
+//     (spec.epoch) up to that entry's upToEpoch
 //
 // A grant of the fenced epoch created after f was derived (one that waited
 // on its Volume, say) is not covered, though it carries the epoch's labels.
@@ -131,9 +142,10 @@ func Covers(f *runtimev1alpha1.Fence, grant client.Object) bool {
 		if uid == "" {
 			return false
 		}
+		pool := g.Labels[storagev1alpha1.LabelVolumePool]
 		for _, v := range f.Spec.Volumes {
-			if string(v.VolumeUID) == uid {
-				return v.Pool == g.Labels[storagev1alpha1.LabelVolumePool] && g.Spec.Epoch <= v.UpToEpoch
+			if string(v.VolumeUID) == uid && v.Pool == pool {
+				return g.Spec.Epoch <= v.UpToEpoch
 			}
 		}
 	}

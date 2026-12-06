@@ -184,3 +184,43 @@ func TestCovers(t *testing.T) {
 		t.Error("a Fence without a network part covers a network grant")
 	}
 }
+
+func TestFenceForFencesAVolumeInEveryPoolThatHoldsAPublication(t *testing.T) {
+	m := testMachine()
+	vols := []runtimev1alpha1.VolumeAttachment{
+		volume("data", "v-data", "vpool-a", 3),
+		volume("moved", "v-data", "vpool-b", 4),
+		volume("again", "v-data", "vpool-a", 2),
+	}
+	got := FenceFor(m, 2, runtimev1alpha1.FenceReasonPoolLost, nil, vols)
+	want := []runtimev1alpha1.FenceVolume{
+		{VolumeUID: "v-data", UpToEpoch: 3, Pool: "vpool-a"},
+		{VolumeUID: "v-data", UpToEpoch: 4, Pool: "vpool-b"},
+	}
+	if !reflect.DeepEqual(got.Spec.Volumes, want) {
+		t.Fatalf("volumes = %+v, want one entry per pool that holds a publication of the volume", got.Spec.Volumes)
+	}
+	if wantEnforcers := []string{"volumepool/vpool-a", "volumepool/vpool-b"}; !reflect.DeepEqual(got.Spec.Enforcers, wantEnforcers) {
+		t.Errorf("enforcers = %v, want %v", got.Spec.Enforcers, wantEnforcers)
+	}
+
+	of := func(pool string, epoch int64) *runtimev1alpha1.VolumeAttachment {
+		g := volume("data", "v-data", pool, epoch)
+		g.Labels[runtimev1alpha1.LabelMachineUID] = "m-uid"
+		return &g
+	}
+	for _, tt := range []struct {
+		name  string
+		grant *runtimev1alpha1.VolumeAttachment
+		want  bool
+	}{
+		{"the publication in vpool-a", of("vpool-a", 3), true},
+		{"the publication in vpool-b", of("vpool-b", 4), true},
+		{"one in vpool-b above its fenced epoch", of("vpool-b", 5), false},
+		{"one in a pool the Fence does not list", of("vpool-c", 1), false},
+	} {
+		if got := Covers(got, tt.grant); got != tt.want {
+			t.Errorf("%s: Covers = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
