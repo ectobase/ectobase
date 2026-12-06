@@ -89,7 +89,7 @@ func TestValidateMachine(t *testing.T) {
 		},
 		{
 			name:   "interface and volume may share a name",
-			mutate: func(m *Machine) { m.Spec.Volumes[0].Name = "eth0" },
+			mutate: func(m *Machine) { m.Spec.Volumes[1].Name = "eth0" },
 		},
 		{
 			name:    "missing machineClassRef",
@@ -145,5 +145,86 @@ func TestValidateMachineName(t *testing.T) {
 		if (len(errs) == 0) != tc.valid {
 			t.Errorf("ValidateName(%q, prefix=%v) = %v, want valid=%v", tc.name, tc.prefix, errs, tc.valid)
 		}
+	}
+}
+
+func TestValidateMachineUpdateKeepsTheBootVolume(t *testing.T) {
+	tests := []struct {
+		name    string
+		old     func(m *Machine)
+		mutate  func(m *Machine)
+		wantErr string // substring of the aggregated error; empty means valid
+	}{
+		{name: "unchanged", mutate: func(*Machine) {}},
+		{
+			name:   "a later volume removed",
+			mutate: func(m *Machine) { m.Spec.Volumes = m.Spec.Volumes[:1] },
+		},
+		{
+			name: "a later volume added",
+			mutate: func(m *Machine) {
+				m.Spec.Volumes = append(m.Spec.Volumes, MachineVolume{Name: "data", VolumeRef: &LocalObjectReference{Name: "web-0-data"}})
+			},
+		},
+		{
+			name:    "the boot volume removed",
+			mutate:  func(m *Machine) { m.Spec.Volumes = m.Spec.Volumes[1:] },
+			wantErr: "spec.volumes[0]: Forbidden",
+		},
+		{
+			name:    "the only volume removed",
+			old:     func(m *Machine) { m.Spec.Volumes = m.Spec.Volumes[:1] },
+			mutate:  func(m *Machine) { m.Spec.Volumes = nil },
+			wantErr: "spec.volumes: Forbidden",
+		},
+		{
+			name: "the boot volume reordered",
+			mutate: func(m *Machine) {
+				m.Spec.Volumes[0], m.Spec.Volumes[1] = m.Spec.Volumes[1], m.Spec.Volumes[0]
+			},
+			wantErr: "spec.volumes[0]: Forbidden",
+		},
+		{
+			name:    "the boot volume renamed",
+			mutate:  func(m *Machine) { m.Spec.Volumes[0].Name = "boot" },
+			wantErr: "spec.volumes[0]: Forbidden",
+		},
+		{
+			name:    "the boot volume naming another Volume",
+			mutate:  func(m *Machine) { m.Spec.Volumes[0].VolumeRef.Name = "web-0-other" },
+			wantErr: "spec.volumes[0]: Forbidden",
+		},
+		{
+			name: "the boot volume's source replaced",
+			mutate: func(m *Machine) {
+				m.Spec.Volumes[0].VolumeRef, m.Spec.Volumes[0].EmptyDisk = nil, &EmptyDiskSource{}
+			},
+			wantErr: "spec.volumes[0]: Forbidden",
+		},
+		{
+			name:   "a boot volume added to a Machine that had none",
+			old:    func(m *Machine) { m.Spec.Volumes = nil },
+			mutate: func(*Machine) {},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			old := validMachine()
+			if tt.old != nil {
+				tt.old(old)
+			}
+			m := validMachine()
+			tt.mutate(m)
+			errs := m.ValidateUpdate(context.Background(), old).ToAggregate()
+			if tt.wantErr == "" {
+				if errs != nil {
+					t.Fatalf("unexpected error: %v", errs)
+				}
+				return
+			}
+			if errs == nil || !strings.Contains(errs.Error(), tt.wantErr) {
+				t.Fatalf("want error containing %q, got %v", tt.wantErr, errs)
+			}
+		})
 	}
 }

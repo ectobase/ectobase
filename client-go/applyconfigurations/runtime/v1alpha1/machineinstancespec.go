@@ -30,7 +30,9 @@ type MachineInstanceSpecApplyConfiguration struct {
 	// set only on a pool-cluster copy.
 	HostRef    *LocalObjectReferenceApplyConfiguration `json:"hostRef,omitempty"`
 	Interfaces []InstanceInterfaceApplyConfiguration   `json:"interfaces,omitempty"`
-	Volumes    []InstanceVolumeApplyConfiguration      `json:"volumes,omitempty"`
+	// Volumes are the machine's disks, in the Machine's order. The first entry
+	// is the boot volume.
+	Volumes []InstanceVolumeApplyConfiguration `json:"volumes,omitempty"`
 }
 
 // MachineInstanceSpecApplyConfiguration constructs a declarative configuration of the MachineInstanceSpec type for use with

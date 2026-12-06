@@ -30,6 +30,8 @@ type MachineSpec struct {
 	// +listMapKey=name
 	Interfaces []MachineInterface `json:"interfaces,omitempty"`
 	// Volumes are the disks; each volumeRef names a Volume in the Machine's namespace, attached through a VolumeAttachment.
+	// The first entry is the boot volume: it is booted from, and it may not be removed, replaced or moved, nor its source changed.
+	// Later entries may be added or removed; a removed one is hot-unplugged from a running machine.
 	// +optional
 	// +listType=map
 	// +listMapKey=name

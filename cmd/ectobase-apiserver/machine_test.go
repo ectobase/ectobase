@@ -95,6 +95,46 @@ var _ = Describe("Machine", func() {
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
 	})
 
+	It("keeps a Machine's boot volume, the first entry, and lets later volumes come and go", func() {
+		boot := computev1alpha1.MachineVolume{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "root"}}
+		data := computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "data"}}
+		m := &computev1alpha1.Machine{}
+		m.Namespace = ns.Name
+		m.GenerateName = "boot-"
+		m.Spec.MachineClassRef = computev1alpha1.LocalObjectReference{Name: "small"}
+		m.Spec.Volumes = []computev1alpha1.MachineVolume{boot, data}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+
+		rejected := map[string][]computev1alpha1.MachineVolume{
+			"removed":    {data},
+			"reordered":  {data, boot},
+			"renamed":    {{Name: "boot", VolumeRef: boot.VolumeRef}, data},
+			"re-sourced": {{Name: "root", EmptyDisk: &computev1alpha1.EmptyDiskSource{}}, data},
+			"replaced":   {{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "other"}}, data},
+			"all gone":   nil,
+		}
+		for what, volumes := range rejected {
+			update := m.DeepCopy()
+			update.Spec.Volumes = volumes
+			err := k8sClient.Update(ctx, update)
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "boot volume %s: expected Invalid, got %v", what, err)
+		}
+
+		By("removing a later volume")
+		m.Spec.Volumes = []computev1alpha1.MachineVolume{boot}
+		Expect(k8sClient.Update(ctx, m)).To(Succeed())
+
+		By("removing the only volume, which is the boot volume")
+		update := m.DeepCopy()
+		update.Spec.Volumes = nil
+		err := k8sClient.Update(ctx, update)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
+
+		By("adding a later volume")
+		m.Spec.Volumes = append(m.Spec.Volumes, data)
+		Expect(k8sClient.Update(ctx, m)).To(Succeed())
+	})
+
 	It("rejects a Machine whose name is not a DNS label", func() {
 		m := &computev1alpha1.Machine{}
 		m.Namespace = ns.Name

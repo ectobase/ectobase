@@ -5,7 +5,9 @@ package compute
 
 import (
 	"context"
+	"fmt"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -27,8 +29,32 @@ func (o *Machine) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update).
-func (o *Machine) ValidateUpdate(_ context.Context, _ runtime.Object) field.ErrorList {
-	return validateMachine(o)
+func (o *Machine) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
+	errs := validateMachine(o)
+	if prev, ok := old.(*Machine); ok {
+		errs = append(errs, validateBootVolumeUpdate(o, prev)...)
+	}
+	return errs
+}
+
+// validateBootVolumeUpdate keeps a Machine's boot volume, the first entry of
+// spec.volumes, as it was: its name and source may not change, and it may not
+// be removed, replaced or moved. A boot volume cannot be hot-unplugged from a
+// running machine. Volumes after the first may be added and removed; a
+// removed one is hot-unplugged. A Machine that had no volume may get one.
+func validateBootVolumeUpdate(m, old *Machine) field.ErrorList {
+	if len(old.Spec.Volumes) == 0 {
+		return nil
+	}
+	p := field.NewPath("spec", "volumes")
+	if len(m.Spec.Volumes) == 0 {
+		return field.ErrorList{field.Forbidden(p, "the boot volume (the first entry) may not be removed")}
+	}
+	if !apiequality.Semantic.DeepEqual(m.Spec.Volumes[0], old.Spec.Volumes[0]) {
+		return field.ErrorList{field.Forbidden(p.Index(0), fmt.Sprintf(
+			"the boot volume (the first entry, %s) may not be removed, replaced or moved, and its source may not change", old.Spec.Volumes[0].Name))}
+	}
+	return nil
 }
 
 func validateMachine(m *Machine) field.ErrorList {

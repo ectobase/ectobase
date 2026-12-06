@@ -24,6 +24,8 @@ type MachineInstanceSpec struct {
 	// set only on a pool-cluster copy.
 	HostRef    *LocalObjectReference
 	Interfaces []InstanceInterface
+	// Volumes are the machine's disks, in the Machine's order. The first
+	// entry is the boot volume.
 	Volumes    []InstanceVolume
 }
 

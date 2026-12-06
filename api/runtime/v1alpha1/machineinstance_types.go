@@ -31,6 +31,8 @@ type MachineInstanceSpec struct {
 	// +listType=map
 	// +listMapKey=name
 	Interfaces []InstanceInterface `json:"interfaces,omitempty"`
+	// Volumes are the machine's disks, in the Machine's order. The first entry
+	// is the boot volume.
 	// +optional
 	// +listType=map
 	// +listMapKey=name

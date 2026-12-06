@@ -227,11 +227,22 @@ var _ = Describe("instance controller under a stale cache", func() {
 	It("releases an attachment of another Volume before attaching the one the Machine now names", func() {
 		newVolume("data")
 		other := newVolume("other")
-		m := newMachine("web", "data")
+		// The boot volume, the first entry, may not change: root comes second.
+		m := &computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
+			Spec: computev1alpha1.MachineSpec{
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+				Volumes: []computev1alpha1.MachineVolume{
+					{Name: "boot", EmptyDisk: &computev1alpha1.EmptyDiskSource{}},
+					{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "data"}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
 		settle("web")
 
 		Expect(k8sClient.Get(ctx, key("web"), m)).To(Succeed())
-		m.Spec.Volumes[0].VolumeRef.Name = "other"
+		m.Spec.Volumes[1].VolumeRef.Name = "other"
 		Expect(k8sClient.Update(ctx, m)).To(Succeed())
 
 		settle("web")
