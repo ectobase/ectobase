@@ -6,7 +6,9 @@ package fakes
 
 import (
 	"context"
+	"strings"
 	"sync"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -28,14 +30,24 @@ const ProviderFieldManager = "fake-provider"
 // default), and Ready once placed. Held grants stay Pending.
 // VolumeAttachments are not its business: a volumepoollet drives them
 // (internal/teststorage runs one for controller suites).
+//
+// It also stands in for every network provider of a Fence: it handles
+// NetworkAttachments of every class, so it has no provider name of its own,
+// and enforces each of a Fence's enforcers that is not a volumepoollet's
+// (volumepool/<pool>). A held Fence stays unenforced.
 type Provider struct {
 	client.Client
 
-	mu        sync.Mutex
-	topology  map[client.ObjectKey][]metav1.LabelSelector
-	held      sets.Set[client.ObjectKey]
-	heldReady sets.Set[client.ObjectKey]
+	mu         sync.Mutex
+	topology   map[client.ObjectKey][]metav1.LabelSelector
+	held       sets.Set[client.ObjectKey]
+	heldReady  sets.Set[client.ObjectKey]
+	heldFences sets.Set[client.ObjectKey]
 }
+
+// heldFenceRetry is how soon a held Fence is looked at again, so releasing
+// it takes effect without an event.
+const heldFenceRetry = 200 * time.Millisecond
 
 // SetTopology allows the grant named key only on pools matching one of selectors.
 // Call it before the grant is created.
@@ -79,12 +91,44 @@ func (p *Provider) Release(key client.ObjectKey) {
 	p.heldReady.Delete(key)
 }
 
-// SetupWithManager registers the fake network provider.
+// HoldFence keeps the Fence named key unenforced. Call it before the Fence is
+// created.
+func (p *Provider) HoldFence(key client.ObjectKey) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.heldFences == nil {
+		p.heldFences = sets.New[client.ObjectKey]()
+	}
+	p.heldFences.Insert(key)
+}
+
+// ReleaseFence undoes HoldFence; the provider enforces the Fence within
+// heldFenceRetry.
+func (p *Provider) ReleaseFence(key client.ObjectKey) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.heldFences.Delete(key)
+}
+
+func (p *Provider) fenceHeld(key client.ObjectKey) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.heldFences.Has(key)
+}
+
+// SetupWithManager registers the fake network provider and its Fence
+// enforcement.
 func (p *Provider) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	if err := ctrl.NewControllerManagedBy(mgr).
 		Named("fake-network-provider").
 		For(&runtimev1alpha1.NetworkAttachment{}).
-		Complete(reconcile.Func(p.reconcileNetwork))
+		Complete(reconcile.Func(p.reconcileNetwork)); err != nil {
+		return err
+	}
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("fake-network-fence").
+		For(&runtimev1alpha1.Fence{}).
+		Complete(reconcile.Func(p.reconcileFence))
 }
 
 // constraint returns whether the grant is held, whether it is held at
@@ -131,4 +175,35 @@ func (p *Provider) reconcileNetwork(ctx context.Context, req reconcile.Request) 
 	err := p.Status().Apply(ctx, runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).WithStatus(status),
 		client.FieldOwner(ProviderFieldManager), client.ForceOwnership)
 	return reconcile.Result{}, client.IgnoreNotFound(err)
+}
+
+// reconcileFence applies Enforced for every network enforcer of the Fence
+// that has not reported it yet, each under its own field manager and guarded
+// by the Fence's UID. A real network provider would call NetworkRuntime.Fence
+// for each of the Fence's interfaces first.
+func (p *Provider) reconcileFence(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	fence := &runtimev1alpha1.Fence{}
+	if err := p.Get(ctx, req.NamespacedName, fence); err != nil {
+		return reconcile.Result{}, client.IgnoreNotFound(err)
+	}
+	if p.fenceHeld(req.NamespacedName) {
+		return reconcile.Result{RequeueAfter: heldFenceRetry}, nil
+	}
+	for _, name := range fence.Spec.Enforcers {
+		if strings.HasPrefix(name, runtimev1alpha1.VolumePoolEnforcerPrefix) {
+			continue
+		}
+		if e := runtimev1alpha1.EnforcerStatus(fence, name); e != nil && e.Phase == runtimev1alpha1.FenceEnforcerEnforced {
+			continue
+		}
+		obj := runtimeac.Fence(fence.Name, fence.Namespace).WithUID(fence.UID).WithStatus(runtimeac.FenceStatus().
+			WithEnforcers(runtimeac.FenceEnforcerStatus().
+				WithName(name).
+				WithPhase(runtimev1alpha1.FenceEnforcerEnforced).
+				WithMessage("the fake network provider cut the machine's interfaces off up to the fenced epoch")))
+		if err := p.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(name)), client.ForceOwnership); err != nil {
+			return reconcile.Result{}, client.IgnoreNotFound(err)
+		}
+	}
+	return reconcile.Result{}, nil
 }
