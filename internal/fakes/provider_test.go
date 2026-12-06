@@ -212,3 +212,64 @@ func TestFenceGoneMeanwhileIsDone(t *testing.T) {
 		})
 	}
 }
+
+func TestProviderReportsLiveMigrationAndRecordsPromotes(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	target := &runtimev1alpha1.NetworkAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e2.eth0", UID: "na-2"},
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{
+			InstanceName: "web.e2", Interface: "eth0", Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget,
+			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+		},
+	}
+	denied := &runtimev1alpha1.NetworkAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "db.e1.eth0", UID: "na-db"},
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{
+			InstanceName: "db.e1", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+		},
+	}
+	var applied *runtimeac.NetworkAttachmentApplyConfiguration
+	c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(target, denied).
+		WithStatusSubresource(&runtimev1alpha1.NetworkAttachment{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
+				applied = obj.(*runtimeac.NetworkAttachmentApplyConfiguration)
+				return nil
+			},
+		}).Build()
+	p := &Provider{Client: c}
+	pass := func(na *runtimev1alpha1.NetworkAttachment) {
+		t.Helper()
+		if _, err := p.reconcileNetwork(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(na)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pass(target)
+	if *applied.Status.Phase != runtimev1alpha1.GrantPhaseReady || applied.Status.LiveMigration == nil || !*applied.Status.LiveMigration || applied.Status.PromotedEpoch != nil {
+		t.Fatalf("a target: %+v", applied.Status)
+	}
+
+	flipped := target.DeepCopy()
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(target), flipped); err != nil {
+		t.Fatal(err)
+	}
+	flipped.Spec.Mode = runtimev1alpha1.GrantModeActive
+	if err := c.Update(context.Background(), flipped); err != nil {
+		t.Fatal(err)
+	}
+	pass(target)
+	if applied.Status.PromotedEpoch == nil || *applied.Status.PromotedEpoch != 2 {
+		t.Fatalf("the promote of a target turned Active: %+v", applied.Status)
+	}
+
+	p.DenyLiveMigration(client.ObjectKeyFromObject(denied))
+	pass(denied)
+	if applied.Status.LiveMigration != nil || applied.Status.PromotedEpoch != nil {
+		t.Fatalf("a denied grant that was never a target: %+v", applied.Status)
+	}
+}

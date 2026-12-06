@@ -11,6 +11,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -35,6 +36,11 @@ const ProviderFieldManager = "fake-provider"
 // NetworkAttachments of every class, so it has no provider name of its own,
 // and enforces each of a Fence's enforcers that is not a volumepoollet's
 // (volumepool/<pool>). A held Fence stays unenforced.
+//
+// It reports every grant able to be held from two hosts
+// (status.liveMigration), unless told otherwise (DenyLiveMigration), and
+// records a promote once a grant it made Ready as a migration target turns
+// Active, as a real provider's NetworkRuntime.Promote would.
 type Provider struct {
 	client.Client
 
@@ -43,6 +49,10 @@ type Provider struct {
 	held       sets.Set[client.ObjectKey]
 	heldReady  sets.Set[client.ObjectKey]
 	heldFences sets.Set[client.ObjectKey]
+	liveDenied sets.Set[client.ObjectKey]
+	// targets are the grants the provider made Ready in MigrationTarget
+	// mode; one that turns Active is promoted (status.promotedEpoch).
+	targets sets.Set[types.UID]
 }
 
 // heldFenceRetry is how soon a held Fence is looked at again, so releasing
@@ -116,6 +126,42 @@ func (p *Provider) fenceHeld(key client.ObjectKey) bool {
 	return p.heldFences.Has(key)
 }
 
+// DenyLiveMigration makes the provider report the grant named key unable to
+// be held from two hosts at once (status.liveMigration false), as a fabric
+// without dual-hold would.
+func (p *Provider) DenyLiveMigration(key client.ObjectKey) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.liveDenied == nil {
+		p.liveDenied = sets.New[client.ObjectKey]()
+	}
+	p.liveDenied.Insert(key)
+}
+
+func (p *Provider) liveMigration(key client.ObjectKey) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.liveDenied.Has(key)
+}
+
+// promotedEpoch returns the epoch the provider promoted na at: its epoch once
+// a grant it made Ready (ready) as a migration target turned Active; what na
+// shows otherwise.
+func (p *Provider) promotedEpoch(na *runtimev1alpha1.NetworkAttachment, ready bool) int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case na.Spec.Mode == runtimev1alpha1.GrantModeMigrationTarget && ready:
+		if p.targets == nil {
+			p.targets = sets.New[types.UID]()
+		}
+		p.targets.Insert(na.UID)
+	case na.Spec.Mode == runtimev1alpha1.GrantModeActive && p.targets.Has(na.UID):
+		return na.Spec.Epoch
+	}
+	return na.Status.PromotedEpoch
+}
+
 // SetupWithManager registers the fake network provider and its Fence
 // enforcement.
 func (p *Provider) SetupWithManager(mgr ctrl.Manager) error {
@@ -161,16 +207,27 @@ func (p *Provider) reconcileNetwork(ctx context.Context, req reconcile.Request) 
 	status := runtimeac.NetworkAttachmentStatus().
 		WithPhase(runtimev1alpha1.GrantPhaseConstrained).
 		WithAllowedTopology(topology...)
+	ready := false
 	switch {
 	case na.Spec.PoolRef != nil && !heldReady:
 		status.WithPhase(runtimev1alpha1.GrantPhaseReady).
 			WithContext([]byte("fake-context:" + na.Spec.PoolRef.Name)...)
+		ready = true
 	case na.Status.Phase == runtimev1alpha1.GrantPhaseReady:
 		// Phases only move forward, and the status apply removes every field
 		// it omits: a grant held once it was Ready keeps its phase and context.
 		status.WithPhase(runtimev1alpha1.GrantPhaseReady).WithContext(na.Status.Context...)
+		ready = true
 	case len(na.Status.Context) > 0:
 		status.WithContext(na.Status.Context...)
+	}
+	// Both are written on every apply, which owns them; false or zero is
+	// left out, which removes it.
+	if p.liveMigration(req.NamespacedName) {
+		status.WithLiveMigration(true)
+	}
+	if e := p.promotedEpoch(na, ready); e > 0 {
+		status.WithPromotedEpoch(e)
 	}
 	err := p.Status().Apply(ctx, runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).WithStatus(status),
 		client.FieldOwner(ProviderFieldManager), client.ForceOwnership)
