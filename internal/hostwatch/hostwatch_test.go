@@ -280,4 +280,114 @@ var _ = Describe("hostwatch", func() {
 		<-done
 		Eventually(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).Should(Succeed())
 	})
+
+	// finalizersOf returns the finalizers of the copy obj names, as the
+	// apiserver shows them.
+	finalizersOf := func(g Gomega, obj client.Object) []string {
+		live := obj.DeepCopyObject().(client.Object)
+		g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(obj), live)).To(Succeed())
+		return live.GetFinalizers()
+	}
+
+	It("releases only the deleted Host's copies, and of them only the poollet's hold", func() {
+		gone, kept := newHost("i"), newHost("j")
+		renew(gone, 0, 40)
+		renew(kept, 0, 40)
+		inst := newCopy("web.e1", gone)
+		na, va := newGrantCopies(inst)
+		other := newCopy("db.e1", kept)
+		otherNA, otherVA := newGrantCopies(other)
+
+		By("putting another party's finalizer, a label and the poollet's Ready condition on the gone Host's copies")
+		const otherHold = "test.ectobase.dev/hold"
+		for _, obj := range []client.Object{inst, na, va} {
+			var apply runtime.ApplyConfiguration
+			switch o := obj.(type) {
+			case *runtimev1alpha1.MachineInstance:
+				apply = runtimeac.MachineInstance(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(otherHold).WithLabels(map[string]string{"test": "kept"})
+			case *runtimev1alpha1.NetworkAttachment:
+				apply = runtimeac.NetworkAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(otherHold).WithLabels(map[string]string{"test": "kept"})
+			case *runtimev1alpha1.VolumeAttachment:
+				apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(otherHold).WithLabels(map[string]string{"test": "kept"})
+			}
+			Expect(pool.Apply(ctx, apply, client.FieldOwner("test-other"), client.ForceOwnership)).To(Succeed())
+			DeferCleanup(func() {
+				live := obj.DeepCopyObject().(client.Object)
+				if err := pool.Get(ctx, client.ObjectKeyFromObject(obj), live); err != nil {
+					return
+				}
+				patch := client.MergeFrom(live.DeepCopyObject().(client.Object))
+				live.SetFinalizers(nil)
+				Expect(pool.Patch(ctx, live, patch)).To(Succeed())
+			})
+		}
+		ready := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionTrue).
+				WithReason("Running").WithMessage("running").WithLastTransitionTime(metav1.Now())))
+		Expect(pool.Status().Apply(ctx, ready, client.FieldOwner(poollet.FieldManager), client.ForceOwnership)).To(Succeed())
+
+		By("deleting the Host")
+		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: gone}})).To(Succeed())
+		for _, obj := range []client.Object{inst, na, va} {
+			Eventually(finalizersOf).WithArguments(obj).Should(ConsistOf(otherHold), "%s: only the poollet's hold is released", obj.GetName())
+		}
+		got := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key(inst.Name), got)).To(Succeed())
+		Expect(got.Labels).To(HaveKeyWithValue("test", "kept"))
+		Expect(got.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, gone))
+		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue(), "the poollet's status stays")
+		for _, obj := range []client.Object{na, va} {
+			live := obj.DeepCopyObject().(client.Object)
+			Expect(pool.Get(ctx, client.ObjectKeyFromObject(obj), live)).To(Succeed())
+			Expect(live.GetLabels()).To(HaveKeyWithValue("test", "kept"))
+		}
+
+		By("leaving the copies of the instance on the other host, its grants included, alone")
+		Consistently(func(g Gomega) {
+			for _, obj := range []client.Object{other, otherNA, otherVA} {
+				g.Expect(finalizersOf(g, obj)).To(ConsistOf(runtimev1alpha1.FinalizerPoollet), obj.GetName())
+			}
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+	})
+
+	It("asks again for the recovery of a copy whose generation moved on", func() {
+		h := newHost("k")
+		inst := newCopy("web.e1", h)
+		renew(h, 0, 1)
+		var first int64
+		Eventually(func(g Gomega) {
+			r, generation := recoveryOf(g, inst.Name)
+			g.Expect(r).NotTo(BeNil())
+			g.Expect(r.ObservedGeneration).To(Equal(generation))
+			first = generation
+		}).Should(Succeed())
+
+		By("changing the copy's spec, as the broker does when central's changes")
+		live := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key(inst.Name), live)).To(Succeed())
+		patch := client.MergeFrom(live.DeepCopy())
+		live.Spec.Power = runtimev1alpha1.PowerOff
+		Expect(pool.Patch(ctx, live, patch)).To(Succeed())
+		Eventually(func(g Gomega) {
+			r, generation := recoveryOf(g, inst.Name)
+			g.Expect(generation).To(BeNumerically(">", first))
+			g.Expect(r.ObservedGeneration).To(Equal(generation), "current again, so the broker reflects it")
+		}).Should(Succeed())
+	})
+
+	It("does not ask for the recovery of a copy being deleted", func() {
+		h := newHost("l")
+		terminating := newCopy("old.e1", h)
+		Expect(pool.Delete(ctx, terminating)).To(Succeed()) // held by the poollet's finalizer
+		live := newCopy("web.e1", h)
+		renew(h, 0, 1)
+		Eventually(func(g Gomega) {
+			r, _ := recoveryOf(g, live.Name)
+			g.Expect(r).NotTo(BeNil())
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			r, _ := recoveryOf(g, terminating.Name)
+			g.Expect(r).To(BeNil())
+		}).WithTimeout(time.Second).Should(Succeed())
+	})
 })
