@@ -7,8 +7,12 @@ import (
 	"context"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/internal/fakes"
 )
@@ -227,6 +231,89 @@ func TestMigrationHoldsPowerAndVolumes(t *testing.T) {
 			}
 			if got := h.calls.count(updatePower) > 0; got == tt.held {
 				t.Errorf("power changed %v, want %v", got, !tt.held)
+			}
+		})
+	}
+}
+
+// promotable makes boundInstance a migration target at epoch 2 whose role
+// turned Active: it reported its endpoint, and is not promoted yet.
+func promotable(inst *runtimev1alpha1.MachineInstance) {
+	inst.Spec.Epoch, inst.Spec.Role = 2, runtimev1alpha1.RoleActive
+	inst.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://ci-web"}
+}
+
+// atEpoch2 puts web.eth0 at the target's epoch.
+func atEpoch2(na *runtimev1alpha1.NetworkAttachment) { na.Spec.Epoch = 2 }
+
+// target makes the fake host hold what the target's reconcile acquired for
+// a promotable boundInstance, in MIGRATION_TARGET mode: the attachment of
+// web.eth0 and the machine, with the given disks plugged, the first as its
+// boot volume.
+func (h *harness) target(t *testing.T, disks ...string) {
+	t.Helper()
+	inst := boundInstance(promotable)
+	inst.Spec.Role = runtimev1alpha1.RoleMigrationTarget
+	attach, err := AttachRequest(inst, "eth0", boundGrant(atEpoch2), []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached, err := h.networkC.Attach(context.Background(), attach)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vols []*machinev1alpha1.Volume
+	for i, d := range disks {
+		vol := &machinev1alpha1.Volume{Name: d, Device: &corev1alpha1.VolumeDevice{
+			Kind: &corev1alpha1.VolumeDevice_EmptyDisk{EmptyDisk: &corev1alpha1.EmptyDisk{SizeBytes: 1}},
+		}}
+		if i == 0 {
+			vol.BootOrder = BootOrder
+		}
+		vols = append(vols, vol)
+	}
+	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attached)}, vols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.machineC.CreateMachine(context.Background(), create); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// On the flip to Active, the promotion goes first: a hot-unplug the target
+// cannot make, or a removed boot volume, must not keep the Machine a
+// target, which only its promotion lets run.
+func TestPromoteGoesBeforeHotUnplug(t *testing.T) {
+	tests := []struct {
+		name    string
+		volumes []string
+		failing bool
+	}{
+		{name: "the target refuses DetachVolume", volumes: []string{"root"}, failing: true},
+		{name: "the boot volume was removed", volumes: []string{"data"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, boundInstance(promotable, withVolumes(tt.volumes...)), boundGrant(atEpoch2, withFinalizer),
+				volumeGrant("root", connected), volumeGrant("data", connected))
+			h.target(t, "root", "data")
+			if tt.failing {
+				h.calls.failWith(detachVolume, status.Error(codes.Unavailable, "the target refuses"))
+			}
+
+			if _, err := h.reconcile(t); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			if got := h.calls.count(promoteMachine); got != 1 {
+				t.Errorf("%d machine Promote calls, want 1", got)
+			}
+			got, err := h.machineC.GetMachine(context.Background(), &machinev1alpha1.GetMachineRequest{Id: "ci-web"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode := got.GetMachine().GetMode(); mode != corev1alpha1.GrantMode_GRANT_MODE_ACTIVE {
+				t.Errorf("the machine is %v, want it promoted", mode)
 			}
 		})
 	}

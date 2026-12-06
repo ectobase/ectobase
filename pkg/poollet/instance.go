@@ -81,6 +81,29 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			Message: fmt.Sprintf("the poollet does not act on %s instances", inst.Spec.Role),
 		})
 	}
+	if NeedsPromote(inst) && !Held(inst) {
+		// The promotion goes first: a hot-unplug the target cannot make, or
+		// a removed boot volume, would otherwise keep the Machine a target,
+		// which only its promotion lets run. A STALE_EPOCH or FENCED Promote
+		// is Superseded: recovery handles the Machine (migration spec §7).
+		if err := r.setFinalizer(ctx, inst, true); err != nil {
+			return ctrl.Result{}, ignoreErrGone(err)
+		}
+		nets, vols, ready, err := r.grants(ctx, inst)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !ready {
+			return ctrl.Result{}, r.waitForGrants(ctx, inst)
+		}
+		err = r.promote(ctx, inst, nets, vols)
+		if errors.Is(err, errGone) {
+			return ctrl.Result{}, nil
+		}
+		if err != nil {
+			return r.fail(ctx, inst, err)
+		}
+	}
 	if err := r.releaseRemoved(ctx, inst); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -108,22 +131,7 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 	if !ready {
-		// Grant copy changes re-enqueue the instance.
-		return ctrl.Result{}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
-			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonWaitingForGrants,
-			Message: "waiting for every grant copy to be Ready at the instance's epoch",
-		})
-	}
-	if NeedsPromote(inst) {
-		// A STALE_EPOCH or FENCED Promote is Superseded: recovery handles the
-		// Machine (migration spec §7).
-		err := r.promote(ctx, inst, nets, vols)
-		if errors.Is(err, errGone) {
-			return ctrl.Result{}, nil
-		}
-		if err != nil {
-			return r.fail(ctx, inst, err)
-		}
+		return ctrl.Result{}, r.waitForGrants(ctx, inst)
 	}
 
 	machine, err := r.realize(ctx, inst, nets, vols)
@@ -223,6 +231,15 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		machine = updated.GetMachine()
 	}
 	return machine, nil
+}
+
+// waitForGrants reports Ready=False/WaitingForGrants. Grant copy changes
+// re-enqueue the instance.
+func (r *instanceReconciler) waitForGrants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
+	return r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
+		Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonWaitingForGrants,
+		Message: "waiting for every grant copy to be Ready at the instance's epoch",
+	})
 }
 
 // fail reacts to an error of realize as its Outcome says (spec §7).

@@ -125,11 +125,7 @@ func (r *instanceReconciler) reconcileTarget(ctx context.Context, inst *runtimev
 		return ctrl.Result{}, err
 	}
 	if !ready {
-		// Grant copy changes re-enqueue the instance.
-		return ctrl.Result{}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
-			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonWaitingForGrants,
-			Message: "waiting for every grant copy to be Ready at the instance's epoch",
-		})
+		return ctrl.Result{}, r.waitForGrants(ctx, inst)
 	}
 	machine, err := r.realize(ctx, inst, nets, vols)
 	if errors.Is(err, errGone) {
