@@ -827,6 +827,16 @@ var _ = Describe("instance reconciler", func() {
 		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 		Expect(h.machineCount()).To(BeZero())
 		Expect(h.network.AttachmentIDs()).To(BeEmpty())
+		target := func(id string) error {
+			_, err := h.rawMachines.CreateMachine(ctx, &machinev1alpha1.CreateMachineRequest{
+				Ref:  &machinev1alpha1.MachineRef{Id: id, MachineId: "m-web", Epoch: 2},
+				Mode: corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET,
+				Spec: &machinev1alpha1.MachineSpec{Resources: &machinev1alpha1.Resources{CpuMillis: 1000, MemoryBytes: 1 << 30}, Power: machinev1alpha1.Power_POWER_ON},
+			})
+			return err
+		}
+		Expect(eristatus.Reason(target("ci-web"))).To(Equal(eristatus.ReasonConflict), "the released id is never acquired again")
+		Expect(eristatus.Reason(target("ci-web-zombie"))).To(Equal(eristatus.ReasonModeConflict), "nor is the released target epoch, under a new id")
 	})
 
 	It("prepares a MigrationTarget once, across resyncs and a restart", func() {
