@@ -1,0 +1,277 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package hostwatch detects host loss inside a pool (recovery spec §3). It
+// runs in ectobase-broker, against the pool cluster:
+//   - a Host whose Lease stayed expired longer than the host grace period is
+//     Lost, and every instance copy bound to it asks central for recovery
+//     (RecoveryRequested=True/HostLost), which the broker reflects up
+//   - a Lost Host stays Lost when it returns: its instances may have moved.
+//     An operator clears the condition to put it back in service.
+//   - deleting a Host is the operator's "this host is gone": the poollet
+//     finalizers of the copies bound to it are released, since their poollet
+//     can never release them
+package hostwatch
+
+import (
+	"context"
+	"fmt"
+	"sync/atomic"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostscheduler"
+	"github.com/ectobase/ectobase/internal/liveness"
+	"github.com/ectobase/ectobase/pkg/poollet"
+)
+
+// FieldManager is the server-side-apply field manager of the hostwatch: it
+// owns a Host's Lost condition and an instance copy's RecoveryRequested.
+const FieldManager = "ectobase-hostwatch"
+
+// DefaultGrace is how long a host's Lease must stay expired before the host
+// is Lost, unless configured otherwise (--host-grace).
+const DefaultGrace = 2 * time.Minute
+
+// Reconciler watches the Hosts of a pool cluster, keyed by the Host's name.
+type Reconciler struct {
+	client.Client
+	// LeaseNamespace holds the hosts' Leases.
+	LeaseNamespace string
+	// Grace is the host grace period. Zero means DefaultGrace.
+	Grace time.Duration
+	// Now returns the current time; nil means time.Now.
+	Now func() time.Time
+
+	// watching is when this process began watching as the leader, in Unix
+	// nanoseconds; 0 until then.
+	watching atomic.Int64
+}
+
+// Reconcile looks at the Host named req.Name. A Host that is gone releases
+// its copies. Otherwise a Host not Lost yet is checked against its Lease
+// and the grace period, and requeued for the moment it would be Lost; a
+// Lost Host asks for the recovery of the instance copies bound to it.
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	host := &runtimev1alpha1.Host{}
+	if err := r.Get(ctx, req.NamespacedName, host); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, r.releaseCopies(ctx, req.Name)
+		}
+		return ctrl.Result{}, err
+	}
+	if !hostscheduler.HostLost(host) {
+		lease := &coordinationv1.Lease{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: r.LeaseNamespace, Name: host.Name}, lease); err != nil {
+			// A host that never renewed a Lease never ran anything.
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+		now := r.now()
+		if wait := liveness.FrozenFor(r.since(), now, r.grace()); wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, nil
+		}
+		if !liveness.Lost(lease, now, r.grace()) {
+			// A Lease lapsing makes no event: look again when it would be Lost.
+			return ctrl.Result{RequeueAfter: liveness.Next(lease, now, r.grace())}, nil
+		}
+		if err := r.setLost(ctx, host, lease); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return ctrl.Result{}, r.requestRecovery(ctx, host.Name)
+}
+
+// setLost applies the Host's Lost condition, guarded by its UID. A Host gone
+// meanwhile is done: its deletion is reconciled on its own.
+func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease) error {
+	expiry, _ := hostscheduler.Expiry(lease)
+	lost := metav1ac.Condition().
+		WithType(runtimev1alpha1.ConditionLost).
+		WithStatus(metav1.ConditionTrue).
+		WithReason(runtimev1alpha1.ReasonLeaseExpired).
+		WithMessage(fmt.Sprintf("the host's Lease expired at %s and was not renewed within %s", expiry.UTC().Format(time.RFC3339), r.grace())).
+		WithObservedGeneration(host.Generation).
+		WithLastTransitionTime(metav1.Now())
+	obj := runtimeac.Host(host.Name).WithUID(host.UID).WithStatus(runtimeac.HostStatus().WithConditions(lost))
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+			return nil
+		}
+		return fmt.Errorf("declaring host %s lost: %w", host.Name, err)
+	}
+	return nil
+}
+
+// requestRecovery applies RecoveryRequested=True/HostLost to every instance
+// copy bound to host and not being deleted, stamped with the copy's
+// generation so the broker reflects it. A copy that shows it already, at its
+// generation, is left alone.
+func (r *Reconciler) requestRecovery(ctx context.Context, host string) error {
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
+		return fmt.Errorf("listing the instances bound to host %s: %w", host, err)
+	}
+	for i := range instances.Items {
+		inst := &instances.Items[i]
+		if !inst.DeletionTimestamp.IsZero() {
+			continue
+		}
+		transition := metav1.Now()
+		if prev := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); prev != nil && prev.Status == metav1.ConditionTrue {
+			if prev.Reason == runtimev1alpha1.ReasonHostLost && prev.ObservedGeneration == inst.Generation {
+				continue
+			}
+			transition = prev.LastTransitionTime
+		}
+		requested := metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionRecoveryRequested).
+			WithStatus(metav1.ConditionTrue).
+			WithReason(runtimev1alpha1.ReasonHostLost).
+			WithMessage(fmt.Sprintf("host %s is lost", host)).
+			WithObservedGeneration(inst.Generation).
+			WithLastTransitionTime(transition)
+		obj := runtimeac.MachineInstance(inst.Name, inst.Namespace).
+			WithUID(inst.UID).
+			WithStatus(runtimeac.MachineInstanceStatus().WithConditions(requested))
+		if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil &&
+			!apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return fmt.Errorf("requesting the recovery of %s: %w", inst.Name, err)
+		}
+	}
+	return nil
+}
+
+// releaseCopies drops the poollet's finalizer from every instance copy bound
+// to host, a Host that is gone, and from the network and volume grant copies
+// those instances name, grants first. Their poollet can never release them.
+func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
+		return fmt.Errorf("listing the instances bound to host %s: %w", host, err)
+	}
+	for i := range instances.Items {
+		inst := &instances.Items[i]
+		nets := &runtimev1alpha1.NetworkAttachmentList{}
+		if err := r.List(ctx, nets, client.InNamespace(inst.Namespace)); err != nil {
+			return fmt.Errorf("listing network attachment copies: %w", err)
+		}
+		for j := range nets.Items {
+			if na := &nets.Items[j]; na.Spec.InstanceName == inst.Name {
+				if err := r.dropPoolletHold(ctx, na); err != nil {
+					return err
+				}
+			}
+		}
+		vols := &runtimev1alpha1.VolumeAttachmentList{}
+		if err := r.List(ctx, vols, client.InNamespace(inst.Namespace)); err != nil {
+			return fmt.Errorf("listing volume attachment copies: %w", err)
+		}
+		for j := range vols.Items {
+			if va := &vols.Items[j]; va.Spec.InstanceName == inst.Name {
+				if err := r.dropPoolletHold(ctx, va); err != nil {
+					return err
+				}
+			}
+		}
+		if err := r.dropPoolletHold(ctx, inst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropPoolletHold drops the poollet's finalizer from obj, standing in for
+// the poollet: an apply under the poollet's field manager that carries only
+// obj's UID. The finalizer is the only field the poollet applies on the
+// object itself, so nothing else changes. An object gone is done.
+func (r *Reconciler) dropPoolletHold(ctx context.Context, obj client.Object) error {
+	if !controllerutil.ContainsFinalizer(obj, runtimev1alpha1.FinalizerPoollet) {
+		return nil
+	}
+	var apply runtime.ApplyConfiguration
+	switch o := obj.(type) {
+	case *runtimev1alpha1.MachineInstance:
+		apply = runtimeac.MachineInstance(o.Name, o.Namespace).WithUID(o.UID)
+	case *runtimev1alpha1.NetworkAttachment:
+		apply = runtimeac.NetworkAttachment(o.Name, o.Namespace).WithUID(o.UID)
+	case *runtimev1alpha1.VolumeAttachment:
+		apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID)
+	default:
+		return fmt.Errorf("the poollet holds no %T", obj)
+	}
+	if err := r.Apply(ctx, apply, client.FieldOwner(poollet.FieldManager), client.ForceOwnership); err != nil &&
+		!apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return fmt.Errorf("releasing the poollet's hold on %s: %w", obj.GetName(), err)
+	}
+	return nil
+}
+
+func (r *Reconciler) grace() time.Duration {
+	if r.Grace > 0 {
+		return r.Grace
+	}
+	return DefaultGrace
+}
+
+func (r *Reconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// since is when this process began watching as the leader, or zero.
+func (r *Reconciler) since() time.Time {
+	if n := r.watching.Load(); n != 0 {
+		return time.Unix(0, n)
+	}
+	return time.Time{}
+}
+
+// SetupWithManager registers the hostwatch. A Lease maps to the Host it is
+// named after, and an instance copy to the Host its host label names, so a
+// copy bound to a Lost or deleted Host is handled as soon as it appears.
+// A leader-election runnable records when the watching began (Frozen).
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		r.watching.Store(r.now().UnixNano())
+		<-ctx.Done()
+		return nil
+	})); err != nil {
+		return err
+	}
+	byLease := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+		if obj.GetNamespace() != r.LeaseNamespace {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: obj.GetName()}}}
+	})
+	byHostLabel := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+		host := obj.GetLabels()[runtimev1alpha1.LabelHost]
+		if host == "" {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: host}}}
+	})
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("hostwatch").
+		For(&runtimev1alpha1.Host{}).
+		Watches(&coordinationv1.Lease{}, byLease).
+		Watches(&runtimev1alpha1.MachineInstance{}, byHostLabel).
+		Complete(r)
+}

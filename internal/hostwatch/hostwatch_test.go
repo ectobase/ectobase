@@ -1,0 +1,234 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package hostwatch_test
+
+import (
+	"context"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostwatch"
+	"github.com/ectobase/ectobase/pkg/poollet"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("hostwatch", func() {
+	ctx := context.Background()
+	var ns *corev1.Namespace
+
+	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+	// Hosts are cluster-scoped: every spec names its hosts after its namespace.
+	hostName := func(suffix string) string { return ns.Name + "-" + suffix }
+
+	newHost := func(suffix string) string {
+		h := &runtimev1alpha1.Host{
+			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi"),
+			}},
+		}
+		Expect(pool.Create(ctx, h)).To(Succeed())
+		DeferCleanup(func() error { return client.IgnoreNotFound(pool.Delete(ctx, h)) })
+		return h.Name
+	}
+
+	// renew writes host's Lease in namespace as its poollet would: renewed
+	// ago before now, for seconds.
+	renewIn := func(namespace, host string, ago time.Duration, seconds int32) {
+		lease := coordinationv1ac.Lease(host, namespace).WithSpec(coordinationv1ac.LeaseSpec().
+			WithHolderIdentity(host).
+			WithLeaseDurationSeconds(seconds).
+			WithRenewTime(metav1.NewMicroTime(time.Now().Add(-ago))))
+		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+	}
+	renew := func(host string, ago time.Duration, seconds int32) {
+		renewIn(runtimev1alpha1.DefaultHostLeaseNamespace, host, ago, seconds)
+	}
+
+	// hold puts the poollet's finalizer on obj, by apply under the poollet's
+	// field manager, as the poollet does.
+	hold := func(obj client.Object) {
+		var apply runtime.ApplyConfiguration
+		switch o := obj.(type) {
+		case *runtimev1alpha1.MachineInstance:
+			apply = runtimeac.MachineInstance(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerPoollet)
+		case *runtimev1alpha1.NetworkAttachment:
+			apply = runtimeac.NetworkAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerPoollet)
+		case *runtimev1alpha1.VolumeAttachment:
+			apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerPoollet)
+		}
+		Expect(pool.Apply(ctx, apply, client.FieldOwner(poollet.FieldManager), client.ForceOwnership)).To(Succeed())
+	}
+
+	// newCopy creates an instance copy named name bound to host, held by the
+	// poollet's finalizer.
+	newCopy := func(name, host string) *runtimev1alpha1.MachineInstance {
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelHost: host}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"},
+				Epoch:      1,
+				Role:       runtimev1alpha1.RoleActive,
+				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
+				HostRef:    &runtimev1alpha1.LocalObjectReference{Name: host},
+			},
+		}
+		Expect(pool.Create(ctx, inst)).To(Succeed())
+		hold(inst)
+		return inst
+	}
+
+	// newGrantCopies creates inst's network and volume grant copies, held by
+	// the poollet's finalizer.
+	newGrantCopies := func(inst *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.NetworkAttachment, *runtimev1alpha1.VolumeAttachment) {
+		na := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth0"},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{
+				ClassName: "evpn", InstanceName: inst.Name, Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			},
+		}
+		va := &runtimev1alpha1.VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".data"},
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{
+				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: inst.Name,
+				Volume: "data", Epoch: 3, Mode: runtimev1alpha1.GrantModeActive,
+			},
+		}
+		Expect(pool.Create(ctx, na)).To(Succeed())
+		Expect(pool.Create(ctx, va)).To(Succeed())
+		hold(na)
+		hold(va)
+		return na, va
+	}
+
+	lostOf := func(g Gomega, host string) *metav1.Condition {
+		h := &runtimev1alpha1.Host{}
+		g.Expect(pool.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
+		return meta.FindStatusCondition(h.Status.Conditions, runtimev1alpha1.ConditionLost)
+	}
+	isLost := func(g Gomega, host string) bool {
+		c := lostOf(g, host)
+		return c != nil && c.Status == metav1.ConditionTrue
+	}
+	recoveryOf := func(g Gomega, name string) (*metav1.Condition, int64) {
+		inst := &runtimev1alpha1.MachineInstance{}
+		g.Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
+		return meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested), inst.Generation
+	}
+
+	BeforeEach(func() {
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "hostwatch-"}}
+		Expect(pool.Create(ctx, ns)).To(Succeed())
+	})
+
+	It("changes nothing while a Lease expires and is renewed within the grace period", func() {
+		h := newHost("a")
+		newCopy("web.e1", h)
+		renew(h, 0, 1)
+		Consistently(func(g Gomega) { g.Expect(isLost(g, h)).To(BeFalse()) }).WithTimeout(1500 * time.Millisecond).Should(Succeed())
+
+		By("renewing it after it expired, before the grace period ended")
+		renew(h, 0, 40)
+		Consistently(func(g Gomega) {
+			g.Expect(isLost(g, h)).To(BeFalse())
+			c, _ := recoveryOf(g, "web.e1")
+			g.Expect(c).To(BeNil())
+		}).WithTimeout(2 * grace).Should(Succeed())
+	})
+
+	It("declares a host Lost once its Lease stayed expired beyond the grace period, and asks to recover what is bound to it", func() {
+		h, other := newHost("b"), newHost("c")
+		renew(other, 0, 40)
+		newCopy("web.e1", h)
+		newCopy("db.e1", other)
+		renew(h, 10*time.Second, 5)
+
+		Eventually(func(g Gomega) {
+			c := lostOf(g, h)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonLeaseExpired))
+			r, generation := recoveryOf(g, "web.e1")
+			g.Expect(r).NotTo(BeNil())
+			g.Expect(r.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(r.Reason).To(Equal(runtimev1alpha1.ReasonHostLost))
+			g.Expect(r.ObservedGeneration).To(Equal(generation), "current for the copy, so the broker reflects it")
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(isLost(g, other)).To(BeFalse())
+			r, _ := recoveryOf(g, "db.e1")
+			g.Expect(r).To(BeNil(), "an instance on a live host is left alone")
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+	})
+
+	It("keeps a returning host Lost until an operator clears it", func() {
+		h := newHost("d")
+		renew(h, 10*time.Second, 5)
+		Eventually(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).Should(Succeed())
+
+		renew(h, 0, 40)
+		Consistently(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).WithTimeout(2 * grace).Should(Succeed())
+
+		By("clearing Lost as an operator once the Lease is live")
+		clear := runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason("Returned").
+			WithMessage("back in service").WithLastTransitionTime(metav1.Now())))
+		Expect(pool.Status().Apply(ctx, clear, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
+		Consistently(func(g Gomega) { g.Expect(isLost(g, h)).To(BeFalse()) }).WithTimeout(2 * grace).Should(Succeed())
+	})
+
+	It("releases the poollet's hold on every copy bound to a deleted Host", func() {
+		h := newHost("e")
+		renew(h, 0, 40)
+		inst := newCopy("web.e1", h)
+		na, va := newGrantCopies(inst)
+		for _, obj := range []client.Object{inst, na, va} {
+			Expect(pool.Delete(ctx, obj)).To(Succeed())
+		}
+		Consistently(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key(inst.Name), &runtimev1alpha1.MachineInstance{})).To(Succeed(), "held while its host is there")
+			g.Expect(pool.Get(ctx, key(na.Name), &runtimev1alpha1.NetworkAttachment{})).To(Succeed())
+			g.Expect(pool.Get(ctx, key(va.Name), &runtimev1alpha1.VolumeAttachment{})).To(Succeed())
+		}).WithTimeout(time.Second).Should(Succeed())
+
+		By("deleting the Host, the operator's signal that it is gone")
+		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key(inst.Name), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(pool.Get).WithArguments(ctx, key(na.Name), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(pool.Get).WithArguments(ctx, key(va.Name), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+	})
+
+	It("declares nothing Lost before it has watched for a whole grace period", func() {
+		h := newHost("f")
+		renewIn(frozenLeases, h, time.Hour, 5)
+		started := time.Now()
+		now := started
+		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Grace: time.Minute, Now: func() time.Time { return now }}
+		hostwatch.StartWatching(r, started)
+
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(Equal(time.Minute), "frozen for the whole grace period")
+		Expect(isLost(Default, h)).To(BeFalse())
+
+		now = started.Add(time.Minute)
+		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(isLost(Default, h)).To(BeTrue(), "after a whole grace period of watching, an expired Lease counts")
+	})
+})
