@@ -344,3 +344,19 @@ func TestBecameLive(t *testing.T) {
 		})
 	}
 }
+
+func TestLiveHostsLeavesLostHostsOut(t *testing.T) {
+	lost := host("h-lost", "p", res("4", "8Gi"))
+	lost.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonLeaseExpired}}
+	returned := host("h-returned", "p", res("4", "8Gi"))
+	returned.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionFalse, Reason: "Returned"}}
+	leases := []coordinationv1.Lease{lease("h-lost", now, 40), lease("h-returned", now, 40)}
+
+	live := LiveHosts("p", []runtimev1alpha1.Host{lost, returned}, leases, nil, now)
+	if len(live) != 1 || live[0].Name != "h-returned" {
+		t.Fatalf("live hosts = %+v, want only h-returned: a Lost host is out whatever its Lease says", live)
+	}
+	if !HostLost(&lost) || HostLost(&returned) {
+		t.Fatal("HostLost must follow the Lost condition's status")
+	}
+}

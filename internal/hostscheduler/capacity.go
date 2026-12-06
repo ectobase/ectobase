@@ -12,6 +12,7 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -137,7 +138,9 @@ func AddUsage(used map[string]corev1.ResourceList, host string, resources corev1
 }
 
 // LiveHosts returns the hosts labelled with pool whose Lease (the Lease named
-// after the host) is live at now, with their usage from used.
+// after the host) is live at now and that are not Lost, with their usage from
+// used. A Lost host stays out until an operator clears its condition, even
+// once its Lease is live again: its instances may have moved on.
 func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used map[string]corev1.ResourceList, now time.Time) []HostInfo {
 	byName := make(map[string]*coordinationv1.Lease, len(leases))
 	for i := range leases {
@@ -146,12 +149,19 @@ func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv
 	var live []HostInfo
 	for i := range hosts {
 		h := &hosts[i]
-		if h.Labels[runtimev1alpha1.LabelPool] != pool || !Live(byName[h.Name], now) {
+		if h.Labels[runtimev1alpha1.LabelPool] != pool || HostLost(h) || !Live(byName[h.Name], now) {
 			continue
 		}
 		live = append(live, HostInfo{Name: h.Name, Capacity: h.Spec.Resources, Used: used[h.Name]})
 	}
 	return live
+}
+
+// HostLost reports whether the hostwatch declared h lost (Lost=True). The
+// host scheduler binds nothing to a lost host, and the capacity reporter
+// counts none of its room.
+func HostLost(h *runtimev1alpha1.Host) bool {
+	return meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost)
 }
 
 // Bindable reports whether inst may be bound to a host. It must be unbound,
