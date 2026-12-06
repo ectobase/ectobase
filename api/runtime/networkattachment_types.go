@@ -33,6 +33,12 @@ type NetworkAttachmentStatus struct {
 	AllowedTopology []metav1.LabelSelector
 	// Context is opaque provider data for the pool's node agents, written once the grant is Ready.
 	Context []byte
+	// LiveMigration says the provider can hold the grant from two hosts at
+	// once (dual-hold), as a live migration needs.
+	LiveMigration bool
+	// PromotedEpoch is the epoch at which the provider promoted the grant
+	// from a migration target to active.
+	PromotedEpoch int64
 }
 
 // +genclient

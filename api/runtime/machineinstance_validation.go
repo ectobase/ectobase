@@ -5,6 +5,7 @@ package runtime
 
 import (
 	"context"
+	"slices"
 
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -50,6 +51,28 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 	default:
 		errs = append(errs, field.NotSupported(status.Child("state"), inst.Status.State,
 			[]InstanceState{InstanceStatePending, InstanceStateRunning, InstanceStateStopped, InstanceStateTerminated}))
+	}
+	if ref := inst.Spec.TargetHostRef; ref != nil {
+		errs = append(errs, validateHostName(ref.Name, spec.Child("targetHostRef", "name"))...)
+	}
+	if mig := inst.Spec.Class.Migration; mig != nil {
+		modes, seen := []MigrationMode{MigrationModeLive, MigrationModeOffline}, map[MigrationMode]bool{}
+		for i, mode := range mig.Modes {
+			path := spec.Child("class", "migration", "modes").Index(i)
+			if !slices.Contains(modes, mode) {
+				errs = append(errs, field.NotSupported(path, mode, modes))
+			}
+			if seen[mode] {
+				errs = append(errs, field.Duplicate(path, mode))
+			}
+			seen[mode] = true
+		}
+	}
+	if mig := inst.Status.Migration; mig != nil {
+		phases := []InstanceMigrationPhase{InstanceMigrationRunning, InstanceMigrationSucceeded, InstanceMigrationFailed, InstanceMigrationCancelled}
+		if mig.Phase != "" && !slices.Contains(phases, mig.Phase) {
+			errs = append(errs, field.NotSupported(status.Child("migration", "phase"), mig.Phase, phases))
+		}
 	}
 	return errs
 }

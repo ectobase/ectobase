@@ -32,8 +32,17 @@ type MachineInstanceSpecApplyConfiguration struct {
 	PreviousPoolRef *LocalObjectReferenceApplyConfiguration `json:"previousPoolRef,omitempty"`
 	// HostRef is the host the host scheduler bound the instance to. It is
 	// set only on a pool-cluster copy.
-	HostRef    *LocalObjectReferenceApplyConfiguration `json:"hostRef,omitempty"`
-	Interfaces []InstanceInterfaceApplyConfiguration   `json:"interfaces,omitempty"`
+	HostRef *LocalObjectReferenceApplyConfiguration `json:"hostRef,omitempty"`
+	// Migration, on a live migration's source, carries the target's endpoint.
+	Migration *InstanceMigrationApplyConfiguration `json:"migration,omitempty"`
+	// MigrationGroup, on a live migration's target, is the source host's
+	// migration group: the host scheduler binds the target only to a host of
+	// the same group.
+	MigrationGroup *string `json:"migrationGroup,omitempty"`
+	// TargetHostRef is the host a migration's hint asks the instance to be
+	// bound to.
+	TargetHostRef *LocalObjectReferenceApplyConfiguration `json:"targetHostRef,omitempty"`
+	Interfaces    []InstanceInterfaceApplyConfiguration   `json:"interfaces,omitempty"`
 	// Volumes are the machine's disks, in the Machine's order. The first entry
 	// is the boot volume.
 	Volumes []InstanceVolumeApplyConfiguration `json:"volumes,omitempty"`
@@ -114,6 +123,30 @@ func (b *MachineInstanceSpecApplyConfiguration) WithPreviousPoolRef(value *Local
 // If called multiple times, the HostRef field is set to the value of the last call.
 func (b *MachineInstanceSpecApplyConfiguration) WithHostRef(value *LocalObjectReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
 	b.HostRef = value
+	return b
+}
+
+// WithMigration sets the Migration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Migration field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithMigration(value *InstanceMigrationApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
+	b.Migration = value
+	return b
+}
+
+// WithMigrationGroup sets the MigrationGroup field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the MigrationGroup field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithMigrationGroup(value string) *MachineInstanceSpecApplyConfiguration {
+	b.MigrationGroup = &value
+	return b
+}
+
+// WithTargetHostRef sets the TargetHostRef field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the TargetHostRef field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithTargetHostRef(value *LocalObjectReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
+	b.TargetHostRef = value
 	return b
 }
 

@@ -145,6 +145,50 @@ func TestValidateMachineInstance(t *testing.T) {
 			name:   "a previous pool",
 			mutate: func(i *MachineInstance) { i.Spec.PreviousPoolRef = &LocalObjectReference{Name: "pool-a"} },
 		},
+		{
+			name: "a migration target with its group and host",
+			mutate: func(i *MachineInstance) {
+				i.Spec.Role = RoleMigrationTarget
+				i.Spec.MigrationGroup = "rack-a"
+				i.Spec.TargetHostRef = &LocalObjectReference{Name: "host-2"}
+			},
+		},
+		{
+			name:    "a target host that is not a label",
+			mutate:  func(i *MachineInstance) { i.Spec.TargetHostRef = &LocalObjectReference{Name: "host.2"} },
+			wantErr: "spec.targetHostRef.name: Invalid value",
+		},
+		{
+			name:   "a source's target endpoint",
+			mutate: func(i *MachineInstance) { i.Spec.Migration = &InstanceMigration{TargetEndpoint: "fake://t"} },
+		},
+		{
+			name: "class migration modes",
+			mutate: func(i *MachineInstance) {
+				i.Spec.Class.Migration = &InstanceClassMigration{Modes: []MigrationMode{MigrationModeOffline}}
+			},
+		},
+		{
+			name: "an unknown class migration mode",
+			mutate: func(i *MachineInstance) {
+				i.Spec.Class.Migration = &InstanceClassMigration{Modes: []MigrationMode{"Auto"}}
+			},
+			wantErr: "spec.class.migration.modes[0]: Unsupported value",
+		},
+		{
+			name: "a reported migration",
+			mutate: func(i *MachineInstance) {
+				i.Status.Migration = &InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: InstanceMigrationRunning}
+				i.Status.HostCapabilities = []string{HostCapabilityLiveMigration}
+				i.Status.HostMigrationGroup = "rack-a"
+				i.Status.HostDraining = true
+			},
+		},
+		{
+			name:    "an unknown migration phase",
+			mutate:  func(i *MachineInstance) { i.Status.Migration = &InstanceMigrationStatus{Phase: "Paused"} },
+			wantErr: "status.migration.phase: Unsupported value",
+		},
 		{name: "unbound", mutate: func(i *MachineInstance) { i.Spec.HostRef = nil }},
 		{
 			name:    "hostRef without a name",

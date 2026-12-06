@@ -74,8 +74,23 @@ func (in InstanceClass) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in InstanceClassMigration) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.InstanceClassMigration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in InstanceInterface) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.InstanceInterface"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in InstanceMigration) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.InstanceMigration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in InstanceMigrationStatus) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.InstanceMigrationStatus"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

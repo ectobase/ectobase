@@ -63,6 +63,32 @@ type InstanceRecovery struct {
 	Policy RecoveryPolicy
 }
 
+// MigrationMode is a mode an instance's class allows it to migrate in. It
+// mirrors the compute group's Live and Offline.
+type MigrationMode string
+
+const (
+	MigrationModeLive    MigrationMode = "Live"
+	MigrationModeOffline MigrationMode = "Offline"
+)
+
+// InstanceClassMigration is how the class of an instance lets it migrate.
+type InstanceClassMigration struct {
+	// Modes are the modes allowed; none means never.
+	Modes []MigrationMode
+}
+
+// InstanceMigrationPhase is the phase of a migration a source host reports,
+// mirroring the ERI MigrationPhase.
+type InstanceMigrationPhase string
+
+const (
+	InstanceMigrationRunning   InstanceMigrationPhase = "Running"
+	InstanceMigrationSucceeded InstanceMigrationPhase = "Succeeded"
+	InstanceMigrationFailed    InstanceMigrationPhase = "Failed"
+	InstanceMigrationCancelled InstanceMigrationPhase = "Cancelled"
+)
+
 // InstanceClass is the machine class an instance was resolved with.
 type InstanceClass struct {
 	Name      string
@@ -70,6 +96,9 @@ type InstanceClass struct {
 	// Recovery is the class's recovery, copied with its resources; nil means
 	// FenceAndRecover.
 	Recovery *InstanceRecovery
+	// Migration is the class's migration, copied with its resources; nil
+	// allows Live and Offline.
+	Migration *InstanceClassMigration
 }
 
 // GrantPhase is a grant's progress through the provider pipeline.

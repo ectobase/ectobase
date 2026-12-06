@@ -81,8 +81,14 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.HostStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceClass"):
 		return &applyconfigurationsruntimev1alpha1.InstanceClassApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceClassMigration"):
+		return &applyconfigurationsruntimev1alpha1.InstanceClassMigrationApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceInterface"):
 		return &applyconfigurationsruntimev1alpha1.InstanceInterfaceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceMigration"):
+		return &applyconfigurationsruntimev1alpha1.InstanceMigrationApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceMigrationStatus"):
+		return &applyconfigurationsruntimev1alpha1.InstanceMigrationStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceRecovery"):
 		return &applyconfigurationsruntimev1alpha1.InstanceRecoveryApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceVolume"):

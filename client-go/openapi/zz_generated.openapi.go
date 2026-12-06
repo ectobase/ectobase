@@ -57,7 +57,10 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.HostSpec{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_HostSpec(ref),
 		runtimev1alpha1.HostStatus{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_HostStatus(ref),
 		runtimev1alpha1.InstanceClass{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_InstanceClass(ref),
+		runtimev1alpha1.InstanceClassMigration{}.OpenAPIModelName():  schema_ectobase_api_runtime_v1alpha1_InstanceClassMigration(ref),
 		runtimev1alpha1.InstanceInterface{}.OpenAPIModelName():       schema_ectobase_api_runtime_v1alpha1_InstanceInterface(ref),
+		runtimev1alpha1.InstanceMigration{}.OpenAPIModelName():       schema_ectobase_api_runtime_v1alpha1_InstanceMigration(ref),
+		runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName(): schema_ectobase_api_runtime_v1alpha1_InstanceMigrationStatus(ref),
 		runtimev1alpha1.InstanceRecovery{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_InstanceRecovery(ref),
 		runtimev1alpha1.InstanceVolume{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_InstanceVolume(ref),
 		runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName():    schema_ectobase_api_runtime_v1alpha1_LocalObjectReference(ref),
@@ -1772,6 +1775,13 @@ func schema_ectobase_api_runtime_v1alpha1_HostSpec(ref common.ReferenceCallback)
 							},
 						},
 					},
+					"drain": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Drain, set by the operator, binds nothing new to the host and asks the instances bound to it to migrate away.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
 				},
 				Required: []string{"resources"},
 			},
@@ -1785,7 +1795,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "HostStatus is reported by the host's poollet.",
+				Description: "HostStatus is reported by the host's poollet (Ready) and the hostwatch (Lost, Drained).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"conditions": {
@@ -1849,12 +1859,50 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceClass(ref common.ReferenceCall
 							Ref:         ref(runtimev1alpha1.InstanceRecovery{}.OpenAPIModelName()),
 						},
 					},
+					"migration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Migration is the class's migration, copied with its resources; nil allows Live and Offline.",
+							Ref:         ref(runtimev1alpha1.InstanceClassMigration{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"name", "resources"},
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.InstanceRecovery{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName()},
+			runtimev1alpha1.InstanceClassMigration{}.OpenAPIModelName(), runtimev1alpha1.InstanceRecovery{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_InstanceClassMigration(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "InstanceClassMigration is how the class of an instance lets it migrate.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"modes": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Modes are the modes allowed; none means never.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -1881,6 +1929,65 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceInterface(ref common.Reference
 					},
 				},
 				Required: []string{"name", "attachmentName"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_InstanceMigration(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "InstanceMigration is the migration the lifecycle controller asks of a live migration's source.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"targetEndpoint": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TargetEndpoint is the target's endpoint the source migrates to.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_InstanceMigrationStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "InstanceMigrationStatus is a migration as an instance's poollet reports it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"endpoint": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Endpoint is, on a target, the endpoint PrepareMigration returned.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"targetEndpoint": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TargetEndpoint is, on a source, the endpoint its machine migrates to.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"phase": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+					"message": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+				},
 			},
 		},
 	}
@@ -2120,6 +2227,25 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 							Ref:         ref(runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
 						},
 					},
+					"migration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Migration, on a live migration's source, carries the target's endpoint.",
+							Ref:         ref(runtimev1alpha1.InstanceMigration{}.OpenAPIModelName()),
+						},
+					},
+					"migrationGroup": {
+						SchemaProps: spec.SchemaProps{
+							Description: "MigrationGroup, on a live migration's target, is the source host's migration group: the host scheduler binds the target only to a host of the same group.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"targetHostRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TargetHostRef is the host a migration's hint asks the instance to be bound to.",
+							Ref:         ref(runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
+						},
+					},
 					"interfaces": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -2166,7 +2292,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.InstanceClass{}.OpenAPIModelName(), runtimev1alpha1.InstanceInterface{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolume{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+			runtimev1alpha1.InstanceClass{}.OpenAPIModelName(), runtimev1alpha1.InstanceInterface{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigration{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolume{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
 	}
 }
 
@@ -2189,6 +2315,43 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 							Description: "State is the observed machine state, written by its poollet.",
 							Type:        []string{"string"},
 							Format:      "",
+						},
+					},
+					"migration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Migration is the migration its poollet reports: on a target, its endpoint; on a source, the phase of its migration to targetEndpoint.",
+							Ref:         ref(runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName()),
+						},
+					},
+					"hostCapabilities": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "HostCapabilities, HostMigrationGroup and HostDraining are, on a central instance, the broker's reflection of the host the copy is bound to.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"hostMigrationGroup": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+					"hostDraining": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"boolean"},
+							Format: "",
 						},
 					},
 					"conditions": {
@@ -2215,7 +2378,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 			},
 		},
 		Dependencies: []string{
-			metav1.Condition{}.OpenAPIModelName()},
+			runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -2450,6 +2613,20 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 							Format:      "byte",
 						},
 					},
+					"liveMigration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LiveMigration says the provider can hold the grant from two hosts at once (dual-hold), as a live migration needs.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"promotedEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PromotedEpoch is the epoch at which the provider promoted the grant from a migration target to active.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
 				},
 			},
 		},
@@ -2679,6 +2856,20 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref common.Refe
 							Description: "Context is the protobuf-encoded ERI VolumeConnection, written once the grant is Ready.",
 							Type:        []string{"string"},
 							Format:      "byte",
+						},
+					},
+					"liveMigration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LiveMigration says the provider can hold the grant from two hosts at once (dual-hold), as a live migration needs.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"promotedEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PromotedEpoch is the epoch at which the provider promoted the grant from a migration target to active.",
+							Type:        []string{"integer"},
+							Format:      "int64",
 						},
 					},
 					"conditions": {

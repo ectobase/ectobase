@@ -19,6 +19,9 @@ type InstanceClassApplyConfiguration struct {
 	// Recovery is the class's recovery, copied with its resources; nil means
 	// FenceAndRecover.
 	Recovery *InstanceRecoveryApplyConfiguration `json:"recovery,omitempty"`
+	// Migration is the class's migration, copied with its resources; nil
+	// allows Live and Offline.
+	Migration *InstanceClassMigrationApplyConfiguration `json:"migration,omitempty"`
 }
 
 // InstanceClassApplyConfiguration constructs a declarative configuration of the InstanceClass type for use with
@@ -48,5 +51,13 @@ func (b *InstanceClassApplyConfiguration) WithResources(value v1.ResourceList) *
 // If called multiple times, the Recovery field is set to the value of the last call.
 func (b *InstanceClassApplyConfiguration) WithRecovery(value *InstanceRecoveryApplyConfiguration) *InstanceClassApplyConfiguration {
 	b.Recovery = value
+	return b
+}
+
+// WithMigration sets the Migration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Migration field is set to the value of the last call.
+func (b *InstanceClassApplyConfiguration) WithMigration(value *InstanceClassMigrationApplyConfiguration) *InstanceClassApplyConfiguration {
+	b.Migration = value
 	return b
 }

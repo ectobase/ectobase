@@ -32,6 +32,18 @@ type MachineInstanceSpec struct {
 	// set only on a pool-cluster copy.
 	// +optional
 	HostRef *LocalObjectReference `json:"hostRef,omitempty"`
+	// Migration, on a live migration's source, carries the target's endpoint.
+	// +optional
+	Migration *InstanceMigration `json:"migration,omitempty"`
+	// MigrationGroup, on a live migration's target, is the source host's
+	// migration group: the host scheduler binds the target only to a host of
+	// the same group.
+	// +optional
+	MigrationGroup string `json:"migrationGroup,omitempty"`
+	// TargetHostRef is the host a migration's hint asks the instance to be
+	// bound to.
+	// +optional
+	TargetHostRef *LocalObjectReference `json:"targetHostRef,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -67,6 +79,19 @@ type MachineInstanceStatus struct {
 	// State is the observed machine state, written by its poollet.
 	// +optional
 	State InstanceState `json:"state,omitempty"`
+	// Migration is the migration its poollet reports: on a target, its
+	// endpoint; on a source, the phase of its migration to targetEndpoint.
+	// +optional
+	Migration *InstanceMigrationStatus `json:"migration,omitempty"`
+	// HostCapabilities, HostMigrationGroup and HostDraining are, on a central
+	// instance, the broker's reflection of the host the copy is bound to.
+	// +optional
+	// +listType=set
+	HostCapabilities []string `json:"hostCapabilities,omitempty"`
+	// +optional
+	HostMigrationGroup string `json:"hostMigrationGroup,omitempty"`
+	// +optional
+	HostDraining bool `json:"hostDraining,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -93,4 +118,26 @@ type MachineInstanceList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []MachineInstance `json:"items"`
+}
+
+// InstanceMigration is the migration the lifecycle controller asks of a
+// live migration's source.
+type InstanceMigration struct {
+	// TargetEndpoint is the target's endpoint the source migrates to.
+	// +optional
+	TargetEndpoint string `json:"targetEndpoint,omitempty"`
+}
+
+// InstanceMigrationStatus is a migration as an instance's poollet reports it.
+type InstanceMigrationStatus struct {
+	// Endpoint is, on a target, the endpoint PrepareMigration returned.
+	// +optional
+	Endpoint string `json:"endpoint,omitempty"`
+	// TargetEndpoint is, on a source, the endpoint its machine migrates to.
+	// +optional
+	TargetEndpoint string `json:"targetEndpoint,omitempty"`
+	// +optional
+	Phase InstanceMigrationPhase `json:"phase,omitempty"`
+	// +optional
+	Message string `json:"message,omitempty"`
 }

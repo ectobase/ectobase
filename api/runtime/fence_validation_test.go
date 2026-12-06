@@ -54,6 +54,7 @@ func TestValidateFence(t *testing.T) {
 			mutate:  func(f *Fence) { f.Spec.Epoch = 0; f.Spec.Network.UpToEpoch = 0 },
 			wantErr: "spec.epoch: Invalid value",
 		},
+		{name: "a migration", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonMigration }},
 		{
 			name:    "unknown reason",
 			mutate:  func(f *Fence) { f.Spec.Reason = "Bored" },

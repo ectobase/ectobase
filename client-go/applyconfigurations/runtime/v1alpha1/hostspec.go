@@ -16,6 +16,9 @@ import (
 type HostSpecApplyConfiguration struct {
 	// Resources are the cpu and memory the host offers, configured on its poollet.
 	Resources *v1.ResourceList `json:"resources,omitempty"`
+	// Drain, set by the operator, binds nothing new to the host and asks the
+	// instances bound to it to migrate away.
+	Drain *bool `json:"drain,omitempty"`
 }
 
 // HostSpecApplyConfiguration constructs a declarative configuration of the HostSpec type for use with
@@ -29,5 +32,13 @@ func HostSpec() *HostSpecApplyConfiguration {
 // If called multiple times, the Resources field is set to the value of the last call.
 func (b *HostSpecApplyConfiguration) WithResources(value v1.ResourceList) *HostSpecApplyConfiguration {
 	b.Resources = &value
+	return b
+}
+
+// WithDrain sets the Drain field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Drain field is set to the value of the last call.
+func (b *HostSpecApplyConfiguration) WithDrain(value bool) *HostSpecApplyConfiguration {
+	b.Drain = &value
 	return b
 }

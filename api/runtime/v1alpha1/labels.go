@@ -46,3 +46,16 @@ const PoolLeasePrefix = "pool-"
 
 // PoolLeaseName is the name of pool's Lease in central: "pool-<pool>".
 func PoolLeaseName(pool string) string { return PoolLeasePrefix + pool }
+
+// LabelLiveMigration, on a Host, is "true" when its MachineRuntime supports
+// live migration; the poollet sets it from GetInfo.
+const LabelLiveMigration = "runtime.ectobase.dev/live-migration"
+
+// LabelMigrationGroup, on a Host, carries its MachineRuntime's migration
+// group: live migration works between hosts of one group. The poollet sets
+// it from GetInfo.
+const LabelMigrationGroup = "runtime.ectobase.dev/migration-group"
+
+// HostCapabilityLiveMigration is the host capability, in a central
+// instance's status.hostCapabilities, of a host labelled live-migration=true.
+const HostCapabilityLiveMigration = "live-migration"

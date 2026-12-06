@@ -12,7 +12,7 @@ import (
 // HostStatusApplyConfiguration represents a declarative configuration of the HostStatus type for use
 // with apply.
 //
-// HostStatus is reported by the host's poollet.
+// HostStatus is reported by the host's poollet (Ready) and the hostwatch (Lost, Drained).
 type HostStatusApplyConfiguration struct {
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }

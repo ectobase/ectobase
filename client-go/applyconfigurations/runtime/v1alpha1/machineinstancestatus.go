@@ -18,8 +18,16 @@ type MachineInstanceStatusApplyConfiguration struct {
 	// Host is the host the instance runs on, written by its poollet.
 	Host *string `json:"host,omitempty"`
 	// State is the observed machine state, written by its poollet.
-	State      *runtimev1alpha1.InstanceState   `json:"state,omitempty"`
-	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
+	State *runtimev1alpha1.InstanceState `json:"state,omitempty"`
+	// Migration is the migration its poollet reports: on a target, its
+	// endpoint; on a source, the phase of its migration to targetEndpoint.
+	Migration *InstanceMigrationStatusApplyConfiguration `json:"migration,omitempty"`
+	// HostCapabilities, HostMigrationGroup and HostDraining are, on a central
+	// instance, the broker's reflection of the host the copy is bound to.
+	HostCapabilities   []string                         `json:"hostCapabilities,omitempty"`
+	HostMigrationGroup *string                          `json:"hostMigrationGroup,omitempty"`
+	HostDraining       *bool                            `json:"hostDraining,omitempty"`
+	Conditions         []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // MachineInstanceStatusApplyConfiguration constructs a declarative configuration of the MachineInstanceStatus type for use with
@@ -41,6 +49,40 @@ func (b *MachineInstanceStatusApplyConfiguration) WithHost(value string) *Machin
 // If called multiple times, the State field is set to the value of the last call.
 func (b *MachineInstanceStatusApplyConfiguration) WithState(value runtimev1alpha1.InstanceState) *MachineInstanceStatusApplyConfiguration {
 	b.State = &value
+	return b
+}
+
+// WithMigration sets the Migration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Migration field is set to the value of the last call.
+func (b *MachineInstanceStatusApplyConfiguration) WithMigration(value *InstanceMigrationStatusApplyConfiguration) *MachineInstanceStatusApplyConfiguration {
+	b.Migration = value
+	return b
+}
+
+// WithHostCapabilities adds the given value to the HostCapabilities field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the HostCapabilities field.
+func (b *MachineInstanceStatusApplyConfiguration) WithHostCapabilities(values ...string) *MachineInstanceStatusApplyConfiguration {
+	for i := range values {
+		b.HostCapabilities = append(b.HostCapabilities, values[i])
+	}
+	return b
+}
+
+// WithHostMigrationGroup sets the HostMigrationGroup field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HostMigrationGroup field is set to the value of the last call.
+func (b *MachineInstanceStatusApplyConfiguration) WithHostMigrationGroup(value string) *MachineInstanceStatusApplyConfiguration {
+	b.HostMigrationGroup = &value
+	return b
+}
+
+// WithHostDraining sets the HostDraining field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HostDraining field is set to the value of the last call.
+func (b *MachineInstanceStatusApplyConfiguration) WithHostDraining(value bool) *MachineInstanceStatusApplyConfiguration {
+	b.HostDraining = &value
 	return b
 }
 

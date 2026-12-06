@@ -18,6 +18,8 @@ const (
 	FenceReasonPoolLost FenceReason = "PoolLost"
 	// FenceReasonManual: an operator asked, by annotation.
 	FenceReasonManual FenceReason = "Manual"
+	// FenceReasonMigration: an offline migration fences the stopped source.
+	FenceReasonMigration FenceReason = "Migration"
 )
 
 // FenceEnforcerPhase is how far one enforcer got with a Fence.

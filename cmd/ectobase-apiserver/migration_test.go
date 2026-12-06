@@ -13,8 +13,10 @@ import (
 	"go.opendefense.cloud/kit/envtest"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -97,5 +99,63 @@ var _ = Describe("migration fields", func() {
 		gotVC := &storagev1alpha1.VolumeClass{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vc), gotVC)).To(Succeed())
 		Expect(gotVC.Spec.LiveMigration).To(BeTrue())
+	})
+
+	It("carries a host's drain, an instance's migration fields and a grant's live migration", func() {
+		host := &runtimev1alpha1.Host{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: "drained-"},
+			Spec: runtimev1alpha1.HostSpec{
+				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+				Drain:     true,
+			},
+		}
+		Expect(k8sClient.Create(ctx, host)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, host)
+		gotHost := &runtimev1alpha1.Host{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(host), gotHost)).To(Succeed())
+		Expect(gotHost.Spec.Drain).To(BeTrue())
+
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2"},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"},
+				Epoch:      2,
+				Role:       runtimev1alpha1.RoleMigrationTarget,
+				Class: runtimev1alpha1.InstanceClass{Name: "small",
+					Migration: &runtimev1alpha1.InstanceClassMigration{Modes: []runtimev1alpha1.MigrationMode{runtimev1alpha1.MigrationModeLive}}},
+				MigrationGroup: "rack-a",
+				TargetHostRef:  &runtimev1alpha1.LocalObjectReference{Name: "host-2"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
+		report := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			WithMigration(runtimeac.InstanceMigrationStatus().WithEndpoint("fake://web.e2")).
+			WithHostCapabilities(runtimev1alpha1.HostCapabilityLiveMigration).
+			WithHostMigrationGroup("rack-a").
+			WithHostDraining(true))
+		Expect(k8sClient.Status().Apply(ctx, report, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
+		gotInst := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), gotInst)).To(Succeed())
+		Expect(gotInst.Spec.MigrationGroup).To(Equal("rack-a"))
+		Expect(gotInst.Spec.TargetHostRef.Name).To(Equal("host-2"))
+		Expect(gotInst.Spec.Class.Migration.Modes).To(ConsistOf(runtimev1alpha1.MigrationModeLive))
+		Expect(gotInst.Status.Migration.Endpoint).To(Equal("fake://web.e2"))
+		Expect(gotInst.Status.HostCapabilities).To(ConsistOf(runtimev1alpha1.HostCapabilityLiveMigration))
+		Expect(gotInst.Status.HostMigrationGroup).To(Equal("rack-a"))
+		Expect(gotInst.Status.HostDraining).To(BeTrue())
+
+		na := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2.eth0"},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e2", Interface: "eth0",
+				Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget},
+		}
+		Expect(k8sClient.Create(ctx, na)).To(Succeed())
+		grant := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).WithStatus(runtimeac.NetworkAttachmentStatus().
+			WithLiveMigration(true).WithPromotedEpoch(2))
+		Expect(k8sClient.Status().Apply(ctx, grant, client.FieldOwner("test-provider"), client.ForceOwnership)).To(Succeed())
+		gotNA := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(na), gotNA)).To(Succeed())
+		Expect(gotNA.Status.LiveMigration).To(BeTrue())
+		Expect(gotNA.Status.PromotedEpoch).To(Equal(int64(2)))
 	})
 })

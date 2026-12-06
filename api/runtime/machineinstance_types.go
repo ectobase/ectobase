@@ -25,8 +25,17 @@ type MachineInstanceSpec struct {
 	PreviousPoolRef *LocalObjectReference
 	// HostRef is the host the host scheduler bound the instance to. It is
 	// set only on a pool-cluster copy.
-	HostRef    *LocalObjectReference
-	Interfaces []InstanceInterface
+	HostRef *LocalObjectReference
+	// Migration, on a live migration's source, carries the target's endpoint.
+	Migration *InstanceMigration
+	// MigrationGroup, on a live migration's target, is the source host's
+	// migration group: the host scheduler binds the target only to a host of
+	// the same group.
+	MigrationGroup string
+	// TargetHostRef is the host a migration's hint asks the instance to be
+	// bound to.
+	TargetHostRef *LocalObjectReference
+	Interfaces    []InstanceInterface
 	// Volumes are the machine's disks, in the Machine's order. The first
 	// entry is the boot volume.
 	Volumes []InstanceVolume
@@ -50,8 +59,37 @@ type MachineInstanceStatus struct {
 	// Host is the host the instance runs on, written by its poollet.
 	Host string
 	// State is the observed machine state, written by its poollet.
-	State      InstanceState
-	Conditions []metav1.Condition
+	State InstanceState
+	// Migration is the migration its poollet reports: on a target, its
+	// endpoint; on a source, the phase of its migration to TargetEndpoint.
+	Migration *InstanceMigrationStatus
+	// HostCapabilities, HostMigrationGroup and HostDraining are, on a central
+	// instance, the broker's reflection of the host the copy is bound to.
+	HostCapabilities   []string
+	HostMigrationGroup string
+	HostDraining       bool
+	Conditions         []metav1.Condition
+}
+
+// HostCapabilityLiveMigration is the host capability, in a central
+// instance's status.hostCapabilities, of a host labelled live-migration=true.
+const HostCapabilityLiveMigration = "live-migration"
+
+// InstanceMigration is the migration the lifecycle controller asks of a
+// live migration's source.
+type InstanceMigration struct {
+	// TargetEndpoint is the target's endpoint the source migrates to.
+	TargetEndpoint string
+}
+
+// InstanceMigrationStatus is a migration as an instance's poollet reports it.
+type InstanceMigrationStatus struct {
+	// Endpoint is, on a target, the endpoint PrepareMigration returned.
+	Endpoint string
+	// TargetEndpoint is, on a source, the endpoint its machine migrates to.
+	TargetEndpoint string
+	Phase          InstanceMigrationPhase
+	Message        string
 }
 
 // +genclient

@@ -12,6 +12,9 @@ import (
 type HostSpec struct {
 	// Resources are the cpu and memory the host offers, configured on its poollet.
 	Resources corev1.ResourceList
+	// Drain, set by the operator, binds nothing new to the host and asks the
+	// instances bound to it to migrate away.
+	Drain bool
 }
 
 // HostStatus is reported by the host's poollet.

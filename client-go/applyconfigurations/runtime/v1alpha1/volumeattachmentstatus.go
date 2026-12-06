@@ -23,6 +23,12 @@ type VolumeAttachmentStatusApplyConfiguration struct {
 	AllowedTopology []v1.LabelSelectorApplyConfiguration `json:"allowedTopology,omitempty"`
 	// Context is the protobuf-encoded ERI VolumeConnection, written once the grant is Ready.
 	Context []byte `json:"context,omitempty"`
+	// LiveMigration says the provider can hold the grant from two hosts at
+	// once (dual-hold), as a live migration needs.
+	LiveMigration *bool `json:"liveMigration,omitempty"`
+	// PromotedEpoch is the epoch at which the provider promoted the grant
+	// from a migration target to active.
+	PromotedEpoch *int64 `json:"promotedEpoch,omitempty"`
 	// Conditions holds Ready: whether the grant is published.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
@@ -61,6 +67,22 @@ func (b *VolumeAttachmentStatusApplyConfiguration) WithContext(values ...byte) *
 	for i := range values {
 		b.Context = append(b.Context, values[i])
 	}
+	return b
+}
+
+// WithLiveMigration sets the LiveMigration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the LiveMigration field is set to the value of the last call.
+func (b *VolumeAttachmentStatusApplyConfiguration) WithLiveMigration(value bool) *VolumeAttachmentStatusApplyConfiguration {
+	b.LiveMigration = &value
+	return b
+}
+
+// WithPromotedEpoch sets the PromotedEpoch field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the PromotedEpoch field is set to the value of the last call.
+func (b *VolumeAttachmentStatusApplyConfiguration) WithPromotedEpoch(value int64) *VolumeAttachmentStatusApplyConfiguration {
+	b.PromotedEpoch = &value
 	return b
 }
 

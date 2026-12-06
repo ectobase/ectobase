@@ -60,10 +60,10 @@ func validateFence(f *Fence) field.ErrorList {
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), f.Name, "must be <spec.machineRef.name>.e<spec.epoch>, "+want))
 	}
 	switch f.Spec.Reason {
-	case FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual:
+	case FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual, FenceReasonMigration:
 	default:
 		errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason,
-			[]FenceReason{FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual}))
+			[]FenceReason{FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual, FenceReasonMigration}))
 	}
 	enforcers := sets.New[string]()
 	networkEnforcers := 0

@@ -73,4 +73,32 @@ const (
 	ConditionRecoveryRequested = "RecoveryRequested"
 	// ReasonHostLost: the host the instance is bound to is lost.
 	ReasonHostLost = "HostLost"
+
+	// ReasonAwaitingMigration: a migration target's machine waits to receive
+	// its live migration.
+	ReasonAwaitingMigration = "AwaitingMigration"
+	// ReasonMigrationTarget (True): the grant is published as a live
+	// migration's target.
+	ReasonMigrationTarget = "MigrationTarget"
+
+	// ConditionMigrationRequested reports, on an instance, that its pool asks
+	// central to migrate it away from its host. The hostwatch sets it on a
+	// pool copy while the host drains; the broker reflects it to central.
+	ConditionMigrationRequested = "MigrationRequested"
+	// ReasonDrain: the host the instance is bound to drains.
+	ReasonDrain = "Drain"
+
+	// ConditionPromoted reports, on a migration target turned Active, that its
+	// poollet promoted its machine and interfaces.
+	ConditionPromoted = "Promoted"
+	// ReasonPromoted: every promote succeeded.
+	ReasonPromoted = "Promoted"
+
+	// ConditionDrained reports, on a draining Host, whether an instance is
+	// still bound to it. The hostwatch sets it while spec.drain is set.
+	ConditionDrained = "Drained"
+	// ReasonDrained: no instance is bound to the host.
+	ReasonDrained = "Drained"
+	// ReasonDraining: instances are still bound to the host.
+	ReasonDraining = "Draining"
 )

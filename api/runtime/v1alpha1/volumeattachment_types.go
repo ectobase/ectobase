@@ -32,6 +32,14 @@ type VolumeAttachmentStatus struct {
 	// Context is the protobuf-encoded ERI VolumeConnection, written once the grant is Ready.
 	// +optional
 	Context []byte `json:"context,omitempty"`
+	// LiveMigration says the provider can hold the grant from two hosts at
+	// once (dual-hold), as a live migration needs.
+	// +optional
+	LiveMigration bool `json:"liveMigration,omitempty"`
+	// PromotedEpoch is the epoch at which the provider promoted the grant
+	// from a migration target to active.
+	// +optional
+	PromotedEpoch int64 `json:"promotedEpoch,omitempty"`
 	// Conditions holds Ready: whether the grant is published.
 	// +optional
 	// +listType=map

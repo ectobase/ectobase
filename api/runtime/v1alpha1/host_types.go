@@ -12,9 +12,13 @@ import (
 type HostSpec struct {
 	// Resources are the cpu and memory the host offers, configured on its poollet.
 	Resources corev1.ResourceList `json:"resources"`
+	// Drain, set by the operator, binds nothing new to the host and asks the
+	// instances bound to it to migrate away.
+	// +optional
+	Drain bool `json:"drain,omitempty"`
 }
 
-// HostStatus is reported by the host's poollet.
+// HostStatus is reported by the host's poollet (Ready) and the hostwatch (Lost, Drained).
 type HostStatus struct {
 	// +optional
 	// +listType=map
