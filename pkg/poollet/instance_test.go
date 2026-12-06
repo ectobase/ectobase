@@ -21,6 +21,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
@@ -951,6 +952,23 @@ var _ = Describe("instance reconciler", func() {
 		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationFailed)
 		Consistently(func() int { return h.calls.count(machinev1alpha1.MachineRuntime_Migrate_FullMethodName) }).
 			WithTimeout(3*time.Second).Should(Equal(1), "a Failed migration waits for the lifecycle controller's rollback")
+	})
+
+	It("reports a refused Migrate Failed, and does not call it again once the refusal clears", func() {
+		h := newFakeHost()
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+		migrate := machinev1alpha1.MachineRuntime_Migrate_FullMethodName
+		h.calls.failWith(migrate, eristatus.Conflict("injected"))
+
+		setTargetEndpoint("web", "fake://target")
+		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationFailed)
+		refused := h.calls.count(migrate)
+		h.calls.failWith(migrate, nil)
+		Consistently(func() int { return h.calls.count(migrate) }).
+			WithTimeout(3*time.Second).Should(Equal(refused), "a Failed migration waits for the lifecycle controller's rollback")
+		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationFailed)
 	})
 
 	It("cancels a running migration once its target endpoint is withdrawn, and keeps the machine running", func() {

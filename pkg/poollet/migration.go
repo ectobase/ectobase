@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -247,7 +248,9 @@ func ended(r *runtimev1alpha1.InstanceMigrationStatus) bool {
 //     is idempotent. A migration to the endpoint is never started again, a
 //     Failed one included: a terminal phase allows a new Migrate, and a
 //     repeated one would restart it before the lifecycle controller saw it.
-//     A refusal that is not transient is reported as Failed.
+//     A refusal that is not transient is reported as Failed. Nor is Migrate
+//     called while the instance reports the migration to the endpoint ended
+//     (see reportedMigration): a refusal leaves the machine without one.
 //   - no target endpoint while the machine's migration runs: CancelMigration
 //
 // It returns the report to write: the machine's migration, or what inst
@@ -260,6 +263,13 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 	endpoint, mig := TargetEndpoint(inst), machine.GetMigration()
 	switch {
 	case endpoint != "" && mig.GetTargetEndpoint() != endpoint:
+		reported, err := r.reportedMigration(ctx, inst, endpoint)
+		if err != nil {
+			return nil, err
+		}
+		if reported != nil {
+			return reported, nil
+		}
 		resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Migrate, &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint})
 		if err != nil {
 			if Classify(err) == Transient {
@@ -279,6 +289,32 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 		return report, nil
 	}
 	return inst.Status.Migration, nil
+}
+
+// reportedMigration returns inst's migration report when it shows the
+// migration to endpoint ended (Succeeded, Failed or Cancelled), and nil
+// otherwise. A refused Migrate is reported Failed in the instance's status
+// alone, so a report the cache does not show yet is read past it: a
+// reconcile queued before the report was written must not call Migrate
+// again.
+func (r *instanceReconciler) reportedMigration(ctx context.Context, inst *runtimev1alpha1.MachineInstance, endpoint string) (*runtimev1alpha1.InstanceMigrationStatus, error) {
+	endedAt := func(m *runtimev1alpha1.InstanceMigrationStatus) bool {
+		return m != nil && m.TargetEndpoint == endpoint && (m.Phase == runtimev1alpha1.InstanceMigrationSucceeded || ended(m))
+	}
+	if endedAt(inst.Status.Migration) {
+		return inst.Status.Migration, nil
+	}
+	latest := &runtimev1alpha1.MachineInstance{}
+	if err := r.reader.Get(ctx, client.ObjectKeyFromObject(inst), latest); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading the migration report: %w", err)
+	}
+	if latest.UID == inst.UID && endedAt(latest.Status.Migration) {
+		return latest.Status.Migration, nil
+	}
+	return nil, nil
 }
 
 // NeedsPromote reports whether inst is a migration target whose role turned

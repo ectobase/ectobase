@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
@@ -314,6 +315,49 @@ func TestPromoteGoesBeforeHotUnplug(t *testing.T) {
 			}
 			if mode := got.GetMachine().GetMode(); mode != corev1alpha1.GrantMode_GRANT_MODE_ACTIVE {
 				t.Errorf("the machine is %v, want it promoted", mode)
+			}
+		})
+	}
+}
+
+// migrationReport is the last migration report the reconciler applied, and
+// whether it applied one.
+func (h *harness) migrationReport() (*runtimeac.InstanceMigrationStatusApplyConfiguration, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var report *runtimeac.InstanceMigrationStatusApplyConfiguration
+	applied := false
+	for _, obj := range h.applied {
+		if inst, ok := obj.(*runtimeac.MachineInstanceApplyConfiguration); ok && inst.Status != nil && inst.Status.Conditions == nil {
+			report, applied = inst.Status.Migration, true
+		}
+	}
+	return report, applied
+}
+
+// A refused Migrate is reported Failed in the instance's status alone: the
+// machine reports no migration to the endpoint. That report is what keeps
+// Migrate from being called again, which could start the migration after
+// the lifecycle controller saw it Failed.
+func TestEndedMigrationIsNotStartedAgain(t *testing.T) {
+	for _, phase := range []runtimev1alpha1.InstanceMigrationPhase{
+		runtimev1alpha1.InstanceMigrationFailed, runtimev1alpha1.InstanceMigrationCancelled, runtimev1alpha1.InstanceMigrationSucceeded,
+	} {
+		t.Run(string(phase), func(t *testing.T) {
+			h := newHarness(t, boundInstance(migratingTo(testEndpoint), reporting(runtimev1alpha1.InstanceMigrationStatus{
+				TargetEndpoint: testEndpoint, Phase: phase, Message: "refused",
+			})), boundGrant())
+			h.acquire(t)
+			// An earlier attempt's migration, which the machine still reports.
+			h.migrate(t, "fake://earlier", fake.MigrationFails)
+
+			h.reconcileOK(t)
+			h.reconcileOK(t)
+			if got := h.calls.count(migrateMethod); got != 0 {
+				t.Errorf("%d Migrate calls, want none", got)
+			}
+			if report, applied := h.migrationReport(); applied {
+				t.Errorf("the report %+v replaced the instance's, which the machine knows nothing of", report)
 			}
 		})
 	}
