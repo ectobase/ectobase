@@ -269,6 +269,24 @@ var _ = Describe("lifecycle controller", func() {
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 	})
 
+	It("releases what a Complete Fence covers before a deleted Machine goes", func() {
+		m := newMachine("careful")
+		grant := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), grant)).To(Succeed())
+		holdAsBroker(grant)
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) {
+			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue())
+			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+		}).Should(Succeed())
+
+		By("deleting the Machine while the Wait policy holds its fenced epoch, whose pool never releases the grant")
+		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).
+			Should(Satisfy(apierrors.IsNotFound), "the Complete Fence stands in for the dead pool's release")
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web"), &computev1alpha1.Machine{}).Should(Satisfy(apierrors.IsNotFound))
+	})
+
 	It("only reports a lost host when the policy is Manual, until the operator asks", func() {
 		m := newMachine("manual")
 		requestRecovery("web.e1")

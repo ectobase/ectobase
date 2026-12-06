@@ -23,9 +23,9 @@ func TestNextAdvance(t *testing.T) {
 	t0 := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 	const floor, ceiling = 10 * time.Second, 5 * time.Minute
 	for _, tt := range []struct {
-		name               string
-		fenced, previous   time.Duration // after t0
-		want               time.Duration // after the advance at t0
+		name             string
+		fenced, previous time.Duration // after t0
+		want             time.Duration // after the advance at t0
 	}{
 		{"Fences moments apart: the floor", 2 * time.Second, 0, floor},
 		{"the floor apart: twice that", 11 * time.Second, 0, 22 * time.Second},

@@ -22,6 +22,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
@@ -265,7 +266,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(k8sClient.Apply(ctx, hold, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
 		DeferCleanup(func() {
 			release := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID)
-			Expect(client.IgnoreNotFound(k8sClient.Apply(ctx, release, client.FieldOwner(broker.FieldManager), client.ForceOwnership))).To(Succeed())
+			Expect(applyutil.IgnoreGone(k8sClient.Apply(ctx, release, client.FieldOwner(broker.FieldManager), client.ForceOwnership))).To(Succeed())
 		})
 		return na
 	}
@@ -338,5 +339,31 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(na.DeletionTimestamp.IsZero()).To(BeTrue())
 		Expect(controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerBroker)).To(BeTrue(),
 			"a covered grant nobody deletes keeps the broker's hold")
+	})
+
+	It("holds a fenced Machine's deletion until the grants its Complete Fence covers are released", func() {
+		newInstance(nil)
+		newGrant()
+		Expect(live().Finalizers).To(BeEmpty(), "a Machine without a Fence needs no release")
+		reconcile() // creates the Fence, which waits for evpn
+		Expect(live().Finalizers).To(ConsistOf(lifecycle.FinalizerRelease), "held from before the Fence exists")
+		enforce("evpn")
+		reconcile() // completes it
+		reconcile() // advances
+		Expect(live().Status.Epoch).To(Equal(int64(2)))
+
+		By("deleting the Machine before the instance controller pruned epoch 1")
+		Expect(k8sClient.Delete(ctx, live())).To(Succeed())
+		for range 3 {
+			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+			Expect(err).NotTo(HaveOccurred())
+			if res.IsZero() {
+				break
+			}
+		}
+		err := k8sClient.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the fenced epoch's grant, which no dead pool releases, is still there: %v", err)
+		err = k8sClient.Get(ctx, key("web"), &computev1alpha1.Machine{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Machine goes once the release is done: %v", err)
 	})
 })

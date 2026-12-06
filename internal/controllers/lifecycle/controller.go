@@ -28,6 +28,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/broker"
@@ -43,10 +44,20 @@ const (
 	foreignRetry = 5 * time.Second
 )
 
+// FinalizerRelease holds a Machine that has a Fence while it is deleted,
+// until the broker's hold on every grant its Complete Fences cover is
+// released (see Reconciler.finalize): once the Machine is gone, nothing
+// stands in for a dead pool's release of them.
+const FinalizerRelease = "compute.ectobase.dev/fence-release"
+
 // errForeignFence ends a pass that found the Fence name taken by a Fence that
 // is not the one of this Machine's epoch: one of an earlier incarnation of
 // the Machine (its garbage collection pending), or one naming another epoch.
 var errForeignFence = errors.New("a Fence that is not this Machine's epoch's holds the name")
+
+// errStaleMachine ends a pass that found the Machine changed or gone since it
+// was read.
+var errStaleMachine = errors.New("the Machine changed since it was read")
 
 // Reconciler recovers Machines whose current epoch has a trigger (recovery
 // spec §5). It runs a single worker. Every step is derived from objects, so
@@ -78,11 +89,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Get(ctx, req.NamespacedName, m); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !m.DeletionTimestamp.IsZero() || m.Status.Epoch == 0 {
+	if !m.DeletionTimestamp.IsZero() {
+		return r.finalize(ctx, m)
+	}
+	if m.Status.Epoch == 0 {
 		return ctrl.Result{}, nil
 	}
-	if err := r.releaseFenced(ctx, m); err != nil {
+	fenced, _, err := r.releaseFenced(ctx, m, false)
+	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if fenced {
+		// A Fence made before the finalizer was.
+		if err := r.holdDeletion(ctx, m); errors.Is(err, errStaleMachine) {
+			return ctrl.Result{RequeueAfter: staleRetry}, nil
+		} else if err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	epoch := m.Status.Epoch
@@ -125,6 +148,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.setRecovery(ctx, m, epoch, AwaitingOperator(epoch, trigger, false))
 	}
 	if fence == nil {
+		// The Machine is held before its first Fence exists: a deletion
+		// right after the advance must still release what the Fence covers.
+		if err := r.holdDeletion(ctx, m); errors.Is(err, errStaleMachine) {
+			return ctrl.Result{RequeueAfter: staleRetry}, nil
+		} else if err != nil {
+			return ctrl.Result{}, err
+		}
 		created, err := r.createFence(ctx, m, epoch, trigger)
 		if errors.Is(err, errForeignFence) {
 			return ctrl.Result{RequeueAfter: foreignRetry}, nil
@@ -448,46 +478,133 @@ func (r *Reconciler) setRecovery(ctx context.Context, m *computev1alpha1.Machine
 // a dead pool locked are released. A grant of a fenced epoch the Fence does
 // not list (created after the Fence was derived) keeps the broker's hold
 // until its pool lets it go.
-func (r *Reconciler) releaseFenced(ctx context.Context, m *computev1alpha1.Machine) error {
+//
+// While m is being deleted (deleting), it also deletes the covered grants
+// the broker still holds that nobody deleted yet: the instance controller
+// prunes no epoch of a Machine being deleted, and the garbage collector
+// deletes them only once m is gone, when nothing would release them.
+//
+// It reports whether m has a Fence at all (fenced), and whether a covered
+// grant still holds the broker's finalizer after this pass (held).
+func (r *Reconciler) releaseFenced(ctx context.Context, m *computev1alpha1.Machine, deleting bool) (fenced, held bool, err error) {
 	fences := &runtimev1alpha1.FenceList{}
 	if err := r.List(ctx, fences, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
-		return fmt.Errorf("listing fences: %w", err)
+		return false, false, fmt.Errorf("listing fences: %w", err)
 	}
 	for i := range fences.Items {
 		f := &fences.Items[i]
-		if !Complete(f) || f.Spec.MachineRef.UID != m.UID {
+		if f.Spec.MachineRef.UID != m.UID {
 			continue
 		}
-		covered := client.MatchingLabels{
-			runtimev1alpha1.LabelMachineUID: string(m.UID),
-			runtimev1alpha1.LabelEpoch:      strconv.FormatInt(f.Spec.Epoch, 10),
+		fenced = true
+		if !Complete(f) {
+			continue
 		}
-		nets := &runtimev1alpha1.NetworkAttachmentList{}
-		if err := r.List(ctx, nets, client.InNamespace(m.Namespace), covered); err != nil {
-			return fmt.Errorf("listing network attachments: %w", err)
+		grants, err := r.coveredGrants(ctx, m, f)
+		if err != nil {
+			return fenced, held, err
 		}
-		for j := range nets.Items {
-			if !Covers(f, &nets.Items[j]) {
+		for _, g := range grants {
+			if !controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerBroker) {
 				continue
 			}
-			if err := r.dropBrokerHold(ctx, &nets.Items[j]); err != nil {
-				return err
-			}
-		}
-		vols := &runtimev1alpha1.VolumeAttachmentList{}
-		if err := r.List(ctx, vols, client.InNamespace(m.Namespace), covered); err != nil {
-			return fmt.Errorf("listing volume attachments: %w", err)
-		}
-		for j := range vols.Items {
-			if !Covers(f, &vols.Items[j]) {
+			if g.GetDeletionTimestamp().IsZero() {
+				if !deleting {
+					continue
+				}
+				uid := g.GetUID()
+				if err := r.Delete(ctx, g, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+					return fenced, held, fmt.Errorf("deleting %s of a deleted Machine: %w", g.GetName(), err)
+				}
+				// Its deletion's event brings the release.
+				held = true
 				continue
 			}
-			if err := r.dropBrokerHold(ctx, &vols.Items[j]); err != nil {
-				return err
+			if err := r.dropBrokerHold(ctx, g); err != nil {
+				return fenced, held, err
 			}
 		}
 	}
+	return fenced, held, nil
+}
+
+// coveredGrants returns m's grants of f's epoch that f covers.
+func (r *Reconciler) coveredGrants(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) ([]client.Object, error) {
+	ofEpoch := client.MatchingLabels{
+		runtimev1alpha1.LabelMachineUID: string(m.UID),
+		runtimev1alpha1.LabelEpoch:      strconv.FormatInt(f.Spec.Epoch, 10),
+	}
+	var grants []client.Object
+	nets := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.List(ctx, nets, client.InNamespace(m.Namespace), ofEpoch); err != nil {
+		return nil, fmt.Errorf("listing network attachments: %w", err)
+	}
+	for i := range nets.Items {
+		if Covers(f, &nets.Items[i]) {
+			grants = append(grants, &nets.Items[i])
+		}
+	}
+	vols := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch); err != nil {
+		return nil, fmt.Errorf("listing volume attachments: %w", err)
+	}
+	for i := range vols.Items {
+		if Covers(f, &vols.Items[i]) {
+			grants = append(grants, &vols.Items[i])
+		}
+	}
+	return grants, nil
+}
+
+// holdDeletion puts FinalizerRelease on m, unless it is there: an apply
+// under the lifecycle controller's field manager, guarded by m's UID and the
+// resourceVersion it was read at. It records on m what it wrote, so the pass
+// goes on from the Machine it read: its status write is guarded by the
+// resourceVersion this apply answered with. A Machine changed or gone since
+// it was read ends the pass with errStaleMachine.
+func (r *Reconciler) holdDeletion(ctx context.Context, m *computev1alpha1.Machine) error {
+	if controllerutil.ContainsFinalizer(m, FinalizerRelease) {
+		return nil
+	}
+	obj := computeac.Machine(m.Name, m.Namespace).
+		WithUID(m.UID).
+		WithResourceVersion(m.ResourceVersion).
+		WithFinalizers(FinalizerRelease)
+	if err := r.Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		if apierrors.IsConflict(err) || applyutil.IsGone(err) {
+			return errStaleMachine
+		}
+		return fmt.Errorf("holding the deletion of %s: %w", m.Name, err)
+	}
+	controllerutil.AddFinalizer(m, FinalizerRelease)
+	if obj.ResourceVersion != nil {
+		m.ResourceVersion = *obj.ResourceVersion
+	}
 	return nil
+}
+
+// finalize lets a Machine being deleted go once nothing its Complete Fences
+// cover still holds the broker's finalizer (see releaseFenced): it removes
+// FinalizerRelease by an apply that carries only m's UID, under the field
+// manager that put it there. A Fence that never completed covers nothing:
+// what it would have fenced is released by its pool, as without a Fence.
+func (r *Reconciler) finalize(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(m, FinalizerRelease) {
+		return ctrl.Result{}, nil
+	}
+	_, held, err := r.releaseFenced(ctx, m, true)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if held {
+		ctrl.LoggerFrom(ctx).Info("waiting for the release of the fenced grants before the Machine goes")
+		return ctrl.Result{RequeueAfter: staleRetry}, nil
+	}
+	obj := computeac.Machine(m.Name, m.Namespace).WithUID(m.UID)
+	if err := r.Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil && !applyutil.IsGone(err) {
+		return ctrl.Result{}, fmt.Errorf("letting %s go: %w", m.Name, err)
+	}
+	return ctrl.Result{}, nil
 }
 
 // dropBrokerHold drops the broker's finalizer from a grant being deleted,
