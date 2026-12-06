@@ -1,0 +1,166 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package applyutil
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+)
+
+// dropAttempts bounds the patches DropFinalizer sends for one finalizer.
+const dropAttempts = 5
+
+// ErrChanged is returned by a drop guarded by IfUnchanged when the object
+// still carries the finalizer but changed since it was read.
+var ErrChanged = errors.New("the object changed since it was read")
+
+// DropOption configures DropFinalizer.
+type DropOption func(*dropOptions)
+
+type dropOptions struct {
+	unchanged bool
+}
+
+// IfUnchanged guards the drop by the resourceVersion the object was read at
+// as well: a drop from an object changed since then returns an error
+// wrapping ErrChanged, and is not retried. On success the object records
+// the resourceVersion the patch answered with.
+func IfUnchanged() DropOption {
+	return func(o *dropOptions) { o.unchanged = true }
+}
+
+// DropFinalizer removes finalizer from obj, and nothing else: a JSON patch
+// that tests obj's UID and the entry at the index it removes. obj must be a
+// typed object with its UID set.
+//
+// Finalizers are put on by server-side apply, but never dropped by one. An
+// apply that removes the last metadata.finalizers item its manager owns,
+// when no other manager owns any, removes the whole list, the entries
+// nobody owns with it: the apiserver adds foregroundDeletion and orphan on
+// delete under no manager, so such an apply would let a foreground deletion
+// end before its dependents are gone, or have an orphaning deletion delete
+// them. Removing the item also removes it from every manager's managed
+// fields, so a later apply by the manager that owned it puts it on again.
+//
+// A patch whose test fails (422) or that conflicts makes it read obj again
+// from reader, which should read past any cache, and retry at the entry's
+// new index, up to a bound. An object gone, re-created under its name with
+// another UID, or without the finalizer is done: it returns nil. The entry
+// is removed whoever owns it, so it also drops a finalizer on behalf of
+// another party.
+//
+// On success obj no longer lists the finalizer.
+func DropFinalizer(ctx context.Context, c client.Client, reader client.Reader, obj client.Object, finalizer string, opts ...DropOption) error {
+	var o dropOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if reader == nil {
+		reader = c
+	}
+	if obj.GetUID() == "" {
+		return fmt.Errorf("dropping the finalizer %s of %s: the object has no UID", finalizer, obj.GetName())
+	}
+	cur := obj
+	var last error
+	for attempt := range dropAttempts {
+		if attempt > 0 {
+			fresh, err := reread(ctx, reader, obj)
+			if err != nil {
+				return fmt.Errorf("dropping the finalizer %s of %s: %w", finalizer, obj.GetName(), err)
+			}
+			if fresh == nil || !controllerutil.ContainsFinalizer(fresh, finalizer) {
+				controllerutil.RemoveFinalizer(obj, finalizer)
+				return nil
+			}
+			if o.unchanged {
+				return fmt.Errorf("dropping the finalizer %s of %s: %w: %w", finalizer, obj.GetName(), ErrChanged, last)
+			}
+			cur = fresh
+		}
+		i := slices.Index(cur.GetFinalizers(), finalizer)
+		if i < 0 {
+			return nil
+		}
+		rv := ""
+		if o.unchanged {
+			rv = cur.GetResourceVersion()
+		}
+		patch, err := dropPatch(cur.GetUID(), rv, i, finalizer)
+		if err != nil {
+			return err
+		}
+		target := newLike(obj)
+		err = c.Patch(ctx, target, client.RawPatch(types.JSONPatchType, patch))
+		switch {
+		case err == nil:
+			controllerutil.RemoveFinalizer(obj, finalizer)
+			if o.unchanged {
+				obj.SetResourceVersion(target.GetResourceVersion())
+			}
+			return nil
+		case apierrors.IsNotFound(err):
+			return nil
+		case apierrors.IsInvalid(err) || apierrors.IsConflict(err):
+			last = err
+		default:
+			return fmt.Errorf("dropping the finalizer %s of %s: %w", finalizer, obj.GetName(), err)
+		}
+	}
+	return fmt.Errorf("dropping the finalizer %s of %s: %d attempts: %w", finalizer, obj.GetName(), dropAttempts, last)
+}
+
+// dropPatch is the JSON patch that removes finalizer at index i of an
+// object of the given UID, and, when rv is set, at that resourceVersion.
+func dropPatch(uid types.UID, rv string, i int, finalizer string) ([]byte, error) {
+	type op struct {
+		Op    string `json:"op"`
+		Path  string `json:"path"`
+		Value any    `json:"value,omitempty"`
+	}
+	entry := fmt.Sprintf("/metadata/finalizers/%d", i)
+	ops := []op{{Op: "test", Path: "/metadata/uid", Value: uid}}
+	if rv != "" {
+		ops = append(ops, op{Op: "test", Path: "/metadata/resourceVersion", Value: rv})
+	}
+	ops = append(ops,
+		op{Op: "test", Path: entry, Value: finalizer},
+		op{Op: "remove", Path: entry})
+	return json.Marshal(ops)
+}
+
+// reread reads obj's object again from reader: nil when it is gone or
+// re-created under its name with another UID.
+func reread(ctx context.Context, reader client.Reader, obj client.Object) (client.Object, error) {
+	fresh := newLike(obj)
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(obj), fresh); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if fresh.GetUID() != obj.GetUID() {
+		return nil, nil
+	}
+	return fresh, nil
+}
+
+// newLike returns an empty object of obj's type and name: a read or a
+// patch decodes into it with nothing of obj's left over.
+func newLike(obj client.Object) client.Object {
+	o := reflect.New(reflect.TypeOf(obj).Elem()).Interface().(client.Object)
+	o.GetObjectKind().SetGroupVersionKind(obj.GetObjectKind().GroupVersionKind())
+	o.SetNamespace(obj.GetNamespace())
+	o.SetName(obj.GetName())
+	return o
+}
