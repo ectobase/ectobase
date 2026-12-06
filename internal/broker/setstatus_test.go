@@ -6,6 +6,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -75,5 +76,46 @@ func TestSetStatusKeepsAReflectionTheCacheDoesNotShowYet(t *testing.T) {
 	}
 	if ready.Status != metav1.ConditionTrue || ready.ObservedGeneration != 2 {
 		t.Fatalf("Ready = %s at generation %d, want central's reflection (True at 2)", ready.Status, ready.ObservedGeneration)
+	}
+}
+
+// TestSetStatusOfACopyWhoseHostIsGone: a copy bound to a Host the pool
+// cluster no longer has keeps central's last reflection of the host's
+// capability and group, but no longer shows it draining: a Host that is gone
+// drains nothing, and its instances are recovered, not migrated away.
+func TestSetStatusOfACopyWhoseHostIsGone(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
+	central.Status.HostCapabilities = []string{runtimev1alpha1.HostCapabilityLiveMigration}
+	central.Status.HostMigrationGroup, central.Status.HostDraining = "g1", true
+	copied.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: "host-1"}
+
+	var applied []*runtimeac.MachineInstanceApplyConfiguration
+	centralClient := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(central.DeepCopy()).
+		WithStatusSubresource(&runtimev1alpha1.MachineInstance{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
+				applied = append(applied, obj.(*runtimeac.MachineInstanceApplyConfiguration))
+				return nil
+			},
+		}).Build()
+	poolClient := crfake.NewClientBuilder().WithScheme(scheme).Build()
+	r := &Reconciler{Central: centralClient, CentralReader: centralClient, Pool: poolClient}
+
+	if err := r.setStatus(context.Background(), central, copied); err != nil {
+		t.Fatal(err)
+	}
+	if len(applied) != 1 {
+		t.Fatalf("%d status applies, want one clearing the drain", len(applied))
+	}
+	s := applied[0].Status
+	if s.HostDraining != nil {
+		t.Error("a Host that is gone is still shown draining")
+	}
+	if !slices.Equal(s.HostCapabilities, central.Status.HostCapabilities) || s.HostMigrationGroup == nil || *s.HostMigrationGroup != "g1" {
+		t.Errorf("host facts %v %v, want the last reflection of the capability and group kept", s.HostCapabilities, s.HostMigrationGroup)
 	}
 }

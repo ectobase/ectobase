@@ -533,7 +533,7 @@ func (r *Reconciler) setStatus(ctx context.Context, inst, copied *runtimev1alpha
 }
 
 func (r *Reconciler) applyStatus(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance) error {
-	facts, err := r.hostFacts(ctx, copied)
+	facts, err := r.hostFacts(ctx, inst, copied)
 	if err != nil {
 		return err
 	}
@@ -545,16 +545,22 @@ func (r *Reconciler) applyStatus(ctx context.Context, inst, copied *runtimev1alp
 }
 
 // hostFacts returns the facts of the Host the copy copied is bound to, from
-// the pool cluster's cache, or nil, keeping central's last reflection, while
-// the copy is unknown or unbound or its Host is not found.
-func (r *Reconciler) hostFacts(ctx context.Context, copied *runtimev1alpha1.MachineInstance) (*HostFacts, error) {
+// the pool cluster's cache, or nil, keeping central's last reflection on
+// inst, while the copy is unknown or unbound.
+//
+// A Host that is not found keeps inst's last reflection of its capability
+// and group, and drains no more. Decision: a Host that is gone drains
+// nothing; its instances are a matter for recovery, not for a drain's
+// migration, which needs the source host, so central must not count them as
+// a drain still to do.
+func (r *Reconciler) hostFacts(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance) (*HostFacts, error) {
 	if copied == nil || copied.Spec.HostRef == nil {
 		return nil, nil
 	}
 	h := &runtimev1alpha1.Host{}
 	if err := r.Pool.Get(ctx, client.ObjectKey{Name: copied.Spec.HostRef.Name}, h); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, nil
+			return &HostFacts{Capabilities: inst.Status.HostCapabilities, MigrationGroup: inst.Status.HostMigrationGroup}, nil
 		}
 		return nil, fmt.Errorf("reading host %s: %w", copied.Spec.HostRef.Name, err)
 	}
