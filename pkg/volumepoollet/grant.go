@@ -28,7 +28,10 @@ import (
 // of the Volumes placed on its pool.
 type grantReconciler struct {
 	client.Client
-	pool string
+	// reader reads past the cache: dropping the finalizer re-reads a grant
+	// the patch found changed (see setFinalizer).
+	reader client.Reader
+	pool   string
 	// reachableFrom is the grants' allowed topology.
 	reachableFrom metav1.LabelSelector
 	resync        time.Duration
@@ -104,7 +107,7 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// The finalizer keeps the grant until it is unpublished: it must be on
 	// before the first Publish, so a grant that is gone stops here with
 	// nothing published.
-	if err := setFinalizer(ctx, r.Client, va, true); err != nil {
+	if err := setFinalizer(ctx, r.Client, r.reader, va, true); err != nil {
 		return ctrl.Result{}, err
 	}
 	pub, err := PublishRequest(va)
@@ -169,7 +172,7 @@ func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.Volum
 			return fmt.Errorf("unpublishing: %w", err)
 		}
 	}
-	return setFinalizer(ctx, r.Client, va, false)
+	return setFinalizer(ctx, r.Client, r.reader, va, false)
 }
 
 // setStatus applies the status the volumepoollet owns on va (see

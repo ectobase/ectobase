@@ -88,27 +88,40 @@ func eriCall[Req, Resp any](ctx context.Context, timeout time.Duration, call fun
 }
 
 // setFinalizer adds (want) or drops the volumepoollet's finalizer on a Volume
-// or a VolumeAttachment, by a server-side apply guarded by the object's UID
-// and resourceVersion. The finalizer is the only metadata field the
-// volumepoollet applies on them, so dropping it is applying none. Dropping
-// the last finalizer of an object being deleted completes its deletion.
+// or a VolumeAttachment, guarded by the object's UID and resourceVersion.
+// It is added by a server-side apply: the finalizer is the only metadata
+// field the volumepoollet applies on them. It is dropped by
+// applyutil.DropFinalizer with IfUnchanged, which removes that entry alone:
+// an apply of no finalizer would also remove the foregroundDeletion or
+// orphan finalizer of the object's deletion. reader reads past the cache,
+// to tell a drop from an object gone or already let go from one changed.
+// Dropping the last finalizer of an object being deleted completes its
+// deletion.
 //
 // Adding it to an object that is gone or changed since obj was read returns
 // an error wrapping errStale, so the caller creates or publishes nothing.
-// Dropping it from one that is gone is done; from one that changed, it
-// returns an error wrapping errStale too, and the next pass drops it.
+// Dropping it from one that is gone, or no longer has it, is done; from one
+// that changed, it returns an error wrapping errStale too, and the next pass
+// drops it.
 //
-// On success obj records the finalizer, and the resourceVersion the apply
+// On success obj records the finalizer, and the resourceVersion the write
 // answered with: the guard held, so obj is still current, and it guards the
-// next apply of the same pass.
-func setFinalizer(ctx context.Context, c client.Client, obj client.Object, want bool) error {
+// next write of the same pass.
+func setFinalizer(ctx context.Context, c client.Client, reader client.Reader, obj client.Object, want bool) error {
 	if controllerutil.ContainsFinalizer(obj, storagev1alpha1.FinalizerVolumePoollet) == want {
 		return nil
 	}
-	var finalizers []string
-	if want {
-		finalizers = []string{storagev1alpha1.FinalizerVolumePoollet}
+	if !want {
+		err := applyutil.DropFinalizer(ctx, c, reader, obj, storagev1alpha1.FinalizerVolumePoollet, applyutil.IfUnchanged())
+		switch {
+		case errors.Is(err, applyutil.ErrChanged):
+			return fmt.Errorf("dropping the finalizer of %s: %w: %w", obj.GetName(), errStale, err)
+		case err != nil:
+			return fmt.Errorf("dropping the finalizer of %s: %w", obj.GetName(), err)
+		}
+		return nil
 	}
+	finalizers := []string{storagev1alpha1.FinalizerVolumePoollet}
 	var (
 		apply runtime.ApplyConfiguration
 		// rv is the resourceVersion the apply answers with.
@@ -131,21 +144,13 @@ func setFinalizer(ctx context.Context, c client.Client, obj client.Object, want 
 		return fmt.Errorf("the volumepoollet puts no finalizer on %T", obj)
 	}
 	if err := c.Apply(ctx, apply, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		switch {
-		case !want && applyutil.IsGone(err):
-			return nil
-		case applyutil.IsGone(err) || isStale(err):
+		if applyutil.IsGone(err) || isStale(err) {
 			return fmt.Errorf("applying the finalizer of %s: %w: %w", obj.GetName(), errStale, err)
-		default:
-			return fmt.Errorf("applying the finalizer of %s: %w", obj.GetName(), err)
 		}
+		return fmt.Errorf("applying the finalizer of %s: %w", obj.GetName(), err)
 	}
 	recordResourceVersion(obj, rv())
-	if want {
-		controllerutil.AddFinalizer(obj, storagev1alpha1.FinalizerVolumePoollet)
-	} else {
-		controllerutil.RemoveFinalizer(obj, storagev1alpha1.FinalizerVolumePoollet)
-	}
+	controllerutil.AddFinalizer(obj, storagev1alpha1.FinalizerVolumePoollet)
 	return nil
 }
 

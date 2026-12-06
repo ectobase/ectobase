@@ -86,6 +86,7 @@ func New(opts Options) (*VolumePoollet, error) {
 	}
 	if err := (&grantReconciler{
 		Client:        mgr.GetClient(),
+		reader:        mgr.GetAPIReader(),
 		pool:          opts.Pool,
 		reachableFrom: *opts.ReachableFrom,
 		resync:        opts.ResyncInterval,

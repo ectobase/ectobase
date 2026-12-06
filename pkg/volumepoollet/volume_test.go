@@ -276,6 +276,31 @@ var _ = Describe("volume reconciler", func() {
 		Expect(fresh.Status.Phase).To(BeEmpty())
 	})
 
+	It("drops only its own finalizer from a Volume deleted in the foreground", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+		expectAvailable(vol, "10Gi")
+
+		Expect(central.Delete(ctx, vol, client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
+		DeferCleanup(func() {
+			// No garbage collector runs here to remove foregroundDeletion.
+			got := &storagev1alpha1.Volume{}
+			if err := central.Get(ctx, client.ObjectKeyFromObject(vol), got); err == nil {
+				patch := client.MergeFrom(got.DeepCopy())
+				got.Finalizers = nil
+				Expect(client.IgnoreNotFound(central.Patch(ctx, got, patch))).To(Succeed())
+			}
+		})
+		Eventually(func(g Gomega) {
+			got := &storagev1alpha1.Volume{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), got)).To(Succeed(), "the foreground deletion ended before the garbage collector ran")
+			g.Expect(got.Finalizers).To(ConsistOf(metav1.FinalizerDeleteDependents))
+		}).Should(Succeed())
+		Expect(b.volumes.VolumeIDs()).To(BeEmpty())
+	})
+
 	It("deletes a Volume on its backend only once no attachment of it is left", func() {
 		b := newBackend()
 		ns := newNamespace()

@@ -5,6 +5,7 @@ package volumepoollet
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -98,7 +100,9 @@ func (c *countingConn) count(method string) int {
 
 // harness is the volumepoollet's reconcilers on a fake client and a fake
 // backend. Applies never reach the fake client: they are recorded, and
-// applyErr decides each apply's answer.
+// applyErr decides each apply's answer. A finalizer drop (a JSON patch, see
+// applyutil.DropFinalizer) is taken as an apply of no finalizer to its
+// object, and is answered and recorded as one.
 type harness struct {
 	volumes *volumeReconciler
 	grants  *grantReconciler
@@ -144,6 +148,19 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 			SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
 				return apply(obj)
 			},
+			Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, patch client.Patch, _ ...client.PatchOption) error {
+				if patch.Type() != types.JSONPatchType {
+					return fmt.Errorf("unexpected %s patch of %s", patch.Type(), obj.GetName())
+				}
+				switch o := obj.(type) {
+				case *storagev1alpha1.Volume:
+					return apply(storageac.Volume(o.Name, o.Namespace))
+				case *runtimev1alpha1.VolumeAttachment:
+					return apply(runtimeac.VolumeAttachment(o.Name, o.Namespace))
+				default:
+					return fmt.Errorf("unexpected patch of %T", obj)
+				}
+			},
 		}).Build()
 	eps := &endpoints{}
 	eps.set(true)
@@ -154,7 +171,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		eps: eps, volumes: backend,
 	}
 	h.grants = &grantReconciler{
-		Client: c, pool: testPool, reachableFrom: metav1.LabelSelector{}, resync: DefaultResyncInterval,
+		Client: c, reader: c, pool: testPool, reachableFrom: metav1.LabelSelector{}, resync: DefaultResyncInterval,
 		callTimeout: DefaultCallTimeout, eps: eps, volumes: backend,
 	}
 	return h

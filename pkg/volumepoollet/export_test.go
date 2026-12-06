@@ -29,7 +29,7 @@ func NewGrantReconciler(c client.Client, pool string, conn grpc.ClientConnInterf
 	eps := &endpoints{}
 	eps.set(true)
 	return &grantReconciler{
-		Client: c, pool: pool, resync: DefaultResyncInterval, callTimeout: DefaultCallTimeout,
+		Client: c, reader: c, pool: pool, resync: DefaultResyncInterval, callTimeout: DefaultCallTimeout,
 		eps: eps, volumes: volumeruntimev1alpha1.NewVolumeRuntimeClient(conn),
 	}
 }

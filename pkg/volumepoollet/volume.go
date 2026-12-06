@@ -68,7 +68,7 @@ func (r *volumeReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if HeldVolume(vol) {
 		return ctrl.Result{}, nil
 	}
-	if err := setFinalizer(ctx, r.Client, vol, true); err != nil {
+	if err := setFinalizer(ctx, r.Client, r.reader, vol, true); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -242,7 +242,7 @@ func (r *volumeReconciler) delete(ctx context.Context, vol *storagev1alpha1.Volu
 		}
 		return ctrl.Result{}, fmt.Errorf("deleting volume: %w", err)
 	}
-	return ctrl.Result{}, setFinalizer(ctx, r.Client, vol, false)
+	return ctrl.Result{}, setFinalizer(ctx, r.Client, r.reader, vol, false)
 }
 
 // setStatus applies the status the volumepoollet owns (see VolumeStatus),
