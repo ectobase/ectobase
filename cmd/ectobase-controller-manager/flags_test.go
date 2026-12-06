@@ -28,21 +28,29 @@ func TestParseFlags(t *testing.T) {
 	if c.metricsAddr != ":8080" || c.probeAddr != ":8081" {
 		t.Errorf("defaults: metrics %q, probes %q", c.metricsAddr, c.probeAddr)
 	}
+	if c.advanceBackoff != lifecycle.DefaultAdvanceBackoff || c.maxAdvanceBackoff != lifecycle.DefaultMaxAdvanceBackoff {
+		t.Errorf("defaults: advance backoff %v up to %v", c.advanceBackoff, c.maxAdvanceBackoff)
+	}
 
-	c, err = parseFlags([]string{"--leader-elect=false", "--pool-grace=30s", "--pool-lease-namespace=leases", "--leader-election-namespace=kube-system"})
+	c, err = parseFlags([]string{"--leader-elect=false", "--pool-grace=30s", "--pool-lease-namespace=leases", "--leader-election-namespace=kube-system",
+		"--advance-backoff=2s", "--max-advance-backoff=1m"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.leaderElect || c.poolGrace != 30*time.Second || c.poolLeaseNamespace != "leases" || c.leaderElectionNamespace != "kube-system" {
+	if c.leaderElect || c.poolGrace != 30*time.Second || c.poolLeaseNamespace != "leases" || c.leaderElectionNamespace != "kube-system" ||
+		c.advanceBackoff != 2*time.Second || c.maxAdvanceBackoff != time.Minute {
 		t.Errorf("set: %+v", c)
 	}
 }
 
 func TestParseFlagsRejects(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no pool grace":           {"--pool-grace=0s"},
-		"no pool lease namespace": {"--pool-lease-namespace="},
-		"unknown flag":            {"--bogus"},
+		"no pool grace":            {"--pool-grace=0s"},
+		"no pool lease namespace":  {"--pool-lease-namespace="},
+		"no advance backoff":       {"--advance-backoff=0s"},
+		"negative advance backoff": {"--advance-backoff=-1s"},
+		"max below the backoff":    {"--advance-backoff=1m", "--max-advance-backoff=30s"},
+		"unknown flag":             {"--bogus"},
 	} {
 		if _, err := parseFlags(args); err == nil {
 			t.Errorf("%s: parseFlags accepted %v", name, args)

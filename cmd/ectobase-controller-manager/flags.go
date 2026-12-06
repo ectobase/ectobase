@@ -23,6 +23,8 @@ type config struct {
 	leaderElectionNamespace string
 	poolGrace               time.Duration
 	poolLeaseNamespace      string
+	advanceBackoff          time.Duration
+	maxAdvanceBackoff       time.Duration
 	zap                     zap.Options
 }
 
@@ -39,6 +41,8 @@ func parseFlags(args []string) (*config, error) {
 	fs.StringVar(&c.leaderElectionNamespace, "leader-election-namespace", "", "Namespace for the leader-election lease; required when running outside a cluster with --leader-elect.")
 	fs.DurationVar(&c.poolGrace, "pool-grace", lifecycle.DefaultPoolGrace, "How long a pool's Lease must stay expired before the pool is Lost.")
 	fs.StringVar(&c.poolLeaseNamespace, "pool-lease-namespace", runtimev1alpha1.DefaultPoolLeaseNamespace, "Namespace of the pools' Leases, which brokers renew.")
+	fs.DurationVar(&c.advanceBackoff, "advance-backoff", lifecycle.DefaultAdvanceBackoff, "Shortest time between two automatic advances of one Machine whose new epochs keep getting lost.")
+	fs.DurationVar(&c.maxAdvanceBackoff, "max-advance-backoff", lifecycle.DefaultMaxAdvanceBackoff, "Longest time between two automatic advances of one Machine.")
 	c.zap.BindFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -48,6 +52,10 @@ func parseFlags(args []string) (*config, error) {
 		return nil, errors.New("--pool-grace must be positive")
 	case c.poolLeaseNamespace == "":
 		return nil, errors.New("--pool-lease-namespace must not be empty")
+	case c.advanceBackoff <= 0:
+		return nil, errors.New("--advance-backoff must be positive")
+	case c.maxAdvanceBackoff < c.advanceBackoff:
+		return nil, errors.New("--max-advance-backoff must be at least --advance-backoff")
 	}
 	return c, nil
 }

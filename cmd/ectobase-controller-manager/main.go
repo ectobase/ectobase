@@ -78,7 +78,11 @@ func main() {
 		log.Error(err, "setting up volume scheduler")
 		os.Exit(1)
 	}
-	if err := (&lifecycle.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&lifecycle.Reconciler{
+		Client:            mgr.GetClient(),
+		AdvanceBackoff:    c.advanceBackoff,
+		MaxAdvanceBackoff: c.maxAdvanceBackoff,
+	}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up the lifecycle controller")
 		os.Exit(1)
 	}
