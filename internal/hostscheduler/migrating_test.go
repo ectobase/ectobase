@@ -117,13 +117,18 @@ var _ = Describe("host scheduler and migration", func() {
 		Eventually(hostOf).WithArguments("web.e2").Should(Equal(same))
 	})
 
-	It("binds an instance to the host its migration asks for, and to no other", func() {
-		newHost("a", nil, false)
+	It("prefers the host an offline migration's hint names, and binds elsewhere when the hint names no host", func() {
+		a := newHost("a", nil, false)
 		b := newHost("b", nil, false)
 		newCopy(1, runtimev1alpha1.RoleActive, "", func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: b}
 		})
-		Eventually(hostOf).WithArguments("web.e1").Should(Equal(b))
+		Eventually(hostOf).WithArguments("web.e1").Should(Equal(b), "preferred over a, which bin-packing would pick")
+
+		newCopy(2, runtimev1alpha1.RoleActive, "", func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "nowhere"}
+		})
+		Eventually(hostOf).WithArguments("web.e2").Should(Equal(a), "a hint naming no host strands nothing")
 	})
 
 	It("binds nothing new to a draining host", func() {

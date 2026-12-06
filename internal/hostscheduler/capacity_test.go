@@ -410,9 +410,47 @@ func TestEligible(t *testing.T) {
 	if got := Eligible(hosts, &target, nil); len(got) != 0 {
 		t.Errorf("a target without a group fits nowhere: %v", hostNames(got))
 	}
-	pinned := active
-	pinned.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "h-g2"}
-	if got := hostNames(Eligible(hosts, &pinned, nil)); !reflect.DeepEqual(got, []string{"h-g2"}) {
-		t.Errorf("a host hint is a requirement: %v", got)
+	pinned := target
+	pinned.Spec.MigrationGroup = "g1"
+	pinned.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "h-src"}
+	if got := Eligible(hosts, &pinned, nil); len(got) != 1 || got[0].Name != "h-src" {
+		t.Errorf("a live target's host hint is a requirement: %v", hostNames(got))
+	}
+	pinned.Spec.TargetHostRef.Name = "h-g2"
+	if got := Eligible(hosts, &pinned, nil); len(got) != 0 {
+		t.Errorf("a live target's host hint is a requirement, its group too: %v", hostNames(got))
+	}
+	preferring := active
+	preferring.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "h-g2"}
+	if got := hostNames(Eligible(hosts, &preferring, sets.New("h-src"))); !reflect.DeepEqual(got, []string{"h-g1", "h-g2", "h-nolive", "h-nogroup"}) {
+		t.Errorf("an Active instance's host hint is a preference, which leaves every host eligible: %v", got)
+	}
+}
+
+// TestPlace pins that an offline migration's host hint is a preference: a
+// hint naming a full host, or none of the pool's, never strands the new
+// epoch, whose source is stopped and fenced.
+func TestPlace(t *testing.T) {
+	host := func(name, cpu string) HostInfo {
+		return HostInfo{Name: name, Capacity: res(cpu, "8Gi"), Used: corev1.ResourceList{}}
+	}
+	hosts := []HostInfo{host("a", "4"), host("b", "4"), host("full", "0")}
+	inst := instance("web.e2", "small", res("1", "1Gi"), "")
+	if got, ok := Place(hosts, &inst, nil); !ok || got != "a" {
+		t.Errorf("no hint: %q, %v", got, ok)
+	}
+	inst.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "b"}
+	if got, ok := Place(hosts, &inst, nil); !ok || got != "b" {
+		t.Errorf("the hint is preferred: %q, %v", got, ok)
+	}
+	for _, name := range []string{"full", "nowhere"} {
+		inst.Spec.TargetHostRef.Name = name
+		if got, ok := Place(hosts, &inst, nil); !ok || got != "a" {
+			t.Errorf("a hint to %s: %q, %v; want another host", name, got, ok)
+		}
+	}
+	inst.Spec.Role, inst.Spec.MigrationGroup = runtimev1alpha1.RoleMigrationTarget, "g1"
+	if got, ok := Place(hosts, &inst, nil); ok {
+		t.Errorf("a live target keeps its hint a requirement: %q", got)
 	}
 }

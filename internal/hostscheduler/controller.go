@@ -95,7 +95,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	host, ok := Choose(Eligible(hosts, inst, SiblingHosts(inst, instances)), inst.Spec.Class.Resources)
+	host, ok := Place(hosts, inst, SiblingHosts(inst, instances))
 	if !ok {
 		// Host changes, a Lease going live, and instance deletions on the pool
 		// re-enqueue its bindable unbound instances.

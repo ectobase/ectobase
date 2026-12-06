@@ -265,21 +265,45 @@ func SiblingHosts(inst *runtimev1alpha1.MachineInstance, instances []runtimev1al
 }
 
 // Eligible returns the hosts among hosts inst may be bound to (migration
-// spec §3.2): none of its siblings' hosts; only the host its targetHostRef
-// names, if it names one; and, for a MigrationTarget, only a host that can
-// receive a live migration from its source's group (see MigrationCompatible).
+// spec §3.2): none of its siblings' hosts; and, for a MigrationTarget, only a
+// host that can receive a live migration from its source's group (see
+// MigrationCompatible), and only the host its targetHostRef names, if it
+// names one. An Active instance's targetHostRef (an offline migration's
+// hint) is a preference, which Place honours.
 func Eligible(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance, siblings sets.Set[string]) []HostInfo {
+	target := inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget
 	var out []HostInfo
 	for _, h := range hosts {
 		switch {
 		case siblings.Has(h.Name):
-		case inst.Spec.TargetHostRef != nil && inst.Spec.TargetHostRef.Name != h.Name:
-		case inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget && !MigrationCompatible(h, inst.Spec.MigrationGroup):
+		case target && inst.Spec.TargetHostRef != nil && inst.Spec.TargetHostRef.Name != h.Name:
+		case target && !MigrationCompatible(h, inst.Spec.MigrationGroup):
 		default:
 			out = append(out, h)
 		}
 	}
 	return out
+}
+
+// Place returns the host to bind inst to among hosts, given its siblings'
+// hosts (see Eligible, Choose), and false if there is none. A live target's
+// host hint is a requirement: an attempt that finds no target rolls back. An
+// Active instance's hint is a preference: the hint host if it is eligible
+// and has room, else any. That instance is an offline migration's new epoch,
+// whose source is stopped and fenced: a hint naming a full or missing host
+// must not strand it.
+func Place(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance, siblings sets.Set[string]) (string, bool) {
+	eligible := Eligible(hosts, inst, siblings)
+	if ref := inst.Spec.TargetHostRef; ref != nil && inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget {
+		for _, h := range eligible {
+			if h.Name == ref.Name {
+				if name, ok := Choose([]HostInfo{h}, inst.Spec.Class.Resources); ok {
+					return name, true
+				}
+			}
+		}
+	}
+	return Choose(eligible, inst.Spec.Class.Resources)
 }
 
 // MigrationCompatible reports whether h can receive a live migration from a
@@ -295,7 +319,7 @@ func NoFitMessage(inst *runtimev1alpha1.MachineInstance, pool string) string {
 	if inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
 		msg += fmt.Sprintf(" among the live-migration hosts of migration group %q", inst.Spec.MigrationGroup)
 	}
-	if ref := inst.Spec.TargetHostRef; ref != nil {
+	if ref := inst.Spec.TargetHostRef; ref != nil && inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
 		msg += fmt.Sprintf(" on host %s, which the migration asks for", ref.Name)
 	}
 	return msg
