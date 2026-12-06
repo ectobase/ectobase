@@ -19,6 +19,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
 )
 
 // MigrationFieldManager is the field manager under which the poollet writes
@@ -242,4 +243,64 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 		return report, nil
 	}
 	return inst.Status.Migration, nil
+}
+
+// NeedsPromote reports whether inst is a migration target whose role turned
+// Active and that its poollet has not promoted yet: it reported a migration
+// endpoint, which only a target does, and Promoted is not True. Its machine
+// and interfaces are held in MIGRATION_TARGET mode until promoted: an
+// ACTIVE re-acquire of them would conflict.
+func NeedsPromote(inst *runtimev1alpha1.MachineInstance) bool {
+	return inst.Spec.Role == runtimev1alpha1.RoleActive && inst.Status.Migration != nil &&
+		inst.Status.Migration.Endpoint != "" && !Promoted(inst)
+}
+
+// promote finalizes, on the target host, the migration inst received
+// (migration spec §4.4): NetworkNode.Promote for every interface, then
+// MachineRuntime.Promote, all idempotent, then the Promoted condition. The
+// interfaces go first: a pass that stops between finds the machine still a
+// target, and promotes both again.
+//
+// The finalizer of every grant copy goes on before the first call, as in
+// realize: a copy that is gone stops the pass with errGone. The target's
+// realize put them on already, so this is a no-op but for a copy replaced
+// since.
+func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) error {
+	ref, err := MachineRef(inst)
+	if err != nil {
+		return err
+	}
+	if len(inst.Spec.Interfaces) > 0 && r.network == nil {
+		return fmt.Errorf("%w: the instance has interfaces, and this host has no NetworkNode endpoint", ErrInvalid)
+	}
+	reqs := make([]*networknodev1alpha1.PromoteRequest, 0, len(inst.Spec.Interfaces))
+	for _, iface := range inst.Spec.Interfaces {
+		req, err := PromoteInterfaceRequest(inst, iface.Name, nets[iface.AttachmentName])
+		if err != nil {
+			return err
+		}
+		reqs = append(reqs, req)
+	}
+	for _, iface := range inst.Spec.Interfaces {
+		if err := r.setFinalizer(ctx, nets[iface.AttachmentName], true); err != nil {
+			return err
+		}
+	}
+	for _, vol := range inst.Spec.Volumes {
+		if vol.AttachmentName == "" {
+			continue
+		}
+		if err := r.setFinalizer(ctx, vols[vol.AttachmentName], true); err != nil {
+			return err
+		}
+	}
+	for i, iface := range inst.Spec.Interfaces {
+		if _, err := eriCall(ctx, r, endpointNetworkNode, r.network.Promote, reqs[i]); err != nil {
+			return fmt.Errorf("promoting interface %s: %w", iface.Name, err)
+		}
+	}
+	if _, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Promote, &machinev1alpha1.PromoteRequest{Ref: ref}); err != nil {
+		return fmt.Errorf("promoting the machine: %w", err)
+	}
+	return r.setMigration(ctx, inst, inst.Status.Migration, true)
 }

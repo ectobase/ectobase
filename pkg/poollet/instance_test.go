@@ -938,4 +938,53 @@ var _ = Describe("instance reconciler", func() {
 		Expect(h.calls.count(machinev1alpha1.MachineRuntime_CancelMigration_FullMethodName)).To(BeNumerically(">=", 1))
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
+
+	It("promotes a target whose role turns Active: its interfaces first, then its machine, then reports Promoted and runs it", func() {
+		h := newFakeHost()
+		h.start()
+		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget
+			i.Spec.Epoch = 2
+		})
+		newGrants(inst, fakes.VolumeContext)
+		Eventually(func(g Gomega) {
+			m := migrationOf(g, "web")
+			g.Expect(m).NotTo(BeNil())
+			g.Expect(m.Endpoint).NotTo(BeEmpty())
+		}).Should(Succeed())
+
+		By("turning its role Active, as the instance controller does once the epoch reaches it")
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			got.Spec.Role = runtimev1alpha1.RoleActive
+			g.Expect(pool.Update(ctx, got)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionPromoted)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.ObservedGeneration).To(Equal(got.Generation))
+		}).Should(Succeed())
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+
+		methods := h.calls.methods()
+		interfaces := slices.Index(methods, networknodev1alpha1.NetworkNode_Promote_FullMethodName)
+		machine := slices.Index(methods, machinev1alpha1.MachineRuntime_Promote_FullMethodName)
+		Expect(interfaces).To(BeNumerically(">=", 0))
+		Expect(machine).To(BeNumerically(">", interfaces), "the interfaces go first: a pass stopped between finds the machine still a target")
+		promote := h.calls.last(networknodev1alpha1.NetworkNode_Promote_FullMethodName).(*networknodev1alpha1.PromoteRequest)
+		Expect(promote.GetAttachmentId()).To(Equal("cn-web-eth0"))
+		Expect(promote.GetSubject().GetMachineId()).To(Equal("m-web"))
+		Expect(promote.GetEpoch()).To(Equal(int64(2)))
+		got, err := h.rawMachines.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "ci-web"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.GetMachine().GetMode()).To(Equal(corev1alpha1.GrantMode_GRANT_MODE_ACTIVE))
+
+		promoted := h.calls.count(machinev1alpha1.MachineRuntime_Promote_FullMethodName)
+		Consistently(func() int { return h.calls.count(machinev1alpha1.MachineRuntime_Promote_FullMethodName) }).
+			WithTimeout(3*time.Second).Should(Equal(promoted), "a promoted instance is not promoted again")
+	})
 })

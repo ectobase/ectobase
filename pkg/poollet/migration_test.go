@@ -4,6 +4,7 @@
 package poollet
 
 import (
+	"errors"
 	"maps"
 	"strings"
 	"testing"
@@ -149,5 +150,44 @@ func TestTargetEndpoint(t *testing.T) {
 	inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://t"}
 	if got := TargetEndpoint(inst); got != "fake://t" {
 		t.Errorf("set: %q", got)
+	}
+}
+
+func TestNeedsPromote(t *testing.T) {
+	target := func(role runtimev1alpha1.Role, endpoint string, promoted bool) *runtimev1alpha1.MachineInstance {
+		inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Role: role}}
+		if endpoint != "" {
+			inst.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{Endpoint: endpoint}
+		}
+		if promoted {
+			inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionPromoted, Status: metav1.ConditionTrue}}
+		}
+		return inst
+	}
+	for _, tt := range []struct {
+		name string
+		inst *runtimev1alpha1.MachineInstance
+		want bool
+	}{
+		{name: "a target still", inst: target(runtimev1alpha1.RoleMigrationTarget, "fake://t", false)},
+		{name: "a target turned Active", inst: target(runtimev1alpha1.RoleActive, "fake://t", false), want: true},
+		{name: "promoted already", inst: target(runtimev1alpha1.RoleActive, "fake://t", true)},
+		{name: "an Active instance that was never a target", inst: target(runtimev1alpha1.RoleActive, "", false)},
+	} {
+		if got := NeedsPromote(tt.inst); got != tt.want {
+			t.Errorf("%s: %v", tt.name, got)
+		}
+	}
+}
+
+func TestPromoteInterfaceRequest(t *testing.T) {
+	inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{UID: "m"}, Epoch: 2}}
+	na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.eth0", Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "cn"}}}
+	req, err := PromoteInterfaceRequest(inst, "eth0", na)
+	if err != nil || req.GetAttachmentId() != "cn" || req.GetSubject().GetMachineId() != "m" || req.GetSubject().GetInterface() != "eth0" || req.GetEpoch() != 2 {
+		t.Fatalf("PromoteInterfaceRequest = %v, %v", req, err)
+	}
+	if _, err := PromoteInterfaceRequest(inst, "eth0", &runtimev1alpha1.NetworkAttachment{}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a grant without a central UID: %v", err)
 	}
 }

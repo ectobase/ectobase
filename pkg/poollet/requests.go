@@ -289,3 +289,14 @@ func DeviceKinds(capabilities map[string]string) []corev1alpha1.DeviceKind {
 	slices.Sort(kinds)
 	return slices.Compact(kinds)
 }
+
+// PromoteInterfaceRequest switches inst's interface iface, attached through
+// the grant copy na as a migration target, to active: the same id, subject
+// and epoch as its Attach.
+func PromoteInterfaceRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runtimev1alpha1.NetworkAttachment) (*networknodev1alpha1.PromoteRequest, error) {
+	id, err := attachmentID(na)
+	if err != nil {
+		return nil, err
+	}
+	return &networknodev1alpha1.PromoteRequest{AttachmentId: id, Subject: networkSubject(inst, iface), Epoch: inst.Spec.Epoch}, nil
+}

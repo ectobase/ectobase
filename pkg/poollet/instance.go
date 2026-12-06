@@ -114,6 +114,17 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			Message: "waiting for every grant copy to be Ready at the instance's epoch",
 		})
 	}
+	if NeedsPromote(inst) {
+		// A STALE_EPOCH or FENCED Promote is Superseded: recovery handles the
+		// Machine (migration spec §7).
+		err := r.promote(ctx, inst, nets, vols)
+		if errors.Is(err, errGone) {
+			return ctrl.Result{}, nil
+		}
+		if err != nil {
+			return r.fail(ctx, inst, err)
+		}
+	}
 
 	machine, err := r.realize(ctx, inst, nets, vols)
 	if errors.Is(err, errGone) {
