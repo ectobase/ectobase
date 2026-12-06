@@ -484,6 +484,51 @@ var _ = Describe("instance controller", func() {
 		}).Should(Succeed())
 	})
 
+	It("releases an attachment of a Volume re-created under its name, and attaches the new one", func() {
+		// An unplaced Volume (NoFit) never gets the volumepoollet's
+		// finalizer, so deleting it removes it while its attachment exists.
+		old := newVolume("redo")
+		newMachineWithVolume("redo", old.Name)
+		va := &runtimev1alpha1.VolumeAttachment{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("redo.e1.data"), va).Should(Succeed())
+		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(old.UID)))
+
+		By("holding the attachment, so its release can be watched")
+		va.Finalizers = append(va.Finalizers, "test.ectobase.dev/hold")
+		Expect(k8sClient.Update(ctx, va)).To(Succeed())
+
+		By("deleting the Volume and re-creating it under its name")
+		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("redo"), &storagev1alpha1.Volume{}).Should(Satisfy(apierrors.IsNotFound))
+		fresh := newVolume("redo")
+
+		Eventually(func(g Gomega) {
+			c := volumesReady(g, "redo")
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeReleasing))
+			held := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("redo.e1.data"), held)).To(Succeed())
+			g.Expect(held.DeletionTimestamp).NotTo(BeNil(), "the attachment of the gone Volume is deleted")
+		}).Should(Succeed())
+
+		By("letting the old attachment go")
+		Eventually(func(g Gomega) {
+			held := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("redo.e1.data"), held)).To(Succeed())
+			held.Finalizers = nil
+			g.Expect(k8sClient.Update(ctx, held)).To(Succeed())
+		}).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("redo.e1.data"), got)).To(Succeed())
+			g.Expect(got.UID).NotTo(Equal(va.UID))
+			g.Expect(got.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(fresh.UID)))
+			g.Expect(got.Spec.Epoch).To(Equal(int64(1)), "the new Volume's first epoch")
+			g.Expect(volumesReady(g, "redo").Status).To(Equal(metav1.ConditionTrue))
+		}).Should(Succeed())
+	})
+
 	It("labels the attachment with its Volume's pool once the Volume is placed", func() {
 		va := &runtimev1alpha1.VolumeAttachment{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web-0.e1.root"), va).Should(Succeed())

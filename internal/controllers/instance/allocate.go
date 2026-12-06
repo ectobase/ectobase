@@ -40,9 +40,11 @@ type machineVolumes struct {
 // volumeRef volumes:
 //   - an existing attachment of this Machine keeps its epoch and Volume UID,
 //     and its pool label follows the Volume's placement
-//   - an attachment being deleted, naming another Volume, or of an earlier
-//     incarnation of the Machine, is waited for (VolumeReleasing). prune
-//     deletes one that names another Volume.
+//   - an attachment being deleted, naming another Volume, granting an
+//     earlier incarnation of its Volume (its volume-uid label is not the live
+//     Volume's UID, or the Volume is gone), or of an earlier incarnation of
+//     the Machine, is waited for (VolumeReleasing). prune deletes one that
+//     names another Volume or an earlier incarnation of it.
 //   - otherwise the Volume must exist (VolumeNotFound) and no other Machine
 //     may hold it (VolumeInUse); the attachment then takes the Volume's next
 //     epoch (see allocate)
@@ -85,12 +87,29 @@ func (r *Reconciler) volumeGrants(ctx context.Context, m *computev1alpha1.Machin
 				Pool:      va.Labels[storagev1alpha1.LabelVolumePool],
 			}
 			vol := &storagev1alpha1.Volume{}
-			placed, err := r.lookup(ctx, vol, volumeKey)
+			exists, err := r.lookup(ctx, vol, volumeKey)
 			if err != nil {
 				return out, err
 			}
-			if placed && vol.UID == g.VolumeUID && PlacedPool(vol) != "" {
-				g.Pool = PlacedPool(vol)
+			if !exists || vol.UID != g.VolumeUID {
+				// The cache may not show the Volume yet; the apiserver decides.
+				if exists, err = lookupIn(ctx, r.APIReader, vol, volumeKey); err != nil {
+					return out, err
+				}
+			}
+			if !exists || vol.UID != g.VolumeUID {
+				// The attachment grants an incarnation of the Volume that is
+				// gone: the Volume was deleted, and maybe re-created under
+				// its name. A gone Volume had no attachment published (its
+				// volumepoollet keeps it until none is left), so the
+				// attachment is released: prune deletes it, as it is not
+				// kept, and the next pass allocates one of the live Volume.
+				out.issues = append(out.issues, VolumeIssue{Volume: mv.Name, Reason: computev1alpha1.ReasonVolumeReleasing,
+					Message: fmt.Sprintf("attachment %s grants an earlier incarnation of Volume %s", name, mv.VolumeRef.Name)})
+				continue
+			}
+			if p := PlacedPool(vol); p != "" {
+				g.Pool = p
 			}
 			out.grants[mv.Name] = g
 			continue
