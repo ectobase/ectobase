@@ -233,3 +233,38 @@ func TestReflectedCopy(t *testing.T) {
 		}
 	})
 }
+
+// TestCentralStatusReflectsRecoveryRequested pins that a recovery request
+// the hostwatch put on the copy reaches central, stamped with central's
+// generation, as HostScheduled and Ready do.
+func TestCentralStatusReflectsRecoveryRequested(t *testing.T) {
+	central := centralInstance(2, cond(runtimev1alpha1.ConditionDelivered, metav1.ConditionTrue, runtimev1alpha1.ReasonDelivered, 2, earlier))
+	copied := poolCopy(5, cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost, 5, later))
+
+	got := CentralStatus(central, copied, later)
+	if got == nil {
+		t.Fatal("CentralStatus = nil, want the request reflected")
+	}
+	var reflected bool
+	for _, c := range got.Status.Conditions {
+		if *c.Type != runtimev1alpha1.ConditionRecoveryRequested {
+			continue
+		}
+		reflected = true
+		if *c.Status != metav1.ConditionTrue || *c.Reason != runtimev1alpha1.ReasonHostLost || *c.ObservedGeneration != 2 {
+			t.Errorf("RecoveryRequested = %s/%s at %d, want True/HostLost at central's 2", *c.Status, *c.Reason, *c.ObservedGeneration)
+		}
+	}
+	if !reflected {
+		t.Fatal("RecoveryRequested was not reflected")
+	}
+
+	stale := poolCopy(6, cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost, 5, later))
+	if got := CentralStatus(central, stale, later); got != nil {
+		for _, c := range got.Status.Conditions {
+			if *c.Type == runtimev1alpha1.ConditionRecoveryRequested {
+				t.Fatal("a request not current for the copy was reflected")
+			}
+		}
+	}
+}

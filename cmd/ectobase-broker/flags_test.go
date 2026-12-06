@@ -5,8 +5,11 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/hostwatch"
 )
 
 func TestParseFlags(t *testing.T) {
@@ -39,12 +42,34 @@ func TestParseFlagsLeaderElectionCanBeTurnedOff(t *testing.T) {
 
 func TestParseFlagsRejects(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no central kubeconfig": {"--pools=pool-a"},
-		"no pools":              {"--central-kubeconfig=/etc/central", "--pools= ,"},
-		"unknown flag":          {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--bogus"},
+		"no central kubeconfig":   {"--pools=pool-a"},
+		"no pools":                {"--central-kubeconfig=/etc/central", "--pools= ,"},
+		"unknown flag":            {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--bogus"},
+		"no host grace":           {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--host-grace=0s"},
+		"a sub-second pool lease": {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--pool-lease-duration=500ms"},
+		"no pool lease namespace": {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--pool-lease-namespace="},
 	} {
 		if _, err := parseFlags(args); err == nil {
 			t.Errorf("%s: parseFlags accepted %v", name, args)
 		}
+	}
+}
+
+func TestParseFlagsRecovery(t *testing.T) {
+	c, err := parseFlags([]string{"--central-kubeconfig=/etc/central", "--pools=pool-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.hostGrace != hostwatch.DefaultGrace || c.poolLeaseDuration != broker.DefaultPoolLeaseDuration ||
+		c.poolLeaseNamespace != runtimev1alpha1.DefaultPoolLeaseNamespace {
+		t.Errorf("defaults: host grace %v, pool lease %v in %q", c.hostGrace, c.poolLeaseDuration, c.poolLeaseNamespace)
+	}
+	c, err = parseFlags([]string{"--central-kubeconfig=/etc/central", "--pools=pool-a",
+		"--host-grace=30s", "--pool-lease-duration=8s", "--pool-lease-namespace=leases"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.hostGrace != 30*time.Second || c.poolLeaseDuration != 8*time.Second || c.poolLeaseNamespace != "leases" {
+		t.Errorf("set: host grace %v, pool lease %v in %q", c.hostGrace, c.poolLeaseDuration, c.poolLeaseNamespace)
 	}
 }

@@ -235,7 +235,7 @@ func (r *Reconciler) holdCentralGrant(ctx context.Context, original client.Objec
 	}
 	if err := r.Central.Apply(ctx, apply, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
-			return false, nil // gone; its deletion re-enqueues the instance
+			return false, nil // gone, or changed since it was read; its event re-enqueues the instance
 		}
 		return false, fmt.Errorf("holding central grant %s: %w", original.GetName(), err)
 	}
@@ -246,16 +246,33 @@ func (r *Reconciler) holdCentralGrant(ctx context.Context, original client.Objec
 // centralGrantFinalizer is the apply that sets (want) or drops the broker's
 // finalizer on a central grant, guarded by its UID. The finalizer is the only
 // field the broker applies on central grants, so dropping it is applying none.
+//
+// Setting it is also guarded by the resourceVersion the grant was read at:
+// the apiserver accepts a new finalizer on an object being deleted, and a
+// grant that started being deleted since the cache read it must never be
+// held again (recovery spec §8). Dropping it needs only the UID.
 func centralGrantFinalizer(grant client.Object, want bool) (runtime.ApplyConfiguration, error) {
 	var finalizers []string
 	if want {
 		finalizers = []string{runtimev1alpha1.FinalizerBroker}
 	}
+	rv := ""
+	if want {
+		rv = grant.GetResourceVersion()
+	}
 	switch g := grant.(type) {
 	case *runtimev1alpha1.NetworkAttachment:
-		return runtimeac.NetworkAttachment(g.Name, g.Namespace).WithUID(g.UID).WithFinalizers(finalizers...), nil
+		ac := runtimeac.NetworkAttachment(g.Name, g.Namespace).WithUID(g.UID).WithFinalizers(finalizers...)
+		if rv != "" {
+			ac.WithResourceVersion(rv)
+		}
+		return ac, nil
 	case *runtimev1alpha1.VolumeAttachment:
-		return runtimeac.VolumeAttachment(g.Name, g.Namespace).WithUID(g.UID).WithFinalizers(finalizers...), nil
+		ac := runtimeac.VolumeAttachment(g.Name, g.Namespace).WithUID(g.UID).WithFinalizers(finalizers...)
+		if rv != "" {
+			ac.WithResourceVersion(rv)
+		}
+		return ac, nil
 	default:
 		return nil, fmt.Errorf("the broker puts no finalizer on %T", grant)
 	}

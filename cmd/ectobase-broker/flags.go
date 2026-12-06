@@ -8,11 +8,14 @@ import (
 	"flag"
 	"io"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/hostwatch"
 )
 
 // config is the parsed command line.
@@ -24,6 +27,9 @@ type config struct {
 	probeAddr               string
 	leaderElect             bool
 	leaderElectionNamespace string
+	hostGrace               time.Duration
+	poolLeaseDuration       time.Duration
+	poolLeaseNamespace      string
 	zap                     zap.Options
 }
 
@@ -41,6 +47,9 @@ func parseFlags(args []string) (*config, error) {
 	// process, so two running brokers could double-book a host.
 	fs.BoolVar(&c.leaderElect, "leader-elect", true, "Enable leader election in the pool cluster, so only one broker runs.")
 	fs.StringVar(&c.leaderElectionNamespace, "leader-election-namespace", "", "Namespace for the leader-election lease; required outside a cluster with --leader-elect.")
+	fs.DurationVar(&c.hostGrace, "host-grace", hostwatch.DefaultGrace, "How long a host's Lease must stay expired before the host is Lost.")
+	fs.DurationVar(&c.poolLeaseDuration, "pool-lease-duration", broker.DefaultPoolLeaseDuration, "Duration of each served pool's Lease in central; it is renewed every quarter of it.")
+	fs.StringVar(&c.poolLeaseNamespace, "pool-lease-namespace", runtimev1alpha1.DefaultPoolLeaseNamespace, "Central namespace of the pools' Leases.")
 	c.zap.BindFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -54,6 +63,14 @@ func parseFlags(args []string) (*config, error) {
 	}
 	if c.centralKubeconfig == "" || c.pools.Len() == 0 {
 		return nil, errors.New("--central-kubeconfig and --pools are required")
+	}
+	switch {
+	case c.hostGrace <= 0:
+		return nil, errors.New("--host-grace must be positive")
+	case c.poolLeaseDuration < time.Second:
+		return nil, errors.New("--pool-lease-duration must be at least 1s")
+	case c.poolLeaseNamespace == "":
+		return nil, errors.New("--pool-lease-namespace must not be empty")
 	}
 	return c, nil
 }

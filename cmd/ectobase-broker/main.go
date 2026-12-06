@@ -26,12 +26,13 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
+	"github.com/ectobase/ectobase/internal/hostwatch"
 )
 
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --pools=POOL[,POOL...] [--leader-elect=false] [--leader-election-namespace=NS]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --pools=POOL[,POOL...] [--leader-elect=false] [--leader-election-namespace=NS] [--host-grace=2m] [--pool-lease-duration=40s] [--pool-lease-namespace=NS]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -103,6 +104,23 @@ func main() {
 		LeaseNamespace: c.leaseNamespace,
 	}).SetupWithManager(mgr, central); err != nil {
 		log.Error(err, "setting up the capacity reporter")
+		os.Exit(1)
+	}
+	if err := (&hostwatch.Reconciler{
+		Client:         mgr.GetClient(),
+		LeaseNamespace: c.leaseNamespace,
+		Grace:          c.hostGrace,
+	}).SetupWithManager(mgr); err != nil {
+		log.Error(err, "setting up the hostwatch")
+		os.Exit(1)
+	}
+	if err := mgr.Add(&broker.PoolLeaseRenewer{
+		Central:   central.GetClient(),
+		Pools:     served,
+		Namespace: c.poolLeaseNamespace,
+		Duration:  c.poolLeaseDuration,
+	}); err != nil {
+		log.Error(err, "adding the pool Lease renewer")
 		os.Exit(1)
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

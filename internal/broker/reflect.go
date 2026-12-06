@@ -12,8 +12,14 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 )
 
-// reflectedConditions are the pool copy's conditions the broker reflects to central.
-var reflectedConditions = []string{runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ConditionReady}
+// reflectedConditions are the pool copy's conditions the broker reflects to
+// central: its host scheduler's and poollet's, and the hostwatch's request
+// to recover the instance from a lost host.
+var reflectedConditions = []string{
+	runtimev1alpha1.ConditionHostScheduled,
+	runtimev1alpha1.ConditionReady,
+	runtimev1alpha1.ConditionRecoveryRequested,
+}
 
 // CentralStatus returns the status the broker owns on a central instance, all
 // in one apply, so Delivered and the reflection are written together and
@@ -22,7 +28,7 @@ var reflectedConditions = []string{runtimev1alpha1.ConditionHostScheduled, runti
 // That status is:
 //   - Delivered
 //   - what the instance's pool copy reports: its host, its state, and its
-//     HostScheduled and Ready conditions
+//     HostScheduled, Ready and RecoveryRequested conditions
 //
 // copied is the pool copy as of its latest generation, or nil while it is not
 // known; the last reflection is then kept. A copy's condition is reflected
