@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apitypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/liveness"
@@ -267,6 +268,12 @@ func TestBindable(t *testing.T) {
 		}, na(ready, 1), va(ready, "web"), false},
 		{"a migration target", func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget
+		}, na(ready, 1), va(ready, "web"), true},
+		{"a migration target with a grant not Ready", func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget
+		}, na(runtimev1alpha1.GrantPhaseConstrained, 1), va(ready, "web"), false},
+		{"neither Active nor a migration target", func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Role = runtimev1alpha1.Role("Other")
 		}, na(ready, 1), va(ready, "web"), false},
 		{"terminating", func(i *runtimev1alpha1.MachineInstance) {
 			*i = terminating(*i)
@@ -328,5 +335,84 @@ func TestLiveHostsLeavesLostHostsOut(t *testing.T) {
 	}
 	if !HostLost(&lost) || HostLost(&returned) {
 		t.Fatal("HostLost must follow the Lost condition's status")
+	}
+}
+
+func TestLiveHostsLeavesDrainingHostsOut(t *testing.T) {
+	draining := host("h-draining", "p", res("4", "8Gi"))
+	draining.Spec.Drain = true
+	open := host("h-open", "p", res("4", "8Gi"))
+	open.Labels[runtimev1alpha1.LabelMigrationGroup] = "g1"
+	leases := []coordinationv1.Lease{lease("h-draining", now, 40), lease("h-open", now, 40)}
+
+	live := LiveHosts("p", []runtimev1alpha1.Host{draining, open}, leases, nil, func(*coordinationv1.Lease) bool { return true })
+	if len(live) != 1 || live[0].Name != "h-open" {
+		t.Fatalf("live hosts = %+v, want only h-open: a draining host binds nothing new", live)
+	}
+	if live[0].Labels[runtimev1alpha1.LabelMigrationGroup] != "g1" {
+		t.Fatalf("labels = %v, want the Host's labels carried", live[0].Labels)
+	}
+}
+
+func TestBindableTakesMigrationTargets(t *testing.T) {
+	target := instance("web.e2", "small", res("1", "1Gi"), "")
+	target.Spec.Role = runtimev1alpha1.RoleMigrationTarget
+	if !Bindable(&target, nil, nil) {
+		t.Fatal("a MigrationTarget instance without grants is bindable")
+	}
+}
+
+func TestSiblingHosts(t *testing.T) {
+	of := func(inst runtimev1alpha1.MachineInstance, machineUID string) runtimev1alpha1.MachineInstance {
+		inst.Labels = map[string]string{runtimev1alpha1.LabelMachineUID: machineUID}
+		return inst
+	}
+	target := of(instance("web.e2", "small", res("1", "1Gi"), ""), "m-web")
+	instances := []runtimev1alpha1.MachineInstance{
+		target,
+		of(instance("web.e1", "small", res("1", "1Gi"), "host-1"), "m-web"),
+		terminating(of(instance("web.e0", "small", res("1", "1Gi"), "host-3"), "m-web")),
+		of(instance("db.e1", "small", res("1", "1Gi"), "host-2"), "m-db"),
+		instance("unlabelled", "small", res("1", "1Gi"), "host-4"),
+	}
+	if got := SiblingHosts(&target, instances); !got.Equal(sets.New("host-1", "host-3")) {
+		t.Fatalf("siblings = %v, want the hosts of web's other epochs, terminating ones included", sets.List(got))
+	}
+	unlabelled := instance("x", "small", res("1", "1Gi"), "")
+	if got := SiblingHosts(&unlabelled, instances); got.Len() != 0 {
+		t.Fatalf("an instance without a Machine UID label has no siblings: %v", sets.List(got))
+	}
+}
+
+func TestEligible(t *testing.T) {
+	info := func(name, group string, live bool) HostInfo {
+		labels := map[string]string{}
+		if group != "" {
+			labels[runtimev1alpha1.LabelMigrationGroup] = group
+		}
+		if live {
+			labels[runtimev1alpha1.LabelLiveMigration] = "true"
+		}
+		return HostInfo{Name: name, Labels: labels}
+	}
+	hosts := []HostInfo{info("h-src", "g1", true), info("h-g1", "g1", true), info("h-g2", "g2", true), info("h-nolive", "g1", false), info("h-nogroup", "", true)}
+
+	active := instance("web.e3", "small", res("1", "1Gi"), "")
+	if got := hostNames(Eligible(hosts, &active, sets.New("h-src"))); !reflect.DeepEqual(got, []string{"h-g1", "h-g2", "h-nolive", "h-nogroup"}) {
+		t.Errorf("an Active instance avoids only its siblings' hosts: %v", got)
+	}
+	target := active
+	target.Spec.Role, target.Spec.MigrationGroup = runtimev1alpha1.RoleMigrationTarget, "g1"
+	if got := hostNames(Eligible(hosts, &target, sets.New("h-src"))); !reflect.DeepEqual(got, []string{"h-g1"}) {
+		t.Errorf("a target goes to a live-migration host of its group only: %v", got)
+	}
+	target.Spec.MigrationGroup = ""
+	if got := Eligible(hosts, &target, nil); len(got) != 0 {
+		t.Errorf("a target without a group fits nowhere: %v", hostNames(got))
+	}
+	pinned := active
+	pinned.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "h-g2"}
+	if got := hostNames(Eligible(hosts, &pinned, nil)); !reflect.DeepEqual(got, []string{"h-g2"}) {
+		t.Errorf("a host hint is a requirement: %v", got)
 	}
 }

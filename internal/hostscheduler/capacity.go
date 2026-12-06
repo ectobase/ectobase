@@ -6,6 +6,7 @@
 package hostscheduler
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 
@@ -13,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
@@ -24,6 +26,8 @@ type HostInfo struct {
 	Capacity corev1.ResourceList
 	// Used sums spec.class.resources over the instances bound to the host.
 	Used corev1.ResourceList
+	// Labels are the Host's labels: its migration capability and group.
+	Labels map[string]string
 }
 
 // Free returns the host's capacity minus its usage, for cpu and memory. It
@@ -119,6 +123,8 @@ func AddUsage(used map[string]corev1.ResourceList, host string, resources corev1
 // an operator clears its condition, even once its Lease is live again: its
 // instances may have moved on. live is a liveness.Observer's Live at the
 // local time: a Lease's renewTime is never compared with the local clock.
+// A draining host stays out too: it binds nothing new, and its room leaves
+// the pool's capacity.
 func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool) []HostInfo {
 	byName := make(map[string]*coordinationv1.Lease, len(leases))
 	for i := range leases {
@@ -128,10 +134,10 @@ func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv
 	for i := range hosts {
 		h := &hosts[i]
 		lease, ok := byName[h.Name]
-		if h.Labels[runtimev1alpha1.LabelPool] != pool || HostLost(h) || !ok || !live(lease) {
+		if h.Labels[runtimev1alpha1.LabelPool] != pool || HostLost(h) || h.Spec.Drain || !ok || !live(lease) {
 			continue
 		}
-		infos = append(infos, HostInfo{Name: h.Name, Capacity: h.Spec.Resources, Used: used[h.Name]})
+		infos = append(infos, HostInfo{Name: h.Name, Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels})
 	}
 	return infos
 }
@@ -144,11 +150,13 @@ func HostLost(h *runtimev1alpha1.Host) bool {
 }
 
 // Bindable reports whether inst may be bound to a host. It must be unbound,
-// Active, and not terminating, and every grant it names must have a Ready
-// copy: a network grant at the instance's epoch, a volume grant for this
-// instance (see volumeReadyFor). nets and vols hold the grant copies by name.
+// Active or a migration target, and not terminating, and every grant it
+// names must have a Ready copy: a network grant at the instance's epoch, a
+// volume grant for this instance (see volumeReadyFor). nets and vols hold the
+// grant copies by name.
 func Bindable(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) bool {
-	if inst.Spec.HostRef != nil || inst.Spec.Role != runtimev1alpha1.RoleActive || !inst.DeletionTimestamp.IsZero() {
+	if inst.Spec.HostRef != nil || !inst.DeletionTimestamp.IsZero() ||
+		(inst.Spec.Role != runtimev1alpha1.RoleActive && inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget) {
 		return false
 	}
 	for _, iface := range inst.Spec.Interfaces {
@@ -233,4 +241,62 @@ func Capacity(hosts []HostInfo, instances []runtimev1alpha1.MachineInstance, cla
 		})
 	}
 	return report
+}
+
+// SiblingHosts returns the hosts the instance copies of inst's Machine (its
+// runtime.ectobase.dev/machine-uid label) other than inst are bound to,
+// terminating ones included. A migration never lands on its source's host
+// (migration spec §3.2, §3a.4), and an epoch never shares a host with
+// another of its Machine. An instance without the label has none.
+func SiblingHosts(inst *runtimev1alpha1.MachineInstance, instances []runtimev1alpha1.MachineInstance) sets.Set[string] {
+	hosts := sets.New[string]()
+	machine := inst.Labels[runtimev1alpha1.LabelMachineUID]
+	if machine == "" {
+		return hosts
+	}
+	for i := range instances {
+		other := &instances[i]
+		if other.UID == inst.UID || other.Labels[runtimev1alpha1.LabelMachineUID] != machine || other.Spec.HostRef == nil {
+			continue
+		}
+		hosts.Insert(other.Spec.HostRef.Name)
+	}
+	return hosts
+}
+
+// Eligible returns the hosts among hosts inst may be bound to (migration
+// spec §3.2): none of its siblings' hosts; only the host its targetHostRef
+// names, if it names one; and, for a MigrationTarget, only a host that can
+// receive a live migration from its source's group (see MigrationCompatible).
+func Eligible(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance, siblings sets.Set[string]) []HostInfo {
+	var out []HostInfo
+	for _, h := range hosts {
+		switch {
+		case siblings.Has(h.Name):
+		case inst.Spec.TargetHostRef != nil && inst.Spec.TargetHostRef.Name != h.Name:
+		case inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget && !MigrationCompatible(h, inst.Spec.MigrationGroup):
+		default:
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// MigrationCompatible reports whether h can receive a live migration from a
+// host of group: it is labelled live-migration=true and its migration group
+// is group, which must not be empty (an empty group promises nothing).
+func MigrationCompatible(h HostInfo, group string) bool {
+	return group != "" && h.Labels[runtimev1alpha1.LabelLiveMigration] == "true" && h.Labels[runtimev1alpha1.LabelMigrationGroup] == group
+}
+
+// NoFitMessage says why no host of pool takes inst.
+func NoFitMessage(inst *runtimev1alpha1.MachineInstance, pool string) string {
+	msg := fmt.Sprintf("no live host of pool %s has room for class %s", pool, inst.Spec.Class.Name)
+	if inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
+		msg += fmt.Sprintf(" among the live-migration hosts of migration group %q", inst.Spec.MigrationGroup)
+	}
+	if ref := inst.Spec.TargetHostRef; ref != nil {
+		msg += fmt.Sprintf(" on host %s, which the migration asks for", ref.Name)
+	}
+	return msg
 }

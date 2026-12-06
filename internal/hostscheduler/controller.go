@@ -91,16 +91,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	pool := inst.Spec.PoolRef.Name
-	hosts, err := r.liveHosts(ctx, pool)
+	hosts, instances, err := r.liveHosts(ctx, pool)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	host, ok := Choose(hosts, inst.Spec.Class.Resources)
+	host, ok := Choose(Eligible(hosts, inst, SiblingHosts(inst, instances)), inst.Spec.Class.Resources)
 	if !ok {
 		// Host changes, a Lease going live, and instance deletions on the pool
 		// re-enqueue its bindable unbound instances.
-		return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit,
-			fmt.Sprintf("no live host of pool %s has room for class %s", pool, inst.Spec.Class.Name))
+		return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit, NoFitMessage(inst, pool))
 	}
 	if err := r.bind(ctx, inst, host); err != nil {
 		return ctrl.Result{}, ignoreGone(err)
@@ -141,25 +140,26 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 	return nets, vols, nil
 }
 
-// liveHosts returns pool's live hosts with their usage: the instances the
-// cache shows bound, plus the bindings this scheduler assumed.
-func (r *Reconciler) liveHosts(ctx context.Context, pool string) ([]HostInfo, error) {
+// liveHosts returns pool's live hosts with their usage (the instances the
+// cache shows bound, plus the bindings this scheduler assumed), and every
+// instance copy the cache shows.
+func (r *Reconciler) liveHosts(ctx context.Context, pool string) ([]HostInfo, []runtimev1alpha1.MachineInstance, error) {
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.List(ctx, hosts, client.MatchingLabels{runtimev1alpha1.LabelPool: pool}); err != nil {
-		return nil, fmt.Errorf("listing hosts: %w", err)
+		return nil, nil, fmt.Errorf("listing hosts: %w", err)
 	}
 	leases := &coordinationv1.LeaseList{}
 	if err := r.List(ctx, leases, client.InNamespace(r.LeaseNamespace)); err != nil {
-		return nil, fmt.Errorf("listing host leases: %w", err)
+		return nil, nil, fmt.Errorf("listing host leases: %w", err)
 	}
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, instances); err != nil {
-		return nil, fmt.Errorf("listing instances: %w", err)
+		return nil, nil, fmt.Errorf("listing instances: %w", err)
 	}
 	r.leases.Retain(r.LeaseNamespace, leases.Items)
 	now := r.now()
 	live := func(lease *coordinationv1.Lease) bool { return r.leases.Live(lease, now) }
-	return LiveHosts(pool, hosts.Items, leases.Items, r.usage(instances.Items), live), nil
+	return LiveHosts(pool, hosts.Items, leases.Items, r.usage(instances.Items), live), instances.Items, nil
 }
 
 // usage is Usage plus the assumed bindings the cache does not show yet. An
