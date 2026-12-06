@@ -4,6 +4,7 @@
 package volumepoollet_test
 
 import (
+	"slices"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -118,6 +119,46 @@ var _ = Describe("grant reconciler", func() {
 		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(va), &runtimev1alpha1.VolumeAttachment{}).
 			Should(Satisfy(apierrors.IsNotFound))
 		Expect(b.calls.count(unpublish)).To(BeNumerically(">=", 1))
+		Expect(b.volumes.AttachmentIDs()).To(BeEmpty())
+	})
+
+	It("unpublishes a deleted grant only once no other finalizer holds it", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := availableVolume(b, ns)
+		va := newGrant(vol, "web.e1.root", 1, true)
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed())
+			g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
+		}).Should(Succeed())
+
+		By("holding the grant with the broker's finalizer, as a broker does while its pool copy exists")
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed())
+			va.Finalizers = append(va.Finalizers, runtimev1alpha1.FinalizerBroker)
+			g.Expect(central.Update(ctx, va)).To(Succeed())
+		}).Should(Succeed())
+
+		Expect(central.Delete(ctx, va)).To(Succeed())
+		unpublished := b.calls.count(unpublish)
+		Consistently(func(g Gomega) {
+			g.Expect(b.calls.count(unpublish)).To(Equal(unpublished), "no ERI call while the broker holds the grant")
+			g.Expect(b.volumes.AttachmentIDs()).To(ConsistOf(string(va.UID)))
+			held := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(va), held)).To(Succeed())
+			g.Expect(held.Finalizers).To(ContainElement(storagev1alpha1.FinalizerVolumePoollet))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		By("the broker letting go of the grant")
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed())
+			va.Finalizers = slices.DeleteFunc(va.Finalizers, func(f string) bool { return f == runtimev1alpha1.FinalizerBroker })
+			g.Expect(central.Update(ctx, va)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(va), &runtimev1alpha1.VolumeAttachment{}).
+			Should(Satisfy(apierrors.IsNotFound))
+		Expect(b.calls.count(unpublish)).To(BeNumerically(">", unpublished))
 		Expect(b.volumes.AttachmentIDs()).To(BeEmpty())
 	})
 

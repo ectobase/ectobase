@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -43,7 +44,8 @@ type grantReconciler struct {
 //   - once placed: add the finalizer, Publish, and write the connection as
 //     its context with phase Ready. Every reconcile publishes again; ERI
 //     calls are idempotent.
-//   - on delete: Unpublish with the same ids and epoch, then drop the finalizer
+//   - on delete, once no other finalizer holds it (see foreignFinalizers):
+//     Unpublish with the same ids and epoch, then drop the finalizer
 //
 // A pass that finds the cache stale stops there (see errStale).
 func (r *grantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -64,6 +66,13 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if !va.DeletionTimestamp.IsZero() {
 		if !controllerutil.ContainsFinalizer(va, storagev1alpha1.FinalizerVolumePoollet) {
 			return ctrl.Result{}, nil
+		}
+		if foreignFinalizers(va) {
+			// Another holder (the broker, until its pool copy is gone, which
+			// the poollet keeps until its machine no longer uses the disk)
+			// still has the grant: it stays published. Dropping that
+			// finalizer enqueues the grant again.
+			return ctrl.Result{RequeueAfter: r.resync}, nil
 		}
 		return ctrl.Result{}, r.release(ctx, va)
 	}
@@ -205,4 +214,14 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&runtimev1alpha1.VolumeAttachment{}).
 		Watches(&storagev1alpha1.Volume{}, volumeToGrants).
 		Complete(r)
+}
+
+// foreignFinalizers reports whether a finalizer other than the
+// volumepoollet's holds va. A grant is unpublished only once none does: the
+// broker's finalizer stays until the grant's pool copy is gone, and the
+// poollet keeps that copy until its machine no longer uses the disk, so the
+// Volume is unpublished, and handed to its next holder, only after the host
+// let it go.
+func foreignFinalizers(va *runtimev1alpha1.VolumeAttachment) bool {
+	return slices.ContainsFunc(va.Finalizers, func(f string) bool { return f != storagev1alpha1.FinalizerVolumePoollet })
 }
