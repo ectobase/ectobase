@@ -26,6 +26,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 )
 
 // Reconciler delivers instances placed on Pools from central into this pool
@@ -36,10 +37,12 @@ import (
 type Reconciler struct {
 	// Central reads from central's pool-filtered cache and writes to central.
 	Central client.Client
-	// CentralReader reads central uncached. It is used only to confirm a
-	// deletion: absence from the pool-filtered cache is not evidence that an
-	// object is gone, since a live object whose pool label is missing or
-	// different, or a broker serving the wrong pools, reads as absent there.
+	// CentralReader reads central uncached. It confirms a deletion: absence
+	// from the pool-filtered cache is not evidence that an object is gone,
+	// since a live object whose pool label is missing or different, or a
+	// broker serving the wrong pools, reads as absent there. Dropping the
+	// broker's finalizer re-reads a grant through it too, when the patch
+	// finds the grant changed (see applyutil.DropFinalizer).
 	CentralReader client.Reader
 	// Pool reads and writes the pool cluster.
 	Pool client.Client
@@ -229,7 +232,7 @@ func (r *Reconciler) holdCentralGrant(ctx context.Context, original client.Objec
 	if controllerutil.ContainsFinalizer(original, runtimev1alpha1.FinalizerBroker) {
 		return true, nil
 	}
-	apply, err := centralGrantFinalizer(original, true)
+	apply, err := centralGrantHold(original)
 	if err != nil {
 		return false, err
 	}
@@ -243,25 +246,18 @@ func (r *Reconciler) holdCentralGrant(ctx context.Context, original client.Objec
 	return true, nil
 }
 
-// centralGrantFinalizer is the apply that sets (want) or drops the broker's
-// finalizer on a central grant, guarded by its UID. The finalizer is the only
-// field the broker applies on central grants, so dropping it is applying none.
-//
-// Setting it is also guarded by the resourceVersion the grant was read at: a
-// grant that started being deleted since the cache read it must never be
-// held again (recovery spec §8). The apiserver already refuses a new
-// finalizer on an object being deleted (422, Forbidden), so the guard is
-// defence in depth: it also refuses a hold on a grant changed in any other
-// way since the read. Dropping it needs only the UID.
-func centralGrantFinalizer(grant client.Object, want bool) (runtime.ApplyConfiguration, error) {
-	var finalizers []string
-	if want {
-		finalizers = []string{runtimev1alpha1.FinalizerBroker}
-	}
-	rv := ""
-	if want {
-		rv = grant.GetResourceVersion()
-	}
+// centralGrantHold is the apply that puts the broker's finalizer on a
+// central grant, guarded by its UID and the resourceVersion the grant was
+// read at: a grant that started being deleted since the cache read it must
+// never be held again (recovery spec §8). The apiserver already refuses a
+// new finalizer on an object being deleted (422, Forbidden), so the
+// resourceVersion guard is defence in depth: it also refuses a hold on a
+// grant changed in any other way since the read. The finalizer is the only
+// field the broker applies on central grants. It is dropped by
+// applyutil.DropFinalizer, never by an apply (see releaseCentralGrant).
+func centralGrantHold(grant client.Object) (runtime.ApplyConfiguration, error) {
+	finalizers := []string{runtimev1alpha1.FinalizerBroker}
+	rv := grant.GetResourceVersion()
 	switch g := grant.(type) {
 	case *runtimev1alpha1.NetworkAttachment:
 		ac := runtimeac.NetworkAttachment(g.Name, g.Namespace).WithUID(g.UID).WithFinalizers(finalizers...)
@@ -322,8 +318,11 @@ func (r *Reconciler) releaseCentralGrants(ctx context.Context, namespace, instan
 // re-enqueues the instance. Only once the uncached read shows no copy of
 // this grant (NotFound, or a copy of another incarnation, which is never
 // adopted) is the broker's finalizer dropped, which lets central release
-// the grant. A grant this broker never delivered carries no finalizer, and
-// nothing waits for it.
+// the grant: only that entry goes (see applyutil.DropFinalizer), so the
+// foregroundDeletion or orphan finalizer of the grant's deletion stays. A
+// grant this broker never delivered carries no finalizer, and nothing waits
+// for it.
+
 func (r *Reconciler) releaseCentralGrant(ctx context.Context, original, copied, live client.Object) error {
 	err := r.PoolReader.Get(ctx, client.ObjectKeyFromObject(original), copied)
 	switch {
@@ -349,12 +348,7 @@ func (r *Reconciler) releaseCentralGrant(ctx context.Context, original, copied, 
 	if !controllerutil.ContainsFinalizer(original, runtimev1alpha1.FinalizerBroker) {
 		return nil
 	}
-	apply, err := centralGrantFinalizer(original, false)
-	if err != nil {
-		return err
-	}
-	if err := r.Central.Apply(ctx, apply, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil &&
-		!apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+	if err := applyutil.DropFinalizer(ctx, r.Central, r.CentralReader, original, runtimev1alpha1.FinalizerBroker); err != nil {
 		return fmt.Errorf("releasing central grant %s: %w", original.GetName(), err)
 	}
 	return nil

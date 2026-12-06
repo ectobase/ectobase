@@ -345,6 +345,33 @@ var _ = Describe("broker", func() {
 		Entry("VolumeAttachment", "web.e1.root", func() client.Object { return &runtimev1alpha1.VolumeAttachment{} }),
 	)
 
+	It("releases a central grant deleted with propagationPolicy=Orphan, and keeps its orphan finalizer", func() {
+		newMachine("web", servedPool)
+		original := &runtimev1alpha1.NetworkAttachment{}
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Succeed())
+			g.Expect(central.Get(ctx, key("web.e1.eth0"), original)).To(Succeed())
+			g.Expect(original.Finalizers).To(ConsistOf(runtimev1alpha1.FinalizerBroker))
+		}).Should(Succeed())
+
+		Expect(central.Delete(ctx, original, client.PropagationPolicy(metav1.DeletePropagationOrphan))).To(Succeed())
+		DeferCleanup(func() {
+			// No garbage collector runs here to remove the orphan finalizer.
+			got := &runtimev1alpha1.NetworkAttachment{}
+			if err := central.Get(ctx, key("web.e1.eth0"), got); err == nil && got.UID == original.UID {
+				patch := client.MergeFrom(got.DeepCopy())
+				got.Finalizers = nil
+				Expect(client.IgnoreNotFound(central.Patch(ctx, got, patch))).To(Succeed())
+			}
+		})
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(central.Get(ctx, key("web.e1.eth0"), got)).To(Succeed(), "the orphaning deletion ended before its dependents were orphaned")
+			g.Expect(got.UID).To(Equal(original.UID))
+			g.Expect(got.Finalizers).To(ConsistOf(metav1.FinalizerOrphanDependents), "the broker's hold is released, and only it")
+		}).Should(Succeed())
+	})
+
 	It("puts no finalizer on a grant it never delivered, so nothing waits for it", func() {
 		newMachine("db", otherPool)
 		na := &runtimev1alpha1.NetworkAttachment{}

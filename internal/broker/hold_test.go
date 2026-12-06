@@ -66,12 +66,4 @@ func TestHoldIsGuardedByTheResourceVersionRead(t *testing.T) {
 	if controllerutil.ContainsFinalizer(cached, runtimev1alpha1.FinalizerBroker) {
 		t.Fatal("a hold that did not land was recorded")
 	}
-
-	release, err := centralGrantFinalizer(cached, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rv := release.(*runtimeac.VolumeAttachmentApplyConfiguration).ResourceVersion; rv != nil {
-		t.Fatalf("the release is guarded by resourceVersion %s; it must only need the UID", *rv)
-	}
 }
