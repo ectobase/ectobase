@@ -46,9 +46,11 @@ const (
 // a cross-host migration are two separate fakes. Promote finalizes the target
 // locally and never touches another machine.
 //
-// Two test knobs, set before the fake serves, shape what it reports:
-// MigrationHook decides how each migration ends, and StateDelay makes state
-// progress asynchronously.
+// Test knobs shape what it reports. MigrationHook decides how each
+// migration ends: set it before the fake serves, or through
+// SetMigrationHook while it serves. StateDelay makes state progress
+// asynchronously; set it before the fake serves. SetMigrationGroup changes
+// the migration group the host reports, also while it serves.
 type MachineRuntime struct {
 	machinev1alpha1.UnimplementedMachineRuntimeServer
 	Identity
