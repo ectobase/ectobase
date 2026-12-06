@@ -33,14 +33,15 @@ type PoolLeaseRenewer struct {
 	Pools sets.Set[string]
 	// Namespace holds the pools' Leases in central.
 	Namespace string
-	// Duration is each Lease's duration, rounded up to whole seconds.
+	// Duration is each Lease's duration, rounded up to whole seconds. Zero
+	// means DefaultPoolLeaseDuration.
 	Duration time.Duration
 }
 
 // Start renews every pool's Lease at once, then every Duration/4, until ctx
 // is done. A failed renewal is logged and tried again on the next tick.
 func (r *PoolLeaseRenewer) Start(ctx context.Context) error {
-	ticker := time.NewTicker(r.Duration / 4)
+	ticker := time.NewTicker(r.interval())
 	defer ticker.Stop()
 	for {
 		r.renewAll(ctx)
@@ -55,17 +56,39 @@ func (r *PoolLeaseRenewer) Start(ctx context.Context) error {
 // NeedLeaderElection is true: a broker that does not lead does not serve.
 func (r *PoolLeaseRenewer) NeedLeaderElection() bool { return true }
 
+// renewAll renews every pool's Lease. Each apply is bounded by the renewal
+// interval, so a stuck one holds up neither the other pools nor the next
+// tick.
 func (r *PoolLeaseRenewer) renewAll(ctx context.Context) {
 	for _, pool := range sets.List(r.Pools) {
-		lease := coordinationv1ac.Lease(runtimev1alpha1.PoolLeaseName(pool), r.Namespace).
-			WithSpec(coordinationv1ac.LeaseSpec().
-				WithHolderIdentity(FieldManager).
-				WithLeaseDurationSeconds(durationSeconds(r.Duration)).
-				WithRenewTime(metav1.NewMicroTime(time.Now())))
-		if err := r.Central.Apply(ctx, lease, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-			ctrl.LoggerFrom(ctx).Error(err, "renewing the pool's Lease in central", "pool", pool)
-		}
+		r.renew(ctx, pool)
 	}
+}
+
+func (r *PoolLeaseRenewer) renew(ctx context.Context, pool string) {
+	ctx, cancel := context.WithTimeout(ctx, r.interval())
+	defer cancel()
+	lease := coordinationv1ac.Lease(runtimev1alpha1.PoolLeaseName(pool), r.Namespace).
+		WithSpec(coordinationv1ac.LeaseSpec().
+			WithHolderIdentity(FieldManager).
+			WithLeaseDurationSeconds(durationSeconds(r.duration())).
+			WithRenewTime(metav1.NewMicroTime(time.Now())))
+	if err := r.Central.Apply(ctx, lease, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "renewing the pool's Lease in central", "pool", pool)
+	}
+}
+
+func (r *PoolLeaseRenewer) duration() time.Duration {
+	if r.Duration > 0 {
+		return r.Duration
+	}
+	return DefaultPoolLeaseDuration
+}
+
+// interval is how often the Leases are renewed, a quarter of their duration,
+// and how long one renewal may take.
+func (r *PoolLeaseRenewer) interval() time.Duration {
+	return max(r.duration()/4, time.Millisecond)
 }
 
 // durationSeconds is d in whole seconds, rounded up and at least one, so the
