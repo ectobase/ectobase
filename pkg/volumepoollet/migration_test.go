@@ -369,3 +369,23 @@ func TestGrantKeepsLiveMigrationWhileItsClassCannotBeRead(t *testing.T) {
 		t.Fatalf("got %+v, want liveMigration removed: the class is gone", got)
 	}
 }
+
+// TestSetStatusRecordsTheFacts: setStatus records the facts it wrote on the
+// grant, so a later write of the same pass compares against them.
+func TestSetStatusRecordsTheFacts(t *testing.T) {
+	va := placedGrant()
+	h := newHarness(t, va)
+	facts := grantFacts{liveMigration: true, promotedEpoch: 1}
+	if err := h.grants.setStatus(t.Context(), va, runtimev1alpha1.GrantPhaseReady, []byte("ctx"), granted(), facts); err != nil {
+		t.Fatal(err)
+	}
+	if got := factsOf(va); got != facts {
+		t.Fatalf("the grant shows %+v, want the facts written, %+v", got, facts)
+	}
+	if err := h.grants.setStatus(t.Context(), va, runtimev1alpha1.GrantPhaseReady, []byte("ctx"), granted(), facts); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.applies()); n != 1 {
+		t.Fatalf("%d status applies, want one: the second wrote what the first had", n)
+	}
+}
