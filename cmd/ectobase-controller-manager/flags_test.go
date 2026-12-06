@@ -1,0 +1,51 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"testing"
+	"time"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+)
+
+func TestParseFlags(t *testing.T) {
+	c, err := parseFlags(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The instance controller's SingleWriter check, the schedulers' assumed
+	// placements and the lifecycle controller's advance each rely on one
+	// active controller-manager.
+	if !c.leaderElect {
+		t.Error("leader election is off by default")
+	}
+	if c.poolGrace != lifecycle.DefaultPoolGrace || c.poolLeaseNamespace != runtimev1alpha1.DefaultPoolLeaseNamespace {
+		t.Errorf("defaults: pool grace %v, pool leases in %q", c.poolGrace, c.poolLeaseNamespace)
+	}
+	if c.metricsAddr != ":8080" || c.probeAddr != ":8081" {
+		t.Errorf("defaults: metrics %q, probes %q", c.metricsAddr, c.probeAddr)
+	}
+
+	c, err = parseFlags([]string{"--leader-elect=false", "--pool-grace=30s", "--pool-lease-namespace=leases", "--leader-election-namespace=kube-system"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.leaderElect || c.poolGrace != 30*time.Second || c.poolLeaseNamespace != "leases" || c.leaderElectionNamespace != "kube-system" {
+		t.Errorf("set: %+v", c)
+	}
+}
+
+func TestParseFlagsRejects(t *testing.T) {
+	for name, args := range map[string][]string{
+		"no pool grace":           {"--pool-grace=0s"},
+		"no pool lease namespace": {"--pool-lease-namespace="},
+		"unknown flag":            {"--bogus"},
+	} {
+		if _, err := parseFlags(args); err == nil {
+			t.Errorf("%s: parseFlags accepted %v", name, args)
+		}
+	}
+}

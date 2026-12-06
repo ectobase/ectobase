@@ -1,0 +1,53 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"errors"
+	"flag"
+	"io"
+	"time"
+
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+)
+
+// config is the parsed command line.
+type config struct {
+	metricsAddr             string
+	probeAddr               string
+	leaderElect             bool
+	leaderElectionNamespace string
+	poolGrace               time.Duration
+	poolLeaseNamespace      string
+	zap                     zap.Options
+}
+
+func parseFlags(args []string) (*config, error) {
+	fs := flag.NewFlagSet("ectobase-controller-manager", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	c := &config{}
+	fs.StringVar(&c.metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
+	fs.StringVar(&c.probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
+	// On by default: the instance controller's SingleWriter check, the
+	// schedulers' assumed placements and the lifecycle controller's advance
+	// each rely on one active controller-manager.
+	fs.BoolVar(&c.leaderElect, "leader-elect", true, "Enable leader election, so only one replica reconciles at a time.")
+	fs.StringVar(&c.leaderElectionNamespace, "leader-election-namespace", "", "Namespace for the leader-election lease; required when running outside a cluster with --leader-elect.")
+	fs.DurationVar(&c.poolGrace, "pool-grace", lifecycle.DefaultPoolGrace, "How long a pool's Lease must stay expired before the pool is Lost.")
+	fs.StringVar(&c.poolLeaseNamespace, "pool-lease-namespace", runtimev1alpha1.DefaultPoolLeaseNamespace, "Namespace of the pools' Leases, which brokers renew.")
+	c.zap.BindFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	switch {
+	case c.poolGrace <= 0:
+		return nil, errors.New("--pool-grace must be positive")
+	case c.poolLeaseNamespace == "":
+		return nil, errors.New("--pool-lease-namespace must not be empty")
+	}
+	return c, nil
+}
