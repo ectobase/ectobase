@@ -5,6 +5,8 @@ package runtime
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
@@ -13,6 +15,10 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
+
+// volumePoolEnforcerPrefix starts a volumepoollet's enforcer name,
+// volumepool/<pool> (v1alpha1.VolumePoolEnforcerPrefix).
+const volumePoolEnforcerPrefix = "volumepool/"
 
 // Validate implements apiserver-kit's Validater (create).
 func (o *Fence) Validate(_ context.Context) field.ErrorList {
@@ -43,13 +49,34 @@ func validateFence(f *Fence) field.ErrorList {
 	if f.Spec.Epoch < 1 {
 		errs = append(errs, field.Invalid(spec.Child("epoch"), f.Spec.Epoch, "must be at least 1"))
 	}
+	// One Fence per epoch of a Machine: its name says which, so a second
+	// Fence for the same epoch can never be created.
+	if want := fmt.Sprintf("%s.e%d", f.Spec.MachineRef.Name, f.Spec.Epoch); f.Name != want {
+		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), f.Name, "must be <spec.machineRef.name>.e<spec.epoch>, "+want))
+	}
 	switch f.Spec.Reason {
 	case FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual:
 	default:
 		errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason,
 			[]FenceReason{FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual}))
 	}
-	// A Fence never fences beyond the epoch it is for.
+	enforcers := sets.New[string]()
+	networkEnforcers := 0
+	for i, e := range f.Spec.Enforcers {
+		p := spec.Child("enforcers").Index(i)
+		for _, msg := range validation.IsQualifiedName(e) {
+			errs = append(errs, field.Invalid(p, e, msg))
+		}
+		if enforcers.Has(e) {
+			errs = append(errs, field.Duplicate(p, e))
+		}
+		enforcers.Insert(e)
+		if !strings.HasPrefix(e, volumePoolEnforcerPrefix) {
+			networkEnforcers++
+		}
+	}
+	// A Fence never fences beyond the epoch it is for, and fences what it
+	// lists through an enforcer that answers for it.
 	if n := f.Spec.Network; n != nil {
 		p := spec.Child("network")
 		if n.MachineUID != f.Spec.MachineRef.UID {
@@ -57,6 +84,20 @@ func validateFence(f *Fence) field.ErrorList {
 		}
 		if n.UpToEpoch != f.Spec.Epoch {
 			errs = append(errs, field.Invalid(p.Child("upToEpoch"), n.UpToEpoch, "must be the fenced epoch"))
+		}
+		if networkEnforcers == 0 {
+			errs = append(errs, field.Invalid(p, "", "a fenced network needs at least one enforcer that is not a volume pool's"))
+		}
+		interfaces := sets.New[string]()
+		for i, iface := range n.Interfaces {
+			ip := p.Child("interfaces").Index(i)
+			switch {
+			case iface == "":
+				errs = append(errs, field.Required(ip, ""))
+			case interfaces.Has(iface):
+				errs = append(errs, field.Duplicate(ip, iface))
+			}
+			interfaces.Insert(iface)
 		}
 	}
 	volumes := sets.New[types.UID]()
@@ -75,17 +116,9 @@ func validateFence(f *Fence) field.ErrorList {
 		for _, msg := range validation.IsDNS1123Label(v.Pool) {
 			errs = append(errs, field.Invalid(p.Child("pool"), v.Pool, msg))
 		}
-	}
-	enforcers := sets.New[string]()
-	for i, e := range f.Spec.Enforcers {
-		p := spec.Child("enforcers").Index(i)
-		for _, msg := range validation.IsQualifiedName(e) {
-			errs = append(errs, field.Invalid(p, e, msg))
+		if !enforcers.Has(volumePoolEnforcerPrefix + v.Pool) {
+			errs = append(errs, field.Invalid(p.Child("pool"), v.Pool, "spec.enforcers must name its enforcer, "+volumePoolEnforcerPrefix+v.Pool))
 		}
-		if enforcers.Has(e) {
-			errs = append(errs, field.Duplicate(p, e))
-		}
-		enforcers.Insert(e)
 	}
 	reported := sets.New[string]()
 	for i, e := range f.Status.Enforcers {
@@ -95,6 +128,10 @@ func validateFence(f *Fence) field.ErrorList {
 			errs = append(errs, field.Required(p.Child("name"), ""))
 		case reported.Has(e.Name):
 			errs = append(errs, field.Duplicate(p.Child("name"), e.Name))
+		default:
+			for _, msg := range validation.IsQualifiedName(e.Name) {
+				errs = append(errs, field.Invalid(p.Child("name"), e.Name, msg))
+			}
 		}
 		reported.Insert(e.Name)
 		switch e.Phase {

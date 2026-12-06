@@ -70,6 +70,49 @@ func TestValidateFence(t *testing.T) {
 			wantErr: "spec.network.upToEpoch: Invalid value",
 		},
 		{
+			name:    "network fenced below the epoch",
+			mutate:  func(f *Fence) { f.Spec.Epoch = 2; f.Name = "web.e2" },
+			wantErr: "spec.network.upToEpoch: Invalid value",
+		},
+		{
+			name:    "a volume without its pool's enforcer",
+			mutate:  func(f *Fence) { f.Spec.Volumes[0].Pool = "vpool-b" },
+			wantErr: "spec.volumes[0].pool: Invalid value",
+		},
+		{
+			name: "a network without a network enforcer",
+			mutate: func(f *Fence) {
+				f.Spec.Enforcers = []string{"volumepool/vpool-a"}
+				f.Status.Enforcers = f.Status.Enforcers[1:]
+			},
+			wantErr: "spec.network: Invalid value",
+		},
+		{
+			name:    "an empty interface",
+			mutate:  func(f *Fence) { f.Spec.Network.Interfaces = append(f.Spec.Network.Interfaces, "") },
+			wantErr: "spec.network.interfaces[1]: Required value",
+		},
+		{
+			name:    "an interface twice",
+			mutate:  func(f *Fence) { f.Spec.Network.Interfaces = append(f.Spec.Network.Interfaces, "eth0") },
+			wantErr: "spec.network.interfaces[1]: Duplicate value",
+		},
+		{
+			name:    "named after another machine",
+			mutate:  func(f *Fence) { f.Name = "db.e1" },
+			wantErr: "metadata.name: Invalid value",
+		},
+		{
+			name:    "named after another epoch",
+			mutate:  func(f *Fence) { f.Name = "web.e2" },
+			wantErr: "metadata.name: Invalid value",
+		},
+		{
+			name:    "an enforcer entry that is no qualified name",
+			mutate:  func(f *Fence) { f.Status.Enforcers[0].Name = "ev pn" },
+			wantErr: "status.enforcers[0].name: Invalid value",
+		},
+		{
 			name:    "volume without a uid",
 			mutate:  func(f *Fence) { f.Spec.Volumes[0].VolumeUID = "" },
 			wantErr: "spec.volumes[0].volumeUID: Required value",
