@@ -224,3 +224,14 @@ func (f *VolumeRuntime) AttachmentIDs() []string {
 	defer f.mu.Unlock()
 	return slices.Sorted(maps.Keys(f.publications))
 }
+
+// Usable reports whether attachment id may still act on its volume: it is
+// published, and neither superseded by a later epoch nor fenced. Tests use
+// it to check that no two holders can use a volume at once, even while a
+// fenced holder's machine still has the disk plugged.
+func (f *VolumeRuntime) Usable(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	vol, epoch, ok := f.live(id)
+	return ok && f.tracker.Use(vol, id, epoch) == nil
+}
