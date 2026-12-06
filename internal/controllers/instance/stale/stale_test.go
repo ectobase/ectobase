@@ -330,7 +330,7 @@ var _ = Describe("instance controller initialising the epoch from a stale read",
 		Expect(got.Status.Epoch).To(Equal(int64(2)))
 		var owners []string
 		for _, f := range got.ManagedFields {
-			if f.FieldsV1 != nil && strings.Contains(string(f.FieldsV1.Raw), `"f:epoch"`) {
+			if f.FieldsV1 != nil && strings.Contains(f.FieldsV1.GetRawString(), `"f:epoch"`) {
 				owners = append(owners, f.Manager)
 			}
 		}
