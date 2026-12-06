@@ -45,6 +45,9 @@ const (
 	// frozenLeases is a Lease namespace the suite's pool reconciler does
 	// not read, for the spec that drives a pool reconciler of its own.
 	frozenLeases = "frozen-leases"
+	// advanceBackoff is the suite's shortest time between two automatic
+	// advances of one Machine.
+	advanceBackoff = 5 * time.Second
 )
 
 var (
@@ -88,7 +91,11 @@ var _ = BeforeSuite(func() {
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&instance.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())
-	Expect((&lifecycle.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())
+	Expect((&lifecycle.Reconciler{
+		Client:            mgr.GetClient(),
+		AdvanceBackoff:    advanceBackoff,
+		MaxAdvanceBackoff: 4 * advanceBackoff,
+	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&lifecycle.PoolReconciler{
 		Client:         mgr.GetClient(),
 		LeaseNamespace: runtimev1alpha1.DefaultPoolLeaseNamespace,

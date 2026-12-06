@@ -57,6 +57,12 @@ type Reconciler struct {
 	// apiserver shows, and only for the Machine's current epoch.
 	// SetupWithManager defaults it to the manager's.
 	APIReader client.Reader
+	// AdvanceBackoff is the shortest time between two automatic advances of
+	// one Machine, MaxAdvanceBackoff the longest; see NextAdvance. Zero means
+	// DefaultAdvanceBackoff and DefaultMaxAdvanceBackoff.
+	AdvanceBackoff, MaxAdvanceBackoff time.Duration
+	// Now returns the current time; nil means time.Now.
+	Now func() time.Time
 }
 
 // Reconcile drives one Machine at its current epoch N, one step per pass:
@@ -134,7 +140,92 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if action == FenceThenHold {
 		return r.setRecovery(ctx, m, epoch, AwaitingOperator(epoch, trigger, true))
 	}
+	if trigger != runtimev1alpha1.FenceReasonManual {
+		next, err := r.nextAdvance(ctx, m, inst, fence)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if wait := next.Sub(r.now()); wait > 0 {
+			res, err := r.setRecovery(ctx, m, epoch, BackingOff(fence, next))
+			if err != nil || res.RequeueAfter > 0 {
+				return res, err
+			}
+			return ctrl.Result{RequeueAfter: wait}, nil
+		}
+	}
 	return r.advance(ctx, m, fence)
+}
+
+const (
+	// DefaultAdvanceBackoff is the shortest time between two automatic
+	// advances of one Machine, unless configured otherwise.
+	DefaultAdvanceBackoff = 10 * time.Second
+	// DefaultMaxAdvanceBackoff is the longest, unless configured otherwise.
+	DefaultMaxAdvanceBackoff = 5 * time.Minute
+)
+
+// nextAdvance returns when m may advance past the epoch of its Complete
+// Fence f: the zero time when f is m's first Fence, NextAdvance otherwise.
+// The last advance is taken as the creation of the epoch's instance inst, f's
+// own creation when there is none; the previous Fence is the one of m's
+// highest epoch below f's.
+func (r *Reconciler) nextAdvance(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, f *runtimev1alpha1.Fence) (time.Time, error) {
+	fences := &runtimev1alpha1.FenceList{}
+	if err := r.List(ctx, fences, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
+		return time.Time{}, fmt.Errorf("listing fences: %w", err)
+	}
+	var previous *runtimev1alpha1.Fence
+	for i := range fences.Items {
+		p := &fences.Items[i]
+		if p.Spec.MachineRef.UID != m.UID || p.Spec.Epoch >= f.Spec.Epoch || (previous != nil && previous.Spec.Epoch > p.Spec.Epoch) {
+			continue
+		}
+		previous = p
+	}
+	if previous == nil {
+		return time.Time{}, nil
+	}
+	advanced := f.CreationTimestamp.Time
+	if inst != nil {
+		advanced = inst.CreationTimestamp.Time
+	}
+	return NextAdvance(advanced, f.CreationTimestamp.Time, previous.CreationTimestamp.Time, r.backoff(), r.maxBackoff()), nil
+}
+
+// NextAdvance is when a Machine that last advanced at advanced may advance
+// again, given that the Fence it is to advance past was created at fenced,
+// and the one before at previous: a backoff after advanced of twice the time
+// between the two Fences, within [floor, ceiling]. A Machine whose new epochs
+// keep getting lost at once thus advances after floor, then twice that, and
+// so on up to ceiling. Fences further apart than twice ceiling are not a
+// loop: the backoff starts again at floor.
+func NextAdvance(advanced, fenced, previous time.Time, floor, ceiling time.Duration) time.Time {
+	backoff := floor
+	if gap := fenced.Sub(previous); gap < 2*ceiling {
+		backoff = min(max(2*gap, floor), ceiling)
+	}
+	return advanced.Add(backoff)
+}
+
+func (r *Reconciler) backoff() time.Duration {
+	if r.AdvanceBackoff > 0 {
+		return r.AdvanceBackoff
+	}
+	return DefaultAdvanceBackoff
+}
+
+func (r *Reconciler) maxBackoff() time.Duration {
+	if r.MaxAdvanceBackoff > 0 {
+		return max(r.MaxAdvanceBackoff, r.backoff())
+	}
+	return max(DefaultMaxAdvanceBackoff, r.backoff())
+}
+
+func (r *Reconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }
 
 // advance moves m past the epoch of its Complete Fence f. As a last check
@@ -207,7 +298,8 @@ func fenceOfEpoch(f *runtimev1alpha1.Fence, m *computev1alpha1.Machine, epoch in
 	return f.Spec.MachineRef.UID == m.UID && f.Spec.Epoch == epoch
 }
 
-// poolLost reports whether inst is placed on a MachinePool that is Lost.
+// poolLost reports whether inst is a victim of its pool's loss: placed on a
+// MachinePool that is Lost, and placed before it was (see PlacedBeforeLost).
 func (r *Reconciler) poolLost(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (bool, error) {
 	if inst == nil || inst.Spec.PoolRef == nil {
 		return false, nil
@@ -216,7 +308,24 @@ func (r *Reconciler) poolLost(ctx context.Context, inst *runtimev1alpha1.Machine
 	if err := r.Get(ctx, client.ObjectKey{Name: inst.Spec.PoolRef.Name}, pool); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	return meta.IsStatusConditionTrue(pool.Status.Conditions, computev1alpha1.ConditionLost), nil
+	return PlacedBeforeLost(inst, pool), nil
+}
+
+// PlacedBeforeLost reports whether pool is Lost and inst may have been placed
+// on it before it was: inst was created no later than the Lost condition's
+// lastTransitionTime (both have a resolution of a second). An instance is
+// placed after it is created, so one created later was placed on a pool
+// already Lost: it is no victim of the loss and has nothing there to
+// recover; it needs placing elsewhere, which the scheduler's exclusion of
+// Lost pools gives. Without this, an epoch placed on a Lost pool (by a
+// scheduler whose cache had not seen Lost yet) would be fenced and advanced
+// at once, and its successor too, without end.
+func PlacedBeforeLost(inst *runtimev1alpha1.MachineInstance, pool *computev1alpha1.MachinePool) bool {
+	lost := meta.FindStatusCondition(pool.Status.Conditions, computev1alpha1.ConditionLost)
+	if lost == nil || lost.Status != metav1.ConditionTrue {
+		return false
+	}
+	return !inst.CreationTimestamp.After(lost.LastTransitionTime.Time)
 }
 
 // createFence creates the Fence of m's epoch, derived from what the apiserver

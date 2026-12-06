@@ -112,7 +112,11 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect((&instance.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&scheduler.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&fakes.Provider{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
-	Expect((&lifecycle.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
+	Expect((&lifecycle.Reconciler{
+		Client:            centralMgr.GetClient(),
+		AdvanceBackoff:    2 * time.Second,
+		MaxAdvanceBackoff: 10 * time.Second,
+	}).SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&lifecycle.PoolReconciler{
 		Client:         centralMgr.GetClient(),
 		LeaseNamespace: runtimev1alpha1.DefaultPoolLeaseNamespace,

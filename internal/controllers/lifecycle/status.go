@@ -6,6 +6,7 @@ package lifecycle
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -58,6 +59,16 @@ func AwaitingOperator(epoch int64, trigger runtimev1alpha1.FenceReason, fenced b
 func Advancing(epoch int64) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonAdvancing,
 		Message: fmt.Sprintf("epoch %d is fenced; the Machine moved to epoch %d", epoch, epoch+1)}
+}
+
+// BackingOff is the Recovery condition while the Machine, fenced by its
+// Complete Fence f, waits until next before it advances again (see
+// NextAdvance). The API has no reason of its own for it: it is Advancing,
+// the step it waits to take.
+func BackingOff(f *runtimev1alpha1.Fence, next time.Time) metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonAdvancing,
+		Message: fmt.Sprintf("epoch %d is fenced (%s); the Machine advanced moments ago and backs off: it moves to epoch %d at %s",
+			f.Spec.Epoch, f.Spec.Reason, f.Spec.Epoch+1, next.UTC().Format(time.RFC3339))}
 }
 
 // Recovered is the Recovery condition once the Machine runs at epoch.

@@ -4,15 +4,18 @@
 package lifecycle_test
 
 import (
+	"fmt"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
@@ -89,6 +92,75 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeFalse(), "a Failed enforcer did not enforce the Fence")
 			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
 		}).WithTimeout(2 * time.Second).Should(Succeed())
+	})
+
+	It("recovers only the instances placed before their pool was Lost, so a new epoch placed on the Lost pool does not loop", func() {
+		m := newMachine("small")
+		e1 := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), e1)).To(Succeed())
+		pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "dead-" + ns.Name}}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, pool)
+		// place plays a scheduler that keeps placing on the Lost pool, as one
+		// whose cache has not seen Lost yet does.
+		place := func(name string) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			if err := k8sClient.Get(ctx, key(name), inst); err != nil || inst.Spec.PoolRef != nil {
+				return
+			}
+			placement := runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).
+				WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool.Name)))
+			Expect(k8sClient.Apply(ctx, placement, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+		}
+		place("web.e1")
+
+		By("declaring the pool Lost a second after epoch 1 was created, and later than that")
+		lostAt := metav1.NewTime(e1.CreationTimestamp.Add(time.Second))
+		Eventually(time.Now).Should(BeTemporally(">", lostAt.Add(time.Second)))
+		lost := computeac.MachinePool(pool.Name).WithStatus(computeac.MachinePoolStatus().WithConditions(metav1ac.Condition().
+			WithType(computev1alpha1.ConditionLost).WithStatus(metav1.ConditionTrue).WithReason(computev1alpha1.ReasonLeaseExpired).
+			WithMessage("test").WithLastTransitionTime(lostAt)))
+		Expect(k8sClient.Status().Apply(ctx, lost, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonPoolLost))
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+		}).Should(Succeed())
+
+		By("placing every new epoch on the Lost pool")
+		Consistently(func(g Gomega) {
+			place(fmt.Sprintf("web.e%d", epochOf(g, m)))
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)), "epoch 2 was placed after the pool was Lost: no victim of its loss")
+			noFence(g, "web.e2")
+		}).WithTimeout(advanceBackoff + 3*time.Second).Should(Succeed())
+	})
+
+	It("backs off between the advances of a Machine whose new epochs keep getting lost", func() {
+		m := newMachine("small")
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+
+		By("losing epoch 2 at once: the advance waits for the backoff")
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
+		requestRecovery("web.e2")
+		Eventually(func(g Gomega) {
+			g.Expect(lifecycle.Complete(fenceOf(g, "web.e2"))).To(BeTrue())
+			g.Expect(recoveryOf(g, m).Message).To(ContainSubstring("backs off"))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).
+			WithTimeout(advanceBackoff - 2*time.Second).Should(Succeed())
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(3))) }).Should(Succeed())
+
+		// Creation timestamps have a resolution of a second, and the backoff is
+		// measured from them: each wait is checked short of its length by
+		// what that, and the Fence's enforcement, can take off it.
+		By("losing epoch 3 at once too: the backoff doubles")
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e3"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
+		requestRecovery("web.e3")
+		Eventually(func(g Gomega) { g.Expect(lifecycle.Complete(fenceOf(g, "web.e3"))).To(BeTrue()) }).Should(Succeed())
+		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(3))) }).
+			WithTimeout(2*advanceBackoff - 4*time.Second).Should(Succeed())
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(4))) }).Should(Succeed())
 	})
 
 	It("drops the broker's hold on the fenced epoch's grants only once the Fence is Complete", func() {
