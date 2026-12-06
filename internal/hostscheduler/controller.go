@@ -27,6 +27,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/liveness"
 )
 
 // FieldManager is the server-side-apply field manager of the host scheduler.
@@ -41,6 +42,9 @@ type Reconciler struct {
 	LeaseNamespace string
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
+
+	// leases times the hosts' Lease renewals by the local clock.
+	leases liveness.Observer
 
 	mu      sync.Mutex
 	assumed map[types.UID]assumption
@@ -152,7 +156,10 @@ func (r *Reconciler) liveHosts(ctx context.Context, pool string) ([]HostInfo, er
 	if err := r.List(ctx, instances); err != nil {
 		return nil, fmt.Errorf("listing instances: %w", err)
 	}
-	return LiveHosts(pool, hosts.Items, leases.Items, r.usage(instances.Items), r.now()), nil
+	r.leases.Retain(r.LeaseNamespace, leases.Items)
+	now := r.now()
+	live := func(lease *coordinationv1.Lease) bool { return r.leases.Live(lease, now) }
+	return LiveHosts(pool, hosts.Items, leases.Items, r.usage(instances.Items), live), nil
 }
 
 // usage is Usage plus the assumed bindings the cache does not show yet. An
@@ -332,18 +339,19 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return r.unboundIn(ctx, inst.Spec.PoolRef.Name)
 	})
 
-	// Only a Lease going live makes room: a heartbeat renewing a live Lease
-	// does not, and a Lease lapsing or removed takes room away.
+	// Only a Lease going live makes room: a renewal seen after the one
+	// before had expired (liveness.Observer.BecameLive). A heartbeat renewing
+	// a live Lease does not, and a Lease lapsing or removed takes room away.
 	asLease := func(obj client.Object) *coordinationv1.Lease {
 		lease, _ := obj.(*coordinationv1.Lease)
 		return lease
 	}
 	leaseWentLive := predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
-			return e.Object.GetNamespace() == r.LeaseNamespace && BecameLive(nil, asLease(e.Object), r.now())
+			return e.Object.GetNamespace() == r.LeaseNamespace && r.leases.BecameLive(asLease(e.Object), r.now())
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return e.ObjectNew.GetNamespace() == r.LeaseNamespace && BecameLive(asLease(e.ObjectOld), asLease(e.ObjectNew), r.now())
+			return e.ObjectNew.GetNamespace() == r.LeaseNamespace && r.leases.BecameLive(asLease(e.ObjectNew), r.now())
 		},
 		DeleteFunc:  func(event.DeleteEvent) bool { return false },
 		GenericFunc: func(event.GenericEvent) bool { return false },

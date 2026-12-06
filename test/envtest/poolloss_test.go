@@ -19,7 +19,6 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
-	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/teststorage"
 
@@ -142,7 +141,7 @@ func poolReturnsToService(name string) {
 	Eventually(func(g Gomega) {
 		lease := &coordinationv1.Lease{}
 		g.Expect(central.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultPoolLeaseNamespace, Name: runtimev1alpha1.PoolLeaseName(name)}, lease)).To(Succeed())
-		g.Expect(hostscheduler.Live(lease, time.Now())).To(BeTrue())
+		g.Expect(testenv.LeaseLive(lease, time.Now())).To(BeTrue())
 	}).Should(Succeed())
 	lost := func(g Gomega) bool {
 		mp := &computev1alpha1.MachinePool{}

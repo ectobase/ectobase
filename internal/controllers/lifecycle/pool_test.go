@@ -79,8 +79,10 @@ var _ = Describe("pool loss", func() {
 		}).Should(Succeed())
 	})
 
-	It("declares nothing Lost before it has watched for a whole grace period", func() {
+	It("declares nothing Lost before a whole Lease duration plus grace has passed since it first saw the Lease", func() {
 		pool := newPool()
+		// Renewed an hour ago by the local clock: by the renewTime alone it
+		// would be long lost.
 		lease := coordinationv1ac.Lease("pool-"+pool, frozenLeases).WithSpec(coordinationv1ac.LeaseSpec().
 			WithHolderIdentity(broker.FieldManager).WithLeaseDurationSeconds(5).
 			WithRenewTime(metav1.NewMicroTime(time.Now().Add(-time.Hour))))
@@ -89,16 +91,53 @@ var _ = Describe("pool loss", func() {
 		started := time.Now()
 		now := started
 		r := &lifecycle.PoolReconciler{Client: k8sClient, LeaseNamespace: frozenLeases, Grace: time.Minute, Now: func() time.Time { return now }}
-		lifecycle.StartWatching(r, started)
+		reconcile := func() ctrl.Result {
+			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: pool}})
+			Expect(err).NotTo(HaveOccurred())
+			return res
+		}
 
-		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: pool}})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(res.RequeueAfter).To(Equal(time.Minute), "frozen for the whole grace period after it started")
+		Expect(reconcile().RequeueAfter).To(Equal(65*time.Second), "looks again at the Lease's duration plus grace, with no event to wait for")
 		Expect(lost(Default, pool)).To(BeFalse(), "a restarted central does not take its own downtime for pool loss")
 
-		now = started.Add(time.Minute)
-		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: pool}})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(lost(Default, pool)).To(BeTrue())
+		now = started.Add(64 * time.Second)
+		Expect(reconcile().RequeueAfter).To(Equal(time.Second))
+		Expect(lost(Default, pool)).To(BeFalse())
+
+		now = started.Add(65 * time.Second)
+		Expect(reconcile().RequeueAfter).To(BeZero())
+		Expect(lost(Default, pool)).To(BeTrue(), "unrenewed for a whole duration plus grace since it was first seen")
+	})
+
+	It("keeps a pool whose broker's clock lags far behind, as long as it renews", func() {
+		pool := newPool()
+		// Renewed every 200ms for a second each, by a clock three hours
+		// behind: every renewTime is long past by the local clock.
+		rctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(done)
+			for rctx.Err() == nil {
+				lease := coordinationv1ac.Lease("pool-"+pool, runtimev1alpha1.DefaultPoolLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
+					WithHolderIdentity(broker.FieldManager).WithLeaseDurationSeconds(1).
+					WithRenewTime(metav1.NewMicroTime(time.Now().Add(-3 * time.Hour))))
+				Expect(k8sClient.Apply(ctx, lease, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
+				select {
+				case <-rctx.Done():
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+		}()
+		DeferCleanup(func() {
+			stop()
+			<-done
+		})
+		Consistently(func(g Gomega) { g.Expect(lost(g, pool)).To(BeFalse()) }).WithTimeout(3 * (time.Second + poolGrace)).Should(Succeed())
+
+		By("stopping the renewals")
+		stop()
+		<-done
+		Eventually(func(g Gomega) { g.Expect(lost(g, pool)).To(BeTrue()) }).Should(Succeed())
 	})
 })

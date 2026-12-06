@@ -23,6 +23,10 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+// hiddenLeases is a Lease namespace the suite's scheduler does not read,
+// for specs that drive a scheduler of their own.
+const hiddenLeases = "hidden-leases"
+
 var pool client.Client
 
 func TestHostScheduler(t *testing.T) {
@@ -39,7 +43,9 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	pool = c
 
 	// The pool cluster's kube-apiserver serves coordination.k8s.io Leases.
-	Expect(pool.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultHostLeaseNamespace}})).To(Succeed())
+	for _, name := range []string{runtimev1alpha1.DefaultHostLeaseNamespace, hiddenLeases} {
+		Expect(pool.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
+	}
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())

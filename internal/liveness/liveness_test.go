@@ -9,77 +9,187 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
-var now = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+// start is the local clock when an Observer first looks.
+var start = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 
 const grace = 20 * time.Second
 
-// renewed is a Lease renewed ago before now, for seconds.
-func renewed(ago time.Duration, seconds int32) *coordinationv1.Lease {
-	t := metav1.NewMicroTime(now.Add(-ago))
-	return &coordinationv1.Lease{Spec: coordinationv1.LeaseSpec{RenewTime: &t, LeaseDurationSeconds: &seconds}}
-}
-
-func TestLost(t *testing.T) {
-	tests := []struct {
-		name  string
-		lease *coordinationv1.Lease
-		want  bool
-	}{
-		{"no Lease", nil, false},
-		{"never renewed", &coordinationv1.Lease{}, false},
-		{"live", renewed(10*time.Second, 40), false},
-		{"expired within the grace period", renewed(50*time.Second, 40), false},
-		{"expired exactly a grace period ago", renewed(60*time.Second, 40), true},
-		{"expired longer than the grace period", renewed(70*time.Second, 40), true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := Lost(tt.lease, now, grace); got != tt.want {
-				t.Fatalf("Lost = %v, want %v", got, tt.want)
-			}
-		})
+// lease is the Lease h, renewed at renew (by its renewer's clock), for seconds.
+func lease(renew time.Time, seconds int32) *coordinationv1.Lease {
+	t := metav1.NewMicroTime(renew)
+	return &coordinationv1.Lease{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "leases", Name: "h", UID: "lease-uid"},
+		Spec:       coordinationv1.LeaseSpec{RenewTime: &t, LeaseDurationSeconds: &seconds},
 	}
 }
 
-func TestNext(t *testing.T) {
-	tests := []struct {
-		name  string
-		lease *coordinationv1.Lease
-		want  time.Duration
-	}{
-		{"no Lease", nil, 0},
-		{"live: its expiry plus the grace period", renewed(10*time.Second, 40), 50 * time.Second},
-		{"expired within the grace period", renewed(50*time.Second, 40), 10 * time.Second},
-		{"lost already", renewed(70*time.Second, 40), 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := Next(tt.lease, now, grace); got != tt.want {
-				t.Fatalf("Next = %v, want %v", got, tt.want)
+func TestNeverRenewedIsNeverLost(t *testing.T) {
+	var o Observer
+	for _, l := range []*coordinationv1.Lease{nil, {}, {Spec: coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: start}}}} {
+		for _, at := range []time.Time{start, start.Add(24 * time.Hour)} {
+			if o.Lost(l, at, grace) || o.Live(l, at) {
+				t.Fatalf("a Lease never renewed (%v) is neither live nor lost at %v", l, at)
 			}
-		})
+			if n := o.Next(l, at, grace); n != 0 {
+				t.Fatalf("Next = %v for a Lease never renewed, want 0: it can never be lost", n)
+			}
+		}
 	}
 }
 
-func TestFrozenFor(t *testing.T) {
-	tests := []struct {
-		name  string
-		since time.Time
-		want  time.Duration
+// TestTimesRenewalsByTheLocalClock pins that only the local time a renewTime
+// was first seen counts, never the renewTime itself: a holder is live until
+// one duration after that, and Lost once a grace period has passed on top.
+func TestTimesRenewalsByTheLocalClock(t *testing.T) {
+	// An hour old by the local clock: a renewer whose clock lags.
+	l := lease(start.Add(-time.Hour), 40)
+	var o Observer
+	steps := []struct {
+		after      time.Duration
+		live, lost bool
+		next       time.Duration
 	}{
-		{"not watching yet", time.Time{}, grace},
-		{"just started", now, grace},
-		{"watching for part of the grace period", now.Add(-5 * time.Second), 15 * time.Second},
-		{"watching for exactly the grace period", now.Add(-grace), 0},
-		{"watching for longer", now.Add(-time.Minute), 0},
+		{0, true, false, 60 * time.Second},
+		{39 * time.Second, true, false, 21 * time.Second},
+		{40 * time.Second, false, false, 20 * time.Second},
+		{59 * time.Second, false, false, time.Second},
+		{60 * time.Second, false, true, 0},
+		{time.Hour, false, true, 0},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := FrozenFor(tt.since, now, grace); got != tt.want {
-				t.Fatalf("FrozenFor = %v, want %v", got, tt.want)
-			}
-		})
+	for _, s := range steps {
+		at := start.Add(s.after)
+		if got := o.Live(l, at); got != s.live {
+			t.Errorf("%v after it was first seen: Live = %v, want %v", s.after, got, s.live)
+		}
+		if got := o.Lost(l, at, grace); got != s.lost {
+			t.Errorf("%v after it was first seen: Lost = %v, want %v", s.after, got, s.lost)
+		}
+		if got := o.Next(l, at, grace); got != s.next {
+			t.Errorf("%v after it was first seen: Next = %v, want %v", s.after, got, s.next)
+		}
+	}
+	if e, ok := o.Expiry(l, start.Add(time.Hour)); !ok || !e.Equal(start.Add(40*time.Second)) {
+		t.Fatalf("Expiry = %v, %v; want when it was first seen plus its duration, %v", e, ok, start.Add(40*time.Second))
+	}
+}
+
+// TestASkewedRenewerStaysLive is the reason the Observer exists: a renewer
+// whose clock lags far behind writes renewTimes long past by the local clock,
+// but they keep changing, so it is renewing and must stay live.
+func TestASkewedRenewerStaysLive(t *testing.T) {
+	var o Observer
+	behind := -3 * time.Hour
+	for i := range 100 {
+		at := start.Add(time.Duration(i) * 10 * time.Second)
+		l := lease(at.Add(behind), 40)
+		if !o.Live(l, at) || o.Lost(l, at, grace) {
+			t.Fatalf("renewal %d, renewed every 10s by a clock 3h behind: Live = %v, Lost = %v; want live", i, o.Live(l, at), o.Lost(l, at, grace))
+		}
+	}
+	// A renewer whose clock runs ahead is no more live than it renews.
+	ahead := lease(start.Add(3*time.Hour), 40)
+	if o.Live(ahead, start.Add(time.Hour)) != true || o.Lost(ahead, start.Add(time.Hour+time.Minute), grace) != true {
+		t.Fatal("a renewTime in the future counts from when it is first seen, like any other")
+	}
+}
+
+func TestOnlyAChangeOfTheRenewTimeRenews(t *testing.T) {
+	var o Observer
+	l := lease(start, 40)
+	o.Live(l, start)
+	same := l.DeepCopy()
+	same.Spec.HolderIdentity = new("someone-else")
+	if !o.Lost(same, start.Add(time.Minute), grace) {
+		t.Fatal("an update that leaves renewTime alone is no renewal")
+	}
+	renewed := lease(start.Add(time.Second), 40)
+	if o.Lost(renewed, start.Add(time.Minute), grace) || !o.Live(renewed, start.Add(time.Minute)) {
+		t.Fatal("a new renewTime is a renewal, seen now")
+	}
+	// The same renewTime under a new UID is a new Lease, seen now.
+	recreated := lease(start.Add(time.Second), 40)
+	recreated.UID = "other-uid"
+	if !o.Live(recreated, start.Add(3*time.Minute)) {
+		t.Fatal("a re-created Lease is first seen when it is seen")
+	}
+}
+
+func TestLeasesAreObservedApart(t *testing.T) {
+	var o Observer
+	a, b := lease(start, 40), lease(start, 40)
+	b.Name, b.UID = "other", "other-uid"
+	o.Live(a, start)
+	if !o.Live(b, start.Add(time.Minute)) {
+		t.Fatal("a Lease of another name is first seen when it is seen")
+	}
+	if !o.Lost(a, start.Add(time.Minute), grace) {
+		t.Fatal("observing another Lease renewed this one")
+	}
+}
+
+func TestDurationIsTheLeasesCurrentOne(t *testing.T) {
+	var o Observer
+	o.Live(lease(start, 40), start)
+	if o.Live(lease(start, 10), start.Add(20*time.Second)) {
+		t.Fatal("a Lease whose duration shrank is live only for its current duration")
+	}
+}
+
+func TestForgetResetAndRetain(t *testing.T) {
+	var o Observer
+	l := lease(start, 40)
+	o.Live(l, start)
+	o.Forget(types.NamespacedName{Namespace: "leases", Name: "h"})
+	if !o.Live(l, start.Add(time.Hour)) {
+		t.Fatal("a forgotten Lease is first seen again when it is seen again")
+	}
+	o.Reset()
+	if !o.Live(l, start.Add(2*time.Hour)) {
+		t.Fatal("after a reset every Lease is first seen again when it is seen again")
+	}
+
+	other := lease(start, 40)
+	other.Name = "gone"
+	o.Live(other, start.Add(2*time.Hour))
+	o.Retain("leases", []coordinationv1.Lease{*l})
+	if !o.Live(other, start.Add(3*time.Hour)) {
+		t.Fatal("a Lease missing from the retained list was not forgotten")
+	}
+	if !o.Lost(l, start.Add(3*time.Hour), grace) {
+		t.Fatal("a retained Lease was forgotten")
+	}
+	o.Retain("elsewhere", nil)
+	if !o.Lost(l, start.Add(3*time.Hour), grace) {
+		t.Fatal("retaining another namespace forgot this one's Leases")
+	}
+}
+
+// TestBecameLive pins what wakes a waiting instance: a renewTime that
+// revives a holder whose earlier one had expired (or that was never seen),
+// however often it is looked at, while a heartbeat of a live holder does not.
+func TestBecameLive(t *testing.T) {
+	var o Observer
+	if !o.BecameLive(lease(start, 10), start) {
+		t.Fatal("a Lease first seen is live")
+	}
+	if !o.BecameLive(lease(start, 10), start.Add(time.Second)) {
+		t.Fatal("looking at the same renewal again tells the same")
+	}
+	if o.BecameLive(lease(start.Add(5*time.Second), 10), start.Add(5*time.Second)) {
+		t.Fatal("a heartbeat of a live holder makes no room")
+	}
+	if o.BecameLive(lease(start.Add(5*time.Second), 10), start.Add(time.Minute)) {
+		t.Fatal("an expired holder is not live")
+	}
+	revived := lease(start.Add(time.Minute), 10)
+	o.Live(revived, start.Add(time.Minute)) // seen first by someone else
+	if !o.BecameLive(revived, start.Add(time.Minute)) {
+		t.Fatal("a renewal after the holder expired revives it, whoever saw it first")
+	}
+	if o.BecameLive(nil, start) || o.BecameLive(&coordinationv1.Lease{}, start) {
+		t.Fatal("a Lease never renewed is never live")
 	}
 }

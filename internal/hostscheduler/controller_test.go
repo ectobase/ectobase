@@ -50,15 +50,19 @@ var _ = Describe("host scheduler", func() {
 		return h.Name
 	}
 
-	// renew writes the host's Lease as its poollet would, renewed `ago`
-	// before now with a 40-second duration.
-	renew := func(host string, ago time.Duration) {
-		lease := coordinationv1ac.Lease(host, runtimev1alpha1.DefaultHostLeaseNamespace).
+	// renewIn writes the host's Lease in namespace as its poollet would,
+	// for seconds, at renewTime by the poollet's clock.
+	renewIn := func(namespace, host string, renewTime time.Time, seconds int32) {
+		lease := coordinationv1ac.Lease(host, namespace).
 			WithSpec(coordinationv1ac.LeaseSpec().
 				WithHolderIdentity(host).
-				WithLeaseDurationSeconds(40).
-				WithRenewTime(metav1.NewMicroTime(time.Now().Add(-ago))))
+				WithLeaseDurationSeconds(seconds).
+				WithRenewTime(metav1.NewMicroTime(renewTime)))
 		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+	}
+	// renew renews the host's Lease now for 40 seconds.
+	renew := func(host string) {
+		renewIn(runtimev1alpha1.DefaultHostLeaseNamespace, host, time.Now(), 40)
 	}
 
 	// newInstance creates an Active instance copy of the given size on this
@@ -123,7 +127,7 @@ var _ = Describe("host scheduler", func() {
 
 	It("binds an instance to a live host that fits and reports HostScheduled", func() {
 		h := newHost("a", "2", "2Gi")
-		renew(h, 0)
+		renew(h)
 		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
@@ -141,7 +145,7 @@ var _ = Describe("host scheduler", func() {
 
 	It("waits while a grant copy is missing, not Ready, or of another epoch", func() {
 		h := newHost("a", "2", "2Gi")
-		renew(h, 0)
+		renew(h)
 		inst := newInstance("web", "1", "1Gi")
 		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(BeEmpty(), "grant copy missing")
 
@@ -161,7 +165,7 @@ var _ = Describe("host scheduler", func() {
 
 	It("reports NoFit and binds once a bound instance is deleted", func() {
 		h := newHost("a", "1", "1Gi")
-		renew(h, 0)
+		renew(h)
 		first := newInstance("first", "1", "1Gi")
 		newGrant(first, 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("first").Should(Equal(h))
@@ -177,7 +181,7 @@ var _ = Describe("host scheduler", func() {
 	It("binds a waiting instance once a host is added", func() {
 		// The Lease comes first, so only the Host's own creation can say
 		// there is room now.
-		renew(hostName("late"), 0)
+		renew(hostName("late"))
 		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
 		Consistently(hostScheduledReason).WithArguments("web").WithTimeout(time.Second).Should(Equal(runtimev1alpha1.ReasonNoFit))
@@ -186,23 +190,52 @@ var _ = Describe("host scheduler", func() {
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 	})
 
-	It("never binds to a host whose Lease is stale", func() {
+	It("never binds to a host whose Lease is stale, and binds once it is renewed again", func() {
 		h := newHost("a", "2", "2Gi")
-		renew(h, time.Hour)
+		By("renewing the Lease once, for a second, and letting it lapse")
+		renewIn(runtimev1alpha1.DefaultHostLeaseNamespace, h, time.Now(), 1)
+		time.Sleep(1500 * time.Millisecond)
 		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
 		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty())
 
 		By("renewing the Lease")
-		renew(h, 0)
+		renew(h)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+	})
+
+	It("binds to a host whose poollet's clock lags far behind, as long as it renews", func() {
+		h := newHost("a", "2", "2Gi")
+		// Renewed every 200ms for a second each, by a clock three hours
+		// behind: every renewTime is long past by the local clock.
+		rctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(done)
+			for rctx.Err() == nil {
+				renewIn(runtimev1alpha1.DefaultHostLeaseNamespace, h, time.Now().Add(-3*time.Hour), 1)
+				select {
+				case <-rctx.Done():
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+		}()
+		DeferCleanup(func() {
+			stop()
+			<-done
+		})
+		// Past the first renewal's second, so only renewing keeps it live.
+		time.Sleep(2 * time.Second)
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 	})
 
 	It("packs instances onto the most allocated host, ties going to the smallest name", func() {
 		a := newHost("a", "4", "4Gi")
 		b := newHost("b", "4", "4Gi")
-		renew(a, 0)
-		renew(b, 0)
+		renew(a)
+		renew(b)
 
 		newGrant(newInstance("first", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("first").Should(Equal(a), "equally empty hosts: the smallest name")
@@ -213,20 +246,17 @@ var _ = Describe("host scheduler", func() {
 	})
 
 	It("counts its own bindings until its cache shows them, so a host is never double-booked", func() {
-		// The Lease was renewed an hour ago, so the suite's scheduler sees the
-		// host stale and leaves these instances alone. The scheduler under
-		// test runs a second after the renewal, where the host is live.
+		// The Lease is in a namespace the suite's scheduler does not read, so
+		// it sees the host without a Lease and leaves these instances alone.
 		h := newHost("a", "1", "1Gi")
-		renew(h, time.Hour)
-		renewed := time.Now().Add(-time.Hour)
+		renewIn(hiddenLeases, h, time.Now(), 40)
 		a, b := newInstance("a", "1", "1Gi"), newInstance("b", "1", "1Gi")
 		newGrant(a, 1, runtimev1alpha1.GrantPhaseReady)
 		newGrant(b, 1, runtimev1alpha1.GrantPhaseReady)
 
 		r := &hostscheduler.Reconciler{
 			Client:         hostRefHidingClient{pool},
-			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
-			Now:            func() time.Time { return renewed.Add(time.Second) },
+			LeaseNamespace: hiddenLeases,
 		}
 		reconcile := func(inst *runtimev1alpha1.MachineInstance) {
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)})

@@ -277,7 +277,7 @@ func (h *fakeHost) returnToService() {
 	Eventually(func(g Gomega) {
 		lease := &coordinationv1.Lease{}
 		g.Expect(h.client.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)).To(Succeed())
-		g.Expect(hostscheduler.Live(lease, time.Now())).To(BeTrue())
+		g.Expect(testenv.LeaseLive(lease, time.Now())).To(BeTrue())
 	}).Should(Succeed())
 	Eventually(func(g Gomega) {
 		if hostLost(g, h) {

@@ -213,22 +213,71 @@ var _ = Describe("hostwatch", func() {
 		Eventually(pool.Get).WithArguments(ctx, key(va.Name), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 	})
 
-	It("declares nothing Lost before it has watched for a whole grace period", func() {
+	It("declares nothing Lost before a whole Lease duration plus grace has passed since it first saw the Lease", func() {
 		h := newHost("f")
+		// Renewed an hour ago by the local clock: by the renewTime alone it
+		// would be long lost.
 		renewIn(frozenLeases, h, time.Hour, 5)
 		started := time.Now()
 		now := started
 		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Grace: time.Minute, Now: func() time.Time { return now }}
-		hostwatch.StartWatching(r, started)
+		reconcile := func() ctrl.Result {
+			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+			Expect(err).NotTo(HaveOccurred())
+			return res
+		}
 
-		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(res.RequeueAfter).To(Equal(time.Minute), "frozen for the whole grace period")
+		Expect(reconcile().RequeueAfter).To(Equal(65*time.Second), "looks again at the Lease's duration plus grace, with no event to wait for")
+		Expect(isLost(Default, h)).To(BeFalse(), "a hostwatch that just started does not take its own downtime for host loss")
+
+		now = started.Add(64 * time.Second)
+		Expect(reconcile().RequeueAfter).To(Equal(time.Second))
 		Expect(isLost(Default, h)).To(BeFalse())
 
-		now = started.Add(time.Minute)
-		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(isLost(Default, h)).To(BeTrue(), "after a whole grace period of watching, an expired Lease counts")
+		now = started.Add(65 * time.Second)
+		Expect(reconcile().RequeueAfter).To(BeZero())
+		Expect(isLost(Default, h)).To(BeTrue(), "unrenewed for a whole duration plus grace since it was first seen")
+	})
+
+	It("declares a host Lost at its Lease's expiry plus grace, with no further event", func() {
+		h := newHost("g")
+		newCopy("web.e1", h)
+		renew(h, 0, 1)
+		Consistently(func(g Gomega) { g.Expect(isLost(g, h)).To(BeFalse()) }).WithTimeout(2 * time.Second).Should(Succeed())
+		Eventually(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).WithTimeout(4 * time.Second).Should(Succeed())
+	})
+
+	It("keeps a host live whose poollet's clock lags far behind, as long as it renews", func() {
+		h := newHost("h")
+		newCopy("web.e1", h)
+		// Renewed every 200ms for a second each, by a clock three hours
+		// behind: every renewTime is long past by the local clock.
+		rctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(done)
+			for rctx.Err() == nil {
+				renew(h, 3*time.Hour, 1)
+				select {
+				case <-rctx.Done():
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+		}()
+		DeferCleanup(func() {
+			stop()
+			<-done
+		})
+		Consistently(func(g Gomega) {
+			g.Expect(isLost(g, h)).To(BeFalse())
+			c, _ := recoveryOf(g, "web.e1")
+			g.Expect(c).To(BeNil())
+		}).WithTimeout(3 * (time.Second + grace)).Should(Succeed())
+
+		By("stopping the renewals")
+		stop()
+		<-done
+		Eventually(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).Should(Succeed())
 	})
 })

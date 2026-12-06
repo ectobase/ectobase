@@ -23,6 +23,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
+	"github.com/ectobase/ectobase/internal/liveness"
 )
 
 // CapacityReporter writes, for every pool the broker serves, what the pool's
@@ -40,6 +41,9 @@ type CapacityReporter struct {
 	LeaseNamespace string
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
+
+	// leases times the hosts' Lease renewals by the local clock.
+	leases liveness.Observer
 }
 
 // Reconcile reports the capacity of the pool named by req.
@@ -84,12 +88,14 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, fmt.Errorf("listing host leases: %w", err)
 	}
 	now := r.now()
-	live := hostscheduler.LiveHosts(name, hosts.Items, leases.Items, hostscheduler.Usage(instances.Items), now)
+	r.leases.Retain(r.LeaseNamespace, leases.Items)
+	isLive := func(lease *coordinationv1.Lease) bool { return r.leases.Live(lease, now) }
+	live := hostscheduler.LiveHosts(name, hosts.Items, leases.Items, hostscheduler.Usage(instances.Items), isLive)
 	report := hostscheduler.Capacity(live, onPool, classes)
 
 	// A host going stale makes no event; look again when the next live
 	// Lease expires.
-	result := ctrl.Result{RequeueAfter: nextExpiry(hosts.Items, leases.Items, now)}
+	result := ctrl.Result{RequeueAfter: r.nextExpiry(hosts.Items, leases.Items, now)}
 	if sameCapacity(mp.Status.Classes, report) {
 		return result, nil
 	}
@@ -135,8 +141,8 @@ func (r *CapacityReporter) now() time.Time {
 }
 
 // nextExpiry returns how long until the first of the hosts' live Leases
-// expires, or 0 if none is live.
-func nextExpiry(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, now time.Time) time.Duration {
+// expires by the local clock (see liveness.Observer), or 0 if none is live.
+func (r *CapacityReporter) nextExpiry(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, now time.Time) time.Duration {
 	isHost := sets.New[string]()
 	for _, h := range hosts {
 		isHost.Insert(h.Name)
@@ -146,7 +152,7 @@ func nextExpiry(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, now
 		if !isHost.Has(leases[i].Name) {
 			continue
 		}
-		expiry, ok := hostscheduler.Expiry(&leases[i])
+		expiry, ok := r.leases.Expiry(&leases[i], now)
 		if !ok || !expiry.After(now) {
 			continue
 		}

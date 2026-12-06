@@ -56,14 +56,18 @@ var _ = Describe("capacity reporter", func() {
 		return h.Name
 	}
 
-	renew := func(host string, ago time.Duration) {
+	// renewFor writes the host's Lease as its poollet would, for seconds,
+	// renewed ago before now by the poollet's clock.
+	renewFor := func(host string, ago time.Duration, seconds int32) {
 		lease := coordinationv1ac.Lease(host, runtimev1alpha1.DefaultHostLeaseNamespace).
 			WithSpec(coordinationv1ac.LeaseSpec().
 				WithHolderIdentity(host).
-				WithLeaseDurationSeconds(40).
+				WithLeaseDurationSeconds(seconds).
 				WithRenewTime(metav1.NewMicroTime(time.Now().Add(-ago))))
 		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
 	}
+	// renew renews the host's Lease now for 40 seconds.
+	renew := func(host string) { renewFor(host, 0, 40) }
 
 	// newCopy creates an instance copy on the reported pool, of class with
 	// the given resources, bound to host unless host is empty.
@@ -94,7 +98,7 @@ var _ = Describe("capacity reporter", func() {
 
 	It("reports what the live hosts offer per class, net of queued instances", func() {
 		h := newHost("2", "2Gi")
-		renew(h, 0)
+		renew(h)
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 2, 0)),
 			"a class no instance names yet is reported from its MachineClass")
 
@@ -122,14 +126,14 @@ var _ = Describe("capacity reporter", func() {
 		Expect(pool.Delete(ctx, queued)).To(Succeed())
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 2, 0)))
 
-		By("letting the host's Lease go stale")
-		renew(h, time.Hour)
+		By("renewing the host's Lease for a second only, and letting it lapse")
+		renewFor(h, 0, 1)
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 0)))
 	})
 
 	It("reports a class only instance copies name, with their resources", func() {
 		h := newHost("2", "2Gi")
-		renew(h, 0)
+		renew(h)
 		newCopy("legacy", "retired", resources("2", "2Gi"), "")
 		Eventually(capacity).WithArguments("retired").Should(Equal(report("retired", 0, 1)),
 			"one fits, one is queued for it")
@@ -137,7 +141,7 @@ var _ = Describe("capacity reporter", func() {
 
 	It("drops a class once nothing names it any more", func() {
 		h := newHost("2", "2Gi")
-		renew(h, 0)
+		renew(h)
 		obsolete := newCopy("obsolete", "obsolete", resources("2", "2Gi"), "")
 		Eventually(capacity).WithArguments("obsolete").Should(Equal(report("obsolete", 0, 1)))
 
@@ -166,9 +170,9 @@ var _ = Describe("capacity reporter", func() {
 
 	It("drops a host's capacity when its Lease expires, with no event to say so", func() {
 		h := newHost("2", "2Gi")
-		// Renewed 35 seconds ago with a 40-second duration: live for 5 more
-		// seconds, after which nothing writes the Lease or the Host again.
-		renew(h, 35*time.Second)
+		// Renewed for 3 seconds, after which nothing writes the Lease or the
+		// Host again.
+		renewFor(h, 0, 3)
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 2, 0)))
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 0)),
 			"the reporter looks again when the Lease expires")
@@ -177,12 +181,44 @@ var _ = Describe("capacity reporter", func() {
 	It("reports a host added after its Lease", func() {
 		// The Lease comes first, so only the Host's own creation can say
 		// there is capacity now.
-		renew(ns.Name+"-h", 0)
+		renew(ns.Name+"-h")
 		newCopy("queued", "small", resources("1", "1Gi"), "")
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 1)))
 		Consistently(capacity).WithArguments("small").WithTimeout(time.Second).Should(Equal(report("small", 0, 1)))
 
 		newHost("2", "2Gi")
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 1, 1)))
+	})
+
+	It("counts a host whose poollet's clock lags far behind, as long as it renews", func() {
+		h := newHost("2", "2Gi")
+		// Renewed every 200ms for two seconds each, by a clock three hours
+		// behind: every renewTime is long past by the local clock.
+		rctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(done)
+			for rctx.Err() == nil {
+				renewFor(h, 3*time.Hour, 2)
+				select {
+				case <-rctx.Done():
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+		}()
+		DeferCleanup(func() {
+			stop()
+			<-done
+		})
+		// Earlier specs may leave instance copies of the class queued.
+		allocatable := func() int64 { return capacity("small").Allocatable }
+		Eventually(allocatable).Should(BeNumerically(">", 0))
+		Consistently(allocatable).WithTimeout(3 * time.Second).Should(BeNumerically(">", 0))
+
+		By("stopping the renewals")
+		stop()
+		<-done
+		Eventually(allocatable).Should(BeZero())
 	})
 })

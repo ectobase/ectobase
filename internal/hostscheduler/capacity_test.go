@@ -15,6 +15,7 @@ import (
 	apitypes "k8s.io/apimachinery/pkg/types"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/liveness"
 )
 
 var now = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
@@ -60,40 +61,6 @@ func terminating(inst runtimev1alpha1.MachineInstance) runtimev1alpha1.MachineIn
 	ts := metav1.NewTime(now)
 	inst.DeletionTimestamp = &ts
 	return inst
-}
-
-func TestLive(t *testing.T) {
-	fresh := lease("h", now.Add(-10*time.Second), 40)
-	expired := lease("h", now.Add(-50*time.Second), 40)
-	edge := lease("h", now.Add(-40*time.Second), 40)
-	tests := []struct {
-		name  string
-		lease *coordinationv1.Lease
-		want  bool
-	}{
-		{"no lease", nil, false},
-		{"never renewed", &coordinationv1.Lease{}, false},
-		{"renewed within its duration", &fresh, true},
-		{"expired", &expired, false},
-		{"expiring right now", &edge, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := Live(tt.lease, now); got != tt.want {
-				t.Fatalf("Live = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestExpiry(t *testing.T) {
-	l := lease("h", now, 40)
-	if got, ok := Expiry(&l); !ok || !got.Equal(now.Add(40*time.Second)) {
-		t.Fatalf("Expiry = %v, %v; want %v, true", got, ok, now.Add(40*time.Second))
-	}
-	if _, ok := Expiry(&coordinationv1.Lease{}); ok {
-		t.Fatal("a lease never renewed has no expiry")
-	}
 }
 
 func TestFree(t *testing.T) {
@@ -185,24 +152,52 @@ func TestUsage(t *testing.T) {
 func TestLiveHosts(t *testing.T) {
 	hosts := []runtimev1alpha1.Host{
 		host("live", "pool-a", res("4", "4Gi")),
+		host("skewed", "pool-a", res("4", "4Gi")),
 		host("stale", "pool-a", res("4", "4Gi")),
 		host("leaseless", "pool-a", res("4", "4Gi")),
 		host("elsewhere", "pool-b", res("4", "4Gi")),
 	}
-	leases := []coordinationv1.Lease{
-		lease("live", now, 40),
-		lease("stale", now.Add(-time.Hour), 40),
-		lease("elsewhere", now, 40),
+	var o liveness.Observer
+	leases := func(at time.Time, renewed bool) []coordinationv1.Lease {
+		l := []coordinationv1.Lease{
+			lease("live", now, 40),
+			// Renewed by a clock three hours behind, every time it is looked at.
+			lease("skewed", now.Add(-3*time.Hour), 40),
+			lease("stale", now, 40),
+			lease("elsewhere", now, 40),
+		}
+		if renewed {
+			l[0] = lease("live", at, 40)
+			l[1] = lease("skewed", at.Add(-3*time.Hour), 40)
+		}
+		return l
 	}
 	used := map[string]corev1.ResourceList{"live": res("1", "1Gi")}
+	liveAt := func(at time.Time) func(*coordinationv1.Lease) bool {
+		return func(l *coordinationv1.Lease) bool { return o.Live(l, at) }
+	}
 
-	got := LiveHosts("pool-a", hosts, leases, used, now)
-	if len(got) != 1 || got[0].Name != "live" {
-		t.Fatalf("LiveHosts = %+v, want only host live", got)
+	got := LiveHosts("pool-a", hosts, leases(now, false), used, liveAt(now))
+	if names := hostNames(got); !reflect.DeepEqual(names, []string{"live", "skewed", "stale"}) {
+		t.Fatalf("LiveHosts first seen = %v, want every host of pool-a with a renewed Lease", names)
 	}
 	if got[0].Used.Cpu().MilliValue() != 1000 || got[0].Capacity.Cpu().MilliValue() != 4000 {
 		t.Fatalf("LiveHosts carried capacity %v and usage %v", got[0].Capacity, got[0].Used)
 	}
+
+	later := now.Add(time.Minute)
+	got = LiveHosts("pool-a", hosts, leases(later, true), used, liveAt(later))
+	if names := hostNames(got); !reflect.DeepEqual(names, []string{"live", "skewed"}) {
+		t.Fatalf("LiveHosts a minute later = %v, want the hosts that renewed, the skewed one included", names)
+	}
+}
+
+func hostNames(infos []HostInfo) []string {
+	var names []string
+	for _, h := range infos {
+		names = append(names, h.Name)
+	}
+	return names
 }
 
 func TestBindable(t *testing.T) {
@@ -320,31 +315,6 @@ func TestCapacity(t *testing.T) {
 	}
 }
 
-func TestBecameLive(t *testing.T) {
-	live := lease("h", now.Add(-10*time.Second), 40)
-	stale := lease("h", now.Add(-time.Hour), 40)
-	renewed := lease("h", now, 40)
-	tests := []struct {
-		name     string
-		old, new *coordinationv1.Lease
-		want     bool
-	}{
-		{"created live", nil, &live, true},
-		{"created stale", nil, &stale, false},
-		{"stale renewed", &stale, &renewed, true},
-		{"live renewed: a heartbeat", &live, &renewed, false},
-		{"live let lapse", &live, &stale, false},
-		{"stale stays stale", &stale, &stale, false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := BecameLive(tc.old, tc.new, now); got != tc.want {
-				t.Fatalf("BecameLive = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestLiveHostsLeavesLostHostsOut(t *testing.T) {
 	lost := host("h-lost", "p", res("4", "8Gi"))
 	lost.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonLeaseExpired}}
@@ -352,7 +322,7 @@ func TestLiveHostsLeavesLostHostsOut(t *testing.T) {
 	returned.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionFalse, Reason: "Returned"}}
 	leases := []coordinationv1.Lease{lease("h-lost", now, 40), lease("h-returned", now, 40)}
 
-	live := LiveHosts("p", []runtimev1alpha1.Host{lost, returned}, leases, nil, now)
+	live := LiveHosts("p", []runtimev1alpha1.Host{lost, returned}, leases, nil, func(*coordinationv1.Lease) bool { return true })
 	if len(live) != 1 || live[0].Name != "h-returned" {
 		t.Fatalf("live hosts = %+v, want only h-returned: a Lost host is out whatever its Lease says", live)
 	}

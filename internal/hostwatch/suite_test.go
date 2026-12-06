@@ -56,6 +56,4 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		Grace:          grace,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
-	// The hostwatch declares nothing Lost for a grace period after it starts.
-	time.Sleep(grace)
 })

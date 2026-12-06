@@ -8,7 +8,6 @@ package hostscheduler
 import (
 	"maps"
 	"slices"
-	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -25,29 +24,6 @@ type HostInfo struct {
 	Capacity corev1.ResourceList
 	// Used sums spec.class.resources over the instances bound to the host.
 	Used corev1.ResourceList
-}
-
-// Expiry returns when a host's Lease stops being live: its renewTime plus its
-// leaseDurationSeconds. ok is false for a lease that was never renewed.
-func Expiry(lease *coordinationv1.Lease) (time.Time, bool) {
-	if lease == nil || lease.Spec.RenewTime == nil || lease.Spec.LeaseDurationSeconds == nil {
-		return time.Time{}, false
-	}
-	return lease.Spec.RenewTime.Add(time.Duration(*lease.Spec.LeaseDurationSeconds) * time.Second), true
-}
-
-// Live reports whether a host whose Lease is lease is live at now: its Lease
-// expires in the future. A host without a Lease is not live.
-func Live(lease *coordinationv1.Lease, now time.Time) bool {
-	expiry, ok := Expiry(lease)
-	return ok && expiry.After(now)
-}
-
-// BecameLive reports whether a host's Lease went from stale, or absent, to
-// live at now: old is the Lease before the change (nil on creation), new
-// after it. A heartbeat renewing a live Lease is not a change that makes room.
-func BecameLive(old, new *coordinationv1.Lease, now time.Time) bool {
-	return Live(new, now) && (old == nil || !Live(old, now))
 }
 
 // Free returns the host's capacity minus its usage, for cpu and memory. It
@@ -138,23 +114,26 @@ func AddUsage(used map[string]corev1.ResourceList, host string, resources corev1
 }
 
 // LiveHosts returns the hosts labelled with pool whose Lease (the Lease named
-// after the host) is live at now and that are not Lost, with their usage from
-// used. A Lost host stays out until an operator clears its condition, even
-// once its Lease is live again: its instances may have moved on.
-func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used map[string]corev1.ResourceList, now time.Time) []HostInfo {
+// after the host) live reports live and that are not Lost, with their usage
+// from used. A host without a Lease is not live. A Lost host stays out until
+// an operator clears its condition, even once its Lease is live again: its
+// instances may have moved on. live is a liveness.Observer's Live at the
+// local time: a Lease's renewTime is never compared with the local clock.
+func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool) []HostInfo {
 	byName := make(map[string]*coordinationv1.Lease, len(leases))
 	for i := range leases {
 		byName[leases[i].Name] = &leases[i]
 	}
-	var live []HostInfo
+	var infos []HostInfo
 	for i := range hosts {
 		h := &hosts[i]
-		if h.Labels[runtimev1alpha1.LabelPool] != pool || HostLost(h) || !Live(byName[h.Name], now) {
+		lease, ok := byName[h.Name]
+		if h.Labels[runtimev1alpha1.LabelPool] != pool || HostLost(h) || !ok || !live(lease) {
 			continue
 		}
-		live = append(live, HostInfo{Name: h.Name, Capacity: h.Spec.Resources, Used: used[h.Name]})
+		infos = append(infos, HostInfo{Name: h.Name, Capacity: h.Spec.Resources, Used: used[h.Name]})
 	}
-	return live
+	return infos
 }
 
 // HostLost reports whether the hostwatch declared h lost (Lost=True). The

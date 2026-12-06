@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -25,7 +24,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
-	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
@@ -35,10 +33,12 @@ const DefaultPoolGrace = 5 * time.Minute
 
 // PoolReconciler declares a MachinePool Lost once the Lease its broker renews
 // in central (pool-<name>, see runtimev1alpha1.PoolLeaseName) stayed expired
-// longer than Grace (recovery spec §3). After it starts, or takes leadership,
-// it declares nothing Lost until it has watched for a full Grace (Frozen), so
-// a restarted central never takes its own downtime for pool loss. Only an
-// operator clears Lost.
+// longer than Grace (recovery spec §3), timed by the local clock as the
+// renewals are seen (liveness.Observer), never by comparing a renewTime with
+// it. After it starts, or takes leadership, nothing is seen renewed yet, so
+// it declares nothing Lost until a whole Lease duration plus Grace has passed
+// (Frozen): a restarted central never takes its own downtime for pool loss.
+// Only an operator clears Lost.
 type PoolReconciler struct {
 	client.Client
 	// LeaseNamespace holds the pools' Leases.
@@ -48,9 +48,8 @@ type PoolReconciler struct {
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
 
-	// watching is when this process began watching as the leader, in Unix
-	// nanoseconds; 0 until then.
-	watching atomic.Int64
+	// leases times the pools' Lease renewals by the local clock.
+	leases liveness.Observer
 }
 
 // Reconcile looks at the pool named req.Name. A pool without a Lease, whose
@@ -64,30 +63,31 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{}, nil
 	}
 	lease := &coordinationv1.Lease{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: r.LeaseNamespace, Name: runtimev1alpha1.PoolLeaseName(pool.Name)}, lease); err != nil {
+	leaseKey := types.NamespacedName{Namespace: r.LeaseNamespace, Name: runtimev1alpha1.PoolLeaseName(pool.Name)}
+	if err := r.Get(ctx, leaseKey, lease); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.leases.Forget(leaseKey)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	now := r.now()
-	if wait := liveness.FrozenFor(r.since(), now, r.grace()); wait > 0 {
-		return ctrl.Result{RequeueAfter: wait}, nil
-	}
-	if !liveness.Lost(lease, now, r.grace()) {
+	if !r.leases.Lost(lease, now, r.grace()) {
 		// A Lease lapsing makes no event: look again when it would be Lost.
-		return ctrl.Result{RequeueAfter: liveness.Next(lease, now, r.grace())}, nil
+		return ctrl.Result{RequeueAfter: r.leases.Next(lease, now, r.grace())}, nil
 	}
-	return ctrl.Result{}, r.setLost(ctx, pool, lease)
+	return ctrl.Result{}, r.setLost(ctx, pool, lease, now)
 }
 
 // setLost applies the pool's Lost condition, guarded by its UID and the
 // resourceVersion it was read at. A conflict is dropped: the change behind
 // it enqueues the pool again.
-func (r *PoolReconciler) setLost(ctx context.Context, pool *computev1alpha1.MachinePool, lease *coordinationv1.Lease) error {
-	expiry, _ := hostscheduler.Expiry(lease)
+func (r *PoolReconciler) setLost(ctx context.Context, pool *computev1alpha1.MachinePool, lease *coordinationv1.Lease, now time.Time) error {
+	expiry, _ := r.leases.Expiry(lease, now)
 	lost := metav1ac.Condition().
 		WithType(computev1alpha1.ConditionLost).
 		WithStatus(metav1.ConditionTrue).
 		WithReason(computev1alpha1.ReasonLeaseExpired).
-		WithMessage(fmt.Sprintf("the pool's Lease expired at %s and was not renewed within %s", expiry.UTC().Format(time.RFC3339), r.grace())).
+		WithMessage(fmt.Sprintf("the pool's Lease expired at %s, by this clock, and was not renewed within %s", expiry.UTC().Format(time.RFC3339), r.grace())).
 		WithObservedGeneration(pool.Generation).
 		WithLastTransitionTime(metav1.Now())
 	obj := computeac.MachinePool(pool.Name).
@@ -117,18 +117,13 @@ func (r *PoolReconciler) now() time.Time {
 	return time.Now()
 }
 
-func (r *PoolReconciler) since() time.Time {
-	if n := r.watching.Load(); n != 0 {
-		return time.Unix(0, n)
-	}
-	return time.Time{}
-}
-
 // SetupWithManager registers the pool reconciler. A pool Lease maps to its
-// pool. A leader-election runnable records when the watching began.
+// pool. A leader-election runnable forgets every renewal seen before this
+// leadership began, so nothing is Lost before a whole Lease duration plus
+// Grace has passed under it (Frozen, see liveness.Observer).
 func (r *PoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-		r.watching.Store(r.now().UnixNano())
+		r.leases.Reset()
 		<-ctx.Done()
 		return nil
 	})); err != nil {

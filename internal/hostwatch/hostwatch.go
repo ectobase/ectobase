@@ -16,7 +16,6 @@ package hostwatch
 import (
 	"context"
 	"fmt"
-	"sync/atomic"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -58,9 +57,8 @@ type Reconciler struct {
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
 
-	// watching is when this process began watching as the leader, in Unix
-	// nanoseconds; 0 until then.
-	watching atomic.Int64
+	// leases times the hosts' Lease renewals by the local clock.
+	leases liveness.Observer
 }
 
 // Reconcile looks at the Host named req.Name. A Host that is gone releases
@@ -77,19 +75,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if !hostscheduler.HostLost(host) {
 		lease := &coordinationv1.Lease{}
-		if err := r.Get(ctx, client.ObjectKey{Namespace: r.LeaseNamespace, Name: host.Name}, lease); err != nil {
+		leaseKey := types.NamespacedName{Namespace: r.LeaseNamespace, Name: host.Name}
+		if err := r.Get(ctx, leaseKey, lease); err != nil {
 			// A host that never renewed a Lease never ran anything.
+			if apierrors.IsNotFound(err) {
+				r.leases.Forget(leaseKey)
+			}
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 		now := r.now()
-		if wait := liveness.FrozenFor(r.since(), now, r.grace()); wait > 0 {
-			return ctrl.Result{RequeueAfter: wait}, nil
-		}
-		if !liveness.Lost(lease, now, r.grace()) {
+		if !r.leases.Lost(lease, now, r.grace()) {
 			// A Lease lapsing makes no event: look again when it would be Lost.
-			return ctrl.Result{RequeueAfter: liveness.Next(lease, now, r.grace())}, nil
+			return ctrl.Result{RequeueAfter: r.leases.Next(lease, now, r.grace())}, nil
 		}
-		if err := r.setLost(ctx, host, lease); err != nil {
+		if err := r.setLost(ctx, host, lease, now); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -98,13 +97,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 // setLost applies the Host's Lost condition, guarded by its UID. A Host gone
 // meanwhile is done: its deletion is reconciled on its own.
-func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease) error {
-	expiry, _ := hostscheduler.Expiry(lease)
+func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease, now time.Time) error {
+	expiry, _ := r.leases.Expiry(lease, now)
 	lost := metav1ac.Condition().
 		WithType(runtimev1alpha1.ConditionLost).
 		WithStatus(metav1.ConditionTrue).
 		WithReason(runtimev1alpha1.ReasonLeaseExpired).
-		WithMessage(fmt.Sprintf("the host's Lease expired at %s and was not renewed within %s", expiry.UTC().Format(time.RFC3339), r.grace())).
+		WithMessage(fmt.Sprintf("the host's Lease expired at %s, by this clock, and was not renewed within %s", expiry.UTC().Format(time.RFC3339), r.grace())).
 		WithObservedGeneration(host.Generation).
 		WithLastTransitionTime(metav1.Now())
 	obj := runtimeac.Host(host.Name).WithUID(host.UID).WithStatus(runtimeac.HostStatus().WithConditions(lost))
@@ -235,21 +234,15 @@ func (r *Reconciler) now() time.Time {
 	return time.Now()
 }
 
-// since is when this process began watching as the leader, or zero.
-func (r *Reconciler) since() time.Time {
-	if n := r.watching.Load(); n != 0 {
-		return time.Unix(0, n)
-	}
-	return time.Time{}
-}
-
 // SetupWithManager registers the hostwatch. A Lease maps to the Host it is
 // named after, and an instance copy to the Host its host label names, so a
 // copy bound to a Lost or deleted Host is handled as soon as it appears.
-// A leader-election runnable records when the watching began (Frozen).
+// A leader-election runnable forgets every renewal seen before this
+// leadership began, so nothing is Lost before a whole Lease duration plus
+// grace has passed under it (Frozen, see liveness.Observer).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-		r.watching.Store(r.now().UnixNano())
+		r.leases.Reset()
 		<-ctx.Done()
 		return nil
 	})); err != nil {
