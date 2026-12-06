@@ -381,3 +381,255 @@ func TestEveryERICallHasADeadline(t *testing.T) {
 		t.Errorf("a call that returned did not clear the stall: %v", err)
 	}
 }
+
+// volumeGrant is the volume grant copy web.<volume>, Ready for boundInstance
+// and owned by it, held by the poollet's finalizer.
+func volumeGrant(volume string, mutate ...func(*runtimev1alpha1.VolumeAttachment)) *runtimev1alpha1.VolumeAttachment {
+	va := &runtimev1alpha1.VolumeAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web." + volume, UID: types.UID("pool-web-" + volume),
+			Labels:          map[string]string{runtimev1alpha1.LabelCentralUID: "cv-web-" + volume},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: "pool-web"}},
+			Finalizers:      []string{runtimev1alpha1.FinalizerPoollet},
+		},
+		Spec: runtimev1alpha1.VolumeAttachmentSpec{
+			VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "web-" + volume}, InstanceName: "web", Volume: volume,
+			Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+		},
+		Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady},
+	}
+	for _, m := range mutate {
+		m(va)
+	}
+	return va
+}
+
+// withVolumes makes boundInstance name the given volumes, in order, each a
+// grant of the copy web.<volume>.
+func withVolumes(volumes ...string) func(*runtimev1alpha1.MachineInstance) {
+	return func(inst *runtimev1alpha1.MachineInstance) {
+		inst.Spec.Volumes = nil
+		for _, v := range volumes {
+			inst.Spec.Volumes = append(inst.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: v, AttachmentName: "web." + v})
+		}
+	}
+}
+
+func terminatingVolume(va *runtimev1alpha1.VolumeAttachment) {
+	va.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+}
+
+// running makes the fake host run boundInstance's machine with the given
+// disks plugged, the first as its boot volume.
+func (h *harness) running(t *testing.T, disks ...string) {
+	t.Helper()
+	h.acquire(t)
+	ref, err := MachineRef(boundInstance())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, d := range disks {
+		vol := &machinev1alpha1.Volume{Name: d, Device: &corev1alpha1.VolumeDevice{
+			Kind: &corev1alpha1.VolumeDevice_EmptyDisk{EmptyDisk: &corev1alpha1.EmptyDisk{SizeBytes: 1}},
+		}}
+		if i == 0 {
+			vol.BootOrder = BootOrder
+		}
+		if _, err := h.machineC.AttachVolume(context.Background(), &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: vol}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// plugged returns the disks the fake host's machine has plugged.
+func (h *harness) plugged(t *testing.T) []string {
+	t.Helper()
+	ref, err := MachineRef(boundInstance())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.machineC.GetMachine(context.Background(), &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, v := range got.GetMachine().GetVolumes() {
+		names = append(names, v.GetName())
+	}
+	return names
+}
+
+// volumeFinalizerApplied is finalizerApplied for a volume grant copy.
+func (h *harness) volumeFinalizerApplied(name string) (applied, set bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, obj := range h.applied {
+		if va, ok := obj.(*runtimeac.VolumeAttachmentApplyConfiguration); ok && va.Name != nil && *va.Name == name {
+			applied, set = true, slices.Contains(va.Finalizers, runtimev1alpha1.FinalizerPoollet)
+		}
+	}
+	return applied, set
+}
+
+// readyReason is the reason of the last Ready the reconciler applied.
+func (h *harness) readyReason() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	reason := ""
+	for _, obj := range h.applied {
+		if inst, ok := obj.(*runtimeac.MachineInstanceApplyConfiguration); ok && inst.Status != nil {
+			for _, c := range inst.Status.Conditions {
+				if *c.Type == runtimev1alpha1.ConditionReady {
+					reason = *c.Reason
+				}
+			}
+		}
+	}
+	return reason
+}
+
+// failingMachines is a MachineRuntime client whose DetachVolume and
+// DeleteMachine fail with err, set per method.
+type failingMachines struct {
+	machinev1alpha1.MachineRuntimeClient
+	detach, del error
+}
+
+func (f *failingMachines) DetachVolume(ctx context.Context, req *machinev1alpha1.DetachVolumeRequest, opts ...grpc.CallOption) (*machinev1alpha1.DetachVolumeResponse, error) {
+	if f.detach != nil {
+		return nil, f.detach
+	}
+	return f.MachineRuntimeClient.DetachVolume(ctx, req, opts...)
+}
+
+func (f *failingMachines) DeleteMachine(ctx context.Context, req *machinev1alpha1.DeleteMachineRequest, opts ...grpc.CallOption) (*machinev1alpha1.DeleteMachineResponse, error) {
+	if f.del != nil {
+		return nil, f.del
+	}
+	return f.MachineRuntimeClient.DeleteMachine(ctx, req, opts...)
+}
+
+func TestRemovedVolumeIsUnpluggedBeforeItsCopyIsLetGo(t *testing.T) {
+	tests := []struct {
+		name string
+		inst *runtimev1alpha1.MachineInstance
+		data *runtimev1alpha1.VolumeAttachment
+	}{
+		{"no longer named", boundInstance(withVolumes("root")), volumeGrant("data")},
+		{"its copy being deleted", boundInstance(withVolumes("root", "data")), volumeGrant("data", terminatingVolume)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, tt.inst, boundGrant(withFinalizer), volumeGrant("root"), tt.data)
+			h.running(t, "root", "data")
+
+			if _, err := h.reconcile(t); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			if got := h.plugged(t); !slices.Equal(got, []string{"root"}) {
+				t.Errorf("the machine has %v plugged, want only root", got)
+			}
+			if applied, set := h.volumeFinalizerApplied("web.data"); !applied || set {
+				t.Errorf("data's finalizer applied=%v set=%v, want it dropped", applied, set)
+			}
+			if applied, _ := h.volumeFinalizerApplied("web.root"); applied {
+				t.Error("the finalizer of the boot volume's copy was applied")
+			}
+		})
+	}
+}
+
+func TestRemovedVolumeStaysHeldWhileItCannotBeUnplugged(t *testing.T) {
+	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root"), volumeGrant("data"))
+	h.running(t, "root", "data")
+	failing := &failingMachines{MachineRuntimeClient: h.machineC, detach: status.Error(codes.Unavailable, "the hypervisor is busy")}
+	h.r.machines = failing
+
+	res, err := h.reconcile(t)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if res.RequeueAfter <= 0 {
+		t.Errorf("reconcile = %+v, want a requeue", res)
+	}
+	if applied, _ := h.volumeFinalizerApplied("web.data"); applied {
+		t.Error("data's finalizer was dropped although its disk is still plugged")
+	}
+	if got := h.readyReason(); got != runtimev1alpha1.ReasonVolumeDetachFailed {
+		t.Errorf("Ready reason %q, want %s", got, runtimev1alpha1.ReasonVolumeDetachFailed)
+	}
+	if got := h.plugged(t); !slices.Equal(got, []string{"data", "root"}) {
+		t.Errorf("the machine has %v plugged, want data and root", got)
+	}
+
+	// Letting the unplug through releases the copy.
+	failing.detach = nil
+	if _, err := h.reconcile(t); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if applied, set := h.volumeFinalizerApplied("web.data"); !applied || set {
+		t.Errorf("data's finalizer applied=%v set=%v, want it dropped", applied, set)
+	}
+}
+
+func TestBootVolumeIsNeverUnplugged(t *testing.T) {
+	tests := []struct {
+		name string
+		inst *runtimev1alpha1.MachineInstance
+		root *runtimev1alpha1.VolumeAttachment
+	}{
+		{"its copy being deleted", boundInstance(withVolumes("root", "data")), volumeGrant("root", terminatingVolume)},
+		{"no longer named", boundInstance(withVolumes("data")), volumeGrant("root")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, tt.inst, boundGrant(withFinalizer), tt.root, volumeGrant("data"))
+			h.running(t, "root", "data")
+
+			res, err := h.reconcile(t)
+			if err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			if res.RequeueAfter <= 0 {
+				t.Errorf("reconcile = %+v, want a requeue", res)
+			}
+			if got := h.plugged(t); !slices.Equal(got, []string{"data", "root"}) {
+				t.Errorf("the machine has %v plugged, want the boot volume kept", got)
+			}
+			if applied, _ := h.volumeFinalizerApplied("web.root"); applied {
+				t.Error("the boot volume's copy was let go while the machine runs")
+			}
+			if got := h.readyReason(); got != runtimev1alpha1.ReasonBootVolumeInUse {
+				t.Errorf("Ready reason %q, want %s", got, runtimev1alpha1.ReasonBootVolumeInUse)
+			}
+		})
+	}
+}
+
+func TestReleaseLetsVolumeCopiesGoOnlyOnceTheMachineIsDeleted(t *testing.T) {
+	inst := boundInstance(deleting, withVolumes("root"))
+	h := newHarness(t, inst, volumeGrant("root"))
+	h.apiserver(t, inst, boundGrant(withFinalizer), volumeGrant("root"), volumeGrant("data"))
+	h.running(t, "root", "data")
+	failing := &failingMachines{MachineRuntimeClient: h.machineC, del: status.Error(codes.Unavailable, "the hypervisor is busy")}
+	h.r.machines = failing
+
+	if _, err := h.reconcile(t); err == nil {
+		t.Fatal("reconcile succeeded although DeleteMachine failed")
+	}
+	for _, name := range []string{"web.root", "web.data"} {
+		if applied, _ := h.volumeFinalizerApplied(name); applied {
+			t.Errorf("%s was let go before the machine was deleted", name)
+		}
+	}
+
+	failing.del = nil
+	if _, err := h.reconcile(t); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	h.expectEmpty(t)
+	for _, name := range []string{"web.root", "web.data"} {
+		if applied, set := h.volumeFinalizerApplied(name); !applied || set {
+			t.Errorf("%s finalizer applied=%v set=%v, want it dropped", name, applied, set)
+		}
+	}
+}

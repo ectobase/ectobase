@@ -321,8 +321,8 @@ var _ = Describe("instance reconciler", func() {
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 		return h, inst
 	}
-	// expectHeld expects the instance and its interface's grant copy to keep
-	// the poollet's finalizer.
+	// expectHeld expects the instance, its interface's grant copy and its
+	// root volume's grant copy to keep the poollet's finalizer.
 	expectHeld := func() {
 		Consistently(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
@@ -331,12 +331,18 @@ var _ = Describe("instance reconciler", func() {
 			na := &runtimev1alpha1.NetworkAttachment{}
 			g.Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
 			g.Expect(na.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
+			va := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(pool.Get(ctx, key("web.root"), va)).To(Succeed())
+			g.Expect(va.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet), "the machine may still use the disk")
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 	}
 	expectReleased := func() {
 		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+		va := &runtimev1alpha1.VolumeAttachment{}
+		Expect(pool.Get(ctx, key("web.root"), va)).To(Succeed())
+		Expect(va.Finalizers).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
 		Expect(na.Finalizers).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
 	}
 	unavailable := status.Error(codes.Unavailable, "injected")
@@ -421,6 +427,81 @@ var _ = Describe("instance reconciler", func() {
 		h.calls.failWith(networknodev1alpha1.NetworkNode_Detach_FullMethodName, nil)
 		expectReleased()
 		Expect(h.network.AttachmentIDs()).To(BeEmpty())
+	})
+
+	It("hot-unplugs a volume removed from a running instance before it lets its grant copy go, and holds it while the unplug fails", func() {
+		h := newFakeHost()
+		h.start()
+		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Volumes = append(i.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: "data", AttachmentName: "web.data"})
+		})
+		newGrants(inst, fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+		plugged := func() []string {
+			got, err := h.rawMachines.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "ci-web"})
+			Expect(err).NotTo(HaveOccurred())
+			var names []string
+			for _, v := range got.GetMachine().GetVolumes() {
+				names = append(names, v.GetName())
+			}
+			return names
+		}
+		Expect(plugged()).To(ConsistOf("root", "scratch", "data"))
+		Eventually(func(g Gomega) {
+			va := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(pool.Get(ctx, key("web.data"), va)).To(Succeed())
+			g.Expect(va.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
+		}).Should(Succeed())
+
+		By("removing the volume while the machine cannot unplug it")
+		h.calls.failWith(machinev1alpha1.MachineRuntime_DetachVolume_FullMethodName, unavailable)
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			got.Spec.Volumes = got.Spec.Volumes[:2]
+			g.Expect(pool.Update(ctx, got)).To(Succeed())
+		}).Should(Succeed())
+		Expect(pool.Delete(ctx, &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.data"}})).To(Succeed())
+		expectReason("web", runtimev1alpha1.ReasonVolumeDetachFailed)
+		Consistently(func(g Gomega) {
+			va := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(pool.Get(ctx, key("web.data"), va)).To(Succeed())
+			g.Expect(va.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet), "the disk is still plugged")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		Expect(plugged()).To(ContainElement("data"))
+
+		By("letting the unplug through")
+		h.calls.failWith(machinev1alpha1.MachineRuntime_DetachVolume_FullMethodName, nil)
+		Eventually(pool.Get).WithArguments(ctx, key("web.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		Expect(plugged()).To(ConsistOf("root", "scratch"))
+		detach := h.calls.last(machinev1alpha1.MachineRuntime_DetachVolume_FullMethodName).(*machinev1alpha1.DetachVolumeRequest)
+		Expect(detach.GetName()).To(Equal("data"))
+		Expect(detach.GetRef().GetId()).To(Equal("ci-web"))
+		Expect(detach.GetRef().GetEpoch()).To(Equal(int64(1)))
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+	})
+
+	It("never hot-unplugs the boot volume, and holds its grant copy until the machine is deleted", func() {
+		h := newFakeHost()
+		h.start()
+		inst := newInstance("web", h.name)
+		newGrants(inst, fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+
+		By("deleting the boot volume's grant copy while the machine runs")
+		Expect(pool.Delete(ctx, &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.root"}})).To(Succeed())
+		expectReason("web", runtimev1alpha1.ReasonBootVolumeInUse)
+		Consistently(func(g Gomega) {
+			va := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(pool.Get(ctx, key("web.root"), va)).To(Succeed())
+			g.Expect(va.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		Expect(h.calls.methods()).NotTo(ContainElement(machinev1alpha1.MachineRuntime_DetachVolume_FullMethodName))
+
+		By("deleting the instance, whose machine goes first")
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key("web.root"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		Expect(h.machineCount()).To(BeZero())
 	})
 
 	DescribeTable("counts an ERI NotFound on release as done",

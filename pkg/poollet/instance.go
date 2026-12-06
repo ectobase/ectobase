@@ -79,6 +79,18 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err := r.releaseRemoved(ctx, inst); err != nil {
 		return ctrl.Result{}, err
 	}
+	held, err := r.releaseRemovedVolumes(ctx, inst)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if held != nil {
+		// A removed volume the machine may still have plugged keeps its grant
+		// copy, and with it the Volume. Look again after the resync interval.
+		if Held(inst) {
+			return ctrl.Result{RequeueAfter: r.resync}, nil
+		}
+		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, inst.Status.State, *held)
+	}
 	if Held(inst) {
 		return ctrl.Result{}, nil
 	}
@@ -143,10 +155,20 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		attaches = append(attaches, req)
 	}
 	// The finalizer keeps each grant copy, which carries the attachment id,
-	// until Detach has run. Every copy gets it before the first Attach, so a
-	// copy that is gone stops the sequence with nothing acquired.
+	// until Detach has run, and each volume grant copy, and with it the
+	// Volume, until the machine no longer uses the disk. Every copy gets it
+	// before the first ERI call, so a copy that is gone stops the sequence
+	// with nothing acquired.
 	for _, iface := range inst.Spec.Interfaces {
 		if err := r.setFinalizer(ctx, nets[iface.AttachmentName], true); err != nil {
+			return nil, err
+		}
+	}
+	for _, vol := range inst.Spec.Volumes {
+		if vol.AttachmentName == "" {
+			continue
+		}
+		if err := r.setFinalizer(ctx, vols[vol.AttachmentName], true); err != nil {
 			return nil, err
 		}
 	}
@@ -196,7 +218,9 @@ func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.Mac
 //  3. Detach every other grant copy of the instance that still carries the
 //     poollet's finalizer: an interface removed from the instance after it
 //     was attached, whose copy it no longer names (see removed)
-//  4. drop the instance's own finalizer
+//  4. drop the finalizer of every volume grant copy of the instance: with
+//     the machine gone, no disk is plugged any more
+//  5. drop the instance's own finalizer
 //
 // Cleanup verbs never fail on staleness, so release runs for a superseded
 // instance too, and NotFound counts as done. A release whose ids are missing
@@ -242,7 +266,127 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 			}
 		}
 	}
+	// The machine is gone, so no volume grant copy is in use any more: every
+	// one the poollet holds for the instance is let go, read past the cache
+	// as the network grant copies are.
+	vols := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.reader.List(ctx, vols, client.InNamespace(inst.Namespace)); err != nil {
+		return fmt.Errorf("listing volume grant copies: %w", err)
+	}
+	for i := range vols.Items {
+		if va := &vols.Items[i]; heldVolume(inst, va) {
+			if err := r.setFinalizer(ctx, va, false); err != nil {
+				return err
+			}
+		}
+	}
 	return r.setFinalizer(ctx, inst, false)
+}
+
+// releaseRemovedVolumes hot-unplugs, while the instance lives, every volume
+// whose grant copy the poollet holds but that the instance no longer uses:
+// the copy is being deleted, or the instance no longer names it (see
+// removedVolume). The machine's DetachVolume runs first, and only once it
+// succeeded (NotFound counts as done) is the copy's finalizer dropped: until
+// then the copy, and through the broker the central grant and the Volume,
+// stay held, so no other machine can take the Volume while this one may
+// still have the disk plugged.
+//
+// The boot volume is never hot-unplugged. A removed volume that the machine
+// boots from (the instance's first volume, or one the machine reports with
+// the boot order) keeps its copy until the machine is deleted.
+//
+// It returns the Ready condition to report while a copy stays held for one
+// of those reasons (BootVolumeInUse, VolumeDetachFailed), or nil once every
+// removed volume is released.
+func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (*metav1.Condition, error) {
+	list := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, list, client.InNamespace(inst.Namespace)); err != nil {
+		return nil, fmt.Errorf("listing volume grant copies: %w", err)
+	}
+	var gone []*runtimev1alpha1.VolumeAttachment
+	for i := range list.Items {
+		if va := &list.Items[i]; removedVolume(inst, va) {
+			gone = append(gone, va)
+		}
+	}
+	if len(gone) == 0 {
+		return nil, nil
+	}
+
+	ref, err := MachineRef(inst)
+	if errors.Is(err, ErrInvalid) {
+		// Without its ids, realize never called the host: no machine has
+		// the disk plugged.
+		for _, va := range gone {
+			if err := r.setFinalizer(ctx, va, false); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	detachFailed := func(err error) *metav1.Condition {
+		return &metav1.Condition{Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonVolumeDetachFailed, Message: err.Error()}
+	}
+	got, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.GetMachine, &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
+	if ignoreERINotFound(err) != nil {
+		return detachFailed(fmt.Errorf("reading the machine to unplug a removed volume: %w", err)), nil
+	}
+	plugged := map[string]*machinev1alpha1.Volume{}
+	for _, v := range got.GetMachine().GetVolumes() {
+		plugged[v.GetName()] = v
+	}
+
+	var held *metav1.Condition
+	for _, va := range gone {
+		name := va.Spec.Volume
+		disk, isPlugged := plugged[name]
+		if bootVolume(inst, va) || (isPlugged && disk.GetBootOrder() == BootOrder) {
+			held = &metav1.Condition{Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonBootVolumeInUse,
+				Message: fmt.Sprintf("volume %s is the machine's boot volume, which is never hot-unplugged; its grant copy %s stays held until the machine is deleted", name, va.Name)}
+			continue
+		}
+		if isPlugged {
+			_, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.DetachVolume, &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: name})
+			if ignoreERINotFound(err) != nil {
+				if held == nil || held.Reason != runtimev1alpha1.ReasonBootVolumeInUse {
+					held = detachFailed(fmt.Errorf("unplugging volume %s: %w", name, err))
+				}
+				continue
+			}
+		}
+		if err := r.setFinalizer(ctx, va, false); err != nil {
+			return nil, err
+		}
+	}
+	return held, nil
+}
+
+// heldVolume reports whether va is a volume grant copy of inst that the
+// poollet holds.
+func heldVolume(inst *runtimev1alpha1.MachineInstance, va *runtimev1alpha1.VolumeAttachment) bool {
+	return va.Spec.InstanceName == inst.Name && controllerutil.ContainsFinalizer(va, runtimev1alpha1.FinalizerPoollet)
+}
+
+// removedVolume reports whether va is a volume grant copy of inst that the
+// poollet holds but inst no longer uses: it is being deleted, or inst no
+// longer names it. The broker deletes such a copy once its central grant is
+// being deleted, and only the poollet can release it.
+func removedVolume(inst *runtimev1alpha1.MachineInstance, va *runtimev1alpha1.VolumeAttachment) bool {
+	if !heldVolume(inst, va) {
+		return false
+	}
+	return !va.DeletionTimestamp.IsZero() || !slices.ContainsFunc(inst.Spec.Volumes, func(v runtimev1alpha1.InstanceVolume) bool {
+		return v.AttachmentName == va.Name
+	})
+}
+
+// bootVolume reports whether va grants inst's boot volume, its first.
+func bootVolume(inst *runtimev1alpha1.MachineInstance, va *runtimev1alpha1.VolumeAttachment) bool {
+	return len(inst.Spec.Volumes) > 0 && inst.Spec.Volumes[0].AttachmentName == va.Name
 }
 
 // releaseRemoved detaches, while the instance lives, every interface removed
@@ -404,10 +548,10 @@ func ignoreErrGone(err error) error {
 	return err
 }
 
-// setFinalizer adds (want) or drops the poollet's finalizer on an instance or
-// network grant copy, by a server-side apply guarded by the object's UID. The
-// finalizer is the only field the poollet applies on these objects, so
-// dropping it is applying none.
+// setFinalizer adds (want) or drops the poollet's finalizer on an instance, a
+// network grant copy or a volume grant copy, by a server-side apply guarded
+// by the object's UID. The finalizer is the only field the poollet applies
+// on these objects, so dropping it is applying none.
 //
 // Adding it to an object that is gone returns an error wrapping errGone, so
 // the caller acquires nothing. Dropping it from one that is gone is done.
@@ -425,6 +569,8 @@ func (r *instanceReconciler) setFinalizer(ctx context.Context, obj client.Object
 		apply = runtimeac.MachineInstance(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizers...)
 	case *runtimev1alpha1.NetworkAttachment:
 		apply = runtimeac.NetworkAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizers...)
+	case *runtimev1alpha1.VolumeAttachment:
+		apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(finalizers...)
 	default:
 		return fmt.Errorf("the poollet puts no finalizer on %T", obj)
 	}

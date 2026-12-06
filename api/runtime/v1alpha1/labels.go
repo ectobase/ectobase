@@ -21,8 +21,10 @@ const (
 	LabelHost = "runtime.ectobase.dev/host"
 )
 
-// FinalizerPoollet holds an instance copy, and the network grant copies its
-// poollet attached, until the poollet has released them on its host.
+// FinalizerPoollet holds an instance copy, the network grant copies its
+// poollet attached, and the volume grant copies its machine uses, until the
+// poollet has released them on its host: detached the interface, and deleted
+// the machine or hot-unplugged the disk.
 const FinalizerPoollet = "runtime.ectobase.dev/poollet"
 
 // DefaultHostLeaseNamespace is the pool-cluster namespace in which poollets

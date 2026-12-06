@@ -51,4 +51,12 @@ const (
 	// ReasonEndpointsUnavailable: one of a host's ERI endpoints failed its
 	// probe or contract check.
 	ReasonEndpointsUnavailable = "EndpointsUnavailable"
+	// ReasonVolumeDetachFailed: a volume removed from the instance could not be
+	// hot-unplugged from its machine yet. Its grant copy, and with it the
+	// Volume, stays held until it is.
+	ReasonVolumeDetachFailed = "VolumeDetachFailed"
+	// ReasonBootVolumeInUse: the instance's boot volume was removed or is being
+	// released while its machine runs. A boot volume is never hot-unplugged:
+	// its grant copy stays held until the machine is deleted.
+	ReasonBootVolumeInUse = "BootVolumeInUse"
 )
