@@ -78,12 +78,15 @@ type Reconciler struct {
 
 // Reconcile drives one Machine at its current epoch N, one step per pass:
 //  1. release: drop the broker's hold on the terminating grants of every
-//     epoch a Complete Fence covers
+//     epoch a Complete Fence covers; a Machine being deleted is held
+//     (FinalizerRelease) until that is done
 //  2. without a trigger: report Recovered once epoch N runs
 //  3. with one, per the policy table: report AwaitingOperator; or create the
 //     Fence of N and report Fencing; or, once every enforcer reported,
 //     mark the Fence Complete; then hold (AwaitingOperator) or advance the
-//     Machine to N+1 (Advancing)
+//     Machine to N+1 (Advancing), backing off after a recent advance unless
+//     the operator's annotation asks. An epoch whose instance is gone has its
+//     Fence completed, and waits for the annotation.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	m := &computev1alpha1.Machine{}
 	if err := r.Get(ctx, req.NamespacedName, m); err != nil {
