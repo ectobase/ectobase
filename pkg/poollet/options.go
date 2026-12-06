@@ -36,7 +36,10 @@ type Options struct {
 	Pool string
 	// Resources are the cpu and memory the host offers to instances.
 	Resources corev1.ResourceList
-	// Labels are the host's topology labels; the pool label is added.
+	// Labels are the host's topology labels; the pool label is added. They
+	// must not set the labels the poollet sets itself: the pool label, and
+	// the live-migration and migration-group labels its MachineRuntime's
+	// capabilities give (see MigrationLabels).
 	Labels map[string]string
 	// Config reaches the pool cluster.
 	Config *rest.Config
@@ -81,6 +84,11 @@ func (o *Options) complete() error {
 	if len(missing) > 0 {
 		return fmt.Errorf("poollet options: %s required", strings.Join(missing, ", "))
 	}
+	for _, key := range []string{runtimev1alpha1.LabelPool, runtimev1alpha1.LabelLiveMigration, runtimev1alpha1.LabelMigrationGroup} {
+		if _, ok := o.Labels[key]; ok {
+			return fmt.Errorf("poollet options: Labels must not set %s, which the poollet sets itself", key)
+		}
+	}
 	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
 		if q, ok := o.Resources[name]; !ok || q.Sign() <= 0 {
 			return fmt.Errorf("poollet options: Resources needs a positive %s", name)
@@ -110,8 +118,7 @@ func (o *Options) complete() error {
 	return nil
 }
 
-// hostLabels are the Host's labels: the topology labels plus the pool label,
-// which wins over a topology label of the same key.
+// hostLabels are the Host's labels: the topology labels plus the pool label.
 func (o *Options) hostLabels() map[string]string {
 	labels := maps.Clone(o.Labels)
 	if labels == nil {

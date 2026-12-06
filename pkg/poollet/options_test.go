@@ -27,7 +27,7 @@ func validOptions() Options {
 			corev1.ResourceCPU:    resource.MustParse("4"),
 			corev1.ResourceMemory: resource.MustParse("8Gi"),
 		},
-		Labels:         map[string]string{"zone": "a", runtimev1alpha1.LabelPool: "wrong"},
+		Labels:         map[string]string{"zone": "a"},
 		Config:         &rest.Config{},
 		MachineRuntime: nopConn{},
 	}
@@ -45,20 +45,23 @@ func TestOptionsDefaults(t *testing.T) {
 	}
 	labels := o.hostLabels()
 	if labels["zone"] != "a" || labels[runtimev1alpha1.LabelPool] != "pool-a" {
-		t.Fatalf("hostLabels = %v, want the topology labels and the pool label (which wins)", labels)
+		t.Fatalf("hostLabels = %v, want the topology labels and the pool label", labels)
 	}
 }
 
 func TestOptionsValidation(t *testing.T) {
 	tests := map[string]func(*Options){
-		"no host name":          func(o *Options) { o.HostName = "" },
-		"no pool":               func(o *Options) { o.Pool = "" },
-		"no config":             func(o *Options) { o.Config = nil },
-		"no MachineRuntime":     func(o *Options) { o.MachineRuntime = nil },
-		"no cpu":                func(o *Options) { delete(o.Resources, corev1.ResourceCPU) },
-		"zero memory":           func(o *Options) { o.Resources[corev1.ResourceMemory] = resource.MustParse("0") },
-		"sub-second lease":      func(o *Options) { o.LeaseDuration = 500 * time.Millisecond },
-		"negative call timeout": func(o *Options) { o.CallTimeout = -time.Second },
+		"no host name":            func(o *Options) { o.HostName = "" },
+		"no pool":                 func(o *Options) { o.Pool = "" },
+		"no config":               func(o *Options) { o.Config = nil },
+		"no MachineRuntime":       func(o *Options) { o.MachineRuntime = nil },
+		"no cpu":                  func(o *Options) { delete(o.Resources, corev1.ResourceCPU) },
+		"zero memory":             func(o *Options) { o.Resources[corev1.ResourceMemory] = resource.MustParse("0") },
+		"sub-second lease":        func(o *Options) { o.LeaseDuration = 500 * time.Millisecond },
+		"negative call timeout":   func(o *Options) { o.CallTimeout = -time.Second },
+		"a pool label":            func(o *Options) { o.Labels[runtimev1alpha1.LabelPool] = "pool-b" },
+		"a live-migration label":  func(o *Options) { o.Labels[runtimev1alpha1.LabelLiveMigration] = "true" },
+		"a migration-group label": func(o *Options) { o.Labels[runtimev1alpha1.LabelMigrationGroup] = "g1" },
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
