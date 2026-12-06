@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/poollet"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -92,5 +93,10 @@ var _ = Describe("host registration", func() {
 		}).Should(Succeed())
 		h.machines.SetMigrationGroup("")
 		Eventually(func(g Gomega) { g.Expect(labels(g)).NotTo(HaveKey(runtimev1alpha1.LabelMigrationGroup)) }).Should(Succeed())
+		Expect(labels(Default)).To(HaveKeyWithValue(runtimev1alpha1.LabelLiveMigration, "true"))
+
+		h.machines.SetCapability(poollet.CapabilityLiveMigration, "")
+		Eventually(func(g Gomega) { g.Expect(labels(g)).NotTo(HaveKey(runtimev1alpha1.LabelLiveMigration)) }).Should(Succeed())
+		Expect(labels(Default)).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, testPool))
 	})
 })
