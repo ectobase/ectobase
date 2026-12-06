@@ -432,3 +432,39 @@ func TestValidateMachineAnnotations(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateMachineUpdateStartsAnAttemptPastBurnedEpochs(t *testing.T) {
+	start := func(target, last int64) *MachineMigrationStatus {
+		return &MachineMigrationStatus{
+			TargetEpoch: target, LastAttemptEpoch: last, SourceEpoch: 2, Phase: MigrationPhasePreparing,
+			Mode: MigrationModeLive, Trigger: MigrationTriggerManual,
+		}
+	}
+	ended := func(last int64) *MachineMigrationStatus { return &MachineMigrationStatus{LastAttemptEpoch: last, SourceEpoch: 2} }
+	tests := []struct {
+		name     string
+		old, new *MachineMigrationStatus
+		wantErr  string
+	}{
+		{name: "a first attempt", old: nil, new: start(3, 3)},
+		{name: "past the burned epochs", old: ended(4), new: start(5, 5)},
+		{
+			name: "at the last burned epoch", old: ended(4), new: start(4, 4),
+			wantErr: "status.migration.targetEpoch: Invalid value",
+		},
+		{
+			name: "below the last burned epoch, keeping it", old: ended(4), new: start(3, 4),
+			wantErr: "status.migration.targetEpoch: Invalid value",
+		},
+		{name: "an attempt in progress keeps its target", old: start(3, 4), new: start(3, 4)},
+		{name: "an ended attempt", old: start(3, 3), new: ended(3)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			old, m := validMachine(), validMachine()
+			old.Status.Epoch, m.Status.Epoch = 2, 2
+			old.Status.Migration, m.Status.Migration = tt.old, tt.new
+			expectErr(t, m.ValidateUpdate(context.Background(), old), tt.wantErr)
+		})
+	}
+}

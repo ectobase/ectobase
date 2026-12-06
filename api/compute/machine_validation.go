@@ -37,6 +37,7 @@ func (o *Machine) ValidateUpdate(_ context.Context, old runtime.Object) field.Er
 		errs = append(errs, validateBootVolumeUpdate(o, prev)...)
 		errs = append(errs, validateEpochUpdate(o, prev)...)
 		errs = append(errs, validateLastAttemptUpdate(o, prev)...)
+		errs = append(errs, validateAttemptStart(o, prev)...)
 	}
 	return errs
 }
@@ -213,4 +214,30 @@ func validateLastAttemptUpdate(m, old *Machine) field.ErrorList {
 			fmt.Sprintf("may not decrease below %d", old.Status.Migration.LastAttemptEpoch))}
 	}
 	return nil
+}
+
+// validateAttemptStart keeps an attempt from starting at a burned epoch: an
+// attempt that starts (old had none in progress, m has one) targets an epoch
+// above every epoch an earlier attempt took, old's lastAttemptEpoch. Since
+// lastAttemptEpoch may not go down, an update that keeps it while targeting
+// below it would otherwise hand a burned epoch out again.
+func validateAttemptStart(m, old *Machine) field.ErrorList {
+	if migrationInProgress(old.Status.Migration) || !migrationInProgress(m.Status.Migration) {
+		return nil
+	}
+	var last int64
+	if old.Status.Migration != nil {
+		last = old.Status.Migration.LastAttemptEpoch
+	}
+	if target := m.Status.Migration.TargetEpoch; target <= last {
+		return field.ErrorList{field.Invalid(field.NewPath("status", "migration", "targetEpoch"), target,
+			fmt.Sprintf("an attempt that starts must target an epoch above lastAttemptEpoch %d: earlier attempts burned it", last))}
+	}
+	return nil
+}
+
+// migrationInProgress reports whether st is an attempt in progress: its
+// phase is set.
+func migrationInProgress(st *MachineMigrationStatus) bool {
+	return st != nil && st.Phase != ""
 }
