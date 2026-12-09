@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/redact"
 )
 
 // dockerConfig is the part of a .dockerconfigjson document the volumepoollet
@@ -121,37 +122,29 @@ func registryHost(key string) string {
 	return host
 }
 
-// Redact replaces, in s, the password and the identity token of auth with
-// ***. A backend must not echo credentials (see the ERI's CreateVolume), so
-// this is a defence in depth: every backend message and error that reaches a
-// condition, a log or a returned error passes through it.
+// Redact replaces, in s, the credentials of auth with ***: its password and
+// identity token, and the HTTP Basic credentials of its username and
+// password (base64 of "user:password"), which a registry client may echo.
+// A value shorter than redact.MinLength is left alone, so a password of a
+// few characters does not mangle the message. A backend must not echo
+// credentials (see the ERI's CreateVolume), so this is a defence in depth:
+// every backend message and error that reaches a condition, a log or a
+// returned error passes through it.
 func Redact(s string, auth *volumeruntimev1alpha1.RegistryAuth) string {
-	for _, secret := range []string{auth.GetPassword(), auth.GetIdentityToken()} {
-		if secret != "" {
-			s = strings.ReplaceAll(s, secret, "***")
-		}
-	}
-	return s
+	return authSecrets(auth).String(s)
 }
 
 // RedactError is err with its message redacted (see Redact), nil for nil.
 // It wraps err, so its gRPC status, code and ERI reason are still found,
 // and the status's message is the redacted one.
 func RedactError(err error, auth *volumeruntimev1alpha1.RegistryAuth) error {
-	if err == nil {
-		return nil
-	}
-	msg := Redact(err.Error(), auth)
-	if msg == err.Error() {
-		return err
-	}
-	return &redactedError{err: err, msg: msg}
+	return authSecrets(auth).Error(err)
 }
 
-type redactedError struct {
-	err error
-	msg string
+// authSecrets are the values Redact replaces for auth.
+func authSecrets(auth *volumeruntimev1alpha1.RegistryAuth) redact.Secrets {
+	var s redact.Secrets
+	s.Add(auth.GetPassword(), auth.GetIdentityToken())
+	s.AddBasic(auth.GetUsername(), auth.GetPassword())
+	return s
 }
-
-func (e *redactedError) Error() string { return e.msg }
-func (e *redactedError) Unwrap() error { return e.err }

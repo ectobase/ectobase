@@ -308,40 +308,40 @@ func (h *harness) lastVolumeCapacity(t *testing.T) resource.Quantity {
 }
 
 func TestBackendMessagesAreRedacted(t *testing.T) {
-	// leaky holds hunter2 and tok-9f8e as regcred's credentials.
+	// leaky holds hunter22 as regcred's credentials.
 	leaky := func(entry string) *corev1.Secret {
 		s := pullSecret()
 		s.Data[corev1.DockerConfigJsonKey] = []byte(`{"auths":{"registry.example.com":` + entry + `}}`)
 		return s
 	}
 	for name, secret := range map[string]*corev1.Secret{
-		"password":       leaky(`{"username":"alice","password":"hunter2"}`),
-		"identity token": leaky(`{"identitytoken":"hunter2"}`),
+		"password":       leaky(`{"username":"alice","password":"hunter22"}`),
+		"identity token": leaky(`{"identitytoken":"hunter22"}`),
 	} {
 		t.Run(name+"/conflict", func(t *testing.T) {
 			h := newHarness(t, sourcedVolume(), standardClass(), secret)
-			h.calls.failWith(createMethod, eristatus.Conflict("registry refused hunter2"))
+			h.calls.failWith(createMethod, eristatus.Conflict("registry refused hunter22"))
 
 			if _, err := h.volumes.Reconcile(t.Context(), volumeKey); err != nil {
 				t.Fatal(err)
 			}
 			_, reason, message := h.lastVolumeStatus(t)
-			if reason != storagev1alpha1.ReasonConflict || strings.Contains(message, "hunter2") || !strings.Contains(message, "***") {
+			if reason != storagev1alpha1.ReasonConflict || strings.Contains(message, "hunter22") || !strings.Contains(message, "***") {
 				t.Fatalf("Ready %s %q; want Conflict with the credential redacted", reason, message)
 			}
 		})
 		t.Run(name+"/transient", func(t *testing.T) {
 			h := newHarness(t, sourcedVolume(), standardClass(), secret)
-			h.calls.failWith(createMethod, status.Error(codes.Unavailable, "registry refused hunter2"))
+			h.calls.failWith(createMethod, status.Error(codes.Unavailable, "registry refused hunter22"))
 
 			_, err := h.volumes.Reconcile(t.Context(), volumeKey)
-			if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "***") {
+			if err == nil || strings.Contains(err.Error(), "hunter22") || !strings.Contains(err.Error(), "***") {
 				t.Fatalf("Reconcile = %v; want the error with the credential redacted", err)
 			}
 		})
 		t.Run(name+"/failed", func(t *testing.T) {
 			h := newHarness(t, sourcedVolume(), standardClass(), secret)
-			h.backend.FailImport(testReference, "", "401: hunter2 rejected")
+			h.backend.FailImport(testReference, "", "401: hunter22 rejected")
 
 			for range 2 { // the first starts the import, the second finds it FAILED
 				if _, err := h.volumes.Reconcile(t.Context(), volumeKey); err != nil {
@@ -349,7 +349,7 @@ func TestBackendMessagesAreRedacted(t *testing.T) {
 				}
 			}
 			_, reason, message := h.lastVolumeStatus(t)
-			if reason != storagev1alpha1.ReasonSourcePullFailed || strings.Contains(message, "hunter2") || !strings.Contains(message, "***") {
+			if reason != storagev1alpha1.ReasonSourcePullFailed || strings.Contains(message, "hunter22") || !strings.Contains(message, "***") {
 				t.Fatalf("Ready %s %q; want SourcePullFailed with the credential redacted", reason, message)
 			}
 		})

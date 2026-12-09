@@ -102,11 +102,11 @@ func TestRegistryAuthErrorsHoldNoSecret(t *testing.T) {
 }
 
 func TestRedact(t *testing.T) {
-	auth := &volumeruntimev1alpha1.RegistryAuth{Username: "alice", Password: "hunter2", IdentityToken: "tok-9f8e"}
+	auth := &volumeruntimev1alpha1.RegistryAuth{Username: "alice", Password: "hunter22", IdentityToken: "tok-9f8e"}
 	for in, want := range map[string]string{
-		"401 for alice with hunter2":       "401 for alice with ***",
-		"token tok-9f8e expired; hunter2x": "token *** expired; ***x",
-		"nothing to hide":                  "nothing to hide",
+		"401 for alice with hunter22":       "401 for alice with ***",
+		"token tok-9f8e expired; hunter22x": "token *** expired; ***x",
+		"nothing to hide":                   "nothing to hide",
 	} {
 		if got := Redact(in, auth); got != want {
 			t.Errorf("Redact(%q) = %q, want %q", in, got, want)
@@ -118,15 +118,23 @@ func TestRedact(t *testing.T) {
 	if got := Redact("anonymous", nil); got != "anonymous" {
 		t.Errorf("Redact without credentials = %q", got)
 	}
+	short := &volumeruntimev1alpha1.RegistryAuth{Username: "alice", Password: "pw"}
+	if got := Redact("a pw of 2 characters", short); got != "a pw of 2 characters" {
+		t.Errorf("Redact of a password shorter than 8 characters = %q, want the message kept", got)
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte("alice:pw"))
+	if got := Redact("Authorization: Basic "+basic, short); got != "Authorization: Basic ***" {
+		t.Errorf("Redact of a Basic auth echo = %q, want it replaced", got)
+	}
 
-	err := RedactError(eristatus.Conflict("bad credentials hunter2"), auth)
-	if strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "***") {
+	err := RedactError(eristatus.Conflict("bad credentials hunter22"), auth)
+	if strings.Contains(err.Error(), "hunter22") || !strings.Contains(err.Error(), "***") {
 		t.Fatalf("RedactError = %q, want the password replaced", err)
 	}
 	if eristatus.Reason(err) != eristatus.ReasonConflict {
 		t.Fatalf("RedactError lost the ERI reason: %q", eristatus.Reason(err))
 	}
-	if st, _ := status.FromError(err); strings.Contains(st.Message(), "hunter2") {
+	if st, _ := status.FromError(err); strings.Contains(st.Message(), "hunter22") {
 		t.Fatalf("the redacted error's status message is %q", st.Message())
 	}
 }
