@@ -17,7 +17,9 @@ import (
 //   - STALE_EPOCH and FENCED supersede a grant
 //   - CONFLICT and MODE_CONFLICT are retried after the resync interval
 //   - InvalidArgument, UNSUPPORTED and unbuildable requests (poollet.ErrInvalid)
-//     are held until the object's generation changes
+//     are held until the object's generation changes, but a sourced
+//     CreateVolume's UNSUPPORTED is the volume scheduler's backstop
+//     (SourceInvalid, retried; see provision)
 //
 // IN_USE and the Volume reasons are specific to volumes.
 

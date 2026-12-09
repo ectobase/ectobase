@@ -441,3 +441,26 @@ func TestImportOnABackendThatRoundsUpKeepsTheCreationSize(t *testing.T) {
 		t.Fatalf("capacity %s while importing, want the creation size 10Gi: the next poll repeats it", got.String())
 	}
 }
+
+// A backend that refuses a source it does not import (UNSUPPORTED), though
+// its pool advertised the capability, is treated as the backstop treats a
+// pool without it: SourceInvalid, the phase kept, retried after the resync
+// interval, never Failed.
+func TestUnsupportedSourceIsRetriedAsSourceInvalid(t *testing.T) {
+	h := newHarness(t, sourcedVolume(), standardClass(), pullSecret())
+	h.calls.failWith(createMethod, eristatus.Unsupported("this backend imports no oci sources"))
+
+	for range 2 {
+		res, err := h.volumes.Reconcile(t.Context(), volumeKey)
+		if err != nil || res.RequeueAfter != DefaultResyncInterval {
+			t.Fatalf("Reconcile = %+v, %v; want a requeue after the resync interval", res, err)
+		}
+	}
+	if n := h.calls.count(createMethod); n != 2 {
+		t.Fatalf("%d CreateVolume calls, want 2: an UNSUPPORTED source is retried", n)
+	}
+	phase, reason, message := h.lastVolumeStatus(t)
+	if phase == storagev1alpha1.VolumePhaseFailed || reason != storagev1alpha1.ReasonSourceInvalid || !strings.Contains(message, "imports no oci sources") {
+		t.Fatalf("status %s, %s %q; want SourceInvalid with the backend's message, not Failed", phase, reason, message)
+	}
+}

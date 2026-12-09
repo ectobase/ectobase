@@ -24,6 +24,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/poollet"
 )
@@ -167,7 +168,9 @@ func (r *volumeReconciler) class(ctx context.Context, vol *storagev1alpha1.Volum
 // import is polled without credentials when the pull Secret is missing or
 // unusable, the Secret's problem added to Ready's message unless the volume
 // is READY (see PolledWithoutCredentials). capabilities are the pool's, from
-// the endpoint state the reconcile read once (see endpoints).
+// the endpoint state the reconcile read once (see endpoints). A backend
+// that refuses the source with UNSUPPORTED anyway gets the backstop's
+// answer too: SourceInvalid, the phase kept, retried every resync interval.
 //
 // Every CreateVolume carries the creation size (see CreationSize), written
 // as the capacity with phase Provisioning, and kept while the volume is
@@ -212,6 +215,14 @@ func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.V
 	// The backend's answers are redacted of the credentials it was given.
 	auth := create.GetSource().GetOci().GetRegistryAuth()
 	created, err := eriCall(ctx, r.callTimeout, r.volumes.CreateVolume, create)
+	if err != nil && vol.Spec.Source != nil && eristatus.Reason(err) == eristatus.ReasonUnsupported {
+		// The backend does not import the source after all, though its
+		// pool advertised it (e.g. a backend downgraded, or capabilities
+		// read before it changed): the backstop's refusal, from the
+		// backend. The phase stays, and it is retried, as there.
+		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, CurrentPhase(vol), CurrentCapacity(vol), vol.Status.Handle,
+			notReady(storagev1alpha1.ReasonSourceInvalid, fmt.Sprintf("the backend refused the source: %v", RedactError(err, auth))))
+	}
 	if err != nil {
 		return r.fail(ctx, vol, fmt.Errorf("creating volume: %w", RedactError(err, auth)))
 	}
