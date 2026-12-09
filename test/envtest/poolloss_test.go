@@ -111,8 +111,10 @@ var _ = Describe("pool loss", func() {
 		Expect(second.Spec.Epoch).To(Equal(first.Spec.Epoch + 1))
 		Eventually(central.Get).WithArguments(ctx, key("far.e1.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 		Eventually(storage.Backend.AttachmentIDs).Should(Equal([]string{string(second.UID)}))
-		Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
-		Expect(vol.Status.AttachmentEpoch).To(Equal(second.Spec.Epoch))
+		// A fresh read: the holder monitor reads vol while it runs.
+		locked := &storagev1alpha1.Volume{}
+		Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), locked)).To(Succeed())
+		Expect(locked.Status.AttachmentEpoch).To(Equal(second.Spec.Epoch))
 		Expect(machineOn(Default, zombieHost, m)).To(BeTrue(), "the zombie runs on, cut off at the backend")
 
 		By("starting pool-a's broker again: it deletes the epoch-1 copy, and the zombie goes")
