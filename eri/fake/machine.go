@@ -43,7 +43,10 @@ const (
 // MachineRuntime is a fake MachineRuntime on one host (ERI spec §7.8). Its
 // subject is the machine_id and its holders are instance ids. It runs
 // nothing: a migration transfers no state, and the source and the target of
-// a cross-host migration are two separate fakes. Promote finalizes the target
+// a cross-host migration are two separate fakes. A source whose migration
+// SUCCEEDED is stopped (STOPPED, observed power off), as a real hypervisor
+// stops it once the Machine runs on the target; its manager must not power
+// it on again (ERI spec §7.3). Promote finalizes the target
 // locally and never touches another machine.
 //
 // Test knobs shape what it reports. MigrationHook decides how each
@@ -150,7 +153,10 @@ func (e *machineEntry) refresh(now time.Time) {
 	if m := e.migration; m.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING && !now.Before(e.migrationSettle) {
 		switch e.migrationOutcome {
 		case MigrationSucceeds:
+			// The Machine runs on the target now: the hypervisor stops the
+			// source, as a real one does once the transfer completes.
 			m.Phase = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED
+			e.power, e.observed = machinev1alpha1.Power_POWER_OFF, machinev1alpha1.Power_POWER_OFF
 		case MigrationFails:
 			m.Phase, m.Message = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED, "the fake's migration hook failed the migration"
 		case MigrationNeverFinishes:

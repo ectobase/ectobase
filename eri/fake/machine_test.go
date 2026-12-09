@@ -242,6 +242,11 @@ func TestMachineRuntimeMigration(t *testing.T) {
 	if got := migrate(t, source, src.GetRef(), endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
 		t.Fatalf("Migrate = %v, want SUCCEEDED at once", got)
 	}
+	// The source has handed its Machine over: its hypervisor stopped it, as a
+	// real one does once the transfer completes.
+	if m := getMachine(t, source, "src"); m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_STOPPED || m.GetPower() != machinev1alpha1.Power_POWER_OFF {
+		t.Fatalf("source after SUCCEEDED is %v with observed power %v, want STOPPED and POWER_OFF", m.GetState(), m.GetPower())
+	}
 	// A repeated Migrate to the endpoint a migration succeeded to is a retry.
 	if got := migrate(t, source, src.GetRef(), endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
 		t.Fatalf("repeated Migrate after SUCCEEDED = %v, want SUCCEEDED", got)
@@ -253,9 +258,11 @@ func TestMachineRuntimeMigration(t *testing.T) {
 	if m := resp.GetMachine(); m.GetMode() != active || m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
 		t.Fatalf("target after Promote is %v/%v, want ACTIVE/RUNNING", m.GetMode(), m.GetState())
 	}
-	// The source host never learns about the promotion (ERI spec §7.3).
-	if m := getMachine(t, source, "src"); m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
-		t.Fatalf("source after a Promote on another host is %v, want RUNNING", m.GetState())
+	// The source host never learns about the promotion (ERI spec §7.3): the
+	// source stays as its migration left it, and nothing on its host stops
+	// its manager from powering it on again, which the contract forbids.
+	if m := getMachine(t, source, "src"); m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_STOPPED {
+		t.Fatalf("source after a Promote on another host is %v, want STOPPED", m.GetState())
 	}
 	if _, err := source.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: src.GetRef(), Power: machinev1alpha1.Power_POWER_ON}); err != nil {
 		t.Fatalf("UpdatePower of the source on its own host: %v", err)
@@ -272,8 +279,8 @@ func TestMachineRuntimePromoteKeepsLocalSource(t *testing.T) {
 	if _, err := c.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: dst.GetRef()}); err != nil {
 		t.Fatal(err)
 	}
-	if got := getMachine(t, c, "src").GetState(); got != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
-		t.Fatalf("a local source after Promote is %v, want RUNNING (not TERMINATED)", got)
+	if got := getMachine(t, c, "src").GetState(); got != machinev1alpha1.MachineState_MACHINE_STATE_STOPPED {
+		t.Fatalf("a local source after Promote is %v, want STOPPED by its migration (not TERMINATED)", got)
 	}
 	_, err := c.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: src.GetRef(), Power: machinev1alpha1.Power_POWER_OFF})
 	if eristatus.Reason(err) != eristatus.ReasonStaleEpoch {
