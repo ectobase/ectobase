@@ -163,8 +163,10 @@ func TestValidateMachineInstance(t *testing.T) {
 			mutate: func(i *MachineInstance) { i.Spec.Migration = &InstanceMigration{TargetEndpoint: "fake://t"} },
 		},
 		{
-			name:   "a source's target endpoint withdrawn",
-			mutate: func(i *MachineInstance) { i.Spec.Migration = &InstanceMigration{TargetEndpoint: "fake://t", Withdrawn: true} },
+			name: "a source's target endpoint withdrawn",
+			mutate: func(i *MachineInstance) {
+				i.Spec.Migration = &InstanceMigration{TargetEndpoint: "fake://t", Withdrawn: true}
+			},
 		},
 		{
 			name:    "withdrawn without a target endpoint",
