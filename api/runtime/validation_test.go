@@ -163,6 +163,15 @@ func TestValidateMachineInstance(t *testing.T) {
 			mutate: func(i *MachineInstance) { i.Spec.Migration = &InstanceMigration{TargetEndpoint: "fake://t"} },
 		},
 		{
+			name:   "a source's target endpoint withdrawn",
+			mutate: func(i *MachineInstance) { i.Spec.Migration = &InstanceMigration{TargetEndpoint: "fake://t", Withdrawn: true} },
+		},
+		{
+			name:    "withdrawn without a target endpoint",
+			mutate:  func(i *MachineInstance) { i.Spec.Migration = &InstanceMigration{Withdrawn: true} },
+			wantErr: "spec.migration.withdrawn: Invalid value",
+		},
+		{
 			name: "class migration modes",
 			mutate: func(i *MachineInstance) {
 				i.Spec.Class.Migration = &InstanceClassMigration{Modes: []MigrationMode{MigrationModeOffline}}

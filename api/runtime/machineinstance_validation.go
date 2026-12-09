@@ -55,6 +55,9 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 	if ref := inst.Spec.TargetHostRef; ref != nil {
 		errs = append(errs, validateHostName(ref.Name, spec.Child("targetHostRef", "name"))...)
 	}
+	if mig := inst.Spec.Migration; mig != nil && mig.Withdrawn && mig.TargetEndpoint == "" {
+		errs = append(errs, field.Invalid(spec.Child("migration", "withdrawn"), mig.Withdrawn, "only a target endpoint is withdrawn"))
+	}
 	// The migration groups are a Host label's value (the source's, copied).
 	if g := inst.Spec.MigrationGroup; g != "" {
 		errs = append(errs, validateLabelValue(g, spec.Child("migrationGroup"))...)

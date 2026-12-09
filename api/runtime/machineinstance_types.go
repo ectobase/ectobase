@@ -86,6 +86,11 @@ const HostCapabilityLiveMigration = "live-migration"
 type InstanceMigration struct {
 	// TargetEndpoint is the target's endpoint the source migrates to.
 	TargetEndpoint string
+	// Withdrawn takes TargetEndpoint back (a rollback): the source must not
+	// start a migration to it, cancels one that runs, and reports an answer
+	// for it in status.migration: the migration's phase, or, when its machine
+	// has none to it, Cancelled with the message NotStartedMessage.
+	Withdrawn bool
 }
 
 // InstanceMigrationStatus is a migration as an instance's poollet reports it.

@@ -1968,6 +1968,13 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceMigration(ref common.Reference
 							Format:      "",
 						},
 					},
+					"withdrawn": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Withdrawn takes targetEndpoint back (a rollback): the source must not start a migration to it, cancels one that runs, and reports an answer for it in status.migration: the migration's phase, or, when its machine has none to it, Cancelled with the message NotStartedMessage.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
 				},
 			},
 		},
