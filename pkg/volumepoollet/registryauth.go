@@ -47,8 +47,9 @@ func PullSecretAuth(secret *corev1.Secret, registry string) (*volumeruntimev1alp
 // The entry is the one whose key is registry; otherwise the first, in key
 // order, whose key names registry once its scheme and path are dropped (see
 // registryHost). Wildcard keys are not matched. An entry's identity token
-// wins; otherwise its username and password, or its auth, base64 of
-// "user:password".
+// wins; otherwise its auth, base64 of "user:password", which overrides its
+// username and password as in Docker, the kubelet and oras-go; otherwise its
+// username and password, only when both are set.
 func RegistryAuth(dockerConfigJSON []byte, registry string) (*volumeruntimev1alpha1.RegistryAuth, error) {
 	var cfg dockerConfig
 	if err := json.Unmarshal(dockerConfigJSON, &cfg); err != nil {
@@ -70,8 +71,6 @@ func RegistryAuth(dockerConfigJSON []byte, registry string) (*volumeruntimev1alp
 	switch {
 	case entry.IdentityToken != "":
 		return &volumeruntimev1alpha1.RegistryAuth{IdentityToken: entry.IdentityToken}, nil
-	case entry.Username != "" || entry.Password != "":
-		return &volumeruntimev1alpha1.RegistryAuth{Username: entry.Username, Password: entry.Password}, nil
 	case entry.Auth != "":
 		raw, err := base64.StdEncoding.DecodeString(entry.Auth)
 		user, password, ok := strings.Cut(string(raw), ":")
@@ -79,8 +78,10 @@ func RegistryAuth(dockerConfigJSON []byte, registry string) (*volumeruntimev1alp
 			return nil, fmt.Errorf("the auth of %s is not base64 of user:password", key)
 		}
 		return &volumeruntimev1alpha1.RegistryAuth{Username: user, Password: password}, nil
+	case entry.Username != "" && entry.Password != "":
+		return &volumeruntimev1alpha1.RegistryAuth{Username: entry.Username, Password: entry.Password}, nil
 	default:
-		return nil, fmt.Errorf("the entry for %s has no credentials", key)
+		return nil, fmt.Errorf("the entry for %s has no credentials: an identity token, an auth, or a username and a password", key)
 	}
 }
 

@@ -41,6 +41,10 @@ func TestRegistryAuth(t *testing.T) {
 		{name: "not JSON", json: []byte("{"), registry: "registry.example.com", wantErr: "not a dockerconfigjson"},
 		{name: "no document", registry: "registry.example.com", wantErr: "not a dockerconfigjson"},
 		{name: "an entry without credentials", json: config(`"registry.example.com":{}`), registry: "registry.example.com", wantErr: "no credentials"},
+		{name: "auth overrides username and password", json: config(`"registry.example.com":{"username":"alice","password":"pw","auth":"` + encode("bob:s3cret") + `"}`),
+			registry: "registry.example.com", want: &volumeruntimev1alpha1.RegistryAuth{Username: "bob", Password: "s3cret"}},
+		{name: "a username without a password", json: config(`"registry.example.com":{"username":"alice"}`), registry: "registry.example.com", wantErr: "no credentials"},
+		{name: "a password without a username", json: config(`"registry.example.com":{"password":"pw"}`), registry: "registry.example.com", wantErr: "no credentials"},
 		{name: "an auth that is not user:password", json: config(`"registry.example.com":{"auth":"` + encode("nocolon") + `"}`), registry: "registry.example.com",
 			wantErr: "not base64 of user:password"},
 	}
