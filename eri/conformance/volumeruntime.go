@@ -6,6 +6,7 @@ package conformance
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -33,14 +34,31 @@ type VolumeRuntimeFixture struct {
 	Parameters map[string]string
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
+	// Source is a source the backend can import into a volume of
+	// VolumeSize. The source rows create volumes from it; without it they
+	// are skipped.
+	Source *volumeruntimev1alpha1.VolumeSource
+	// OtherSource is a second importable source, other than Source. The
+	// CONFLICT row's change of source needs it, and skips that part without it.
+	OtherSource *volumeruntimev1alpha1.VolumeSource
+	// OversizedSource is a source whose disk is larger than VolumeSize. The
+	// SOURCE_TOO_LARGE row is skipped without it.
+	OversizedSource *volumeruntimev1alpha1.VolumeSource
+	// Eventually bounds how long an import may take to reach READY or
+	// FAILED. Default: DefaultEventually.
+	Eventually time.Duration
+	// PollInterval is how often an import's state is polled. Default:
+	// DefaultPollInterval.
+	PollInterval time.Duration
 }
 
 // VolumeRuntime checks a VolumeRuntime endpoint against ERI spec §3, as
 // revised by §7. It is backend tier: Publish acquires, Unpublish cleans up,
-// and Fence fences.
+// and Fence fences. With a Source, it also checks that CreateVolume imports
+// asynchronously and idempotently, and that Publish waits for READY.
 func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 	required(t, "VolumeRuntimeFixture", "Dial", f.Dial == nil)
-	tm := newTiming(f.CallTimeout, 0, 0, 0)
+	tm := newTiming(f.CallTimeout, f.Eventually, f.PollInterval, 0)
 	size := f.VolumeSize
 	if size <= 0 {
 		size = DefaultVolumeSize
@@ -121,6 +139,135 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		id := newVolume(t)
 		_, err := client(t).CreateVolume(t.Context(), createReq(id, 2*size))
 		expectReason(t, err, eristatus.ReasonConflict, "CreateVolume with another size")
+	})
+
+	expectState := func(t *testing.T, info *volumeruntimev1alpha1.VolumeInfo, want volumeruntimev1alpha1.VolumeState, what string) {
+		t.Helper()
+		if got := info.GetState(); got != want {
+			t.Fatalf("%s: state %v (%q), want %v", what, got, info.GetMessage(), want)
+		}
+	}
+	// sourced is the CreateVolume of a new volume from src, deleted when the
+	// row ends.
+	sourced := func(t *testing.T, src *volumeruntimev1alpha1.VolumeSource) *volumeruntimev1alpha1.CreateVolumeRequest {
+		req := createReq(unique("vol"), size)
+		req.Source = proto.CloneOf(src)
+		deleteLater(t, req.GetVolumeId())
+		return req
+	}
+	// settle repeats req, which is idempotent, until its volume leaves
+	// PROVISIONING, and returns it.
+	settle := func(t *testing.T, req *volumeruntimev1alpha1.CreateVolumeRequest) *volumeruntimev1alpha1.VolumeInfo {
+		t.Helper()
+		var info *volumeruntimev1alpha1.VolumeInfo
+		eventually(t, tm, "the import of "+req.GetVolumeId(), func() error {
+			resp, err := client(t).CreateVolume(t.Context(), req)
+			if err != nil {
+				return err
+			}
+			info = resp.GetVolume()
+			if info.GetState() == volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING {
+				return fmt.Errorf("still PROVISIONING (%s)", info.GetMessage())
+			}
+			return nil
+		})
+		return info
+	}
+	needs := func(t *testing.T, src *volumeruntimev1alpha1.VolumeSource, field string) {
+		t.Helper()
+		if src == nil {
+			t.Skipf("VolumeRuntimeFixture.%s is not set", field)
+		}
+	}
+
+	t.Run("CreateVolume without a source is READY at once", func(t *testing.T) {
+		c, id := client(t), unique("vol")
+		deleteLater(t, id)
+		resp, err := c.CreateVolume(t.Context(), createReq(id, size))
+		expectOK(t, err, "CreateVolume")
+		expectState(t, resp.GetVolume(), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY, "CreateVolume without a source")
+	})
+
+	t.Run("CreateVolume with a source moves from PROVISIONING to READY", func(t *testing.T) {
+		needs(t, f.Source, "Source")
+		req := sourced(t, f.Source)
+		first, err := client(t).CreateVolume(t.Context(), req)
+		expectOK(t, err, "CreateVolume with a source")
+		expectState(t, first.GetVolume(), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING, "the first CreateVolume with a source")
+		info := settle(t, req)
+		expectState(t, info, volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY, "the imported volume")
+		checkVolume(t, info, req.GetVolumeId(), size, "CreateVolume once imported")
+	})
+
+	t.Run("a repeated CreateVolume with a source returns the volume's state", func(t *testing.T) {
+		needs(t, f.Source, "Source")
+		c, req := client(t), sourced(t, f.Source)
+		_, err := c.CreateVolume(t.Context(), req)
+		expectOK(t, err, "CreateVolume with a source")
+		again, err := c.CreateVolume(t.Context(), req)
+		expectOK(t, err, "a repeated CreateVolume during the import")
+		if s := again.GetVolume().GetState(); s != volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING && s != volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY {
+			t.Fatalf("a repeated CreateVolume during the import answered %v, want PROVISIONING or READY", s)
+		}
+		expectState(t, settle(t, req), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY, "the imported volume")
+		done, err := c.CreateVolume(t.Context(), req)
+		expectOK(t, err, "a repeated CreateVolume after the import")
+		expectState(t, done.GetVolume(), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY, "a repeated CreateVolume after the import")
+	})
+
+	t.Run("CreateVolume with the same id and a different source is CONFLICT", func(t *testing.T) {
+		needs(t, f.Source, "Source")
+		c := client(t)
+		empty := newVolume(t)
+		added := createReq(empty, size)
+		added.Source = proto.CloneOf(f.Source)
+		_, err := c.CreateVolume(t.Context(), added)
+		expectReason(t, err, eristatus.ReasonConflict, "CreateVolume adding a source")
+
+		req := sourced(t, f.Source)
+		_, err = c.CreateVolume(t.Context(), req)
+		expectOK(t, err, "CreateVolume with a source")
+		_, err = c.CreateVolume(t.Context(), createReq(req.GetVolumeId(), size))
+		expectReason(t, err, eristatus.ReasonConflict, "CreateVolume dropping the source")
+		if f.OtherSource != nil {
+			other := proto.CloneOf(req)
+			other.Source = proto.CloneOf(f.OtherSource)
+			_, err = c.CreateVolume(t.Context(), other)
+			expectReason(t, err, eristatus.ReasonConflict, "CreateVolume with another source")
+		}
+	})
+
+	t.Run("Publish before READY is FailedPrecondition", func(t *testing.T) {
+		needs(t, f.Source, "Source")
+		c, req := client(t), sourced(t, f.Source)
+		resp, err := c.CreateVolume(t.Context(), req)
+		expectOK(t, err, "CreateVolume with a source")
+		expectState(t, resp.GetVolume(), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING, "the first CreateVolume with a source")
+		_, err = publish(t, publishReq(unique("att"), req.GetVolumeId(), 1, active))
+		if err == nil {
+			// The import may have finished since: then Publish is right.
+			now, cerr := c.CreateVolume(t.Context(), req)
+			expectOK(t, cerr, "CreateVolume after a Publish that succeeded")
+			expectState(t, now.GetVolume(), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY, "a volume Publish succeeded on")
+			return
+		}
+		expectCode(t, err, codes.FailedPrecondition, "Publish of a PROVISIONING volume")
+	})
+
+	t.Run("a source larger than the volume is SOURCE_TOO_LARGE", func(t *testing.T) {
+		needs(t, f.OversizedSource, "OversizedSource")
+		req := sourced(t, f.OversizedSource)
+		_, err := client(t).CreateVolume(t.Context(), req)
+		if err != nil {
+			expectCode(t, err, codes.InvalidArgument, "CreateVolume with a source larger than the volume")
+			expectReason(t, err, eristatus.ReasonSourceTooLarge, "CreateVolume with a source larger than the volume")
+			return
+		}
+		info := settle(t, req)
+		expectState(t, info, volumeruntimev1alpha1.VolumeState_VOLUME_STATE_FAILED, "a volume whose source is too large")
+		if info.GetReason() != eristatus.ReasonSourceTooLarge {
+			t.Fatalf("a volume whose source is too large FAILED with reason %q (%q), want %s", info.GetReason(), info.GetMessage(), eristatus.ReasonSourceTooLarge)
+		}
 	})
 
 	t.Run("ExpandVolume grows a volume", func(t *testing.T) {

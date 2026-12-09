@@ -22,7 +22,19 @@ import (
 
 func TestVolumeRuntimeConformance(t *testing.T) {
 	f := fake.NewVolumeRuntime()
-	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register))})
+	// Long enough for the Publish-before-READY row to find the import
+	// running, short enough for the suite.
+	f.ImportDelay = 200 * time.Millisecond
+	oversized := "registry.example.com/disks/too-large:1"
+	f.SetSourceSize(oversized, 2*conformance.DefaultVolumeSize)
+	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{
+		Dial:            dialer(fake.Serve(t, f.Register)),
+		Source:          ociSource("registry.example.com/disks/small:1"),
+		OtherSource:     ociSource("registry.example.com/disks/other:1"),
+		OversizedSource: ociSource(oversized),
+		Eventually:      5 * time.Second,
+		PollInterval:    20 * time.Millisecond,
+	})
 	expectClean(t, f)
 }
 
