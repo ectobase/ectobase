@@ -22,7 +22,9 @@ type VolumeStatusApplyConfiguration struct {
 	VolumePoolRef *LocalObjectReferenceApplyConfiguration `json:"volumePoolRef,omitempty"`
 	// Phase is the Volume's progress; empty means Pending.
 	Phase *storagev1alpha1.VolumePhase `json:"phase,omitempty"`
-	// Capacity is the size the backend reports.
+	// Capacity is the Volume's size. While the Volume is Provisioning, it is
+	// the size the volume is being created with (the volumepoollet's
+	// CreationSize); once it is Available, the size the backend reports.
 	Capacity *resource.Quantity `json:"capacity,omitempty"`
 	// Handle is the backend's id of the volume.
 	Handle *string `json:"handle,omitempty"`

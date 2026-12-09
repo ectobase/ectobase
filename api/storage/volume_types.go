@@ -34,7 +34,9 @@ type VolumeStatus struct {
 	VolumePoolRef *LocalObjectReference
 	// Phase is the Volume's progress; empty means Pending.
 	Phase VolumePhase
-	// Capacity is the size the backend reports.
+	// Capacity is the Volume's size. While the Volume is Provisioning, it is
+	// the size the volume is being created with (the volumepoollet's
+	// CreationSize); once it is Available, the size the backend reports.
 	Capacity *resource.Quantity
 	// Handle is the backend's id of the volume.
 	Handle string

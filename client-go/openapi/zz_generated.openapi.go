@@ -3551,7 +3551,7 @@ func schema_ectobase_api_storage_v1alpha1_VolumeStatus(ref common.ReferenceCallb
 					},
 					"capacity": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Capacity is the size the backend reports.",
+							Description: "Capacity is the Volume's size. While the Volume is Provisioning, it is the size the volume is being created with (the volumepoollet's CreationSize); once it is Available, the size the backend reports.",
 							Ref:         ref(resource.Quantity{}.OpenAPIModelName()),
 						},
 					},
