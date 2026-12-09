@@ -464,3 +464,68 @@ func TestUnsupportedSourceIsRetriedAsSourceInvalid(t *testing.T) {
 		t.Fatalf("status %s, %s %q; want SourceInvalid with the backend's message, not Failed", phase, reason, message)
 	}
 }
+
+// failedVolume is sourcedVolume Failed with reason at generation 1, its
+// handle recorded, grown since to 20Gi (generation 2).
+func failedVolume(reason string) *storagev1alpha1.Volume {
+	vol := importingVolume()
+	vol.Status.Phase = storagev1alpha1.VolumePhaseFailed
+	vol.Status.Conditions[0].Reason, vol.Status.Conditions[0].Message = reason, "the disk is 2 TiB"
+	vol.Generation = 2
+	vol.Spec.Size = resource.MustParse("20Gi")
+	return vol
+}
+
+// A Volume whose import FAILED for its source, grown since, meets the
+// backend's size CONFLICT: it stays Failed with its source reason, and says
+// it must be re-created, rather than going back to Provisioning for good.
+func TestGrowingAFailedImportKeepsItFailed(t *testing.T) {
+	for _, reason := range []string{storagev1alpha1.ReasonSourceTooLarge, storagev1alpha1.ReasonSourcePullFailed} {
+		t.Run(reason, func(t *testing.T) {
+			h := newHarness(t, failedVolume(reason), standardClass(), pullSecret())
+			h.backend.FailImport(testReference, "", "the disk is 2 TiB")
+			h.startImport(t)
+
+			res, err := h.volumes.Reconcile(t.Context(), volumeKey)
+			if err != nil || res != (ctrl.Result{}) {
+				t.Fatalf("Reconcile = %+v, %v; want no requeue: the Volume is held", res, err)
+			}
+			for _, a := range h.applies() {
+				if v, ok := a.(*storageac.VolumeApplyConfiguration); ok && v.Status != nil && *v.Status.Phase != storagev1alpha1.VolumePhaseFailed {
+					t.Fatalf("the Volume went %s; want it Failed throughout", *v.Status.Phase)
+				}
+			}
+			phase, got, message := h.lastVolumeStatus(t)
+			if phase != storagev1alpha1.VolumePhaseFailed || got != reason || !strings.Contains(message, "re-created") {
+				t.Fatalf("status %s, %s %q; want Failed, %s, saying it must be re-created", phase, got, message, reason)
+			}
+			held := failedVolume(reason)
+			held.Status.Conditions[0].Message, held.Status.Conditions[0].ObservedGeneration = message, held.Generation
+			if !HeldVolume(held) {
+				t.Fatal("a Volume Failed for its source at its generation is not held")
+			}
+		})
+	}
+}
+
+// A Volume refused at create as too large, grown since, may fit now: the
+// backend has no volume, so the grown size is a first CreateVolume.
+func TestGrowingAVolumeRefusedAsTooLargeAtCreateImportsIt(t *testing.T) {
+	vol := failedVolume(storagev1alpha1.ReasonSourceTooLarge)
+	vol.Status.Handle = ""
+	h := newHarness(t, vol, standardClass(), pullSecret())
+	h.backend.SetSourceSize(testReference, 15*gi)
+	h.backend.SetImportDelay(time.Hour)
+
+	res, err := h.volumes.Reconcile(t.Context(), volumeKey)
+	if err != nil || res.RequeueAfter != DefaultResyncInterval {
+		t.Fatalf("Reconcile = %+v, %v; want the import polled", res, err)
+	}
+	phase, reason, message := h.lastVolumeStatus(t)
+	if phase != storagev1alpha1.VolumePhaseProvisioning || reason != storagev1alpha1.ReasonImporting {
+		t.Fatalf("status %s, %s %q; want Provisioning, Importing", phase, reason, message)
+	}
+	if got := h.lastVolumeCapacity(t); got.Cmp(resource.MustParse("20Gi")) != 0 {
+		t.Fatalf("capacity %s, want the grown creation size 20Gi", got.String())
+	}
+}

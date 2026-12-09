@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/distribution/reference"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
@@ -123,4 +124,28 @@ func FailedReason(vol *storagev1alpha1.Volume, info *volumeruntimev1alpha1.Volum
 	default:
 		return storagev1alpha1.ReasonInvalid
 	}
+}
+
+// FailedForSource reports whether vol is Failed for its source: Ready's
+// reason is SourceTooLarge or SourcePullFailed, at any generation. The
+// backend's FAILED is final, so such a Volume never goes back to
+// Provisioning: a pass after its spec changed (e.g. it was grown) keeps it
+// Failed unless the backend answers otherwise.
+func FailedForSource(vol *storagev1alpha1.Volume) bool {
+	c := meta.FindStatusCondition(vol.Status.Conditions, storagev1alpha1.ConditionReady)
+	return vol.Status.Phase == storagev1alpha1.VolumePhaseFailed && c != nil && sourceReason(c.Reason)
+}
+
+// sourceReason reports whether reason is one a Volume is Failed with for
+// its source.
+func sourceReason(reason string) bool {
+	return reason == storagev1alpha1.ReasonSourceTooLarge || reason == storagev1alpha1.ReasonSourcePullFailed
+}
+
+// MustBeRecreated is Ready's message on a Volume Failed for its source
+// whose later call failed with err: e.g. the backend's size CONFLICT after
+// the Volume was grown, as a volume's size identity is its first
+// CreateVolume's.
+func MustBeRecreated(err error) string {
+	return fmt.Sprintf("the volume failed for its source, and must be re-created (deleted and created again) to change it: %v", err)
 }
