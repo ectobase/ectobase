@@ -28,7 +28,8 @@ const (
 	ReasonInUse = "IN_USE"
 	// ReasonUnsupported: the server can satisfy none of the request's
 	// acceptable options, e.g. NetworkNode.Attach with no device kind it can
-	// plumb (ERI spec §7.6).
+	// plumb (ERI spec §7.6), or CreateVolume with a source of a kind the
+	// VolumeRuntime does not import.
 	ReasonUnsupported = "UNSUPPORTED"
 	// ReasonSourceTooLarge: a volume's source is larger than the volume,
 	// with code InvalidArgument from CreateVolume, or as the reason of a

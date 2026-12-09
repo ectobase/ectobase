@@ -1031,7 +1031,9 @@ type OCIImage struct {
 	// digest is the manifest digest the reference pins; empty when it names
 	// a tag only, which the backend resolves once, when it imports.
 	Digest string `protobuf:"bytes,2,opt,name=digest,proto3" json:"digest,omitempty"`
-	// registry_auth is the registry's credentials; unset for an anonymous pull.
+	// registry_auth is the registry's credentials; unset for an anonymous
+	// pull. It is not part of the source's identity: it may differ between
+	// calls, as credentials rotate.
 	RegistryAuth  *RegistryAuth `protobuf:"bytes,3,opt,name=registry_auth,json=registryAuth,proto3" json:"registry_auth,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1089,7 +1091,13 @@ func (x *OCIImage) GetRegistryAuth() *RegistryAuth {
 }
 
 // RegistryAuth is a registry's credentials: username and password, or an
-// identity token.
+// identity token. They are secret: a backend uses them for the pull of the
+// CreateVolume that carries them (or the import that call resumes), and
+// never persists or logs them, nor echoes them in VolumeInfo.message,
+// VolumeInfo.reason or an error. password and identity_token are marked
+// debug_redact, for loggers and tools that redact by that option.
+// protobuf-go (v1.36) does not redact String() or prototext itself, so Go
+// code must not log a RegistryAuth, or a request carrying one, as is.
 type RegistryAuth struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Username      string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
@@ -1222,11 +1230,11 @@ const file_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto_rawDesc = "" 
 	"\bOCIImage\x12\x1c\n" +
 	"\treference\x18\x01 \x01(\tR\treference\x12\x16\n" +
 	"\x06digest\x18\x02 \x01(\tR\x06digest\x12V\n" +
-	"\rregistry_auth\x18\x03 \x01(\v21.ectobase.eri.volumeruntime.v1alpha1.RegistryAuthR\fregistryAuth\"m\n" +
+	"\rregistry_auth\x18\x03 \x01(\v21.ectobase.eri.volumeruntime.v1alpha1.RegistryAuthR\fregistryAuth\"w\n" +
 	"\fRegistryAuth\x12\x1a\n" +
-	"\busername\x18\x01 \x01(\tR\busername\x12\x1a\n" +
-	"\bpassword\x18\x02 \x01(\tR\bpassword\x12%\n" +
-	"\x0eidentity_token\x18\x03 \x01(\tR\ridentityToken*{\n" +
+	"\busername\x18\x01 \x01(\tR\busername\x12\x1f\n" +
+	"\bpassword\x18\x02 \x01(\tB\x03\x80\x01\x01R\bpassword\x12*\n" +
+	"\x0eidentity_token\x18\x03 \x01(\tB\x03\x80\x01\x01R\ridentityToken*{\n" +
 	"\vVolumeState\x12\x1c\n" +
 	"\x18VOLUME_STATE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19VOLUME_STATE_PROVISIONING\x10\x01\x12\x16\n" +

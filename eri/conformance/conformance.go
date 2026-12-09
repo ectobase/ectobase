@@ -93,12 +93,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/descriptorpb"
 
 	"github.com/ectobase/ectobase/eri/eristatus"
 )
@@ -276,4 +280,37 @@ func eventually(t *testing.T, tm timing, what string, check func() error) {
 		case <-time.After(tm.poll):
 		}
 	}
+}
+
+// secrets returns the values of m's debug_redact fields, recursively, in
+// sorted: the credentials a request carries, which a provider must
+// never echo in a response or an error.
+func secrets(m proto.Message) []string {
+	var out []string
+	var walk func(protoreflect.Message)
+	walk = func(m protoreflect.Message) {
+		m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+			// Range visits only populated fields, so no secret is empty.
+			switch {
+			case fd.IsList() || fd.IsMap():
+				// No ERI secret is repeated.
+			case fd.Message() != nil:
+				walk(v.Message())
+			case isRedacted(fd) && fd.Kind() == protoreflect.BytesKind:
+				out = append(out, string(v.Bytes()))
+			case isRedacted(fd):
+				out = append(out, v.String())
+			}
+			return true
+		})
+	}
+	walk(m.ProtoReflect())
+	slices.Sort(out)
+	return out
+}
+
+// isRedacted reports whether fd is marked debug_redact.
+func isRedacted(fd protoreflect.FieldDescriptor) bool {
+	opts, ok := fd.Options().(*descriptorpb.FieldOptions)
+	return ok && opts.GetDebugRedact()
 }

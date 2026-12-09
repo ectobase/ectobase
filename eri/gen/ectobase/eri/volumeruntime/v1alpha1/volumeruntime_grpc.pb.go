@@ -45,17 +45,46 @@ type VolumeRuntimeClient interface {
 	// volume and, with a source, starts populating it: it answers
 	// VOLUME_STATE_PROVISIONING, or VOLUME_STATE_READY without a source.
 	// Repeated calls with the same volume_id, size_bytes and source answer the
-	// volume's current state; that is how a caller polls an import. A source's
+	// volume's current state; that is how a caller polls an import.
+	//
+	// Identity. A volume's size identity is the size_bytes of its first
+	// CreateVolume, not its current size: a volume grown by ExpandVolume still
+	// matches a repeated CreateVolume with its first size_bytes. A source's
 	// identity is its reference and digest: registry_auth may differ between
 	// calls, as credentials rotate. Another size or source for an existing
-	// volume_id is CONFLICT. A source larger than size_bytes is
-	// InvalidArgument with reason SOURCE_TOO_LARGE, or, found out during the
-	// import, VOLUME_STATE_FAILED with that reason. A source that cannot be
-	// pulled is VOLUME_STATE_FAILED with a message: the call succeeded.
+	// volume_id is CONFLICT, and so is adding a source to a volume created
+	// without one, or dropping it.
+	//
+	// Sources. A backend that does not advertise the source's kind in the
+	// Identity capability eri.ectobase.dev/volume-sources refuses the source
+	// with reason UNSUPPORTED (FailedPrecondition). A backend from before
+	// sources were added does not know the field and silently creates an
+	// empty volume, so a caller sends a source only to a backend that
+	// advertises its kind. A source larger than size_bytes is InvalidArgument
+	// with reason SOURCE_TOO_LARGE, or, found out during the import,
+	// VOLUME_STATE_FAILED with that reason. A source that cannot be pulled is
+	// VOLUME_STATE_FAILED with a message: the call succeeded. A FAILED volume
+	// stays FAILED on every repeated CreateVolume, until DeleteVolume.
+	//
+	// Progress. An import never stays PROVISIONING forever without progress:
+	// it ends READY or FAILED. An import interrupted, e.g. by a backend
+	// restart, is resumed or restarted by a later CreateVolume, with that
+	// call's registry_auth: a backend needs credentials only during the call
+	// that carries them, and need not keep them.
+	//
+	// Credentials. A backend never persists or logs registry_auth, and never
+	// echoes it in VolumeInfo.message, VolumeInfo.reason or an error.
 	CreateVolume(ctx context.Context, in *CreateVolumeRequest, opts ...grpc.CallOption) (*CreateVolumeResponse, error)
+	// ExpandVolume grows a volume. A VOLUME_STATE_PROVISIONING volume is
+	// refused with FailedPrecondition: its import is still writing the disk.
+	// It does not change the volume's size identity (see CreateVolume).
 	ExpandVolume(ctx context.Context, in *ExpandVolumeRequest, opts ...grpc.CallOption) (*ExpandVolumeResponse, error)
 	// DeleteVolume is refused with reason IN_USE (FailedPrecondition) while
-	// the volume has holders. Deleting an unknown volume succeeds.
+	// the volume has holders. Deleting an unknown volume succeeds. Deleting a
+	// VOLUME_STATE_PROVISIONING volume cancels its import and succeeds: an
+	// import is not a holder, so it never makes a volume IN_USE. A later
+	// CreateVolume of the same volume_id creates a new volume and starts a new
+	// import, from scratch.
 	DeleteVolume(ctx context.Context, in *DeleteVolumeRequest, opts ...grpc.CallOption) (*DeleteVolumeResponse, error)
 	// Publish grants an attachment access and returns its per-attachment
 	// connection. A volume that is not VOLUME_STATE_READY is refused with
@@ -169,17 +198,46 @@ type VolumeRuntimeServer interface {
 	// volume and, with a source, starts populating it: it answers
 	// VOLUME_STATE_PROVISIONING, or VOLUME_STATE_READY without a source.
 	// Repeated calls with the same volume_id, size_bytes and source answer the
-	// volume's current state; that is how a caller polls an import. A source's
+	// volume's current state; that is how a caller polls an import.
+	//
+	// Identity. A volume's size identity is the size_bytes of its first
+	// CreateVolume, not its current size: a volume grown by ExpandVolume still
+	// matches a repeated CreateVolume with its first size_bytes. A source's
 	// identity is its reference and digest: registry_auth may differ between
 	// calls, as credentials rotate. Another size or source for an existing
-	// volume_id is CONFLICT. A source larger than size_bytes is
-	// InvalidArgument with reason SOURCE_TOO_LARGE, or, found out during the
-	// import, VOLUME_STATE_FAILED with that reason. A source that cannot be
-	// pulled is VOLUME_STATE_FAILED with a message: the call succeeded.
+	// volume_id is CONFLICT, and so is adding a source to a volume created
+	// without one, or dropping it.
+	//
+	// Sources. A backend that does not advertise the source's kind in the
+	// Identity capability eri.ectobase.dev/volume-sources refuses the source
+	// with reason UNSUPPORTED (FailedPrecondition). A backend from before
+	// sources were added does not know the field and silently creates an
+	// empty volume, so a caller sends a source only to a backend that
+	// advertises its kind. A source larger than size_bytes is InvalidArgument
+	// with reason SOURCE_TOO_LARGE, or, found out during the import,
+	// VOLUME_STATE_FAILED with that reason. A source that cannot be pulled is
+	// VOLUME_STATE_FAILED with a message: the call succeeded. A FAILED volume
+	// stays FAILED on every repeated CreateVolume, until DeleteVolume.
+	//
+	// Progress. An import never stays PROVISIONING forever without progress:
+	// it ends READY or FAILED. An import interrupted, e.g. by a backend
+	// restart, is resumed or restarted by a later CreateVolume, with that
+	// call's registry_auth: a backend needs credentials only during the call
+	// that carries them, and need not keep them.
+	//
+	// Credentials. A backend never persists or logs registry_auth, and never
+	// echoes it in VolumeInfo.message, VolumeInfo.reason or an error.
 	CreateVolume(context.Context, *CreateVolumeRequest) (*CreateVolumeResponse, error)
+	// ExpandVolume grows a volume. A VOLUME_STATE_PROVISIONING volume is
+	// refused with FailedPrecondition: its import is still writing the disk.
+	// It does not change the volume's size identity (see CreateVolume).
 	ExpandVolume(context.Context, *ExpandVolumeRequest) (*ExpandVolumeResponse, error)
 	// DeleteVolume is refused with reason IN_USE (FailedPrecondition) while
-	// the volume has holders. Deleting an unknown volume succeeds.
+	// the volume has holders. Deleting an unknown volume succeeds. Deleting a
+	// VOLUME_STATE_PROVISIONING volume cancels its import and succeeds: an
+	// import is not a holder, so it never makes a volume IN_USE. A later
+	// CreateVolume of the same volume_id creates a new volume and starts a new
+	// import, from scratch.
 	DeleteVolume(context.Context, *DeleteVolumeRequest) (*DeleteVolumeResponse, error)
 	// Publish grants an attachment access and returns its per-attachment
 	// connection. A volume that is not VOLUME_STATE_READY is refused with

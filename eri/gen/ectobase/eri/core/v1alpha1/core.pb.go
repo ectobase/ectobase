@@ -557,7 +557,9 @@ type VolumeConnection struct {
 	// handle identifies the volume to the driver.
 	Handle     string            `protobuf:"bytes,2,opt,name=handle,proto3" json:"handle,omitempty"`
 	Attributes map[string]string `protobuf:"bytes,3,rep,name=attributes,proto3" json:"attributes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	// credential is the per-attachment credential.
+	// credential is the per-attachment credential. It is marked debug_redact,
+	// for loggers and tools that redact by that option; protobuf-go (v1.36)
+	// does not redact String() itself, so Go code must not log it as is.
 	Credential    []byte `protobuf:"bytes,4,opt,name=credential,proto3" json:"credential,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -880,15 +882,15 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"VDPADevice\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\"#\n" +
 	"\rMacvtapDevice\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\"\xff\x01\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"\x84\x02\n" +
 	"\x10VolumeConnection\x12\x16\n" +
 	"\x06driver\x18\x01 \x01(\tR\x06driver\x12\x16\n" +
 	"\x06handle\x18\x02 \x01(\tR\x06handle\x12\\\n" +
 	"\n" +
 	"attributes\x18\x03 \x03(\v2<.ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntryR\n" +
-	"attributes\x12\x1e\n" +
+	"attributes\x12#\n" +
 	"\n" +
-	"credential\x18\x04 \x01(\fR\n" +
+	"credential\x18\x04 \x01(\fB\x03\x80\x01\x01R\n" +
 	"credential\x1a=\n" +
 	"\x0fAttributesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +

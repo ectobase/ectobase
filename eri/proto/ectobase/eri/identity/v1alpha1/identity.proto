@@ -37,7 +37,8 @@ message GetInfoResponse {
   //   eri.ectobase.dev/volume-sources: a comma-separated list of the volume
   //     sources a VolumeRuntime imports in CreateVolume. "oci-disk": an OCI
   //     disk artifact (core's docs/oci-disk-artifact.md), named by
-  //     VolumeSource.oci.
+  //     VolumeSource.oci. A source of a kind not listed is refused with
+  //     reason UNSUPPORTED; a VolumeRuntime without the key imports none.
   map<string, string> capabilities = 4;
   // contract_version is the ERI contract version the endpoint implements:
   // "v1alpha1".

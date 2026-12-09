@@ -4,9 +4,13 @@
 package conformance
 
 import (
+	"slices"
 	"testing"
 
 	"google.golang.org/grpc"
+
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
 
 // fakeConn is a ClientConnInterface that is not comparable.
@@ -43,5 +47,22 @@ func TestSameConn(t *testing.T) {
 				t.Fatalf("sameConn = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSecretsCollectsTheDebugRedactFields(t *testing.T) {
+	req := &volumeruntimev1alpha1.CreateVolumeRequest{
+		VolumeId: "vol",
+		Source: &volumeruntimev1alpha1.VolumeSource{Kind: &volumeruntimev1alpha1.VolumeSource_Oci{Oci: &volumeruntimev1alpha1.OCIImage{
+			Reference:    "registry.example.com/disk:1",
+			RegistryAuth: &volumeruntimev1alpha1.RegistryAuth{Username: "alice", Password: "hunter2", IdentityToken: "tok"},
+		}}},
+	}
+	if got, want := secrets(req), []string{"hunter2", "tok"}; !slices.Equal(got, want) {
+		t.Fatalf("secrets(CreateVolumeRequest) = %q, want %q", got, want)
+	}
+	conn := &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "vol", Credential: []byte("key")}
+	if got, want := secrets(conn), []string{"key"}; !slices.Equal(got, want) {
+		t.Fatalf("secrets(VolumeConnection) = %q, want %q", got, want)
 	}
 }

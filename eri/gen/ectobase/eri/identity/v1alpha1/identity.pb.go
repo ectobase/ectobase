@@ -85,7 +85,8 @@ type GetInfoResponse struct {
 	//   eri.ectobase.dev/volume-sources: a comma-separated list of the volume
 	//     sources a VolumeRuntime imports in CreateVolume. "oci-disk": an OCI
 	//     disk artifact (core's docs/oci-disk-artifact.md), named by
-	//     VolumeSource.oci.
+	//     VolumeSource.oci. A source of a kind not listed is refused with
+	//     reason UNSUPPORTED; a VolumeRuntime without the key imports none.
 	Capabilities map[string]string `protobuf:"bytes,4,rep,name=capabilities,proto3" json:"capabilities,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// contract_version is the ERI contract version the endpoint implements:
 	// "v1alpha1".
