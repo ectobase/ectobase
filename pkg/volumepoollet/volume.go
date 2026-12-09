@@ -5,9 +5,12 @@ package volumepoollet
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -145,19 +148,43 @@ func (r *volumeReconciler) class(ctx context.Context, vol *storagev1alpha1.Volum
 	}
 }
 
-// provision creates vol on the backend: phase Provisioning, then
-// CreateVolume, then Available with the handle and capacity the backend
-// returns. CreateVolume is idempotent, so a reconcile after a failure, or
+// provision creates vol on the backend, and polls its import: phase
+// Provisioning, then CreateVolume, whose answer's state sets the phase (see
+// CreatedPhase): Provisioning, Importing for a sourced Volume, while it is
+// PROVISIONING, polled every resync interval by CreateVolume again (it is
+// idempotent, and the ERI has no read verb); Available once READY; Failed
+// once FAILED, then held (see HeldVolume). A reconcile after a failure, or
 // after a restart, repeats it.
+//
+// A sourced Volume needs its pool to import OCI disks (the backstop of the
+// volume scheduler's placement: Ready=False/SourceInvalid, looked at again
+// every resync interval), and the credentials of its pull Secret, read
+// past the cache (Ready=False/SourcePullFailed while they cannot be read).
+// Neither calls the backend, and neither changes the phase.
 //
 // Provisioning is written once, on entering the phase. A retry leaves Ready
 // as the last outcome set it: rewriting it on every pass would flip a
 // Conflict back and forth, and each write would enqueue the Volume at once,
 // defeating the resync interval.
 func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.Volume, class *storagev1alpha1.VolumeClass) (ctrl.Result, error) {
+	if vol.Spec.Source != nil && !slices.Contains(r.eps.Capabilities(), storagev1alpha1.VolumePoolCapabilityOCIDisk) {
+		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, CurrentPhase(vol), CurrentCapacity(vol), vol.Status.Handle,
+			notReady(storagev1alpha1.ReasonSourceInvalid, SourceRefused(r.pool)))
+	}
 	create, err := CreateVolumeRequest(vol, class)
 	if err != nil {
 		return r.fail(ctx, vol, err)
+	}
+	if vol.Spec.Source != nil {
+		auth, err := r.pullAuth(ctx, vol)
+		switch {
+		case errors.Is(err, errPullSecret):
+			return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, CurrentPhase(vol), CurrentCapacity(vol), vol.Status.Handle,
+				notReady(storagev1alpha1.ReasonSourcePullFailed, err.Error()))
+		case err != nil:
+			return ctrl.Result{}, err
+		}
+		create.GetSource().GetOci().RegistryAuth = auth
 	}
 	if vol.Status.Phase != storagev1alpha1.VolumePhaseProvisioning {
 		if err := r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseProvisioning, CurrentCapacity(vol), vol.Status.Handle,
@@ -170,7 +197,49 @@ func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.V
 		return r.fail(ctx, vol, fmt.Errorf("creating volume: %w", err))
 	}
 	info := created.GetVolume()
-	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseAvailable, Capacity(info), info.GetVolumeId(), available())
+	phase, ready := CreatedPhase(vol, info)
+	result := ctrl.Result{RequeueAfter: r.resync}
+	if phase == storagev1alpha1.VolumePhaseFailed {
+		// Held until the generation changes (see HeldVolume).
+		result = ctrl.Result{}
+	}
+	return result, r.setStatus(ctx, vol, phase, Capacity(info), info.GetVolumeId(), ready)
+}
+
+// errPullSecret marks a pull Secret that does not give a sourced Volume its
+// credentials: missing, of another type, or malformed. The Volume shows
+// Ready=False/SourcePullFailed and is looked at again every resync interval:
+// the volumepoollet does not watch Secrets.
+var errPullSecret = errors.New("pull secret")
+
+// pullAuth returns the credentials vol's pull Secret holds for the registry
+// of vol's source, or nil when vol names no pull Secret, or its Secret has
+// no entry for that registry (an anonymous pull). The Secret is read past
+// the cache, from vol's namespace: the manager caches no Secrets.
+//
+// The credentials are never logged, nor put in a condition or an error.
+func (r *volumeReconciler) pullAuth(ctx context.Context, vol *storagev1alpha1.Volume) (*volumeruntimev1alpha1.RegistryAuth, error) {
+	img := vol.Spec.Source.Image
+	if img == nil || img.PullSecretRef == nil {
+		return nil, nil
+	}
+	registry, err := SourceRegistry(vol.Spec.Source)
+	if err != nil {
+		return nil, err
+	}
+	key := client.ObjectKey{Namespace: vol.Namespace, Name: img.PullSecretRef.Name}
+	secret := &corev1.Secret{}
+	if err := r.reader.Get(ctx, key, secret); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("%w %s: not found", errPullSecret, key)
+		}
+		return nil, fmt.Errorf("reading pull secret %s: %w", key, err)
+	}
+	auth, err := PullSecretAuth(secret, registry)
+	if err != nil {
+		return nil, fmt.Errorf("%w %s: %w", errPullSecret, key, err)
+	}
+	return auth, nil
 }
 
 // expand grows an Available vol to its spec.size, when its class allows it.
@@ -203,9 +272,10 @@ func (r *volumeReconciler) expand(ctx context.Context, vol *storagev1alpha1.Volu
 //   - Conflict: Ready=False/Conflict, retried after the resync interval
 //   - Invalid: Ready=False/Invalid, held until the generation changes, with
 //     phase Failed, unless the Volume was Available (see FailedPhase)
+//   - SOURCE_TOO_LARGE: Ready=False/SourceTooLarge, Failed and held, as Invalid
 func (r *volumeReconciler) fail(ctx context.Context, vol *storagev1alpha1.Volume, err error) (ctrl.Result, error) {
 	outcome := poollet.Classify(err)
-	reason := VolumeReason(outcome)
+	reason := FailureReason(err)
 	if reason == "" {
 		return ctrl.Result{}, err
 	}

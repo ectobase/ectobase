@@ -14,4 +14,9 @@
 //
 // Ids: the ERI volume_id is the central Volume UID, and the attachment_id is
 // the central VolumeAttachment UID.
+//
+// A Volume with a source is imported (docs/oci-disk-artifact.md): its pull
+// Secret is read past the cache from the Volume's namespace, so in central
+// the volumepoollet needs get on Secrets, besides its storage and runtime
+// objects.
 package volumepoollet
