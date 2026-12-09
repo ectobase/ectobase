@@ -1028,8 +1028,10 @@ type OCIImage struct {
 	// reference is the artifact's normalized OCI reference, with a tag, a
 	// digest or both.
 	Reference string `protobuf:"bytes,1,opt,name=reference,proto3" json:"reference,omitempty"`
-	// digest is the manifest digest the reference pins; empty when it names
-	// a tag only, which the backend resolves once, when it imports.
+	// digest is the digest the reference pins: of the manifest, or of the
+	// index, the reference resolves to (core's OCI disk artifact format says
+	// which it accepts). Empty when the reference names a tag only, which the
+	// backend resolves once, when it imports.
 	Digest string `protobuf:"bytes,2,opt,name=digest,proto3" json:"digest,omitempty"`
 	// registry_auth is the registry's credentials; unset for an anonymous
 	// pull. It is not part of the source's identity: it may differ between
