@@ -213,7 +213,7 @@ func TestAcceptedImportIsPolledWithoutAnUnusablePullSecret(t *testing.T) {
 				t.Fatalf("the backend holds %v, want the first call's credentials: a poll carries none", auth)
 			}
 			phase, reason, message := h.lastVolumeStatus(t)
-			if phase != storagev1alpha1.VolumePhaseAvailable || reason != storagev1alpha1.ReasonReady {
+			if phase != storagev1alpha1.VolumePhaseAvailable || reason != storagev1alpha1.ReasonReady || message != available().Message {
 				t.Fatalf("status %s, %s %q; want Available: the backend needed no credentials", phase, reason, message)
 			}
 		})
@@ -418,5 +418,26 @@ func TestForbiddenPullSecretReadIsRetriedWithBackoff(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestImportOnABackendThatRoundsUpKeepsTheCreationSize(t *testing.T) {
+	grown := importingVolume()
+	grown.Generation = 2
+	h := newHarness(t, grown, standardClass(), pullSecret())
+	h.backend.SetImportDelay(time.Hour)
+	h.startImport(t)
+	// The backend reports the volume a MiB larger than it was asked for.
+	h.calls.answer = func(method string, reply any) {
+		if r, ok := reply.(*volumeruntimev1alpha1.CreateVolumeResponse); ok {
+			r.GetVolume().SizeBytes += 1 << 20
+		}
+	}
+
+	if _, err := h.volumes.Reconcile(t.Context(), volumeKey); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.lastVolumeCapacity(t); got.Cmp(resource.MustParse("10Gi")) != 0 {
+		t.Fatalf("capacity %s while importing, want the creation size 10Gi: the next poll repeats it", got.String())
 	}
 }

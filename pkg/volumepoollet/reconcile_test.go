@@ -64,6 +64,8 @@ type countingConn struct {
 	mu      sync.Mutex
 	methods []string
 	faults  map[string]error
+	// answer, when set, changes the reply of every call that reached the fake.
+	answer func(method string, reply any)
 }
 
 func (c *countingConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
@@ -74,7 +76,13 @@ func (c *countingConn) Invoke(ctx context.Context, method string, args, reply an
 	if err != nil {
 		return err
 	}
-	return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+	if err := c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...); err != nil {
+		return err
+	}
+	if c.answer != nil {
+		c.answer(method, reply)
+	}
+	return nil
 }
 
 // failWith makes every later call to method fail with err.

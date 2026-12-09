@@ -216,4 +216,9 @@ func TestCreateVolumeRequestKeepsTheCreationSizeWhileProvisioning(t *testing.T) 
 	if req, err := CreateVolumeRequest(grown, class); err != nil || req.GetSizeBytes() != 20*gi {
 		t.Fatalf("Provisioning without a capacity: CreateVolumeRequest = %v, %v; want spec.size", req, err)
 	}
+	zero := resource.MustParse("0")
+	grown.Status.Capacity = &zero
+	if req, err := CreateVolumeRequest(grown, class); err != nil || req.GetSizeBytes() != 20*gi {
+		t.Fatalf("Provisioning with a zero capacity (written before the creation size was): CreateVolumeRequest = %v, %v; want spec.size", req, err)
+	}
 }
