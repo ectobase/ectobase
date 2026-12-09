@@ -87,6 +87,11 @@ type Reconciler struct {
 	// from one draining host at once. Zero means the Default* values.
 	PrepareTimeout, MigrationTimeout, OfflineStopTimeout, RetryDelay time.Duration
 	DrainConcurrency                                                 int
+	// OutcomeTimeout is how long a rollback after the hand-off waits, once
+	// it withdrew the endpoint, for the source to report a migration to it
+	// before it takes the source as having none (see HandOffOutcome). Zero
+	// means DefaultMigrationOutcomeTimeout.
+	OutcomeTimeout time.Duration
 
 	// mu guards drainStarts: the drain attempts this controller started that
 	// its cache may not show yet, by Machine UID (see pendingDrains).

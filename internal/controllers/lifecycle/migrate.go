@@ -42,6 +42,10 @@ const (
 	// DefaultMigrationRetryDelay is how long a rolled-back attempt waits
 	// before the next while its trigger persists.
 	DefaultMigrationRetryDelay = 30 * time.Second
+	// DefaultMigrationOutcomeTimeout is how long a rollback after the
+	// hand-off waits for the source to report a migration to the endpoint it
+	// withdrew, unless configured otherwise.
+	DefaultMigrationOutcomeTimeout = time.Minute
 
 	// queuedRetry is how soon a Machine queued behind its host's drain
 	// concurrency is looked at again: nothing else enqueues it when a slot
@@ -138,7 +142,7 @@ func (r *Reconciler) drive(ctx context.Context, m *computev1alpha1.Machine, inst
 	case st.TargetEpoch == m.Status.Epoch:
 		return r.switchedOver(ctx, m, inst, trigger)
 	case st.Phase == computev1alpha1.MigrationPhaseRollingBack:
-		return r.finishRollback(ctx, m, inst)
+		return r.finishRollback(ctx, m, inst, trigger)
 	case st.Phase == computev1alpha1.MigrationPhaseSwitchingOver:
 		// The phase is written, the advance is not yet.
 		return r.advanceTo(ctx, m, st.TargetEpoch)
@@ -183,39 +187,52 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 			a.HandedOff = source.Spec.Migration.TargetEndpoint
 		}
 	}
+	if st.HandedOff != "" {
+		// What was handed off, as recorded before the source was handed it:
+		// the cache may not show the hand-off yet.
+		a.HandedOff = st.HandedOff
+	}
 	if st.Phase == computev1alpha1.MigrationPhaseMigrating && a.SourceSucceeded() {
-		next := *st
-		next.Phase, next.Message = computev1alpha1.MigrationPhaseSwitchingOver, ""
-		if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
-			return res, err
-		}
-		return r.advanceTo(ctx, m, next.TargetEpoch)
+		return r.switchOver(ctx, m)
 	}
 	if cause, ok := RollbackCause(a); ok {
-		return r.startRollback(ctx, m, source, cause)
+		return r.startRollback(ctx, m, source, trigger, cause)
 	}
 	again := ctrl.Result{RequeueAfter: max(a.Deadline().Sub(a.Now), time.Second)}
-	if a.Endpoint == "" || (st.Phase != computev1alpha1.MigrationPhasePreparing && a.HandedOff != "") {
-		// Waiting for the target's endpoint, or for the source's transfer to
-		// the endpoint it was handed: a target whose report goes after the
-		// hand-off changes nothing the source was told.
-		res, err := r.setMigration(ctx, m, st, ptr.To(MigrationProgress(st)))
-		if err != nil || !res.IsZero() {
-			return res, err
-		}
-		return again, nil
-	}
-	if err := r.handOff(ctx, source, a.Endpoint); err != nil {
-		return ctrl.Result{}, err
-	}
-	if st.Phase == computev1alpha1.MigrationPhasePreparing {
+	if st.Phase == computev1alpha1.MigrationPhasePreparing && a.Endpoint != "" {
+		// The hand-off: the endpoint is recorded (handedOff) with the move to
+		// Migrating first, then handed to the source. A rollback from then on
+		// keeps the target until the source's outcome for it is known.
 		next := *st
-		next.Phase = computev1alpha1.MigrationPhaseMigrating
+		next.Phase, next.HandedOff = computev1alpha1.MigrationPhaseMigrating, a.Endpoint
 		if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
 			return res, err
 		}
+		return again, r.handOff(ctx, source, next.HandedOff)
+	}
+	// Waiting for the target's endpoint, or for the source's transfer to the
+	// endpoint it was handed: a target whose report changes after the hand-off
+	// changes nothing the source was told. The source is handed the recorded
+	// endpoint again, idempotently, should the hand-off not have landed.
+	if res, err := r.setMigration(ctx, m, st, ptr.To(MigrationProgress(st))); err != nil || !res.IsZero() {
+		return res, err
+	}
+	if st.HandedOff != "" {
+		return again, r.handOff(ctx, source, st.HandedOff)
 	}
 	return again, nil
+}
+
+// switchOver moves m's live attempt to SwitchingOver, then commits it: the
+// source reported its transfer Succeeded, after which no rollback cause
+// counts.
+func (r *Reconciler) switchOver(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, error) {
+	next := *m.Status.Migration
+	next.Phase, next.Message, next.RollbackTime = computev1alpha1.MigrationPhaseSwitchingOver, "", nil
+	if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
+		return res, err
+	}
+	return r.advanceTo(ctx, m, next.TargetEpoch)
 }
 
 // driveOffline drives an offline attempt that has no Fence yet (migration
@@ -230,7 +247,7 @@ func (r *Reconciler) driveOffline(ctx context.Context, m *computev1alpha1.Machin
 		return ctrl.Result{}, err
 	}
 	if why, ok := OfflineRollbackCause(StillRequested(m, source, st.Trigger), trigger, missing); ok {
-		return r.startRollback(ctx, m, source, Cause{Message: why})
+		return r.startRollback(ctx, m, source, trigger, Cause{Message: why})
 	}
 	now := r.now()
 	deadline := st.StartTime.Add(r.offlineStopTimeout())
@@ -314,12 +331,12 @@ func (r *Reconciler) switchedOver(ctx context.Context, m *computev1alpha1.Machin
 	return r.setMigration(ctx, m, st, ptr.To(MigrationProgress(st)))
 }
 
-// startRollback moves m's attempt to RollingBack for cause, counting it
-// (liveAttempts, targetTimedOut) in the same write, then goes on with the
-// rollback.
-func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, cause Cause) (ctrl.Result, error) {
+// startRollback moves m's attempt to RollingBack for cause at now, counting
+// it (liveAttempts, targetTimedOut) in the same write, then goes on with the rollback (see finishRollback).
+func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason, cause Cause) (ctrl.Result, error) {
 	next := *m.Status.Migration
 	next.Phase, next.Message = computev1alpha1.MigrationPhaseRollingBack, cause.Message
+	next.RollbackTime = ptr.To(metav1.NewTime(r.now()).Rfc3339Copy())
 	if cause.MigrateFailed {
 		next.LiveAttempts++
 	}
@@ -329,20 +346,31 @@ func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machi
 	if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
 		return res, err
 	}
-	return r.finishRollback(ctx, m, source)
+	return r.finishRollback(ctx, m, source, trigger)
 }
 
-// finishRollback takes the target endpoint back from the source, so its
-// poollet cancels a migration in flight (migration spec §3.8.2), and ends the
-// attempt RolledBack once the apiserver shows nothing of the target epoch:
-// the instance controller deletes it while the phase is RollingBack, and its
-// release runs Delete, Detach and Unpublish, whose tombstones stop a zombie
-// target. An offline attempt has nothing at its target epoch; leaving
-// Stopping gave its source its power back.
-func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance) (ctrl.Result, error) {
+// finishRollback drives m's attempt rolling back (migration spec §3.8), whose
+// source is source (nil if gone) and whose source epoch's recovery trigger is
+// trigger ("" if none):
+//  1. after the hand-off, while the source's outcome for the endpoint it was
+//     handed is not known, the target is kept (see awaitOutcome): the
+//     transfer may have succeeded, and the attempt then rolls forward
+//  2. it takes the target endpoint back from the source, so its poollet
+//     cancels a migration in flight
+//  3. once the apiserver shows nothing of the target epoch, the attempt ends
+//     RolledBack: the instance controller deletes the target, and its
+//     release runs Delete, Detach and Unpublish, whose tombstones stop a
+//     zombie target
+//
+// An offline attempt has nothing at its target epoch; leaving Stopping gave
+// its source its power back.
+func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason) (ctrl.Result, error) {
 	st := m.Status.Migration
+	if st.Mode == computev1alpha1.MigrationModeLive && st.HandedOff != "" {
+		return r.awaitOutcome(ctx, m, source, trigger)
+	}
 	if source != nil {
-		if err := r.withdraw(ctx, source); err != nil {
+		if err := r.withdraw(ctx, source, false); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -355,6 +383,48 @@ func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Mach
 		return ctrl.Result{RequeueAfter: staleRetry}, nil
 	}
 	return r.endMigration(ctx, m, MigrationRolledBack(st.Message))
+}
+
+// awaitOutcome drives a live rollback after the hand-off, while the source's
+// outcome for the endpoint it was handed (status.migration.handedOff) is not
+// known: the target is kept meanwhile (instance.KeptTarget). It withdraws the
+// endpoint, its poollet cancelling a migration to it still running. Then, by
+// HandOffOutcome:
+//   - Succeeded: the attempt rolls forward, whatever its cause. A source that
+//     handed the Machine over never runs again; the target is the only copy.
+//     A target whose host or pool is Lost is then recovered at the new epoch
+//     as any other
+//   - None: handedOff is cleared, so the target goes, and the rollback goes on
+//   - Unknown: it waits
+func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason) (ctrl.Result, error) {
+	st := m.Status.Migration
+	if source != nil {
+		if err := r.withdraw(ctx, source, true); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	next := *st
+	since := r.now()
+	if st.RollbackTime != nil {
+		since = st.RollbackTime.Time
+	} else if st.StartTime != nil {
+		since = st.StartTime.Time
+	}
+	switch HandOffOutcome(st.HandedOff, source, since, r.now(), r.outcomeTimeout()) {
+	case OutcomeSucceeded:
+		return r.switchOver(ctx, m)
+	case OutcomeNone:
+		next.HandedOff = ""
+		if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
+			return res, err
+		}
+		return r.finishRollback(ctx, m, source, trigger)
+	}
+	if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
+		return res, err
+	}
+	// The source's report enqueues m; the timeout may pass first.
+	return ctrl.Result{RequeueAfter: max(since.Add(r.outcomeTimeout()).Sub(r.now()), staleRetry)}, nil
 }
 
 // endMigration ends m's attempt with the Migration condition c, keeping what
@@ -519,9 +589,11 @@ func (r *Reconciler) handOff(ctx context.Context, source *runtimev1alpha1.Machin
 
 // withdraw takes the target's endpoint back from the source: an apply of
 // nothing under MigrationFieldManager, which removes the field the manager
-// owned.
-func (r *Reconciler) withdraw(ctx context.Context, source *runtimev1alpha1.MachineInstance) error {
-	if source.Spec.Migration == nil || source.Spec.Migration.TargetEndpoint == "" {
+// owned. It applies when the source shows an endpoint, or always with sure:
+// the cache may not show the hand-off yet, and a rollback after it must not
+// leave the source an endpoint while it waits for the source's outcome.
+func (r *Reconciler) withdraw(ctx context.Context, source *runtimev1alpha1.MachineInstance, sure bool) error {
+	if !sure && (source.Spec.Migration == nil || source.Spec.Migration.TargetEndpoint == "") {
 		return nil
 	}
 	obj := runtimeac.MachineInstance(source.Name, source.Namespace).WithUID(source.UID).WithSpec(runtimeac.MachineInstanceSpec())
@@ -609,6 +681,10 @@ func (r *Reconciler) offlineStopTimeout() time.Duration {
 
 func (r *Reconciler) retryDelay() time.Duration {
 	return cmpOr(r.RetryDelay, DefaultMigrationRetryDelay)
+}
+
+func (r *Reconciler) outcomeTimeout() time.Duration {
+	return cmpOr(r.OutcomeTimeout, DefaultMigrationOutcomeTimeout)
 }
 
 func (r *Reconciler) drainConcurrency() int {

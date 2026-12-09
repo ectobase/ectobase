@@ -459,3 +459,64 @@ func pendingDrains(starts map[types.UID]drainStart, machines []computev1alpha1.M
 	}
 	return pending
 }
+
+// Outcome is what a rollback after the hand-off knows of the source's
+// outcome for the endpoint it handed off (see HandOffOutcome).
+type Outcome int
+
+const (
+	// OutcomeUnknown: the source may still finish the transfer; the target
+	// is kept.
+	OutcomeUnknown Outcome = iota
+	// OutcomeSucceeded: the source handed the Machine over; the attempt rolls
+	// forward, whatever its rollback cause.
+	OutcomeSucceeded
+	// OutcomeNone: the source reports the migration Failed or Cancelled, or
+	// none; the target never ran the Machine, and goes.
+	OutcomeNone
+)
+
+func (o Outcome) String() string {
+	switch o {
+	case OutcomeSucceeded:
+		return "Succeeded"
+	case OutcomeNone:
+		return "None"
+	default:
+		return "Unknown"
+	}
+}
+
+// HandOffOutcome returns what a rollback that began at since knows, at now,
+// of the source's outcome for the endpoint handedOff, the source being source
+// (nil once it is gone; migration spec §3.8):
+//   - the source reports the migration to handedOff Succeeded: Succeeded
+//   - it reports it Failed or Cancelled, or the source is gone: None
+//   - it reports it Running: Unknown; its poollet cancels it, as the endpoint
+//     is withdrawn, and the report becomes Cancelled, or Succeeded if the
+//     transfer won the race
+//   - it reports no migration to handedOff: Unknown while the source still
+//     shows the endpoint, or for timeout after since; None afterwards. The
+//     source may never have been handed the endpoint, or never have called
+//     Migrate before it was withdrawn, and then reports nothing.
+func HandOffOutcome(handedOff string, source *runtimev1alpha1.MachineInstance, since, now time.Time, timeout time.Duration) Outcome {
+	if source == nil {
+		return OutcomeNone
+	}
+	if r := source.Status.Migration; r != nil && r.TargetEndpoint == handedOff {
+		switch r.Phase {
+		case runtimev1alpha1.InstanceMigrationSucceeded:
+			return OutcomeSucceeded
+		case runtimev1alpha1.InstanceMigrationFailed, runtimev1alpha1.InstanceMigrationCancelled:
+			return OutcomeNone
+		}
+		return OutcomeUnknown
+	}
+	if source.Spec.Migration != nil && source.Spec.Migration.TargetEndpoint == handedOff {
+		return OutcomeUnknown
+	}
+	if now.Before(since.Add(timeout)) {
+		return OutcomeUnknown
+	}
+	return OutcomeNone
+}
