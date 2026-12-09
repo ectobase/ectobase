@@ -35,6 +35,14 @@ const (
 // Its subject is the volume_id, its epochs are volume epochs (a per-volume
 // monotonic counter allocated by central, ERI spec §7.2), and its holders are
 // attachment ids.
+//
+// Credentials. A StageRequest's connection.credential is secret (it is
+// debug_redact). A VolumeNode uses it to open the volume, and keeps it only
+// as long as, and where, the staging needs it: it never persists it beyond
+// that, never logs it, and never echoes it in an error or in a
+// StageResponse, other than in a connection device, which passes the
+// connection on as given. protobuf-go (v1.36) does not redact String()
+// itself, so Go code must not log a StageRequest as is.
 type VolumeNodeClient interface {
 	Stage(ctx context.Context, in *StageRequest, opts ...grpc.CallOption) (*StageResponse, error)
 	// Promote switches a MIGRATION_TARGET staging to active.
@@ -88,6 +96,14 @@ func (c *volumeNodeClient) Unstage(ctx context.Context, in *UnstageRequest, opts
 // Its subject is the volume_id, its epochs are volume epochs (a per-volume
 // monotonic counter allocated by central, ERI spec §7.2), and its holders are
 // attachment ids.
+//
+// Credentials. A StageRequest's connection.credential is secret (it is
+// debug_redact). A VolumeNode uses it to open the volume, and keeps it only
+// as long as, and where, the staging needs it: it never persists it beyond
+// that, never logs it, and never echoes it in an error or in a
+// StageResponse, other than in a connection device, which passes the
+// connection on as given. protobuf-go (v1.36) does not redact String()
+// itself, so Go code must not log a StageRequest as is.
 type VolumeNodeServer interface {
 	Stage(context.Context, *StageRequest) (*StageResponse, error)
 	// Promote switches a MIGRATION_TARGET staging to active.

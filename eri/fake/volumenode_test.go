@@ -21,7 +21,9 @@ func TestVolumeNodeConformance(t *testing.T) {
 	conformance.VolumeNode(t, conformance.VolumeNodeFixture{
 		Dial: dialer(fake.Serve(t, f.Register)),
 		NewConnection: func(_ *testing.T, volumeID, attachmentID string) *corev1alpha1.VolumeConnection {
-			return &corev1alpha1.VolumeConnection{Driver: "fake", Handle: volumeID, Credential: []byte(attachmentID)}
+			// A credential of its own, not the attachment id the fake names
+			// in its errors and devices: the suite checks none echoes it.
+			return &corev1alpha1.VolumeConnection{Driver: "fake", Handle: volumeID, Credential: []byte("key-of-" + attachmentID)}
 		},
 	})
 	expectClean(t, f)

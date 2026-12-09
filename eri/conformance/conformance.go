@@ -41,7 +41,9 @@
 // volume and attachment ids, and VolumeNode has no create verb, so
 // NewConnection must lazily create whatever backing storage those ids need
 // (e.g. publish a fresh volume through the provider's VolumeRuntime), and
-// clean that up itself (e.g. with t.Cleanup).
+// clean that up itself (e.g. with t.Cleanup). The connection's credential
+// must be secret material, not a value the provider names anyway: the suite
+// checks that no answer echoes it.
 //
 // [VolumeRuntimeFixture]: Dial (required). VolumeSize and Parameters shape
 // the volumes the suite creates. Source, OtherSource, OversizedSource and
@@ -95,6 +97,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -319,6 +322,23 @@ func secrets(m proto.Message) []string {
 	walk(m.ProtoReflect())
 	slices.Sort(out)
 	return out
+}
+
+// expectNoEcho fails the test if err, or one of texts (the answer's
+// free-form fields), contains one of the credentials req carries (see
+// secrets): a provider never echoes them.
+func expectNoEcho(t *testing.T, req proto.Message, err error, what string, texts ...string) {
+	t.Helper()
+	for _, s := range secrets(req) {
+		if err != nil && strings.Contains(err.Error(), s) {
+			t.Fatalf("%s: the error echoes a credential: %v", what, err)
+		}
+		for _, text := range texts {
+			if strings.Contains(text, s) {
+				t.Fatalf("%s: the answer %q echoes a credential", what, text)
+			}
+		}
+	}
 }
 
 // isRedacted reports whether fd is marked debug_redact.

@@ -24,7 +24,9 @@ type VolumeNodeFixture struct {
 	// it. It is called once per attachment. The suite chooses both ids and
 	// VolumeNode has no create verb, so NewConnection must lazily create
 	// whatever backing storage the volume needs (and clean it up, e.g. with
-	// t.Cleanup). Required.
+	// t.Cleanup). Its credential must be secret material, not a value the
+	// provider names anyway (such as the attachment or volume id): the
+	// suite checks that no answer echoes it. Required.
 	NewConnection func(t *testing.T, volumeID, attachmentID string) *corev1alpha1.VolumeConnection
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
@@ -95,6 +97,25 @@ func VolumeNode(t *testing.T, f VolumeNodeFixture) {
 		changed.ReadOnly = !changed.ReadOnly
 		_, err = stage(t, changed)
 		expectReason(t, err, eristatus.ReasonConflict, "Stage with another read_only")
+	})
+
+	t.Run("no Stage answer echoes the connection's credential", func(t *testing.T) {
+		v := newVolume(t)
+		req := stageReq(t, v, unique("att"), 2, active)
+		resp, err := stage(t, req)
+		expectOK(t, err, "Stage")
+		expectNoEcho(t, req, nil, "Stage", resp.GetDevice().GetBlockPath(), resp.GetDevice().GetVhostUserBlkSocket())
+
+		changed := proto.CloneOf(req)
+		changed.ReadOnly = !changed.ReadOnly
+		_, err = stage(t, changed)
+		expectReason(t, err, eristatus.ReasonConflict, "Stage with another read_only")
+		expectNoEcho(t, changed, err, "Stage with another read_only")
+
+		stale := stageReq(t, v, unique("att"), 1, active)
+		_, err = stage(t, stale)
+		expectReason(t, err, eristatus.ReasonStaleEpoch, "Stage below the active epoch")
+		expectNoEcho(t, stale, err, "Stage below the active epoch")
 	})
 
 	grantRows(t, grants[*volume]{

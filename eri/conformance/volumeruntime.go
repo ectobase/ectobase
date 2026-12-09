@@ -531,16 +531,7 @@ func publishReq(id, volumeID string, epoch int64, mode corev1alpha1.GrantMode) *
 // registry_auth in VolumeInfo.message, VolumeInfo.reason or an error).
 func expectNoSecrets(t *testing.T, req proto.Message, info *volumeruntimev1alpha1.VolumeInfo, err error, what string) {
 	t.Helper()
-	for _, s := range secrets(req) {
-		switch {
-		case strings.Contains(info.GetMessage(), s):
-			t.Fatalf("%s: the volume's message %q echoes a credential", what, info.GetMessage())
-		case strings.Contains(info.GetReason(), s):
-			t.Fatalf("%s: the volume's reason %q echoes a credential", what, info.GetReason())
-		case err != nil && strings.Contains(err.Error(), s):
-			t.Fatalf("%s: the error echoes a credential: %v", what, err)
-		}
-	}
+	expectNoEcho(t, req, err, what, info.GetMessage(), info.GetReason())
 }
 
 // otherDigest returns a well-formed sha256 digest other than d.
