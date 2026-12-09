@@ -252,6 +252,9 @@ type Cause struct {
 	MigrateFailed bool
 	// TargetTimedOut: no target became Ready within the prepare timeout.
 	TargetTimedOut bool
+	// TargetLost: the target's host or pool is lost, whichever cause the
+	// message names. The rollback releases its grants without the dead pool.
+	TargetLost bool
 }
 
 // LiveAttempt is what the lifecycle controller knows of a live attempt in
@@ -330,6 +333,13 @@ func RollbackCause(a LiveAttempt) (Cause, bool) {
 	if a.SourceSucceeded() {
 		return Cause{}, false
 	}
+	cause, ok := rollbackCause(a)
+	cause.TargetLost = ok && a.TargetLost != ""
+	return cause, ok
+}
+
+// rollbackCause is RollbackCause but for the lost target it records.
+func rollbackCause(a LiveAttempt) (Cause, bool) {
 	switch {
 	case a.SourceGone:
 		return Cause{Message: "the source instance is gone"}, true

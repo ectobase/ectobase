@@ -332,7 +332,8 @@ func (r *Reconciler) switchedOver(ctx context.Context, m *computev1alpha1.Machin
 }
 
 // startRollback moves m's attempt to RollingBack for cause at now, counting
-// it (liveAttempts, targetTimedOut) in the same write, then goes on with the rollback (see finishRollback).
+// it (liveAttempts, targetTimedOut) and recording a lost target in the same
+// write, then goes on with the rollback (see finishRollback).
 func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason, cause Cause) (ctrl.Result, error) {
 	next := *m.Status.Migration
 	next.Phase, next.Message = computev1alpha1.MigrationPhaseRollingBack, cause.Message
@@ -342,6 +343,9 @@ func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machi
 	}
 	if cause.TargetTimedOut {
 		next.TargetTimedOut = true
+	}
+	if cause.TargetLost {
+		next.TargetLost = true
 	}
 	if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
 		return res, err
@@ -357,7 +361,12 @@ func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machi
 //     transfer may have succeeded, and the attempt then rolls forward
 //  2. it takes the target endpoint back from the source, so its poollet
 //     cancels a migration in flight
-//  3. once the apiserver shows nothing of the target epoch, the attempt ends
+//  3. a recovery trigger of the source epoch ends the attempt at once: the
+//     recovery is not held back by the target's release, and its advance
+//     skips the burned target epoch (NextEpoch)
+//  4. a target seen Lost has the broker's hold on its grants dropped in its
+//     pool's place (see releaseLostTarget)
+//  5. once the apiserver shows nothing of the target epoch, the attempt ends
 //     RolledBack: the instance controller deletes the target, and its
 //     release runs Delete, Detach and Unpublish, whose tombstones stop a
 //     zombie target
@@ -371,6 +380,14 @@ func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Mach
 	}
 	if source != nil {
 		if err := r.withdraw(ctx, source, false); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if trigger != "" {
+		return r.endMigration(ctx, m, MigrationRolledBack(st.Message))
+	}
+	if st.TargetLost {
+		if err := r.releaseLostTarget(ctx, m, st.TargetEpoch); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -388,14 +405,16 @@ func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Mach
 // awaitOutcome drives a live rollback after the hand-off, while the source's
 // outcome for the endpoint it was handed (status.migration.handedOff) is not
 // known: the target is kept meanwhile (instance.KeptTarget). It withdraws the
-// endpoint, its poollet cancelling a migration to it still running. Then, by
+// endpoint, its poollet cancelling a migration to it still running, and
+// records a target it sees Lost while the target can still be read. Then, by
 // HandOffOutcome:
 //   - Succeeded: the attempt rolls forward, whatever its cause. A source that
 //     handed the Machine over never runs again; the target is the only copy.
 //     A target whose host or pool is Lost is then recovered at the new epoch
 //     as any other
 //   - None: handedOff is cleared, so the target goes, and the rollback goes on
-//   - Unknown: it waits
+//   - Unknown: it waits, unless a recovery trigger of the source epoch ends
+//     the attempt: the source cannot report any more, and recovery runs
 func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason) (ctrl.Result, error) {
 	st := m.Status.Migration
 	if source != nil {
@@ -404,6 +423,17 @@ func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machin
 		}
 	}
 	next := *st
+	if !st.TargetLost {
+		target, err := r.currentInstance(ctx, m, st.TargetEpoch)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		lost, err := r.targetLost(ctx, target)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		next.TargetLost = lost != ""
+	}
 	since := r.now()
 	if st.RollbackTime != nil {
 		since = st.RollbackTime.Time
@@ -420,11 +450,57 @@ func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machin
 		}
 		return r.finishRollback(ctx, m, source, trigger)
 	}
+	if trigger != "" {
+		return r.endMigration(ctx, m, MigrationRolledBack(st.Message))
+	}
 	if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
 		return res, err
 	}
 	// The source's report enqueues m; the timeout may pass first.
 	return ctrl.Result{RequeueAfter: max(since.Add(r.outcomeTimeout()).Sub(r.now()), staleRetry)}, nil
+}
+
+// releaseLostTarget drops the broker's hold on the grants of m's target
+// epoch being deleted, standing in for the pool that can no longer release
+// them (as a Complete Fence stands in for a recovered epoch's): a rollback
+// whose target's host or pool is Lost, and whose source reported no success
+// for the endpoint it was handed, or was never handed one. The volumepoollet
+// then unpublishes the target's MIGRATION_TARGET holder, which the backend
+// tombstones. This is safe without a Fence of the target epoch, which would
+// cut the Active source too (a Fence covers every epoch up to its own): the
+// target never received the Machine and was never promoted, the source is
+// Active, and the tombstone keeps the target's holder from ever coming back.
+// The copies on the Lost host keep their poollet's finalizer until the Host
+// is deleted; the rollback does not wait for them.
+func (r *Reconciler) releaseLostTarget(ctx context.Context, m *computev1alpha1.Machine, epoch int64) error {
+	ofEpoch := client.MatchingLabels{
+		runtimev1alpha1.LabelMachineUID: string(m.UID),
+		runtimev1alpha1.LabelEpoch:      strconv.FormatInt(epoch, 10),
+	}
+	var grants []client.Object
+	nets := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.List(ctx, nets, client.InNamespace(m.Namespace), ofEpoch); err != nil {
+		return fmt.Errorf("listing the network attachments of epoch %d: %w", epoch, err)
+	}
+	for i := range nets.Items {
+		grants = append(grants, &nets.Items[i])
+	}
+	vols := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch); err != nil {
+		return fmt.Errorf("listing the volume attachments of epoch %d: %w", epoch, err)
+	}
+	for i := range vols.Items {
+		grants = append(grants, &vols.Items[i])
+	}
+	for _, g := range grants {
+		if g.GetLabels()[runtimev1alpha1.LabelMachineUID] != string(m.UID) {
+			continue
+		}
+		if err := r.dropBrokerHold(ctx, g); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // endMigration ends m's attempt with the Migration condition c, keeping what

@@ -579,3 +579,14 @@ func TestHandOffOutcome(t *testing.T) {
 		})
 	}
 }
+
+// TestRollbackCauseRecordsALostTarget pins that a rollback remembers a lost
+// target whatever cause outranks it: its grants are released without the
+// dead pool's help.
+func TestRollbackCauseRecordsALostTarget(t *testing.T) {
+	a := LiveAttempt{Phase: computev1alpha1.MigrationPhaseMigrating, Requested: false, SourceGone: true, TargetLost: "the target's host host-2 is lost"}
+	cause, ok := RollbackCause(a)
+	if !ok || !cause.TargetLost || cause.Message != "the source instance is gone" {
+		t.Errorf("RollbackCause = %+v, %v; want the source gone, the target recorded lost", cause, ok)
+	}
+}
