@@ -133,6 +133,22 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		}).Should(Succeed())
 	})
 
+	It("names the recover annotation while it waits on a source its poollet holds Superseded", func() {
+		m := newMachine("small")
+		handedOff(m, nil)
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationRunning))
+		annotateMigrate(m, "", nil)
+		expectMigration(m, computev1alpha1.ReasonRollingBack, "waiting for the source")
+
+		By("the source's poollet holding it Superseded, so it answers no more")
+		superseded := condition("web.e1", runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonSuperseded).WithStatus(metav1.ConditionFalse)
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationRunning), func(r *reflection) {
+			r.conditions = append(r.conditions, superseded)
+		})
+		expectMigration(m, computev1alpha1.ReasonRollingBack, computev1alpha1.AnnotationRecover+"=1")
+		targetKept(Default)
+	})
+
 	It("deletes the target once the source reports its migration Cancelled", func() {
 		m := newMachine("small")
 		handedOff(m, nil)

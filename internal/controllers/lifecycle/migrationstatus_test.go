@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
 func TestMigrationProgress(t *testing.T) {
@@ -146,5 +147,48 @@ func TestEpochStatus(t *testing.T) {
 	got = EpochStatus(m, 3)
 	if len(got.Status.Conditions) != 1 || *got.Status.Conditions[0].Reason != computev1alpha1.ReasonRecovered || *got.Status.Conditions[0].ObservedGeneration != 1 {
 		t.Errorf("the Recovery condition is carried as the Machine shows it: %+v", got.Status.Conditions)
+	}
+}
+
+// TestSourceCannotAnswer pins when a rollback waiting for its source's
+// answer tells the operator to recover the Machine: the source instance is
+// gone, or its poollet holds it (Superseded, or Invalid at its generation)
+// and so reports nothing more.
+func TestSourceCannotAnswer(t *testing.T) {
+	ready := func(status metav1.ConditionStatus, reason string, observed int64) *runtimev1alpha1.MachineInstance {
+		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Generation: 4}}
+		if reason != "" {
+			inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: status, Reason: reason, ObservedGeneration: observed}}
+		}
+		return inst
+	}
+	remedy := computev1alpha1.AnnotationRecover + "=2"
+	for _, tt := range []struct {
+		name   string
+		source *runtimev1alpha1.MachineInstance
+		want   []string
+	}{
+		{name: "gone", want: []string{"the source instance is gone", remedy}},
+		{name: "superseded", source: ready(metav1.ConditionFalse, runtimev1alpha1.ReasonSuperseded, 3), want: []string{"Superseded", remedy}},
+		{name: "invalid", source: ready(metav1.ConditionFalse, runtimev1alpha1.ReasonInvalid, 4), want: []string{"Invalid", remedy}},
+		{name: "invalid at an older generation", source: ready(metav1.ConditionFalse, runtimev1alpha1.ReasonInvalid, 3)},
+		{name: "not ready for another reason", source: ready(metav1.ConditionFalse, runtimev1alpha1.ReasonConflict, 4)},
+		{name: "ready", source: ready(metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 4)},
+		{name: "no report", source: ready("", "", 0)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := SourceCannotAnswer(tt.source, 2)
+			if len(tt.want) == 0 {
+				if got != "" {
+					t.Fatalf("SourceCannotAnswer = %q, want none", got)
+				}
+				return
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("SourceCannotAnswer = %q, want it to contain %q", got, w)
+				}
+			}
+		})
 	}
 }

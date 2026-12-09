@@ -498,7 +498,8 @@ func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Mach
 //   - Unknown: it waits, for as long as it takes. Neither silence nor time is
 //     an answer: a source that cannot answer is in trouble, and the recovery
 //     its lost host or pool triggers ends the wait (as does the recover
-//     annotation, should the source instance be gone)
+//     annotation, should the source instance be gone or held: the message
+//     names it, see SourceCannotAnswer)
 func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason) (ctrl.Result, error) {
 	st := m.Status.Migration
 	if source != nil {
@@ -532,8 +533,8 @@ func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machin
 		return r.endMigration(ctx, m, MigrationRolledBack(st.Message))
 	}
 	c := MigrationProgress(&next)
-	if source == nil {
-		c.Message += "; the source instance is gone, and only its report could tell whether the Machine was handed over: recover the Machine to move on"
+	if why := SourceCannotAnswer(source, m.Status.Epoch); why != "" {
+		c.Message += "; " + why
 	}
 	// The source's report, and a trigger, enqueue m.
 	return r.setMigration(ctx, m, &next, &c)
