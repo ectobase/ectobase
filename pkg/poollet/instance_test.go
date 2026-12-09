@@ -693,12 +693,22 @@ var _ = Describe("instance reconciler", func() {
 		newGrants(newInstance("web", h.name), fakes.VolumeContext)
 
 		expectReason("web", runtimev1alpha1.ReasonSuperseded)
-		settled := len(h.calls.all())
+		// A pass queued before the poollet's cache showed Superseded may
+		// still call the host. The settling point is the first time the
+		// count holds for longer than the resync interval: by then the
+		// status write's own event has been reconciled from a cache that
+		// shows Superseded. An instance that kept calling never settles.
+		calls := func() int { return len(h.calls.all()) }
+		var settled int
+		Eventually(func(g Gomega) {
+			settled = calls()
+			g.Consistently(calls).WithTimeout(1500 * time.Millisecond).Should(Equal(settled))
+		}).Should(Succeed())
 		By("changing the instance and its grant copies, which enqueues the instance")
 		poke(&runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}})
 		poke(&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth0"}})
 		poke(&runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.root"}})
-		Consistently(func() int { return len(h.calls.all()) }).WithTimeout(3 * time.Second).Should(Equal(settled))
+		Consistently(calls).WithTimeout(3 * time.Second).Should(Equal(settled))
 		expectReason("web", runtimev1alpha1.ReasonSuperseded)
 	})
 
