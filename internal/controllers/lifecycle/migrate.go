@@ -247,6 +247,17 @@ func (r *Reconciler) driveOffline(ctx context.Context, m *computev1alpha1.Machin
 		return ctrl.Result{}, err
 	}
 	if why, ok := OfflineRollbackCause(StillRequested(m, source, st.Trigger), trigger, missing); ok {
+		// Only an attempt without a Fence rolls back, and the cache may not
+		// show the Fence an earlier pass made: rolling back a fenced attempt
+		// would give the fenced source its power back. The apiserver decides.
+		fenced, err := r.fencedPastCache(ctx, m)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if fenced {
+			ctrl.LoggerFrom(ctx).Info("the cache lags behind the offline migration's Fence; it runs forward")
+			return ctrl.Result{RequeueAfter: staleRetry}, nil
+		}
 		return r.startRollback(ctx, m, source, trigger, Cause{Message: why})
 	}
 	now := r.now()
@@ -274,6 +285,20 @@ func (r *Reconciler) driveOffline(ctx context.Context, m *computev1alpha1.Machin
 	next := *st
 	next.Message = fmt.Sprintf("fencing epoch %d", m.Status.Epoch)
 	return r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next)))
+}
+
+// fencedPastCache reports whether the apiserver shows a Fence under the name
+// of m's epoch's: any Fence there, even one the pass cannot tell is m's,
+// keeps an offline attempt from rolling back.
+func (r *Reconciler) fencedPastCache(ctx context.Context, m *computev1alpha1.Machine) (bool, error) {
+	f := &runtimev1alpha1.Fence{}
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: FenceName(m, m.Status.Epoch)}, f); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("reading the fence of epoch %d: %w", m.Status.Epoch, err)
+	}
+	return true, nil
 }
 
 // offlineFenced drives forward the Fence f an offline migration made of m's

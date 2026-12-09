@@ -486,3 +486,57 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		gone(&runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})
 	})
 })
+
+var _ = Describe("an offline migration under a stale cache", func() {
+	ctx := context.Background()
+
+	It("rolls back no offline attempt whose Fence the apiserver shows, though the cache does not", func() {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-stale-"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, ns)
+		key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+
+		By("a Machine at epoch 1 whose offline attempt to epoch 2 is Stopping, its source running, and nothing asking for it any more")
+		m := &computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
+			Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"}},
+		}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		epoch := computeac.Machine("web", ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithEpoch(1))
+		Expect(k8sClient.Status().Apply(ctx, epoch, client.FieldOwner(instance.EpochFieldManager), client.ForceOwnership)).To(Succeed())
+		attempt := computeac.Machine("web", ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithMigration(
+			computeac.MachineMigrationStatus().WithTargetEpoch(2).WithLastAttemptEpoch(2).WithSourceEpoch(1).
+				WithPhase(computev1alpha1.MigrationPhaseStopping).WithMode(computev1alpha1.MigrationModeOffline).
+				WithTrigger(computev1alpha1.MigrationTriggerManual).WithStartTime(metav1.Now())))
+		Expect(k8sClient.Status().Apply(ctx, attempt, client.FieldOwner(lifecycle.MigrationFieldManager), client.ForceOwnership)).To(Succeed())
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{
+				runtimev1alpha1.LabelMachineUID: string(m.UID),
+				runtimev1alpha1.LabelMachine:    "web",
+				runtimev1alpha1.LabelEpoch:      "1",
+			}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: m.UID},
+				Epoch:      1,
+				Role:       runtimev1alpha1.RoleActive,
+				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
+
+		By("its Migration Fence of epoch 1, which the cache has not seen")
+		live := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, key("web"), live)).To(Succeed())
+		Expect(k8sClient.Create(ctx, lifecycle.FenceFor(live, 1, runtimev1alpha1.FenceReasonMigration, nil, nil))).To(Succeed())
+		reader := newStaleClient(k8sClient)
+		reader.HideFences()
+		r := &lifecycle.Reconciler{Client: reader, APIReader: k8sClient}
+
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "looked at again once the cache shows the Fence")
+		Expect(k8sClient.Get(ctx, key("web"), live)).To(Succeed())
+		Expect(live.Status.Migration.Phase).To(Equal(computev1alpha1.MigrationPhaseStopping),
+			"a fenced offline attempt runs forward: rolling it back would give the fenced source its power back")
+	})
+})

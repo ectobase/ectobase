@@ -48,6 +48,8 @@ var _ = BeforeSuite(func() {
 //     after they changed on the server or were replaced under their name
 //   - while HideInstances is on, no MachineInstance is found, as in a cache
 //     that has not seen them yet
+//   - while HideFences is on, no Fence is found or listed, as in a cache
+//     that has not seen them yet
 //   - while HideGrants is on, lists of NetworkAttachments and
 //     VolumeAttachments come back empty, as from a cache that has not seen
 //     them yet
@@ -61,6 +63,7 @@ type staleClient struct {
 	frozenFences  map[client.ObjectKey]*runtimev1alpha1.Fence
 	hideInstances bool
 	hideGrants    bool
+	hideFences    bool
 }
 
 func newStaleClient(c client.Client) *staleClient {
@@ -92,6 +95,13 @@ func (c *staleClient) Freeze(m *computev1alpha1.Machine) {
 	c.frozen[client.ObjectKeyFromObject(m)] = m.DeepCopy()
 }
 
+// HideFences makes every Fence read and list as absent.
+func (c *staleClient) HideFences() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.hideFences = true
+}
+
 // HideInstances makes every MachineInstance read as absent.
 func (c *staleClient) HideInstances() {
 	c.mu.Lock()
@@ -107,11 +117,12 @@ func (c *staleClient) Thaw() {
 	c.frozenFences = map[client.ObjectKey]*runtimev1alpha1.Fence{}
 	c.hideInstances = false
 	c.hideGrants = false
+	c.hideFences = false
 }
 
 func (c *staleClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	c.mu.Lock()
-	hidden := c.hideInstances
+	hidden, fencesHidden := c.hideInstances, c.hideFences
 	c.mu.Unlock()
 	switch o := obj.(type) {
 	case *computev1alpha1.Machine:
@@ -123,6 +134,9 @@ func (c *staleClient) Get(ctx context.Context, key client.ObjectKey, obj client.
 			return nil
 		}
 	case *runtimev1alpha1.Fence:
+		if fencesHidden {
+			return apierrors.NewNotFound(runtimev1alpha1.SchemeGroupVersion.WithResource("fences").GroupResource(), key.Name)
+		}
 		c.mu.Lock()
 		f, frozen := c.frozenFences[key]
 		c.mu.Unlock()
@@ -140,11 +154,15 @@ func (c *staleClient) Get(ctx context.Context, key client.ObjectKey, obj client.
 
 func (c *staleClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	c.mu.Lock()
-	hidden := c.hideGrants
+	hidden, fencesHidden := c.hideGrants, c.hideFences
 	c.mu.Unlock()
 	switch list.(type) {
 	case *runtimev1alpha1.NetworkAttachmentList, *runtimev1alpha1.VolumeAttachmentList:
 		if hidden {
+			return nil
+		}
+	case *runtimev1alpha1.FenceList:
+		if fencesHidden {
 			return nil
 		}
 	}
