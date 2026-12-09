@@ -177,6 +177,12 @@ type MachineMigrationStatus struct {
 	// RollbackTime is when the attempt began rolling back.
 	// +optional
 	RollbackTime *metav1.Time `json:"rollbackTime,omitempty"`
+	// TargetLost is set once a live attempt saw its target's host or pool
+	// Lost. Its rollback then releases the target's grants without waiting
+	// for the dead pool, once the source's outcome is known not to be a
+	// success: a target that never received the Machine was never promoted.
+	// +optional
+	TargetLost bool `json:"targetLost,omitempty"`
 
 	// LastAttemptEpoch is the target epoch of the latest attempt. No later
 	// attempt, and no recovery, takes an epoch at or below it.

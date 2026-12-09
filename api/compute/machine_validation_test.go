@@ -370,6 +370,14 @@ func TestValidateMachineMigrationStatus(t *testing.T) {
 			name: "ended, rolling back since", epoch: 3, st: &MachineMigrationStatus{LastAttemptEpoch: 4, RollbackTime: &now},
 			wantErr: "status.migration.rollbackTime: Invalid value",
 		},
+		{
+			name: "rolling back from a lost target", epoch: 2,
+			st: with(attempt(MigrationPhaseRollingBack, 3), func(s *MachineMigrationStatus) { s.TargetLost = true }),
+		},
+		{
+			name: "ended, its target lost", epoch: 3, st: &MachineMigrationStatus{LastAttemptEpoch: 4, TargetLost: true},
+			wantErr: "status.migration.targetLost: Invalid value",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

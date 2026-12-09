@@ -39,6 +39,11 @@ type MachineMigrationStatusApplyConfiguration struct {
 	HandedOff *string `json:"handedOff,omitempty"`
 	// RollbackTime is when the attempt began rolling back.
 	RollbackTime *v1.Time `json:"rollbackTime,omitempty"`
+	// TargetLost is set once a live attempt saw its target's host or pool
+	// Lost. Its rollback then releases the target's grants without waiting
+	// for the dead pool, once the source's outcome is known not to be a
+	// success: a target that never received the Machine was never promoted.
+	TargetLost *bool `json:"targetLost,omitempty"`
 	// LastAttemptEpoch is the target epoch of the latest attempt. No later
 	// attempt, and no recovery, takes an epoch at or below it.
 	LastAttemptEpoch *int64 `json:"lastAttemptEpoch,omitempty"`
@@ -145,6 +150,14 @@ func (b *MachineMigrationStatusApplyConfiguration) WithHandedOff(value string) *
 // If called multiple times, the RollbackTime field is set to the value of the last call.
 func (b *MachineMigrationStatusApplyConfiguration) WithRollbackTime(value v1.Time) *MachineMigrationStatusApplyConfiguration {
 	b.RollbackTime = &value
+	return b
+}
+
+// WithTargetLost sets the TargetLost field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the TargetLost field is set to the value of the last call.
+func (b *MachineMigrationStatusApplyConfiguration) WithTargetLost(value bool) *MachineMigrationStatusApplyConfiguration {
+	b.TargetLost = &value
 	return b
 }
 
