@@ -59,6 +59,22 @@ var _ = Describe("pool reporter", func() {
 		}).Should(Succeed())
 	})
 
+	It("reports the capabilities its VolumeRuntime advertises, and follows a change", func() {
+		b := newBackend()
+		b.start()
+		vp := pool(b)
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, vp).Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(vp.Status.Capabilities).To(Equal([]string{storagev1alpha1.VolumePoolCapabilityOCIDisk}))
+		}).Should(Succeed())
+
+		b.volumes.SetCapability(volumepoollet.CapabilityVolumeSources, "")
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, vp).Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(vp.Status.Capabilities).To(BeEmpty())
+		}).Should(Succeed())
+	})
+
 	It("accounts for the Volumes placed on it that have not failed", func() {
 		b := newBackend()
 		ns := newNamespace()

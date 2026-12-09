@@ -169,8 +169,9 @@ func TestPoolClassesAndAllocated(t *testing.T) {
 func TestPoolStatus(t *testing.T) {
 	pool := &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: "vp", Generation: 1}}
 	reach := metav1.LabelSelector{MatchLabels: map[string]string{"zone": "a"}}
+	ociDisk := []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}
 
-	got := PoolStatus(pool, []string{"fast", "standard"}, 100*gi, 30*gi, reach, nil, now)
+	got := PoolStatus(pool, []string{"fast", "standard"}, 100*gi, 30*gi, reach, ociDisk, nil, now)
 	if !slices.Equal(got.Classes, []storagev1alpha1.VolumePoolClassStatus{{Name: "fast"}, {Name: "standard"}}) {
 		t.Fatalf("classes %v", got.Classes)
 	}
@@ -180,23 +181,33 @@ func TestPoolStatus(t *testing.T) {
 	if got.ReachableFrom == nil || got.ReachableFrom.MatchLabels["zone"] != "a" {
 		t.Fatalf("reachableFrom %v", got.ReachableFrom)
 	}
+	if !slices.Equal(got.Capabilities, ociDisk) {
+		t.Fatalf("capabilities %v, want [oci-disk]", got.Capabilities)
+	}
+	ociDisk[0] = "changed"
+	if got.Capabilities[0] != storagev1alpha1.VolumePoolCapabilityOCIDisk {
+		t.Fatal("the status shares the caller's capability slice")
+	}
 	if len(got.Conditions) != 1 || got.Conditions[0].Status != metav1.ConditionTrue || got.Conditions[0].ObservedGeneration != 1 {
 		t.Fatalf("conditions %+v, want Ready=True at generation 1", got.Conditions)
 	}
 
-	overcommitted := PoolStatus(pool, nil, 10*gi, 30*gi, reach, nil, now)
+	overcommitted := PoolStatus(pool, nil, 10*gi, 30*gi, reach, nil, nil, now)
 	if !overcommitted.Capacity.Available.IsZero() {
 		t.Fatalf("available %s, want 0: it never goes negative", overcommitted.Capacity.Available.String())
+	}
+	if overcommitted.Capabilities != nil {
+		t.Fatalf("capabilities %v, want none", overcommitted.Capabilities)
 	}
 
 	pool.Status = got
 	pool.Status.Conditions[0].LastTransitionTime = earlier
-	down := PoolStatus(pool, nil, 100*gi, 0, reach, errors.New("VolumeRuntime endpoint: no volume-drivers"), now)
+	down := PoolStatus(pool, nil, 100*gi, 0, reach, nil, errors.New("VolumeRuntime endpoint: no volume-drivers"), now)
 	c := down.Conditions[0]
 	if c.Status != metav1.ConditionFalse || c.Reason != storagev1alpha1.ReasonEndpointsUnavailable || !c.LastTransitionTime.Equal(&now) {
 		t.Fatalf("Ready = %+v, want False/EndpointsUnavailable at now", c)
 	}
-	still := PoolStatus(pool, nil, 100*gi, 0, reach, nil, now)
+	still := PoolStatus(pool, nil, 100*gi, 0, reach, nil, nil, now)
 	if !still.Conditions[0].LastTransitionTime.Equal(&earlier) {
 		t.Fatal("Ready lost its transition time while its status held")
 	}

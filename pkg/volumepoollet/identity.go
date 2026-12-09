@@ -6,10 +6,12 @@ package volumepoollet
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc"
 
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/poollet"
 )
@@ -18,28 +20,64 @@ import (
 // separated, the drivers of the connections a VolumeRuntime publishes.
 const CapabilityVolumeDrivers = "eri.ectobase.dev/volume-drivers"
 
+// CapabilityVolumeSources is the Identity capability listing, comma
+// separated, the volume sources a VolumeRuntime imports in CreateVolume.
+const CapabilityVolumeSources = "eri.ectobase.dev/volume-sources"
+
+// SourceOCIDisk is the volume source of an OCI disk artifact
+// (docs/oci-disk-artifact.md).
+const SourceOCIDisk = "oci-disk"
+
 // VolumeDrivers parses the CapabilityVolumeDrivers capability out of caps.
 func VolumeDrivers(caps map[string]string) []string {
-	var drivers []string
-	for _, d := range strings.Split(caps[CapabilityVolumeDrivers], ",") {
-		if d = strings.TrimSpace(d); d != "" {
-			drivers = append(drivers, d)
+	return capabilityList(caps[CapabilityVolumeDrivers])
+}
+
+// VolumeSources parses the CapabilityVolumeSources capability out of caps.
+func VolumeSources(caps map[string]string) []string {
+	return capabilityList(caps[CapabilityVolumeSources])
+}
+
+// capabilityList splits a comma-separated capability value, dropping blanks.
+func capabilityList(value string) []string {
+	var items []string
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
 		}
 	}
-	return drivers
+	return items
+}
+
+// EndpointInfo is what a VolumeRuntime endpoint advertises.
+type EndpointInfo struct {
+	// Drivers are the drivers of the connections it publishes.
+	Drivers []string
+	// Sources are the volume sources it imports.
+	Sources []string
 }
 
 // CheckEndpoint probes conn's Identity and checks its GetInfo answer: the
 // contract version, the VolumeRuntime service, and a non-empty list of
-// volume drivers. It returns the drivers.
-func CheckEndpoint(ctx context.Context, conn grpc.ClientConnInterface) ([]string, error) {
+// volume drivers. It returns what the endpoint advertises.
+func CheckEndpoint(ctx context.Context, conn grpc.ClientConnInterface) (EndpointInfo, error) {
 	caps, err := poollet.CheckEndpoint(ctx, conn, volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName)
 	if err != nil {
-		return nil, err
+		return EndpointInfo{}, err
 	}
 	drivers := VolumeDrivers(caps)
 	if len(drivers) == 0 {
-		return nil, fmt.Errorf("advertises no %s", CapabilityVolumeDrivers)
+		return EndpointInfo{}, fmt.Errorf("advertises no %s", CapabilityVolumeDrivers)
 	}
-	return drivers, nil
+	return EndpointInfo{Drivers: drivers, Sources: VolumeSources(caps)}, nil
+}
+
+// PoolCapabilities are the VolumePool capabilities a backend importing
+// sources gives its pool: oci-disk when it imports OCI disk artifacts. A
+// source core does not know gives none.
+func PoolCapabilities(sources []string) []string {
+	if slices.Contains(sources, SourceOCIDisk) {
+		return []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}
+	}
+	return nil
 }

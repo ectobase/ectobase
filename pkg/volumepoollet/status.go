@@ -286,9 +286,10 @@ func PoolReady(err error) metav1.Condition {
 //   - its capacity in bytes: total, allocated, and available = total −
 //     allocated, never negative
 //   - its reachability
+//   - the capabilities the endpoint check gave (see PoolCapabilities)
 //   - Ready after the endpoint check that returned checkErr, stamped with the
 //     pool's generation, keeping its lastTransitionTime while its status holds
-func PoolStatus(pool *storagev1alpha1.VolumePool, classes []string, total, allocated int64, reachableFrom metav1.LabelSelector, checkErr error, now metav1.Time) storagev1alpha1.VolumePoolStatus {
+func PoolStatus(pool *storagev1alpha1.VolumePool, classes []string, total, allocated int64, reachableFrom metav1.LabelSelector, capabilities []string, checkErr error, now metav1.Time) storagev1alpha1.VolumePoolStatus {
 	ready := PoolReady(checkErr)
 	stamp(&ready, meta.FindStatusCondition(pool.Status.Conditions, storagev1alpha1.ConditionReady), pool.Generation, now)
 	status := storagev1alpha1.VolumePoolStatus{
@@ -299,6 +300,9 @@ func PoolStatus(pool *storagev1alpha1.VolumePool, classes []string, total, alloc
 		},
 		ReachableFrom: reachableFrom.DeepCopy(),
 		Conditions:    []metav1.Condition{ready},
+	}
+	if len(capabilities) > 0 {
+		status.Capabilities = slices.Clone(capabilities)
 	}
 	for _, c := range classes {
 		status.Classes = append(status.Classes, storagev1alpha1.VolumePoolClassStatus{Name: c})

@@ -177,6 +177,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		}).Build()
 	eps := &endpoints{}
 	eps.set(true)
+	eps.setCapabilities([]string{storagev1alpha1.VolumePoolCapabilityOCIDisk})
 	h.calls = &countingConn{ClientConnInterface: fake.Serve(t, h.backend.Register)}
 	backend := volumeruntimev1alpha1.NewVolumeRuntimeClient(h.calls)
 	h.volumes = &volumeReconciler{

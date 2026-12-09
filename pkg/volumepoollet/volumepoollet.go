@@ -6,6 +6,7 @@ package volumepoollet
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync/atomic"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,13 +34,30 @@ type VolumePoollet struct {
 // VolumeRuntime endpoint. Volumes and grants are reconciled only while it
 // is ready.
 type endpoints struct {
-	ready atomic.Bool
+	ready        atomic.Bool
+	capabilities atomic.Pointer[[]string]
 }
 
 func (e *endpoints) set(ready bool) { e.ready.Store(ready) }
 
 // Ready reports whether the last check passed and the pool was registered.
 func (e *endpoints) Ready() bool { return e.ready.Load() }
+
+// setCapabilities records the pool capabilities the last check gave (see
+// PoolCapabilities). The pool reporter sets them before ready, so a volume
+// reconciled once the endpoint is ready sees them.
+func (e *endpoints) setCapabilities(capabilities []string) {
+	c := slices.Clone(capabilities)
+	e.capabilities.Store(&c)
+}
+
+// Capabilities are the pool capabilities the last check gave.
+func (e *endpoints) Capabilities() []string {
+	if c := e.capabilities.Load(); c != nil {
+		return *c
+	}
+	return nil
+}
 
 // New returns a volumepoollet for the pool opts describes.
 func New(opts Options) (*VolumePoollet, error) {

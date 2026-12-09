@@ -59,7 +59,7 @@ func (r *poolReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Re
 	// The ERI has no watch: the endpoint is checked again every resync interval.
 	result := ctrl.Result{RequeueAfter: r.opts.ResyncInterval}
 
-	checkErr := r.check(ctx)
+	capabilities, checkErr := r.check(ctx)
 	if err := r.Apply(ctx, storageac.VolumePool(r.opts.Pool).WithLabels(r.opts.Labels),
 		client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		r.eps.set(false)
@@ -81,7 +81,8 @@ func (r *poolReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Re
 	}
 
 	want := PoolStatus(pool, PoolClasses(classes.Items, r.opts.Provisioner), r.opts.Capacity.Value(),
-		PoolAllocated(vols.Items, r.opts.Pool), *r.opts.ReachableFrom, checkErr, metav1.Now())
+		PoolAllocated(vols.Items, r.opts.Pool), *r.opts.ReachableFrom, capabilities, checkErr, metav1.Now())
+	r.eps.setCapabilities(capabilities)
 	r.eps.set(checkErr == nil)
 	if checkErr != nil {
 		log.Info("the VolumeRuntime endpoint is not usable", "reason", checkErr.Error())
@@ -100,14 +101,15 @@ func (r *poolReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Re
 }
 
 // check probes and contract-checks the VolumeRuntime endpoint, bounded by
-// the call timeout.
-func (r *poolReporter) check(ctx context.Context) error {
+// the call timeout, and returns the pool capabilities its sources give.
+func (r *poolReporter) check(ctx context.Context) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.opts.CallTimeout)
 	defer cancel()
-	if _, err := CheckEndpoint(ctx, r.opts.VolumeRuntime); err != nil {
-		return fmt.Errorf("VolumeRuntime endpoint: %w", err)
+	info, err := CheckEndpoint(ctx, r.opts.VolumeRuntime)
+	if err != nil {
+		return nil, fmt.Errorf("VolumeRuntime endpoint: %w", err)
 	}
-	return nil
+	return PoolCapabilities(info.Sources), nil
 }
 
 // SetupWithManager registers the reporter. kick enqueues the pool once at
