@@ -240,6 +240,29 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		}
 	})
 
+	t.Run("CreateVolume with the same reference and another digest is CONFLICT", func(t *testing.T) {
+		needs(t, f.Source, "Source")
+		c, req := client(t), sourced(t, f.Source)
+		_, err := c.CreateVolume(t.Context(), req)
+		expectOK(t, err, "CreateVolume with a source")
+		other := proto.CloneOf(req)
+		oci := other.GetSource().GetOci()
+		oci.Digest = otherDigest(oci.GetDigest())
+		_, err = c.CreateVolume(t.Context(), other)
+		expectReason(t, err, eristatus.ReasonConflict, "CreateVolume with another digest (a digest is part of the source's identity)")
+	})
+
+	t.Run("CreateVolume of a sourced volume with a different size is CONFLICT", func(t *testing.T) {
+		needs(t, f.Source, "Source")
+		c, req := client(t), sourced(t, f.Source)
+		_, err := c.CreateVolume(t.Context(), req)
+		expectOK(t, err, "CreateVolume with a source")
+		bigger := proto.CloneOf(req)
+		bigger.SizeBytes = 2 * size
+		_, err = c.CreateVolume(t.Context(), bigger)
+		expectReason(t, err, eristatus.ReasonConflict, "CreateVolume of a sourced volume with another size")
+	})
+
 	t.Run("CreateVolume with rotated registry credentials is the same source", func(t *testing.T) {
 		needs(t, f.Source, "Source")
 		c, req := client(t), sourced(t, f.Source)
@@ -425,4 +448,13 @@ func expectNoSecrets(t *testing.T, req proto.Message, info *volumeruntimev1alpha
 			t.Fatalf("%s: the error echoes a credential: %v", what, err)
 		}
 	}
+}
+
+// otherDigest returns a well-formed sha256 digest other than d.
+func otherDigest(d string) string {
+	other := "sha256:" + strings.Repeat("e", 64)
+	if d == other {
+		return "sha256:" + strings.Repeat("f", 64)
+	}
+	return other
 }
