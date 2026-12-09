@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -21,23 +22,75 @@ import (
 	"github.com/ectobase/ectobase/eri/subject"
 )
 
+// The volume states, shorter.
+const (
+	volumeProvisioning = volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING
+	volumeReady        = volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY
+	volumeFailed       = volumeruntimev1alpha1.VolumeState_VOLUME_STATE_FAILED
+)
+
 // VolumeRuntime is a fake VolumeRuntime. Its subject is the volume_id and its
 // holders are attachment ids. Every connection it publishes uses driver
 // "fake", the volume id as handle, and the attachment id as credential.
+//
+// It imports an OCI source by waiting: a volume created with a source is
+// PROVISIONING until ImportDelay after its first CreateVolume, which always
+// answers PROVISIONING, and READY after that. Test knobs shape an import:
+// SetSourceSize makes a source too large for a volume (SOURCE_TOO_LARGE at
+// create), and FailImport makes the imports of a reference end FAILED.
+// Source shows what a volume was created from, credentials included. It
+// publishes only a READY volume.
 type VolumeRuntime struct {
 	volumeruntimev1alpha1.UnimplementedVolumeRuntimeServer
 	Identity
+
+	// ImportDelay is how long a sourced volume stays PROVISIONING after its
+	// first CreateVolume. Zero: READY from the next call on. Set it before
+	// the fake serves, or through SetImportDelay.
+	ImportDelay time.Duration
 
 	mu           sync.Mutex
 	tracker      *subject.Tracker
 	volumes      map[string]*fakeVolume
 	publications map[string]*volumePublication
 	released     map[string]released
+	// sourceSizes are the disk sizes SetSourceSize recorded, by reference.
+	sourceSizes map[string]int64
+	// failures are the import outcomes FailImport recorded, by reference.
+	failures map[string]importFailure
 }
 
 type fakeVolume struct {
 	// requested is the size CreateVolume asked for; size is the current size.
 	requested, size int64
+	// source is what CreateVolume asked to import, credentials included;
+	// nil for an empty volume.
+	source *volumeruntimev1alpha1.VolumeSource
+	// state is the volume's state. A PROVISIONING volume settles at settle,
+	// READY, or FAILED with failure.
+	state   volumeruntimev1alpha1.VolumeState
+	settle  time.Time
+	failure *importFailure
+	// message and reason explain the state.
+	message, reason string
+}
+
+// importFailure is how FailImport makes an import end: FAILED with reason
+// (an ERI reason, or "") and message.
+type importFailure struct {
+	reason, message string
+}
+
+// refresh settles a PROVISIONING volume whose import is due.
+func (v *fakeVolume) refresh(now time.Time) {
+	if v.state != volumeProvisioning || now.Before(v.settle) {
+		return
+	}
+	if v.failure != nil {
+		v.state, v.reason, v.message = volumeFailed, v.failure.reason, v.failure.message
+		return
+	}
+	v.state, v.message = volumeReady, ""
 }
 
 type volumePublication struct {
@@ -52,10 +105,15 @@ func NewVolumeRuntime() *VolumeRuntime {
 		volumes:      map[string]*fakeVolume{},
 		publications: map[string]*volumePublication{},
 		released:     map[string]released{},
+		sourceSizes:  map[string]int64{},
+		failures:     map[string]importFailure{},
 		Identity: Identity{
-			Provider:     provider,
-			Services:     []string{volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName},
-			Capabilities: map[string]string{"eri.ectobase.dev/volume-drivers": "fake"},
+			Provider: provider,
+			Services: []string{volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName},
+			Capabilities: map[string]string{
+				"eri.ectobase.dev/volume-drivers": "fake",
+				"eri.ectobase.dev/volume-sources": "oci-disk",
+			},
 		},
 	}
 }
@@ -67,23 +125,62 @@ func (f *VolumeRuntime) Register(s *grpc.Server) {
 }
 
 func volumeInfo(id string, v *fakeVolume) *volumeruntimev1alpha1.VolumeInfo {
-	return &volumeruntimev1alpha1.VolumeInfo{VolumeId: id, SizeBytes: v.size}
+	return &volumeruntimev1alpha1.VolumeInfo{VolumeId: id, SizeBytes: v.size, State: v.state, Message: v.message, Reason: v.reason}
+}
+
+// sameSource reports whether two sources name the same artifact. Their
+// credentials are not part of a source's identity: they rotate.
+func sameSource(a, b *volumeruntimev1alpha1.VolumeSource) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	if a == nil {
+		return true
+	}
+	strip := func(s *volumeruntimev1alpha1.VolumeSource) *volumeruntimev1alpha1.VolumeSource {
+		s = proto.CloneOf(s)
+		if oci := s.GetOci(); oci != nil {
+			oci.RegistryAuth = nil
+		}
+		return s
+	}
+	return proto.Equal(strip(a), strip(b))
 }
 
 func (f *VolumeRuntime) CreateVolume(_ context.Context, req *volumeruntimev1alpha1.CreateVolumeRequest) (*volumeruntimev1alpha1.CreateVolumeResponse, error) {
 	if req.GetVolumeId() == "" || req.GetSizeBytes() <= 0 {
 		return nil, status.Error(codes.InvalidArgument, "CreateVolume needs a volume_id and a positive size_bytes")
 	}
+	src := req.GetSource()
+	if src != nil && src.GetOci().GetReference() == "" {
+		return nil, status.Error(codes.InvalidArgument, "a source needs an OCI image with a reference")
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	now := time.Now()
 	v, ok := f.volumes[req.GetVolumeId()]
 	if ok {
 		if v.requested != req.GetSizeBytes() {
 			return nil, eristatus.Conflict("volume %s already exists with size %d", req.GetVolumeId(), v.requested)
 		}
+		if !sameSource(v.source, src) {
+			return nil, eristatus.Conflict("volume %s already exists with another source", req.GetVolumeId())
+		}
+		v.refresh(now)
 		return &volumeruntimev1alpha1.CreateVolumeResponse{Volume: volumeInfo(req.GetVolumeId(), v)}, nil
 	}
-	v = &fakeVolume{requested: req.GetSizeBytes(), size: req.GetSizeBytes()}
+	v = &fakeVolume{requested: req.GetSizeBytes(), size: req.GetSizeBytes(), state: volumeReady}
+	if src != nil {
+		ref := src.GetOci().GetReference()
+		if n, known := f.sourceSizes[ref]; known && n > req.GetSizeBytes() {
+			return nil, eristatus.SourceTooLarge("the disk at %s is %d bytes, more than the volume's %d", ref, n, req.GetSizeBytes())
+		}
+		v.source = proto.CloneOf(src)
+		v.state, v.settle, v.message = volumeProvisioning, now.Add(f.ImportDelay), "importing "+ref
+		if failure, failing := f.failures[ref]; failing {
+			v.failure = &failure
+		}
+	}
 	f.volumes[req.GetVolumeId()] = v
 	return &volumeruntimev1alpha1.CreateVolumeResponse{Volume: volumeInfo(req.GetVolumeId(), v)}, nil
 }
@@ -95,6 +192,7 @@ func (f *VolumeRuntime) ExpandVolume(_ context.Context, req *volumeruntimev1alph
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "volume %s not found", req.GetVolumeId())
 	}
+	v.refresh(time.Now())
 	if req.GetSizeBytes() < v.size {
 		return nil, status.Errorf(codes.InvalidArgument, "volume %s is %d bytes and cannot shrink to %d", req.GetVolumeId(), v.size, req.GetSizeBytes())
 	}
@@ -124,8 +222,13 @@ func (f *VolumeRuntime) Publish(_ context.Context, req *volumeruntimev1alpha1.Pu
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, ok := f.volumes[req.GetVolumeId()]; !ok {
+	v, ok := f.volumes[req.GetVolumeId()]
+	if !ok {
 		return nil, status.Errorf(codes.NotFound, "volume %s not found", req.GetVolumeId())
+	}
+	v.refresh(time.Now())
+	if v.state != volumeReady {
+		return nil, status.Errorf(codes.FailedPrecondition, "volume %s is %v, not READY", req.GetVolumeId(), v.state)
 	}
 
 	stored, exists := f.publications[req.GetAttachmentId()]
@@ -234,4 +337,40 @@ func (f *VolumeRuntime) Usable(id string) bool {
 	defer f.mu.Unlock()
 	vol, epoch, ok := f.live(id)
 	return ok && f.tracker.Use(vol, id, epoch) == nil
+}
+
+// SetImportDelay replaces ImportDelay; it is safe while the fake serves. It
+// applies to the volumes created from now on.
+func (f *VolumeRuntime) SetImportDelay(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ImportDelay = d
+}
+
+// SetSourceSize records that the disk at reference is bytes large: a
+// CreateVolume of a smaller volume from it is refused with SOURCE_TOO_LARGE.
+func (f *VolumeRuntime) SetSourceSize(reference string, bytes int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sourceSizes[reference] = bytes
+}
+
+// FailImport makes every import of reference that starts from now on end
+// FAILED, with reason (an ERI reason, or "") and message.
+func (f *VolumeRuntime) FailImport(reference, reason, message string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failures[reference] = importFailure{reason: reason, message: message}
+}
+
+// Source returns the source volume id was created with, credentials
+// included, or nil for an unknown or empty volume.
+func (f *VolumeRuntime) Source(id string) *volumeruntimev1alpha1.VolumeSource {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.volumes[id]
+	if !ok || v.source == nil {
+		return nil
+	}
+	return proto.CloneOf(v.source)
 }

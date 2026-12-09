@@ -4,14 +4,19 @@
 package fake_test
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/ectobase/ectobase/eri/conformance"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
 
@@ -113,5 +118,151 @@ func TestVolumeRuntimeUsable(t *testing.T) {
 	}
 	if f.Usable("a3") {
 		t.Fatal("an unpublished attachment is usable")
+	}
+}
+
+// ociSource is a source importing the OCI disk artifact at ref.
+func ociSource(ref string) *volumeruntimev1alpha1.VolumeSource {
+	return &volumeruntimev1alpha1.VolumeSource{Kind: &volumeruntimev1alpha1.VolumeSource_Oci{
+		Oci: &volumeruntimev1alpha1.OCIImage{Reference: ref},
+	}}
+}
+
+// settled polls CreateVolume with req until the volume leaves PROVISIONING,
+// and returns it.
+func settled(t *testing.T, c volumeruntimev1alpha1.VolumeRuntimeClient, req *volumeruntimev1alpha1.CreateVolumeRequest) *volumeruntimev1alpha1.VolumeInfo {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp, err := c.CreateVolume(t.Context(), req)
+		if err != nil {
+			t.Fatalf("CreateVolume: %v", err)
+		}
+		if v := resp.GetVolume(); v.GetState() != volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING {
+			return v
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the import did not settle within 5s")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestVolumeRuntimeWithoutASourceIsReadyAtOnce(t *testing.T) {
+	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, fake.NewVolumeRuntime().Register))
+	resp, err := c.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "vol", SizeBytes: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resp.GetVolume().GetState(); got != volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY {
+		t.Fatalf("state %v, want READY", got)
+	}
+}
+
+func TestVolumeRuntimeImportsASource(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	f.ImportDelay = 300 * time.Millisecond
+	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
+	ref := "registry.example.com/disks/ubuntu:24.04"
+	create := &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "vol", SizeBytes: 10, Source: ociSource(ref)}
+	create.GetSource().GetOci().RegistryAuth = &volumeruntimev1alpha1.RegistryAuth{Username: "alice", Password: "pw"}
+
+	resp, err := c.CreateVolume(t.Context(), create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := resp.GetVolume(); v.GetState() != volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING || !strings.Contains(v.GetMessage(), ref) {
+		t.Fatalf("first CreateVolume answered %v, want PROVISIONING naming %s", v, ref)
+	}
+	publish := &volumeruntimev1alpha1.PublishRequest{AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE}
+	if _, err := c.Publish(t.Context(), publish); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("Publish while PROVISIONING: %v, want FailedPrecondition", err)
+	}
+
+	// Rotated credentials are the same source.
+	rotated := proto.CloneOf(create)
+	rotated.GetSource().GetOci().RegistryAuth = &volumeruntimev1alpha1.RegistryAuth{IdentityToken: "tok"}
+	if v := settled(t, c, rotated); v.GetState() != volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY {
+		t.Fatalf("the import ended %v (%q), want READY", v.GetState(), v.GetMessage())
+	}
+	if _, err := c.Publish(t.Context(), publish); err != nil {
+		t.Fatalf("Publish once READY: %v", err)
+	}
+	if got := f.Source("vol").GetOci().GetRegistryAuth().GetUsername(); got != "alice" {
+		t.Errorf("the fake recorded the user %q, want alice from the first CreateVolume", got)
+	}
+
+	other := proto.CloneOf(create)
+	other.Source = ociSource("registry.example.com/disks/debian:13")
+	if _, err := c.CreateVolume(t.Context(), other); eristatus.Reason(err) != eristatus.ReasonConflict {
+		t.Errorf("another source: %v, want CONFLICT", err)
+	}
+	if _, err := c.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "vol", SizeBytes: 10}); eristatus.Reason(err) != eristatus.ReasonConflict {
+		t.Errorf("no source: %v, want CONFLICT", err)
+	}
+	if _, err := c.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "plain", SizeBytes: 10}); err != nil {
+		t.Fatal(err)
+	}
+	added := &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "plain", SizeBytes: 10, Source: ociSource(ref)}
+	if _, err := c.CreateVolume(t.Context(), added); eristatus.Reason(err) != eristatus.ReasonConflict {
+		t.Errorf("a source added to an empty volume: %v, want CONFLICT", err)
+	}
+}
+
+func TestVolumeRuntimeFailedImport(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	f.FailImport("registry.example.com/disks/huge:1", eristatus.ReasonSourceTooLarge, "the disk is 2 TiB")
+	f.FailImport("registry.example.com/disks/gone:1", "", "manifest unknown")
+	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
+	for _, tc := range []struct{ ref, reason, message string }{
+		{"registry.example.com/disks/huge:1", eristatus.ReasonSourceTooLarge, "the disk is 2 TiB"},
+		{"registry.example.com/disks/gone:1", "", "manifest unknown"},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			create := &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: tc.ref, SizeBytes: 10, Source: ociSource(tc.ref)}
+			resp, err := c.CreateVolume(t.Context(), create)
+			if err != nil || resp.GetVolume().GetState() != volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING {
+				t.Fatalf("first CreateVolume = %v, %v; want PROVISIONING", resp, err)
+			}
+			v := settled(t, c, create)
+			if v.GetState() != volumeruntimev1alpha1.VolumeState_VOLUME_STATE_FAILED || v.GetReason() != tc.reason || v.GetMessage() != tc.message {
+				t.Fatalf("the import ended %v, want FAILED with reason %q and message %q", v, tc.reason, tc.message)
+			}
+			_, err = c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{
+				AttachmentId: "att-" + tc.ref, VolumeId: tc.ref, Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+			})
+			if status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("Publish of a FAILED volume: %v, want FailedPrecondition", err)
+			}
+		})
+	}
+}
+
+func TestVolumeRuntimeSourceTooLargeAtCreate(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	ref := "registry.example.com/disks/ubuntu:24.04"
+	f.SetSourceSize(ref, 20)
+	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
+
+	_, err := c.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "small", SizeBytes: 10, Source: ociSource(ref)})
+	if status.Code(err) != codes.InvalidArgument || eristatus.Reason(err) != eristatus.ReasonSourceTooLarge {
+		t.Fatalf("a 20-byte disk into a 10-byte volume: %v, want InvalidArgument with SOURCE_TOO_LARGE", err)
+	}
+	if ids := f.VolumeIDs(); len(ids) != 0 {
+		t.Fatalf("the fake holds %v after a refused create", ids)
+	}
+	if _, err := c.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "fits", SizeBytes: 20, Source: ociSource(ref)}); err != nil {
+		t.Fatalf("a disk that fits: %v", err)
+	}
+}
+
+func TestVolumeRuntimeAdvertisesOCIDisk(t *testing.T) {
+	info, err := identityv1alpha1.NewIdentityClient(fake.Serve(t, fake.NewVolumeRuntime().Register)).
+		GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.GetCapabilities()["eri.ectobase.dev/volume-sources"]; got != "oci-disk" {
+		t.Fatalf("volume-sources = %q, want oci-disk", got)
 	}
 }

@@ -4,6 +4,7 @@
 package fake_test
 
 import (
+	"slices"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -52,5 +53,26 @@ func TestVolumeNodeFakeDevice(t *testing.T) {
 	_, err := c.Stage(t.Context(), &volumenodev1alpha1.StageRequest{AttachmentId: "x", VolumeId: "vol-x", Epoch: 1})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("Stage with GRANT_MODE_UNSPECIFIED: got %v, want InvalidArgument", err)
+	}
+}
+
+func TestVolumeNodeAttachmentIDs(t *testing.T) {
+	f := fake.NewVolumeNode()
+	c := volumenodev1alpha1.NewVolumeNodeClient(fake.Serve(t, f.Register))
+	stage := &volumenodev1alpha1.StageRequest{
+		AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+		Connection: &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "vol"},
+	}
+	if _, err := c.Stage(t.Context(), stage); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.AttachmentIDs(); !slices.Equal(got, []string{"att"}) {
+		t.Fatalf("AttachmentIDs = %v, want [att]", got)
+	}
+	if _, err := c.Unstage(t.Context(), &volumenodev1alpha1.UnstageRequest{AttachmentId: "att", VolumeId: "vol", Epoch: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.AttachmentIDs(); len(got) != 0 {
+		t.Fatalf("AttachmentIDs after Unstage = %v, want none", got)
 	}
 }

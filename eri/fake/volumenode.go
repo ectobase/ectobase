@@ -5,6 +5,8 @@ package fake
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sync"
 
 	"google.golang.org/grpc"
@@ -128,4 +130,12 @@ func (f *VolumeNode) Unstage(_ context.Context, req *volumenodev1alpha1.UnstageR
 		f.tracker.Release(volumeID, req.GetAttachmentId())
 	}
 	return &volumenodev1alpha1.UnstageResponse{}, nil
+}
+
+// AttachmentIDs returns the ids of the attachments the fake stages, sorted,
+// so tests can check what a host still has staged.
+func (f *VolumeNode) AttachmentIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Sorted(maps.Keys(f.staged))
 }
