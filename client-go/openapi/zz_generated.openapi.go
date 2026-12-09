@@ -815,12 +815,6 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 							Format:      "",
 						},
 					},
-					"rollbackTime": {
-						SchemaProps: spec.SchemaProps{
-							Description: "RollbackTime is when the attempt began rolling back.",
-							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
-						},
-					},
 					"targetLost": {
 						SchemaProps: spec.SchemaProps{
 							Description: "TargetLost is set once a live attempt saw its target's host or pool Lost. Its rollback then releases the target's grants without waiting for the dead pool, once the source's outcome is known not to be a success: a target that never received the Machine was never promoted.",

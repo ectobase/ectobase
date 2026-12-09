@@ -537,43 +537,37 @@ func TestPendingDrains(t *testing.T) {
 }
 
 // TestHandOffOutcome pins what a rollback after the hand-off knows of the
-// source's outcome for the endpoint it handed off: Succeeded rolls the
-// attempt forward; Failed, Cancelled, a source gone, or no migration to the
-// endpoint once it was withdrawn and the outcome timeout passed let the
-// target go; anything else keeps it.
+// source's outcome for the endpoint it handed off: only a definitive answer
+// counts. Succeeded rolls the attempt forward; Failed or Cancelled (the
+// poollet's not-started answer among them) lets the target go; silence,
+// a running migration, a source gone or an earlier attempt's report keep it,
+// however long they last.
 func TestHandOffOutcome(t *testing.T) {
-	since := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	const timeout = time.Minute
-	source := func(spec string, report *runtimev1alpha1.InstanceMigrationStatus) *runtimev1alpha1.MachineInstance {
+	source := func(report *runtimev1alpha1.InstanceMigrationStatus) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{}
-		if spec != "" {
-			inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: spec}
-		}
+		inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://t", Withdrawn: true}
 		inst.Status.Migration = report
 		return inst
 	}
-	report := func(endpoint string, phase runtimev1alpha1.InstanceMigrationPhase) *runtimev1alpha1.InstanceMigrationStatus {
-		return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: phase}
+	report := func(endpoint string, phase runtimev1alpha1.InstanceMigrationPhase, msg string) *runtimev1alpha1.InstanceMigrationStatus {
+		return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: phase, Message: msg}
 	}
 	for _, tt := range []struct {
 		name   string
 		source *runtimev1alpha1.MachineInstance
-		after  time.Duration
 		want   Outcome
 	}{
-		{"succeeded", source("", report("fake://t", runtimev1alpha1.InstanceMigrationSucceeded)), 0, OutcomeSucceeded},
-		{"succeeded, not withdrawn yet", source("fake://t", report("fake://t", runtimev1alpha1.InstanceMigrationSucceeded)), 0, OutcomeSucceeded},
-		{"failed", source("", report("fake://t", runtimev1alpha1.InstanceMigrationFailed)), 0, OutcomeNone},
-		{"cancelled", source("", report("fake://t", runtimev1alpha1.InstanceMigrationCancelled)), 0, OutcomeNone},
-		{"running", source("", report("fake://t", runtimev1alpha1.InstanceMigrationRunning)), 2 * timeout, OutcomeUnknown},
-		{"the source gone", nil, 0, OutcomeNone},
-		{"no report, within the timeout", source("", nil), timeout - time.Second, OutcomeUnknown},
-		{"no report, past the timeout", source("", nil), timeout, OutcomeNone},
-		{"an earlier attempt's success, past the timeout", source("", report("fake://old", runtimev1alpha1.InstanceMigrationSucceeded)), timeout, OutcomeNone},
-		{"not withdrawn yet, past the timeout", source("fake://t", nil), 2 * timeout, OutcomeUnknown},
+		{"succeeded", source(report("fake://t", runtimev1alpha1.InstanceMigrationSucceeded, "")), OutcomeSucceeded},
+		{"failed", source(report("fake://t", runtimev1alpha1.InstanceMigrationFailed, "boom")), OutcomeNone},
+		{"cancelled", source(report("fake://t", runtimev1alpha1.InstanceMigrationCancelled, "cancelled by CancelMigration")), OutcomeNone},
+		{"not started", source(report("fake://t", runtimev1alpha1.InstanceMigrationCancelled, runtimev1alpha1.NotStartedMessage)), OutcomeNone},
+		{"running", source(report("fake://t", runtimev1alpha1.InstanceMigrationRunning, "")), OutcomeUnknown},
+		{"no report", source(nil), OutcomeUnknown},
+		{"an earlier attempt's failure", source(report("fake://old", runtimev1alpha1.InstanceMigrationFailed, "")), OutcomeUnknown},
+		{"the source gone", nil, OutcomeUnknown},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := HandOffOutcome("fake://t", tt.source, since, since.Add(tt.after), timeout); got != tt.want {
+			if got := HandOffOutcome("fake://t", tt.source); got != tt.want {
 				t.Errorf("HandOffOutcome = %v, want %v", got, tt.want)
 			}
 		})

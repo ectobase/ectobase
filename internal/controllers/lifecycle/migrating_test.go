@@ -234,6 +234,8 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		expectMigration(m, computev1alpha1.ReasonMigrating, "")
 
 		annotateMigrate(m, "", nil)
+		expectMigration(m, computev1alpha1.ReasonRollingBack, "waiting for the source")
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationCancelled))
 		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
 		Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
 		Expect(st.LastAttemptEpoch).To(Equal(int64(2)))
@@ -303,6 +305,8 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		prepared("web.e2", "fake://web.e2", runtimev1alpha1.InstanceStatePending)
 		expectMigration(m, computev1alpha1.ReasonMigrating, "")
 
+		expectMigration(m, computev1alpha1.ReasonRollingBack, "did not finish within 12s")
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationCancelled))
 		Eventually(func(g Gomega) {
 			c, st := migrationOf(g, m)
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRolledBack))

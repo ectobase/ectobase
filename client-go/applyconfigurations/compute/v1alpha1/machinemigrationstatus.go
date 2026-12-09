@@ -37,8 +37,6 @@ type MachineMigrationStatusApplyConfiguration struct {
 	// have succeeded, so the target is kept. It is cleared once the source
 	// reports the migration to it Failed or Cancelled, or shows none.
 	HandedOff *string `json:"handedOff,omitempty"`
-	// RollbackTime is when the attempt began rolling back.
-	RollbackTime *v1.Time `json:"rollbackTime,omitempty"`
 	// TargetLost is set once a live attempt saw its target's host or pool
 	// Lost. Its rollback then releases the target's grants without waiting
 	// for the dead pool, once the source's outcome is known not to be a
@@ -142,14 +140,6 @@ func (b *MachineMigrationStatusApplyConfiguration) WithMessage(value string) *Ma
 // If called multiple times, the HandedOff field is set to the value of the last call.
 func (b *MachineMigrationStatusApplyConfiguration) WithHandedOff(value string) *MachineMigrationStatusApplyConfiguration {
 	b.HandedOff = &value
-	return b
-}
-
-// WithRollbackTime sets the RollbackTime field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the RollbackTime field is set to the value of the last call.
-func (b *MachineMigrationStatusApplyConfiguration) WithRollbackTime(value v1.Time) *MachineMigrationStatusApplyConfiguration {
-	b.RollbackTime = &value
 	return b
 }
 

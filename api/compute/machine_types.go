@@ -152,8 +152,6 @@ type MachineMigrationStatus struct {
 	// have succeeded, so the target is kept. It is cleared once the source
 	// reports the migration to it Failed or Cancelled, or shows none.
 	HandedOff string
-	// RollbackTime is when the attempt began rolling back.
-	RollbackTime *metav1.Time
 	// TargetLost is set once a live attempt saw its target's host or pool
 	// Lost. Its rollback then releases the target's grants without waiting
 	// for the dead pool, once the source's outcome is known not to be a

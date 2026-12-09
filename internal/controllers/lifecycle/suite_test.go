@@ -56,9 +56,6 @@ const (
 	migrationTimeout = 12 * time.Second
 	stopTimeout      = 5 * time.Second
 	retryDelay       = 3 * time.Second
-	// outcomeTimeout is how long a rollback after the hand-off waits for the
-	// source to report a migration to the endpoint it withdrew.
-	outcomeTimeout = 4 * time.Second
 )
 
 var (
@@ -122,7 +119,6 @@ var _ = BeforeSuite(func() {
 		MigrationTimeout:   migrationTimeout,
 		OfflineStopTimeout: stopTimeout,
 		RetryDelay:         retryDelay,
-		OutcomeTimeout:     outcomeTimeout,
 		DrainConcurrency:   1,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&lifecycle.PoolReconciler{

@@ -78,10 +78,6 @@ const (
 	liveTimeout        = 90 * time.Second
 	offlineStopTimeout = 10 * time.Second
 	retryDelay         = 3 * time.Second
-	// outcomeTimeout is how long a rollback after the hand-off waits for the
-	// source to report a migration to the endpoint it withdrew: a poollet
-	// resync and a broker reflection, with room to spare.
-	outcomeTimeout = 10 * time.Second
 )
 
 // fakeHost is one fake ERI host and the poollet that runs it.
@@ -142,7 +138,6 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		MigrationTimeout:   liveTimeout,
 		OfflineStopTimeout: offlineStopTimeout,
 		RetryDelay:         retryDelay,
-		OutcomeTimeout:     outcomeTimeout,
 		DrainConcurrency:   1,
 	}).SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&lifecycle.PoolReconciler{

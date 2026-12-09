@@ -353,7 +353,7 @@ func TestValidateMachineMigrationStatus(t *testing.T) {
 		},
 		{
 			name: "rolling back, waiting for the source's outcome", epoch: 2,
-			st: with(attempt(MigrationPhaseRollingBack, 3), func(s *MachineMigrationStatus) { s.HandedOff, s.RollbackTime = "fake://web.e3", &now }),
+			st: with(attempt(MigrationPhaseRollingBack, 3), func(s *MachineMigrationStatus) { s.HandedOff = "fake://web.e3" }),
 		},
 		{
 			name: "an offline attempt handed off", epoch: 2,
@@ -365,10 +365,6 @@ func TestValidateMachineMigrationStatus(t *testing.T) {
 		{
 			name: "ended, handed off", epoch: 3, st: &MachineMigrationStatus{LastAttemptEpoch: 4, HandedOff: "fake://web.e4"},
 			wantErr: "status.migration.handedOff: Invalid value",
-		},
-		{
-			name: "ended, rolling back since", epoch: 3, st: &MachineMigrationStatus{LastAttemptEpoch: 4, RollbackTime: &now},
-			wantErr: "status.migration.rollbackTime: Invalid value",
 		},
 		{
 			name: "rolling back from a lost target", epoch: 2,

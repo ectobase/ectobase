@@ -173,9 +173,6 @@ func migrationApply(st *computev1alpha1.MachineMigrationStatus) *computeac.Machi
 	if st.HandedOff != "" {
 		a.WithHandedOff(st.HandedOff)
 	}
-	if st.RollbackTime != nil {
-		a.WithRollbackTime(*st.RollbackTime)
-	}
 	if st.TargetLost {
 		a.WithTargetLost(true)
 	}

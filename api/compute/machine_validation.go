@@ -180,9 +180,6 @@ func validateMigrationStatus(m *Machine) field.ErrorList {
 		if st.HandedOff != "" {
 			errs = append(errs, field.Invalid(p.Child("handedOff"), st.HandedOff, "must be empty while no migration is in progress"))
 		}
-		if st.RollbackTime != nil {
-			errs = append(errs, field.Invalid(p.Child("rollbackTime"), st.RollbackTime, "must be unset while no migration is in progress"))
-		}
 		if st.TargetLost {
 			errs = append(errs, field.Invalid(p.Child("targetLost"), st.TargetLost, "must be unset while no migration is in progress"))
 		}

@@ -481,8 +481,8 @@ const (
 	// OutcomeSucceeded: the source handed the Machine over; the attempt rolls
 	// forward, whatever its rollback cause.
 	OutcomeSucceeded
-	// OutcomeNone: the source reports the migration Failed or Cancelled, or
-	// none; the target never ran the Machine, and goes.
+	// OutcomeNone: the source reports the migration Failed or Cancelled (or
+	// not started); the target never ran the Machine, and goes.
 	OutcomeNone
 )
 
@@ -497,21 +497,19 @@ func (o Outcome) String() string {
 	}
 }
 
-// HandOffOutcome returns what a rollback that began at since knows, at now,
-// of the source's outcome for the endpoint handedOff, the source being source
-// (nil once it is gone; migration spec §3.8):
+// HandOffOutcome returns what a rollback after the hand-off knows of the
+// source's answer for the endpoint handedOff, the source being source (nil
+// once it is gone; migration spec §3.8). Only a definitive answer counts:
 //   - the source reports the migration to handedOff Succeeded: Succeeded
-//   - it reports it Failed or Cancelled, or the source is gone: None
-//   - it reports it Running: Unknown; its poollet cancels it, as the endpoint
-//     is withdrawn, and the report becomes Cancelled, or Succeeded if the
-//     transfer won the race
-//   - it reports no migration to handedOff: Unknown while the source still
-//     shows the endpoint, or for timeout after since; None afterwards. The
-//     source may never have been handed the endpoint, or never have called
-//     Migrate before it was withdrawn, and then reports nothing.
-func HandOffOutcome(handedOff string, source *runtimev1alpha1.MachineInstance, since, now time.Time, timeout time.Duration) Outcome {
+//   - it reports it Failed or Cancelled: None. Its poollet reports Cancelled
+//     with NotStartedMessage when its machine has no migration to the
+//     endpoint, once it has seen the endpoint withdrawn
+//   - anything else is Unknown: a Running migration, which its poollet
+//     cancels, no report for the endpoint yet, however long, or a source gone,
+//     whose report could have told
+func HandOffOutcome(handedOff string, source *runtimev1alpha1.MachineInstance) Outcome {
 	if source == nil {
-		return OutcomeNone
+		return OutcomeUnknown
 	}
 	if r := source.Status.Migration; r != nil && r.TargetEndpoint == handedOff {
 		switch r.Phase {
@@ -522,11 +520,5 @@ func HandOffOutcome(handedOff string, source *runtimev1alpha1.MachineInstance, s
 		}
 		return OutcomeUnknown
 	}
-	if source.Spec.Migration != nil && source.Spec.Migration.TargetEndpoint == handedOff {
-		return OutcomeUnknown
-	}
-	if now.Before(since.Add(timeout)) {
-		return OutcomeUnknown
-	}
-	return OutcomeNone
+	return OutcomeUnknown
 }

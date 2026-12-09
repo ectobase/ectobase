@@ -4,16 +4,20 @@
 package lifecycle_test
 
 import (
+	"context"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/broker"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -22,6 +26,11 @@ import (
 // A rollback after the hand-off keeps the target until the source reports
 // its outcome for the endpoint it was handed (migration spec §3.8): the
 // transfer may have succeeded, and the source then never runs again.
+// answerWait is how long a spec watches a rollback wait for the source's
+// answer: twice the outcome timeout the controller once had, after which it
+// deleted the target on silence.
+const answerWait = 8 * time.Second
+
 var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 	// handedOff starts a live attempt of m from epoch 1 and hands the target's
 	// endpoint to the source, so the attempt is Migrating.
@@ -74,10 +83,10 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		src := &runtimev1alpha1.MachineInstance{}
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, key("web.e1"), src)).To(Succeed())
-			g.Expect(src.Spec.Migration == nil || src.Spec.Migration.TargetEndpoint == "").To(BeTrue(), "the endpoint is withdrawn")
+			g.Expect(src.Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://web.e2", Withdrawn: true}),
+				"the endpoint is withdrawn, and still named for the source to answer for")
 		}).Should(Succeed())
-		Consistently(targetKept).WithTimeout(outcomeTimeout+2*time.Second).Should(Succeed(),
-			"a transfer still Running keeps the target past the outcome timeout")
+		Consistently(targetKept).WithTimeout(answerWait).Should(Succeed(), "a transfer still Running keeps the target")
 
 		By("the source's transfer winning the race with its cancel")
 		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationSucceeded))
@@ -139,14 +148,82 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		Expect(epochOf(Default, m)).To(Equal(int64(1)))
 	})
 
-	It("deletes the target once the source shows no migration to the endpoint for the outcome timeout", func() {
+	It("keeps the target while the source gives no answer, however long, and rolls forward on a late Succeeded", func() {
 		m := newMachine("small")
 		handedOff(m, nil)
 		annotateMigrate(m, "", nil)
-		expectMigration(m, computev1alpha1.ReasonRollingBack, "")
-		Consistently(targetKept).WithTimeout(outcomeTimeout - time.Second).Should(Succeed())
+
+		By("no broker reflecting anything of the source: silence is no answer")
+		Consistently(func(g Gomega) {
+			targetKept(g)
+			c, st := migrationOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRollingBack))
+			g.Expect(c.Message).To(ContainSubstring("waiting for the source to report its migration to fake://web.e2"))
+			g.Expect(st.HandedOff).To(Equal("fake://web.e2"))
+		}).WithTimeout(answerWait).Should(Succeed())
+
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationSucceeded))
+		rolledForward(m)
+	})
+
+	It("deletes the target on the source's answer that it never started a migration to the endpoint", func() {
+		m := newMachine("small")
+		handedOff(m, nil)
+		annotateMigrate(m, "", nil)
+		expectMigration(m, computev1alpha1.ReasonRollingBack, "waiting for the source")
+		Consistently(targetKept).WithTimeout(2 * time.Second).Should(Succeed())
+
+		reflectOnto("web.e1", reflection{host: "host-1", state: runtimev1alpha1.InstanceStateRunning, live: true, group: "g1",
+			migration: &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://web.e2",
+				Phase: runtimev1alpha1.InstanceMigrationCancelled, Message: runtimev1alpha1.NotStartedMessage}})
 		expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
 		Expect(k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound))
+		src := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), src)).To(Succeed())
+		Expect(src.Spec.Migration).To(BeNil(), "the hand-off is cleared once answered")
+	})
+
+	It("ends a rollback waiting for the source's answer once the source's pool is Lost, and recovers the Machine", func() {
+		pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: ns.Name}}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		renewer := &broker.PoolLeaseRenewer{
+			Central: k8sClient, Pools: sets.New(pool.Name), Namespace: runtimev1alpha1.DefaultPoolLeaseNamespace, Duration: 2 * time.Second,
+		}
+		rctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(done)
+			Expect(renewer.Start(rctx)).To(Succeed())
+		}()
+		stopped := false
+		DeferCleanup(func() {
+			if !stopped {
+				stop()
+				<-done
+			}
+		})
+		m := newMachine("small")
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+		place := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).
+			WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool.Name)))
+		Expect(k8sClient.Apply(ctx, place, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+		handedOff(m, nil)
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationRunning))
+		annotateMigrate(m, "", nil)
+		expectMigration(m, computev1alpha1.ReasonRollingBack, "waiting for the source")
+
+		By("the source's pool going Lost: its broker renews nothing any more, and the source can never answer")
+		stop()
+		<-done
+		stopped = true
+		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
+		Expect(st.LastAttemptEpoch).To(Equal(int64(2)))
+		Eventually(func(g Gomega) {
+			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonPoolLost))
+			g.Expect(epochOf(g, m)).To(Equal(int64(3)), "recovery skips the epoch the attempt burned")
+		}).Should(Succeed())
 	})
 
 	It("ends a rollback waiting for the source's outcome once the source epoch needs recovery, and recovers past the burned epoch", func() {

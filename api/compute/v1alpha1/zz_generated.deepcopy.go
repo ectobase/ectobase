@@ -266,10 +266,6 @@ func (in *MachineMigrationStatus) DeepCopyInto(out *MachineMigrationStatus) {
 		in, out := &in.StartTime, &out.StartTime
 		*out = (*in).DeepCopy()
 	}
-	if in.RollbackTime != nil {
-		in, out := &in.RollbackTime, &out.RollbackTime
-		*out = (*in).DeepCopy()
-	}
 	if in.EndTime != nil {
 		in, out := &in.EndTime, &out.EndTime
 		*out = (*in).DeepCopy()

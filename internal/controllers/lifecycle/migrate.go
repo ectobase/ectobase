@@ -42,10 +42,6 @@ const (
 	// DefaultMigrationRetryDelay is how long a rolled-back attempt waits
 	// before the next while its trigger persists.
 	DefaultMigrationRetryDelay = 30 * time.Second
-	// DefaultMigrationOutcomeTimeout is how long a rollback after the
-	// hand-off waits for the source to report a migration to the endpoint it
-	// withdrew, unless configured otherwise.
-	DefaultMigrationOutcomeTimeout = time.Minute
 
 	// queuedRetry is how soon a Machine queued behind its host's drain
 	// concurrency is looked at again: nothing else enqueues it when a slot
@@ -228,7 +224,7 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 // counts.
 func (r *Reconciler) switchOver(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, error) {
 	next := *m.Status.Migration
-	next.Phase, next.Message, next.RollbackTime = computev1alpha1.MigrationPhaseSwitchingOver, "", nil
+	next.Phase, next.Message = computev1alpha1.MigrationPhaseSwitchingOver, ""
 	if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
 		return res, err
 	}
@@ -356,13 +352,12 @@ func (r *Reconciler) switchedOver(ctx context.Context, m *computev1alpha1.Machin
 	return r.setMigration(ctx, m, st, ptr.To(MigrationProgress(st)))
 }
 
-// startRollback moves m's attempt to RollingBack for cause at now, counting
+// startRollback moves m's attempt to RollingBack for cause, counting
 // it (liveAttempts, targetTimedOut) and recording a lost target in the same
 // write, then goes on with the rollback (see finishRollback).
 func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason, cause Cause) (ctrl.Result, error) {
 	next := *m.Status.Migration
 	next.Phase, next.Message = computev1alpha1.MigrationPhaseRollingBack, cause.Message
-	next.RollbackTime = ptr.To(metav1.NewTime(r.now()).Rfc3339Copy())
 	if cause.MigrateFailed {
 		next.LiveAttempts++
 	}
@@ -404,7 +399,7 @@ func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Mach
 		return r.awaitOutcome(ctx, m, source, trigger)
 	}
 	if source != nil {
-		if err := r.withdraw(ctx, source, false); err != nil {
+		if err := r.withdraw(ctx, source, ""); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -428,22 +423,26 @@ func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Mach
 }
 
 // awaitOutcome drives a live rollback after the hand-off, while the source's
-// outcome for the endpoint it was handed (status.migration.handedOff) is not
+// answer for the endpoint it was handed (status.migration.handedOff) is not
 // known: the target is kept meanwhile (instance.KeptTarget). It withdraws the
-// endpoint, its poollet cancelling a migration to it still running, and
+// endpoint, still naming it (spec.migration.withdrawn), so the source's
+// poollet cancels a migration to it that runs and answers for it, and it
 // records a target it sees Lost while the target can still be read. Then, by
 // HandOffOutcome:
 //   - Succeeded: the attempt rolls forward, whatever its cause. A source that
 //     handed the Machine over never runs again; the target is the only copy.
 //     A target whose host or pool is Lost is then recovered at the new epoch
 //     as any other
-//   - None: handedOff is cleared, so the target goes, and the rollback goes on
-//   - Unknown: it waits, unless a recovery trigger of the source epoch ends
-//     the attempt: the source cannot report any more, and recovery runs
+//   - None (Failed or Cancelled): handedOff is cleared, so the target goes,
+//     and the rollback goes on
+//   - Unknown: it waits, for as long as it takes. Neither silence nor time is
+//     an answer: a source that cannot answer is in trouble, and the recovery
+//     its lost host or pool triggers ends the wait (as does the recover
+//     annotation, should the source instance be gone)
 func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason) (ctrl.Result, error) {
 	st := m.Status.Migration
 	if source != nil {
-		if err := r.withdraw(ctx, source, true); err != nil {
+		if err := r.withdraw(ctx, source, st.HandedOff); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -459,13 +458,7 @@ func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machin
 		}
 		next.TargetLost = lost != ""
 	}
-	since := r.now()
-	if st.RollbackTime != nil {
-		since = st.RollbackTime.Time
-	} else if st.StartTime != nil {
-		since = st.StartTime.Time
-	}
-	switch HandOffOutcome(st.HandedOff, source, since, r.now(), r.outcomeTimeout()) {
+	switch HandOffOutcome(st.HandedOff, source) {
 	case OutcomeSucceeded:
 		return r.switchOver(ctx, m)
 	case OutcomeNone:
@@ -478,11 +471,12 @@ func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machin
 	if trigger != "" {
 		return r.endMigration(ctx, m, MigrationRolledBack(st.Message))
 	}
-	if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
-		return res, err
+	c := MigrationProgress(&next)
+	if source == nil {
+		c.Message += "; the source instance is gone, and only its report could tell whether the Machine was handed over: recover the Machine to move on"
 	}
-	// The source's report enqueues m; the timeout may pass first.
-	return ctrl.Result{RequeueAfter: max(since.Add(r.outcomeTimeout()).Sub(r.now()), staleRetry)}, nil
+	// The source's report, and a trigger, enqueue m.
+	return r.setMigration(ctx, m, &next, &c)
 }
 
 // releaseLostTarget drops the broker's hold on the grants of m's target
@@ -688,16 +682,23 @@ func (r *Reconciler) handOff(ctx context.Context, source *runtimev1alpha1.Machin
 	return nil
 }
 
-// withdraw takes the target's endpoint back from the source: an apply of
-// nothing under MigrationFieldManager, which removes the field the manager
-// owned. It applies when the source shows an endpoint, or always with sure:
-// the cache may not show the hand-off yet, and a rollback after it must not
-// leave the source an endpoint while it waits for the source's outcome.
-func (r *Reconciler) withdraw(ctx context.Context, source *runtimev1alpha1.MachineInstance, sure bool) error {
-	if !sure && (source.Spec.Migration == nil || source.Spec.Migration.TargetEndpoint == "") {
+// withdraw takes the target's endpoint back from the source, under
+// MigrationFieldManager, guarded by its UID. With handedOff, the endpoint the
+// source was handed, it applies spec.migration{targetEndpoint: handedOff,
+// withdrawn: true}: the source must not start a migration to it, cancels one
+// that runs, and answers for it (migration spec §3.8). It applies on every
+// pass, since the cache may not show the hand-off; an unchanged apply is a
+// no-op. Without one (no hand-off, or its answer is known), it clears what
+// the source shows by an apply of nothing, which removes the fields the
+// manager owned.
+func (r *Reconciler) withdraw(ctx context.Context, source *runtimev1alpha1.MachineInstance, handedOff string) error {
+	spec := runtimeac.MachineInstanceSpec()
+	if handedOff != "" {
+		spec.WithMigration(runtimeac.InstanceMigration().WithTargetEndpoint(handedOff).WithWithdrawn(true))
+	} else if source.Spec.Migration == nil || (source.Spec.Migration.TargetEndpoint == "" && !source.Spec.Migration.Withdrawn) {
 		return nil
 	}
-	obj := runtimeac.MachineInstance(source.Name, source.Namespace).WithUID(source.UID).WithSpec(runtimeac.MachineInstanceSpec())
+	obj := runtimeac.MachineInstance(source.Name, source.Namespace).WithUID(source.UID).WithSpec(spec)
 	if err := r.Apply(ctx, obj, client.FieldOwner(MigrationFieldManager), client.ForceOwnership); err != nil && !applyutil.IsGone(err) {
 		return fmt.Errorf("taking the target's endpoint back from %s: %w", source.Name, err)
 	}
@@ -782,10 +783,6 @@ func (r *Reconciler) offlineStopTimeout() time.Duration {
 
 func (r *Reconciler) retryDelay() time.Duration {
 	return cmpOr(r.RetryDelay, DefaultMigrationRetryDelay)
-}
-
-func (r *Reconciler) outcomeTimeout() time.Duration {
-	return cmpOr(r.OutcomeTimeout, DefaultMigrationOutcomeTimeout)
 }
 
 func (r *Reconciler) drainConcurrency() int {
