@@ -31,3 +31,8 @@ const (
 	// VolumePhaseFailed: the backend rejected the volume. It stays on its pool.
 	VolumePhaseFailed VolumePhase = "Failed"
 )
+
+// VolumePoolCapabilityOCIDisk is the VolumePool capability of a pool whose
+// backend imports Volumes from OCI disk artifacts: a Volume with a source
+// needs it.
+const VolumePoolCapabilityOCIDisk = "oci-disk"

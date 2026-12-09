@@ -121,6 +121,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		// Group=storage.ectobase.dev, Version=v1alpha1
 	case storagev1alpha1.SchemeGroupVersion.WithKind("LocalObjectReference"):
 		return &applyconfigurationsstoragev1alpha1.LocalObjectReferenceApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("OCIImageSource"):
+		return &applyconfigurationsstoragev1alpha1.OCIImageSourceApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("Volume"):
 		return &applyconfigurationsstoragev1alpha1.VolumeApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumeClass"):
@@ -135,6 +137,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsstoragev1alpha1.VolumePoolClassStatusApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumePoolStatus"):
 		return &applyconfigurationsstoragev1alpha1.VolumePoolStatusApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumeSource"):
+		return &applyconfigurationsstoragev1alpha1.VolumeSourceApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumeSpec"):
 		return &applyconfigurationsstoragev1alpha1.VolumeSpecApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumeStatus"):

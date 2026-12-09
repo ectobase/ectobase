@@ -25,6 +25,11 @@ type VolumeSpecApplyConfiguration struct {
 	VolumePoolSelector *v1.LabelSelectorApplyConfiguration `json:"volumePoolSelector,omitempty"`
 	// AccessMode is SingleWriter, the only mode, when empty. Immutable.
 	AccessMode *storagev1alpha1.AccessMode `json:"accessMode,omitempty"`
+	// Source populates the volume when it is created: its content is
+	// imported from an OCI disk artifact. Immutable: it can be neither
+	// added, changed nor removed once the Volume exists. While the import
+	// runs, the Volume is Provisioning with Ready=False/Importing.
+	Source *VolumeSourceApplyConfiguration `json:"source,omitempty"`
 }
 
 // VolumeSpecApplyConfiguration constructs a declarative configuration of the VolumeSpec type for use with
@@ -62,5 +67,13 @@ func (b *VolumeSpecApplyConfiguration) WithVolumePoolSelector(value *v1.LabelSel
 // If called multiple times, the AccessMode field is set to the value of the last call.
 func (b *VolumeSpecApplyConfiguration) WithAccessMode(value storagev1alpha1.AccessMode) *VolumeSpecApplyConfiguration {
 	b.AccessMode = &value
+	return b
+}
+
+// WithSource sets the Source field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Source field is set to the value of the last call.
+func (b *VolumeSpecApplyConfiguration) WithSource(value *VolumeSourceApplyConfiguration) *VolumeSpecApplyConfiguration {
+	b.Source = value
 	return b
 }

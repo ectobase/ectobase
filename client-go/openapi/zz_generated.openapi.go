@@ -79,6 +79,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.VolumeAttachmentSpec{}.OpenAPIModelName():    schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentSpec(ref),
 		runtimev1alpha1.VolumeAttachmentStatus{}.OpenAPIModelName():  schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref),
 		storagev1alpha1.LocalObjectReference{}.OpenAPIModelName():    schema_ectobase_api_storage_v1alpha1_LocalObjectReference(ref),
+		storagev1alpha1.OCIImageSource{}.OpenAPIModelName():          schema_ectobase_api_storage_v1alpha1_OCIImageSource(ref),
 		storagev1alpha1.Volume{}.OpenAPIModelName():                  schema_ectobase_api_storage_v1alpha1_Volume(ref),
 		storagev1alpha1.VolumeClass{}.OpenAPIModelName():             schema_ectobase_api_storage_v1alpha1_VolumeClass(ref),
 		storagev1alpha1.VolumeClassList{}.OpenAPIModelName():         schema_ectobase_api_storage_v1alpha1_VolumeClassList(ref),
@@ -90,6 +91,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		storagev1alpha1.VolumePoolList{}.OpenAPIModelName():          schema_ectobase_api_storage_v1alpha1_VolumePoolList(ref),
 		storagev1alpha1.VolumePoolSpec{}.OpenAPIModelName():          schema_ectobase_api_storage_v1alpha1_VolumePoolSpec(ref),
 		storagev1alpha1.VolumePoolStatus{}.OpenAPIModelName():        schema_ectobase_api_storage_v1alpha1_VolumePoolStatus(ref),
+		storagev1alpha1.VolumeSource{}.OpenAPIModelName():            schema_ectobase_api_storage_v1alpha1_VolumeSource(ref),
 		storagev1alpha1.VolumeSpec{}.OpenAPIModelName():              schema_ectobase_api_storage_v1alpha1_VolumeSpec(ref),
 		storagev1alpha1.VolumeStatus{}.OpenAPIModelName():            schema_ectobase_api_storage_v1alpha1_VolumeStatus(ref),
 		v1.AWSElasticBlockStoreVolumeSource{}.OpenAPIModelName():     schema_k8sio_api_core_v1_AWSElasticBlockStoreVolumeSource(ref),
@@ -2944,6 +2946,36 @@ func schema_ectobase_api_storage_v1alpha1_LocalObjectReference(ref common.Refere
 	}
 }
 
+func schema_ectobase_api_storage_v1alpha1_OCIImageSource(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "OCIImageSource names an OCI disk artifact and how to pull it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"reference": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Reference is the artifact's OCI reference, with a tag, a digest or both, e.g. registry.example.com/disks/ubuntu:24.04. A short name is on docker.io, as Docker normalizes it.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"pullSecretRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PullSecretRef names a kubernetes.io/dockerconfigjson Secret in the Volume's namespace holding the registry's credentials. Without one, or without an entry for the reference's registry in it, the artifact is pulled anonymously.",
+							Ref:         ref(storagev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"reference"},
+			},
+		},
+		Dependencies: []string{
+			storagev1alpha1.LocalObjectReference{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_storage_v1alpha1_Volume(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3381,6 +3413,25 @@ func schema_ectobase_api_storage_v1alpha1_VolumePoolStatus(ref common.ReferenceC
 							Ref:         ref(metav1.LabelSelector{}.OpenAPIModelName()),
 						},
 					},
+					"capabilities": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Capabilities are what the pool's backend does beyond provisioning, as its VolumeRuntime advertises it: oci-disk (VolumePoolCapabilityOCIDisk) when it imports Volumes from OCI disk artifacts. The volume scheduler places a Volume only on a pool with every capability it needs.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -3406,6 +3457,27 @@ func schema_ectobase_api_storage_v1alpha1_VolumePoolStatus(ref common.ReferenceC
 		},
 		Dependencies: []string{
 			storagev1alpha1.VolumePoolCapacity{}.OpenAPIModelName(), storagev1alpha1.VolumePoolClassStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_storage_v1alpha1_VolumeSource(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "VolumeSource populates a Volume when it is created. Image is its only kind.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"image": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Image imports an OCI disk artifact (docs/oci-disk-artifact.md in the core repo). Only a VolumePool with the oci-disk capability takes it.",
+							Ref:         ref(storagev1alpha1.OCIImageSource{}.OpenAPIModelName()),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			storagev1alpha1.OCIImageSource{}.OpenAPIModelName()},
 	}
 }
 
@@ -3442,12 +3514,18 @@ func schema_ectobase_api_storage_v1alpha1_VolumeSpec(ref common.ReferenceCallbac
 							Format:      "",
 						},
 					},
+					"source": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Source populates the volume when it is created: its content is imported from an OCI disk artifact. Immutable: it can be neither added, changed nor removed once the Volume exists. While the import runs, the Volume is Provisioning with Ready=False/Importing.",
+							Ref:         ref(storagev1alpha1.VolumeSource{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"volumeClassRef", "size"},
 			},
 		},
 		Dependencies: []string{
-			storagev1alpha1.LocalObjectReference{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+			storagev1alpha1.LocalObjectReference{}.OpenAPIModelName(), storagev1alpha1.VolumeSource{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
 	}
 }
 

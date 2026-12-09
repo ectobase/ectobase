@@ -31,4 +31,15 @@ const (
 	// ReasonEndpointsUnavailable: the pool's VolumeRuntime endpoint failed its
 	// probe or contract check.
 	ReasonEndpointsUnavailable = "EndpointsUnavailable"
+	// ReasonImporting: the volume is being populated from its source.
+	ReasonImporting = "Importing"
+	// ReasonSourceTooLarge: the source's disk is larger than the Volume. The
+	// Volume is Failed; delete it and create it again with a larger size.
+	ReasonSourceTooLarge = "SourceTooLarge"
+	// ReasonSourceInvalid: the Volume's pool does not import its source.
+	ReasonSourceInvalid = "SourceInvalid"
+	// ReasonSourcePullFailed: the source could not be pulled. With phase
+	// Failed, the backend gave up on the import; otherwise the pull Secret
+	// does not give the credentials, and the volumepoollet tries again.
+	ReasonSourcePullFailed = "SourcePullFailed"
 )

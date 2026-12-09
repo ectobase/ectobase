@@ -14,6 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	"github.com/ectobase/ectobase/pkg/ociref"
 )
 
 // ValidateName implements apiserver-kit's NameValidator: Volume names are
@@ -28,8 +30,8 @@ func (o *Volume) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and status
-// update). The class and the access mode are immutable, and the size may
-// only grow. Whether the class allows it to grow at all is the
+// update). The class, the access mode and the source are immutable, and the
+// size may only grow. Whether the class allows it to grow at all is the
 // volumepoollet's to enforce: validation cannot read the class.
 func (o *Volume) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
 	errs := validateVolume(o)
@@ -41,6 +43,7 @@ func (o *Volume) ValidateUpdate(_ context.Context, old runtime.Object) field.Err
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.VolumeClassRef, prev.Spec.VolumeClassRef, spec.Child("volumeClassRef"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(
 		EffectiveAccessMode(o.Spec.AccessMode), EffectiveAccessMode(prev.Spec.AccessMode), spec.Child("accessMode"))...)
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Source, prev.Spec.Source, spec.Child("source"))...)
 	if o.Spec.Size.Cmp(prev.Spec.Size) < 0 {
 		errs = append(errs, field.Invalid(spec.Child("size"), o.Spec.Size.String(),
 			fmt.Sprintf("may not shrink below %s", prev.Spec.Size.String())))
@@ -74,6 +77,9 @@ func validateVolume(v *Volume) field.ErrorList {
 	case "", AccessModeSingleWriter:
 	default:
 		errs = append(errs, field.NotSupported(spec.Child("accessMode"), v.Spec.AccessMode, []AccessMode{AccessModeSingleWriter}))
+	}
+	if src := v.Spec.Source; src != nil {
+		errs = append(errs, validateVolumeSource(src, spec.Child("source"))...)
 	}
 
 	if ref := v.Status.VolumePoolRef; ref != nil {
@@ -165,6 +171,17 @@ func validateVolumePool(p *VolumePool) field.ErrorList {
 	if sel := p.Status.ReachableFrom; sel != nil {
 		errs = append(errs, metav1validation.ValidateLabelSelector(sel, metav1validation.LabelSelectorValidationOptions{}, status.Child("reachableFrom"))...)
 	}
+	capabilities := sets.New[string]()
+	for i, c := range p.Status.Capabilities {
+		path := status.Child("capabilities").Index(i)
+		switch {
+		case c == "":
+			errs = append(errs, field.Required(path, ""))
+		case capabilities.Has(c):
+			errs = append(errs, field.Duplicate(path, c))
+		}
+		capabilities.Insert(c)
+	}
 	return errs
 }
 
@@ -173,6 +190,34 @@ func validateLabelName(name string, p *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	for _, msg := range validation.IsDNS1123Label(name) {
 		errs = append(errs, field.Invalid(p, name, msg))
+	}
+	return errs
+}
+
+// validateVolumeSource checks a Volume's source: an image whose reference
+// parses as an OCI reference with a tag or a digest, and whose pull Secret,
+// if named, has a Secret's name.
+func validateVolumeSource(src *VolumeSource, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	img := src.Image
+	if img == nil {
+		return append(errs, field.Required(p.Child("image"), "a source names an image"))
+	}
+	refPath := p.Child("image", "reference")
+	if img.Reference == "" {
+		errs = append(errs, field.Required(refPath, ""))
+	} else if _, err := ociref.Parse(img.Reference); err != nil {
+		errs = append(errs, field.Invalid(refPath, img.Reference, err.Error()))
+	}
+	if ps := img.PullSecretRef; ps != nil {
+		namePath := p.Child("image", "pullSecretRef", "name")
+		if ps.Name == "" {
+			errs = append(errs, field.Required(namePath, ""))
+		} else {
+			for _, msg := range validation.IsDNS1123Subdomain(ps.Name) {
+				errs = append(errs, field.Invalid(namePath, ps.Name, msg))
+			}
+		}
 	}
 	return errs
 }

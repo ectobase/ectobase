@@ -21,6 +21,12 @@ type VolumeSpec struct {
 	// AccessMode is SingleWriter, the only mode, when empty. Immutable.
 	// +optional
 	AccessMode AccessMode `json:"accessMode,omitempty"`
+	// Source populates the volume when it is created: its content is
+	// imported from an OCI disk artifact. Immutable: it can be neither
+	// added, changed nor removed once the Volume exists. While the import
+	// runs, the Volume is Provisioning with Ready=False/Importing.
+	// +optional
+	Source *VolumeSource `json:"source,omitempty"`
 }
 
 // VolumeStatus has three writers, on disjoint fields: the volume scheduler
@@ -69,4 +75,26 @@ type VolumeList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []Volume `json:"items"`
+}
+
+// VolumeSource populates a Volume when it is created. Image is its only kind.
+type VolumeSource struct {
+	// Image imports an OCI disk artifact (docs/oci-disk-artifact.md in the
+	// core repo). Only a VolumePool with the oci-disk capability takes it.
+	// +optional
+	Image *OCIImageSource `json:"image,omitempty"`
+}
+
+// OCIImageSource names an OCI disk artifact and how to pull it.
+type OCIImageSource struct {
+	// Reference is the artifact's OCI reference, with a tag, a digest or
+	// both, e.g. registry.example.com/disks/ubuntu:24.04. A short name is on
+	// docker.io, as Docker normalizes it.
+	Reference string `json:"reference"`
+	// PullSecretRef names a kubernetes.io/dockerconfigjson Secret in the
+	// Volume's namespace holding the registry's credentials. Without one,
+	// or without an entry for the reference's registry in it, the artifact
+	// is pulled anonymously.
+	// +optional
+	PullSecretRef *LocalObjectReference `json:"pullSecretRef,omitempty"`
 }

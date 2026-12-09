@@ -20,7 +20,10 @@ type VolumePoolStatus struct {
 	// ReachableFrom selects, over MachinePool labels, the pools from which
 	// the pool's volumes can be attached.
 	ReachableFrom *metav1.LabelSelector
-	Conditions    []metav1.Condition
+	// Capabilities are what the pool's backend does beyond provisioning:
+	// oci-disk when it imports Volumes from OCI disk artifacts.
+	Capabilities []string
+	Conditions   []metav1.Condition
 }
 
 // VolumePoolClassStatus is one class the pool serves.

@@ -22,7 +22,12 @@ type VolumePoolStatusApplyConfiguration struct {
 	// ReachableFrom selects, over MachinePool labels, the pools from which
 	// the pool's volumes can be attached.
 	ReachableFrom *v1.LabelSelectorApplyConfiguration `json:"reachableFrom,omitempty"`
-	Conditions    []v1.ConditionApplyConfiguration    `json:"conditions,omitempty"`
+	// Capabilities are what the pool's backend does beyond provisioning, as
+	// its VolumeRuntime advertises it: oci-disk (VolumePoolCapabilityOCIDisk)
+	// when it imports Volumes from OCI disk artifacts. The volume scheduler
+	// places a Volume only on a pool with every capability it needs.
+	Capabilities []string                         `json:"capabilities,omitempty"`
+	Conditions   []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // VolumePoolStatusApplyConfiguration constructs a declarative configuration of the VolumePoolStatus type for use with
@@ -57,6 +62,16 @@ func (b *VolumePoolStatusApplyConfiguration) WithCapacity(value *VolumePoolCapac
 // If called multiple times, the ReachableFrom field is set to the value of the last call.
 func (b *VolumePoolStatusApplyConfiguration) WithReachableFrom(value *v1.LabelSelectorApplyConfiguration) *VolumePoolStatusApplyConfiguration {
 	b.ReachableFrom = value
+	return b
+}
+
+// WithCapabilities adds the given value to the Capabilities field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Capabilities field.
+func (b *VolumePoolStatusApplyConfiguration) WithCapabilities(values ...string) *VolumePoolStatusApplyConfiguration {
+	for i := range values {
+		b.Capabilities = append(b.Capabilities, values[i])
+	}
 	return b
 }
 

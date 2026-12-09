@@ -19,6 +19,10 @@ type VolumeSpec struct {
 	VolumePoolSelector *metav1.LabelSelector
 	// AccessMode is SingleWriter, the only mode, when empty. Immutable.
 	AccessMode AccessMode
+	// Source populates the volume when it is created: its content is
+	// imported from an OCI disk artifact. Immutable: it can be neither
+	// added, changed nor removed once the Volume exists.
+	Source *VolumeSource
 }
 
 // VolumeStatus has three writers, on disjoint fields: the volume scheduler
@@ -59,4 +63,19 @@ type VolumeList struct {
 	metav1.ListMeta
 
 	Items []Volume
+}
+
+// VolumeSource populates a Volume when it is created. Image is its only kind.
+type VolumeSource struct {
+	// Image imports an OCI disk artifact (docs/oci-disk-artifact.md).
+	Image *OCIImageSource
+}
+
+// OCIImageSource names an OCI disk artifact and how to pull it.
+type OCIImageSource struct {
+	// Reference is the artifact's OCI reference, with a tag, a digest or both.
+	Reference string
+	// PullSecretRef names a kubernetes.io/dockerconfigjson Secret in the
+	// Volume's namespace holding the registry's credentials.
+	PullSecretRef *LocalObjectReference
 }

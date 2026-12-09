@@ -210,6 +210,17 @@ func TestValidateVolumePool(t *testing.T) {
 			},
 			wantErr: "status.reachableFrom.matchLabels: Invalid value",
 		},
+		{name: "a capability", mutate: func(p *VolumePool) { p.Status.Capabilities = []string{"oci-disk"} }},
+		{
+			name:    "a duplicate capability",
+			mutate:  func(p *VolumePool) { p.Status.Capabilities = []string{"oci-disk", "oci-disk"} },
+			wantErr: "status.capabilities[1]: Duplicate value",
+		},
+		{
+			name:    "an empty capability",
+			mutate:  func(p *VolumePool) { p.Status.Capabilities = []string{""} },
+			wantErr: "status.capabilities[0]: Required value",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -243,4 +254,51 @@ func TestValidateNames(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestValidateVolumeSource(t *testing.T) {
+	image := func(ref string) *VolumeSource { return &VolumeSource{Image: &OCIImageSource{Reference: ref}} }
+	withSecret := func(name string) *VolumeSource {
+		src := image("registry.example.com/disks/ubuntu:24.04")
+		src.Image.PullSecretRef = &LocalObjectReference{Name: name}
+		return src
+	}
+	tests := []struct {
+		name    string
+		source  *VolumeSource
+		wantErr string
+	}{
+		{name: "a tag", source: image("registry.example.com/disks/ubuntu:24.04")},
+		{name: "a digest", source: image("registry.example.com/disks/ubuntu@sha256:" + strings.Repeat("a", 64))},
+		{name: "a short name", source: image("ubuntu:24.04")},
+		{name: "a pull secret", source: withSecret("registry.example.com-creds")},
+		{name: "no image", source: &VolumeSource{}, wantErr: "spec.source.image: Required value"},
+		{name: "no reference", source: image(""), wantErr: "spec.source.image.reference: Required value"},
+		{name: "neither tag nor digest", source: image("registry.example.com/disks/ubuntu"), wantErr: "spec.source.image.reference: Invalid value"},
+		{name: "not a reference", source: image("registry.example.com/Disks/Ubuntu:1"), wantErr: "spec.source.image.reference: Invalid value"},
+		{name: "a secret name that is no subdomain", source: withSecret("Reg_Cred"), wantErr: "spec.source.image.pullSecretRef.name: Invalid value"},
+		{name: "a secret without a name", source: withSecret(""), wantErr: "spec.source.image.pullSecretRef.name: Required value"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := validVolume()
+			v.Spec.Source = tt.source
+			checkValidation(t, "create", v.Validate(context.Background()), tt.wantErr)
+			checkValidation(t, "update", v.ValidateUpdate(context.Background(), v.DeepCopy()), tt.wantErr)
+		})
+	}
+}
+
+func TestValidateVolumeSourceIsImmutable(t *testing.T) {
+	sourced := func(ref string) *Volume {
+		v := validVolume()
+		v.Spec.Source = &VolumeSource{Image: &OCIImageSource{Reference: ref}}
+		return v
+	}
+	old := sourced("registry.example.com/disks/ubuntu:24.04")
+	ctx := context.Background()
+	checkValidation(t, "unchanged", sourced("registry.example.com/disks/ubuntu:24.04").ValidateUpdate(ctx, old), "")
+	checkValidation(t, "changed", sourced("registry.example.com/disks/ubuntu:26.04").ValidateUpdate(ctx, old), "spec.source: Invalid value")
+	checkValidation(t, "removed", validVolume().ValidateUpdate(ctx, old), "spec.source: Invalid value")
+	checkValidation(t, "added", sourced("registry.example.com/disks/ubuntu:24.04").ValidateUpdate(ctx, validVolume()), "spec.source: Invalid value")
 }

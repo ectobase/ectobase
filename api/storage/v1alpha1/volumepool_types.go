@@ -26,6 +26,13 @@ type VolumePoolStatus struct {
 	// the pool's volumes can be attached.
 	// +optional
 	ReachableFrom *metav1.LabelSelector `json:"reachableFrom,omitempty"`
+	// Capabilities are what the pool's backend does beyond provisioning, as
+	// its VolumeRuntime advertises it: oci-disk (VolumePoolCapabilityOCIDisk)
+	// when it imports Volumes from OCI disk artifacts. The volume scheduler
+	// places a Volume only on a pool with every capability it needs.
+	// +optional
+	// +listType=set
+	Capabilities []string `json:"capabilities,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type

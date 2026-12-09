@@ -14,6 +14,11 @@ func (in LocalObjectReference) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in OCIImageSource) OpenAPIModelName() string {
+	return "dev.ectobase.storage.v1alpha1.OCIImageSource"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Volume) OpenAPIModelName() string {
 	return "dev.ectobase.storage.v1alpha1.Volume"
 }
@@ -66,6 +71,11 @@ func (in VolumePoolSpec) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in VolumePoolStatus) OpenAPIModelName() string {
 	return "dev.ectobase.storage.v1alpha1.VolumePoolStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in VolumeSource) OpenAPIModelName() string {
+	return "dev.ectobase.storage.v1alpha1.VolumeSource"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

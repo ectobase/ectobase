@@ -164,6 +164,56 @@ var _ = Describe("storage", func() {
 		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, dotted))).To(BeTrue(), "Volume names are DNS labels")
 	})
 
+	It("keeps a Volume's source, validates it, and never lets it change", func() {
+		vol := newVolume("imported")
+		vol.Spec.Source = &storagev1alpha1.VolumeSource{Image: &storagev1alpha1.OCIImageSource{
+			Reference:     "registry.example.com/disks/ubuntu:24.04",
+			PullSecretRef: &storagev1alpha1.LocalObjectReference{Name: "regcred"},
+		}}
+		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
+		got := &storagev1alpha1.Volume{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vol), got)).To(Succeed())
+		Expect(got.Spec.Source).NotTo(BeNil())
+		Expect(got.Spec.Source.Image.Reference).To(Equal("registry.example.com/disks/ubuntu:24.04"))
+		Expect(got.Spec.Source.Image.PullSecretRef.Name).To(Equal("regcred"))
+
+		changed := got.DeepCopy()
+		changed.Spec.Source.Image.Reference = "registry.example.com/disks/ubuntu:26.04"
+		err := k8sClient.Update(ctx, changed)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a changed source: expected Invalid, got %v", err)
+		dropped := got.DeepCopy()
+		dropped.Spec.Source = nil
+		err = k8sClient.Update(ctx, dropped)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a removed source: expected Invalid, got %v", err)
+
+		plain := newVolume("plain")
+		Expect(k8sClient.Create(ctx, plain)).To(Succeed())
+		plain.Spec.Source = got.Spec.Source.DeepCopy()
+		err = k8sClient.Update(ctx, plain)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "an added source: expected Invalid, got %v", err)
+
+		untagged := newVolume("untagged")
+		untagged.Spec.Source = &storagev1alpha1.VolumeSource{Image: &storagev1alpha1.OCIImageSource{Reference: "registry.example.com/disks/ubuntu"}}
+		err = k8sClient.Create(ctx, untagged)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a reference without a tag or digest: expected Invalid, got %v", err)
+	})
+
+	It("keeps a VolumePool's capabilities and rejects a duplicate", func() {
+		pool := &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{GenerateName: "vpool-"}}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, pool)
+
+		pool.Status.Capabilities = []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}
+		Expect(k8sClient.Status().Update(ctx, pool)).To(Succeed())
+		got := &storagev1alpha1.VolumePool{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), got)).To(Succeed())
+		Expect(got.Status.Capabilities).To(Equal([]string{"oci-disk"}))
+
+		got.Status.Capabilities = []string{"oci-disk", "oci-disk"}
+		err := k8sClient.Status().Update(ctx, got)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a duplicate capability: expected Invalid, got %v", err)
+	})
+
 	It("lets a VolumeAttachment carry conditions and tracks its generation", func() {
 		va := &runtimev1alpha1.VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.root"},
