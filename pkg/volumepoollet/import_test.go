@@ -119,6 +119,20 @@ var _ = Describe("sourced volumes", func() {
 		Expect(auth.GetPassword()).To(Equal("pw"))
 	})
 
+	It("finishes an import whose pull Secret is deleted while it runs", func() {
+		b := newBackend(func(f *fake.VolumeRuntime) { f.ImportDelay = 3 * time.Second })
+		ns := newNamespace()
+		newPullSecret(ns)
+		b.start()
+		vol := newSourcedVolume(ns, b, "regcred")
+
+		expectStatus(vol, storagev1alpha1.VolumePhaseProvisioning, storagev1alpha1.ReasonImporting)
+		Expect(central.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "regcred"}})).To(Succeed())
+		expectStatus(vol, storagev1alpha1.VolumePhaseAvailable, storagev1alpha1.ReasonReady)
+		Expect(b.volumes.Source(string(vol.UID)).GetOci().GetRegistryAuth().GetUsername()).To(Equal("alice"),
+			"the import started with the Secret's credentials")
+	})
+
 	It("reports a missing pull Secret, and imports once it exists", func() {
 		b := newBackend()
 		ns := newNamespace()

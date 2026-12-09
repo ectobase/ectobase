@@ -160,7 +160,11 @@ func (r *volumeReconciler) class(ctx context.Context, vol *storagev1alpha1.Volum
 // volume scheduler's placement: Ready=False/SourceInvalid, looked at again
 // every resync interval), and the credentials of its pull Secret, read
 // past the cache (Ready=False/SourcePullFailed while they cannot be read).
-// Neither calls the backend, and neither changes the phase.
+// Neither calls the backend, and neither changes the phase. Once the
+// backend accepted the import (see Accepted), a pull Secret that is missing
+// or unusable no longer blocks: the import is polled without credentials,
+// and the Secret's problem is added to Ready's message unless the volume is
+// READY (see PolledWithoutCredentials).
 //
 // Provisioning is written once, on entering the phase. A retry leaves Ready
 // as the last outcome set it: rewriting it on every pass would flip a
@@ -175,9 +179,13 @@ func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.V
 	if err != nil {
 		return r.fail(ctx, vol, err)
 	}
+	// secretErr is why an accepted import is polled without credentials.
+	var secretErr error
 	if vol.Spec.Source != nil {
 		auth, err := r.pullAuth(ctx, vol)
 		switch {
+		case errors.Is(err, errPullSecret) && Accepted(vol):
+			secretErr = err
 		case errors.Is(err, errPullSecret):
 			return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, CurrentPhase(vol), CurrentCapacity(vol), vol.Status.Handle,
 				notReady(storagev1alpha1.ReasonSourcePullFailed, err.Error()))
@@ -198,6 +206,9 @@ func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.V
 	}
 	info := created.GetVolume()
 	phase, ready := CreatedPhase(vol, info)
+	if secretErr != nil && phase != storagev1alpha1.VolumePhaseAvailable {
+		ready.Message = PolledWithoutCredentials(ready.Message, secretErr)
+	}
 	result := ctrl.Result{RequeueAfter: r.resync}
 	if phase == storagev1alpha1.VolumePhaseFailed {
 		// Held until the generation changes (see HeldVolume).

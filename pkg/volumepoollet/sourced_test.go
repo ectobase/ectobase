@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -155,4 +156,92 @@ func TestSourceTooLargeAtCreateFailsTheVolume(t *testing.T) {
 	if phase != storagev1alpha1.VolumePhaseFailed || reason != storagev1alpha1.ReasonSourceTooLarge {
 		t.Fatalf("status %s, %s; want Failed, SourceTooLarge", phase, reason)
 	}
+}
+
+// importingVolume is sourcedVolume once the backend accepted its import: its
+// finalizer set, Provisioning and Importing, with the backend's handle, and
+// the 10Gi it is created with as its capacity.
+func importingVolume() *storagev1alpha1.Volume {
+	vol := sourcedVolume()
+	vol.Finalizers = []string{storagev1alpha1.FinalizerVolumePoollet}
+	capacity := resource.MustParse("10Gi")
+	vol.Status.Phase, vol.Status.Handle, vol.Status.Capacity = storagev1alpha1.VolumePhaseProvisioning, "v-uid", &capacity
+	vol.Status.Conditions = []metav1.Condition{{
+		Type: storagev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: storagev1alpha1.ReasonImporting,
+		Message: "the volume is being imported from " + testReference, ObservedGeneration: 1,
+	}}
+	return vol
+}
+
+// startImport creates v-uid on h's backend, 10Gi, from testReference, with
+// alice's credentials, as the volumepoollet's first CreateVolume did.
+func (h *harness) startImport(t *testing.T) {
+	t.Helper()
+	create, err := CreateVolumeRequest(sourcedVolume(), standardClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	create.GetSource().GetOci().RegistryAuth = &volumeruntimev1alpha1.RegistryAuth{Username: "alice", Password: "pw"}
+	if _, err := h.backend.CreateVolume(t.Context(), create); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAcceptedImportIsPolledWithoutAnUnusablePullSecret(t *testing.T) {
+	opaque := pullSecret()
+	opaque.Type = corev1.SecretTypeOpaque
+	for name, objs := range map[string][]client.Object{
+		"missing":         nil,
+		"of another type": {opaque},
+	} {
+		t.Run("ready/"+name, func(t *testing.T) {
+			h := newHarness(t, append([]client.Object{importingVolume(), standardClass()}, objs...)...)
+			h.startImport(t)
+
+			if _, err := h.volumes.Reconcile(t.Context(), volumeKey); err != nil {
+				t.Fatal(err)
+			}
+			if n := h.calls.count(createMethod); n != 1 {
+				t.Fatalf("%d CreateVolume calls, want 1: the import is polled without credentials", n)
+			}
+			if auth := h.backend.Source("v-uid").GetOci().GetRegistryAuth(); auth.GetUsername() != "alice" {
+				t.Fatalf("the backend holds %v, want the first call's credentials: a poll carries none", auth)
+			}
+			phase, reason, message := h.lastVolumeStatus(t)
+			if phase != storagev1alpha1.VolumePhaseAvailable || reason != storagev1alpha1.ReasonReady {
+				t.Fatalf("status %s, %s %q; want Available: the backend needed no credentials", phase, reason, message)
+			}
+		})
+	}
+
+	t.Run("still importing", func(t *testing.T) {
+		h := newHarness(t, importingVolume(), standardClass())
+		h.backend.SetImportDelay(time.Hour)
+		h.startImport(t)
+
+		res, err := h.volumes.Reconcile(t.Context(), volumeKey)
+		if err != nil || res.RequeueAfter != DefaultResyncInterval {
+			t.Fatalf("Reconcile = %+v, %v; want a requeue after the resync interval", res, err)
+		}
+		phase, reason, message := h.lastVolumeStatus(t)
+		if phase != storagev1alpha1.VolumePhaseProvisioning || reason != storagev1alpha1.ReasonImporting ||
+			!strings.Contains(message, testReference) || !strings.Contains(message, "ns/regcred") {
+			t.Fatalf("status %s, %s %q; want Provisioning, Importing, naming the source and ns/regcred", phase, reason, message)
+		}
+	})
+
+	t.Run("failed", func(t *testing.T) {
+		h := newHarness(t, importingVolume(), standardClass())
+		h.backend.FailImport(testReference, "", "401 unauthorized")
+		h.startImport(t)
+
+		if _, err := h.volumes.Reconcile(t.Context(), volumeKey); err != nil {
+			t.Fatal(err)
+		}
+		phase, reason, message := h.lastVolumeStatus(t)
+		if phase != storagev1alpha1.VolumePhaseFailed || reason != storagev1alpha1.ReasonSourcePullFailed ||
+			!strings.Contains(message, "401 unauthorized") || !strings.Contains(message, "ns/regcred") {
+			t.Fatalf("status %s, %s %q; want Failed, SourcePullFailed, with the backend's message and ns/regcred", phase, reason, message)
+		}
+	})
 }

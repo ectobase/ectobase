@@ -62,6 +62,31 @@ func SourceRefused(pool string) string {
 	return fmt.Sprintf("pool %s does not import OCI sources", pool)
 }
 
+// Accepted reports whether vol's backend has its volume: a CreateVolume
+// answered, and its handle was recorded. A sourced Volume's import has then
+// started, so its pull Secret no longer blocks the polls.
+//
+// Decision: the handle, not Ready's Importing reason, says the backend has
+// the volume. Importing is overwritten by any later outcome (a Conflict, a
+// SourcePullFailed), the handle only by the next CreateVolume answer.
+func Accepted(vol *storagev1alpha1.Volume) bool {
+	return vol.Status.Handle != ""
+}
+
+// PolledWithoutCredentials is Ready's message, after an accepted import was
+// polled without credentials because its pull Secret is unusable (secretErr):
+// the backend's message, then the Secret's problem. The backend needs no
+// credentials to report a READY import, so a READY volume shows none.
+//
+// Decision: a PROVISIONING answer keeps Importing, and FAILED keeps the
+// reason CreatedPhase gives; the Secret's problem is only added to the
+// message. Neither answer tells whether the backend needed the credentials
+// (an interrupted import is resumed with the polling call's), so the Volume
+// says what it was polled without rather than blaming the Secret.
+func PolledWithoutCredentials(message string, secretErr error) string {
+	return fmt.Sprintf("%s (polled without credentials: %v)", message, secretErr)
+}
+
 // CreatedPhase is vol's phase and Ready after CreateVolume answered info:
 //   - PROVISIONING: Provisioning; Importing for a Volume with a source
 //   - FAILED: Failed, with the reason FailedReason gives and the backend's
