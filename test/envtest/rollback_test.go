@@ -117,11 +117,24 @@ var _ = Describe("migration rollback after the hand-off", func() {
 				target.returnToService()
 			}
 		})
-		waitReason(m, computev1alpha1.ReasonRollingBack, "the target's host "+target.name+" is lost")
+		// The rollback can end within one poll: the source cancels at once,
+		// and the grants go without the target's pool. Its RolledBack stands
+		// for the retry delay, after which the annotation would start an
+		// attempt anew.
+		lostCause := "the target's host " + target.name + " is lost"
+		Eventually(func(g Gomega) {
+			c, _ := migrationCondition(g, m)
+			g.Expect(c.Reason).To(BeElementOf(computev1alpha1.ReasonRollingBack, computev1alpha1.ReasonRolledBack))
+			g.Expect(c.Message).To(ContainSubstring(lostCause))
+		}).WithTimeout(migrationTimeout).WithPolling(50 * time.Millisecond).Should(Succeed())
 		annotateMigrate(m, 0, nil)
 
 		By("the source cancelling its transfer, then the target's grants released without its pool")
-		waitReason(m, computev1alpha1.ReasonRolledBack, "the target's host "+target.name+" is lost")
+		Eventually(func(g Gomega) {
+			c, st := migrationCondition(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRolledBack))
+			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+		}).WithTimeout(migrationTimeout).Should(Succeed())
 		got := &computev1alpha1.Machine{}
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 		Expect(got.Status.Epoch).To(Equal(int64(1)))
