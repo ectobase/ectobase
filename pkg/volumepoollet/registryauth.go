@@ -46,10 +46,11 @@ func PullSecretAuth(secret *corev1.Secret, registry string) (*volumeruntimev1alp
 //
 // The entry is the one whose key is registry; otherwise the first, in key
 // order, whose key names registry once its scheme and path are dropped (see
-// registryHost). Wildcard keys are not matched. An entry's identity token
-// wins; otherwise its auth, base64 of "user:password", which overrides its
-// username and password as in Docker, the kubelet and oras-go; otherwise its
-// username and password, only when both are set.
+// registryHost), compared without case, as host names are. Wildcard keys
+// are not matched. An entry's identity token wins; otherwise its auth,
+// base64 of "user:password", which overrides its username and password as
+// in Docker, the kubelet and oras-go; otherwise its username and password,
+// only when both are set.
 func RegistryAuth(dockerConfigJSON []byte, registry string) (*volumeruntimev1alpha1.RegistryAuth, error) {
 	var cfg dockerConfig
 	if err := json.Unmarshal(dockerConfigJSON, &cfg); err != nil {
@@ -58,7 +59,7 @@ func RegistryAuth(dockerConfigJSON []byte, registry string) (*volumeruntimev1alp
 	key, found := registry, false
 	if _, found = cfg.Auths[registry]; !found {
 		for _, k := range slices.Sorted(maps.Keys(cfg.Auths)) {
-			if registryHost(k) == registry {
+			if strings.EqualFold(registryHost(k), registry) {
 				key, found = k, true
 				break
 			}
@@ -113,7 +114,7 @@ func registryHost(key string) string {
 	if h, _, ok := strings.Cut(host, "/"); ok {
 		host = h
 	}
-	switch host {
+	switch strings.ToLower(host) {
 	case "index.docker.io", "registry-1.docker.io":
 		return "docker.io"
 	}
