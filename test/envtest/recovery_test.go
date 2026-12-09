@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/teststorage"
@@ -99,6 +101,8 @@ func machineOn(g Gomega, h *fakeHost, m *computev1alpha1.Machine) bool {
 // that has vol's disk plugged with an attachment the fake backend still lets
 // act: published, and neither superseded nor fenced. A fenced zombie keeps
 // its disk plugged (there is no power fencing) but holds nothing usable.
+// A disk is plugged natively (its connection names vol and the attachment),
+// or as the block device a host's VolumeNode staged vol on (see stagings).
 func usableHolders(vol *storagev1alpha1.Volume, hs []*fakeHost) ([]string, error) {
 	var holders []string
 	for _, h := range hs {
@@ -108,8 +112,7 @@ func usableHolders(vol *storagev1alpha1.Volume, hs []*fakeHost) ([]string, error
 		}
 		for _, machine := range resp.GetMachines() {
 			for _, v := range machine.GetVolumes() {
-				conn := v.GetDevice().GetConnection()
-				if conn.GetHandle() == string(vol.UID) && storage.Backend.Usable(string(conn.GetCredential())) {
+				if attachment, ok := diskAttachment(h, v.GetDevice(), vol); ok && storage.Backend.Usable(attachment) {
 					holders = append(holders, h.name+"/"+machine.GetRef().GetMachineId())
 				}
 			}
@@ -117,6 +120,20 @@ func usableHolders(vol *storagev1alpha1.Volume, hs []*fakeHost) ([]string, error
 	}
 	slices.Sort(holders)
 	return holders, nil
+}
+
+// diskAttachment returns the attachment id through which dev, a disk of a
+// machine on h, reaches vol, and whether it does: natively, by its
+// connection, or as the block device h's VolumeNode staged vol on.
+func diskAttachment(h *fakeHost, dev *corev1alpha1.VolumeDevice, vol *storagev1alpha1.Volume) (string, bool) {
+	if conn := dev.GetConnection(); conn != nil {
+		return string(conn.GetCredential()), conn.GetHandle() == string(vol.UID)
+	}
+	attachment, ok := strings.CutPrefix(dev.GetBlockPath(), "/dev/fake/")
+	if !ok || h.stagings == nil {
+		return "", false
+	}
+	return attachment, h.stagings.volume(attachment) == string(vol.UID)
 }
 
 // atMostOneHolder checks, every 20ms until the spec ends, that no two

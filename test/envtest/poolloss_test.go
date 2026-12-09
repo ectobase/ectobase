@@ -33,12 +33,23 @@ const otherPool = "pool-b"
 // golden=pool-b in central, with its own broker and one fake host, host-b1,
 // until the spec ends, and returns that host once the pool reports room.
 func startOtherPool(ctx context.Context) *fakeHost {
+	return startPool(ctx, otherPool, "host-b1")
+}
+
+// startPool boots a pool cluster serving the pool name, labelled
+// golden=<name> in central, with its own broker and one fake host,
+// hostName, until the spec ends, and returns that host once the pool
+// reports room. mutate adjusts the host before its poollet starts.
+func startPool(ctx context.Context, name, hostName string, mutate ...func(*fakeHost)) *fakeHost {
 	c, cfg := testenv.StartPool(scheme)
 	Expect(c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultHostLeaseNamespace}})).To(Succeed())
-	mp := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: otherPool, Labels: map[string]string{"golden": otherPool}}}
+	mp := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"golden": name}}}
 	Expect(central.Create(ctx, mp)).To(Succeed())
-	stopBroker := startBroker(cfg, otherPool)
-	h := newFakeHost("host-b1", otherPool, c, cfg)
+	stopBroker := startBroker(cfg, name)
+	h := newFakeHost(hostName, name, c, cfg)
+	for _, m := range mutate {
+		m(h)
+	}
 	h.start()
 	DeferCleanup(func(ctx SpecContext) {
 		h.stop()
@@ -47,12 +58,12 @@ func startOtherPool(ctx context.Context) *fakeHost {
 		// Lease before the lifecycle controller declares it Lost.
 		Expect(client.IgnoreNotFound(central.Delete(ctx, mp))).To(Succeed())
 		Expect(client.IgnoreNotFound(central.Delete(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{
-			Namespace: runtimev1alpha1.DefaultPoolLeaseNamespace, Name: runtimev1alpha1.PoolLeaseName(otherPool),
+			Namespace: runtimev1alpha1.DefaultPoolLeaseNamespace, Name: runtimev1alpha1.PoolLeaseName(name),
 		}}))).To(Succeed())
 	})
 	Eventually(func(g Gomega) {
 		got := &computev1alpha1.MachinePool{}
-		g.Expect(central.Get(ctx, client.ObjectKey{Name: otherPool}, got)).To(Succeed())
+		g.Expect(central.Get(ctx, client.ObjectKey{Name: name}, got)).To(Succeed())
 		g.Expect(got.Status.Classes).To(ContainElement(computev1alpha1.MachinePoolClassStatus{Name: "small", Allocatable: 2, Allocated: 0}))
 	}).Should(Succeed())
 	return h

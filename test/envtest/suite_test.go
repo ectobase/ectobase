@@ -42,6 +42,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
@@ -88,6 +89,12 @@ type fakeHost struct {
 	// rt is the host's fake MachineRuntime: specs set its migration hook and
 	// group while it serves.
 	rt *fake.MachineRuntime
+	// volumeNode, when set by withVolumeNode, is the host's fake VolumeNode,
+	// which volumeNodeConn reaches: its poollet stages every volume on it.
+	// stagings records which volume each attachment id was staged for.
+	volumeNode     *fake.VolumeNode
+	volumeNodeConn grpc.ClientConnInterface
+	stagings       *stagings
 
 	machineConn, networkConn grpc.ClientConnInterface
 	// client and cfg reach the host's pool cluster.
@@ -277,6 +284,7 @@ func (h *fakeHost) start() {
 		Config:         h.cfg,
 		MachineRuntime: h.machineConn,
 		NetworkNode:    h.networkConn,
+		VolumeNode:     h.volumeNodeConn,
 		ResyncInterval: time.Second,
 		LeaseDuration:  hostLease,
 	})
@@ -329,4 +337,45 @@ func hostLost(g Gomega, h *fakeHost) bool {
 func returned() *metav1ac.ConditionApplyConfiguration {
 	return metav1ac.Condition().WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).
 		WithReason("Returned").WithMessage("an operator put it back in service").WithLastTransitionTime(metav1.Now())
+}
+
+// withVolumeNode gives h a fake VolumeNode; call it before h's poollet starts.
+func withVolumeNode(h *fakeHost) {
+	h.volumeNode = fake.NewVolumeNode()
+	h.stagings = &stagings{volumes: map[string]string{}}
+	h.volumeNodeConn = &stagingRecorder{ClientConnInterface: fake.Serve(GinkgoT(), h.volumeNode.Register), s: h.stagings}
+}
+
+// stagings maps each attachment id a host's VolumeNode staged to the volume
+// id it staged it for: a staged disk reaches the machine as a block device,
+// which names only the attachment.
+type stagings struct {
+	mu      sync.Mutex
+	volumes map[string]string
+}
+
+// volume returns the volume id attachment was staged for, "" if none.
+func (s *stagings) volume(attachment string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.volumes[attachment]
+}
+
+// stagingRecorder is a VolumeNode connection that records every Stage that
+// succeeds on its stagings.
+type stagingRecorder struct {
+	grpc.ClientConnInterface
+	s *stagings
+}
+
+func (r *stagingRecorder) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	if err := r.ClientConnInterface.Invoke(ctx, method, args, reply, opts...); err != nil {
+		return err
+	}
+	if req, ok := args.(*volumenodev1alpha1.StageRequest); ok {
+		r.s.mu.Lock()
+		r.s.volumes[req.GetAttachmentId()] = req.GetVolumeId()
+		r.s.mu.Unlock()
+	}
+	return nil
 }
