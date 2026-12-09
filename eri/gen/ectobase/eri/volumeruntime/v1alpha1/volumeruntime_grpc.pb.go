@@ -41,12 +41,25 @@ const (
 // volume epochs (a per-volume monotonic counter allocated by central, ERI
 // spec §7.2), and its holders are attachment ids.
 type VolumeRuntimeClient interface {
+	// CreateVolume is asynchronous and idempotent. The first call creates the
+	// volume and, with a source, starts populating it: it answers
+	// VOLUME_STATE_PROVISIONING, or VOLUME_STATE_READY without a source.
+	// Repeated calls with the same volume_id, size_bytes and source answer the
+	// volume's current state; that is how a caller polls an import. A source's
+	// identity is its reference and digest: registry_auth may differ between
+	// calls, as credentials rotate. Another size or source for an existing
+	// volume_id is CONFLICT. A source larger than size_bytes is
+	// InvalidArgument with reason SOURCE_TOO_LARGE, or, found out during the
+	// import, VOLUME_STATE_FAILED with that reason. A source that cannot be
+	// pulled is VOLUME_STATE_FAILED with a message: the call succeeded.
 	CreateVolume(ctx context.Context, in *CreateVolumeRequest, opts ...grpc.CallOption) (*CreateVolumeResponse, error)
 	ExpandVolume(ctx context.Context, in *ExpandVolumeRequest, opts ...grpc.CallOption) (*ExpandVolumeResponse, error)
 	// DeleteVolume is refused with reason IN_USE (FailedPrecondition) while
 	// the volume has holders. Deleting an unknown volume succeeds.
 	DeleteVolume(ctx context.Context, in *DeleteVolumeRequest, opts ...grpc.CallOption) (*DeleteVolumeResponse, error)
-	// Publish grants an attachment access and returns its per-attachment connection.
+	// Publish grants an attachment access and returns its per-attachment
+	// connection. A volume that is not VOLUME_STATE_READY is refused with
+	// FailedPrecondition.
 	Publish(ctx context.Context, in *PublishRequest, opts ...grpc.CallOption) (*PublishResponse, error)
 	Unpublish(ctx context.Context, in *UnpublishRequest, opts ...grpc.CallOption) (*UnpublishResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active.
@@ -152,12 +165,25 @@ func (c *volumeRuntimeClient) Unfence(ctx context.Context, in *UnfenceRequest, o
 // volume epochs (a per-volume monotonic counter allocated by central, ERI
 // spec §7.2), and its holders are attachment ids.
 type VolumeRuntimeServer interface {
+	// CreateVolume is asynchronous and idempotent. The first call creates the
+	// volume and, with a source, starts populating it: it answers
+	// VOLUME_STATE_PROVISIONING, or VOLUME_STATE_READY without a source.
+	// Repeated calls with the same volume_id, size_bytes and source answer the
+	// volume's current state; that is how a caller polls an import. A source's
+	// identity is its reference and digest: registry_auth may differ between
+	// calls, as credentials rotate. Another size or source for an existing
+	// volume_id is CONFLICT. A source larger than size_bytes is
+	// InvalidArgument with reason SOURCE_TOO_LARGE, or, found out during the
+	// import, VOLUME_STATE_FAILED with that reason. A source that cannot be
+	// pulled is VOLUME_STATE_FAILED with a message: the call succeeded.
 	CreateVolume(context.Context, *CreateVolumeRequest) (*CreateVolumeResponse, error)
 	ExpandVolume(context.Context, *ExpandVolumeRequest) (*ExpandVolumeResponse, error)
 	// DeleteVolume is refused with reason IN_USE (FailedPrecondition) while
 	// the volume has holders. Deleting an unknown volume succeeds.
 	DeleteVolume(context.Context, *DeleteVolumeRequest) (*DeleteVolumeResponse, error)
-	// Publish grants an attachment access and returns its per-attachment connection.
+	// Publish grants an attachment access and returns its per-attachment
+	// connection. A volume that is not VOLUME_STATE_READY is refused with
+	// FailedPrecondition.
 	Publish(context.Context, *PublishRequest) (*PublishResponse, error)
 	Unpublish(context.Context, *UnpublishRequest) (*UnpublishResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active.

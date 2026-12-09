@@ -30,6 +30,10 @@ const (
 	// acceptable options, e.g. NetworkNode.Attach with no device kind it can
 	// plumb (ERI spec §7.6).
 	ReasonUnsupported = "UNSUPPORTED"
+	// ReasonSourceTooLarge: a volume's source is larger than the volume,
+	// with code InvalidArgument from CreateVolume, or as the reason of a
+	// FAILED volume when the import found it out.
+	ReasonSourceTooLarge = "SOURCE_TOO_LARGE"
 )
 
 // New returns a gRPC error with code and an ERI ErrorInfo carrying reason.
@@ -69,6 +73,11 @@ func InUse(format string, args ...any) error {
 // Unsupported rejects a request none of whose acceptable options the server supports.
 func Unsupported(format string, args ...any) error {
 	return New(codes.FailedPrecondition, ReasonUnsupported, format, args...)
+}
+
+// SourceTooLarge rejects a CreateVolume whose source does not fit the volume.
+func SourceTooLarge(format string, args ...any) error {
+	return New(codes.InvalidArgument, ReasonSourceTooLarge, format, args...)
 }
 
 // Reason returns the ERI reason err carries, or "" if it carries none.

@@ -23,6 +23,7 @@ func TestErrors(t *testing.T) {
 		{ModeConflict("no active holder"), codes.FailedPrecondition, ReasonModeConflict},
 		{InUse("volume %s is published", "v"), codes.FailedPrecondition, ReasonInUse},
 		{Unsupported("no acceptable device kind"), codes.FailedPrecondition, ReasonUnsupported},
+		{SourceTooLarge("the disk is %d bytes", 2<<30), codes.InvalidArgument, ReasonSourceTooLarge},
 	}
 	for _, tt := range tests {
 		if got := status.Code(tt.err); got != tt.code {

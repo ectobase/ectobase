@@ -12,12 +12,25 @@ import "ectobase/eri/core/v1alpha1/core.proto";
 // volume epochs (a per-volume monotonic counter allocated by central, ERI
 // spec §7.2), and its holders are attachment ids.
 service VolumeRuntime {
+  // CreateVolume is asynchronous and idempotent. The first call creates the
+  // volume and, with a source, starts populating it: it answers
+  // VOLUME_STATE_PROVISIONING, or VOLUME_STATE_READY without a source.
+  // Repeated calls with the same volume_id, size_bytes and source answer the
+  // volume's current state; that is how a caller polls an import. A source's
+  // identity is its reference and digest: registry_auth may differ between
+  // calls, as credentials rotate. Another size or source for an existing
+  // volume_id is CONFLICT. A source larger than size_bytes is
+  // InvalidArgument with reason SOURCE_TOO_LARGE, or, found out during the
+  // import, VOLUME_STATE_FAILED with that reason. A source that cannot be
+  // pulled is VOLUME_STATE_FAILED with a message: the call succeeded.
   rpc CreateVolume(CreateVolumeRequest) returns (CreateVolumeResponse);
   rpc ExpandVolume(ExpandVolumeRequest) returns (ExpandVolumeResponse);
   // DeleteVolume is refused with reason IN_USE (FailedPrecondition) while
   // the volume has holders. Deleting an unknown volume succeeds.
   rpc DeleteVolume(DeleteVolumeRequest) returns (DeleteVolumeResponse);
-  // Publish grants an attachment access and returns its per-attachment connection.
+  // Publish grants an attachment access and returns its per-attachment
+  // connection. A volume that is not VOLUME_STATE_READY is refused with
+  // FailedPrecondition.
   rpc Publish(PublishRequest) returns (PublishResponse);
   rpc Unpublish(UnpublishRequest) returns (UnpublishResponse);
   // Promote switches a MIGRATION_TARGET attachment to active.
@@ -29,6 +42,27 @@ service VolumeRuntime {
 message VolumeInfo {
   string volume_id = 1;
   int64 size_bytes = 2;
+  // state is the volume's state. A backend that reports none
+  // (VOLUME_STATE_UNSPECIFIED) is taken to mean VOLUME_STATE_READY.
+  VolumeState state = 3;
+  // message explains the state, e.g. how an import failed.
+  string message = 4;
+  // reason is the ERI reason of a VOLUME_STATE_FAILED volume when one
+  // applies, e.g. SOURCE_TOO_LARGE; empty otherwise.
+  string reason = 5;
+}
+
+// VolumeState is a volume's state on its backend.
+enum VolumeState {
+  VOLUME_STATE_UNSPECIFIED = 0;
+  // VOLUME_STATE_PROVISIONING: the volume is being created or populated
+  // from its source.
+  VOLUME_STATE_PROVISIONING = 1;
+  // VOLUME_STATE_READY: the volume can be published.
+  VOLUME_STATE_READY = 2;
+  // VOLUME_STATE_FAILED: the volume cannot be populated. It stays until
+  // DeleteVolume.
+  VOLUME_STATE_FAILED = 3;
 }
 
 message CreateVolumeRequest {
@@ -36,6 +70,9 @@ message CreateVolumeRequest {
   int64 size_bytes = 2;
   map<string, string> parameters = 3;
   ectobase.eri.core.v1alpha1.AtRestKey encryption = 4;
+  // source, when set, populates the volume. A backend advertises the kinds
+  // it imports in the Identity capability eri.ectobase.dev/volume-sources.
+  VolumeSource source = 5;
 }
 message CreateVolumeResponse {
   VolumeInfo volume = 1;
@@ -94,3 +131,31 @@ message UnfenceRequest {
   string volume_id = 1;
 }
 message UnfenceResponse {}
+
+// VolumeSource is what a new volume is populated from.
+message VolumeSource {
+  oneof kind {
+    // oci imports an OCI disk artifact (core's docs/oci-disk-artifact.md).
+    OCIImage oci = 1;
+  }
+}
+
+// OCIImage names an OCI disk artifact.
+message OCIImage {
+  // reference is the artifact's normalized OCI reference, with a tag, a
+  // digest or both.
+  string reference = 1;
+  // digest is the manifest digest the reference pins; empty when it names
+  // a tag only, which the backend resolves once, when it imports.
+  string digest = 2;
+  // registry_auth is the registry's credentials; unset for an anonymous pull.
+  RegistryAuth registry_auth = 3;
+}
+
+// RegistryAuth is a registry's credentials: username and password, or an
+// identity token.
+message RegistryAuth {
+  string username = 1;
+  string password = 2;
+  string identity_token = 3;
+}
