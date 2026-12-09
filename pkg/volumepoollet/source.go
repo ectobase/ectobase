@@ -1,0 +1,101 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package volumepoollet
+
+import (
+	"fmt"
+
+	"github.com/distribution/reference"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/ociref"
+	"github.com/ectobase/ectobase/pkg/poollet"
+)
+
+// SourceRequest is the ERI source of src, nil for none: its OCI reference,
+// normalized, and the digest the reference pins. The registry's credentials
+// are added from the pull Secret when the volume is created.
+func SourceRequest(src *storagev1alpha1.VolumeSource) (*volumeruntimev1alpha1.VolumeSource, error) {
+	if src == nil {
+		return nil, nil
+	}
+	ref, err := parseSource(src)
+	if err != nil {
+		return nil, err
+	}
+	return &volumeruntimev1alpha1.VolumeSource{Kind: &volumeruntimev1alpha1.VolumeSource_Oci{Oci: &volumeruntimev1alpha1.OCIImage{
+		Reference: ref.String(),
+		Digest:    ociref.Digest(ref),
+	}}}, nil
+}
+
+// SourceRegistry is the registry src's reference names, as the pull
+// Secret's credentials are looked up by it.
+func SourceRegistry(src *storagev1alpha1.VolumeSource) (string, error) {
+	ref, err := parseSource(src)
+	if err != nil {
+		return "", err
+	}
+	return ociref.Registry(ref), nil
+}
+
+// parseSource parses src's reference. Validation has checked it; one that
+// does not parse here is invalid.
+func parseSource(src *storagev1alpha1.VolumeSource) (reference.Named, error) {
+	if src.Image == nil {
+		return nil, fmt.Errorf("%w: the volume's source names no image", poollet.ErrInvalid)
+	}
+	ref, err := ociref.Parse(src.Image.Reference)
+	if err != nil {
+		return nil, fmt.Errorf("%w: source image %q: %v", poollet.ErrInvalid, src.Image.Reference, err)
+	}
+	return ref, nil
+}
+
+// SourceRefused is the message of a sourced Volume's Ready=False/
+// SourceInvalid while its pool does not import OCI disks.
+func SourceRefused(pool string) string {
+	return fmt.Sprintf("pool %s does not import OCI sources", pool)
+}
+
+// CreatedPhase is vol's phase and Ready after CreateVolume answered info:
+//   - PROVISIONING: Provisioning; Importing for a Volume with a source
+//   - FAILED: Failed, with the reason FailedReason gives and the backend's
+//     message
+//   - READY, and UNSPECIFIED from a backend that reports no state: Available
+func CreatedPhase(vol *storagev1alpha1.Volume, info *volumeruntimev1alpha1.VolumeInfo) (storagev1alpha1.VolumePhase, metav1.Condition) {
+	switch info.GetState() {
+	case volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING:
+		if src := vol.Spec.Source; src != nil && src.Image != nil {
+			return storagev1alpha1.VolumePhaseProvisioning, notReady(storagev1alpha1.ReasonImporting,
+				fmt.Sprintf("the volume is being imported from %s", src.Image.Reference))
+		}
+		return storagev1alpha1.VolumePhaseProvisioning, notReady(storagev1alpha1.ReasonProvisioning, "the volume is being created")
+	case volumeruntimev1alpha1.VolumeState_VOLUME_STATE_FAILED:
+		message := info.GetMessage()
+		if message == "" {
+			message = "the backend reports the volume failed"
+		}
+		return storagev1alpha1.VolumePhaseFailed, notReady(FailedReason(vol, info), message)
+	default:
+		return storagev1alpha1.VolumePhaseAvailable, available()
+	}
+}
+
+// FailedReason is the Ready reason of a Volume its backend reports FAILED:
+// SourceTooLarge when the backend says so, SourcePullFailed for any other
+// failed import, and Invalid for a Volume without a source.
+func FailedReason(vol *storagev1alpha1.Volume, info *volumeruntimev1alpha1.VolumeInfo) string {
+	switch {
+	case info.GetReason() == eristatus.ReasonSourceTooLarge:
+		return storagev1alpha1.ReasonSourceTooLarge
+	case vol.Spec.Source != nil:
+		return storagev1alpha1.ReasonSourcePullFailed
+	default:
+		return storagev1alpha1.ReasonInvalid
+	}
+}

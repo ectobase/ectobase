@@ -58,3 +58,19 @@ func TestVolumeLost(t *testing.T) {
 		t.Fatal("only NotFound tells of a lost volume")
 	}
 }
+
+func TestFailureReason(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("creating volume: %w", eristatus.SourceTooLarge("the disk is 2 TiB")), storagev1alpha1.ReasonSourceTooLarge},
+		{eristatus.Conflict("taken"), storagev1alpha1.ReasonConflict},
+		{status.Error(codes.InvalidArgument, "bad"), storagev1alpha1.ReasonInvalid},
+		{status.Error(codes.Unavailable, "down"), ""},
+	} {
+		if got := FailureReason(tc.err); got != tc.want {
+			t.Errorf("FailureReason(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}

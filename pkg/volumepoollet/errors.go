@@ -63,3 +63,14 @@ const ReasonVolumeLost = "VolumeLost"
 func VolumeLost(err error) bool {
 	return status.Code(err) == codes.NotFound
 }
+
+// FailureReason is the Volume Ready reason a failed volume call sets, or ""
+// when it is retried with backoff and conditions stay as they are:
+// VolumeReason of its outcome, but SourceTooLarge for a source larger than
+// the volume (an Invalid outcome, so the Volume is Failed and held).
+func FailureReason(err error) string {
+	if eristatus.Reason(err) == eristatus.ReasonSourceTooLarge {
+		return storagev1alpha1.ReasonSourceTooLarge
+	}
+	return VolumeReason(poollet.Classify(err))
+}

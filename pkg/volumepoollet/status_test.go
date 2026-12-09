@@ -235,3 +235,27 @@ func TestGrantStatusCarriesItsFacts(t *testing.T) {
 		t.Fatalf("a fact that went is left out, which removes it: %+v", got)
 	}
 }
+
+func TestHeldSourceFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		phase      storagev1alpha1.VolumePhase
+		reason     string
+		generation int64
+		want       bool
+	}{
+		{"too large, Failed", storagev1alpha1.VolumePhaseFailed, storagev1alpha1.ReasonSourceTooLarge, 2, true},
+		{"not pulled, Failed", storagev1alpha1.VolumePhaseFailed, storagev1alpha1.ReasonSourcePullFailed, 2, true},
+		{"not pulled at an earlier generation", storagev1alpha1.VolumePhaseFailed, storagev1alpha1.ReasonSourcePullFailed, 1, false},
+		{"a pull Secret problem, still Pending", storagev1alpha1.VolumePhasePending, storagev1alpha1.ReasonSourcePullFailed, 2, false},
+		{"refused by its pool", storagev1alpha1.VolumePhasePending, storagev1alpha1.ReasonSourceInvalid, 2, false},
+		{"importing", storagev1alpha1.VolumePhaseProvisioning, storagev1alpha1.ReasonImporting, 2, false},
+	} {
+		vol := testVolume() // generation 2
+		vol.Status.Phase = tc.phase
+		vol.Status.Conditions = []metav1.Condition{{Type: storagev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: tc.reason, ObservedGeneration: tc.generation}}
+		if got := HeldVolume(vol); got != tc.want {
+			t.Errorf("HeldVolume, %s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

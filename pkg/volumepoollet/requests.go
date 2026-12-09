@@ -34,7 +34,9 @@ func sizeBytes(vol *storagev1alpha1.Volume) (int64, error) {
 	return size, nil
 }
 
-// CreateVolumeRequest creates vol on the backend, with its class's parameters.
+// CreateVolumeRequest creates vol on the backend, with its class's parameters
+// and its source (without the registry's credentials, which the reconciler
+// adds from the pull Secret).
 func CreateVolumeRequest(vol *storagev1alpha1.Volume, class *storagev1alpha1.VolumeClass) (*volumeruntimev1alpha1.CreateVolumeRequest, error) {
 	id, err := volumeID(vol)
 	if err != nil {
@@ -44,7 +46,16 @@ func CreateVolumeRequest(vol *storagev1alpha1.Volume, class *storagev1alpha1.Vol
 	if err != nil {
 		return nil, err
 	}
-	return &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: id, SizeBytes: size, Parameters: maps.Clone(class.Spec.Parameters)}, nil
+	source, err := SourceRequest(vol.Spec.Source)
+	if err != nil {
+		return nil, err
+	}
+	return &volumeruntimev1alpha1.CreateVolumeRequest{
+		VolumeId:   id,
+		SizeBytes:  size,
+		Parameters: maps.Clone(class.Spec.Parameters),
+		Source:     source,
+	}, nil
 }
 
 // ExpandVolumeRequest grows vol on the backend to its spec.size.

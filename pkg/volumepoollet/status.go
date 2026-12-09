@@ -211,15 +211,29 @@ func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.Gra
 }
 
 // HeldVolume reports whether an earlier outcome stops the volumepoollet from
-// calling the backend for vol: it was found invalid at its current generation.
+// calling the backend for vol, until its generation changes:
+//   - it was found invalid at its current generation
+//   - its import failed: Failed with SourceTooLarge or SourcePullFailed. The
+//     backend's FAILED is final and the source immutable; a Volume whose
+//     pull Secret does not give the credentials keeps its phase, and is not
+//     held.
 //
 // An expansion its class refused (see ExpansionRefused) holds nothing: it
 // depends on the class, not on vol, so it is checked again on every pass,
 // and a change of the class enqueues vol.
 func HeldVolume(vol *storagev1alpha1.Volume) bool {
 	c := meta.FindStatusCondition(vol.Status.Conditions, storagev1alpha1.ConditionReady)
-	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == storagev1alpha1.ReasonInvalid &&
-		c.ObservedGeneration == vol.Generation && c.Message != ExpansionRefused(vol.Spec.VolumeClassRef.Name)
+	if c == nil || c.Status != metav1.ConditionFalse || c.ObservedGeneration != vol.Generation {
+		return false
+	}
+	switch c.Reason {
+	case storagev1alpha1.ReasonInvalid:
+		return c.Message != ExpansionRefused(vol.Spec.VolumeClassRef.Name)
+	case storagev1alpha1.ReasonSourceTooLarge, storagev1alpha1.ReasonSourcePullFailed:
+		return vol.Status.Phase == storagev1alpha1.VolumePhaseFailed
+	default:
+		return false
+	}
 }
 
 // ExpansionRefused is the message of the Ready=False/Invalid a Volume shows
