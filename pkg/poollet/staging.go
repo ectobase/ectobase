@@ -4,6 +4,7 @@
 package poollet
 
 import (
+	"encoding/base64"
 	"fmt"
 
 	"google.golang.org/protobuf/proto"
@@ -13,6 +14,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
+	"github.com/ectobase/ectobase/internal/redact"
 )
 
 // volumeGrantIDs returns a volume grant copy's ERI ids for the VolumeNode:
@@ -106,4 +108,20 @@ func MigratedAway(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha
 		return true
 	}
 	return inst.Status.Migration != nil && inst.Status.Migration.Phase == runtimev1alpha1.InstanceMigrationSucceeded
+}
+
+// ConnectionSecrets adds to s the forms in which a host may echo the
+// credential of conn: as is, as base64 (how JSON renders a bytes field),
+// and as HTTP Basic auth (base64 of "user:credential"). A connection names
+// no user, so every attribute value is tried as one, and so is none.
+func ConnectionSecrets(s *redact.Secrets, conn *corev1alpha1.VolumeConnection) {
+	cred := conn.GetCredential()
+	if len(cred) == 0 {
+		return
+	}
+	s.Add(string(cred), base64.StdEncoding.EncodeToString(cred))
+	s.AddBasic("", string(cred))
+	for _, user := range conn.GetAttributes() {
+		s.AddBasic(user, string(cred))
+	}
 }

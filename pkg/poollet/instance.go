@@ -30,6 +30,7 @@ import (
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
 	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/redact"
 )
 
 // endpointsRetry is how soon an instance is reconciled again while the
@@ -54,7 +55,46 @@ type instanceReconciler struct {
 	volumeNode volumenodev1alpha1.VolumeNodeClient
 }
 
+// Reconcile drives one instance (see reconcile). A returned error, which
+// controller-runtime logs, is redacted of the credentials of the instance's
+// volume connections (see secrets), as every message the reconciler writes
+// is (see setStatus and setMigration): a host must not echo them (ERI
+// §7.6), so this is a defence in depth.
 func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	res, err := r.reconcile(ctx, req)
+	if err == nil {
+		return res, nil
+	}
+	secrets, listErr := r.secrets(ctx, req.Namespace, req.Name)
+	if listErr != nil {
+		return res, redact.Withhold(err, fmt.Sprintf("an error whose message is withheld, as it may echo a volume credential: %v", listErr))
+	}
+	return res, secrets.Error(err)
+}
+
+// secrets returns the credentials of the volume connections of the grant
+// copies of the instance name in namespace, read from the cache, in every
+// form a host may echo them (see ConnectionSecrets). A copy whose context
+// does not decode has none.
+func (r *instanceReconciler) secrets(ctx context.Context, namespace, name string) (redact.Secrets, error) {
+	list := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("listing the volume grant copies to redact: %w", err)
+	}
+	var s redact.Secrets
+	for i := range list.Items {
+		va := &list.Items[i]
+		if va.Spec.InstanceName != name || len(va.Status.Context) == 0 {
+			continue
+		}
+		if conn, err := VolumeConnection(va); err == nil {
+			ConnectionSecrets(&s, conn)
+		}
+	}
+	return s, nil
+}
+
+func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	inst := &runtimev1alpha1.MachineInstance{}
 	if err := r.Get(ctx, req.NamespacedName, inst); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -783,8 +823,15 @@ func (r *instanceReconciler) setFinalizer(ctx context.Context, obj client.Object
 	return nil
 }
 
-// setStatus applies the status the poollet owns (see InstanceStatus).
+// setStatus applies the status the poollet owns (see InstanceStatus), with
+// Ready's message redacted of the credentials of inst's volume connections
+// (see secrets): it often carries a host's error.
 func (r *instanceReconciler) setStatus(ctx context.Context, inst *runtimev1alpha1.MachineInstance, state runtimev1alpha1.InstanceState, ready metav1.Condition) error {
+	secrets, err := r.secrets(ctx, inst.Namespace, inst.Name)
+	if err != nil {
+		return err
+	}
+	ready.Message = secrets.String(ready.Message)
 	obj := InstanceStatus(inst, r.host, state, ready, metav1.Now())
 	if obj == nil {
 		return nil

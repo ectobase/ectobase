@@ -75,3 +75,14 @@ type redactedError struct {
 
 func (e *redactedError) Error() string { return e.msg }
 func (e *redactedError) Unwrap() error { return e.err }
+
+// Withhold is err with its message replaced by why: for an error whose
+// secrets are not known, so it cannot be redacted. It wraps err, so its
+// gRPC code and ERI reason are still found, but a status built from it
+// carries why as its message.
+func Withhold(err error, why string) error {
+	if err == nil {
+		return nil
+	}
+	return &redactedError{err: err, msg: why}
+}

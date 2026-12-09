@@ -187,8 +187,18 @@ func prepared(inst *runtimev1alpha1.MachineInstance) bool {
 
 // setMigration applies the migration report (see MigrationReport) under
 // MigrationFieldManager, and records on inst what it wrote, so a later write
-// of the same pass starts from it. An instance gone meanwhile is done.
+// of the same pass starts from it. An instance gone meanwhile is done. The
+// report's message is redacted of the credentials of inst's volume
+// connections (see secrets): it may carry a host's error.
 func (r *instanceReconciler) setMigration(ctx context.Context, inst *runtimev1alpha1.MachineInstance, mig *runtimev1alpha1.InstanceMigrationStatus, promoted bool) error {
+	if mig != nil && mig.Message != "" {
+		secrets, err := r.secrets(ctx, inst.Namespace, inst.Name)
+		if err != nil {
+			return err
+		}
+		mig = mig.DeepCopy()
+		mig.Message = secrets.String(mig.Message)
+	}
 	now := metav1.Now()
 	obj := MigrationReport(inst, mig, promoted, now)
 	if obj == nil {

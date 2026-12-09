@@ -83,3 +83,13 @@ func TestError(t *testing.T) {
 		t.Fatalf("the redacted error's status message is %q", st.Message())
 	}
 }
+
+func TestWithhold(t *testing.T) {
+	if Withhold(nil, "why") != nil {
+		t.Fatal("Withhold(nil) is not nil")
+	}
+	err := Withhold(eristatus.Conflict("bad credentials hunter2-long"), "withheld")
+	if err.Error() != "withheld" || eristatus.Reason(err) != eristatus.ReasonConflict {
+		t.Fatalf("Withhold = %q (reason %q), want the message withheld and the reason kept", err, eristatus.Reason(err))
+	}
+}
