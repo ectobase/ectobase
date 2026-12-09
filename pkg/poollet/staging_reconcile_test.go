@@ -1,0 +1,205 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package poollet
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
+	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
+)
+
+// These tests drive staging through the reconciler, against fake hosts with
+// a VolumeNode.
+
+var (
+	stageMethod   = volumenodev1alpha1.VolumeNode_Stage_FullMethodName
+	unstageMethod = volumenodev1alpha1.VolumeNode_Unstage_FullMethodName
+	promoteVolume = volumenodev1alpha1.VolumeNode_Promote_FullMethodName
+	attachMethod  = networknodev1alpha1.NetworkNode_Attach_FullMethodName
+)
+
+// withScratch adds the emptyDisk scratch to boundInstance's volumes.
+func withScratch(inst *runtimev1alpha1.MachineInstance) {
+	inst.Spec.Volumes = append(inst.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}})
+}
+
+func TestVolumesAreStagedBeforeTheMachineIsCreated(t *testing.T) {
+	inst := boundInstance(withVolumes("root"), withScratch)
+	root := volumeGrant("root", connected, withVolumeUID)
+	h := newHarness(t, inst, boundGrant(withFinalizer), root)
+	h.withVolumeNode(t)
+	h.reconcileOK(t)
+
+	methods := h.calls.methods()
+	attach, stage, create := slices.Index(methods, attachMethod), slices.Index(methods, stageMethod), slices.Index(methods, createMachine)
+	if attach < 0 || stage <= attach || create <= stage {
+		t.Fatalf("calls %v, want Attach, then Stage, then CreateMachine", methods)
+	}
+	if n := h.calls.count(stageMethod); n != 1 {
+		t.Fatalf("%d Stage calls, want one: the emptyDisk is not staged", n)
+	}
+	want, err := StageRequest(inst, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := h.calls.lastRequest(stageMethod); !proto.Equal(got, want) {
+		t.Fatalf("Stage %v, want %v", got, want)
+	}
+	vols := h.calls.lastRequest(createMachine).(*machinev1alpha1.CreateMachineRequest).GetSpec().GetVolumes()
+	if len(vols) != 2 || vols[0].GetDevice().GetBlockPath() != "/dev/fake/cv-web-root" || vols[0].GetBootOrder() != BootOrder {
+		t.Fatalf("the machine's volumes are %v, want root on the staged block device, its boot volume", vols)
+	}
+	if vols[1].GetDevice().GetEmptyDisk() == nil {
+		t.Fatalf("scratch is %v, want an emptyDisk", vols[1])
+	}
+	if ids := h.volumeNode.AttachmentIDs(); !slices.Equal(ids, []string{"cv-web-root"}) {
+		t.Fatalf("the VolumeNode stages %v, want cv-web-root", ids)
+	}
+}
+
+func TestWithoutAVolumeNodeAVolumeIsConsumedNatively(t *testing.T) {
+	// A copy without the Volume UID label is enough: nothing is staged.
+	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
+	h.reconcileOK(t)
+	vols := h.calls.lastRequest(createMachine).(*machinev1alpha1.CreateMachineRequest).GetSpec().GetVolumes()
+	if len(vols) != 1 || vols[0].GetDevice().GetConnection().GetHandle() != "web-root" {
+		t.Fatalf("the machine's volumes are %v, want root's native connection", vols)
+	}
+}
+
+func TestATargetIsStagedAsAMigrationTarget(t *testing.T) {
+	h := newHarness(t, boundInstance(aTarget, withVolumes("root")), boundGrant(atEpoch2), volumeGrant("root", connected, withVolumeUID))
+	h.withVolumeNode(t)
+	h.reconcileOK(t)
+	stage, ok := h.calls.lastRequest(stageMethod).(*volumenodev1alpha1.StageRequest)
+	if !ok || stage.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
+		t.Fatalf("the target's Stage is %v, want MIGRATION_TARGET", stage)
+	}
+}
+
+func TestStageErrorsMapLikeOtherNodeCalls(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err    error
+		reason string
+	}{
+		"STALE_EPOCH": {eristatus.StaleEpoch("injected"), runtimev1alpha1.ReasonSuperseded},
+		"FENCED":      {eristatus.Fenced("injected"), runtimev1alpha1.ReasonSuperseded},
+		"CONFLICT":    {eristatus.Conflict("injected"), runtimev1alpha1.ReasonConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
+			h.withVolumeNode(t)
+			h.calls.failWith(stageMethod, tc.err)
+			h.reconcileOK(t)
+			if got := h.readyReason(); got != tc.reason {
+				t.Errorf("Ready reason %q, want %s", got, tc.reason)
+			}
+			if n := h.calls.count(createMachine); n != 0 {
+				t.Errorf("%d CreateMachine calls after a failed Stage", n)
+			}
+		})
+	}
+}
+
+func TestAFailingStageKeepsEverythingHeld(t *testing.T) {
+	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
+	h.withVolumeNode(t)
+	h.calls.failWith(stageMethod, status.Error(codes.Unavailable, "injected"))
+
+	if _, err := h.reconcile(t); status.Code(err) != codes.Unavailable {
+		t.Fatalf("reconcile: %v, want the Unavailable Stage for backoff", err)
+	}
+	if n := h.calls.count(createMachine); n != 0 {
+		t.Fatalf("%d CreateMachine calls after a failed Stage", n)
+	}
+	if applied, _ := h.volumeFinalizerApplied("web.root"); applied {
+		t.Fatal("web.root's finalizer was touched after a failed Stage")
+	}
+	if applied, _ := h.finalizerApplied("web.eth0"); applied {
+		t.Fatal("web.eth0's finalizer was touched after a failed Stage")
+	}
+}
+
+func TestNothingIsStagedForACopyThatIsGone(t *testing.T) {
+	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID, unheld))
+	h.withVolumeNode(t)
+	h.applyErr = goneOn("VolumeAttachment", apierrors.NewNotFound(schema.GroupResource{Group: runtimev1alpha1.GroupName, Resource: "volumeattachments"}, "web.root"))
+
+	res, err := h.reconcile(t)
+	if err != nil || res != (ctrl.Result{}) {
+		t.Fatalf("reconcile = %+v, %v; want it stopped quietly", res, err)
+	}
+	if n := h.calls.count(stageMethod); n != 0 {
+		t.Fatalf("%d Stage calls for a copy that could not be held", n)
+	}
+	h.expectEmpty(t)
+}
+
+func TestStageHasADeadline(t *testing.T) {
+	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
+	h.withVolumeNode(t)
+	conn := &hangingConn{ClientConnInterface: fake.Serve(t, h.volumeNode.Register)}
+	conn.hang.Store(true)
+	h.r.volumeNode = volumenodev1alpha1.NewVolumeNodeClient(conn)
+	h.r.callTimeout = 100 * time.Millisecond
+
+	for range stalledAfter {
+		done := make(chan error, 1)
+		go func() {
+			_, err := h.reconcile(t)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if status.Code(err) != codes.DeadlineExceeded {
+				t.Fatalf("reconcile: %v, want DeadlineExceeded", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a hanging Stage held the reconcile for more than 5s")
+		}
+	}
+	if err := h.r.eps.stalled(time.Now(), time.Hour); err == nil || !strings.Contains(err.Error(), "VolumeNode") {
+		t.Fatalf("stalled = %v, want the VolumeNode endpoint stalled", err)
+	}
+}
+
+func TestNothingIsStagedOnceTheMachineMigratedAway(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		outcome   fake.MigrationOutcome
+		wantStage bool
+	}{
+		{"while the migration runs, the source is still the volume's writer", fake.MigrationNeverFinishes, true},
+		{"once it succeeded, the target is", fake.MigrationSucceeds, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, boundInstance(withVolumes("root"), migratingTo(testEndpoint)), boundGrant(withFinalizer),
+				volumeGrant("root", connected, withVolumeUID))
+			h.withVolumeNode(t)
+			h.running(t)
+			h.migrate(t, testEndpoint, tc.outcome)
+
+			h.reconcileOK(t)
+			if staged := h.calls.count(stageMethod) > 0; staged != tc.wantStage {
+				t.Fatalf("staged %v, want %v", staged, tc.wantStage)
+			}
+		})
+	}
+}

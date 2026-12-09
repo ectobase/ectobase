@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
@@ -27,6 +28,7 @@ import (
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
 	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/pkg/poollet"
 
@@ -46,7 +48,8 @@ var _ = Describe("instance reconciler", func() {
 	//   - interface eth0
 	//   - volumes root (a grant) and scratch (a 1Gi emptyDisk)
 	// Its ERI ids are ci-<name> (instance), m-<name> (Machine),
-	// cn-<name>-eth0 and cv-<name>-root (grants).
+	// cn-<name>-eth0 and cv-<name>-root (grants), and vu-<name>-root (the
+	// Volume's UID).
 	newInstance := func(name, host string, mutate ...func(*runtimev1alpha1.MachineInstance)) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{
@@ -103,6 +106,7 @@ var _ = Describe("instance reconciler", func() {
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: vol.AttachmentName, Labels: map[string]string{
 					runtimev1alpha1.LabelCentralUID: "cv-" + volume,
 					runtimev1alpha1.LabelMachineUID: string(inst.Spec.MachineRef.UID),
+					storagev1alpha1.LabelVolumeUID:  "vu-" + volume,
 				},
 					// The broker owns every grant copy by its instance copy.
 					OwnerReferences: []metav1.OwnerReference{{
@@ -1152,5 +1156,51 @@ var _ = Describe("instance reconciler", func() {
 		promoted := h.calls.count(machinev1alpha1.MachineRuntime_Promote_FullMethodName)
 		Consistently(func() int { return h.calls.count(machinev1alpha1.MachineRuntime_Promote_FullMethodName) }).
 			WithTimeout(3*time.Second).Should(Equal(promoted), "a promoted instance is not promoted again")
+	})
+
+	stageMethod := volumenodev1alpha1.VolumeNode_Stage_FullMethodName
+
+	It("stages every volume grant on its VolumeNode before it creates the machine, and gives the machine the staged device", func() {
+		h := newFakeHost(withVolumeNode)
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+
+		methods := h.calls.methods()
+		staged := slices.Index(methods, stageMethod)
+		created := slices.Index(methods, machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName)
+		Expect(staged).To(BeNumerically(">=", 0))
+		Expect(created).To(BeNumerically(">", staged), "the volume is staged before the machine is created")
+		for _, c := range h.calls.all() {
+			if c.Method == stageMethod {
+				Expect(c.Request.(*volumenodev1alpha1.StageRequest).GetAttachmentId()).To(Equal("cv-web-root"), "only the grant volume is staged, never the emptyDisk")
+			}
+		}
+		stage := h.calls.last(stageMethod).(*volumenodev1alpha1.StageRequest)
+		Expect(stage.GetVolumeId()).To(Equal("vu-web-root"))
+		Expect(stage.GetEpoch()).To(Equal(int64(1)))
+		Expect(stage.GetMode()).To(Equal(corev1alpha1.GrantMode_GRANT_MODE_ACTIVE))
+		Expect(stage.GetConnection().GetHandle()).To(Equal("web-root"))
+
+		create := h.calls.all()[created].Request.(*machinev1alpha1.CreateMachineRequest)
+		root, scratch := create.GetSpec().GetVolumes()[0], create.GetSpec().GetVolumes()[1]
+		Expect(root.GetDevice().GetBlockPath()).To(Equal("/dev/fake/cv-web-root"))
+		Expect(root.GetBootOrder()).To(BeEquivalentTo(poollet.BootOrder))
+		Expect(scratch.GetDevice().GetEmptyDisk()).NotTo(BeNil())
+		Expect(h.volumeNode.AttachmentIDs()).To(Equal([]string{"cv-web-root"}))
+	})
+
+	It("holds every grant copy while Stage fails, and creates the machine once it succeeds", func() {
+		h := newFakeHost(withVolumeNode)
+		h.calls.failWith(stageMethod, unavailable)
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+
+		Eventually(func() int { return h.calls.count(stageMethod) }).Should(BeNumerically(">=", 2))
+		expectHeld()
+		Expect(h.calls.count(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName)).To(BeZero())
+
+		h.calls.failWith(stageMethod, nil)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
 })

@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -33,6 +34,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
 )
 
 // These tests drive the reconciler directly, against a fake client whose
@@ -95,6 +97,9 @@ type harness struct {
 	network  *fake.NetworkNode
 	machineC machinev1alpha1.MachineRuntimeClient
 	networkC networknodev1alpha1.NetworkNodeClient
+	// volumeNode and volumeNodeC are set by withVolumeNode.
+	volumeNode  *fake.VolumeNode
+	volumeNodeC volumenodev1alpha1.VolumeNodeClient
 	// calls counts the reconciler's ERI calls.
 	calls *methodLog
 
@@ -165,19 +170,46 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	return h
 }
 
+// withVolumeNode gives the reconciler a fake VolumeNode, whose calls h.calls
+// counts; volumeNodeC reaches it uncounted.
+func (h *harness) withVolumeNode(t *testing.T) {
+	t.Helper()
+	h.volumeNode = fake.NewVolumeNode()
+	conn := fake.Serve(t, h.volumeNode.Register)
+	h.volumeNodeC = volumenodev1alpha1.NewVolumeNodeClient(conn)
+	h.r.volumeNode = volumenodev1alpha1.NewVolumeNodeClient(&countingConn{ClientConnInterface: conn, log: h.calls})
+}
+
 // methodLog counts the ERI calls the reconciler makes, by full method name,
-// and fails the methods it has a fault for. The harness's own setup calls,
-// through machineC and networkC, are not counted.
+// keeps their order and each method's last request, and fails the methods
+// it has a fault for. The harness's own setup calls, through machineC,
+// networkC and volumeNodeC, are not counted.
 type methodLog struct {
 	mu     sync.Mutex
 	counts map[string]int
 	faults map[string]error
+	order  []string
+	last   map[string]proto.Message
 }
 
 func (l *methodLog) count(method string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.counts[method]
+}
+
+// methods returns the methods called, in order.
+func (l *methodLog) methods() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.order)
+}
+
+// lastRequest returns the request of the last call to method, or nil.
+func (l *methodLog) lastRequest(method string) proto.Message {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.last[method]
 }
 
 // failWith makes every later call to method fail with err; nil lets the
@@ -191,13 +223,17 @@ func (l *methodLog) failWith(method string, err error) {
 	l.faults[method] = err
 }
 
-func (l *methodLog) called(method string) error {
+func (l *methodLog) called(method string, req any) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.counts == nil {
-		l.counts = map[string]int{}
+		l.counts, l.last = map[string]int{}, map[string]proto.Message{}
 	}
 	l.counts[method]++
+	l.order = append(l.order, method)
+	if msg, ok := req.(proto.Message); ok {
+		l.last[method] = proto.Clone(msg)
+	}
 	return l.faults[method]
 }
 
@@ -208,7 +244,7 @@ type countingConn struct {
 }
 
 func (c *countingConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
-	if err := c.log.called(method); err != nil {
+	if err := c.log.called(method, args); err != nil {
 		return err
 	}
 	return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
@@ -268,6 +304,10 @@ func goneOn(kind string, err error) func(runtime.ApplyConfiguration) error {
 			}
 		case *runtimeac.NetworkAttachmentApplyConfiguration:
 			if kind == "NetworkAttachment" {
+				return err
+			}
+		case *runtimeac.VolumeAttachmentApplyConfiguration:
+			if kind == "VolumeAttachment" {
 				return err
 			}
 		}

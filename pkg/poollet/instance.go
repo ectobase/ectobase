@@ -25,6 +25,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
 	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
@@ -173,12 +174,18 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 // realize runs the create sequence (spec §6). It builds everything it can
 // without calling the host first, so an invalid instance acquires nothing.
-// It then attaches every interface, creates the machine, and corrects its
-// power. Every call is idempotent, so a reconcile after a partial failure
-// simply repeats the sequence. A MigrationTarget instance is acquired in
+// It then attaches every interface, stages every volume grant on the host's
+// VolumeNode when it has one, creates the machine, and corrects its power.
+// Every call is idempotent, so a reconcile after a partial failure simply
+// repeats the sequence. A MigrationTarget instance is acquired in
 // MIGRATION_TARGET mode (see InstanceGrantMode), and its power is not
 // corrected; nor is a source's while its migration holds it (see
 // MigrationHolds).
+//
+// A staged volume reaches the machine through its staged device (see
+// StagedVolumes). A source whose machine migrated away stages nothing (see
+// MigratedAway); its machine exists, and a repeated CreateMachine ignores
+// its volumes (ERI spec §7.6).
 func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) (*machinev1alpha1.Machine, error) {
 	ref, err := MachineRef(inst)
 	if err != nil {
@@ -206,11 +213,15 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		}
 		attaches = append(attaches, req)
 	}
+	stages, err := r.stageRequests(inst, vols)
+	if err != nil {
+		return nil, err
+	}
 	// The finalizer keeps each grant copy, which carries the attachment id,
 	// until Detach has run, and each volume grant copy, and with it the
-	// Volume, until the machine no longer uses the disk. Every copy gets it
-	// before the first ERI call, so a copy that is gone stops the sequence
-	// with nothing acquired.
+	// Volume, until the machine no longer uses the disk and it is unstaged.
+	// Every copy gets it before the first ERI call, so a copy that is gone
+	// stops the sequence with nothing acquired.
 	for _, iface := range inst.Spec.Interfaces {
 		if err := r.setFinalizer(ctx, nets[iface.AttachmentName], true); err != nil {
 			return nil, err
@@ -232,6 +243,13 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		}
 		create.Spec.Interfaces = append(create.Spec.Interfaces, Interface(iface.Name, attached))
 	}
+	if len(stages) > 0 {
+		staged, err := r.stage(ctx, inst, ref, stages)
+		if err != nil {
+			return nil, err
+		}
+		create.Spec.Volumes = StagedVolumes(create.Spec.Volumes, staged)
+	}
 
 	created, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CreateMachine, create)
 	if err != nil {
@@ -248,6 +266,69 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		machine = updated.GetMachine()
 	}
 	return machine, nil
+}
+
+// volumeStage is the Stage of one instance volume.
+type volumeStage struct {
+	name string
+	req  *volumenodev1alpha1.StageRequest
+}
+
+// stageRequests builds the Stage of every grant volume of inst, or none
+// when the host has no VolumeNode: its volumes are then consumed natively.
+// An emptyDisk is host-local scratch, and never staged.
+func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance, vols map[string]*runtimev1alpha1.VolumeAttachment) ([]volumeStage, error) {
+	if r.volumeNode == nil {
+		return nil, nil
+	}
+	var stages []volumeStage
+	for _, v := range inst.Spec.Volumes {
+		if v.AttachmentName == "" {
+			continue
+		}
+		req, err := StageRequest(inst, vols[v.AttachmentName])
+		if err != nil {
+			return nil, err
+		}
+		stages = append(stages, volumeStage{name: v.Name, req: req})
+	}
+	return stages, nil
+}
+
+// stage stages every volume of stages, in order, and returns the staged
+// devices by volume name. A source whose machine migrated away stages
+// nothing (see MigratedAway), and gets none.
+func (r *instanceReconciler) stage(ctx context.Context, inst *runtimev1alpha1.MachineInstance, ref *machinev1alpha1.MachineRef, stages []volumeStage) (map[string]*corev1alpha1.VolumeDevice, error) {
+	away, err := r.migratedAway(ctx, inst, ref)
+	if err != nil || away {
+		return nil, err
+	}
+	staged := make(map[string]*corev1alpha1.VolumeDevice, len(stages))
+	for _, s := range stages {
+		resp, err := eriCall(ctx, r, endpointVolumeNode, r.volumeNode.Stage, s.req)
+		if err != nil {
+			return nil, fmt.Errorf("staging volume %s: %w", s.name, err)
+		}
+		if resp.GetDevice().GetKind() == nil {
+			return nil, fmt.Errorf("%w: staging volume %s returned no device", ErrInvalid, s.name)
+		}
+		staged[s.name] = resp.GetDevice()
+	}
+	return staged, nil
+}
+
+// migratedAway reads inst's machine while a migration is in play (inst has
+// a migration report or a target endpoint), and reports whether it migrated
+// away (see MigratedAway). Without a migration it calls nothing.
+func (r *instanceReconciler) migratedAway(ctx context.Context, inst *runtimev1alpha1.MachineInstance, ref *machinev1alpha1.MachineRef) (bool, error) {
+	if inst.Status.Migration == nil && TargetEndpoint(inst) == "" {
+		return false, nil
+	}
+	got, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.GetMachine, &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
+	if ignoreERINotFound(err) != nil {
+		return false, fmt.Errorf("reading the machine before staging its volumes: %w", err)
+	}
+	return MigratedAway(inst, got.GetMachine()), nil
 }
 
 // waitForGrants reports Ready=False/WaitingForGrants. Grant copy changes
