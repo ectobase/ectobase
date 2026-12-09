@@ -62,12 +62,12 @@ func (r *poolReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Re
 	capabilities, checkErr := r.check(ctx)
 	if err := r.Apply(ctx, storageac.VolumePool(r.opts.Pool).WithLabels(r.opts.Labels),
 		client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		r.eps.set(false)
+		r.eps.record(false, nil)
 		return ctrl.Result{}, fmt.Errorf("applying volume pool: %w", err)
 	}
 	pool := &storagev1alpha1.VolumePool{}
 	if err := r.reader.Get(ctx, client.ObjectKey{Name: r.opts.Pool}, pool); err != nil {
-		r.eps.set(false)
+		r.eps.record(false, nil)
 		return ctrl.Result{}, fmt.Errorf("reading volume pool: %w", err)
 	}
 	classes := &storagev1alpha1.VolumeClassList{}
@@ -82,8 +82,8 @@ func (r *poolReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Re
 
 	want := PoolStatus(pool, PoolClasses(classes.Items, r.opts.Provisioner), r.opts.Capacity.Value(),
 		PoolAllocated(vols.Items, r.opts.Pool), *r.opts.ReachableFrom, capabilities, checkErr, metav1.Now())
-	r.eps.setCapabilities(capabilities)
-	r.eps.set(checkErr == nil)
+	// capabilities is nil when the check failed.
+	r.eps.record(checkErr == nil, capabilities)
 	if checkErr != nil {
 		log.Info("the VolumeRuntime endpoint is not usable", "reason", checkErr.Error())
 	}

@@ -58,7 +58,8 @@ func (r *volumeReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if ref := vol.Status.VolumePoolRef; ref == nil || ref.Name != r.pool {
 		return ctrl.Result{}, nil
 	}
-	if !r.eps.Ready() {
+	eps := r.eps.load()
+	if !eps.ready {
 		// Nothing is reconciled while the endpoint fails its check.
 		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
 	}
@@ -83,7 +84,7 @@ func (r *volumeReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if class == nil || err != nil {
 			return requeueUnless(err, r.resync)
 		}
-		return r.provision(ctx, vol, class)
+		return r.provision(ctx, vol, class, eps.capabilities)
 	case NeedsExpansion(vol):
 		class, err := r.class(ctx, vol)
 		if class == nil || err != nil {
@@ -161,10 +162,12 @@ func (r *volumeReconciler) class(ctx context.Context, vol *storagev1alpha1.Volum
 // every resync interval), and the credentials of its pull Secret, read
 // past the cache (Ready=False/SourcePullFailed while they cannot be read).
 // Neither calls the backend, and neither changes the phase. Once the
-// backend accepted the import (see Accepted), a pull Secret that is missing
-// or unusable no longer blocks: the import is polled without credentials,
-// and the Secret's problem is added to Ready's message unless the volume is
-// READY (see PolledWithoutCredentials).
+// backend accepted the import (see Accepted), neither blocks: the backend
+// took the source, so the backstop has nothing left to refuse, and the
+// import is polled without credentials when the pull Secret is missing or
+// unusable, the Secret's problem added to Ready's message unless the volume
+// is READY (see PolledWithoutCredentials). capabilities are the pool's, from
+// the endpoint state the reconcile read once (see endpoints).
 //
 // Every CreateVolume carries the creation size (see CreationSize), written
 // as the capacity with phase Provisioning, and kept while the volume is
@@ -175,8 +178,8 @@ func (r *volumeReconciler) class(ctx context.Context, vol *storagev1alpha1.Volum
 // as the last outcome set it: rewriting it on every pass would flip a
 // Conflict back and forth, and each write would enqueue the Volume at once,
 // defeating the resync interval.
-func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.Volume, class *storagev1alpha1.VolumeClass) (ctrl.Result, error) {
-	if vol.Spec.Source != nil && !slices.Contains(r.eps.Capabilities(), storagev1alpha1.VolumePoolCapabilityOCIDisk) {
+func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.Volume, class *storagev1alpha1.VolumeClass, capabilities []string) (ctrl.Result, error) {
+	if vol.Spec.Source != nil && !Accepted(vol) && !slices.Contains(capabilities, storagev1alpha1.VolumePoolCapabilityOCIDisk) {
 		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, CurrentPhase(vol), CurrentCapacity(vol), vol.Status.Handle,
 			notReady(storagev1alpha1.ReasonSourceInvalid, SourceRefused(r.pool)))
 	}

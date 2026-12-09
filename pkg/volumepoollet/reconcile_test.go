@@ -177,8 +177,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 			},
 		}).Build()
 	eps := &endpoints{}
-	eps.set(true)
-	eps.setCapabilities([]string{storagev1alpha1.VolumePoolCapabilityOCIDisk})
+	eps.record(true, []string{storagev1alpha1.VolumePoolCapabilityOCIDisk})
 	h.calls = &countingConn{ClientConnInterface: fake.Serve(t, h.backend.Register)}
 	backend := volumeruntimev1alpha1.NewVolumeRuntimeClient(h.calls)
 	h.volumes = &volumeReconciler{
@@ -251,7 +250,7 @@ func TestVolumeHeldUntilItsGenerationChanges(t *testing.T) {
 
 func TestVolumeWaitsForItsEndpoint(t *testing.T) {
 	h := newHarness(t, placedVolume(), standardClass())
-	h.volumes.eps.set(false)
+	h.volumes.eps.record(false, nil)
 
 	res, err := h.volumes.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "data"}})
 	if err != nil || res.RequeueAfter != endpointsRetry {
@@ -499,7 +498,7 @@ func TestGrantWaitsForItsEndpoint(t *testing.T) {
 	vol := placedVolume()
 	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
 	h := newHarness(t, vol, placedGrant())
-	h.grants.eps.set(false)
+	h.grants.eps.record(false, nil)
 
 	res, err := h.grants.Reconcile(t.Context(), grantKey)
 	if err != nil || res.RequeueAfter != endpointsRetry {

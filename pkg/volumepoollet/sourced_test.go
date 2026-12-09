@@ -4,6 +4,7 @@
 package volumepoollet
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,7 +68,7 @@ func (h *harness) lastVolumeStatus(t *testing.T) (storagev1alpha1.VolumePhase, s
 
 func TestSourcedVolumeOnAPoolWithoutTheCapabilityIsRefused(t *testing.T) {
 	h := newHarness(t, sourcedVolume(), standardClass(), pullSecret())
-	h.volumes.eps.setCapabilities(nil)
+	h.volumes.eps.record(true, nil)
 
 	res, err := h.volumes.Reconcile(t.Context(), volumeKey)
 	if err != nil || res.RequeueAfter != DefaultResyncInterval {
@@ -350,5 +351,40 @@ func TestBackendMessagesAreRedacted(t *testing.T) {
 				t.Fatalf("Ready %s %q; want SourcePullFailed with the credential redacted", reason, message)
 			}
 		})
+	}
+}
+
+func TestAcceptedImportIsNotRefusedByTheBackstop(t *testing.T) {
+	h := newHarness(t, importingVolume(), standardClass(), pullSecret())
+	h.volumes.eps.record(true, nil)
+	h.startImport(t)
+
+	if _, err := h.volumes.Reconcile(t.Context(), volumeKey); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.calls.count(createMethod); n != 1 {
+		t.Fatalf("%d CreateVolume calls, want 1: the backend accepted the import, so it is polled", n)
+	}
+	phase, reason, message := h.lastVolumeStatus(t)
+	if phase != storagev1alpha1.VolumePhaseAvailable || reason != storagev1alpha1.ReasonReady {
+		t.Fatalf("status %s, %s %q; want Available, not SourceInvalid", phase, reason, message)
+	}
+}
+
+func TestEndpointsRecordReadinessAndCapabilitiesTogether(t *testing.T) {
+	eps := &endpoints{}
+	if s := eps.load(); s.ready || s.capabilities != nil {
+		t.Fatalf("a new endpoints is %+v, want not ready and no capabilities", s)
+	}
+	caps := []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}
+	eps.record(true, caps)
+	before := eps.load()
+	caps[0] = "changed"
+	eps.record(false, nil)
+	if !before.ready || !slices.Equal(before.capabilities, []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}) {
+		t.Fatalf("a state read before is %+v; want it unchanged by the caller's slice or a later record", before)
+	}
+	if s := eps.load(); s.ready || s.capabilities != nil || eps.Ready() {
+		t.Fatalf("after a failed check: %+v, want not ready and no capabilities, in one state", s)
 	}
 }

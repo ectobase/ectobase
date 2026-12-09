@@ -33,31 +33,39 @@ type VolumePoollet struct {
 // endpoints is what the pool reporter last learned about the backend's
 // VolumeRuntime endpoint. Volumes and grants are reconciled only while it
 // is ready.
+//
+// Readiness and capabilities are one state, recorded and read together: a
+// failed check clears the capabilities in the same store that makes the
+// endpoint not ready, so no reconcile sees a ready endpoint without its
+// capabilities (and refuses a sourced Volume for it).
 type endpoints struct {
-	ready        atomic.Bool
-	capabilities atomic.Pointer[[]string]
+	state atomic.Pointer[endpointState]
 }
 
-func (e *endpoints) set(ready bool) { e.ready.Store(ready) }
+// endpointState is one check's outcome.
+type endpointState struct {
+	// ready reports whether the check passed and the pool was registered.
+	ready bool
+	// capabilities are the pool capabilities the check gave (see
+	// PoolCapabilities).
+	capabilities []string
+}
+
+// record stores a check's outcome.
+func (e *endpoints) record(ready bool, capabilities []string) {
+	e.state.Store(&endpointState{ready: ready, capabilities: slices.Clone(capabilities)})
+}
+
+// load returns the last outcome recorded; not ready before the first.
+func (e *endpoints) load() endpointState {
+	if s := e.state.Load(); s != nil {
+		return *s
+	}
+	return endpointState{}
+}
 
 // Ready reports whether the last check passed and the pool was registered.
-func (e *endpoints) Ready() bool { return e.ready.Load() }
-
-// setCapabilities records the pool capabilities the last check gave (see
-// PoolCapabilities). The pool reporter sets them before ready, so a volume
-// reconciled once the endpoint is ready sees them.
-func (e *endpoints) setCapabilities(capabilities []string) {
-	c := slices.Clone(capabilities)
-	e.capabilities.Store(&c)
-}
-
-// Capabilities are the pool capabilities the last check gave.
-func (e *endpoints) Capabilities() []string {
-	if c := e.capabilities.Load(); c != nil {
-		return *c
-	}
-	return nil
-}
+func (e *endpoints) Ready() bool { return e.load().ready }
 
 // New returns a volumepoollet for the pool opts describes.
 func New(opts Options) (*VolumePoollet, error) {
