@@ -10,7 +10,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -63,9 +65,16 @@ var _ = Describe("migration rollback after the hand-off", func() {
 
 		By("cancelling the migration as its transfer succeeds, as the reviewer did")
 		cancelled := m.DeepCopy()
+		// targetUID carries the target instance's UID from before the
+		// cancel: the target the rollback keeps is the one promoted, never
+		// re-created.
+		targetUID := make(chan types.UID, 1)
 		source.rt.SetMigrationHook(func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome {
 			go func() {
 				defer GinkgoRecover()
+				e2 := &runtimev1alpha1.MachineInstance{}
+				Expect(central.Get(ctx, key("race.e2"), e2)).To(Succeed())
+				targetUID <- e2.UID
 				annotateMigrate(cancelled, 0, nil)
 			}()
 			return fake.MigrationSucceeds
@@ -87,6 +96,14 @@ var _ = Describe("migration rollback after the hand-off", func() {
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(running).To(HaveLen(1))
 		}).WithTimeout(3 * time.Second).Should(Succeed())
+		var uid types.UID
+		Expect(targetUID).To(Receive(&uid))
+		Eventually(func(g Gomega) {
+			e2 := &runtimev1alpha1.MachineInstance{}
+			g.Expect(central.Get(ctx, key("race.e2"), e2)).To(Succeed())
+			g.Expect(e2.UID).To(Equal(uid), "the target is kept, never re-created")
+			g.Expect(meta.IsStatusConditionTrue(e2.Status.Conditions, runtimev1alpha1.ConditionPromoted)).To(BeTrue(), "the target is promoted")
+		}).Should(Succeed())
 		Expect(violation()).NotTo(HaveOccurred())
 
 		releaseMachine(m, 2, pool, hosts)
