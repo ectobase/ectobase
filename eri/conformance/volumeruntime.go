@@ -91,7 +91,7 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 	// deleteLater registers the deletion of volume id.
 	deleteLater := func(t *testing.T, id string) {
 		c := client(t)
-		cleanup(t, func(ctx context.Context) error {
+		cleanup(t, tm, func(ctx context.Context) error {
 			_, err := c.DeleteVolume(ctx, &volumeruntimev1alpha1.DeleteVolumeRequest{VolumeId: id})
 			return err
 		})
@@ -108,7 +108,7 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 	publish := func(t *testing.T, req *volumeruntimev1alpha1.PublishRequest) (*volumeruntimev1alpha1.PublishResponse, error) {
 		t.Helper()
 		c := client(t)
-		cleanup(t, func(ctx context.Context) error {
+		cleanup(t, tm, func(ctx context.Context) error {
 			_, err := c.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch()})
 			return err
 		})
@@ -508,7 +508,7 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		},
 		fence: func(t *testing.T, vol string, upTo int64) error {
 			c := client(t)
-			cleanup(t, func(ctx context.Context) error {
+			cleanup(t, tm, func(ctx context.Context) error {
 				_, err := c.Unfence(ctx, &volumeruntimev1alpha1.UnfenceRequest{VolumeId: vol})
 				return err
 			})

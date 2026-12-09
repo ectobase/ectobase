@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -87,8 +88,8 @@ func (r *recorder) Errorf(f string, args ...any) {
 
 func TestCleanupReportsAFailedRelease(t *testing.T) {
 	r := &recorder{}
-	cleanup(r, func(context.Context) error { return errors.New("the backend leaked it") })
-	cleanup(r, func(context.Context) error { return nil })
+	cleanup(r, newTiming(0, 0, 0, 0), func(context.Context) error { return errors.New("the backend leaked it") })
+	cleanup(r, newTiming(0, 0, 0, 0), func(context.Context) error { return nil })
 	for _, f := range slices.Backward(r.cleanups) {
 		f()
 	}
@@ -99,9 +100,28 @@ func TestCleanupReportsAFailedRelease(t *testing.T) {
 
 func TestCleanupTakesNotFoundAsReleased(t *testing.T) {
 	r := &recorder{}
-	cleanup(r, func(context.Context) error { return status.Error(codes.NotFound, "machine m is gone") })
+	cleanup(r, newTiming(0, 0, 0, 0), func(context.Context) error { return status.Error(codes.NotFound, "machine m is gone") })
 	r.cleanups[0]()
 	if len(r.errors) != 0 {
 		t.Fatalf("cleanup reported %q for a resource already gone", r.errors)
+	}
+}
+
+func TestCleanupWaitsAtLeastTheCallTimeout(t *testing.T) {
+	for call, want := range map[time.Duration]time.Duration{
+		time.Second: 10 * time.Second, // never shorter than the default 10s
+		time.Minute: time.Minute,      // a slow backend's call timeout
+	} {
+		r := &recorder{}
+		var got time.Duration
+		cleanup(r, newTiming(call, 0, 0, 0), func(ctx context.Context) error {
+			deadline, _ := ctx.Deadline()
+			got = time.Until(deadline)
+			return nil
+		})
+		r.cleanups[0]()
+		if got > want || got < want-5*time.Second {
+			t.Errorf("call timeout %v: the cleanup's deadline is %v away, want %v", call, got, want)
+		}
 	}
 }

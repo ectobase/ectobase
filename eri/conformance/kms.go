@@ -64,7 +64,7 @@ func KeyManagement(t *testing.T, f KeyManagementFixture) {
 	unwrap := func(t *testing.T, k wrappedKey, id string, epoch int64, mode corev1alpha1.GrantMode) ([]byte, error) {
 		t.Helper()
 		c := client(t)
-		cleanup(t, func(ctx context.Context) error {
+		cleanup(t, tm, func(ctx context.Context) error {
 			_, err := c.ReleaseKey(ctx, &kmsv1alpha1.ReleaseKeyRequest{VolumeId: k.volumeID, AttachmentId: id, Epoch: epoch})
 			return err
 		})
@@ -125,7 +125,7 @@ func KeyManagement(t *testing.T, f KeyManagementFixture) {
 		},
 		fence: func(t *testing.T, k wrappedKey, upTo int64) error {
 			c := client(t)
-			cleanup(t, func(ctx context.Context) error {
+			cleanup(t, tm, func(ctx context.Context) error {
 				_, err := c.Unfence(ctx, &kmsv1alpha1.UnfenceRequest{VolumeId: k.volumeID})
 				return err
 			})

@@ -83,7 +83,7 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 	commit := func(t *testing.T, req *networkruntimev1alpha1.CommitRequest) error {
 		t.Helper()
 		c := client(t)
-		cleanup(t, func(ctx context.Context) error {
+		cleanup(t, tm, func(ctx context.Context) error {
 			_, err := c.Withdraw(ctx, &networkruntimev1alpha1.WithdrawRequest{AttachmentId: req.GetAttachmentId(), Subject: req.GetSubject(), Epoch: req.GetEpoch()})
 			return err
 		})
@@ -133,7 +133,7 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 		},
 		fence: func(t *testing.T, n network, upTo int64) error {
 			c := client(t)
-			cleanup(t, func(ctx context.Context) error {
+			cleanup(t, tm, func(ctx context.Context) error {
 				_, err := c.Unfence(ctx, &networkruntimev1alpha1.UnfenceRequest{Subject: n.subject})
 				return err
 			})

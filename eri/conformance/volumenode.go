@@ -64,7 +64,7 @@ func VolumeNode(t *testing.T, f VolumeNodeFixture) {
 	stage := func(t *testing.T, req *volumenodev1alpha1.StageRequest) (*volumenodev1alpha1.StageResponse, error) {
 		t.Helper()
 		c := client(t)
-		cleanup(t, func(ctx context.Context) error {
+		cleanup(t, tm, func(ctx context.Context) error {
 			_, err := c.Unstage(ctx, &volumenodev1alpha1.UnstageRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch()})
 			return err
 		})

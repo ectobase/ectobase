@@ -77,10 +77,10 @@
 // verb (DeleteMachine, CancelMigration, Unpublish, DeleteVolume, Unstage,
 // Detach, Withdraw, ReleaseKey, Unfence), so a run against real hosts leaks
 // no machines, migration receivers, volumes, attachments or keys. Cleanup
-// runs after the row, with its own short deadline, and a cleanup call that
-// fails (other than with NotFound) fails the row, so a leak against a real
-// backend surfaces. A row that is interrupted (e.g. the test binary times
-// out) can still leak.
+// runs after the row, with its own deadline (the longer of 10s and the
+// fixture's CallTimeout), and a cleanup call that fails (other than with
+// NotFound) fails the row, so a leak against a real backend surfaces. A row
+// that is interrupted (e.g. the test binary times out) can still leak.
 //
 // # Running the suites
 //
@@ -216,8 +216,10 @@ func (c deadlineConn) NewStream(ctx context.Context, desc *grpc.StreamDesc, meth
 	return c.cc.NewStream(ctx, desc, method, opts...)
 }
 
-// cleanupTimeout bounds each cleanup call.
-const cleanupTimeout = 10 * time.Second
+// minCleanupTimeout is the least a cleanup call may take: a cleanup call
+// gets the longer of it and the fixture's CallTimeout, so a backend slow
+// enough to need a long call timeout is not reported leaking.
+const minCleanupTimeout = 10 * time.Second
 
 // cleaner is the part of *testing.T cleanup uses.
 type cleaner interface {
@@ -229,15 +231,16 @@ type cleaner interface {
 // cleanup registers release to run when t's row ends: it releases a
 // resource the row created, so that a suite run against real hosts leaks no
 // machines, volumes or grants. t's context is already done by then, so
-// release gets its own short-lived one. Cleanup verbs are idempotent and
-// never fail, even when the row released the resource itself
-// or never created it, so an error fails the row: it may be a leak. NotFound
-// is the one exception: what is not there cannot leak. Cleanups run after the
-// row, in reverse order of registration, so a grant is released before the
-// volume it holds is deleted.
-func cleanup(t cleaner, release func(ctx context.Context) error) {
+// release gets its own, with the longer of 10s and the fixture's call
+// timeout (tm.call). Cleanup verbs are idempotent and never fail, even when
+// the row released the resource itself or never created it, so an error
+// fails the row: it may be a leak. NotFound is the one exception: what is
+// not there cannot leak. Cleanups run after the row, in reverse order of
+// registration, so a grant is released before the volume it holds is
+// deleted.
+func cleanup(t cleaner, tm timing, release func(ctx context.Context) error) {
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), max(minCleanupTimeout, tm.call))
 		defer cancel()
 		if err := release(ctx); err != nil && status.Code(err) != codes.NotFound {
 			t.Errorf("cleanup: releasing what the row created failed, so it may leak: %v", err)

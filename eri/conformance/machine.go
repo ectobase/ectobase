@@ -644,7 +644,7 @@ func (s *machineSuite) waitMigration(t *testing.T, c machinev1alpha1.MachineRunt
 // DeleteMachine on the same host.
 func (s *machineSuite) create(t *testing.T, c machinev1alpha1.MachineRuntimeClient, req *machinev1alpha1.CreateMachineRequest) (*machinev1alpha1.CreateMachineResponse, error) {
 	ref := proto.CloneOf(req.GetRef())
-	cleanup(t, func(ctx context.Context) error {
+	cleanup(t, s.tm, func(ctx context.Context) error {
 		_, err := c.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: ref})
 		return err
 	})
@@ -656,7 +656,7 @@ func (s *machineSuite) create(t *testing.T, c machinev1alpha1.MachineRuntimeClie
 // machines on either host are deleted.
 func (s *machineSuite) migrate(t *testing.T, c machinev1alpha1.MachineRuntimeClient, req *machinev1alpha1.MigrateRequest) (*machinev1alpha1.MigrateResponse, error) {
 	ref := proto.CloneOf(req.GetRef())
-	cleanup(t, func(ctx context.Context) error {
+	cleanup(t, s.tm, func(ctx context.Context) error {
 		_, err := c.CancelMigration(ctx, &machinev1alpha1.CancelMigrationRequest{Ref: ref})
 		return err
 	})
