@@ -46,6 +46,8 @@ var _ = BeforeSuite(func() {
 //     changed on the server
 //   - Fences frozen with FreezeFence read and list as that snapshot, even
 //     after they changed on the server or were replaced under their name
+//   - MachineInstances frozen with FreezeInstance read as that snapshot,
+//     even after they changed on the server
 //   - while HideInstances is on, no MachineInstance is found, as in a cache
 //     that has not seen them yet
 //   - while HideFences is on, no Fence is found or listed, as in a cache
@@ -61,6 +63,7 @@ type staleClient struct {
 	mu            sync.Mutex
 	frozen        map[client.ObjectKey]*computev1alpha1.Machine
 	frozenFences  map[client.ObjectKey]*runtimev1alpha1.Fence
+	frozenInsts   map[client.ObjectKey]*runtimev1alpha1.MachineInstance
 	hideInstances bool
 	hideGrants    bool
 	hideFences    bool
@@ -71,6 +74,7 @@ func newStaleClient(c client.Client) *staleClient {
 		Client:       c,
 		frozen:       map[client.ObjectKey]*computev1alpha1.Machine{},
 		frozenFences: map[client.ObjectKey]*runtimev1alpha1.Fence{},
+		frozenInsts:  map[client.ObjectKey]*runtimev1alpha1.MachineInstance{},
 	}
 }
 
@@ -95,6 +99,13 @@ func (c *staleClient) Freeze(m *computev1alpha1.Machine) {
 	c.frozen[client.ObjectKeyFromObject(m)] = m.DeepCopy()
 }
 
+// FreezeInstance makes reads of inst return this snapshot of it.
+func (c *staleClient) FreezeInstance(inst *runtimev1alpha1.MachineInstance) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.frozenInsts[client.ObjectKeyFromObject(inst)] = inst.DeepCopy()
+}
+
 // HideFences makes every Fence read and list as absent.
 func (c *staleClient) HideFences() {
 	c.mu.Lock()
@@ -115,6 +126,7 @@ func (c *staleClient) Thaw() {
 	defer c.mu.Unlock()
 	c.frozen = map[client.ObjectKey]*computev1alpha1.Machine{}
 	c.frozenFences = map[client.ObjectKey]*runtimev1alpha1.Fence{}
+	c.frozenInsts = map[client.ObjectKey]*runtimev1alpha1.MachineInstance{}
 	c.hideInstances = false
 	c.hideGrants = false
 	c.hideFences = false
@@ -147,6 +159,13 @@ func (c *staleClient) Get(ctx context.Context, key client.ObjectKey, obj client.
 	case *runtimev1alpha1.MachineInstance:
 		if hidden {
 			return apierrors.NewNotFound(runtimev1alpha1.SchemeGroupVersion.WithResource("machineinstances").GroupResource(), key.Name)
+		}
+		c.mu.Lock()
+		f, frozen := c.frozenInsts[key]
+		c.mu.Unlock()
+		if frozen {
+			f.DeepCopyInto(o)
+			return nil
 		}
 	}
 	return c.Client.Get(ctx, key, obj, opts...)

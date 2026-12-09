@@ -15,6 +15,7 @@ import (
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -538,5 +539,147 @@ var _ = Describe("an offline migration under a stale cache", func() {
 		Expect(k8sClient.Get(ctx, key("web"), live)).To(Succeed())
 		Expect(live.Status.Migration.Phase).To(Equal(computev1alpha1.MigrationPhaseStopping),
 			"a fenced offline attempt runs forward: rolling it back would give the fenced source its power back")
+	})
+})
+
+var _ = Describe("a live migration under a stale cache", func() {
+	ctx := context.Background()
+	const endpoint = "fake://web.e2"
+	var (
+		ns     *corev1.Namespace
+		m      *computev1alpha1.Machine
+		reader *staleClient
+		r      *lifecycle.Reconciler
+	)
+
+	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+	reconcile := func() {
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+		Expect(err).NotTo(HaveOccurred())
+	}
+	live := func() *computev1alpha1.Machine {
+		got := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, key("web"), got)).To(Succeed())
+		return got
+	}
+	source := func() *runtimev1alpha1.MachineInstance {
+		got := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), got)).To(Succeed())
+		return got
+	}
+	// attempt is web's live attempt from epoch 1 to epoch 2 in phase,
+	// started now, that handed the source the endpoint.
+	attempt := func(phase computev1alpha1.MigrationPhase) *computev1alpha1.MachineMigrationStatus {
+		return &computev1alpha1.MachineMigrationStatus{
+			Phase: phase, Mode: computev1alpha1.MigrationModeLive, Trigger: computev1alpha1.MigrationTriggerManual,
+			TargetEpoch: 2, LastAttemptEpoch: 2, SourceEpoch: 1, HandedOff: endpoint, StartTime: ptr.To(metav1.Now()),
+		}
+	}
+	// setAttempt writes st as web's migration status, and the Migration
+	// condition the lifecycle controller writes for it.
+	setAttempt := func(st *computev1alpha1.MachineMigrationStatus, c metav1.Condition) {
+		got := live()
+		got.Status.Migration = st
+		c.Type, c.LastTransitionTime = computev1alpha1.ConditionMigration, metav1.Now()
+		meta.SetStatusCondition(&got.Status.Conditions, c)
+		Expect(k8sClient.Status().Update(ctx, got)).To(Succeed())
+	}
+	// handOff applies spec.migration to the source as the lifecycle
+	// controller does.
+	handOff := func(withdrawn bool) {
+		mig := runtimeac.InstanceMigration().WithTargetEndpoint(endpoint)
+		if withdrawn {
+			mig.WithWithdrawn(true)
+		}
+		obj := runtimeac.MachineInstance("web.e1", ns.Name).WithUID(source().UID).WithSpec(runtimeac.MachineInstanceSpec().WithMigration(mig))
+		Expect(k8sClient.Apply(ctx, obj, client.FieldOwner(lifecycle.MigrationFieldManager), client.ForceOwnership)).To(Succeed())
+	}
+
+	// BeforeEach makes the Machine web at epoch 1, asked to migrate, and its
+	// running source instance web.e1, which has not been handed an endpoint.
+	BeforeEach(func() {
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-stale-"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, ns)
+
+		m = &computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web", Annotations: map[string]string{computev1alpha1.AnnotationMigrate: "1"}},
+			Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"}},
+		}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		epoch := computeac.Machine("web", ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithEpoch(1))
+		Expect(k8sClient.Status().Apply(ctx, epoch, client.FieldOwner(instance.EpochFieldManager), client.ForceOwnership)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{
+				runtimev1alpha1.LabelMachineUID: string(m.UID),
+				runtimev1alpha1.LabelMachine:    "web",
+				runtimev1alpha1.LabelEpoch:      "1",
+			}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: m.UID},
+				Epoch:      1,
+				Role:       runtimev1alpha1.RoleActive,
+				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
+			},
+		})).To(Succeed())
+
+		reader = newStaleClient(k8sClient)
+		r = &lifecycle.Reconciler{Client: reader, APIReader: k8sClient}
+	})
+
+	It("hands no endpoint again from a stale Machine still Migrating, undoing its withdrawal", func() {
+		By("a Migrating attempt, and a source whose cache does not show the hand-off yet")
+		migrating := attempt(computev1alpha1.MigrationPhaseMigrating)
+		setAttempt(migrating, lifecycle.MigrationProgress(migrating))
+		stale := live()
+		unhanded := source()
+
+		By("the attempt cancelled, rolling back with the endpoint withdrawn")
+		rolling := attempt(computev1alpha1.MigrationPhaseRollingBack)
+		rolling.Message = "cancelled: nothing asks for the migration any more"
+		setAttempt(rolling, lifecycle.MigrationProgress(rolling))
+		handOff(true)
+
+		By("a pass that reads both from before")
+		reader.Freeze(stale)
+		reader.FreezeInstance(unhanded)
+		reconcile()
+		Expect(source().Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, Withdrawn: true}),
+			"the source still answers for the withdrawn endpoint")
+		Expect(live().Status.Migration.Phase).To(Equal(computev1alpha1.MigrationPhaseRollingBack))
+
+		By("the hand-off still re-applied once the apiserver shows the attempt Migrating")
+		setAttempt(migrating, lifecycle.MigrationProgress(migrating))
+		reader.Freeze(live())
+		reconcile()
+		Expect(source().Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint}))
+	})
+
+	It("clears the source's target endpoint once the attempt has ended", func() {
+		ended := lifecycle.End(attempt(computev1alpha1.MigrationPhaseRollingBack), metav1.Now())
+		setAttempt(ended, lifecycle.MigrationRolledBack("cancelled: nothing asks for the migration any more"))
+		patch := client.MergeFrom(live())
+		got := live()
+		delete(got.Annotations, computev1alpha1.AnnotationMigrate)
+		Expect(k8sClient.Patch(ctx, got, patch)).To(Succeed())
+		handOff(true)
+
+		reconcile()
+		Expect(source().Spec.Migration).To(BeNil(), "no endpoint dangles after the attempt")
+	})
+
+	It("clears no endpoint from a stale Machine whose attempt the apiserver shows in progress", func() {
+		ended := lifecycle.End(attempt(computev1alpha1.MigrationPhaseRollingBack), metav1.Now())
+		setAttempt(ended, lifecycle.MigrationRolledBack("cancelled: nothing asks for the migration any more"))
+		stale := live()
+		migrating := attempt(computev1alpha1.MigrationPhaseMigrating)
+		migrating.TargetEpoch, migrating.LastAttemptEpoch = 3, 3
+		setAttempt(migrating, lifecycle.MigrationProgress(migrating))
+		handOff(false)
+
+		reader.Freeze(stale)
+		reconcile()
+		Expect(source().Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint}),
+			"the hand-off of the attempt in progress stays")
 	})
 })

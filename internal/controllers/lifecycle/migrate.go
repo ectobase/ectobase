@@ -60,6 +60,9 @@ func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, in
 		res, err := r.drive(ctx, m, inst, trigger)
 		return res, true, err
 	}
+	if err := r.clearEnded(ctx, m, inst); err != nil {
+		return ctrl.Result{}, true, err
+	}
 	req := Requested(m, inst)
 	if req == nil {
 		return ctrl.Result{}, false, r.clearWaiting(ctx, m)
@@ -214,9 +217,66 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 		return res, err
 	}
 	if st.HandedOff != "" {
-		return again, r.handOff(ctx, source, st.HandedOff)
+		if res, err := r.handOffAgain(ctx, m, source, st.HandedOff); err != nil || !res.IsZero() {
+			return res, err
+		}
 	}
 	return again, nil
+}
+
+// handOffAgain hands source the endpoint m's Migrating attempt recorded,
+// should the hand-off not have landed. The pass may have written nothing, so
+// no resourceVersion guards the apply: a Machine the cache still shows
+// Migrating may be rolling back, and while the source's cache lags too, the
+// apply would take back the rollback's withdrawn. So the Machine is read past
+// the cache first, and the endpoint is handed only while the apiserver shows
+// this attempt Migrating with it; otherwise the pass looks again shortly.
+func (r *Reconciler) handOffAgain(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, endpoint string) (ctrl.Result, error) {
+	if source.Spec.Migration != nil && source.Spec.Migration.TargetEndpoint == endpoint {
+		return ctrl.Result{}, nil
+	}
+	got, err := r.machinePastCache(ctx, m)
+	if err != nil || got == nil {
+		return ctrl.Result{}, err
+	}
+	if now := got.Status.Migration; now == nil || now.Phase != computev1alpha1.MigrationPhaseMigrating ||
+		now.TargetEpoch != m.Status.Migration.TargetEpoch || now.HandedOff != endpoint {
+		return ctrl.Result{RequeueAfter: staleRetry}, nil
+	}
+	return ctrl.Result{}, r.handOff(ctx, source, endpoint)
+}
+
+// clearEnded clears a target endpoint that inst, the current epoch's
+// instance, still shows once m's attempt has ended (migration spec §3.8): a
+// withdrawal whose cache did not show the hand-off skipped it, or a recovery
+// ended the attempt while it waited for the source's answer. The cache may
+// show the attempt ended while the apiserver shows the next one handed off,
+// so the Machine is read past the cache first.
+func (r *Reconciler) clearEnded(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) error {
+	if inst == nil || inst.Spec.Migration == nil || (inst.Spec.Migration.TargetEndpoint == "" && !inst.Spec.Migration.Withdrawn) {
+		return nil
+	}
+	got, err := r.machinePastCache(ctx, m)
+	if err != nil || got == nil || computev1alpha1.MigrationActive(got.Status.Migration) {
+		return err
+	}
+	return r.withdraw(ctx, inst, "")
+}
+
+// machinePastCache reads m as the apiserver shows it: nil once it is gone
+// or replaced.
+func (r *Reconciler) machinePastCache(ctx context.Context, m *computev1alpha1.Machine) (*computev1alpha1.Machine, error) {
+	got := &computev1alpha1.Machine{}
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(m), got); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading %s past the cache: %w", m.Name, err)
+	}
+	if got.UID != m.UID {
+		return nil, nil
+	}
+	return got, nil
 }
 
 // switchOver moves m's live attempt to SwitchingOver, then commits it: the
