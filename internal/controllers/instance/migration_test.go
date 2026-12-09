@@ -43,6 +43,44 @@ func TestLiveTarget(t *testing.T) {
 	}
 }
 
+// TestKeptTarget pins that a rollback keeps a target it handed an endpoint
+// to off the prune until the lifecycle controller knows the source's
+// outcome (it clears handedOff): the transfer may have succeeded, and the
+// target would then be the only running copy of the Machine.
+func TestKeptTarget(t *testing.T) {
+	m := testMachine()
+	m.Status.Epoch = 2
+	if got := KeptTarget(m); got != 0 {
+		t.Errorf("no migration: %d", got)
+	}
+	handedOff := func(st *computev1alpha1.MachineMigrationStatus) *computev1alpha1.MachineMigrationStatus {
+		st.HandedOff = "fake://web.e3"
+		return st
+	}
+	for _, tt := range []struct {
+		name string
+		st   *computev1alpha1.MachineMigrationStatus
+		want int64
+	}{
+		{"preparing", attempt(computev1alpha1.MigrationModeLive, computev1alpha1.MigrationPhasePreparing, 3), 3},
+		{"migrating", handedOff(attempt(computev1alpha1.MigrationModeLive, computev1alpha1.MigrationPhaseMigrating, 3)), 3},
+		{"rolling back before the hand-off", attempt(computev1alpha1.MigrationModeLive, computev1alpha1.MigrationPhaseRollingBack, 3), 0},
+		{"rolling back, the outcome unknown", handedOff(attempt(computev1alpha1.MigrationModeLive, computev1alpha1.MigrationPhaseRollingBack, 3)), 3},
+		{"offline", attempt(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhaseRollingBack, 3), 0},
+		{"after the advance", handedOff(attempt(computev1alpha1.MigrationModeLive, computev1alpha1.MigrationPhaseSwitchingOver, 2)), 0},
+	} {
+		m.Status.Migration = tt.st
+		if got := KeptTarget(m); got != tt.want {
+			t.Errorf("%s: %d, want %d", tt.name, got, tt.want)
+		}
+		if tt.st.Phase == computev1alpha1.MigrationPhaseRollingBack {
+			if got := LiveTarget(m); got != 0 {
+				t.Errorf("%s: a rolling-back target is not expanded again: %d", tt.name, got)
+			}
+		}
+	}
+}
+
 func TestOfflinePowerOff(t *testing.T) {
 	m := testMachine()
 	m.Status.Epoch = 2

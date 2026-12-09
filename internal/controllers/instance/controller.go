@@ -609,12 +609,13 @@ func (r *Reconciler) previousPool(ctx context.Context, m *computev1alpha1.Machin
 //     migration's source stays until the Machine runs at its target, an
 //     offline one's only until the advance
 //   - above epoch, every epoch an attempt the read shows took (see burned)
-//     but the live target LiveTarget keeps: a rolled-back target, or an
-//     epoch an attempt burned
+//     but the target KeptTarget keeps: a rolled-back target, or an epoch an
+//     attempt burned; a rollback keeps its target while the source's outcome
+//     for the endpoint it was handed is not known
 //
 // Grants stay held by their finalizers until each holder let go.
 func (r *Reconciler) pruneEpochs(ctx context.Context, m *computev1alpha1.Machine, epoch int64) error {
-	keepOlder, target := KeepsOlderEpochs(m), LiveTarget(m)
+	keepOlder, target := KeepsOlderEpochs(m), KeptTarget(m)
 	ofMachine := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}
 	var objs []client.Object
 	nets := &runtimev1alpha1.NetworkAttachmentList{}

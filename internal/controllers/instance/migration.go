@@ -11,7 +11,8 @@ import (
 // keeps expanded for m, or 0 (migration spec §3.2, §3.7.3): the target of a
 // Live attempt preparing, migrating or switching over that the epoch has not
 // reached yet. Once the epoch reaches it, the target is the current epoch,
-// expanded Active. A rolling-back target is deleted.
+// expanded Active. A rolling-back target is never expanded again; whether
+// it is kept is KeptTarget's to say.
 func LiveTarget(m *computev1alpha1.Machine) int64 {
 	st := m.Status.Migration
 	if !computev1alpha1.MigrationActive(st) || st.Mode != computev1alpha1.MigrationModeLive || st.TargetEpoch <= m.Status.Epoch {
@@ -23,6 +24,27 @@ func LiveTarget(m *computev1alpha1.Machine) int64 {
 	default:
 		return 0
 	}
+}
+
+// KeptTarget returns the epoch of the live target pruneEpochs keeps for m,
+// or 0 (migration spec §3.8): the target LiveTarget keeps expanded, and the
+// target of a Live attempt rolling back after its hand-off while the source's
+// outcome for the endpoint it was handed is not known (status.migration
+// .handedOff is set). The transfer may have succeeded: the target is then the
+// only running copy of the Machine, and the lifecycle controller rolls the
+// attempt forward. It clears handedOff once the source reports the migration
+// Failed or Cancelled, or shows none, and the target goes. Before the
+// hand-off a rollback deletes the target at once.
+func KeptTarget(m *computev1alpha1.Machine) int64 {
+	if target := LiveTarget(m); target > 0 {
+		return target
+	}
+	st := m.Status.Migration
+	if computev1alpha1.MigrationActive(st) && st.Mode == computev1alpha1.MigrationModeLive && st.Phase == computev1alpha1.MigrationPhaseRollingBack &&
+		st.HandedOff != "" && st.TargetEpoch > m.Status.Epoch {
+		return st.TargetEpoch
+	}
+	return 0
 }
 
 // KeepsOlderEpochs reports whether m's epochs below its current one are kept

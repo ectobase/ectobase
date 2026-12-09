@@ -55,6 +55,8 @@ var _ = Describe("instance controller and migration", func() {
 		phase      computev1alpha1.MigrationPhase
 		target     int64
 		pool, host string
+		// handedOff is the endpoint handed to the source.
+		handedOff string
 	}
 	// migrate writes a under the lifecycle controller's migration manager; a
 	// zero phase ends the attempt, keeping its last epoch.
@@ -68,6 +70,9 @@ var _ = Describe("instance controller and migration", func() {
 		}
 		if a.host != "" {
 			st.WithTargetHost(a.host)
+		}
+		if a.handedOff != "" {
+			st.WithHandedOff(a.handedOff)
 		}
 		obj := computeac.Machine(m.Name, ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithMigration(st))
 		Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner("test-lifecycle-migration"), client.ForceOwnership)).To(Succeed())
@@ -198,6 +203,37 @@ var _ = Describe("instance controller and migration", func() {
 		gone(&runtimev1alpha1.NetworkAttachment{}, "web.e2.eth0")
 		gone(&runtimev1alpha1.VolumeAttachment{}, "web.e2.data")
 		Expect(k8sClient.Get(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{})).To(Succeed())
+	})
+
+	It("keeps a target a rollback handed off until the source's outcome is known, then deletes it", func() {
+		m := newMachine("small")
+		placeSource()
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhaseMigrating, target: 2, handedOff: "fake://web.e2"})
+		target := &runtimev1alpha1.MachineInstance{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), target).Should(Succeed())
+
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhaseRollingBack, target: 2, handedOff: "fake://web.e2"})
+		Consistently(func(g Gomega) {
+			for _, obj := range []client.Object{
+				&runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Name: "web.e2"}},
+				&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.eth0"}},
+				&runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.data"}},
+			} {
+				g.Expect(k8sClient.Get(ctx, key(obj.GetName()), obj)).To(Succeed())
+				g.Expect(obj.GetDeletionTimestamp()).To(BeNil(), "%s: the transfer may have succeeded", obj.GetName())
+			}
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+		Expect(target.UID).To(Equal(func() types.UID {
+			got := &runtimev1alpha1.MachineInstance{}
+			Expect(k8sClient.Get(ctx, key("web.e2"), got)).To(Succeed())
+			return got.UID
+		}()))
+
+		By("the source reporting its outcome: the lifecycle controller clears handedOff")
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhaseRollingBack, target: 2})
+		gone(&runtimev1alpha1.MachineInstance{}, "web.e2")
+		gone(&runtimev1alpha1.NetworkAttachment{}, "web.e2.eth0")
+		gone(&runtimev1alpha1.VolumeAttachment{}, "web.e2.data")
 	})
 
 	It("powers an offline migration's source off, gives the power back on a rollback, and expands the new epoch past a burned one with the hints", func() {
