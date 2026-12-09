@@ -500,3 +500,34 @@ func TestPromoteHoldsEveryGrantCopy(t *testing.T) {
 		t.Errorf("%d CreateMachine calls before the promotion, want none", got)
 	}
 }
+
+// A target endpoint withdrawn (a rollback) cancels the migration to it that
+// still runs, and the report then names that endpoint Cancelled; a migration
+// that won the race is reported Succeeded, and is not cancelled. The
+// lifecycle controller keeps the target until one of these reports, so it
+// never deletes the only running copy of the Machine.
+func TestWithdrawnEndpointReportsItsOutcome(t *testing.T) {
+	for _, tt := range []struct {
+		outcome fake.MigrationOutcome
+		phase   runtimev1alpha1.InstanceMigrationPhase
+		cancels int
+	}{
+		{fake.MigrationNeverFinishes, runtimev1alpha1.InstanceMigrationCancelled, 1},
+		{fake.MigrationSucceeds, runtimev1alpha1.InstanceMigrationSucceeded, 0},
+	} {
+		t.Run(string(tt.phase), func(t *testing.T) {
+			h := newHarness(t, boundInstance(), boundGrant())
+			h.acquire(t)
+			h.migrate(t, testEndpoint, tt.outcome)
+
+			h.reconcileOK(t)
+			if got := h.calls.count(cancelMethod); got != tt.cancels {
+				t.Errorf("%d CancelMigration calls, want %d", got, tt.cancels)
+			}
+			report, _ := h.migrationReport()
+			if report == nil || *report.TargetEndpoint != testEndpoint || *report.Phase != tt.phase {
+				t.Errorf("migration report %+v, want the migration to %s %s", report, testEndpoint, tt.phase)
+			}
+		})
+	}
+}
