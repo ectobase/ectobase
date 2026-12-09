@@ -11,6 +11,8 @@
 // and its tombstones (released holder ids and released target epochs).
 // Losing any of these opens a fencing hole: a restarted provider would admit
 // a stale, fenced or rolled-back holder that it had already turned away.
+// Snapshot exports a subject's state (SubjectState marshals to JSON) and
+// Restore imports it, so a provider can persist exactly that.
 //
 // # Releases that overtake their acquire
 //
