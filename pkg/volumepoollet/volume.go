@@ -206,12 +206,15 @@ func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.V
 			return ctrl.Result{}, err
 		}
 	}
+	// The backend's answers are redacted of the credentials it was given.
+	auth := create.GetSource().GetOci().GetRegistryAuth()
 	created, err := eriCall(ctx, r.callTimeout, r.volumes.CreateVolume, create)
 	if err != nil {
-		return r.fail(ctx, vol, fmt.Errorf("creating volume: %w", err))
+		return r.fail(ctx, vol, fmt.Errorf("creating volume: %w", RedactError(err, auth)))
 	}
 	info := created.GetVolume()
 	phase, ready := CreatedPhase(vol, info)
+	ready.Message = Redact(ready.Message, auth)
 	if secretErr != nil && phase != storagev1alpha1.VolumePhaseAvailable {
 		ready.Message = PolledWithoutCredentials(ready.Message, secretErr)
 	}

@@ -8,9 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/ectobase/ectobase/eri/eristatus"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
 
@@ -89,5 +91,35 @@ func TestRegistryAuthErrorsHoldNoSecret(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "not a dockerconfigjson") || strings.Contains(err.Error(), "4711") || strings.Contains(err.Error(), "'x'") {
 			t.Errorf("%s: got %v, want a dockerconfigjson error that does not quote the document", name, err)
 		}
+	}
+}
+
+func TestRedact(t *testing.T) {
+	auth := &volumeruntimev1alpha1.RegistryAuth{Username: "alice", Password: "hunter2", IdentityToken: "tok-9f8e"}
+	for in, want := range map[string]string{
+		"401 for alice with hunter2":       "401 for alice with ***",
+		"token tok-9f8e expired; hunter2x": "token *** expired; ***x",
+		"nothing to hide":                  "nothing to hide",
+	} {
+		if got := Redact(in, auth); got != want {
+			t.Errorf("Redact(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := Redact("an empty password hides nothing", &volumeruntimev1alpha1.RegistryAuth{Username: "alice"}); got != "an empty password hides nothing" {
+		t.Errorf("Redact with no secrets = %q", got)
+	}
+	if got := Redact("anonymous", nil); got != "anonymous" {
+		t.Errorf("Redact without credentials = %q", got)
+	}
+
+	err := RedactError(eristatus.Conflict("bad credentials hunter2"), auth)
+	if strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "***") {
+		t.Fatalf("RedactError = %q, want the password replaced", err)
+	}
+	if eristatus.Reason(err) != eristatus.ReasonConflict {
+		t.Fatalf("RedactError lost the ERI reason: %q", eristatus.Reason(err))
+	}
+	if st, _ := status.FromError(err); strings.Contains(st.Message(), "hunter2") {
+		t.Fatalf("the redacted error's status message is %q", st.Message())
 	}
 }

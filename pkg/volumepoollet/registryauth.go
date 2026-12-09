@@ -118,3 +118,38 @@ func registryHost(key string) string {
 	}
 	return host
 }
+
+// Redact replaces, in s, the password and the identity token of auth with
+// ***. A backend must not echo credentials (see the ERI's CreateVolume), so
+// this is a defence in depth: every backend message and error that reaches a
+// condition, a log or a returned error passes through it.
+func Redact(s string, auth *volumeruntimev1alpha1.RegistryAuth) string {
+	for _, secret := range []string{auth.GetPassword(), auth.GetIdentityToken()} {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "***")
+		}
+	}
+	return s
+}
+
+// RedactError is err with its message redacted (see Redact), nil for nil.
+// It wraps err, so its gRPC status, code and ERI reason are still found,
+// and the status's message is the redacted one.
+func RedactError(err error, auth *volumeruntimev1alpha1.RegistryAuth) error {
+	if err == nil {
+		return nil
+	}
+	msg := Redact(err.Error(), auth)
+	if msg == err.Error() {
+		return err
+	}
+	return &redactedError{err: err, msg: msg}
+}
+
+type redactedError struct {
+	err error
+	msg string
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
