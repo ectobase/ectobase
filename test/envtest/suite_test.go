@@ -3,8 +3,9 @@
 
 // Package envtest_test runs the whole of core against fake ERI hosts:
 //   - central runs the instance controller, the scheduler, the fake network
-//     provider, the lifecycle controllers, the volume scheduler and a
-//     volumepoollet on a fake VolumeRuntime
+//     provider, the lifecycle controllers (migration included), the volume
+//     scheduler and a volumepoollet on a fake VolumeRuntime whose class
+//     allows live migration
 //   - the pool cluster runs the broker, with the host scheduler, the capacity
 //     reporter, the hostwatch and the pool Lease renewer, and two poollets on
 //     fake hosts
@@ -68,11 +69,25 @@ const (
 	poolGrace = 4 * time.Second
 )
 
+// Migration timings: a live target may take prepareTimeout to report its
+// endpoint (a delivery, a binding and a boot on a fake host), a live attempt
+// liveTimeout, and an offline source offlineStopTimeout to stop; a
+// rolled-back attempt is retried retryDelay later while its trigger persists.
+const (
+	prepareTimeout     = 20 * time.Second
+	liveTimeout        = 90 * time.Second
+	offlineStopTimeout = 10 * time.Second
+	retryDelay         = 3 * time.Second
+)
+
 // fakeHost is one fake ERI host and the poollet that runs it.
 type fakeHost struct {
 	name, pool string
 	machines   machinev1alpha1.MachineRuntimeClient
 	network    *fake.NetworkNode
+	// rt is the host's fake MachineRuntime: specs set its migration hook and
+	// group while it serves.
+	rt *fake.MachineRuntime
 
 	machineConn, networkConn grpc.ClientConnInterface
 	// client and cfg reach the host's pool cluster.
@@ -88,6 +103,8 @@ var (
 	scheme              *runtime.Scheme
 	hosts               []*fakeHost
 	storage             *teststorage.Storage
+	// provider is central's fake network provider.
+	provider *fakes.Provider
 	// stopGoldenBroker stops the golden pool's broker; startGoldenBroker
 	// runs a new one.
 	stopGoldenBroker func()
@@ -111,11 +128,17 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&instance.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&scheduler.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
-	Expect((&fakes.Provider{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
+	provider = &fakes.Provider{Client: centralMgr.GetClient()}
+	Expect(provider.SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&lifecycle.Reconciler{
-		Client:            centralMgr.GetClient(),
-		AdvanceBackoff:    2 * time.Second,
-		MaxAdvanceBackoff: 10 * time.Second,
+		Client:             centralMgr.GetClient(),
+		AdvanceBackoff:     2 * time.Second,
+		MaxAdvanceBackoff:  10 * time.Second,
+		PrepareTimeout:     prepareTimeout,
+		MigrationTimeout:   liveTimeout,
+		OfflineStopTimeout: offlineStopTimeout,
+		RetryDelay:         retryDelay,
+		DrainConcurrency:   1,
 	}).SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&lifecycle.PoolReconciler{
 		Client:         centralMgr.GetClient(),
@@ -234,6 +257,7 @@ func newFakeHost(name, poolName string, c client.Client, cfg *rest.Config) *fake
 		machineConn: fake.Serve(GinkgoT(), machines.Register),
 		networkConn: fake.Serve(GinkgoT(), network.Register),
 		network:     network,
+		rt:          machines,
 		client:      c,
 		cfg:         cfg,
 	}
