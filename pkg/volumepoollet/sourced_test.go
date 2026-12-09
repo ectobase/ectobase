@@ -4,6 +4,7 @@
 package volumepoollet
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -386,5 +388,35 @@ func TestEndpointsRecordReadinessAndCapabilitiesTogether(t *testing.T) {
 	}
 	if s := eps.load(); s.ready || s.capabilities != nil || eps.Ready() {
 		t.Fatalf("after a failed check: %+v, want not ready and no capabilities, in one state", s)
+	}
+}
+
+func TestForbiddenPullSecretReadIsRetriedWithBackoff(t *testing.T) {
+	for name, vol := range map[string]*storagev1alpha1.Volume{
+		"before the import": sourcedVolume(),
+		"accepted import":   importingVolume(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, vol, standardClass(), pullSecret())
+			h.getErr = func(obj client.Object) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					return apierrors.NewForbidden(corev1.Resource("secrets"), "regcred", errors.New("RBAC: no get"))
+				}
+				return nil
+			}
+
+			res, err := h.volumes.Reconcile(t.Context(), volumeKey)
+			if !apierrors.IsForbidden(err) || res != (ctrl.Result{}) {
+				t.Fatalf("Reconcile = %+v, %v; want the Forbidden error, retried with backoff", res, err)
+			}
+			if n := h.calls.count(createMethod); n != 0 {
+				t.Fatalf("%d CreateVolume calls while the pull Secret cannot be read", n)
+			}
+			for _, a := range h.applies() {
+				if v, ok := a.(*storageac.VolumeApplyConfiguration); ok && v.Status != nil {
+					t.Fatalf("a status was written: %+v; want the conditions left as they are", v.Status)
+				}
+			}
+		})
 	}
 }
