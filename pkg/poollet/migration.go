@@ -22,6 +22,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
 )
 
 // MigrationFieldManager is the field manager under which the poollet writes
@@ -450,10 +451,11 @@ func NeedsPromote(inst *runtimev1alpha1.MachineInstance) bool {
 }
 
 // promote finalizes, on the target host, the migration inst received
-// (migration spec §4.4): NetworkNode.Promote for every interface, then
-// MachineRuntime.Promote, all idempotent, then the Promoted condition. The
-// interfaces go first: a pass that stops between finds the machine still a
-// target, and promotes both again.
+// (migration spec §4.4): NetworkNode.Promote for every interface,
+// VolumeNode.Promote for every staged volume when the host has a
+// VolumeNode, then MachineRuntime.Promote, all idempotent, then the Promoted
+// condition. The interfaces and the volumes go first: a pass that stops
+// between finds the machine still a target, and promotes everything again.
 //
 // The finalizer of every grant copy goes on before the first call, as in
 // realize: a copy that is gone stops the pass with errGone. The target's
@@ -475,6 +477,23 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 		}
 		reqs = append(reqs, req)
 	}
+	type volumePromote struct {
+		name string
+		req  *volumenodev1alpha1.PromoteRequest
+	}
+	var volumePromotes []volumePromote
+	if r.volumeNode != nil {
+		for _, v := range inst.Spec.Volumes {
+			if v.AttachmentName == "" {
+				continue
+			}
+			req, err := PromoteVolumeRequest(vols[v.AttachmentName])
+			if err != nil {
+				return err
+			}
+			volumePromotes = append(volumePromotes, volumePromote{name: v.Name, req: req})
+		}
+	}
 	for _, iface := range inst.Spec.Interfaces {
 		if err := r.setFinalizer(ctx, nets[iface.AttachmentName], true); err != nil {
 			return err
@@ -491,6 +510,11 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	for i, iface := range inst.Spec.Interfaces {
 		if _, err := eriCall(ctx, r, endpointNetworkNode, r.network.Promote, reqs[i]); err != nil {
 			return fmt.Errorf("promoting interface %s: %w", iface.Name, err)
+		}
+	}
+	for _, p := range volumePromotes {
+		if _, err := eriCall(ctx, r, endpointVolumeNode, r.volumeNode.Promote, p.req); err != nil {
+			return fmt.Errorf("promoting volume %s: %w", p.name, err)
 		}
 	}
 	if _, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Promote, &machinev1alpha1.PromoteRequest{Ref: ref}); err != nil {

@@ -1257,4 +1257,41 @@ var _ = Describe("instance reconciler", func() {
 		Expect(h.volumeNode.AttachmentIDs()).To(Equal([]string{"cv-web-root"}))
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
+
+	It("stages a target's volumes as a migration target, and promotes them on the flip after its interfaces and before its machine", func() {
+		h := newFakeHost(withVolumeNode)
+		h.start()
+		newGrants(newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget
+			i.Spec.Epoch = 2
+		}), fakes.VolumeContext)
+		Eventually(func(g Gomega) {
+			m := migrationOf(g, "web")
+			g.Expect(m).NotTo(BeNil())
+			g.Expect(m.Endpoint).NotTo(BeEmpty())
+		}).Should(Succeed())
+		stage := h.calls.last(stageMethod).(*volumenodev1alpha1.StageRequest)
+		Expect(stage.GetMode()).To(Equal(corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET))
+		Expect(stage.GetEpoch()).To(Equal(int64(2)))
+
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			got.Spec.Role = runtimev1alpha1.RoleActive
+			g.Expect(pool.Update(ctx, got)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(promoted).Should(BeTrue())
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+
+		methods := h.calls.methods()
+		iface := slices.Index(methods, networknodev1alpha1.NetworkNode_Promote_FullMethodName)
+		volume := slices.Index(methods, volumenodev1alpha1.VolumeNode_Promote_FullMethodName)
+		machine := slices.Index(methods, machinev1alpha1.MachineRuntime_Promote_FullMethodName)
+		Expect(iface).To(BeNumerically(">=", 0))
+		Expect(volume).To(BeNumerically(">", iface))
+		Expect(machine).To(BeNumerically(">", volume))
+		promote := h.calls.last(volumenodev1alpha1.VolumeNode_Promote_FullMethodName).(*volumenodev1alpha1.PromoteRequest)
+		Expect(promote.GetAttachmentId()).To(Equal("cv-web-root"))
+		Expect(promote.GetEpoch()).To(Equal(int64(2)))
+	})
 })

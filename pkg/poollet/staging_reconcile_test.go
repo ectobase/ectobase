@@ -203,3 +203,50 @@ func TestNothingIsStagedOnceTheMachineMigratedAway(t *testing.T) {
 		})
 	}
 }
+
+// promotableWithRoot is a promotable boundInstance with the volume root,
+// whose target the host and its VolumeNode hold in MIGRATION_TARGET mode.
+func promotableWithRoot(t *testing.T) *harness {
+	t.Helper()
+	root := volumeGrant("root", connected, withVolumeUID)
+	h := newHarness(t, boundInstance(promotable, withVolumes("root")), boundGrant(atEpoch2, withFinalizer), root)
+	h.withVolumeNode(t)
+	h.target(t, "root")
+	target := boundInstance(promotable, withVolumes("root"))
+	target.Spec.Role = runtimev1alpha1.RoleMigrationTarget
+	h.staged(t, target, root)
+	return h
+}
+
+// The flip promotes the interfaces, then the stagings, then the machine: a
+// pass that stops between finds the machine still a target, and promotes
+// them all again.
+func TestPromoteGoesInterfacesThenVolumesThenMachine(t *testing.T) {
+	h := promotableWithRoot(t)
+	h.reconcileOK(t)
+
+	methods := h.calls.methods()
+	iface := slices.Index(methods, networknodev1alpha1.NetworkNode_Promote_FullMethodName)
+	volume := slices.Index(methods, promoteVolume)
+	machine := slices.Index(methods, promoteMachine)
+	if iface < 0 || volume <= iface || machine <= volume {
+		t.Fatalf("calls %v, want the interface's Promote, then the volume's, then the machine's", methods)
+	}
+	promote := h.calls.lastRequest(promoteVolume).(*volumenodev1alpha1.PromoteRequest)
+	if promote.GetAttachmentId() != "cv-web-root" || promote.GetVolumeId() != "vu-root" || promote.GetEpoch() != 1 {
+		t.Fatalf("VolumeNode Promote %v, want cv-web-root, vu-root at the volume's epoch 1", promote)
+	}
+}
+
+func TestSupersededVolumePromoteIsHeld(t *testing.T) {
+	h := promotableWithRoot(t)
+	h.calls.failWith(promoteVolume, eristatus.Fenced("injected"))
+
+	h.reconcileOK(t)
+	if got := h.readyReason(); got != runtimev1alpha1.ReasonSuperseded {
+		t.Fatalf("Ready reason %q, want %s", got, runtimev1alpha1.ReasonSuperseded)
+	}
+	if n := h.calls.count(promoteMachine); n != 0 {
+		t.Fatalf("%d machine Promote calls after the volume's Promote was refused", n)
+	}
+}
