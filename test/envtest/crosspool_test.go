@@ -139,8 +139,10 @@ var _ = Describe("migration across pools and offline", func() {
 			g.Expect(st.TargetTimedOut).To(BeTrue())
 			g.Expect(c.Message).To(ContainSubstring("no compatible target became Ready"))
 		}).WithTimeout(migrationTimeout).Should(Succeed())
-		Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-		Expect(m.Status.Epoch).To(Equal(int64(1)), "a rolled-back attempt leaves the Machine at its epoch")
+		// A fresh read: the usable-disk monitor reads m while it runs.
+		after := &computev1alpha1.Machine{}
+		Expect(central.Get(ctx, client.ObjectKeyFromObject(m), after)).To(Succeed())
+		Expect(after.Status.Epoch).To(Equal(int64(1)), "a rolled-back attempt leaves the Machine at its epoch")
 
 		By("the next Auto attempt stops, fences and boots the Machine fresh, past the burned epoch")
 		m = waitMigrated(m, 3)
