@@ -26,9 +26,13 @@ const (
 )
 
 type StageRequest struct {
-	state        protoimpl.MessageState `protogen:"open.v1"`
-	AttachmentId string                 `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
-	VolumeId     string                 `protobuf:"bytes,2,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// attachment_id is the attachment_id VolumeRuntime.Publish published
+	// connection for: one attachment is one holder, on the backend and on the
+	// host alike, so a backend may tie connection.credential to it (e.g. a
+	// per-attachment user).
+	AttachmentId string `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	VolumeId     string `protobuf:"bytes,2,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
 	// epoch is the volume epoch (ERI spec §7.2).
 	Epoch      int64                      `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	Mode       v1alpha1.GrantMode         `protobuf:"varint,4,opt,name=mode,proto3,enum=ectobase.eri.core.v1alpha1.GrantMode" json:"mode,omitempty"`

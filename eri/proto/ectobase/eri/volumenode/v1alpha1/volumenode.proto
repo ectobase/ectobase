@@ -27,6 +27,10 @@ service VolumeNode {
 }
 
 message StageRequest {
+  // attachment_id is the attachment_id VolumeRuntime.Publish published
+  // connection for: one attachment is one holder, on the backend and on the
+  // host alike, so a backend may tie connection.credential to it (e.g. a
+  // per-attachment user).
   string attachment_id = 1;
   string volume_id = 2;
   // epoch is the volume epoch (ERI spec §7.2).

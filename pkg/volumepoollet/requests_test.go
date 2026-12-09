@@ -15,6 +15,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/pkg/poollet"
 )
 
@@ -220,5 +221,31 @@ func TestCreateVolumeRequestKeepsTheCreationSizeWhileProvisioning(t *testing.T) 
 	grown.Status.Capacity = &zero
 	if req, err := CreateVolumeRequest(grown, class); err != nil || req.GetSizeBytes() != 20*gi {
 		t.Fatalf("Provisioning with a zero capacity (written before the creation size was): CreateVolumeRequest = %v, %v; want spec.size", req, err)
+	}
+}
+
+// TestStageUsesThePublishedAttachmentID pins the VolumeNode contract that a
+// Stage's attachment_id is the one its connection was published for: the
+// volumepoollet publishes under the central grant's UID, and the poollet
+// stages its copy under the central-uid label the broker copies it.
+func TestStageUsesThePublishedAttachmentID(t *testing.T) {
+	central := testGrant()
+	copied := central.DeepCopy()
+	copied.UID = "pool-copy-uid"
+	copied.Labels[runtimev1alpha1.LabelCentralUID] = string(central.UID)
+	copied.Status.Context = fakes.VolumeContext(central.Spec.VolumeRef.Name)
+
+	publish, err := PublishRequest(central)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Role: runtimev1alpha1.RoleActive}}
+	stage, err := poollet.StageRequest(inst, copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stage.GetAttachmentId() != publish.GetAttachmentId() || stage.GetVolumeId() != publish.GetVolumeId() || stage.GetEpoch() != publish.GetEpoch() {
+		t.Fatalf("Stage %s/%s@%d, want the published %s/%s@%d", stage.GetAttachmentId(), stage.GetVolumeId(), stage.GetEpoch(),
+			publish.GetAttachmentId(), publish.GetVolumeId(), publish.GetEpoch())
 	}
 }
