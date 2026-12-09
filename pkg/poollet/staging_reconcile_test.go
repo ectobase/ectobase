@@ -4,11 +4,13 @@
 package poollet
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -181,16 +183,20 @@ func TestStageHasADeadline(t *testing.T) {
 }
 
 func TestNothingIsStagedOnceTheMachineMigratedAway(t *testing.T) {
+	succeeded := reporting(runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: testEndpoint, Phase: runtimev1alpha1.InstanceMigrationSucceeded})
 	for _, tc := range []struct {
 		name      string
+		source    func(*runtimev1alpha1.MachineInstance)
 		outcome   fake.MigrationOutcome
 		wantStage bool
 	}{
-		{"while the migration runs, the source is still the volume's writer", fake.MigrationNeverFinishes, true},
-		{"once it succeeded, the target is", fake.MigrationSucceeds, false},
+		{"while the migration runs, the source is still the volume's writer", migratingTo(testEndpoint), fake.MigrationNeverFinishes, true},
+		{"once it succeeded, the target is", migratingTo(testEndpoint), fake.MigrationSucceeds, false},
+		{"once it succeeded, its endpoint withdrawn too", withdrawn(testEndpoint), fake.MigrationSucceeds, false},
+		{"once it reported success, its endpoint cleared", succeeded, fake.MigrationSucceeds, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, boundInstance(withVolumes("root"), migratingTo(testEndpoint)), boundGrant(withFinalizer),
+			h := newHarness(t, boundInstance(withVolumes("root"), tc.source), boundGrant(withFinalizer),
 				volumeGrant("root", connected, withVolumeUID))
 			h.withVolumeNode(t)
 			h.running(t)
@@ -248,5 +254,60 @@ func TestSupersededVolumePromoteIsHeld(t *testing.T) {
 	}
 	if n := h.calls.count(promoteMachine); n != 0 {
 		t.Fatalf("%d machine Promote calls after the volume's Promote was refused", n)
+	}
+}
+
+// devicelessVolumeNode answers every Stage with no device.
+type devicelessVolumeNode struct {
+	volumenodev1alpha1.VolumeNodeClient
+}
+
+func (devicelessVolumeNode) Stage(context.Context, *volumenodev1alpha1.StageRequest, ...grpc.CallOption) (*volumenodev1alpha1.StageResponse, error) {
+	return &volumenodev1alpha1.StageResponse{}, nil
+}
+
+// A Stage answer without a device leaves the machine nothing to reach the
+// volume through: it is refused as Invalid, and no machine is created.
+func TestAStageWithoutADeviceIsRefused(t *testing.T) {
+	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
+	h.withVolumeNode(t)
+	h.r.volumeNode = devicelessVolumeNode{VolumeNodeClient: h.r.volumeNode}
+
+	h.reconcileOK(t)
+	if got := h.readyReason(); got != runtimev1alpha1.ReasonInvalid {
+		t.Fatalf("Ready reason %q, want %s", got, runtimev1alpha1.ReasonInvalid)
+	}
+	if n := h.calls.count(createMachine); n != 0 {
+		t.Fatalf("%d CreateMachine calls without a staged device", n)
+	}
+}
+
+// Only a source's migration can have moved its machine away, so only an
+// instance with a target endpoint, or a source's migration report, has its
+// machine read before staging. A plain instance, and a target promoted on
+// this host (its report names only its own endpoint), are not read on
+// every resync for life.
+func TestStagingReadsTheMachineOnlyForASourceMigration(t *testing.T) {
+	getMachine := machinev1alpha1.MachineRuntime_GetMachine_FullMethodName
+	for name, newH := range map[string]func(*testing.T) *harness{
+		"a plain instance": func(t *testing.T) *harness {
+			h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
+			h.withVolumeNode(t)
+			return h
+		},
+		"a promoted target": promotableWithRoot,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newH(t)
+			for range 2 {
+				h.reconcileOK(t)
+			}
+			if n := h.calls.count(stageMethod); n == 0 {
+				t.Fatal("nothing was staged")
+			}
+			if n := h.calls.count(getMachine); n != 0 {
+				t.Fatalf("%d GetMachine calls, want none", n)
+			}
+		})
 	}
 }

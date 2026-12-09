@@ -317,11 +317,16 @@ func (r *instanceReconciler) stage(ctx context.Context, inst *runtimev1alpha1.Ma
 	return staged, nil
 }
 
-// migratedAway reads inst's machine while a migration is in play (inst has
-// a migration report or a target endpoint), and reports whether it migrated
-// away (see MigratedAway). Without a migration it calls nothing.
+// migratedAway reads inst's machine while a source's migration is in play
+// (inst has a target endpoint, or a source's migration report, which names
+// the endpoint it migrated to), and reports whether it migrated away (see
+// MigratedAway). Otherwise it calls nothing: only a source's machine can
+// migrate away, and a target's report, which names only its own endpoint,
+// would have every instance ever migrated to this host read on every
+// resync. A source whose endpoint was withdrawn, or cleared, still has its
+// report.
 func (r *instanceReconciler) migratedAway(ctx context.Context, inst *runtimev1alpha1.MachineInstance, ref *machinev1alpha1.MachineRef) (bool, error) {
-	if inst.Status.Migration == nil && TargetEndpoint(inst) == "" {
+	if TargetEndpoint(inst) == "" && (inst.Status.Migration == nil || inst.Status.Migration.TargetEndpoint == "") {
 		return false, nil
 	}
 	got, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.GetMachine, &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
