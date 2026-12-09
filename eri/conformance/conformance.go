@@ -44,9 +44,9 @@
 // clean that up itself (e.g. with t.Cleanup).
 //
 // [VolumeRuntimeFixture]: Dial (required). VolumeSize and Parameters shape
-// the volumes the suite creates. Source, OtherSource and OversizedSource
-// enable the import rows (each row is skipped without the source it needs);
-// Eventually and PollInterval bound an import.
+// the volumes the suite creates. Source, OtherSource, OversizedSource and
+// UnpullableSource enable the import rows (each row is skipped without the
+// source it needs); Eventually and PollInterval bound an import.
 //
 // [KeyManagementFixture]: Dial and NewKeyID (required) reach the server and
 // name a key-encryption key the provider can wrap with.

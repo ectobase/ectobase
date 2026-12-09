@@ -22,18 +22,39 @@ import (
 
 func TestVolumeRuntimeConformance(t *testing.T) {
 	f := fake.NewVolumeRuntime()
-	// Long enough for the Publish-before-READY row to find the import
-	// running, short enough for the suite.
-	f.ImportDelay = 200 * time.Millisecond
-	oversized := "registry.example.com/disks/too-large:1"
 	f.SetSourceSize(oversized, 2*conformance.DefaultVolumeSize)
+	runVolumeRuntimeConformance(t, f)
+}
+
+// TestVolumeRuntimeConformanceFailedTooLarge runs the suite against a fake
+// that finds an oversized source during the import, the FAILED form of
+// SOURCE_TOO_LARGE, where TestVolumeRuntimeConformance refuses it at create.
+func TestVolumeRuntimeConformanceFailedTooLarge(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	f.FailImport(oversized, eristatus.ReasonSourceTooLarge, "the disk is 2 GiB, more than the volume's 1 GiB")
+	runVolumeRuntimeConformance(t, f)
+}
+
+// oversized is the reference of a disk larger than a conformance volume.
+const oversized = "registry.example.com/disks/too-large:1"
+
+// runVolumeRuntimeConformance runs the VolumeRuntime suite against f, with
+// every source the fixture can name, and checks that it leaks nothing.
+func runVolumeRuntimeConformance(t *testing.T, f *fake.VolumeRuntime) {
+	t.Helper()
+	// Long enough for the rows that need an import still running to find
+	// it, short enough for the suite.
+	f.SetImportDelay(200 * time.Millisecond)
+	unpullable := "registry.example.com/disks/missing:1"
+	f.FailImport(unpullable, "", "manifest unknown")
 	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{
-		Dial:            dialer(fake.Serve(t, f.Register)),
-		Source:          ociSource("registry.example.com/disks/small:1"),
-		OtherSource:     ociSource("registry.example.com/disks/other:1"),
-		OversizedSource: ociSource(oversized),
-		Eventually:      5 * time.Second,
-		PollInterval:    20 * time.Millisecond,
+		Dial:             dialer(fake.Serve(t, f.Register)),
+		Source:           ociSource("registry.example.com/disks/small:1"),
+		OtherSource:      ociSource("registry.example.com/disks/other:1"),
+		OversizedSource:  ociSource(oversized),
+		UnpullableSource: ociSource(unpullable),
+		Eventually:       5 * time.Second,
+		PollInterval:     20 * time.Millisecond,
 	})
 	expectClean(t, f)
 }

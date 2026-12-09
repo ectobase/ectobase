@@ -47,6 +47,10 @@ type VolumeRuntimeFixture struct {
 	// OversizedSource is a source whose disk is larger than VolumeSize. The
 	// SOURCE_TOO_LARGE row is skipped without it.
 	OversizedSource *volumeruntimev1alpha1.VolumeSource
+	// UnpullableSource is a source the backend cannot pull, e.g. a
+	// reference to a manifest the registry does not have. The
+	// unpullable-source row is skipped without it.
+	UnpullableSource *volumeruntimev1alpha1.VolumeSource
 	// Eventually bounds how long an import may take to reach READY or
 	// FAILED. Default: DefaultEventually.
 	Eventually time.Duration
@@ -175,6 +179,24 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 			return nil
 		})
 		return info
+	}
+	// stillFailed repeats req, whose volume is FAILED, a few times, a poll
+	// interval apart, and fails the test unless it stays FAILED with the
+	// same reason: FAILED lasts until DeleteVolume.
+	stillFailed := func(t *testing.T, req *volumeruntimev1alpha1.CreateVolumeRequest, what string) {
+		t.Helper()
+		var reason string
+		for i := range 3 {
+			resp, err := client(t).CreateVolume(t.Context(), req)
+			expectOK(t, err, "a repeated CreateVolume of "+what)
+			expectState(t, resp.GetVolume(), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_FAILED, "a repeated CreateVolume of "+what)
+			if i == 0 {
+				reason = resp.GetVolume().GetReason()
+			} else if got := resp.GetVolume().GetReason(); got != reason {
+				t.Fatalf("a repeated CreateVolume of %s: reason %q, want the first answer's %q", what, got, reason)
+			}
+			time.Sleep(tm.poll)
+		}
 	}
 	needs := func(t *testing.T, src *volumeruntimev1alpha1.VolumeSource, field string) {
 		t.Helper()
@@ -330,6 +352,16 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		if info.GetReason() != eristatus.ReasonSourceTooLarge {
 			t.Fatalf("a volume whose source is too large FAILED with reason %q (%q), want %s", info.GetReason(), info.GetMessage(), eristatus.ReasonSourceTooLarge)
 		}
+		stillFailed(t, req, "a volume whose source is too large")
+	})
+
+	t.Run("a source that cannot be pulled is FAILED, not an RPC error", func(t *testing.T) {
+		needs(t, f.UnpullableSource, "UnpullableSource")
+		req := sourced(t, f.UnpullableSource)
+		_, err := client(t).CreateVolume(t.Context(), req)
+		expectOK(t, err, "CreateVolume with a source that cannot be pulled (the call itself succeeds)")
+		expectState(t, settle(t, req), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_FAILED, "a volume whose source cannot be pulled")
+		stillFailed(t, req, "a volume whose source cannot be pulled")
 	})
 
 	t.Run("ExpandVolume grows a volume", func(t *testing.T) {
