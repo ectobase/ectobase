@@ -20,8 +20,15 @@ func TestParse(t *testing.T) {
 		{in: "registry.example.com/disk:1@" + digest, want: "registry.example.com/disk:1@" + digest, registry: "registry.example.com", digest: digest},
 		{in: "ubuntu:24.04", want: "docker.io/library/ubuntu:24.04", registry: "docker.io"},
 		{in: "registry.example.com/disks/ubuntu", wantErr: "neither a tag nor a digest"},
-		{in: "registry.example.com/Disks/Ubuntu:1", wantErr: "not an OCI reference"},
-		{in: "", wantErr: "not an OCI reference"},
+		{in: "registry.example.com/Disks/Ubuntu:1", wantErr: `the repository name "registry.example.com/Disks/Ubuntu" is malformed: repository name (Disks/Ubuntu) must be lowercase`},
+		{in: "", wantErr: "not an OCI reference: it is empty"},
+		{in: "registry.example.com/disk@sha256:abc", wantErr: `the digest "sha256:abc" is malformed: invalid checksum digest length`},
+		{in: "registry.example.com/disk:1@sha256:zz", wantErr: `the digest "sha256:zz" is malformed`},
+		{in: "registry.example.com/disk@md5:0123456789abcdef0123456789abcdef", wantErr: `the digest "md5:0123456789abcdef0123456789abcdef" is malformed: unsupported digest algorithm`},
+		{in: "registry.example.com/disk:-x", wantErr: `the tag "-x" is malformed`},
+		{in: "registry.example.com/disk:" + strings.Repeat("t", 129), wantErr: "is malformed: a tag is at most 128 characters"},
+		{in: "https://registry.example.com/disk:1", wantErr: `not an OCI reference: it has a scheme ("https://"); drop it`},
+		{in: "registry.example.com/disk:bad tag", wantErr: `the tag "bad tag" is malformed`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {
