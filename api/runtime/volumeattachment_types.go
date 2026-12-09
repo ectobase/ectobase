@@ -17,7 +17,9 @@ type VolumeAttachmentSpec struct {
 	Mode         GrantMode
 }
 
-// VolumeAttachmentStatus is filled by the storage provider in later slices.
+// VolumeAttachmentStatus is written by the volumepoollet of the Volume's pool:
+// the grant's phase, topology and connection, whether its VolumeClass allows
+// a live migration's dual hold, the epoch it promoted the grant at, and Ready.
 type VolumeAttachmentStatus struct {
 	// Phase is the grant's progress; empty means Pending.
 	Phase GrantPhase

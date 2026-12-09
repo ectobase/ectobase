@@ -85,11 +85,17 @@ type MachineInstanceStatus struct {
 	Migration *InstanceMigrationStatus `json:"migration,omitempty"`
 	// HostCapabilities, HostMigrationGroup and HostDraining are, on a central
 	// instance, the broker's reflection of the host the copy is bound to.
+	// The lifecycle controller reads the capabilities and the group to decide
+	// whether the instance can migrate live, and the group becomes a live
+	// target's migrationGroup.
 	// +optional
 	// +listType=set
 	HostCapabilities []string `json:"hostCapabilities,omitempty"`
 	// +optional
 	HostMigrationGroup string `json:"hostMigrationGroup,omitempty"`
+	// HostDraining is informational: it shows central that the host drains.
+	// No controller acts on it; a drain reaches the lifecycle controller as
+	// the MigrationRequested condition the hostwatch sets on the copy.
 	// +optional
 	HostDraining bool `json:"hostDraining,omitempty"`
 	// +optional

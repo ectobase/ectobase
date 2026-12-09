@@ -24,10 +24,16 @@ type MachineInstanceStatusApplyConfiguration struct {
 	Migration *InstanceMigrationStatusApplyConfiguration `json:"migration,omitempty"`
 	// HostCapabilities, HostMigrationGroup and HostDraining are, on a central
 	// instance, the broker's reflection of the host the copy is bound to.
-	HostCapabilities   []string                         `json:"hostCapabilities,omitempty"`
-	HostMigrationGroup *string                          `json:"hostMigrationGroup,omitempty"`
-	HostDraining       *bool                            `json:"hostDraining,omitempty"`
-	Conditions         []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
+	// The lifecycle controller reads the capabilities and the group to decide
+	// whether the instance can migrate live, and the group becomes a live
+	// target's migrationGroup.
+	HostCapabilities   []string `json:"hostCapabilities,omitempty"`
+	HostMigrationGroup *string  `json:"hostMigrationGroup,omitempty"`
+	// HostDraining is informational: it shows central that the host drains.
+	// No controller acts on it; a drain reaches the lifecycle controller as
+	// the MigrationRequested condition the hostwatch sets on the copy.
+	HostDraining *bool                            `json:"hostDraining,omitempty"`
+	Conditions   []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // MachineInstanceStatusApplyConfiguration constructs a declarative configuration of the MachineInstanceStatus type for use with

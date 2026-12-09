@@ -26,7 +26,9 @@ type NetworkAttachmentSpec struct {
 	Mode    GrantMode             `json:"mode"`
 }
 
-// NetworkAttachmentStatus is filled by the network provider in later slices.
+// NetworkAttachmentStatus is written by the grant's network provider: its phase,
+// topology and context, whether it can be held from two hosts at once, and
+// the epoch it promoted the grant at.
 type NetworkAttachmentStatus struct {
 	// Phase is the grant's progress; empty means Pending.
 	// +optional

@@ -13,7 +13,9 @@ import (
 // VolumeAttachmentStatusApplyConfiguration represents a declarative configuration of the VolumeAttachmentStatus type for use
 // with apply.
 //
-// VolumeAttachmentStatus is filled by the storage provider in later slices.
+// VolumeAttachmentStatus is written by the volumepoollet of the Volume's pool:
+// the grant's phase, topology and connection, whether its VolumeClass allows
+// a live migration's dual hold, the epoch it promoted the grant at, and Ready.
 type VolumeAttachmentStatusApplyConfiguration struct {
 	// Phase is the grant's progress; empty means Pending.
 	Phase *runtimev1alpha1.GrantPhase `json:"phase,omitempty"`

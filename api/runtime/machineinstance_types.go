@@ -65,10 +65,16 @@ type MachineInstanceStatus struct {
 	Migration *InstanceMigrationStatus
 	// HostCapabilities, HostMigrationGroup and HostDraining are, on a central
 	// instance, the broker's reflection of the host the copy is bound to.
+	// The lifecycle controller reads the capabilities and the group to decide
+	// whether the instance can migrate live, and the group becomes a live
+	// target's MigrationGroup.
 	HostCapabilities   []string
 	HostMigrationGroup string
-	HostDraining       bool
-	Conditions         []metav1.Condition
+	// HostDraining is informational: it shows central that the host drains.
+	// No controller acts on it; a drain reaches the lifecycle controller as
+	// the MigrationRequested condition the hostwatch sets on the copy.
+	HostDraining bool
+	Conditions   []metav1.Condition
 }
 
 // HostCapabilityLiveMigration is the host capability, in a central

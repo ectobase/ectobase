@@ -2330,7 +2330,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "HostCapabilities, HostMigrationGroup and HostDraining are, on a central instance, the broker's reflection of the host the copy is bound to.",
+							Description: "HostCapabilities, HostMigrationGroup and HostDraining are, on a central instance, the broker's reflection of the host the copy is bound to. The lifecycle controller reads the capabilities and the group to decide whether the instance can migrate live, and the group becomes a live target's migrationGroup.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2350,8 +2350,9 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 					},
 					"hostDraining": {
 						SchemaProps: spec.SchemaProps{
-							Type:   []string{"boolean"},
-							Format: "",
+							Description: "HostDraining is informational: it shows central that the host drains. No controller acts on it; a drain reaches the lifecycle controller as the MigrationRequested condition the hostwatch sets on the copy.",
+							Type:        []string{"boolean"},
+							Format:      "",
 						},
 					},
 					"conditions": {
@@ -2578,7 +2579,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "NetworkAttachmentStatus is filled by the network provider in later slices.",
+				Description: "NetworkAttachmentStatus is written by the grant's network provider: its phase, topology and context, whether it can be held from two hosts at once, and the epoch it promoted the grant at.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"phase": {
@@ -2823,7 +2824,7 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref common.Refe
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "VolumeAttachmentStatus is filled by the storage provider in later slices.",
+				Description: "VolumeAttachmentStatus is written by the volumepoollet of the Volume's pool: the grant's phase, topology and connection, whether its VolumeClass allows a live migration's dual hold, the epoch it promoted the grant at, and Ready.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"phase": {
