@@ -308,3 +308,22 @@ func TestVolumeRuntimeConformanceWithoutSources(t *testing.T) {
 	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register))})
 	expectClean(t, f)
 }
+
+// TestVolumeRuntimePublishSettlesAnImport pins that Publish, like
+// CreateVolume, settles an import that is due: a caller need not poll
+// CreateVolume once more before it publishes.
+func TestVolumeRuntimePublishSettlesAnImport(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	f.ImportDelay = 50 * time.Millisecond
+	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
+	create := &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "vol", SizeBytes: 10, Source: ociSource("registry.example.com/disks/ubuntu:24.04")}
+	if _, err := c.CreateVolume(t.Context(), create); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * f.ImportDelay)
+	if _, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{
+		AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+	}); err != nil {
+		t.Fatalf("Publish after the import was due, with no CreateVolume in between: %v", err)
+	}
+}
