@@ -12,12 +12,16 @@ package v1alpha1
 type OCIImageSourceApplyConfiguration struct {
 	// Reference is the artifact's OCI reference, with a tag, a digest or
 	// both, e.g. registry.example.com/disks/ubuntu:24.04. A short name is on
-	// docker.io, as Docker normalizes it.
+	// docker.io, as Docker normalizes it. Immutable, compared as spelled:
+	// an equivalent spelling (ubuntu:24.04 for
+	// docker.io/library/ubuntu:24.04) is a change, and refused.
 	Reference *string `json:"reference,omitempty"`
 	// PullSecretRef names a kubernetes.io/dockerconfigjson Secret in the
 	// Volume's namespace holding the registry's credentials. Without one,
 	// or without an entry for the reference's registry in it, the artifact
-	// is pulled anonymously.
+	// is pulled anonymously. Mutable, so a mistyped name can be fixed: the
+	// Secret is read at each attempt to start the import. An import the
+	// backend already failed stays Failed.
 	PullSecretRef *LocalObjectReferenceApplyConfiguration `json:"pullSecretRef,omitempty"`
 }
 

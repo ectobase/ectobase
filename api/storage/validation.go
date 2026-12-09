@@ -30,9 +30,10 @@ func (o *Volume) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and status
-// update). The class, the access mode and the source are immutable, and the
-// size may only grow. Whether the class allows it to grow at all is the
-// volumepoollet's to enforce: validation cannot read the class.
+// update). The class, the access mode and the source's image reference are
+// immutable (a source can be neither added nor removed; its pull Secret may
+// change), and the size may only grow. Whether the class allows it to grow at
+// all is the volumepoollet's to enforce: validation cannot read the class.
 func (o *Volume) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
 	errs := validateVolume(o)
 	prev, ok := old.(*Volume)
@@ -43,7 +44,7 @@ func (o *Volume) ValidateUpdate(_ context.Context, old runtime.Object) field.Err
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.VolumeClassRef, prev.Spec.VolumeClassRef, spec.Child("volumeClassRef"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(
 		EffectiveAccessMode(o.Spec.AccessMode), EffectiveAccessMode(prev.Spec.AccessMode), spec.Child("accessMode"))...)
-	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Source, prev.Spec.Source, spec.Child("source"))...)
+	errs = append(errs, validateVolumeSourceUpdate(o.Spec.Source, prev.Spec.Source, spec.Child("source"))...)
 	if o.Spec.Size.Cmp(prev.Spec.Size) < 0 {
 		errs = append(errs, field.Invalid(spec.Child("size"), o.Spec.Size.String(),
 			fmt.Sprintf("may not shrink below %s", prev.Spec.Size.String())))
@@ -220,4 +221,20 @@ func validateVolumeSource(src *VolumeSource, p *field.Path) field.ErrorList {
 		}
 	}
 	return errs
+}
+
+// validateVolumeSourceUpdate checks that an update keeps the source: it can
+// be neither added nor removed, and its image reference is immutable,
+// compared as spelled. Its pull Secret may change, so that a mistyped name
+// can be fixed without a new Volume.
+func validateVolumeSourceUpdate(src, prev *VolumeSource, p *field.Path) field.ErrorList {
+	if (src == nil) != (prev == nil) {
+		return apimachineryvalidation.ValidateImmutableField(src, prev, p)
+	}
+	if src == nil || src.Image == nil || prev.Image == nil {
+		// No source, or one without an image, which validateVolumeSource
+		// refuses.
+		return nil
+	}
+	return apimachineryvalidation.ValidateImmutableField(src.Image.Reference, prev.Image.Reference, p.Child("image", "reference"))
 }

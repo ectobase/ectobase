@@ -26,9 +26,10 @@ type VolumeSpecApplyConfiguration struct {
 	// AccessMode is SingleWriter, the only mode, when empty. Immutable.
 	AccessMode *storagev1alpha1.AccessMode `json:"accessMode,omitempty"`
 	// Source populates the volume when it is created: its content is
-	// imported from an OCI disk artifact. Immutable: it can be neither
-	// added, changed nor removed once the Volume exists. While the import
-	// runs, the Volume is Provisioning with Ready=False/Importing.
+	// imported from an OCI disk artifact. It can be neither added nor
+	// removed once the Volume exists, and its image reference is immutable;
+	// its pull Secret may change. While the import runs, the Volume is
+	// Provisioning with Ready=False/Importing.
 	Source *VolumeSourceApplyConfiguration `json:"source,omitempty"`
 }
 

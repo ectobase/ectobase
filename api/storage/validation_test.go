@@ -295,10 +295,23 @@ func TestValidateVolumeSourceIsImmutable(t *testing.T) {
 		v.Spec.Source = &VolumeSource{Image: &OCIImageSource{Reference: ref}}
 		return v
 	}
-	old := sourced("registry.example.com/disks/ubuntu:24.04")
+	withSecret := func(v *Volume, name string) *Volume {
+		v.Spec.Source.Image.PullSecretRef = &LocalObjectReference{Name: name}
+		return v
+	}
+	const ref = "registry.example.com/disks/ubuntu:24.04"
+	old := sourced(ref)
 	ctx := context.Background()
-	checkValidation(t, "unchanged", sourced("registry.example.com/disks/ubuntu:24.04").ValidateUpdate(ctx, old), "")
-	checkValidation(t, "changed", sourced("registry.example.com/disks/ubuntu:26.04").ValidateUpdate(ctx, old), "spec.source: Invalid value")
+	checkValidation(t, "unchanged", sourced(ref).ValidateUpdate(ctx, old), "")
+	checkValidation(t, "changed", sourced("registry.example.com/disks/ubuntu:26.04").ValidateUpdate(ctx, old), "spec.source.image.reference: Invalid value")
+	// Immutability compares the spelling: an equivalent reference is a change.
+	checkValidation(t, "respelled", sourced("ubuntu:24.04").ValidateUpdate(ctx, sourced("docker.io/library/ubuntu:24.04")), "spec.source.image.reference: Invalid value")
 	checkValidation(t, "removed", validVolume().ValidateUpdate(ctx, old), "spec.source: Invalid value")
-	checkValidation(t, "added", sourced("registry.example.com/disks/ubuntu:24.04").ValidateUpdate(ctx, validVolume()), "spec.source: Invalid value")
+	checkValidation(t, "added", sourced(ref).ValidateUpdate(ctx, validVolume()), "spec.source: Invalid value")
+	// The pull Secret may change: fixing a mistyped name must not need a
+	// new Volume.
+	checkValidation(t, "pull secret added", withSecret(sourced(ref), "regcred").ValidateUpdate(ctx, old), "")
+	checkValidation(t, "pull secret renamed", withSecret(sourced(ref), "regcred").ValidateUpdate(ctx, withSecret(sourced(ref), "regcerd")), "")
+	checkValidation(t, "pull secret removed", sourced(ref).ValidateUpdate(ctx, withSecret(sourced(ref), "regcred")), "")
+	checkValidation(t, "pull secret renamed, invalid", withSecret(sourced(ref), "Reg_Cred").ValidateUpdate(ctx, old), "spec.source.image.pullSecretRef.name: Invalid value")
 }

@@ -2955,7 +2955,7 @@ func schema_ectobase_api_storage_v1alpha1_OCIImageSource(ref common.ReferenceCal
 				Properties: map[string]spec.Schema{
 					"reference": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Reference is the artifact's OCI reference, with a tag, a digest or both, e.g. registry.example.com/disks/ubuntu:24.04. A short name is on docker.io, as Docker normalizes it.",
+							Description: "Reference is the artifact's OCI reference, with a tag, a digest or both, e.g. registry.example.com/disks/ubuntu:24.04. A short name is on docker.io, as Docker normalizes it. Immutable, compared as spelled: an equivalent spelling (ubuntu:24.04 for docker.io/library/ubuntu:24.04) is a change, and refused.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -2963,7 +2963,7 @@ func schema_ectobase_api_storage_v1alpha1_OCIImageSource(ref common.ReferenceCal
 					},
 					"pullSecretRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PullSecretRef names a kubernetes.io/dockerconfigjson Secret in the Volume's namespace holding the registry's credentials. Without one, or without an entry for the reference's registry in it, the artifact is pulled anonymously.",
+							Description: "PullSecretRef names a kubernetes.io/dockerconfigjson Secret in the Volume's namespace holding the registry's credentials. Without one, or without an entry for the reference's registry in it, the artifact is pulled anonymously. Mutable, so a mistyped name can be fixed: the Secret is read at each attempt to start the import. An import the backend already failed stays Failed.",
 							Ref:         ref(storagev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
 						},
 					},
@@ -3516,7 +3516,7 @@ func schema_ectobase_api_storage_v1alpha1_VolumeSpec(ref common.ReferenceCallbac
 					},
 					"source": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Source populates the volume when it is created: its content is imported from an OCI disk artifact. Immutable: it can be neither added, changed nor removed once the Volume exists. While the import runs, the Volume is Provisioning with Ready=False/Importing.",
+							Description: "Source populates the volume when it is created: its content is imported from an OCI disk artifact. It can be neither added nor removed once the Volume exists, and its image reference is immutable; its pull Secret may change. While the import runs, the Volume is Provisioning with Ready=False/Importing.",
 							Ref:         ref(storagev1alpha1.VolumeSource{}.OpenAPIModelName()),
 						},
 					},

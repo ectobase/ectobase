@@ -20,8 +20,9 @@ type VolumeSpec struct {
 	// AccessMode is SingleWriter, the only mode, when empty. Immutable.
 	AccessMode AccessMode
 	// Source populates the volume when it is created: its content is
-	// imported from an OCI disk artifact. Immutable: it can be neither
-	// added, changed nor removed once the Volume exists.
+	// imported from an OCI disk artifact. It can be neither added nor
+	// removed once the Volume exists, and its image reference is immutable;
+	// its pull Secret may change.
 	Source *VolumeSource
 }
 
@@ -74,8 +75,12 @@ type VolumeSource struct {
 // OCIImageSource names an OCI disk artifact and how to pull it.
 type OCIImageSource struct {
 	// Reference is the artifact's OCI reference, with a tag, a digest or both.
+	// Immutable, compared as spelled: an equivalent spelling (ubuntu:24.04
+	// for docker.io/library/ubuntu:24.04) is a change, and refused.
 	Reference string
 	// PullSecretRef names a kubernetes.io/dockerconfigjson Secret in the
-	// Volume's namespace holding the registry's credentials.
+	// Volume's namespace holding the registry's credentials. Mutable, so a
+	// mistyped name can be fixed: the Secret is read at each attempt to start
+	// the import. An import the backend already failed stays Failed.
 	PullSecretRef *LocalObjectReference
 }
