@@ -306,14 +306,22 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		}
 	})
 
-	t.Run("CreateVolume with the same reference and another digest is CONFLICT", func(t *testing.T) {
+	t.Run("CreateVolume with the same repository pinned to another digest is CONFLICT", func(t *testing.T) {
 		needs(t, f.Source, "Source")
-		c, req := client(t), sourced(t, f.Source)
+		// Both sources are consistent (each reference pins its own
+		// digest), so a backend that checks a reference against its digest
+		// before the volume's identity still answers CONFLICT. The first is
+		// Source's own manifest when it has a digest; otherwise neither may
+		// exist, and its import may end FAILED, which changes nothing here.
+		digest := f.Source.GetOci().GetDigest()
+		if digest == "" {
+			digest = "sha256:" + strings.Repeat("d", 64)
+		}
+		c, req := client(t), sourced(t, pinnedSource(f.Source, digest))
 		_, err := c.CreateVolume(t.Context(), req)
 		expectOK(t, err, "CreateVolume with a source")
 		other := proto.CloneOf(req)
-		oci := other.GetSource().GetOci()
-		oci.Digest = otherDigest(oci.GetDigest())
+		other.Source = pinnedSource(f.Source, otherDigest(digest))
 		_, err = c.CreateVolume(t.Context(), other)
 		expectReason(t, err, eristatus.ReasonConflict, "CreateVolume with another digest (a digest is part of the source's identity)")
 	})
@@ -541,4 +549,26 @@ func otherDigest(d string) string {
 		return "sha256:" + strings.Repeat("f", 64)
 	}
 	return other
+}
+
+// pinnedSource returns the OCI source src pinned to digest: the reference
+// of its repository at digest, with that digest, so the two agree, and its
+// credentials kept. src is not changed.
+func pinnedSource(src *volumeruntimev1alpha1.VolumeSource, digest string) *volumeruntimev1alpha1.VolumeSource {
+	pinned := proto.CloneOf(src)
+	oci := pinned.GetOci()
+	oci.Reference, oci.Digest = repository(oci.GetReference())+"@"+digest, digest
+	return pinned
+}
+
+// repository is the repository an OCI reference names: without its digest
+// and its tag (a colon after the last slash; one before it is a port).
+func repository(ref string) string {
+	if i := strings.IndexByte(ref, '@'); i >= 0 {
+		ref = ref[:i]
+	}
+	if i := strings.LastIndexByte(ref, ':'); i > strings.LastIndexByte(ref, '/') {
+		ref = ref[:i]
+	}
+	return ref
 }

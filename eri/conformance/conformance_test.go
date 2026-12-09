@@ -125,3 +125,24 @@ func TestCleanupWaitsAtLeastTheCallTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestPinnedSourceIsConsistent(t *testing.T) {
+	const digest = "sha256:" + "ab0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"
+	for ref, want := range map[string]string{
+		"registry.example.com/disks/small:1":                    "registry.example.com/disks/small@" + digest,
+		"registry.example.com:5000/disks/small":                 "registry.example.com:5000/disks/small@" + digest,
+		"registry.example.com:5000/disks/small:1@sha256:" + "0": "registry.example.com:5000/disks/small@" + digest,
+		"docker.io/library/debian@sha256:" + "1":                "docker.io/library/debian@" + digest,
+	} {
+		src := &volumeruntimev1alpha1.VolumeSource{Kind: &volumeruntimev1alpha1.VolumeSource_Oci{Oci: &volumeruntimev1alpha1.OCIImage{
+			Reference: ref, RegistryAuth: &volumeruntimev1alpha1.RegistryAuth{Username: "alice", Password: "hunter22"},
+		}}}
+		got := pinnedSource(src, digest).GetOci()
+		if got.GetReference() != want || got.GetDigest() != digest || got.GetRegistryAuth().GetPassword() != "hunter22" {
+			t.Errorf("pinnedSource(%s) = %v, want %s with the digest it pins and the credentials kept", ref, got, want)
+		}
+		if src.GetOci().GetReference() != ref {
+			t.Errorf("pinnedSource changed its source to %v", src)
+		}
+	}
+}
