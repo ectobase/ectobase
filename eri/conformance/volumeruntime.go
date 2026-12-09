@@ -254,6 +254,24 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		expectCode(t, err, codes.FailedPrecondition, "Publish of a PROVISIONING volume")
 	})
 
+	t.Run("DeleteVolume during an import cancels it, and a new CreateVolume starts afresh", func(t *testing.T) {
+		needs(t, f.Source, "Source")
+		c, req := client(t), sourced(t, f.Source)
+		resp, err := c.CreateVolume(t.Context(), req)
+		expectOK(t, err, "CreateVolume with a source")
+		expectState(t, resp.GetVolume(), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING, "the first CreateVolume with a source")
+		// The import is not a holder: the volume is not IN_USE.
+		expectOK(t, deleteVolume(t, req.GetVolumeId()), "DeleteVolume of a PROVISIONING volume")
+		// Another size proves the volume is new: the deleted one would be
+		// CONFLICT.
+		again := proto.CloneOf(req)
+		again.SizeBytes = 2 * size
+		resp, err = c.CreateVolume(t.Context(), again)
+		expectOK(t, err, "CreateVolume of a deleted volume's id, with another size")
+		expectState(t, resp.GetVolume(), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING, "the CreateVolume of a deleted volume's id")
+		expectState(t, settle(t, again), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY, "the new import")
+	})
+
 	t.Run("a source larger than the volume is SOURCE_TOO_LARGE", func(t *testing.T) {
 		needs(t, f.OversizedSource, "OversizedSource")
 		req := sourced(t, f.OversizedSource)
