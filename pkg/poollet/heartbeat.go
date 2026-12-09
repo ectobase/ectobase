@@ -12,12 +12,14 @@ import (
 	"sync"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
@@ -125,6 +127,11 @@ type heartbeat struct {
 	// readyStatus is the Host's Ready status, and readySince when it took it.
 	readyStatus metav1.ConditionStatus
 	readySince  metav1.Time
+
+	// migration are the Host's migration labels as the last check that
+	// passed computed them (see MigrationLabels); known once one passed.
+	migration      map[string]string
+	migrationKnown bool
 }
 
 // Start beats until ctx is done.
@@ -151,7 +158,13 @@ func (h *heartbeat) beat(ctx context.Context) {
 	if usableErr == nil {
 		usableErr = h.eps.stalled(time.Now(), h.opts.LeaseDuration)
 	}
-	if err := h.applyHost(ctx, HostReady(usableErr), MigrationLabels(caps)); err != nil {
+	migration, err := h.migrationLabels(ctx, caps, checkErr)
+	if err != nil {
+		h.eps.set(false, nil)
+		log.Error(err, "reading the host's migration labels")
+		return
+	}
+	if err := h.applyHost(ctx, HostReady(usableErr), migration); err != nil {
 		h.eps.set(false, nil)
 		log.Error(err, "registering the host")
 		return
@@ -166,6 +179,35 @@ func (h *heartbeat) beat(ctx context.Context) {
 	if err := h.renew(ctx); err != nil {
 		log.Error(err, "renewing the host's lease")
 	}
+}
+
+// migrationLabels returns the Host's migration labels for this beat, whose
+// check returned caps, or checkErr. Only a check that passed changes them
+// (see MigrationLabels): a failed one says nothing of the capability, and a
+// probe that times out once must not take a host out of every live
+// migration's reach. Until a check passed, the Host keeps the migration
+// labels it shows, as an earlier run of the poollet left them.
+func (h *heartbeat) migrationLabels(ctx context.Context, caps map[string]string, checkErr error) (map[string]string, error) {
+	if checkErr == nil {
+		h.migration, h.migrationKnown = MigrationLabels(caps), true
+	}
+	if h.migrationKnown {
+		return maps.Clone(h.migration), nil
+	}
+	host := &runtimev1alpha1.Host{}
+	if err := h.client.Get(ctx, client.ObjectKey{Name: h.opts.HostName}, host); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading host: %w", err)
+	}
+	kept := map[string]string{}
+	for _, key := range []string{runtimev1alpha1.LabelLiveMigration, runtimev1alpha1.LabelMigrationGroup} {
+		if v, ok := host.Labels[key]; ok {
+			kept[key] = v
+		}
+	}
+	return kept, nil
 }
 
 // check probes and contract-checks every endpoint, and returns the
@@ -190,8 +232,9 @@ func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
 // with migration's labels added to its own (see MigrationLabels), then its
 // Ready condition. Ready keeps its lastTransitionTime while its status holds,
 // so an unchanged beat changes nothing, though it still sends both applies,
-// each a no-op. The labels follow every beat: one the MachineRuntime no
-// longer reports goes, as the apply leaves it out.
+// each a no-op. The migration labels follow every check that passes (see
+// migrationLabels): one the MachineRuntime no longer reports goes, as the
+// apply leaves it out.
 func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migration map[string]string) error {
 	labels := h.opts.hostLabels()
 	maps.Copy(labels, migration)

@@ -7,6 +7,8 @@ import (
 	"context"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -14,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/poollet"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -98,5 +101,43 @@ var _ = Describe("host registration", func() {
 		h.machines.SetCapability(poollet.CapabilityLiveMigration, "")
 		Eventually(func(g Gomega) { g.Expect(labels(g)).NotTo(HaveKey(runtimev1alpha1.LabelLiveMigration)) }).Should(Succeed())
 		Expect(labels(Default)).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, testPool))
+	})
+
+	It("keeps its Host's migration labels while a check fails, and follows the runtime again once one passes", func() {
+		h := newFakeHost()
+		h.start()
+		labels := func(g Gomega) map[string]string {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			return host.Labels
+		}
+		readyStatus := func(g Gomega) metav1.ConditionStatus {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(c).NotTo(BeNil())
+			return c.Status
+		}
+		Eventually(func(g Gomega) {
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelLiveMigration, "true"))
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelMigrationGroup, "fake"))
+			g.Expect(readyStatus(g)).To(Equal(metav1.ConditionTrue))
+		}).Should(Succeed())
+
+		By("failing the MachineRuntime's probe")
+		h.calls.failWith(identityv1alpha1.Identity_Probe_FullMethodName, status.Error(codes.Unavailable, "injected"))
+		Eventually(readyStatus).Should(Equal(metav1.ConditionFalse))
+		Consistently(func(g Gomega) {
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelLiveMigration, "true"))
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelMigrationGroup, "fake"))
+		}).WithTimeout(3*time.Second).Should(Succeed(), "a failed check says nothing of the capability: the last known labels stay")
+
+		By("passing again, with a changed group")
+		h.machines.SetMigrationGroup("rack-b")
+		h.calls.failWith(identityv1alpha1.Identity_Probe_FullMethodName, nil)
+		Eventually(func(g Gomega) {
+			g.Expect(readyStatus(g)).To(Equal(metav1.ConditionTrue))
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelMigrationGroup, "rack-b"))
+		}).Should(Succeed())
 	})
 })
