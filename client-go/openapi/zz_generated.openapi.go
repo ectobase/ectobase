@@ -808,6 +808,19 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 							Format: "",
 						},
 					},
+					"handedOff": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HandedOff is the target endpoint a live attempt handed to its source, recorded before the source is handed it. While the attempt rolls back with it set, the source's outcome for it is not known: the transfer may have succeeded, so the target is kept. It is cleared once the source reports the migration to it Failed or Cancelled, or shows none.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"rollbackTime": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RollbackTime is when the attempt began rolling back.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
 					"lastAttemptEpoch": {
 						SchemaProps: spec.SchemaProps{
 							Description: "LastAttemptEpoch is the target epoch of the latest attempt. No later attempt, and no recovery, takes an epoch at or below it.",

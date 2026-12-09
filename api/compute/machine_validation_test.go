@@ -351,6 +351,25 @@ func TestValidateMachineMigrationStatus(t *testing.T) {
 			st:      with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.TargetPool = "Pool_B" }),
 			wantErr: "status.migration.targetPool: Invalid value",
 		},
+		{
+			name: "rolling back, waiting for the source's outcome", epoch: 2,
+			st: with(attempt(MigrationPhaseRollingBack, 3), func(s *MachineMigrationStatus) { s.HandedOff, s.RollbackTime = "fake://web.e3", &now }),
+		},
+		{
+			name: "an offline attempt handed off", epoch: 2,
+			st: with(attempt(MigrationPhaseStopping, 3), func(s *MachineMigrationStatus) {
+				s.Mode, s.HandedOff = MigrationModeOffline, "fake://web.e3"
+			}),
+			wantErr: "status.migration.handedOff: Invalid value",
+		},
+		{
+			name: "ended, handed off", epoch: 3, st: &MachineMigrationStatus{LastAttemptEpoch: 4, HandedOff: "fake://web.e4"},
+			wantErr: "status.migration.handedOff: Invalid value",
+		},
+		{
+			name: "ended, rolling back since", epoch: 3, st: &MachineMigrationStatus{LastAttemptEpoch: 4, RollbackTime: &now},
+			wantErr: "status.migration.rollbackTime: Invalid value",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

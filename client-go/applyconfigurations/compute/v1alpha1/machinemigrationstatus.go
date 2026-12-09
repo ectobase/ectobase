@@ -31,6 +31,14 @@ type MachineMigrationStatusApplyConfiguration struct {
 	SourceHost *string  `json:"sourceHost,omitempty"`
 	StartTime  *v1.Time `json:"startTime,omitempty"`
 	Message    *string  `json:"message,omitempty"`
+	// HandedOff is the target endpoint a live attempt handed to its source,
+	// recorded before the source is handed it. While the attempt rolls back
+	// with it set, the source's outcome for it is not known: the transfer may
+	// have succeeded, so the target is kept. It is cleared once the source
+	// reports the migration to it Failed or Cancelled, or shows none.
+	HandedOff *string `json:"handedOff,omitempty"`
+	// RollbackTime is when the attempt began rolling back.
+	RollbackTime *v1.Time `json:"rollbackTime,omitempty"`
 	// LastAttemptEpoch is the target epoch of the latest attempt. No later
 	// attempt, and no recovery, takes an epoch at or below it.
 	LastAttemptEpoch *int64 `json:"lastAttemptEpoch,omitempty"`
@@ -121,6 +129,22 @@ func (b *MachineMigrationStatusApplyConfiguration) WithStartTime(value v1.Time) 
 // If called multiple times, the Message field is set to the value of the last call.
 func (b *MachineMigrationStatusApplyConfiguration) WithMessage(value string) *MachineMigrationStatusApplyConfiguration {
 	b.Message = &value
+	return b
+}
+
+// WithHandedOff sets the HandedOff field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HandedOff field is set to the value of the last call.
+func (b *MachineMigrationStatusApplyConfiguration) WithHandedOff(value string) *MachineMigrationStatusApplyConfiguration {
+	b.HandedOff = &value
+	return b
+}
+
+// WithRollbackTime sets the RollbackTime field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the RollbackTime field is set to the value of the last call.
+func (b *MachineMigrationStatusApplyConfiguration) WithRollbackTime(value v1.Time) *MachineMigrationStatusApplyConfiguration {
+	b.RollbackTime = &value
 	return b
 }
 

@@ -177,7 +177,16 @@ func validateMigrationStatus(m *Machine) field.ErrorList {
 		if st.TargetEpoch != 0 {
 			errs = append(errs, field.Invalid(p.Child("targetEpoch"), st.TargetEpoch, "must be 0 while no migration is in progress"))
 		}
+		if st.HandedOff != "" {
+			errs = append(errs, field.Invalid(p.Child("handedOff"), st.HandedOff, "must be empty while no migration is in progress"))
+		}
+		if st.RollbackTime != nil {
+			errs = append(errs, field.Invalid(p.Child("rollbackTime"), st.RollbackTime, "must be unset while no migration is in progress"))
+		}
 		return errs
+	}
+	if st.HandedOff != "" && st.Mode != MigrationModeLive {
+		errs = append(errs, field.Invalid(p.Child("handedOff"), st.HandedOff, "only a live attempt hands an endpoint off"))
 	}
 	if st.Mode == "" {
 		errs = append(errs, field.Required(p.Child("mode"), "a migration in progress has a mode"))
