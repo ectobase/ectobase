@@ -72,7 +72,7 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 	createReq := func(id string, size int64) *volumeruntimev1alpha1.CreateVolumeRequest {
 		return &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: id, SizeBytes: size, Parameters: f.Parameters}
 	}
-	// deleteLater registers the best-effort deletion of volume id.
+	// deleteLater registers the deletion of volume id.
 	deleteLater := func(t *testing.T, id string) {
 		c := client(t)
 		cleanup(t, func(ctx context.Context) error {

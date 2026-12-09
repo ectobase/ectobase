@@ -4,10 +4,16 @@
 package conformance
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
@@ -64,5 +70,38 @@ func TestSecretsCollectsTheDebugRedactFields(t *testing.T) {
 	conn := &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "vol", Credential: []byte("key")}
 	if got, want := secrets(conn), []string{"key"}; !slices.Equal(got, want) {
 		t.Fatalf("secrets(VolumeConnection) = %q, want %q", got, want)
+	}
+}
+
+// recorder records what cleanup registers and reports.
+type recorder struct {
+	cleanups []func()
+	errors   []string
+}
+
+func (r *recorder) Helper()          {}
+func (r *recorder) Cleanup(f func()) { r.cleanups = append(r.cleanups, f) }
+func (r *recorder) Errorf(f string, args ...any) {
+	r.errors = append(r.errors, fmt.Sprintf(f, args...))
+}
+
+func TestCleanupReportsAFailedRelease(t *testing.T) {
+	r := &recorder{}
+	cleanup(r, func(context.Context) error { return errors.New("the backend leaked it") })
+	cleanup(r, func(context.Context) error { return nil })
+	for _, f := range slices.Backward(r.cleanups) {
+		f()
+	}
+	if len(r.errors) != 1 || !strings.Contains(r.errors[0], "the backend leaked it") {
+		t.Fatalf("cleanup reported %q, want one error naming the release's", r.errors)
+	}
+}
+
+func TestCleanupTakesNotFoundAsReleased(t *testing.T) {
+	r := &recorder{}
+	cleanup(r, func(context.Context) error { return status.Error(codes.NotFound, "machine m is gone") })
+	r.cleanups[0]()
+	if len(r.errors) != 0 {
+		t.Fatalf("cleanup reported %q for a resource already gone", r.errors)
 	}
 }

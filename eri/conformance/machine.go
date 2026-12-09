@@ -641,7 +641,7 @@ func (s *machineSuite) waitMigration(t *testing.T, c machinev1alpha1.MachineRunt
 }
 
 // create runs CreateMachine of req on c, and registers the machine's
-// best-effort DeleteMachine on the same host.
+// DeleteMachine on the same host.
 func (s *machineSuite) create(t *testing.T, c machinev1alpha1.MachineRuntimeClient, req *machinev1alpha1.CreateMachineRequest) (*machinev1alpha1.CreateMachineResponse, error) {
 	ref := proto.CloneOf(req.GetRef())
 	cleanup(t, func(ctx context.Context) error {
@@ -652,7 +652,7 @@ func (s *machineSuite) create(t *testing.T, c machinev1alpha1.MachineRuntimeClie
 }
 
 // migrate runs Migrate of req on the source host c, and registers a
-// best-effort CancelMigration, so that the migration is stopped before the
+// CancelMigration, so that the migration is stopped before the
 // machines on either host are deleted.
 func (s *machineSuite) migrate(t *testing.T, c machinev1alpha1.MachineRuntimeClient, req *machinev1alpha1.MigrateRequest) (*machinev1alpha1.MigrateResponse, error) {
 	ref := proto.CloneOf(req.GetRef())

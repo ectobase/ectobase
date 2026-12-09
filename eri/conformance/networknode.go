@@ -217,7 +217,7 @@ func kindsString(kinds []corev1alpha1.DeviceKind) string {
 	return "[" + strings.Join(names, " ") + "]"
 }
 
-// detachLater registers the best-effort Detach of the attachment req asks for.
+// detachLater registers the Detach of the attachment req asks for.
 func detachLater(t *testing.T, c networknodev1alpha1.NetworkNodeClient, req *networknodev1alpha1.AttachRequest) {
 	cleanup(t, func(ctx context.Context) error {
 		_, err := c.Detach(ctx, &networknodev1alpha1.DetachRequest{AttachmentId: req.GetAttachmentId(), Subject: req.GetSubject(), Epoch: req.GetEpoch()})
