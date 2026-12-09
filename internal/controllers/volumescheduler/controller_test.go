@@ -211,6 +211,55 @@ var _ = Describe("volume scheduler", func() {
 		Expect(scheduled("data").Message).To(ContainSubstring("1 not Ready"))
 	})
 
+	// reportCapabilities sets the capabilities in the pool's status, as its
+	// volumepoollet reports them, keeping the rest of the status.
+	reportCapabilities := func(name string, capabilities ...string) {
+		Eventually(func(g Gomega) {
+			p := &storagev1alpha1.VolumePool{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: poolName(name)}, p)).To(Succeed())
+			p.Status.Capabilities = capabilities
+			g.Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+		}).Should(Succeed())
+	}
+	// newSourcedVolume is newVolume, imported from an OCI disk artifact.
+	newSourcedVolume := func(name, size string) *storagev1alpha1.Volume {
+		vol := &storagev1alpha1.Volume{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			Spec: storagev1alpha1.VolumeSpec{
+				VolumeClassRef:     storagev1alpha1.LocalObjectReference{Name: "standard"},
+				Size:               resource.MustParse(size),
+				VolumePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
+				Source: &storagev1alpha1.VolumeSource{Image: &storagev1alpha1.OCIImageSource{
+					Reference: "registry.example.com/disks/ubuntu:24.04",
+				}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
+		return vol
+	}
+
+	It("places a sourced Volume only on a pool that imports OCI disks, even when another packs tighter", func() {
+		newPool("plain", "20Gi", true)
+		newPool("importing", "100Gi", true)
+		reportCapabilities("importing", storagev1alpha1.VolumePoolCapabilityOCIDisk)
+		newSourcedVolume("data", "10Gi")
+
+		reconcile("data")
+		Expect(poolOf("data")).To(Equal(poolName("importing")))
+	})
+
+	It("waits with NoFit, naming the missing capability, while no pool imports OCI disks", func() {
+		newPool("plain", "100Gi", true)
+		newSourcedVolume("data", "10Gi")
+
+		reconcile("data")
+		Expect(poolOf("data")).To(BeEmpty())
+		c := scheduled("data")
+		Expect(c).NotTo(BeNil())
+		Expect(c.Reason).To(Equal(storagev1alpha1.ReasonNoFit))
+		Expect(c.Message).To(ContainSubstring("1 lack a capability the volume needs"))
+	})
+
 	It("does not place a Volume that is being deleted", func() {
 		newPool("a", "100Gi", true)
 		vol := newVolume("data", "10Gi")

@@ -24,6 +24,9 @@ type Request struct {
 	Selector labels.Selector
 	// Bytes is the Volume's size.
 	Bytes int64
+	// Capabilities are the VolumePool capabilities the Volume needs: oci-disk
+	// for a Volume imported from an OCI disk artifact.
+	Capabilities []string
 }
 
 // BuildRequest derives the placement request for vol.
@@ -35,6 +38,9 @@ func BuildRequest(vol *storagev1alpha1.Volume) (Request, error) {
 			return Request{}, fmt.Errorf("invalid volume pool selector: %w", err)
 		}
 		req.Selector = sel
+	}
+	if vol.Spec.Source != nil {
+		req.Capabilities = []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}
 	}
 	return req, nil
 }
@@ -75,17 +81,17 @@ type Candidate struct {
 
 // Rejections counts why pools did not fit.
 type Rejections struct {
-	NotReady, Class, Selector, Full int
+	NotReady, Class, Capability, Selector, Full int
 }
 
 func (r Rejections) String() string {
-	return fmt.Sprintf("no volume pool fits: %d not Ready, %d do not offer the class, %d excluded by the volume pool selector, %d without room",
-		r.NotReady, r.Class, r.Selector, r.Full)
+	return fmt.Sprintf("no volume pool fits: %d not Ready, %d do not offer the class, %d lack a capability the volume needs, %d excluded by the volume pool selector, %d without room",
+		r.NotReady, r.Class, r.Capability, r.Selector, r.Full)
 }
 
 // Feasible returns the pools that can take req: Ready for their current
-// generation, serving its class, matching its selector, and with at least
-// req.Bytes available. placed maps a pool name to the bytes central has
+// generation, serving its class, with every capability it needs, matching
+// its selector, and with at least req.Bytes available. placed maps a pool name to the bytes central has
 // placed there.
 func Feasible(req Request, pools []storagev1alpha1.VolumePool, placed map[string]int64) ([]Candidate, Rejections) {
 	var (
@@ -99,6 +105,8 @@ func Feasible(req Request, pools []storagev1alpha1.VolumePool, placed map[string
 			rejections.NotReady++
 		case !offers(pool, req.Class):
 			rejections.Class++
+		case !capable(pool, req.Capabilities):
+			rejections.Capability++
 		case !req.Selector.Matches(labels.Set(pool.Labels)):
 			rejections.Selector++
 		default:
@@ -116,6 +124,16 @@ func offers(pool *storagev1alpha1.VolumePool, class string) bool {
 	return slices.ContainsFunc(pool.Status.Classes, func(c storagev1alpha1.VolumePoolClassStatus) bool {
 		return c.Name == class
 	})
+}
+
+// capable reports whether pool has every capability in needs.
+func capable(pool *storagev1alpha1.VolumePool, needs []string) bool {
+	for _, c := range needs {
+		if !slices.Contains(pool.Status.Capabilities, c) {
+			return false
+		}
+	}
+	return true
 }
 
 // Choose picks the candidate with the least available bytes, which bin-packs

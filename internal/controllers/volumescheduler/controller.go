@@ -291,7 +291,7 @@ func gone(err error) error {
 
 // SetupWithManager registers the volume scheduler with a single worker.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	// Any VolumePool change (Ready, classes, capacity, labels) may make
+	// Any VolumePool change (Ready, classes, capabilities, capacity, labels) may make
 	// unplaced Volumes fit.
 	toUnplaced := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
 		vols := &storagev1alpha1.VolumeList{}

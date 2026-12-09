@@ -4,6 +4,7 @@
 package volumescheduler
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -152,5 +153,40 @@ func TestChoose(t *testing.T) {
 	got, _ = Choose([]Candidate{{Pool: "b", Available: 20 * gi}, {Pool: "a", Available: 20 * gi}})
 	if got.Pool != "a" {
 		t.Fatalf("chose %s, want a: ties go to the smallest name", got.Pool)
+	}
+}
+
+func TestBuildRequestNeedsTheSourceCapability(t *testing.T) {
+	v := volume("data", "10Gi", "", "")
+	req, err := BuildRequest(&v)
+	if err != nil || len(req.Capabilities) != 0 {
+		t.Fatalf("a Volume without a source: %+v, %v; want no capability", req, err)
+	}
+	v.Spec.Source = &storagev1alpha1.VolumeSource{Image: &storagev1alpha1.OCIImageSource{Reference: "registry.example.com/disks/ubuntu:24.04"}}
+	req, err = BuildRequest(&v)
+	if err != nil || !slices.Equal(req.Capabilities, []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}) {
+		t.Fatalf("a sourced Volume: %+v, %v; want the oci-disk capability", req, err)
+	}
+}
+
+func TestFeasibleNeedsCapabilities(t *testing.T) {
+	plain := pool("plain", nil, true, 100*gi, 0)
+	importing := pool("importing", nil, true, 100*gi, 0)
+	importing.Status.Capabilities = []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}
+	req := Request{Class: "standard", Selector: labels.Everything(), Bytes: 10 * gi, Capabilities: []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}}
+
+	candidates, rejections := Feasible(req, []storagev1alpha1.VolumePool{plain, importing}, nil)
+	if len(candidates) != 1 || candidates[0].Pool != "importing" {
+		t.Fatalf("candidates = %+v, want only importing", candidates)
+	}
+	if rejections != (Rejections{Capability: 1}) {
+		t.Fatalf("rejections = %+v, want one pool lacking the capability", rejections)
+	}
+	if !strings.Contains(rejections.String(), "1 lack a capability the volume needs") {
+		t.Fatalf("rejections read %q", rejections.String())
+	}
+	req.Capabilities = nil
+	if candidates, _ := Feasible(req, []storagev1alpha1.VolumePool{plain, importing}, nil); len(candidates) != 2 {
+		t.Fatalf("a Volume needing no capability fits %d pools, want both", len(candidates))
 	}
 }
