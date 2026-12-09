@@ -6,6 +6,7 @@ package envtest_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -150,6 +151,11 @@ type machineView struct {
 	// and the grant of the volume data at that epoch, the target's, does not
 	// report its promote yet.
 	unpromoted bool
+	// burnedTarget: no attempt is in progress, and the data grant of the
+	// last attempt's target, above the epoch, still exists: a rollback a
+	// recovery of the source cut short (migration spec §3.8). That target was
+	// never promoted; it holds as a MIGRATION_TARGET until its release.
+	burnedTarget bool
 }
 
 // viewMachine reads m, and the instance and the data grant of its epoch.
@@ -166,6 +172,14 @@ func viewMachine(ctx context.Context, m *computev1alpha1.Machine) (machineView, 
 			return machineView{}, err
 		}
 		v.unpromoted = va.Status.PromotedEpoch < va.Spec.Epoch
+	}
+	if st := got.Status.Migration; !computev1alpha1.MigrationActive(st) && st != nil && st.LastAttemptEpoch > got.Status.Epoch {
+		key := client.ObjectKey{Namespace: m.Namespace, Name: fmt.Sprintf("%s.e%d.data", m.Name, st.LastAttemptEpoch)}
+		err := central.Get(ctx, key, &runtimev1alpha1.VolumeAttachment{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return machineView{}, err
+		}
+		v.burnedTarget = err == nil
 	}
 	if got.DeletionTimestamp != nil || got.Status.State != computev1alpha1.MachineStateRunning {
 		return v, nil
@@ -202,8 +216,10 @@ func (v machineView) switchedOverLive() bool {
 //   - a live attempt's advance whose target grant does not report its promote
 //     yet: until the promote, the backend holds the source active (ERI rule
 //     6), and the switchover ends with the promotes (spec §3.7)
+//   - a burned target still held after a rollback a recovery of the source
+//     cut short: never promoted, it holds as a MIGRATION_TARGET
 func (v machineView) dualHoldAllowed() bool {
-	if v.unpromoted {
+	if v.unpromoted || v.burnedTarget {
 		return true
 	}
 	st := v.m.Status.Migration
@@ -228,6 +244,9 @@ func (v machineView) String() string {
 	}
 	if v.unpromoted {
 		s += ", target not promoted"
+	}
+	if v.burnedTarget {
+		s += ", a burned target held"
 	}
 	return s
 }
@@ -262,10 +281,48 @@ func holdViolation(holders []string, before, after machineView) error {
 	}
 }
 
+// runningCopies returns "<host>/<machine id>" for every machine of m, across
+// hs, that its host reports RUNNING.
+func runningCopies(m *computev1alpha1.Machine, hs []*fakeHost) ([]string, error) {
+	var running []string
+	for _, h := range hs {
+		resp, err := h.machines.ListMachines(context.Background(), &machinev1alpha1.ListMachinesRequest{})
+		if err != nil {
+			return nil, err
+		}
+		for _, machine := range resp.GetMachines() {
+			if machine.GetRef().GetMachineId() == string(m.UID) && machine.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
+				running = append(running, h.name+"/"+machine.GetRef().GetId())
+			}
+		}
+	}
+	slices.Sort(running)
+	return running, nil
+}
+
+// runViolation checks the copies of Machine name that run (see
+// runningCopies), polled at one instant: at most one. The fake host runs a
+// live target only once it is promoted, after its source's migration
+// succeeded and stopped it, so not even the switchover runs two.
+func runViolation(name string, running []string) error {
+	if len(running) > 1 {
+		return fmt.Errorf("copies %v of Machine %s run at once", running, name)
+	}
+	return nil
+}
+
 // migrationHolds checks, every 20ms until the spec ends, the usable holders
 // of vol's disk on the hosts hs returns against m (see holdViolation), and
-// returns a func that reports the first violation, if any.
+// the copies of m that run there (see runViolation), and returns a func
+// that reports the first violation, if any.
 func migrationHolds(vol *storagev1alpha1.Volume, m *computev1alpha1.Machine, hs func() []*fakeHost) func() error {
+	return migrationHoldsAmid(vol, m, hs, hs)
+}
+
+// migrationHoldsAmid is migrationHolds, counting the copies that run only on
+// the hosts live returns: a lost host's zombie keeps running, fenced, until
+// its poollet returns, and nothing can stop it meanwhile.
+func migrationHoldsAmid(vol *storagev1alpha1.Volume, m *computev1alpha1.Machine, hs, live func() []*fakeHost) func() error {
 	var (
 		mu    sync.Mutex
 		first error
@@ -302,6 +359,15 @@ func migrationHolds(vol *storagev1alpha1.Volume, m *computev1alpha1.Machine, hs 
 					first = violation
 				}
 				mu.Unlock()
+			}
+			if running, err := runningCopies(m, live()); err == nil {
+				if violation := runViolation(m.Name, running); violation != nil {
+					mu.Lock()
+					if first == nil {
+						first = violation
+					}
+					mu.Unlock()
+				}
 			}
 		}
 	}()
@@ -559,6 +625,7 @@ func TestHoldViolation(t *testing.T) {
 	stopped := machineView{m: machine(1, nil)}
 	preparing := machineView{m: machine(1, live(computev1alpha1.MigrationPhasePreparing, 2)), running: true}
 	rollingBack := machineView{m: machine(1, live(computev1alpha1.MigrationPhaseRollingBack, 2)), running: true}
+	burned := machineView{m: machine(1, &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 2, SourceEpoch: 1}), running: true, burnedTarget: true}
 	advanced := machineView{m: machine(2, live(computev1alpha1.MigrationPhaseSwitchingOver, 2)), running: true}
 	unpromoted := machineView{m: advanced.m, running: true, unpromoted: true}
 	offline := machineView{m: machine(1, &computev1alpha1.MachineMigrationStatus{Phase: computev1alpha1.MigrationPhaseStopping,
@@ -577,6 +644,7 @@ func TestHoldViolation(t *testing.T) {
 		{"source and target while preparing", pair, preparing, preparing, false},
 		{"source and target as the attempt starts", pair, idle, preparing, false},
 		{"source and target while rolling back", pair, rollingBack, rollingBack, false},
+		{"source and burned target after a rollback cut short", pair, burned, burned, false},
 		{"source and target without an attempt", pair, idle, idle, true},
 		{"source and target in an offline attempt", pair, offline, offline, true},
 		{"source and target after the advance, not promoted", pair, unpromoted, unpromoted, false},
@@ -590,5 +658,22 @@ func TestHoldViolation(t *testing.T) {
 				t.Errorf("holdViolation(%v) = %v, want a violation: %t", tc.holders, err, tc.violates)
 			}
 		})
+	}
+}
+
+// TestRunViolation pins the running-copy monitor's rule (runViolation): at
+// most one copy of a Machine runs at any instant.
+func TestRunViolation(t *testing.T) {
+	for _, tc := range []struct {
+		running  []string
+		violates bool
+	}{
+		{nil, false},
+		{[]string{"host-1/m.e1"}, false},
+		{[]string{"host-1/m.e1", "host-2/m.e2"}, true},
+	} {
+		if err := runViolation("m", tc.running); (err != nil) != tc.violates {
+			t.Errorf("runViolation(%v) = %v, want a violation: %t", tc.running, err, tc.violates)
+		}
 	}
 }
