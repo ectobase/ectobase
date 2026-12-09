@@ -39,7 +39,7 @@ const (
 // SetSourceSize makes a source too large for a volume (SOURCE_TOO_LARGE at
 // create), and FailImport makes the imports of a reference end FAILED.
 // Source shows what a volume was created from, credentials included. It
-// publishes only a READY volume.
+// publishes only a READY volume, and expands none that is PROVISIONING.
 type VolumeRuntime struct {
 	volumeruntimev1alpha1.UnimplementedVolumeRuntimeServer
 	Identity
@@ -193,6 +193,9 @@ func (f *VolumeRuntime) ExpandVolume(_ context.Context, req *volumeruntimev1alph
 		return nil, status.Errorf(codes.NotFound, "volume %s not found", req.GetVolumeId())
 	}
 	v.refresh(time.Now())
+	if v.state == volumeProvisioning {
+		return nil, status.Errorf(codes.FailedPrecondition, "volume %s is still being imported", req.GetVolumeId())
+	}
 	if req.GetSizeBytes() < v.size {
 		return nil, status.Errorf(codes.InvalidArgument, "volume %s is %d bytes and cannot shrink to %d", req.GetVolumeId(), v.size, req.GetSizeBytes())
 	}

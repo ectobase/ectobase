@@ -320,6 +320,23 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		expectCode(t, err, codes.FailedPrecondition, "Publish of a PROVISIONING volume")
 	})
 
+	t.Run("ExpandVolume during an import is FailedPrecondition", func(t *testing.T) {
+		needs(t, f.Source, "Source")
+		c, req := client(t), sourced(t, f.Source)
+		resp, err := c.CreateVolume(t.Context(), req)
+		expectOK(t, err, "CreateVolume with a source")
+		expectState(t, resp.GetVolume(), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING, "the first CreateVolume with a source")
+		_, err = c.ExpandVolume(t.Context(), &volumeruntimev1alpha1.ExpandVolumeRequest{VolumeId: req.GetVolumeId(), SizeBytes: 2 * size})
+		if err == nil {
+			// The import may have finished since: then ExpandVolume is right.
+			now, cerr := c.CreateVolume(t.Context(), req)
+			expectOK(t, cerr, "CreateVolume after an ExpandVolume that succeeded")
+			expectState(t, now.GetVolume(), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY, "a volume ExpandVolume succeeded on")
+			return
+		}
+		expectCode(t, err, codes.FailedPrecondition, "ExpandVolume of a PROVISIONING volume")
+	})
+
 	t.Run("DeleteVolume during an import cancels it, and a new CreateVolume starts afresh", func(t *testing.T) {
 		needs(t, f.Source, "Source")
 		c, req := client(t), sourced(t, f.Source)
