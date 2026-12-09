@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
 	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
 )
 
@@ -174,5 +175,48 @@ func TestBootVolumeIsNeverUnstagedWhileTheMachineRuns(t *testing.T) {
 	}
 	if got := h.readyReason(); got != runtimev1alpha1.ReasonBootVolumeInUse {
 		t.Fatalf("Ready reason %q, want %s", got, runtimev1alpha1.ReasonBootVolumeInUse)
+	}
+}
+
+// A live migration holds every volume of its source, a removed one too: the
+// hypervisor still transfers the source's disks, so none is unstaged under
+// it, and the removed volume keeps its copy.
+func TestNothingIsUnstagedWhileAMigrationHoldsTheSource(t *testing.T) {
+	root, data := volumeGrant("root", connected, withVolumeUID), volumeGrant("data", connected, withVolumeUID)
+	h := newHarness(t, boundInstance(withVolumes("root"), migratingTo(testEndpoint)), boundGrant(withFinalizer), root, data)
+	h.withVolumeNode(t)
+	h.running(t, "root", "data")
+	h.staged(t, boundInstance(withVolumes("root", "data")), root, data)
+	h.migrate(t, testEndpoint, fake.MigrationNeverFinishes)
+
+	h.reconcileOK(t)
+	if n := h.calls.count(unstageMethod); n != 0 {
+		t.Fatalf("%d Unstage calls while the migration holds the source", n)
+	}
+	if applied, _ := h.volumeFinalizerApplied("web.data"); applied {
+		t.Fatal("web.data was let go while the migration holds the source")
+	}
+	if ids := h.volumeNode.AttachmentIDs(); !slices.Equal(ids, []string{"cv-web-data", "cv-web-root"}) {
+		t.Fatalf("the VolumeNode stages %v, want both volumes still", ids)
+	}
+}
+
+// A volume grant copy without its ids was never staged under them: release
+// has nothing to unstage for it, and lets it go rather than hold it, and
+// with it the Volume, forever.
+func TestReleaseLetsACopyWithoutIDsGo(t *testing.T) {
+	inst := boundInstance(deleting, withVolumes("root"))
+	root := volumeGrant("root", connected) // no Volume UID label
+	h := newHarness(t, inst, root)
+	h.apiserver(t, inst, boundGrant(withFinalizer), root)
+	h.withVolumeNode(t)
+	h.running(t, "root")
+
+	h.reconcileOK(t)
+	if n := h.calls.count(unstageMethod); n != 0 {
+		t.Fatalf("%d Unstage calls for a copy without ids", n)
+	}
+	if applied, set := h.volumeFinalizerApplied("web.root"); !applied || set {
+		t.Fatalf("web.root's finalizer applied=%v set=%v, want it dropped", applied, set)
 	}
 }
