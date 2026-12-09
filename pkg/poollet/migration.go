@@ -205,6 +205,44 @@ func (r *instanceReconciler) setMigration(ctx context.Context, inst *runtimev1al
 	return nil
 }
 
+// Withdrawn reports whether the lifecycle controller took inst's target
+// endpoint back (a rollback): it names the endpoint still, so the poollet
+// knows which one to answer for (see answerWithdrawn).
+func Withdrawn(inst *runtimev1alpha1.MachineInstance) bool {
+	return inst.Spec.Migration != nil && inst.Spec.Migration.Withdrawn
+}
+
+// answerWithdrawn reports a definitive answer for the target endpoint the
+// lifecycle controller withdrew from inst, whose machine's migration is mig
+// (migration spec §3.8): a migration to it that still runs is cancelled,
+// and the machine's phase reported, Cancelled, or Succeeded if the transfer
+// won; an ended one is reported as it ended; an answer inst reports already
+// is kept. A machine with no migration to it gets the report Cancelled with
+// NotStartedMessage: written only once the endpoint is seen withdrawn, after
+// which no Migrate to it is ever called (see reportedMigration). The
+// lifecycle controller deletes the target only on such an answer, never on
+// silence.
+func (r *instanceReconciler) answerWithdrawn(ctx context.Context, inst *runtimev1alpha1.MachineInstance, ref *machinev1alpha1.MachineRef, endpoint string, mig *machinev1alpha1.MigrationStatus) (*runtimev1alpha1.InstanceMigrationStatus, error) {
+	if mig.GetTargetEndpoint() == endpoint {
+		if mig.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
+			resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CancelMigration, &machinev1alpha1.CancelMigrationRequest{Ref: ref})
+			if err != nil {
+				return nil, fmt.Errorf("cancelling the migration to withdrawn %s: %w", endpoint, err)
+			}
+			mig = resp.GetMigration()
+		}
+		if report := MigrationOf(mig); report != nil {
+			return report, nil
+		}
+	}
+	reported, err := r.reportedMigration(ctx, inst, endpoint)
+	if err != nil || reported != nil {
+		return reported, err
+	}
+	return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: runtimev1alpha1.InstanceMigrationCancelled,
+		Message: runtimev1alpha1.NotStartedMessage}, nil
+}
+
 // TargetEndpoint is the endpoint the lifecycle controller asks inst, a live
 // migration's source, to migrate to; "" when it asks for none.
 func TargetEndpoint(inst *runtimev1alpha1.MachineInstance) string {
@@ -284,6 +322,8 @@ func ended(r *runtimev1alpha1.InstanceMigrationStatus) bool {
 //     (see reportedMigration): a refusal leaves the machine without one.
 //     A migration to another endpoint that still runs is cancelled first:
 //     a Migrate while one runs elsewhere is refused.
+//   - a withdrawn target endpoint: a definitive answer for it, never a
+//     Migrate (see answerWithdrawn)
 //   - no target endpoint while the machine's migration runs: CancelMigration
 //
 // It returns the report to write: the machine's migration, or what inst
@@ -298,6 +338,8 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 	}
 	endpoint, mig := TargetEndpoint(inst), machine.GetMigration()
 	switch {
+	case endpoint != "" && Withdrawn(inst):
+		return r.answerWithdrawn(ctx, inst, ref, endpoint, mig)
 	case endpoint != "" && mig.GetTargetEndpoint() != endpoint:
 		reported, err := r.reportedMigration(ctx, inst, endpoint)
 		if err != nil {

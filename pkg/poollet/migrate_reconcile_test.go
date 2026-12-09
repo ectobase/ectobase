@@ -501,33 +501,73 @@ func TestPromoteHoldsEveryGrantCopy(t *testing.T) {
 	}
 }
 
-// A target endpoint withdrawn (a rollback) cancels the migration to it that
-// still runs, and the report then names that endpoint Cancelled; a migration
-// that won the race is reported Succeeded, and is not cancelled. The
-// lifecycle controller keeps the target until one of these reports, so it
-// never deletes the only running copy of the Machine.
-func TestWithdrawnEndpointReportsItsOutcome(t *testing.T) {
+// withdrawn makes boundInstance a source whose target endpoint was taken
+// back by a rollback.
+func withdrawn(endpoint string) func(*runtimev1alpha1.MachineInstance) {
+	return func(inst *runtimev1alpha1.MachineInstance) {
+		inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, Withdrawn: true}
+	}
+}
+
+// A target endpoint withdrawn (a rollback) gets a definitive answer from
+// the source: a migration to it that still runs is cancelled and reported
+// Cancelled; one that won the race is reported Succeeded and not cancelled;
+// a machine with no migration to it is reported Cancelled with
+// NotStartedMessage, written only now that the poollet has seen the endpoint
+// withdrawn. Migrate is never called for a withdrawn endpoint. The lifecycle
+// controller keeps the target until one of these answers, so it never
+// deletes the only running copy of the Machine.
+func TestWithdrawnEndpointGetsADefinitiveAnswer(t *testing.T) {
 	for _, tt := range []struct {
-		outcome fake.MigrationOutcome
+		name    string
+		setup   func(*testing.T, *harness)
 		phase   runtimev1alpha1.InstanceMigrationPhase
+		message string
 		cancels int
 	}{
-		{fake.MigrationNeverFinishes, runtimev1alpha1.InstanceMigrationCancelled, 1},
-		{fake.MigrationSucceeds, runtimev1alpha1.InstanceMigrationSucceeded, 0},
+		{"running", func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationNeverFinishes) },
+			runtimev1alpha1.InstanceMigrationCancelled, "cancelled by CancelMigration", 1},
+		{"succeeded", func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationSucceeds) },
+			runtimev1alpha1.InstanceMigrationSucceeded, "", 0},
+		{"failed", func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationFails) },
+			runtimev1alpha1.InstanceMigrationFailed, "the fake's migration hook failed the migration", 0},
+		{"never started", func(*testing.T, *harness) {},
+			runtimev1alpha1.InstanceMigrationCancelled, runtimev1alpha1.NotStartedMessage, 0},
+		{"only an earlier attempt's migration", func(t *testing.T, h *harness) { h.migrate(t, "fake://earlier", fake.MigrationFails) },
+			runtimev1alpha1.InstanceMigrationCancelled, runtimev1alpha1.NotStartedMessage, 0},
 	} {
-		t.Run(string(tt.phase), func(t *testing.T) {
-			h := newHarness(t, boundInstance(), boundGrant())
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, boundInstance(withdrawn(testEndpoint)), boundGrant())
 			h.acquire(t)
-			h.migrate(t, testEndpoint, tt.outcome)
+			tt.setup(t, h)
+			migrates := h.calls.count(migrateMethod)
 
 			h.reconcileOK(t)
+			if got := h.calls.count(migrateMethod) - migrates; got != 0 {
+				t.Errorf("%d Migrate calls for a withdrawn endpoint, want none", got)
+			}
 			if got := h.calls.count(cancelMethod); got != tt.cancels {
 				t.Errorf("%d CancelMigration calls, want %d", got, tt.cancels)
 			}
 			report, _ := h.migrationReport()
-			if report == nil || *report.TargetEndpoint != testEndpoint || *report.Phase != tt.phase {
-				t.Errorf("migration report %+v, want the migration to %s %s", report, testEndpoint, tt.phase)
+			if report == nil || *report.TargetEndpoint != testEndpoint || *report.Phase != tt.phase ||
+				(tt.message != "" && (report.Message == nil || *report.Message != tt.message)) {
+				t.Errorf("migration report %+v, want the migration to %s %s (%q)", report, testEndpoint, tt.phase, tt.message)
 			}
 		})
+	}
+}
+
+// A withdrawn endpoint's answer is final: once reported, a pass that reads
+// the endpoint still handed off (a stale cache) never starts a migration to
+// it.
+func TestWithdrawnAnswerIsFinal(t *testing.T) {
+	h := newHarness(t, boundInstance(migratingTo(testEndpoint), reporting(runtimev1alpha1.InstanceMigrationStatus{
+		TargetEndpoint: testEndpoint, Phase: runtimev1alpha1.InstanceMigrationCancelled, Message: runtimev1alpha1.NotStartedMessage,
+	})), boundGrant())
+	h.acquire(t)
+	h.reconcileOK(t)
+	if got := h.calls.count(migrateMethod); got != 0 {
+		t.Errorf("%d Migrate calls after the endpoint was answered not started, want none", got)
 	}
 }
