@@ -299,3 +299,12 @@ func TestVolumeRuntimeAdvertisesOCIDisk(t *testing.T) {
 		t.Fatalf("volume-sources = %q, want oci-disk", got)
 	}
 }
+
+// TestVolumeRuntimeConformanceWithoutSources runs the suite against a fake
+// that does not advertise oci-disk: it refuses a source with UNSUPPORTED.
+func TestVolumeRuntimeConformanceWithoutSources(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	f.SetCapability("eri.ectobase.dev/volume-sources", "")
+	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register))})
+	expectClean(t, f)
+}

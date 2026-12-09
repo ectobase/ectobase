@@ -55,3 +55,10 @@ func (i *Identity) GetInfo(context.Context, *identityv1alpha1.GetInfoRequest) (*
 func (i *Identity) Probe(context.Context, *identityv1alpha1.ProbeRequest) (*identityv1alpha1.ProbeResponse, error) {
 	return &identityv1alpha1.ProbeResponse{Ready: true}, nil
 }
+
+// capability returns the value GetInfo reports under key.
+func (i *Identity) capability(key string) string {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.Capabilities[key]
+}

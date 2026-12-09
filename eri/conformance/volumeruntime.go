@@ -16,6 +16,7 @@ import (
 
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
 
@@ -23,6 +24,14 @@ import (
 // the fixture says otherwise. It is a whole GiB, so backends that round sizes
 // up still return it.
 const DefaultVolumeSize = 1 << 30
+
+// volumeSourcesCapability is the Identity capability key a VolumeRuntime
+// lists the volume source kinds it imports under, comma-separated.
+const volumeSourcesCapability = "eri.ectobase.dev/volume-sources"
+
+// ociDiskSource is the volume source kind of an OCI disk artifact,
+// VolumeSource.oci.
+const ociDiskSource = "oci-disk"
 
 // VolumeRuntimeFixture is how the VolumeRuntime suite reaches a provider.
 type VolumeRuntimeFixture struct {
@@ -198,12 +207,47 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 			time.Sleep(tm.poll)
 		}
 	}
+	// importsOCI reports whether the backend advertises oci-disk in the
+	// Identity capability eri.ectobase.dev/volume-sources.
+	importsOCI := func(t *testing.T) bool {
+		t.Helper()
+		info, err := identityv1alpha1.NewIdentityClient(connect(t, f.Dial, tm.call)).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+		expectOK(t, err, "GetInfo")
+		for kind := range strings.SplitSeq(info.GetCapabilities()[volumeSourcesCapability], ",") {
+			if strings.TrimSpace(kind) == ociDiskSource {
+				return true
+			}
+		}
+		return false
+	}
 	needs := func(t *testing.T, src *volumeruntimev1alpha1.VolumeSource, field string) {
 		t.Helper()
 		if src == nil {
 			t.Skipf("VolumeRuntimeFixture.%s is not set", field)
 		}
+		if !importsOCI(t) {
+			t.Fatalf("VolumeRuntimeFixture.%s is set, but the backend does not advertise %s in %s", field, ociDiskSource, volumeSourcesCapability)
+		}
 	}
+
+	t.Run("CreateVolume with a source the backend does not advertise is UNSUPPORTED", func(t *testing.T) {
+		if importsOCI(t) {
+			t.Skipf("the backend advertises %s in %s", ociDiskSource, volumeSourcesCapability)
+		}
+		src := f.Source
+		if src == nil {
+			src = &volumeruntimev1alpha1.VolumeSource{Kind: &volumeruntimev1alpha1.VolumeSource_Oci{
+				Oci: &volumeruntimev1alpha1.OCIImage{Reference: "registry.invalid/ectobase/conformance:1"},
+			}}
+		}
+		req := sourced(t, src)
+		_, err := client(t).CreateVolume(t.Context(), req)
+		expectReason(t, err, eristatus.ReasonUnsupported, "CreateVolume with a source of a kind the backend does not advertise")
+		// The refused create made no volume: one without the source is new.
+		resp, err := client(t).CreateVolume(t.Context(), createReq(req.GetVolumeId(), size))
+		expectOK(t, err, "CreateVolume without the source, after the UNSUPPORTED one")
+		expectState(t, resp.GetVolume(), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY, "CreateVolume without the source, after the UNSUPPORTED one")
+	})
 
 	t.Run("CreateVolume without a source is READY at once", func(t *testing.T) {
 		c, id := client(t), unique("vol")

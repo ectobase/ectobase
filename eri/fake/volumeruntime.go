@@ -7,6 +7,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,8 @@ const (
 // create), and FailImport makes the imports of a reference end FAILED.
 // Source shows what a volume was created from, credentials included. It
 // publishes only a READY volume, and expands none that is PROVISIONING.
+// Without oci-disk in its volume-sources capability (SetCapability), it
+// refuses every source with UNSUPPORTED.
 type VolumeRuntime struct {
 	volumeruntimev1alpha1.UnimplementedVolumeRuntimeServer
 	Identity
@@ -152,6 +155,9 @@ func (f *VolumeRuntime) CreateVolume(_ context.Context, req *volumeruntimev1alph
 		return nil, status.Error(codes.InvalidArgument, "CreateVolume needs a volume_id and a positive size_bytes")
 	}
 	src := req.GetSource()
+	if src != nil && !f.importsOCI() {
+		return nil, eristatus.Unsupported("volume sources are not imported: eri.ectobase.dev/volume-sources does not list oci-disk")
+	}
 	if src != nil && src.GetOci().GetReference() == "" {
 		return nil, status.Error(codes.InvalidArgument, "a source needs an OCI image with a reference")
 	}
@@ -376,4 +382,15 @@ func (f *VolumeRuntime) Source(id string) *volumeruntimev1alpha1.VolumeSource {
 		return nil
 	}
 	return proto.CloneOf(v.source)
+}
+
+// importsOCI reports whether the fake advertises oci-disk in
+// eri.ectobase.dev/volume-sources.
+func (f *VolumeRuntime) importsOCI() bool {
+	for kind := range strings.SplitSeq(f.capability("eri.ectobase.dev/volume-sources"), ",") {
+		if strings.TrimSpace(kind) == "oci-disk" {
+			return true
+		}
+	}
+	return false
 }
