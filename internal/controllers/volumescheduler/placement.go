@@ -91,8 +91,8 @@ func (r Rejections) String() string {
 
 // Feasible returns the pools that can take req: Ready for their current
 // generation, serving its class, with every capability it needs, matching
-// its selector, and with at least req.Bytes available. placed maps a pool name to the bytes central has
-// placed there.
+// its selector, and with at least req.Bytes available. placed maps a pool
+// name to the bytes central has placed there.
 func Feasible(req Request, pools []storagev1alpha1.VolumePool, placed map[string]int64) ([]Candidate, Rejections) {
 	var (
 		candidates []Candidate
