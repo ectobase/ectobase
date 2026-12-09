@@ -546,10 +546,10 @@ var _ = Describe("migration", func() {
 // reads made up for it: it needs no apiserver.
 func TestHoldViolation(t *testing.T) {
 	const uid = "m-uid"
-	machine := func(epoch int64, st *computev1alpha1.MachineMigrationStatus, conds ...metav1.Condition) *computev1alpha1.Machine {
+	machine := func(epoch int64, st *computev1alpha1.MachineMigrationStatus) *computev1alpha1.Machine {
 		return &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Name: "m", UID: uid},
-			Status: computev1alpha1.MachineStatus{Epoch: epoch, State: computev1alpha1.MachineStateRunning, Migration: st, Conditions: conds},
+			Status:     computev1alpha1.MachineStatus{Epoch: epoch, State: computev1alpha1.MachineStateRunning, Migration: st},
 		}
 	}
 	live := func(phase computev1alpha1.MigrationPhase, target int64) *computev1alpha1.MachineMigrationStatus {
