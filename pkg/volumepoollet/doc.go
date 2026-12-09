@@ -19,4 +19,11 @@
 // Secret is read past the cache from the Volume's namespace, so in central
 // the volumepoollet needs get on Secrets, besides its storage and runtime
 // objects.
+//
+// A published VolumeAttachment's status.context is the encoded
+// VolumeConnection, its per-attachment credential included. It is persisted
+// in etcd by design, in central and in the pool copy, as that is how the
+// poollet gets the connection, so read access to VolumeAttachment status
+// must be granted only to the managers that need it (the volumepoollet, the
+// broker and the poollet), never to a generic read-only role.
 package volumepoollet
