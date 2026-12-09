@@ -24,6 +24,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
 )
 
 // stalledAfter is how many ERI calls of the instance reconciler must time out
@@ -34,6 +35,7 @@ const stalledAfter = 3
 const (
 	endpointMachineRuntime = "MachineRuntime"
 	endpointNetworkNode    = "NetworkNode"
+	endpointVolumeNode     = "VolumeNode"
 )
 
 // endpoints is what the heartbeat last learned about the host's ERI
@@ -223,6 +225,11 @@ func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
 	if h.opts.NetworkNode != nil {
 		if _, err := CheckEndpoint(ctx, h.opts.NetworkNode, networknodev1alpha1.NetworkNode_ServiceDesc.ServiceName); err != nil {
 			return nil, fmt.Errorf("NetworkNode endpoint: %w", err)
+		}
+	}
+	if h.opts.VolumeNode != nil {
+		if _, err := CheckEndpoint(ctx, h.opts.VolumeNode, volumenodev1alpha1.VolumeNode_ServiceDesc.ServiceName); err != nil {
+			return nil, fmt.Errorf("VolumeNode endpoint: %w", err)
 		}
 	}
 	return caps, nil

@@ -73,6 +73,10 @@ type fakeHost struct {
 	// machineConn and networkConn record calls; rawMachines does not.
 	machineConn, networkConn grpc.ClientConnInterface
 	rawMachines              machinev1alpha1.MachineRuntimeClient
+	// volumeNode, when set by withVolumeNode, is the host's VolumeNode; the
+	// poollet stages every volume on it, and its calls are recorded too.
+	volumeNode     *fake.VolumeNode
+	volumeNodeConn grpc.ClientConnInterface
 }
 
 // newFakeHost serves a fresh fake host until the spec ends. mutate adjusts
@@ -90,6 +94,9 @@ func newFakeHost(mutate ...func(*fakeHost)) *fakeHost {
 	machines := fake.Serve(GinkgoT(), h.machines.Register)
 	h.machineConn = &recorder{ClientConnInterface: machines, log: h.calls}
 	h.networkConn = &recorder{ClientConnInterface: fake.Serve(GinkgoT(), h.network.Register), log: h.calls}
+	if h.volumeNode != nil {
+		h.volumeNodeConn = &recorder{ClientConnInterface: fake.Serve(GinkgoT(), h.volumeNode.Register), log: h.calls}
+	}
 	h.rawMachines = machinev1alpha1.NewMachineRuntimeClient(machines)
 	return h
 }
@@ -108,6 +115,9 @@ func (h *fakeHost) start(mutate ...func(*poollet.Options)) (stop func()) {
 		NetworkNode:    h.networkConn,
 		ResyncInterval: time.Second,
 		LeaseDuration:  4 * time.Second,
+	}
+	if h.volumeNodeConn != nil {
+		opts.VolumeNode = h.volumeNodeConn
 	}
 	for _, m := range mutate {
 		m(&opts)
@@ -252,4 +262,9 @@ func (r *recorder) Invoke(ctx context.Context, method string, args, reply any, o
 		return status.FromContextError(ctx.Err()).Err()
 	}
 	return r.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+}
+
+// withVolumeNode gives a fake host a VolumeNode.
+func withVolumeNode(h *fakeHost) {
+	h.volumeNode = fake.NewVolumeNode()
 }

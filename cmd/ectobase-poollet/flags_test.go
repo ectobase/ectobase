@@ -17,6 +17,7 @@ func TestParseFlags(t *testing.T) {
 		"--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi",
 		"--host-labels=zone=a,rack=r1",
 		"--network-node-endpoint=unix:///run/ectobase/network-node.sock",
+		"--volume-node-endpoint=unix:///run/ectobase/volume-node.sock",
 		"--lease-duration=20s",
 		"--call-timeout=5s",
 	})
@@ -45,6 +46,9 @@ func TestParseFlags(t *testing.T) {
 	if c.machineRuntime != "unix:///run/ectobase/machine-runtime.sock" || c.networkNode != "unix:///run/ectobase/network-node.sock" {
 		t.Errorf("endpoints %q %q", c.machineRuntime, c.networkNode)
 	}
+	if c.volumeNode != "unix:///run/ectobase/volume-node.sock" {
+		t.Errorf("volume node endpoint %q", c.volumeNode)
+	}
 }
 
 func TestParseFlagsRejects(t *testing.T) {
@@ -62,5 +66,15 @@ func TestParseFlagsRejects(t *testing.T) {
 				t.Fatalf("parseFlags(%q) = %v, want an error", args, err)
 			}
 		})
+	}
+}
+
+func TestParseFlagsVolumeNodeIsOptional(t *testing.T) {
+	c, err := parseFlags([]string{"--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.volumeNode != "" {
+		t.Errorf("volume node endpoint %q, want none by default", c.volumeNode)
 	}
 }

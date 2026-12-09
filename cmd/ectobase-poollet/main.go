@@ -24,7 +24,7 @@ import (
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-poollet --host-name=NAME --pool=POOL --cpu=CPU --memory=MEMORY [--machine-runtime-endpoint=unix:///...] [--network-node-endpoint=unix:///...]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-poollet --host-name=NAME --pool=POOL --cpu=CPU --memory=MEMORY [--machine-runtime-endpoint=unix:///...] [--network-node-endpoint=unix:///...] [--volume-node-endpoint=unix:///...]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -53,6 +53,14 @@ func main() {
 			os.Exit(1)
 		}
 		opts.NetworkNode = networkConn
+	}
+	if c.volumeNode != "" {
+		volumeConn, err := socket.Dial(c.volumeNode)
+		if err != nil {
+			log.Error(err, "dialing the VolumeNode endpoint", "endpoint", c.volumeNode)
+			os.Exit(1)
+		}
+		opts.VolumeNode = volumeConn
 	}
 
 	p, err := poollet.New(opts)

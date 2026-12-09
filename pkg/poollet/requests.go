@@ -3,9 +3,10 @@
 
 // Package poollet is the per-host agent of a pool cluster, as the kubelet is
 // with CRI. It registers its Host, keeps the Host's Lease renewed, and drives
-// the host's ERI services (NetworkNode, MachineRuntime) for the instances the
-// host scheduler bound to it. Providers embed it with their own ERI
-// connections; cmd/ectobase-poollet wires it to unix sockets.
+// the host's ERI services (NetworkNode, MachineRuntime, and VolumeNode when
+// the host has one) for the instances the host scheduler bound to it.
+// Providers embed it with their own ERI connections; cmd/ectobase-poollet
+// wires it to unix sockets.
 //
 // Every ERI argument comes from the instance copy and its grant copies:
 //   - the ERI id is the central instance's UID (label central-uid)

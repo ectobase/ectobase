@@ -27,6 +27,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 )
 
@@ -47,6 +48,9 @@ type instanceReconciler struct {
 	machines    machinev1alpha1.MachineRuntimeClient
 	// network is nil when the host has no NetworkNode endpoint.
 	network networknodev1alpha1.NetworkNodeClient
+	// volumeNode is nil when the host has no VolumeNode endpoint: volumes
+	// are then consumed natively, and nothing is staged.
+	volumeNode volumenodev1alpha1.VolumeNodeClient
 }
 
 func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {

@@ -25,6 +25,7 @@ type config struct {
 	kubeconfig     string
 	machineRuntime string
 	networkNode    string
+	volumeNode     string
 	options        poollet.Options
 	zap            zap.Options
 }
@@ -42,6 +43,7 @@ func parseFlags(args []string) (*config, error) {
 	fs.StringVar(&hostLabels, "host-labels", "", "Topology labels of the Host, as k=v,k2=v2.")
 	fs.StringVar(&c.machineRuntime, "machine-runtime-endpoint", "unix:///run/ectobase/machine-runtime.sock", "MachineRuntime ERI endpoint: unix:///abs/path or tcp://host:port.")
 	fs.StringVar(&c.networkNode, "network-node-endpoint", "", "NetworkNode ERI endpoint; required for instances with interfaces.")
+	fs.StringVar(&c.volumeNode, "volume-node-endpoint", "", "VolumeNode ERI endpoint; when set, every volume is staged on it before its machine is created, and the machine gets the staged device.")
 	fs.DurationVar(&c.options.ResyncInterval, "resync-interval", poollet.DefaultResyncInterval, "How often a bound instance's machine is observed.")
 	fs.DurationVar(&c.options.LeaseDuration, "lease-duration", poollet.DefaultLeaseDuration, "Duration of the Host's Lease; it is renewed every quarter of it.")
 	fs.DurationVar(&c.options.CallTimeout, "call-timeout", poollet.DefaultCallTimeout, "How long one ERI call of the instance reconciler may take.")

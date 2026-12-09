@@ -76,6 +76,34 @@ var _ = Describe("host registration", func() {
 		}).WithTimeout(3 * time.Second).Should(BeTrue())
 	})
 
+	It("checks its VolumeNode with its other endpoints, and keeps its Host Ready=False while it fails its contract check", func() {
+		h := newFakeHost(withVolumeNode, func(h *fakeHost) { h.volumeNode.Services = nil })
+		h.start()
+
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonEndpointsUnavailable))
+			g.Expect(c.Message).To(ContainSubstring("VolumeNode"))
+		}).Should(Succeed())
+		Consistently(func() bool {
+			return apierrors.IsNotFound(pool.Get(ctx, leaseKey(h.name), &coordinationv1.Lease{}))
+		}).WithTimeout(3 * time.Second).Should(BeTrue())
+	})
+
+	It("registers its Host Ready with a VolumeNode that passes its check", func() {
+		h := newFakeHost(withVolumeNode)
+		h.start()
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+		}).Should(Succeed())
+	})
+
 	It("labels its Host with its MachineRuntime's live migration and group, and follows a change at the next beat", func() {
 		h := newFakeHost()
 		h.start()
