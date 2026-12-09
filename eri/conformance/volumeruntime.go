@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,7 +37,9 @@ type VolumeRuntimeFixture struct {
 	CallTimeout time.Duration
 	// Source is a source the backend can import into a volume of
 	// VolumeSize. The source rows create volumes from it; without it they
-	// are skipped.
+	// are skipped. The credential rotation row repeats its CreateVolume with
+	// made-up registry_auth, which a backend uses only to resume an
+	// interrupted import.
 	Source *volumeruntimev1alpha1.VolumeSource
 	// OtherSource is a second importable source, other than Source. The
 	// CONFLICT row's change of source needs it, and skips that part without it.
@@ -237,6 +240,24 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		}
 	})
 
+	t.Run("CreateVolume with rotated registry credentials is the same source", func(t *testing.T) {
+		needs(t, f.Source, "Source")
+		c, req := client(t), sourced(t, f.Source)
+		resp, err := c.CreateVolume(t.Context(), req)
+		expectOK(t, err, "CreateVolume with a source")
+		expectNoSecrets(t, req, resp.GetVolume(), err, "CreateVolume with a source")
+		for _, auth := range []*volumeruntimev1alpha1.RegistryAuth{
+			{Username: "conformance", Password: unique("password")},
+			{IdentityToken: unique("token")},
+		} {
+			rotated := proto.CloneOf(req)
+			rotated.GetSource().GetOci().RegistryAuth = auth
+			resp, err := c.CreateVolume(t.Context(), rotated)
+			expectNoSecrets(t, rotated, resp.GetVolume(), err, "CreateVolume with rotated credentials")
+			expectOK(t, err, "CreateVolume with rotated credentials (credentials are not the source's identity)")
+		}
+	})
+
 	t.Run("Publish before READY is FailedPrecondition", func(t *testing.T) {
 		needs(t, f.Source, "Source")
 		c, req := client(t), sourced(t, f.Source)
@@ -387,4 +408,21 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 
 func publishReq(id, volumeID string, epoch int64, mode corev1alpha1.GrantMode) *volumeruntimev1alpha1.PublishRequest {
 	return &volumeruntimev1alpha1.PublishRequest{AttachmentId: id, VolumeId: volumeID, Epoch: epoch, Mode: mode}
+}
+
+// expectNoSecrets fails the test if the answer to req, info or err, echoes
+// one of the credentials req carries (ERI: a backend never echoes
+// registry_auth in VolumeInfo.message, VolumeInfo.reason or an error).
+func expectNoSecrets(t *testing.T, req proto.Message, info *volumeruntimev1alpha1.VolumeInfo, err error, what string) {
+	t.Helper()
+	for _, s := range secrets(req) {
+		switch {
+		case strings.Contains(info.GetMessage(), s):
+			t.Fatalf("%s: the volume's message %q echoes a credential", what, info.GetMessage())
+		case strings.Contains(info.GetReason(), s):
+			t.Fatalf("%s: the volume's reason %q echoes a credential", what, info.GetReason())
+		case err != nil && strings.Contains(err.Error(), s):
+			t.Fatalf("%s: the error echoes a credential: %v", what, err)
+		}
+	}
 }
