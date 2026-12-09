@@ -362,8 +362,9 @@ func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.Mac
 //  3. Detach every other grant copy of the instance that still carries the
 //     poollet's finalizer: an interface removed from the instance after it
 //     was attached, whose copy it no longer names (see removed)
-//  4. drop the finalizer of every volume grant copy of the instance: with
-//     the machine gone, no disk is plugged any more
+//  4. Unstage every volume grant copy of the instance that the poollet
+//     holds, on the host's VolumeNode when it has one (see unstage), and
+//     drop its finalizer: with the machine gone, no disk is plugged any more
 //  5. drop the instance's own finalizer
 //
 // Cleanup verbs never fail on staleness, so release runs for a superseded
@@ -419,6 +420,9 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 	}
 	for i := range vols.Items {
 		if va := &vols.Items[i]; heldVolume(inst, va) {
+			if err := r.unstage(ctx, va); err != nil {
+				return err
+			}
 			if err := r.setFinalizer(ctx, va, false); err != nil {
 				return err
 			}
@@ -430,11 +434,12 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 // releaseRemovedVolumes hot-unplugs, while the instance lives, every volume
 // whose grant copy the poollet holds but that the instance no longer uses:
 // the copy is being deleted, or the instance no longer names it (see
-// removedVolume). The machine's DetachVolume runs first, and only once it
-// succeeded (NotFound counts as done) is the copy's finalizer dropped: until
-// then the copy, and through the broker the central grant and the Volume,
-// stay held, so no other machine can take the Volume while this one may
-// still have the disk plugged.
+// removedVolume). The machine's DetachVolume runs first, then the
+// VolumeNode's Unstage (see unstage), and only once both succeeded (NotFound
+// counts as done) is the copy's finalizer dropped: until then the copy, and
+// through the broker the central grant and the Volume, stay held, so no
+// other machine can take the Volume while this one may still have the disk
+// plugged.
 //
 // The boot volume is never hot-unplugged. A removed volume that the machine
 // boots from (the instance's first volume, or one the machine reports with
@@ -511,6 +516,12 @@ func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *ru
 				}
 				continue
 			}
+		}
+		if err := r.unstage(ctx, va); err != nil {
+			if held == nil || held.Reason != runtimev1alpha1.ReasonBootVolumeInUse {
+				held = detachFailed(err)
+			}
+			continue
 		}
 		if err := r.setFinalizer(ctx, va, false); err != nil {
 			return nil, err
@@ -614,6 +625,29 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 		}
 	}
 	return r.setFinalizer(ctx, na, false)
+}
+
+// unstage releases the staging of the volume grant copy va on the host's
+// VolumeNode, once the machine no longer uses its disk. NotFound counts as
+// done. Without a VolumeNode nothing was staged; nor was anything under a
+// copy whose ids are missing (StageRequest refused it), which is logged and
+// skipped, as holding its finalizer would hold it forever.
+func (r *instanceReconciler) unstage(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) error {
+	if r.volumeNode == nil {
+		return nil
+	}
+	req, err := UnstageRequest(va)
+	switch {
+	case errors.Is(err, ErrInvalid):
+		ctrl.LoggerFrom(ctx).Info("unstaging nothing: the volume grant copy has no ids", "volume", va.Spec.Volume, "reason", err.Error())
+		return nil
+	case err != nil:
+		return err
+	}
+	if _, err := eriCall(ctx, r, endpointVolumeNode, r.volumeNode.Unstage, req); ignoreERINotFound(err) != nil {
+		return fmt.Errorf("unstaging volume %s: %w", va.Spec.Volume, err)
+	}
+	return nil
 }
 
 // grants loads the grant copies inst names, by name. ready is false while

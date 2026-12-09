@@ -1203,4 +1203,58 @@ var _ = Describe("instance reconciler", func() {
 		h.calls.failWith(stageMethod, nil)
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
+
+	unstageMethod := volumenodev1alpha1.VolumeNode_Unstage_FullMethodName
+
+	It("unstages a volume only once its machine is deleted, and holds the grant copy until Unstage succeeds", func() {
+		h, inst := running(withVolumeNode)
+		h.calls.failWith(unstageMethod, unavailable)
+
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		Eventually(func() int { return h.calls.count(unstageMethod) }).Should(BeNumerically(">=", 1))
+		Consistently(func(g Gomega) {
+			va := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(pool.Get(ctx, key("web.root"), va)).To(Succeed())
+			g.Expect(va.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet), "the volume is still staged")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		h.calls.failWith(unstageMethod, nil)
+		expectReleased()
+		methods := h.calls.methods()
+		deleted := slices.Index(methods, machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName)
+		Expect(deleted).To(BeNumerically(">=", 0))
+		Expect(slices.Index(methods, unstageMethod)).To(BeNumerically(">", deleted), "Unstage waits for the machine to go")
+		unstage := h.calls.last(unstageMethod).(*volumenodev1alpha1.UnstageRequest)
+		Expect(unstage.GetAttachmentId()).To(Equal("cv-web-root"))
+		Expect(unstage.GetVolumeId()).To(Equal("vu-web-root"))
+		Expect(h.volumeNode.AttachmentIDs()).To(BeEmpty())
+	})
+
+	It("unstages a hot-unplugged volume after DetachVolume, then lets its grant copy go", func() {
+		h := newFakeHost(withVolumeNode)
+		h.start()
+		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Volumes = append(i.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: "data", AttachmentName: "web.data"})
+		})
+		newGrants(inst, fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+		Expect(h.volumeNode.AttachmentIDs()).To(ConsistOf("cv-web-root", "cv-web-data"))
+
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			got.Spec.Volumes = got.Spec.Volumes[:2]
+			g.Expect(pool.Update(ctx, got)).To(Succeed())
+		}).Should(Succeed())
+		Expect(pool.Delete(ctx, &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.data"}})).To(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key("web.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+
+		methods := h.calls.methods()
+		detached := slices.Index(methods, machinev1alpha1.MachineRuntime_DetachVolume_FullMethodName)
+		Expect(detached).To(BeNumerically(">=", 0))
+		Expect(slices.Index(methods, unstageMethod)).To(BeNumerically(">", detached), "Unstage waits for the unplug")
+		Expect(h.calls.last(unstageMethod).(*volumenodev1alpha1.UnstageRequest).GetAttachmentId()).To(Equal("cv-web-data"))
+		Expect(h.volumeNode.AttachmentIDs()).To(Equal([]string{"cv-web-root"}))
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+	})
 })
