@@ -34,15 +34,38 @@ func sizeBytes(vol *storagev1alpha1.Volume) (int64, error) {
 	return size, nil
 }
 
-// CreateVolumeRequest creates vol on the backend, with its class's parameters
-// and its source (without the registry's credentials, which the reconciler
-// adds from the pull Secret).
+// CreationSize is the size vol is created with: while it is Provisioning,
+// the capacity written on entering the phase (see the volume reconciler's
+// provision); otherwise, or when there is none, its spec.size.
+//
+// Decision: status.capacity, not a new status field or an annotation, keeps
+// the creation size. The ERI's size identity is the size_bytes of the first
+// CreateVolume, and an import is polled by repeating it, so a spec.size
+// grown during the import would be a CONFLICT forever. The capacity is
+// written with phase Provisioning before the first CreateVolume, guarded by
+// the resourceVersion the spec.size was read at, so it survives a restart
+// between the two; it is kept while the volume is Provisioning, and is the
+// size the backend reports from Available on. The volume then grows to its
+// spec.size by the expand path. The backend's size is not taken while
+// Provisioning: a backend may round it up, and a poll with it would be a
+// CONFLICT.
+func CreationSize(vol *storagev1alpha1.Volume) (int64, error) {
+	if c := vol.Status.Capacity; vol.Status.Phase == storagev1alpha1.VolumePhaseProvisioning && c != nil && c.Sign() > 0 {
+		return c.Value(), nil
+	}
+	return sizeBytes(vol)
+}
+
+// CreateVolumeRequest creates vol on the backend, with its class's
+// parameters, its creation size (see CreationSize) and its source (without
+// the registry's credentials, which the reconciler adds from the pull
+// Secret).
 func CreateVolumeRequest(vol *storagev1alpha1.Volume, class *storagev1alpha1.VolumeClass) (*volumeruntimev1alpha1.CreateVolumeRequest, error) {
 	id, err := volumeID(vol)
 	if err != nil {
 		return nil, err
 	}
-	size, err := sizeBytes(vol)
+	size, err := CreationSize(vol)
 	if err != nil {
 		return nil, err
 	}

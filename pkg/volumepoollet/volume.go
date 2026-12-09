@@ -166,6 +166,11 @@ func (r *volumeReconciler) class(ctx context.Context, vol *storagev1alpha1.Volum
 // and the Secret's problem is added to Ready's message unless the volume is
 // READY (see PolledWithoutCredentials).
 //
+// Every CreateVolume carries the creation size (see CreationSize), written
+// as the capacity with phase Provisioning, and kept while the volume is
+// Provisioning: a spec.size grown during the import is reached by expand
+// once the volume is Available.
+//
 // Provisioning is written once, on entering the phase. A retry leaves Ready
 // as the last outcome set it: rewriting it on every pass would flip a
 // Conflict back and forth, and each write would enqueue the Volume at once,
@@ -194,8 +199,9 @@ func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.V
 		}
 		create.GetSource().GetOci().RegistryAuth = auth
 	}
+	creationSize := *resource.NewQuantity(create.GetSizeBytes(), resource.BinarySI)
 	if vol.Status.Phase != storagev1alpha1.VolumePhaseProvisioning {
-		if err := r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseProvisioning, CurrentCapacity(vol), vol.Status.Handle,
+		if err := r.setStatus(ctx, vol, storagev1alpha1.VolumePhaseProvisioning, creationSize, vol.Status.Handle,
 			notReady(storagev1alpha1.ReasonProvisioning, "the volume is being created")); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -210,11 +216,16 @@ func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.V
 		ready.Message = PolledWithoutCredentials(ready.Message, secretErr)
 	}
 	result := ctrl.Result{RequeueAfter: r.resync}
-	if phase == storagev1alpha1.VolumePhaseFailed {
+	capacity := Capacity(info)
+	switch phase {
+	case storagev1alpha1.VolumePhaseFailed:
 		// Held until the generation changes (see HeldVolume).
 		result = ctrl.Result{}
+	case storagev1alpha1.VolumePhaseProvisioning:
+		// The next poll repeats the creation size (see CreationSize).
+		capacity = creationSize
 	}
-	return result, r.setStatus(ctx, vol, phase, Capacity(info), info.GetVolumeId(), ready)
+	return result, r.setStatus(ctx, vol, phase, capacity, info.GetVolumeId(), ready)
 }
 
 // errPullSecret marks a pull Secret that does not give a sourced Volume its

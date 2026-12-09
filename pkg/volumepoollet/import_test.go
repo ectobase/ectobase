@@ -133,6 +133,24 @@ var _ = Describe("sourced volumes", func() {
 			"the import started with the Secret's credentials")
 	})
 
+	It("finishes an import grown while it runs, then grows the volume to its new size", func() {
+		b := newBackend(func(f *fake.VolumeRuntime) { f.ImportDelay = 3 * time.Second })
+		ns := newNamespace()
+		b.start()
+		vol := newSourcedVolume(ns, b, "")
+
+		expectStatus(vol, storagev1alpha1.VolumePhaseProvisioning, storagev1alpha1.ReasonImporting)
+		Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+		vol.Spec.Size = resource.MustParse("20Gi")
+		Expect(central.Update(ctx, vol)).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, vol).Reason).To(Equal(storagev1alpha1.ReasonReady))
+			g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+			g.Expect(vol.Status.Capacity.Cmp(resource.MustParse("20Gi"))).To(BeZero())
+		}).Should(Succeed())
+		Expect(b.calls.count(expandVolume)).To(BeNumerically(">=", 1), "grown by the expand path once Available")
+	})
+
 	It("reports a missing pull Secret, and imports once it exists", func() {
 		b := newBackend()
 		ns := newNamespace()

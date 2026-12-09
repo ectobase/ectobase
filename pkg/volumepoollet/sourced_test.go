@@ -245,3 +245,59 @@ func TestAcceptedImportIsPolledWithoutAnUnusablePullSecret(t *testing.T) {
 		}
 	})
 }
+
+func TestImportGrownWhileItRunsIsPolledWithItsCreationSize(t *testing.T) {
+	grown := importingVolume()
+	grown.Generation = 2
+	grown.Spec.Size = resource.MustParse("20Gi")
+	h := newHarness(t, grown, standardClass(), pullSecret())
+	h.backend.SetImportDelay(time.Hour)
+	h.startImport(t)
+
+	res, err := h.volumes.Reconcile(t.Context(), volumeKey)
+	if err != nil || res.RequeueAfter != DefaultResyncInterval {
+		t.Fatalf("Reconcile = %+v, %v; want a requeue after the resync interval", res, err)
+	}
+	phase, reason, message := h.lastVolumeStatus(t)
+	if phase != storagev1alpha1.VolumePhaseProvisioning || reason != storagev1alpha1.ReasonImporting {
+		t.Fatalf("status %s, %s %q; want Provisioning, Importing: the poll carries the creation size", phase, reason, message)
+	}
+	if got := h.lastVolumeCapacity(t); got.Cmp(resource.MustParse("10Gi")) != 0 {
+		t.Fatalf("capacity %s while importing, want the creation size 10Gi", got.String())
+	}
+}
+
+func TestProvisioningRecordsTheCreationSizeAsCapacity(t *testing.T) {
+	h := newHarness(t, sourcedVolume(), standardClass(), pullSecret())
+	h.backend.SetImportDelay(time.Hour)
+
+	if _, err := h.volumes.Reconcile(t.Context(), volumeKey); err != nil {
+		t.Fatal(err)
+	}
+	var first *storageac.VolumeApplyConfiguration
+	for _, a := range h.applies() {
+		if v, ok := a.(*storageac.VolumeApplyConfiguration); ok && v.Status != nil {
+			first = v
+			break
+		}
+	}
+	if first == nil || *first.Status.Phase != storagev1alpha1.VolumePhaseProvisioning ||
+		first.Status.Capacity == nil || first.Status.Capacity.Cmp(resource.MustParse("10Gi")) != 0 {
+		t.Fatalf("the first status write is %+v; want Provisioning with the creation size 10Gi, before CreateVolume", first)
+	}
+}
+
+// lastVolumeCapacity returns the capacity the last Volume status apply wrote.
+func (h *harness) lastVolumeCapacity(t *testing.T) resource.Quantity {
+	t.Helper()
+	var last *storageac.VolumeApplyConfiguration
+	for _, a := range h.applies() {
+		if v, ok := a.(*storageac.VolumeApplyConfiguration); ok && v.Status != nil {
+			last = v
+		}
+	}
+	if last == nil || last.Status.Capacity == nil {
+		t.Fatal("no Volume capacity was applied")
+	}
+	return *last.Status.Capacity
+}

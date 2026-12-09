@@ -192,3 +192,28 @@ func TestFenceRequests(t *testing.T) {
 		t.Error("a pool with no volume in the Fence owes no call")
 	}
 }
+
+func TestCreateVolumeRequestKeepsTheCreationSizeWhileProvisioning(t *testing.T) {
+	class := &storagev1alpha1.VolumeClass{}
+	grown := testVolume()
+	grown.Spec.Size = resource.MustParse("20Gi")
+	created := resource.MustParse("10Gi")
+	grown.Status.Capacity = &created
+
+	for phase, want := range map[storagev1alpha1.VolumePhase]int64{
+		storagev1alpha1.VolumePhaseProvisioning: 10 * gi,
+		"":                                      20 * gi,
+		storagev1alpha1.VolumePhaseFailed:       20 * gi,
+	} {
+		grown.Status.Phase = phase
+		req, err := CreateVolumeRequest(grown, class)
+		if err != nil || req.GetSizeBytes() != want {
+			t.Fatalf("phase %q: CreateVolumeRequest = %v, %v; want size %d", phase, req, err, want)
+		}
+	}
+
+	grown.Status.Phase, grown.Status.Capacity = storagev1alpha1.VolumePhaseProvisioning, nil
+	if req, err := CreateVolumeRequest(grown, class); err != nil || req.GetSizeBytes() != 20*gi {
+		t.Fatalf("Provisioning without a capacity: CreateVolumeRequest = %v, %v; want spec.size", req, err)
+	}
+}
