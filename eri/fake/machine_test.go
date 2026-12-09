@@ -467,3 +467,51 @@ func TestMachineRuntimeExec(t *testing.T) {
 		t.Fatalf("Exec of a superseded machine: got %v, want STALE_EPOCH", err)
 	}
 }
+
+// TestMachineRuntimeKeepsTerminalMigration pins ERI spec §7.6: a machine
+// keeps its terminal migration phase for its last endpoint, whatever else is
+// called on it, until the next Migrate replaces it or DeleteMachine removes
+// the machine.
+func TestMachineRuntimeKeepsTerminalMigration(t *testing.T) {
+	outcomes := []fake.MigrationOutcome{fake.MigrationFails, fake.MigrationNeverFinishes, fake.MigrationSucceeds}
+	f := fake.NewMachineRuntime()
+	f.MigrationHook = func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome {
+		o := outcomes[0]
+		outcomes = outcomes[1:]
+		return o
+	}
+	source, tgt := newMachineClient(t, f), newMachineClient(t, nil)
+	src, _, endpoint := migrationPair(t, source, tgt)
+	kept := func(want machinev1alpha1.MigrationPhase) {
+		t.Helper()
+		if _, err := source.CancelMigration(t.Context(), &machinev1alpha1.CancelMigrationRequest{Ref: src.GetRef()}); err != nil {
+			t.Fatal(err)
+		}
+		mustCreate(t, source, src)
+		if want != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
+			if _, err := source.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: src.GetRef(), Power: machinev1alpha1.Power_POWER_ON}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := getMachine(t, source, "src").GetMigration(); got.GetPhase() != want || got.GetTargetEndpoint() != endpoint {
+			t.Fatalf("the source's migration is %v to %q, want %v to %q kept", got.GetPhase(), got.GetTargetEndpoint(), want, endpoint)
+		}
+	}
+
+	migrate(t, source, src.GetRef(), endpoint)
+	kept(machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED)
+	migrate(t, source, src.GetRef(), endpoint)
+	if _, err := source.CancelMigration(t.Context(), &machinev1alpha1.CancelMigrationRequest{Ref: src.GetRef()}); err != nil {
+		t.Fatal(err)
+	}
+	kept(machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED)
+	migrate(t, source, src.GetRef(), endpoint)
+	kept(machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED)
+
+	if _, err := source.DeleteMachine(t.Context(), &machinev1alpha1.DeleteMachineRequest{Ref: src.GetRef()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.GetMachine(t.Context(), &machinev1alpha1.GetMachineRequest{Id: "src"}); status.Code(err) != codes.NotFound {
+		t.Fatalf("GetMachine after DeleteMachine: got %v, want NotFound", err)
+	}
+}
