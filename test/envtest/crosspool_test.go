@@ -81,7 +81,7 @@ var _ = Describe("migration across pools and offline", func() {
 		either := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
 			Key: "golden", Operator: metav1.LabelSelectorOpIn, Values: []string{goldenPool, otherPool},
 		}}}
-		m := waitRunning(recoveryMachine(ns.Name, "far", "small", vol, either), 1)
+		m := waitRunning(liveMachine(ns.Name, "far", "small", vol, either), 1)
 		e1 := &runtimev1alpha1.MachineInstance{}
 		Expect(central.Get(ctx, key("far.e1"), e1)).To(Succeed())
 		Expect(e1.Spec.PoolRef.Name).To(Equal(goldenPool), "the second pool does not exist yet")
@@ -123,7 +123,7 @@ var _ = Describe("migration across pools and offline", func() {
 
 	It("falls back to an offline migration when the only free host is of another migration group", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "inc", "small", vol, goldenOnly), 1)
+		m := waitRunning(liveMachine(ns.Name, "inc", "small", vol, goldenOnly), 1)
 		releaseAtEnd(m, vol, pool, goldenHosts)
 		source := hostNamed(hosts, m.Status.Host)
 		other := otherHost(source)

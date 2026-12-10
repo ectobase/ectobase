@@ -41,16 +41,29 @@ var goldenOnly = &metav1.LabelSelector{MatchLabels: map[string]string{"golden": 
 // pools selector selects, with the interface eth0, an emptyDisk boot volume
 // and the volume data naming vol.
 func recoveryMachine(namespace, name, class string, vol *storagev1alpha1.Volume, selector *metav1.LabelSelector) *computev1alpha1.Machine {
+	return createMachine(namespace, name, class, selector,
+		computev1alpha1.MachineVolume{Name: "boot", EmptyDisk: &computev1alpha1.EmptyDiskSource{Size: resource.NewQuantity(1<<30, resource.BinarySI)}},
+		computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}})
+}
+
+// liveMachine is recoveryMachine without the emptyDisk boot volume: an
+// EmptyDisk is local to its host, so a Machine with one never migrates live
+// (migration spec §2a). The live-migration specs use it.
+func liveMachine(namespace, name, class string, vol *storagev1alpha1.Volume, selector *metav1.LabelSelector) *computev1alpha1.Machine {
+	return createMachine(namespace, name, class, selector,
+		computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}})
+}
+
+// createMachine creates the Machine name of class in namespace, on the pools
+// selector selects, with the interface eth0 and volumes.
+func createMachine(namespace, name, class string, selector *metav1.LabelSelector, volumes ...computev1alpha1.MachineVolume) *computev1alpha1.Machine {
 	m := &computev1alpha1.Machine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 		Spec: computev1alpha1.MachineSpec{
 			MachineClassRef:     computev1alpha1.LocalObjectReference{Name: class},
 			MachinePoolSelector: selector,
 			Interfaces:          []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
-			Volumes: []computev1alpha1.MachineVolume{
-				{Name: "boot", EmptyDisk: &computev1alpha1.EmptyDiskSource{Size: resource.NewQuantity(1<<30, resource.BinarySI)}},
-				{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}},
-			},
+			Volumes:             volumes,
 		},
 	}
 	Expect(central.Create(context.Background(), m)).To(Succeed())

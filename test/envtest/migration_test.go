@@ -444,7 +444,7 @@ var _ = Describe("migration", func() {
 
 	It("moves a running Machine live to the pool's other host, holding its Volume from both hosts only until the switchover", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "live", "small", vol, goldenOnly), 1)
+		m := waitRunning(liveMachine(ns.Name, "live", "small", vol, goldenOnly), 1)
 		releaseAtEnd(m, vol, pool, goldenHosts)
 		source := hostNamed(hosts, m.Status.Host)
 		target := otherHost(source)
@@ -484,7 +484,7 @@ var _ = Describe("migration", func() {
 
 	It("rolls a failed live migration back: the Machine runs on at its epoch, and the target host ends empty", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "fail", "small", vol, goldenOnly), 1)
+		m := waitRunning(liveMachine(ns.Name, "fail", "small", vol, goldenOnly), 1)
 		releaseAtEnd(m, vol, pool, goldenHosts)
 		first := &runtimev1alpha1.VolumeAttachment{}
 		Expect(central.Get(ctx, key("fail.e1.data"), first)).To(Succeed())
@@ -526,9 +526,9 @@ var _ = Describe("migration", func() {
 	It("drains a host of two Machines, one migration at a time, then reports it Drained", func() {
 		volA := teststorage.NewVolume(ctx, central, ns.Name, "a-data")
 		volB := teststorage.NewVolume(ctx, central, ns.Name, "b-data")
-		a := waitRunning(recoveryMachine(ns.Name, "a", "small", volA, goldenOnly), 1)
+		a := waitRunning(liveMachine(ns.Name, "a", "small", volA, goldenOnly), 1)
 		releaseAtEnd(a, volA, pool, goldenHosts)
-		b := waitRunning(recoveryMachine(ns.Name, "b", "small", volB, goldenOnly), 1)
+		b := waitRunning(liveMachine(ns.Name, "b", "small", volB, goldenOnly), 1)
 		releaseAtEnd(b, volB, pool, goldenHosts)
 		Expect(b.Status.Host).To(Equal(a.Status.Host), "the host scheduler packs both onto the more allocated host")
 		drained := hostNamed(hosts, a.Status.Host)

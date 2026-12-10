@@ -57,7 +57,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 
 	It("ends a migration whose cancel raced its transfer's success Running at the target epoch, with one running copy", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "race", "small", vol, goldenOnly), 1)
+		m := waitRunning(liveMachine(ns.Name, "race", "small", vol, goldenOnly), 1)
 		releaseAtEnd(m, vol, pool, goldenHosts)
 		source := hostNamed(hosts, m.Status.Host)
 		target := otherHost(source)
@@ -113,7 +113,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 
 	It("rolls back a live migration whose target's host is lost, releasing the target without it, and runs on at its epoch", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "lost", "small", vol, goldenOnly), 1)
+		m := waitRunning(liveMachine(ns.Name, "lost", "small", vol, goldenOnly), 1)
 		releaseAtEnd(m, vol, pool, goldenHosts)
 		first := &runtimev1alpha1.VolumeAttachment{}
 		Expect(central.Get(ctx, key("lost.e1.data"), first)).To(Succeed())
@@ -184,7 +184,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 
 	It("ends a rollback waiting for a lost source's outcome, and recovers the Machine past the burned epoch", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "rec", "small", vol, goldenOnly), 1)
+		m := waitRunning(liveMachine(ns.Name, "rec", "small", vol, goldenOnly), 1)
 		releaseAtEnd(m, vol, pool, goldenHosts)
 		source := hostNamed(hosts, m.Status.Host)
 		target := otherHost(source)
