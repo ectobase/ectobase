@@ -53,10 +53,17 @@ type HolderState struct {
 	Promoted bool `json:"promoted,omitempty"`
 }
 
+// SubjectStateVersion is the SubjectState schema Snapshot writes. Restore
+// rejects a higher version: it may carry state this code would drop.
+const SubjectStateVersion = 1
+
 // SubjectState is everything a Tracker keeps about one subject: what a
 // provider must persist across restarts (package doc). Snapshot exports it
 // and Restore imports it; it marshals to JSON.
 type SubjectState struct {
+	// Version is the schema version; 0 (a state written before the field
+	// existed) is version 1.
+	Version int `json:"version,omitempty"`
 	// Active is the active epoch; ActiveID its live holder, empty once that
 	// holder is released (the epoch stays, so older callers stay stale).
 	Active   int64  `json:"active,omitempty"`
@@ -85,6 +92,7 @@ func (t *Tracker) Snapshot(subject string) (SubjectState, bool) {
 		return SubjectState{}, false
 	}
 	out := SubjectState{
+		Version:         SubjectStateVersion,
 		Active:          s.active,
 		ActiveID:        s.activeID,
 		Target:          s.target,
@@ -137,8 +145,18 @@ func (t *Tracker) Restore(subject string, st SubjectState) error {
 // validate checks st's internal consistency: what Acquire, Promote and
 // Release maintain.
 func (st SubjectState) validate() error {
+	if st.Version > SubjectStateVersion {
+		return fmt.Errorf("state version %d is newer than %d, the newest this code reads", st.Version, SubjectStateVersion)
+	}
+	if st.Version < 0 {
+		return fmt.Errorf("state version %d", st.Version)
+	}
 	if st.Active < 0 || st.Target < 0 || st.FencedUpTo < 0 {
 		return errors.New("negative epoch")
+	}
+	released := make(map[string]bool, len(st.ReleasedIDs))
+	for _, id := range st.ReleasedIDs {
+		released[id] = true
 	}
 	for id, h := range st.Holders {
 		if id == "" {
@@ -150,17 +168,36 @@ func (st SubjectState) validate() error {
 		if h.Mode != Active && h.Mode != MigrationTarget {
 			return fmt.Errorf("holder %s with unknown mode %d", id, int(h.Mode))
 		}
+		if h.Promoted && h.Mode != Active {
+			return fmt.Errorf("holder %s is promoted but still a MIGRATION_TARGET", id)
+		}
+		// Acquire raises the active epoch to every ACTIVE holder's.
+		if h.Mode == Active && h.Epoch > st.Active {
+			return fmt.Errorf("ACTIVE holder %s at epoch %d, above the active epoch %d", id, h.Epoch, st.Active)
+		}
+		if released[id] {
+			return fmt.Errorf("holder %s is live and released", id)
+		}
 	}
 	if st.ActiveID != "" {
 		h, ok := st.Holders[st.ActiveID]
-		if !ok || h.Epoch != st.Active {
-			return fmt.Errorf("active holder %s is not a holder at the active epoch %d", st.ActiveID, st.Active)
+		if !ok || h.Epoch != st.Active || h.Mode != Active {
+			return fmt.Errorf("active holder %s is not an ACTIVE holder at the active epoch %d", st.ActiveID, st.Active)
 		}
+	}
+	if (st.Target == 0) != (st.TargetID == "") {
+		return fmt.Errorf("target epoch %d and target id %q must be set together", st.Target, st.TargetID)
 	}
 	if st.TargetID != "" {
 		h, ok := st.Holders[st.TargetID]
 		if !ok || h.Epoch != st.Target || h.Mode != MigrationTarget {
 			return fmt.Errorf("target %s is not a MIGRATION_TARGET holder at epoch %d", st.TargetID, st.Target)
+		}
+		if st.TargetID == st.ActiveID {
+			return fmt.Errorf("holder %s is both the active holder and the target", st.TargetID)
+		}
+		if st.Target < st.Active {
+			return fmt.Errorf("target epoch %d is below the active epoch %d", st.Target, st.Active)
 		}
 	}
 	return nil
