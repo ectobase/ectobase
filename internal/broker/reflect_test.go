@@ -276,7 +276,7 @@ func TestCentralStatusReflectsTheMigrationReportAndHostFacts(t *testing.T) {
 		cond(runtimev1alpha1.ConditionMigrationRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonDrain, 5, later),
 		cond(runtimev1alpha1.ConditionPromoted, metav1.ConditionTrue, runtimev1alpha1.ReasonPromoted, 5, later))
 	copied.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: runtimev1alpha1.InstanceMigrationRunning}
-	facts := &HostFacts{Capabilities: []string{runtimev1alpha1.HostCapabilityLiveMigration}, MigrationGroup: "g1", Draining: true}
+	facts := &HostFacts{Capabilities: []string{runtimev1alpha1.HostCapabilityLiveMigration}, MigrationGroup: "g1", Draining: true, Addresses: []string{"10.0.0.1", "fd00::1"}}
 
 	got := CentralStatusWith(central, copied, facts, later)
 	if got == nil {
@@ -288,6 +288,9 @@ func TestCentralStatusReflectsTheMigrationReportAndHostFacts(t *testing.T) {
 	if !slices.Equal(got.Status.HostCapabilities, []string{runtimev1alpha1.HostCapabilityLiveMigration}) ||
 		*got.Status.HostMigrationGroup != "g1" || !*got.Status.HostDraining {
 		t.Errorf("host facts: %v %v %v", got.Status.HostCapabilities, got.Status.HostMigrationGroup, got.Status.HostDraining)
+	}
+	if !slices.Equal(got.Status.HostAddresses, []string{"10.0.0.1", "fd00::1"}) {
+		t.Errorf("host addresses = %v, want the host's", got.Status.HostAddresses)
 	}
 	types := map[string]bool{}
 	for _, c := range got.Status.Conditions {
@@ -324,11 +327,15 @@ func TestCentralStatusWithdrawsAMigrationRequestTheCopyNoLongerHas(t *testing.T)
 	if got.Status.HostDraining != nil {
 		t.Error("an empty fact is left out, which removes it")
 	}
+	if got.Status.HostAddresses != nil {
+		t.Error("empty host addresses are left out, which removes them")
+	}
 }
 
 func TestCentralStatusKeepsTheLastHostFactsWhileUnknown(t *testing.T) {
 	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
 	central.Status.HostCapabilities, central.Status.HostMigrationGroup = []string{runtimev1alpha1.HostCapabilityLiveMigration}, "g1"
+	central.Status.HostAddresses = []string{"10.0.0.1"}
 	if got := CentralStatusWith(central, copied, nil, later); got != nil {
 		t.Fatalf("unknown facts keep central's reflection: %+v", got)
 	}
@@ -342,7 +349,7 @@ func TestFactsOf(t *testing.T) {
 	if !slices.Equal(got.Capabilities, []string{runtimev1alpha1.HostCapabilityLiveMigration}) || got.MigrationGroup != "g1" || !got.Draining {
 		t.Fatalf("FactsOf = %+v", got)
 	}
-	if got := FactsOf(&runtimev1alpha1.Host{}); len(got.Capabilities) != 0 || got.MigrationGroup != "" || got.Draining {
+	if got := FactsOf(&runtimev1alpha1.Host{}); len(got.Capabilities) != 0 || got.MigrationGroup != "" || got.Draining || got.Addresses != nil {
 		t.Fatalf("a plain host: %+v", got)
 	}
 }
@@ -373,5 +380,19 @@ func TestCentralStatusReflectsAChangeOfTheMigrationReportAlone(t *testing.T) {
 	copied.Status.Migration.Phase = runtimev1alpha1.InstanceMigrationRunning
 	if got := CentralStatusWith(central, copied, nil, later); got != nil {
 		t.Fatalf("an unchanged report was written again: %+v", got.Status)
+	}
+}
+
+// TestCentralStatusReflectsAChangeOfHostAddresses: a change of the host's
+// addresses alone is reflected.
+func TestCentralStatusReflectsAChangeOfHostAddresses(t *testing.T) {
+	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
+	central.Status.HostAddresses = []string{"10.0.0.1"}
+	if got := CentralStatusWith(central, copied, &HostFacts{Addresses: []string{"10.0.0.1"}}, later); got != nil {
+		t.Fatalf("unchanged addresses: %+v, want nothing to write", got)
+	}
+	got := CentralStatusWith(central, copied, &HostFacts{Addresses: []string{"10.0.0.2"}}, later)
+	if got == nil || !slices.Equal(got.Status.HostAddresses, []string{"10.0.0.2"}) {
+		t.Fatalf("CentralStatusWith = %+v, want the new addresses", got)
 	}
 }

@@ -81,8 +81,9 @@ func TestSetStatusKeepsAReflectionTheCacheDoesNotShowYet(t *testing.T) {
 
 // TestSetStatusOfACopyWhoseHostIsGone: a copy bound to a Host the pool
 // cluster no longer has keeps central's last reflection of the host's
-// capability and group, but no longer shows it draining: a Host that is gone
-// drains nothing, and its instances are recovered, not migrated away.
+// capability, group and addresses, but no longer shows it draining: a Host
+// that is gone drains nothing, and its instances are recovered, not migrated
+// away. Its addresses stay, as a lost host must stay fenceable.
 func TestSetStatusOfACopyWhoseHostIsGone(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
@@ -91,6 +92,7 @@ func TestSetStatusOfACopyWhoseHostIsGone(t *testing.T) {
 	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
 	central.Status.HostCapabilities = []string{runtimev1alpha1.HostCapabilityLiveMigration}
 	central.Status.HostMigrationGroup, central.Status.HostDraining = "g1", true
+	central.Status.HostAddresses = []string{"10.0.0.1", "fd00::1"}
 	copied.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: "host-1"}
 
 	var applied []*runtimeac.MachineInstanceApplyConfiguration
@@ -117,5 +119,8 @@ func TestSetStatusOfACopyWhoseHostIsGone(t *testing.T) {
 	}
 	if !slices.Equal(s.HostCapabilities, central.Status.HostCapabilities) || s.HostMigrationGroup == nil || *s.HostMigrationGroup != "g1" {
 		t.Errorf("host facts %v %v, want the last reflection of the capability and group kept", s.HostCapabilities, s.HostMigrationGroup)
+	}
+	if !slices.Equal(s.HostAddresses, central.Status.HostAddresses) {
+		t.Errorf("host addresses %v, want the last reflection kept: a lost host must stay fenceable", s.HostAddresses)
 	}
 }

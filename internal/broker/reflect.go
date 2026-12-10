@@ -34,18 +34,21 @@ var reflectedConditions = []string{
 var withdrawnConditions = sets.New(runtimev1alpha1.ConditionMigrationRequested)
 
 // HostFacts are what central learns of the host an instance's copy is bound
-// to (migration spec §6): its capabilities, its migration group, and whether
-// it drains. Central replicates no Host.
+// to (migration spec §6): its capabilities, its migration group, whether it
+// drains, and its storage-network addresses, at which a lost host is fenced
+// (recovery spec). Central replicates no Host.
 type HostFacts struct {
 	Capabilities   []string
 	MigrationGroup string
 	Draining       bool
+	Addresses      []string
 }
 
 // FactsOf returns h's facts: the live-migration capability when it is
-// labelled live-migration=true, its migration-group label, and spec.drain.
+// labelled live-migration=true, its migration-group label, spec.drain, and
+// status.addresses.
 func FactsOf(h *runtimev1alpha1.Host) *HostFacts {
-	f := &HostFacts{MigrationGroup: h.Labels[runtimev1alpha1.LabelMigrationGroup], Draining: h.Spec.Drain}
+	f := &HostFacts{MigrationGroup: h.Labels[runtimev1alpha1.LabelMigrationGroup], Draining: h.Spec.Drain, Addresses: h.Status.Addresses}
 	if h.Labels[runtimev1alpha1.LabelLiveMigration] == "true" {
 		f.Capabilities = []string{runtimev1alpha1.HostCapabilityLiveMigration}
 	}
@@ -124,14 +127,18 @@ func CentralStatusWith(central, copied *runtimev1alpha1.MachineInstance, facts *
 		migration = copied.Status.Migration
 	}
 	if facts == nil {
-		facts = &HostFacts{Capabilities: central.Status.HostCapabilities, MigrationGroup: central.Status.HostMigrationGroup, Draining: central.Status.HostDraining}
+		facts = &HostFacts{
+			Capabilities: central.Status.HostCapabilities, MigrationGroup: central.Status.HostMigrationGroup,
+			Draining: central.Status.HostDraining, Addresses: central.Status.HostAddresses,
+		}
 	}
 
 	if host == central.Status.Host && state == central.Status.State && shows(central.Status.Conditions, conditions) &&
 		len(conditions) == reflectedCount(central.Status.Conditions) &&
 		apiequality.Semantic.DeepEqual(migration, central.Status.Migration) &&
 		slices.Equal(facts.Capabilities, central.Status.HostCapabilities) &&
-		facts.MigrationGroup == central.Status.HostMigrationGroup && facts.Draining == central.Status.HostDraining {
+		facts.MigrationGroup == central.Status.HostMigrationGroup && facts.Draining == central.Status.HostDraining &&
+		slices.Equal(facts.Addresses, central.Status.HostAddresses) {
 		return nil
 	}
 	// Host and state are written even when empty, so a cleared host is
@@ -162,6 +169,9 @@ func CentralStatusWith(central, copied *runtimev1alpha1.MachineInstance, facts *
 	}
 	if facts.Draining {
 		status.WithHostDraining(true)
+	}
+	if len(facts.Addresses) > 0 {
+		status.WithHostAddresses(facts.Addresses...)
 	}
 	for _, c := range conditions {
 		status.WithConditions(metav1ac.Condition().

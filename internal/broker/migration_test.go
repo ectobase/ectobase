@@ -5,6 +5,7 @@ package broker_test
 
 import (
 	"context"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -118,7 +119,7 @@ var _ = Describe("host facts reflection", func() {
 			}},
 		}
 		Expect(pool.Create(ctx, host)).To(Succeed())
-		DeferCleanup(pool.Delete, ctx, host)
+		DeferCleanup(func() error { return client.IgnoreNotFound(pool.Delete(ctx, host)) })
 		bind := runtimeac.MachineInstance(copied.Name, ns.Name).WithUID(copied.UID).
 			WithLabels(map[string]string{runtimev1alpha1.LabelHost: host.Name}).
 			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(host.Name)))
@@ -144,5 +145,28 @@ var _ = Describe("host facts reflection", func() {
 			g.Expect(inst.Status.HostDraining).To(BeTrue())
 			g.Expect(inst.Status.HostCapabilities).To(ConsistOf(runtimev1alpha1.HostCapabilityLiveMigration))
 		}).Should(Succeed())
+
+		By("reporting the Host's storage addresses, as its poollet does")
+		addresses := runtimeac.Host(host.Name).WithStatus(runtimeac.HostStatus().WithAddresses("10.0.0.1", "fd00:10::/64"))
+		Expect(pool.Status().Apply(ctx, addresses, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(central.Get(ctx, key, inst)).To(Succeed())
+			g.Expect(inst.Status.HostAddresses).To(Equal([]string{"10.0.0.1", "fd00:10::/64"}))
+		}).Should(Succeed())
+
+		By("deleting the Host: a lost host must stay fenceable, so its addresses stay")
+		Expect(pool.Delete(ctx, host)).To(Succeed())
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(central.Get(ctx, key, inst)).To(Succeed())
+			g.Expect(inst.Status.HostDraining).To(BeFalse(), "a Host that is gone drains nothing")
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(central.Get(ctx, key, inst)).To(Succeed())
+			g.Expect(inst.Status.HostAddresses).To(Equal([]string{"10.0.0.1", "fd00:10::/64"}))
+			g.Expect(inst.Status.HostMigrationGroup).To(Equal("g2"))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 })
