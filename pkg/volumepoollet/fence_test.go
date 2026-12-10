@@ -92,6 +92,36 @@ var _ = Describe("fence enforcement", func() {
 		}).Should(Succeed())
 	})
 
+	It("passes a lost host's addresses through to the backend's Fence", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := available(b, ns)
+		va := newGrant(vol, "web.e1.root", 2, true)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, va).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+
+		mine := runtimev1alpha1.VolumePoolEnforcer(b.pool)
+		f := &runtimev1alpha1.Fence{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web.e1"},
+			Spec: runtimev1alpha1.FenceSpec{
+				MachineRef:    runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"},
+				Epoch:         1,
+				Reason:        runtimev1alpha1.FenceReasonHostLost,
+				Volumes:       []runtimev1alpha1.FenceVolume{{VolumeUID: vol.UID, UpToEpoch: 2, Pool: b.pool}},
+				Enforcers:     []string{mine},
+				HostAddresses: []string{"10.0.0.1", "fd00:10::/64"},
+			},
+		}
+		Expect(central.Create(ctx, f)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			e := entryOf(g, f, mine)
+			g.Expect(e).NotTo(BeNil())
+			g.Expect(e.Phase).To(Equal(runtimev1alpha1.FenceEnforcerEnforced))
+		}).Should(Succeed())
+		Expect(b.volumes.FencedHostAddresses(string(vol.UID))).To(Equal([]string{"10.0.0.1", "fd00:10::/64"}))
+	})
+
 	It("lets two volumepoollets enforce one Fence side by side, each reporting its own entry under its own field manager", func() {
 		a, b := newBackend(), newBackend()
 		ns := newNamespace()

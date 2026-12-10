@@ -6,6 +6,7 @@ package fakes
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +37,8 @@ const ProviderFieldManager = "fake-provider"
 // It also stands in for every network provider of a Fence: it handles
 // NetworkAttachments of every class, so it has no provider name of its own,
 // and enforces each of a Fence's enforcers that is not a volumepoollet's
-// (volumepool/<pool>). A held Fence stays unenforced.
+// (volumepool/<pool>). A held Fence stays unenforced. It records the host
+// addresses of each Fence it enforces (FencedHostAddresses).
 //
 // It reports every grant able to be held from two hosts
 // (status.liveMigration), unless told otherwise (DenyLiveMigration), and
@@ -53,7 +55,10 @@ type Provider struct {
 	held       sets.Set[client.ObjectKey]
 	heldReady  sets.Set[client.ObjectKey]
 	heldFences sets.Set[client.ObjectKey]
-	liveDenied sets.Set[client.ObjectKey]
+	// fencedAddresses are the host addresses of each Fence the provider
+	// enforced, by name: what a real provider passes to NetworkRuntime.Fence.
+	fencedAddresses map[client.ObjectKey][]string
+	liveDenied      sets.Set[client.ObjectKey]
 	// targets are the grants the provider made Ready in MigrationTarget
 	// mode, by name, with the UID of the incarnation; one that turns Active
 	// is promoted (status.promotedEpoch).
@@ -129,6 +134,28 @@ func (p *Provider) fenceHeld(key client.ObjectKey) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.heldFences.Has(key)
+}
+
+// FencedHostAddresses returns the host addresses (spec.hostAddresses) of the
+// Fence named key as the provider enforced it, as a real provider passes them
+// to NetworkRuntime.Fence: nil for one it has not enforced or that has none.
+func (p *Provider) FencedHostAddresses(key client.ObjectKey) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.fencedAddresses[key])
+}
+
+// recordFence records the host addresses of the Fence named key it enforces.
+func (p *Provider) recordFence(key client.ObjectKey, addresses []string) {
+	if len(addresses) == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fencedAddresses == nil {
+		p.fencedAddresses = map[client.ObjectKey][]string{}
+	}
+	p.fencedAddresses[key] = slices.Clone(addresses)
 }
 
 // DenyLiveMigration makes the provider report the grant named key unable to
@@ -260,7 +287,8 @@ func (p *Provider) reconcileNetwork(ctx context.Context, req reconcile.Request) 
 // that has not reported it yet, each under its own field manager and guarded
 // by the Fence's UID; a Fence gone meanwhile (applyutil.IsGone) is done. A
 // real network provider would call NetworkRuntime.Fence for each of the
-// Fence's interfaces first.
+// Fence's interfaces first, with the Fence's host addresses; the fake records
+// those.
 func (p *Provider) reconcileFence(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	fence := &runtimev1alpha1.Fence{}
 	if err := p.Get(ctx, req.NamespacedName, fence); err != nil {
@@ -269,6 +297,7 @@ func (p *Provider) reconcileFence(ctx context.Context, req reconcile.Request) (r
 	if p.fenceHeld(req.NamespacedName) {
 		return reconcile.Result{RequeueAfter: heldFenceRetry}, nil
 	}
+	p.recordFence(req.NamespacedName, fence.Spec.HostAddresses)
 	for _, name := range fence.Spec.Enforcers {
 		if strings.HasPrefix(name, runtimev1alpha1.VolumePoolEnforcerPrefix) {
 			continue

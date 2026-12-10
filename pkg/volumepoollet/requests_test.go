@@ -6,6 +6,7 @@ package volumepoollet
 import (
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -170,7 +171,8 @@ func TestCapacityAndExpansion(t *testing.T) {
 
 func TestFenceRequests(t *testing.T) {
 	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{
-		Reason: runtimev1alpha1.FenceReasonPoolLost,
+		Reason:        runtimev1alpha1.FenceReasonPoolLost,
+		HostAddresses: []string{"10.0.0.1", "fd00::/64"},
 		Volumes: []runtimev1alpha1.FenceVolume{
 			{VolumeUID: "v1", UpToEpoch: 3, Pool: "vpool-a"},
 			{VolumeUID: "v2", UpToEpoch: 5, Pool: "vpool-b"},
@@ -185,8 +187,9 @@ func TestFenceRequests(t *testing.T) {
 		id    string
 		epoch int64
 	}{{"v1", 3}, {"v3", 1}} {
-		if got[i].GetVolumeId() != want.id || got[i].GetUpToEpoch() != want.epoch || got[i].GetReason() != "PoolLost" {
-			t.Errorf("request %d = %v, want %s up to %d for PoolLost", i, got[i], want.id, want.epoch)
+		if got[i].GetVolumeId() != want.id || got[i].GetUpToEpoch() != want.epoch || got[i].GetReason() != "PoolLost" ||
+			!slices.Equal(got[i].GetHostAddresses(), []string{"10.0.0.1", "fd00::/64"}) {
+			t.Errorf("request %d = %v, want %s up to %d for PoolLost, with the lost host's addresses", i, got[i], want.id, want.epoch)
 		}
 	}
 	if FenceRequests(f, "vpool-c") != nil {
@@ -247,5 +250,16 @@ func TestStageUsesThePublishedAttachmentID(t *testing.T) {
 	if stage.GetAttachmentId() != publish.GetAttachmentId() || stage.GetVolumeId() != publish.GetVolumeId() || stage.GetEpoch() != publish.GetEpoch() {
 		t.Fatalf("Stage %s/%s@%d, want the published %s/%s@%d", stage.GetAttachmentId(), stage.GetVolumeId(), stage.GetEpoch(),
 			publish.GetAttachmentId(), publish.GetVolumeId(), publish.GetEpoch())
+	}
+}
+
+func TestFenceRequestsOfALiveHostCarryNoAddresses(t *testing.T) {
+	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{
+		Reason:  runtimev1alpha1.FenceReasonManual,
+		Volumes: []runtimev1alpha1.FenceVolume{{VolumeUID: "v1", UpToEpoch: 3, Pool: "vpool-a"}},
+	}}
+	got := FenceRequests(f, "vpool-a")
+	if len(got) != 1 || got[0].GetHostAddresses() != nil {
+		t.Fatalf("requests = %v, want one without host addresses", got)
 	}
 }

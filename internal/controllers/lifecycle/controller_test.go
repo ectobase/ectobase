@@ -56,6 +56,7 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAdvancing))
 		}).Should(Succeed())
+		Expect(provider.FencedHostAddresses(key("web.e1"))).To(Equal([]string{hostAddress}), "the network provider got the lost host's address")
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).
 			Should(Satisfy(apierrors.IsNotFound), "the fenced epoch is pruned")
@@ -428,6 +429,7 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "a Manual Fence never fences its host's addresses, though a host loss was reported")
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
+		Expect(provider.FencedHostAddresses(key("web.e1"))).To(BeEmpty(), "the network provider got no address to cut off")
 	})
 
 	It("recovers on the operator's annotation, and only from the epoch it names", func() {

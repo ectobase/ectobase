@@ -6,6 +6,7 @@ package fakes
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -375,4 +376,39 @@ func (p *Provider) targetCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.targets)
+}
+
+// TestFenceRecordsTheHostAddresses pins that the fake records the host
+// addresses of a Fence it enforces, as a real provider passes them to
+// NetworkRuntime.Fence, and records none for a Fence that has none.
+func TestFenceRecordsTheHostAddresses(t *testing.T) {
+	lost := &runtimev1alpha1.Fence{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1", UID: types.UID("f-uid")},
+		Spec: runtimev1alpha1.FenceSpec{
+			Reason: runtimev1alpha1.FenceReasonHostLost, Enforcers: []string{"evpn"},
+			HostAddresses: []string{"10.0.0.1", "fd00:10::/64"},
+		},
+	}
+	live := &runtimev1alpha1.Fence{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "db.e1", UID: types.UID("g-uid")},
+		Spec:       runtimev1alpha1.FenceSpec{Reason: runtimev1alpha1.FenceReasonManual, Enforcers: []string{"evpn"}},
+	}
+	for _, f := range []*runtimev1alpha1.Fence{lost, live} {
+		p := &Provider{Client: fenceClient(t, f, func(*runtimeac.FenceApplyConfiguration, *client.SubResourceApplyOptions) error { return nil })}
+		key := client.ObjectKeyFromObject(f)
+		p.HoldFence(key)
+		if _, err := p.reconcileFence(context.Background(), reconcile.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+		if got := p.FencedHostAddresses(key); got != nil {
+			t.Fatalf("%s: a held Fence recorded %v", f.Name, got)
+		}
+		p.ReleaseFence(key)
+		if _, err := p.reconcileFence(context.Background(), reconcile.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+		if got := p.FencedHostAddresses(key); !slices.Equal(got, f.Spec.HostAddresses) {
+			t.Fatalf("%s: recorded %v, want %v", f.Name, got, f.Spec.HostAddresses)
+		}
+	}
 }
