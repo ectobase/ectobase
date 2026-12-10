@@ -37,3 +37,16 @@ func TestErrors(t *testing.T) {
 		t.Error("errors without ERI ErrorInfo must have no reason")
 	}
 }
+
+// TestFailedVolumeReasons pins the wire values of the reasons a FAILED
+// volume carries in VolumeInfo.reason: backends set them as strings.
+func TestFailedVolumeReasons(t *testing.T) {
+	for reason, want := range map[string]string{
+		ReasonSourceTooLarge: "SOURCE_TOO_LARGE",
+		ReasonSourceInvalid:  "SOURCE_INVALID",
+	} {
+		if reason != want {
+			t.Errorf("reason %q, want %q", reason, want)
+		}
+	}
+}

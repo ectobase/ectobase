@@ -47,12 +47,15 @@ func runVolumeRuntimeConformance(t *testing.T, f *fake.VolumeRuntime) {
 	f.SetImportDelay(200 * time.Millisecond)
 	unpullable := "registry.example.com/disks/missing:1"
 	f.FailImport(unpullable, "", "manifest unknown")
+	invalid := "registry.example.com/disks/backed:1"
+	f.FailImport(invalid, eristatus.ReasonSourceInvalid, "the disk has a backing file")
 	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{
 		Dial:             dialer(fake.Serve(t, f.Register)),
 		Source:           ociSource("registry.example.com/disks/small:1"),
 		OtherSource:      ociSource("registry.example.com/disks/other:1"),
 		OversizedSource:  ociSource(oversized),
 		UnpullableSource: ociSource(unpullable),
+		InvalidSource:    ociSource(invalid),
 		Eventually:       5 * time.Second,
 		PollInterval:     20 * time.Millisecond,
 	})
@@ -246,9 +249,11 @@ func TestVolumeRuntimeFailedImport(t *testing.T) {
 	f := fake.NewVolumeRuntime()
 	f.FailImport("registry.example.com/disks/huge:1", eristatus.ReasonSourceTooLarge, "the disk is 2 TiB")
 	f.FailImport("registry.example.com/disks/gone:1", "", "manifest unknown")
+	f.FailImport("registry.example.com/disks/backed:1", eristatus.ReasonSourceInvalid, "the disk has a backing file")
 	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
 	for _, tc := range []struct{ ref, reason, message string }{
 		{"registry.example.com/disks/huge:1", eristatus.ReasonSourceTooLarge, "the disk is 2 TiB"},
+		{"registry.example.com/disks/backed:1", eristatus.ReasonSourceInvalid, "the disk has a backing file"},
 		{"registry.example.com/disks/gone:1", "", "manifest unknown"},
 	} {
 		t.Run(tc.ref, func(t *testing.T) {

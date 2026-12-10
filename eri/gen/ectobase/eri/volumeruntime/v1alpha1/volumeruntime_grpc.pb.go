@@ -62,9 +62,15 @@ type VolumeRuntimeClient interface {
 	// empty volume, so a caller sends a source only to a backend that
 	// advertises its kind. A source larger than size_bytes is InvalidArgument
 	// with reason SOURCE_TOO_LARGE, or, found out during the import,
-	// VOLUME_STATE_FAILED with that reason. A source that cannot be pulled is
-	// VOLUME_STATE_FAILED with a message: the call succeeded. A FAILED volume
-	// stays FAILED on every repeated CreateVolume, until DeleteVolume.
+	// VOLUME_STATE_FAILED with that reason. A source that is not an acceptable
+	// disk artifact, i.e. malformed, unsafe (e.g. a disk that references files
+	// outside itself), or inconsistent with its annotations, is
+	// VOLUME_STATE_FAILED with reason SOURCE_INVALID and a message saying what
+	// is wrong with it. A source that cannot be pulled, or that the backend
+	// cannot read at all, is VOLUME_STATE_FAILED with a message and no reason:
+	// a pull failure, not SOURCE_INVALID. Either way the call succeeded. A
+	// FAILED volume stays FAILED, with the same reason, on every repeated
+	// CreateVolume, until DeleteVolume.
 	//
 	// Progress. An import never stays PROVISIONING forever without progress:
 	// it ends READY or FAILED. An import interrupted, e.g. by a backend
@@ -215,9 +221,15 @@ type VolumeRuntimeServer interface {
 	// empty volume, so a caller sends a source only to a backend that
 	// advertises its kind. A source larger than size_bytes is InvalidArgument
 	// with reason SOURCE_TOO_LARGE, or, found out during the import,
-	// VOLUME_STATE_FAILED with that reason. A source that cannot be pulled is
-	// VOLUME_STATE_FAILED with a message: the call succeeded. A FAILED volume
-	// stays FAILED on every repeated CreateVolume, until DeleteVolume.
+	// VOLUME_STATE_FAILED with that reason. A source that is not an acceptable
+	// disk artifact, i.e. malformed, unsafe (e.g. a disk that references files
+	// outside itself), or inconsistent with its annotations, is
+	// VOLUME_STATE_FAILED with reason SOURCE_INVALID and a message saying what
+	// is wrong with it. A source that cannot be pulled, or that the backend
+	// cannot read at all, is VOLUME_STATE_FAILED with a message and no reason:
+	// a pull failure, not SOURCE_INVALID. Either way the call succeeded. A
+	// FAILED volume stays FAILED, with the same reason, on every repeated
+	// CreateVolume, until DeleteVolume.
 	//
 	// Progress. An import never stays PROVISIONING forever without progress:
 	// it ends READY or FAILED. An import interrupted, e.g. by a backend

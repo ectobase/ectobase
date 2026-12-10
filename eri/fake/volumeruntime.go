@@ -365,7 +365,8 @@ func (f *VolumeRuntime) SetSourceSize(reference string, bytes int64) {
 }
 
 // FailImport makes every import of reference that starts from now on end
-// FAILED, with reason (an ERI reason, or "") and message.
+// FAILED, with reason and message: SOURCE_TOO_LARGE, SOURCE_INVALID (a
+// source that is no acceptable disk), or "" for one that cannot be pulled.
 func (f *VolumeRuntime) FailImport(reference, reason, message string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

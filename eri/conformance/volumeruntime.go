@@ -60,6 +60,11 @@ type VolumeRuntimeFixture struct {
 	// reference to a manifest the registry does not have. The
 	// unpullable-source row is skipped without it.
 	UnpullableSource *volumeruntimev1alpha1.VolumeSource
+	// InvalidSource is a source the backend can pull but refuses as no
+	// acceptable disk, e.g. a qcow2 with a backing file, or a disk whose
+	// size is not the one annotated. The SOURCE_INVALID row is skipped
+	// without it.
+	InvalidSource *volumeruntimev1alpha1.VolumeSource
 	// Eventually bounds how long an import may take to reach READY or
 	// FAILED. Default: DefaultEventually.
 	Eventually time.Duration
@@ -431,6 +436,19 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		expectOK(t, err, "CreateVolume with a source that cannot be pulled (the call itself succeeds)")
 		expectState(t, settle(t, req), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_FAILED, "a volume whose source cannot be pulled")
 		stillFailed(t, req, "a volume whose source cannot be pulled")
+	})
+
+	t.Run("a source that is no acceptable disk is FAILED with SOURCE_INVALID", func(t *testing.T) {
+		needs(t, f.InvalidSource, "InvalidSource")
+		req := sourced(t, f.InvalidSource)
+		_, err := client(t).CreateVolume(t.Context(), req)
+		expectOK(t, err, "CreateVolume with a source that is no acceptable disk (the call itself succeeds)")
+		info := settle(t, req)
+		expectState(t, info, volumeruntimev1alpha1.VolumeState_VOLUME_STATE_FAILED, "a volume whose source is no acceptable disk")
+		if info.GetReason() != eristatus.ReasonSourceInvalid {
+			t.Fatalf("a volume whose source is no acceptable disk FAILED with reason %q (%q), want %s", info.GetReason(), info.GetMessage(), eristatus.ReasonSourceInvalid)
+		}
+		stillFailed(t, req, "a volume whose source is no acceptable disk")
 	})
 
 	t.Run("ExpandVolume grows a volume", func(t *testing.T) {

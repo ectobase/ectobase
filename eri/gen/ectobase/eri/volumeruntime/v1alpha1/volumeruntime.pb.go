@@ -93,7 +93,12 @@ type VolumeInfo struct {
 	// message explains the state, e.g. how an import failed.
 	Message string `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
 	// reason is the ERI reason of a VOLUME_STATE_FAILED volume when one
-	// applies, e.g. SOURCE_TOO_LARGE; empty otherwise.
+	// applies; empty otherwise:
+	//   - SOURCE_TOO_LARGE: the source is larger than the volume
+	//   - SOURCE_INVALID: the source is not an acceptable disk artifact:
+	//     malformed, unsafe (e.g. it references files outside itself), or
+	//     inconsistent with its annotations
+	// A source that cannot be pulled, or not read at all, has no reason.
 	Reason        string `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

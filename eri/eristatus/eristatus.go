@@ -35,6 +35,13 @@ const (
 	// with code InvalidArgument from CreateVolume, or as the reason of a
 	// FAILED volume when the import found it out.
 	ReasonSourceTooLarge = "SOURCE_TOO_LARGE"
+	// ReasonSourceInvalid: a volume's source is not an acceptable disk
+	// artifact: malformed, unsafe (e.g. it references files outside
+	// itself), or inconsistent with its annotations. It is the reason of a
+	// FAILED volume, as the backend finds it out by reading the pulled
+	// source; a source the backend cannot read at all is a pull failure,
+	// not SOURCE_INVALID.
+	ReasonSourceInvalid = "SOURCE_INVALID"
 )
 
 // New returns a gRPC error with code and an ERI ErrorInfo carrying reason.
