@@ -46,6 +46,7 @@ func TestParseFlagsRejects(t *testing.T) {
 		"no pools":                {"--central-kubeconfig=/etc/central", "--pools= ,"},
 		"unknown flag":            {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--bogus"},
 		"no host grace":           {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--host-grace=0s"},
+		"no lost-host quarantine": {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--lost-host-quarantine=0s"},
 		"a sub-second pool lease": {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--pool-lease-duration=500ms"},
 		"no pool lease namespace": {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--pool-lease-namespace="},
 	} {
@@ -61,15 +62,15 @@ func TestParseFlagsRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.hostGrace != hostwatch.DefaultGrace || c.poolLeaseDuration != broker.DefaultPoolLeaseDuration ||
-		c.poolLeaseNamespace != runtimev1alpha1.DefaultPoolLeaseNamespace {
-		t.Errorf("defaults: host grace %v, pool lease %v in %q", c.hostGrace, c.poolLeaseDuration, c.poolLeaseNamespace)
+		c.poolLeaseNamespace != runtimev1alpha1.DefaultPoolLeaseNamespace || c.lostHostQuarantine != 3*time.Hour {
+		t.Errorf("defaults: host grace %v, pool lease %v in %q, lost-host quarantine %v", c.hostGrace, c.poolLeaseDuration, c.poolLeaseNamespace, c.lostHostQuarantine)
 	}
 	c, err = parseFlags([]string{"--central-kubeconfig=/etc/central", "--pools=pool-a",
-		"--host-grace=30s", "--pool-lease-duration=8s", "--pool-lease-namespace=leases"})
+		"--host-grace=30s", "--pool-lease-duration=8s", "--pool-lease-namespace=leases", "--lost-host-quarantine=6h"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.hostGrace != 30*time.Second || c.poolLeaseDuration != 8*time.Second || c.poolLeaseNamespace != "leases" {
-		t.Errorf("set: host grace %v, pool lease %v in %q", c.hostGrace, c.poolLeaseDuration, c.poolLeaseNamespace)
+	if c.hostGrace != 30*time.Second || c.poolLeaseDuration != 8*time.Second || c.poolLeaseNamespace != "leases" || c.lostHostQuarantine != 6*time.Hour {
+		t.Errorf("set: host grace %v, pool lease %v in %q, lost-host quarantine %v", c.hostGrace, c.poolLeaseDuration, c.poolLeaseNamespace, c.lostHostQuarantine)
 	}
 }

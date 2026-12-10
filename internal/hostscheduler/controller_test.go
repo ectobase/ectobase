@@ -14,11 +14,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -202,6 +204,25 @@ var _ = Describe("host scheduler", func() {
 		By("renewing the Lease")
 		renew(h)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+	})
+
+	It("keeps a returned lost host in quarantine until lostAt plus the quarantine, Lost cleared or not", func() {
+		h := newHost("returned", "2", "2Gi")
+		renew(h)
+		By("a host the hostwatch declared lost just now, whose Lost an operator cleared")
+		lostAt := metav1.Now().Rfc3339Copy()
+		returned := runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithLostAt(lostAt).WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason("Returned").
+			WithMessage("back in service").WithLastTransitionTime(lostAt)))
+		Expect(pool.Status().Apply(ctx, returned, client.FieldOwner("test-hostwatch"), client.ForceOwnership)).To(Succeed())
+
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		Consistently(hostOf).WithArguments("web").WithTimeout(time.Until(lostAt.Add(lostHostQuarantine))-time.Second).Should(BeEmpty(),
+			"a host in quarantine binds nothing, Ready or not")
+
+		By("binding it, without any event, once the quarantine ended")
+		Eventually(hostOf).WithArguments("web").WithTimeout(lostHostQuarantine + 5*time.Second).Should(Equal(h))
 	})
 
 	It("binds to a host whose poollet's clock lags far behind, as long as it renews", func() {

@@ -15,6 +15,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/hostwatch"
 )
 
@@ -28,6 +29,7 @@ type config struct {
 	leaderElect             bool
 	leaderElectionNamespace string
 	hostGrace               time.Duration
+	lostHostQuarantine      time.Duration
 	poolLeaseDuration       time.Duration
 	poolLeaseNamespace      string
 	zap                     zap.Options
@@ -48,6 +50,7 @@ func parseFlags(args []string) (*config, error) {
 	fs.BoolVar(&c.leaderElect, "leader-elect", true, "Enable leader election in the pool cluster, so only one broker runs.")
 	fs.StringVar(&c.leaderElectionNamespace, "leader-election-namespace", "", "Namespace for the leader-election lease; required outside a cluster with --leader-elect.")
 	fs.DurationVar(&c.hostGrace, "host-grace", hostwatch.DefaultGrace, "How long a host's Lease must stay expired before the host is Lost.")
+	fs.DurationVar(&c.lostHostQuarantine, "lost-host-quarantine", hostscheduler.DefaultLostHostQuarantine, "How long after it was declared Lost a host binds nothing, even once it is back in service; at least the storage backends' address-blocklist duration.")
 	fs.DurationVar(&c.poolLeaseDuration, "pool-lease-duration", broker.DefaultPoolLeaseDuration, "Duration of each served pool's Lease in central; it is renewed every quarter of it.")
 	fs.StringVar(&c.poolLeaseNamespace, "pool-lease-namespace", runtimev1alpha1.DefaultPoolLeaseNamespace, "Central namespace of the pools' Leases.")
 	c.zap.BindFlags(fs)
@@ -67,6 +70,8 @@ func parseFlags(args []string) (*config, error) {
 	switch {
 	case c.hostGrace <= 0:
 		return nil, errors.New("--host-grace must be positive")
+	case c.lostHostQuarantine <= 0:
+		return nil, errors.New("--lost-host-quarantine must be positive")
 	case c.poolLeaseDuration < time.Second:
 		return nil, errors.New("--pool-lease-duration must be at least 1s")
 	case c.poolLeaseNamespace == "":

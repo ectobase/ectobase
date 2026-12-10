@@ -41,6 +41,10 @@ type CapacityReporter struct {
 	LeaseNamespace string
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
+	// LostHostQuarantine is how long after it was declared Lost a host's room
+	// is left out (see hostscheduler.Quarantined). Zero means
+	// hostscheduler.DefaultLostHostQuarantine.
+	LostHostQuarantine time.Duration
 
 	// leases times the hosts' Lease renewals by the local clock.
 	leases liveness.Observer
@@ -90,12 +94,19 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	now := r.now()
 	r.leases.Retain(r.LeaseNamespace, leases.Items)
 	isLive := func(lease *coordinationv1.Lease) bool { return r.leases.Live(lease, now) }
-	live := hostscheduler.LiveHosts(name, hosts.Items, leases.Items, hostscheduler.Usage(instances.Items), isLive)
+	quarantine := r.LostHostQuarantine
+	if quarantine <= 0 {
+		quarantine = hostscheduler.DefaultLostHostQuarantine
+	}
+	live := hostscheduler.LiveHosts(name, hosts.Items, leases.Items, hostscheduler.Usage(instances.Items), isLive, now, quarantine)
 	report := hostscheduler.Capacity(live, onPool, classes)
 
-	// A host going stale makes no event; look again when the next live
-	// Lease expires.
+	// A host going stale, or leaving quarantine, makes no event; look again
+	// when the next live Lease expires or the next quarantine ends.
 	result := ctrl.Result{RequeueAfter: r.nextExpiry(hosts.Items, leases.Items, now)}
+	if end := hostscheduler.NextQuarantineEnd(hosts.Items, now, quarantine); end > 0 && (result.RequeueAfter == 0 || end < result.RequeueAfter) {
+		result.RequeueAfter = end
+	}
 	if sameCapacity(mp.Status.Classes, report) {
 		return result, nil
 	}

@@ -42,6 +42,9 @@ type Reconciler struct {
 	LeaseNamespace string
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
+	// LostHostQuarantine is how long after it was declared Lost a host binds
+	// nothing (see Quarantined). Zero means DefaultLostHostQuarantine.
+	LostHostQuarantine time.Duration
 
 	// leases times the hosts' Lease renewals by the local clock.
 	leases liveness.Observer
@@ -91,15 +94,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	pool := inst.Spec.PoolRef.Name
-	hosts, instances, err := r.liveHosts(ctx, pool)
+	hosts, instances, quarantineEnd, err := r.liveHosts(ctx, pool)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	host, ok := Place(hosts, inst, SiblingHosts(inst, instances))
 	if !ok {
 		// Host changes, a Lease going live, and instance deletions on the pool
-		// re-enqueue its bindable unbound instances.
-		return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit, NoFitMessage(inst, pool))
+		// re-enqueue its bindable unbound instances. A quarantine ending makes
+		// no event: look again when the first ends.
+		return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit, NoFitMessage(inst, pool))
 	}
 	if err := r.bind(ctx, inst, host); err != nil {
 		return ctrl.Result{}, ignoreGone(err)
@@ -145,26 +149,29 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 // instance copy the cache shows, with the assumed bindings it does not show
 // yet folded into their spec.hostRef: SiblingHosts then sees a copy this
 // scheduler bound moments ago, so two copies of one Machine bound within one
-// cache lag never share a host.
-func (r *Reconciler) liveHosts(ctx context.Context, pool string) ([]HostInfo, []runtimev1alpha1.MachineInstance, error) {
+// cache lag never share a host. It also returns how long until the first of
+// pool's hosts in quarantine leaves it (see NextQuarantineEnd).
+func (r *Reconciler) liveHosts(ctx context.Context, pool string) ([]HostInfo, []runtimev1alpha1.MachineInstance, time.Duration, error) {
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.List(ctx, hosts, client.MatchingLabels{runtimev1alpha1.LabelPool: pool}); err != nil {
-		return nil, nil, fmt.Errorf("listing hosts: %w", err)
+		return nil, nil, 0, fmt.Errorf("listing hosts: %w", err)
 	}
 	leases := &coordinationv1.LeaseList{}
 	if err := r.List(ctx, leases, client.InNamespace(r.LeaseNamespace)); err != nil {
-		return nil, nil, fmt.Errorf("listing host leases: %w", err)
+		return nil, nil, 0, fmt.Errorf("listing host leases: %w", err)
 	}
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, instances); err != nil {
-		return nil, nil, fmt.Errorf("listing instances: %w", err)
+		return nil, nil, 0, fmt.Errorf("listing instances: %w", err)
 	}
 	r.leases.Retain(r.LeaseNamespace, leases.Items)
 	now := r.now()
 	live := func(lease *coordinationv1.Lease) bool { return r.leases.Live(lease, now) }
 	used := r.usage(instances.Items)
 	r.foldAssumed(instances.Items)
-	return LiveHosts(pool, hosts.Items, leases.Items, used, live), instances.Items, nil
+	quarantine := r.lostHostQuarantine()
+	return LiveHosts(pool, hosts.Items, leases.Items, used, live, now, quarantine), instances.Items,
+		NextQuarantineEnd(hosts.Items, now, quarantine), nil
 }
 
 // usage is Usage plus the assumed bindings the cache does not show yet. An
@@ -242,6 +249,13 @@ func (r *Reconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInst
 		inst.Generation = *binding.Generation
 	}
 	return nil
+}
+
+func (r *Reconciler) lostHostQuarantine() time.Duration {
+	if r.LostHostQuarantine > 0 {
+		return r.LostHostQuarantine
+	}
+	return DefaultLostHostQuarantine
 }
 
 func (r *Reconciler) now() time.Time {

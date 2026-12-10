@@ -91,17 +91,19 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&hostscheduler.Reconciler{
-		Client:         mgr.GetClient(),
-		LeaseNamespace: c.leaseNamespace,
+		Client:             mgr.GetClient(),
+		LeaseNamespace:     c.leaseNamespace,
+		LostHostQuarantine: c.lostHostQuarantine,
 	}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up the host scheduler")
 		os.Exit(1)
 	}
 	if err := (&broker.CapacityReporter{
-		Central:        central.GetClient(),
-		Pool:           mgr.GetClient(),
-		Pools:          served,
-		LeaseNamespace: c.leaseNamespace,
+		Central:            central.GetClient(),
+		Pool:               mgr.GetClient(),
+		Pools:              served,
+		LeaseNamespace:     c.leaseNamespace,
+		LostHostQuarantine: c.lostHostQuarantine,
 	}).SetupWithManager(mgr, central); err != nil {
 		log.Error(err, "setting up the capacity reporter")
 		os.Exit(1)

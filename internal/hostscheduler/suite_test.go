@@ -27,6 +27,10 @@ import (
 // for specs that drive a scheduler of their own.
 const hiddenLeases = "hidden-leases"
 
+// lostHostQuarantine is the host scheduler's lost-host quarantine, short
+// enough that a spec sees a quarantined host bound again.
+const lostHostQuarantine = 4 * time.Second
+
 var pool client.Client
 
 func TestHostScheduler(t *testing.T) {
@@ -50,8 +54,9 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&hostscheduler.Reconciler{
-		Client:         mgr.GetClient(),
-		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+		Client:             mgr.GetClient(),
+		LeaseNamespace:     runtimev1alpha1.DefaultHostLeaseNamespace,
+		LostHostQuarantine: lostHostQuarantine,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 })
