@@ -31,6 +31,8 @@ type NetworkRuntime struct {
 	commits   map[string]*networkruntimev1alpha1.CommitRequest
 	released  map[string]released
 	preferred map[string]string
+	// fenced are the host addresses of every Fence, by subject.
+	fenced fencedAddresses
 }
 
 // Route is where the fabric sends a subject's traffic: the preferred
@@ -177,7 +179,21 @@ func (f *NetworkRuntime) Fence(_ context.Context, req *networkruntimev1alpha1.Fe
 	if c, ok := f.commits[f.preferred[subj]]; ok && c.GetEpoch() <= req.GetUpToEpoch() {
 		delete(f.preferred, subj)
 	}
+	f.fenced.record(subj, req.GetHostAddresses())
 	return &networkruntimev1alpha1.FenceResponse{}, nil
+}
+
+// FencedHostAddresses returns, sorted, every host address a Fence of subj
+// carried (FenceRequest host_addresses): the fake records them, as it has no
+// clients at addresses to cut off.
+func (f *NetworkRuntime) FencedHostAddresses(subj *corev1alpha1.NetworkSubject) []string {
+	key, err := networkSubject(subj)
+	if err != nil {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fenced.of(key)
 }
 
 func (f *NetworkRuntime) Unfence(_ context.Context, req *networkruntimev1alpha1.UnfenceRequest) (*networkruntimev1alpha1.UnfenceResponse, error) {

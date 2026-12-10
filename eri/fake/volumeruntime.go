@@ -61,6 +61,8 @@ type VolumeRuntime struct {
 	sourceSizes map[string]int64
 	// failures are the import outcomes FailImport recorded, by reference.
 	failures map[string]importFailure
+	// fenced are the host addresses of every Fence, by volume.
+	fenced fencedAddresses
 }
 
 type fakeVolume struct {
@@ -311,7 +313,19 @@ func (f *VolumeRuntime) Fence(_ context.Context, req *volumeruntimev1alpha1.Fenc
 	if err := f.tracker.Fence(req.GetVolumeId(), req.GetUpToEpoch()); err != nil {
 		return nil, err
 	}
+	f.mu.Lock()
+	f.fenced.record(req.GetVolumeId(), req.GetHostAddresses())
+	f.mu.Unlock()
 	return &volumeruntimev1alpha1.FenceResponse{}, nil
+}
+
+// FencedHostAddresses returns, sorted, every host address a Fence of volume
+// id carried (FenceRequest host_addresses): the fake records them, as it has
+// no clients at addresses to cut off.
+func (f *VolumeRuntime) FencedHostAddresses(id string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fenced.of(id)
 }
 
 func (f *VolumeRuntime) Unfence(_ context.Context, req *volumeruntimev1alpha1.UnfenceRequest) (*volumeruntimev1alpha1.UnfenceResponse, error) {

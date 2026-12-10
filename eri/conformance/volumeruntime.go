@@ -518,6 +518,30 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		expectOK(t, deleteVolume(t, unique("vol")), "DeleteVolume of an unknown volume")
 	})
 
+	t.Run("Fence with host_addresses succeeds and still fences the volume", func(t *testing.T) {
+		// ERI spec §7.6: a lost host's addresses ride along; a backend
+		// that cannot fence by address ignores them. What fencing an
+		// address does is the backend's, so only the call and the volume
+		// fence are checked. The addresses are documentation ones (RFC 5737,
+		// RFC 3849), so a backend that does fence them cuts off no real
+		// client.
+		vol, id := newVolume(t), unique("att")
+		_, err := publish(t, publishReq(id, vol, 1, active))
+		expectOK(t, err, "Publish")
+		c := client(t)
+		cleanup(t, tm, func(ctx context.Context) error {
+			_, err := c.Unfence(ctx, &volumeruntimev1alpha1.UnfenceRequest{VolumeId: vol})
+			return err
+		})
+		_, err = c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{
+			VolumeId: vol, UpToEpoch: 1, Reason: "HostLost",
+			HostAddresses: []string{"192.0.2.10", "2001:db8::10", "198.51.100.0/24"},
+		})
+		expectOK(t, err, "Fence with host_addresses")
+		_, err = publish(t, publishReq(unique("att"), vol, 1, active))
+		expectReason(t, err, eristatus.ReasonFenced, "Publish at the fenced epoch")
+	})
+
 	grantRows(t, grants[string]{
 		tier:        backendTier,
 		acquireVerb: "Publish",

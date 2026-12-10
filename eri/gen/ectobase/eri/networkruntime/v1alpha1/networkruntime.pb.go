@@ -350,10 +350,17 @@ func (*PromoteResponse) Descriptor() ([]byte, []int) {
 }
 
 type FenceRequest struct {
-	state         protoimpl.MessageState   `protogen:"open.v1"`
-	Subject       *v1alpha1.NetworkSubject `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
-	UpToEpoch     int64                    `protobuf:"varint,2,opt,name=up_to_epoch,json=upToEpoch,proto3" json:"up_to_epoch,omitempty"`
-	Reason        string                   `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	state     protoimpl.MessageState   `protogen:"open.v1"`
+	Subject   *v1alpha1.NetworkSubject `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
+	UpToEpoch int64                    `protobuf:"varint,2,opt,name=up_to_epoch,json=upToEpoch,proto3" json:"up_to_epoch,omitempty"`
+	Reason    string                   `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	// host_addresses are the storage-network addresses (plain IPs or CIDRs)
+	// of a host that is lost as a whole. The backend cuts off every client at
+	// these addresses, not only the fenced holders, for at least as long as
+	// stale credentials can stay valid. Empty for fences of a live host
+	// (reasons Manual and Migration). A backend that cannot fence by address
+	// ignores the field; it never makes the Fence fail.
+	HostAddresses []string `protobuf:"bytes,4,rep,name=host_addresses,json=hostAddresses,proto3" json:"host_addresses,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -407,6 +414,13 @@ func (x *FenceRequest) GetReason() string {
 		return x.Reason
 	}
 	return ""
+}
+
+func (x *FenceRequest) GetHostAddresses() []string {
+	if x != nil {
+		return x.HostAddresses
+	}
+	return nil
 }
 
 type FenceResponse struct {
@@ -548,11 +562,12 @@ const file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc = "
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
 	"\asubject\x18\x02 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x14\n" +
 	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x11\n" +
-	"\x0fPromoteResponse\"\x8c\x01\n" +
+	"\x0fPromoteResponse\"\xb3\x01\n" +
 	"\fFenceRequest\x12D\n" +
 	"\asubject\x18\x01 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x1e\n" +
 	"\vup_to_epoch\x18\x02 \x01(\x03R\tupToEpoch\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\x0f\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\x12%\n" +
+	"\x0ehost_addresses\x18\x04 \x03(\tR\rhostAddresses\"\x0f\n" +
 	"\rFenceResponse\"V\n" +
 	"\x0eUnfenceRequest\x12D\n" +
 	"\asubject\x18\x01 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\"\x11\n" +

@@ -4,6 +4,7 @@
 package fake_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -330,5 +331,41 @@ func TestVolumeRuntimePublishSettlesAnImport(t *testing.T) {
 		AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
 	}); err != nil {
 		t.Fatalf("Publish after the import was due, with no CreateVolume in between: %v", err)
+	}
+}
+
+// TestVolumeRuntimeRecordsFencedHostAddresses: the fake records the host
+// addresses of every Fence of a volume, so tests can check they were passed
+// through; a Fence of a live host's epoch carries none.
+func TestVolumeRuntimeRecordsFencedHostAddresses(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
+	if _, err := c.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "vol", SizeBytes: 1 << 30}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.FencedHostAddresses("vol"); len(got) != 0 {
+		t.Fatalf("FencedHostAddresses before any Fence = %v, want none", got)
+	}
+	if _, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 1, Reason: "Manual"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.FencedHostAddresses("vol"); len(got) != 0 {
+		t.Fatalf("FencedHostAddresses after a Fence without addresses = %v, want none", got)
+	}
+	if _, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{
+		VolumeId: "vol", UpToEpoch: 2, Reason: "HostLost", HostAddresses: []string{"10.0.0.2", "fd00:10::/64"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{
+		VolumeId: "vol", UpToEpoch: 2, Reason: "HostLost", HostAddresses: []string{"10.0.0.1", "10.0.0.2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := f.FencedHostAddresses("vol"), []string{"10.0.0.1", "10.0.0.2", "fd00:10::/64"}; !slices.Equal(got, want) {
+		t.Fatalf("FencedHostAddresses = %v, want %v", got, want)
+	}
+	if got := f.FencedHostAddresses("other"); len(got) != 0 {
+		t.Fatalf("FencedHostAddresses of a volume never fenced = %v, want none", got)
 	}
 }

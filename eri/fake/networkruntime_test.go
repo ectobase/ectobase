@@ -4,6 +4,7 @@
 package fake_test
 
 import (
+	"slices"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -90,5 +91,30 @@ func TestNetworkRuntimeFakeCommitNeedsNodeAndMac(t *testing.T) {
 		if _, err := c.Commit(t.Context(), req); status.Code(err) != codes.InvalidArgument {
 			t.Fatalf("Commit %s: got %v, want InvalidArgument", req.GetAttachmentId(), err)
 		}
+	}
+}
+
+// TestNetworkRuntimeRecordsFencedHostAddresses: the fake records the host
+// addresses of every Fence of a subject.
+func TestNetworkRuntimeRecordsFencedHostAddresses(t *testing.T) {
+	f := fake.NewNetworkRuntime()
+	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, f.Register))
+	subj := &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"}
+	if _, err := c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: subj, UpToEpoch: 1, Reason: "Migration"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.FencedHostAddresses(subj); len(got) != 0 {
+		t.Fatalf("FencedHostAddresses after a Fence without addresses = %v, want none", got)
+	}
+	if _, err := c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{
+		Subject: subj, UpToEpoch: 2, Reason: "PoolLost", HostAddresses: []string{"fd00::2", "10.0.0.1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := f.FencedHostAddresses(subj), []string{"10.0.0.1", "fd00::2"}; !slices.Equal(got, want) {
+		t.Fatalf("FencedHostAddresses = %v, want %v", got, want)
+	}
+	if got := f.FencedHostAddresses(&corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth1"}); len(got) != 0 {
+		t.Fatalf("FencedHostAddresses of a subject never fenced = %v, want none", got)
 	}
 }
