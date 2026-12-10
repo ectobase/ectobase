@@ -166,6 +166,8 @@ func TestLiveRefusal(t *testing.T) {
 	noCapability.Status.HostCapabilities = nil
 	noGroup := sourceInstance(nil)
 	noGroup.Status.HostMigrationGroup = ""
+	emptyDisk := sourceInstance(nil)
+	emptyDisk.Spec.Volumes = []runtimev1alpha1.InstanceVolume{{Name: "root", AttachmentName: "web.e2.root"}, {Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}}}
 	for _, tt := range []struct {
 		name string
 		inst *runtimev1alpha1.MachineInstance
@@ -179,6 +181,7 @@ func TestLiveRefusal(t *testing.T) {
 		{name: "a volume grant", inst: sourceInstance(nil), nets: net(true), vols: vol(false), want: "web.e2.data"},
 		{name: "the host's capability", inst: noCapability, want: "host host-1 does not support live migration"},
 		{name: "the host's group", inst: noGroup, want: "host host-1 reports no migration group"},
+		{name: "an empty disk", inst: emptyDisk, nets: net(true), vols: vol(true), want: "volume scratch is an EmptyDisk, local to host host-1"},
 	} {
 		got := LiveRefusal(tt.inst, tt.nets, tt.vols)
 		if (tt.want == "") != (got == "") || !strings.Contains(got, tt.want) {

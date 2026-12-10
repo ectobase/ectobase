@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -170,6 +171,41 @@ var _ = Describe("migration across pools and offline", func() {
 		releaseAtEnd(m, vol, pool, goldenHosts)
 		violation := migrationHolds(vol, m, goldenHosts)
 
+		annotateMigrate(m, 1, nil)
+		m = waitMigrated(m, 2)
+		expectOfflineAt(m, vol, 1, 2)
+		Expect(m.Status.Migration.LiveAttempts).To(BeZero(), "no live attempt")
+		Expect(m.Status.Migration.TargetTimedOut).To(BeFalse(), "no live attempt")
+		Expect(violation()).NotTo(HaveOccurred())
+
+		releaseMachine(m, 2, pool, hosts)
+		deleteVolume(vol)
+		Expect(violation()).NotTo(HaveOccurred())
+	})
+
+	It("never moves a Machine with an EmptyDisk live: Live is Blocked, and Auto goes straight to an offline migration", func() {
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		m := waitRunning(recoveryMachine(ns.Name, "scratch", "small", vol, goldenOnly), 1)
+		releaseAtEnd(m, vol, pool, goldenHosts)
+		violation := migrationHolds(vol, m, goldenHosts)
+
+		By("refusing Live: the boot volume is an EmptyDisk, local to its host")
+		annotateMigrate(m, 1, map[string]string{computev1alpha1.AnnotationMigrateMode: "Live"})
+		Eventually(func(g Gomega) {
+			c, st := migrationCondition(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonBlocked))
+			g.Expect(c.Message).To(ContainSubstring("Live was asked for, but volume boot is an EmptyDisk, local to host " + m.Status.Host))
+			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+		}).WithTimeout(migrationTimeout).Should(Succeed())
+		Consistently(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.Epoch).To(Equal(int64(1)))
+			g.Expect(got.Status.Host).To(Equal(m.Status.Host))
+			g.Expect(central.Get(ctx, key("scratch.e2"), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound), "no live target")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		By("migrating it offline under Auto, with no live attempt")
 		annotateMigrate(m, 1, nil)
 		m = waitMigrated(m, 2)
 		expectOfflineAt(m, vol, 1, 2)
