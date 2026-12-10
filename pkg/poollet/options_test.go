@@ -51,17 +51,21 @@ func TestOptionsDefaults(t *testing.T) {
 
 func TestOptionsValidation(t *testing.T) {
 	tests := map[string]func(*Options){
-		"no host name":            func(o *Options) { o.HostName = "" },
-		"no pool":                 func(o *Options) { o.Pool = "" },
-		"no config":               func(o *Options) { o.Config = nil },
-		"no MachineRuntime":       func(o *Options) { o.MachineRuntime = nil },
-		"no cpu":                  func(o *Options) { delete(o.Resources, corev1.ResourceCPU) },
-		"zero memory":             func(o *Options) { o.Resources[corev1.ResourceMemory] = resource.MustParse("0") },
-		"sub-second lease":        func(o *Options) { o.LeaseDuration = 500 * time.Millisecond },
-		"negative call timeout":   func(o *Options) { o.CallTimeout = -time.Second },
-		"a pool label":            func(o *Options) { o.Labels[runtimev1alpha1.LabelPool] = "pool-b" },
-		"a live-migration label":  func(o *Options) { o.Labels[runtimev1alpha1.LabelLiveMigration] = "true" },
-		"a migration-group label": func(o *Options) { o.Labels[runtimev1alpha1.LabelMigrationGroup] = "g1" },
+		"no host name":                          func(o *Options) { o.HostName = "" },
+		"no pool":                               func(o *Options) { o.Pool = "" },
+		"no config":                             func(o *Options) { o.Config = nil },
+		"no MachineRuntime":                     func(o *Options) { o.MachineRuntime = nil },
+		"no cpu":                                func(o *Options) { delete(o.Resources, corev1.ResourceCPU) },
+		"zero memory":                           func(o *Options) { o.Resources[corev1.ResourceMemory] = resource.MustParse("0") },
+		"sub-second lease":                      func(o *Options) { o.LeaseDuration = 500 * time.Millisecond },
+		"negative call timeout":                 func(o *Options) { o.CallTimeout = -time.Second },
+		"a pool label":                          func(o *Options) { o.Labels[runtimev1alpha1.LabelPool] = "pool-b" },
+		"a live-migration label":                func(o *Options) { o.Labels[runtimev1alpha1.LabelLiveMigration] = "true" },
+		"a migration-group label":               func(o *Options) { o.Labels[runtimev1alpha1.LabelMigrationGroup] = "g1" },
+		"a storage address that is a host name": func(o *Options) { o.StorageAddresses = []string{"storage-1.example"} },
+		"a storage address with a port":         func(o *Options) { o.StorageAddresses = []string{"10.0.0.1:6789"} },
+		"a storage address twice":               func(o *Options) { o.StorageAddresses = []string{"10.0.0.1", "10.0.0.1"} },
+		"a storage address not canonical":       func(o *Options) { o.StorageAddresses = []string{"fd00:0::1"} },
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -71,5 +75,13 @@ func TestOptionsValidation(t *testing.T) {
 				t.Fatalf("complete() = %v, want a poollet options error", err)
 			}
 		})
+	}
+}
+
+func TestOptionsAcceptStorageAddresses(t *testing.T) {
+	o := validOptions()
+	o.StorageAddresses = []string{"10.0.0.1", "fd00::1", "192.168.10.0/24"}
+	if err := o.complete(); err != nil {
+		t.Fatal(err)
 	}
 }

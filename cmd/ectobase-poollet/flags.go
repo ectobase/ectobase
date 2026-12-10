@@ -49,6 +49,10 @@ func parseFlags(args []string) (*config, error) {
 	fs.DurationVar(&c.options.CallTimeout, "call-timeout", poollet.DefaultCallTimeout, "How long one ERI call of the instance reconciler may take.")
 	fs.StringVar(&c.options.LeaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the Host's Lease.")
 	fs.StringVar(&c.options.MetricsBindAddress, "metrics-bind-address", "0", "Address the metrics endpoint binds to; 0 disables it.")
+	fs.Func("storage-address", "A storage-network (underlay) address of this host, a plain IP or a CIDR; repeat it for each. A lost host is fenced at them. Default: the host's global unicast addresses, detected; configure it in production.", func(s string) error {
+		c.options.StorageAddresses = append(c.options.StorageAddresses, s)
+		return nil
+	})
 	c.zap.BindFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return nil, err

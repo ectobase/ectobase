@@ -58,6 +58,28 @@ var _ = Describe("host registration", func() {
 		}).Should(Succeed())
 	})
 
+	It("reports its configured storage addresses on its Host, beside Ready, and follows a change", func() {
+		h := newFakeHost()
+		stop := h.start(func(o *poollet.Options) { o.StorageAddresses = []string{"10.0.0.1", "fd00:10::/64"} })
+
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(host.Status.Addresses).To(Equal([]string{"10.0.0.1", "fd00:10::/64"}))
+			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+		}).Should(Succeed())
+
+		By("restarting the poollet with another storage address")
+		stop()
+		h.start(func(o *poollet.Options) { o.StorageAddresses = []string{"10.0.0.2"} })
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(host.Status.Addresses).To(Equal([]string{"10.0.0.2"}))
+			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+		}).Should(Succeed())
+	})
+
 	It("keeps its Host Ready=False and renews no Lease while an endpoint fails its contract check", func() {
 		h := newFakeHost(func(h *fakeHost) { h.machines.Services = nil })
 		h.start()

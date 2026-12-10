@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net"
 	"slices"
 	"sync"
 	"time"
@@ -115,7 +116,7 @@ func (e *endpoints) DeviceKinds() []corev1alpha1.DeviceKind {
 // heartbeat registers the Host and keeps it current. Every beat (a quarter of
 // the Lease duration) it:
 //   - checks every endpoint
-//   - applies the Host and its Ready condition
+//   - applies the Host, its Ready condition and its storage addresses
 //   - renews the Lease, but only while the endpoints are usable: they pass
 //     their check, and the instance reconciler's calls are not stalled
 //
@@ -134,6 +135,12 @@ type heartbeat struct {
 	// passed computed them (see MigrationLabels); known once one passed.
 	migration      map[string]string
 	migrationKnown bool
+
+	// detect lists the host's interface addresses (net.InterfaceAddrs when
+	// nil), and detected are the storage addresses it last gave, used while
+	// Options.StorageAddresses is empty (see storageAddresses).
+	detect   func() ([]net.Addr, error)
+	detected []string
 }
 
 // Start beats until ctx is done.
@@ -166,7 +173,11 @@ func (h *heartbeat) beat(ctx context.Context) {
 		log.Error(err, "reading the host's migration labels")
 		return
 	}
-	if err := h.applyHost(ctx, HostReady(usableErr), migration); err != nil {
+	addresses, err := h.storageAddresses()
+	if err != nil {
+		log.Error(err, "keeping the host's last detected addresses")
+	}
+	if err := h.applyHost(ctx, HostReady(usableErr), migration, addresses); err != nil {
 		h.eps.set(false, nil)
 		log.Error(err, "registering the host")
 		return
@@ -237,12 +248,14 @@ func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
 
 // applyHost applies the Host, which the poollet owns and so creates by apply,
 // with migration's labels added to its own (see MigrationLabels), then its
-// Ready condition. Ready keeps its lastTransitionTime while its status holds,
-// so an unchanged beat changes nothing, though it still sends both applies,
-// each a no-op. The migration labels follow every check that passes (see
+// status: its Ready condition and its storage addresses (see
+// storageAddresses), the whole status the poollet owns, in one apply, so an
+// address it no longer reports goes. Ready keeps its lastTransitionTime while
+// its status holds, so an unchanged beat changes nothing, though it still
+// sends both applies, each a no-op. The migration labels follow every check that passes (see
 // migrationLabels): one the MachineRuntime no longer reports goes, as the
 // apply leaves it out.
-func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migration map[string]string) error {
+func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migration map[string]string, addresses []string) error {
 	labels := h.opts.hostLabels()
 	maps.Copy(labels, migration)
 	host := runtimeac.Host(h.opts.HostName).
@@ -266,6 +279,9 @@ func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migra
 			WithMessage(ready.Message).
 			WithObservedGeneration(generation).
 			WithLastTransitionTime(h.readySince)))
+	if len(addresses) > 0 {
+		status.Status.WithAddresses(addresses...)
+	}
 	if host.UID != nil {
 		status.WithUID(*host.UID)
 	}

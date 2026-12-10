@@ -4,6 +4,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,8 @@ func TestParseFlags(t *testing.T) {
 		"--volume-node-endpoint=unix:///run/ectobase/volume-node.sock",
 		"--lease-duration=20s",
 		"--call-timeout=5s",
+		"--storage-address=10.0.0.1",
+		"--storage-address=fd00:10::/64",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -39,6 +42,9 @@ func TestParseFlags(t *testing.T) {
 	}
 	if o.CallTimeout != 5*time.Second {
 		t.Errorf("call timeout %v", o.CallTimeout)
+	}
+	if !slices.Equal(o.StorageAddresses, []string{"10.0.0.1", "fd00:10::/64"}) {
+		t.Errorf("storage addresses %v, want each --storage-address", o.StorageAddresses)
 	}
 	if o.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace {
 		t.Errorf("lease namespace = %q", o.LeaseNamespace)
@@ -76,5 +82,8 @@ func TestParseFlagsVolumeNodeIsOptional(t *testing.T) {
 	}
 	if c.volumeNode != "" {
 		t.Errorf("volume node endpoint %q, want none by default", c.volumeNode)
+	}
+	if c.options.StorageAddresses != nil {
+		t.Errorf("storage addresses %v, want none by default (auto-detected)", c.options.StorageAddresses)
 	}
 }

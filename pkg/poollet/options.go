@@ -70,6 +70,13 @@ type Options struct {
 	// MetricsBindAddress is where the poollet serves metrics; "0" or empty
 	// disables them.
 	MetricsBindAddress string
+	// StorageAddresses are the host's storage-network (underlay) addresses,
+	// each a plain IP or a CIDR in canonical form, which the Host reports in
+	// status.addresses. A lost host is fenced at them: a backend cuts off
+	// every client there. Empty: the poollet reports the host's global
+	// unicast addresses, detected every beat, which on a multi-homed host
+	// include its other networks'; configure them in production.
+	StorageAddresses []string
 }
 
 // complete validates o and fills in its defaults.
@@ -120,6 +127,9 @@ func (o *Options) complete() error {
 	}
 	if o.MetricsBindAddress == "" {
 		o.MetricsBindAddress = "0"
+	}
+	if err := validateStorageAddresses(o.StorageAddresses); err != nil {
+		return err
 	}
 	return nil
 }
