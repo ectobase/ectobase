@@ -64,12 +64,14 @@ const goldenPool = "pool-a"
 
 // Recovery timings, short so the recovery specs run in seconds: a host is
 // Lost hostGrace after its Lease (hostLease long) expired, a pool poolGrace
-// after its Lease (poolLease long) did.
+// after its Lease (poolLease long) did. A host declared Lost binds nothing
+// for lostHostQuarantine after, even once it is back in service.
 const (
-	hostLease = 8 * time.Second
-	hostGrace = 2 * time.Second
-	poolLease = 6 * time.Second
-	poolGrace = 4 * time.Second
+	hostLease          = 8 * time.Second
+	hostGrace          = 2 * time.Second
+	poolLease          = 6 * time.Second
+	poolGrace          = 4 * time.Second
+	lostHostQuarantine = 5 * time.Second
 )
 
 // Migration timings: a live target may take prepareTimeout to report its
@@ -223,14 +225,16 @@ func startBroker(cfg *rest.Config, name string) func() {
 		Pools:         pools,
 	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
 	Expect((&hostscheduler.Reconciler{
-		Client:         mgr.GetClient(),
-		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+		Client:             mgr.GetClient(),
+		LeaseNamespace:     runtimev1alpha1.DefaultHostLeaseNamespace,
+		LostHostQuarantine: lostHostQuarantine,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&broker.CapacityReporter{
-		Central:        centralCluster.GetClient(),
-		Pool:           mgr.GetClient(),
-		Pools:          pools,
-		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+		Central:            centralCluster.GetClient(),
+		Pool:               mgr.GetClient(),
+		Pools:              pools,
+		LeaseNamespace:     runtimev1alpha1.DefaultHostLeaseNamespace,
+		LostHostQuarantine: lostHostQuarantine,
 	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
 	Expect((&hostwatch.Reconciler{
 		Client:         mgr.GetClient(),
@@ -318,7 +322,9 @@ func (h *fakeHost) start() {
 // Host back in service: once its Lease is live, a Lost condition the
 // hostwatch set while the poollet was away is cleared. A hostwatch pass that
 // saw the expired Lease may still land after the first clear, so the host
-// must stay in service for a whole grace period.
+// must stay in service for a whole grace period. A host that was Lost keeps
+// when (status.lostAt), and binds nothing until its quarantine ended: this
+// waits for that too.
 func (h *fakeHost) returnToService() {
 	ctx := context.Background()
 	h.start()
@@ -335,6 +341,11 @@ func (h *fakeHost) returnToService() {
 		g.Consistently(func(g Gomega) { g.Expect(hostLost(g, h)).To(BeFalse()) }).
 			WithTimeout(hostGrace + time.Second).WithPolling(200 * time.Millisecond).Should(Succeed())
 	}).WithTimeout(30 * time.Second).Should(Succeed())
+	Eventually(func(g Gomega) {
+		host := &runtimev1alpha1.Host{}
+		g.Expect(h.client.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+		g.Expect(hostscheduler.Quarantined(host, time.Now(), lostHostQuarantine)).To(BeFalse())
+	}).WithTimeout(lostHostQuarantine+5*time.Second).Should(Succeed(), "a returned lost host binds nothing until its quarantine ended")
 }
 
 // hostLost reports whether h's Host is Lost.
