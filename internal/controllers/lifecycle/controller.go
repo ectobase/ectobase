@@ -471,8 +471,10 @@ func PlacedAt(inst *runtimev1alpha1.MachineInstance) time.Time {
 // shows: the Machine first, whose status.epoch must still be epoch (a Fence
 // is never made for an epoch below the current one, whatever the cache
 // says), then the epoch's grants, terminating ones included (they may still
-// be published). It returns nil, and creates nothing, when the Machine moved
-// on or is gone. A Fence created meanwhile under the name is returned.
+// be published), and, for a lost host (HostIsLost), the host addresses the
+// epoch's central instance reflects. It returns nil, and creates nothing, when
+// the Machine moved on or is gone. A Fence created meanwhile under the name is
+// returned.
 func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason) (*runtimev1alpha1.Fence, error) {
 	live := &computev1alpha1.Machine{}
 	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(m), live); err != nil {
@@ -494,7 +496,14 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 	if err := r.APIReader.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch); err != nil {
 		return nil, fmt.Errorf("listing the volume attachments of epoch %d: %w", epoch, err)
 	}
-	fence := FenceFor(live, epoch, reason, nets.Items, vols.Items)
+	var addresses []string
+	if HostIsLost(reason) {
+		var err error
+		if addresses, err = r.hostAddresses(ctx, live, epoch); err != nil {
+			return nil, err
+		}
+	}
+	fence := FenceFor(live, epoch, reason, addresses, nets.Items, vols.Items)
 	if err := r.Create(ctx, fence, client.FieldOwner(FieldManager)); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
 			return nil, fmt.Errorf("creating the fence of epoch %d: %w", epoch, err)
@@ -509,6 +518,25 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 		return existing, nil
 	}
 	return fence, nil
+}
+
+// hostAddresses returns the storage-network addresses of the host m's epoch
+// ran on, as the apiserver shows the epoch's central instance (the broker's
+// reflection, status.hostAddresses, kept once its Host is gone), or none
+// when there is no such instance. An instance is trusted as currentInstance
+// trusts it.
+func (r *Reconciler) hostAddresses(ctx context.Context, m *computev1alpha1.Machine, epoch int64) ([]string, error) {
+	inst := &runtimev1alpha1.MachineInstance{}
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: instance.InstanceName(m, epoch)}, inst); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading the instance of epoch %d: %w", epoch, err)
+	}
+	if inst.Labels[runtimev1alpha1.LabelMachineUID] != string(m.UID) || inst.Spec.MachineRef.UID != m.UID || inst.Spec.Epoch != epoch {
+		return nil, nil
+	}
+	return inst.Status.HostAddresses, nil
 }
 
 // complete marks f Complete, guarded by its UID: every enforcer it requires

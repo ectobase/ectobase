@@ -180,12 +180,16 @@ func asBroker(name string, status *runtimeac.MachineInstanceStatusApplyConfigura
 	Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
 }
 
+// hostAddress is host-1's storage-network address, as the broker reflects it.
+const hostAddress = "10.0.0.1"
+
 // requestRecovery puts RecoveryRequested=True/HostLost on the central
-// instance name, as the broker reflects the hostwatch's request.
+// instance name, as the broker reflects the hostwatch's request, with the
+// lost host-1's address hostAddress.
 func requestRecovery(name string) {
 	inst := &runtimev1alpha1.MachineInstance{}
 	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
-	asBroker(name, runtimeac.MachineInstanceStatus().WithConditions(metav1ac.Condition().
+	asBroker(name, runtimeac.MachineInstanceStatus().WithHostAddresses(hostAddress).WithConditions(metav1ac.Condition().
 		WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
 		WithReason(runtimev1alpha1.ReasonHostLost).WithMessage("host host-1 is lost").
 		WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())))

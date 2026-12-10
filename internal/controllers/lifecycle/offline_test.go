@@ -34,11 +34,16 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		Expect(st.Mode).To(Equal(computev1alpha1.MigrationModeOffline))
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOff))
 
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+		Expect(inst.Status.HostAddresses).To(Equal([]string{hostAddress}), "the source shows its host's addresses")
+
 		By("reporting the source stopped")
 		source("web.e1", stopped)
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
+			g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "a Migration Fence never fences its live host's addresses")
 			g.Expect(lifecycle.Complete(f)).To(BeTrue())
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 			_, st := migrationOf(g, m)

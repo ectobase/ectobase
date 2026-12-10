@@ -57,7 +57,7 @@ func TestFenceFor(t *testing.T) {
 		volume("unplaced", "v-new", "", 1),
 		volume("unlabelled", "", "vpool-a", 4),
 	}
-	got := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost, nets, vols)
+	got := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost, []string{"10.0.0.1", "fd00::1"}, nets, vols)
 
 	if got.Namespace != "tenant-a" || got.Name != "web.e2" {
 		t.Fatalf("named %s/%s, want tenant-a/web.e2", got.Namespace, got.Name)
@@ -83,7 +83,8 @@ func TestFenceFor(t *testing.T) {
 			{VolumeUID: "v-data", UpToEpoch: 3, Pool: "vpool-a"},
 			{VolumeUID: "v-root", UpToEpoch: 7, Pool: "vpool-b"},
 		},
-		Enforcers: []string{"evpn", "sriov", "volumepool/vpool-a", "volumepool/vpool-b"},
+		Enforcers:     []string{"evpn", "sriov", "volumepool/vpool-a", "volumepool/vpool-b"},
+		HostAddresses: []string{"10.0.0.1", "fd00::1"},
 	}
 	if !reflect.DeepEqual(got.Spec, want) {
 		t.Fatalf("spec =\n%+v\nwant\n%+v", got.Spec, want)
@@ -91,7 +92,7 @@ func TestFenceFor(t *testing.T) {
 }
 
 func TestFenceForAnEpochWithoutGrants(t *testing.T) {
-	got := FenceFor(testMachine(), 1, runtimev1alpha1.FenceReasonManual, nil, nil)
+	got := FenceFor(testMachine(), 1, runtimev1alpha1.FenceReasonManual, nil, nil, nil)
 	if got.Spec.Network != nil || got.Spec.Volumes != nil || got.Spec.Enforcers != nil {
 		t.Fatalf("spec = %+v, want nothing to fence and no enforcer", got.Spec)
 	}
@@ -127,7 +128,7 @@ func TestFenceForKeepsTheHighestEpochOfAVolume(t *testing.T) {
 		{volume("data", "v-data", "vpool-a", 3), volume("again", "v-data", "vpool-a", 5)},
 		{volume("again", "v-data", "vpool-a", 5), volume("data", "v-data", "vpool-a", 3)},
 	} {
-		got := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonHostLost, nil, vols)
+		got := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonHostLost, nil, nil, vols)
 		want := []runtimev1alpha1.FenceVolume{{VolumeUID: "v-data", UpToEpoch: 5, Pool: "vpool-a"}}
 		if !reflect.DeepEqual(got.Spec.Volumes, want) {
 			t.Errorf("volumes = %+v, want one entry up to the highest volume epoch the epoch held", got.Spec.Volumes)
@@ -152,7 +153,7 @@ func TestCovers(t *testing.T) {
 		g.Labels = ofMachine(g.Labels, uid)
 		return &g
 	}
-	f := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost,
+	f := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost, nil,
 		[]runtimev1alpha1.NetworkAttachment{*na("eth0", 2, "m-uid")},
 		[]runtimev1alpha1.VolumeAttachment{*va("v-data", "vpool-a", 4, "m-uid")})
 
@@ -179,7 +180,7 @@ func TestCovers(t *testing.T) {
 		}
 	}
 
-	noNetwork := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost, nil, nil)
+	noNetwork := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost, nil, nil, nil)
 	if Covers(noNetwork, na("eth0", 2, "m-uid")) {
 		t.Error("a Fence without a network part covers a network grant")
 	}
@@ -192,7 +193,7 @@ func TestFenceForFencesAVolumeInEveryPoolThatHoldsAPublication(t *testing.T) {
 		volume("moved", "v-data", "vpool-b", 4),
 		volume("again", "v-data", "vpool-a", 2),
 	}
-	got := FenceFor(m, 2, runtimev1alpha1.FenceReasonPoolLost, nil, vols)
+	got := FenceFor(m, 2, runtimev1alpha1.FenceReasonPoolLost, nil, nil, vols)
 	want := []runtimev1alpha1.FenceVolume{
 		{VolumeUID: "v-data", UpToEpoch: 3, Pool: "vpool-a"},
 		{VolumeUID: "v-data", UpToEpoch: 4, Pool: "vpool-b"},
@@ -223,4 +224,41 @@ func TestFenceForFencesAVolumeInEveryPoolThatHoldsAPublication(t *testing.T) {
 			t.Errorf("%s: Covers = %v, want %v", tt.name, got, tt.want)
 		}
 	}
+}
+
+// TestFenceForFencesHostAddressesOnlyForALostHost: a Fence carries the
+// host's addresses only when the host is lost (HostLost, PoolLost). A Manual
+// or Migration Fence never does, whatever it is given: its host is alive,
+// and fencing the host's addresses would cut off healthy workloads on it.
+func TestFenceForFencesHostAddressesOnlyForALostHost(t *testing.T) {
+	addrs := []string{"10.0.0.1", "fd00:10::/64"}
+	for _, tt := range []struct {
+		reason runtimev1alpha1.FenceReason
+		want   []string
+	}{
+		{runtimev1alpha1.FenceReasonHostLost, addrs},
+		{runtimev1alpha1.FenceReasonPoolLost, addrs},
+		{runtimev1alpha1.FenceReasonManual, nil},
+		{runtimev1alpha1.FenceReasonMigration, nil},
+	} {
+		t.Run(string(tt.reason), func(t *testing.T) {
+			got := FenceFor(testMachine(), 2, tt.reason, addrs, []runtimev1alpha1.NetworkAttachment{network("eth0", "evpn", "evpn")}, nil)
+			if !reflect.DeepEqual(got.Spec.HostAddresses, tt.want) {
+				t.Fatalf("hostAddresses = %v, want %v", got.Spec.HostAddresses, tt.want)
+			}
+		})
+	}
+	t.Run("a copy", func(t *testing.T) {
+		in := []string{"10.0.0.1"}
+		got := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonHostLost, in, nil, nil)
+		in[0] = "10.0.0.9"
+		if got.Spec.HostAddresses[0] != "10.0.0.1" {
+			t.Fatal("the Fence shares the instance's slice")
+		}
+	})
+	t.Run("none known", func(t *testing.T) {
+		if got := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonHostLost, nil, nil, nil); got.Spec.HostAddresses != nil {
+			t.Fatalf("hostAddresses = %v, want none", got.Spec.HostAddresses)
+		}
+	})
 }

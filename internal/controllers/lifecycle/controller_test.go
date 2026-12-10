@@ -36,6 +36,7 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(f.Spec.Epoch).To(Equal(int64(1)))
 			g.Expect(f.Spec.Network).To(Equal(&runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: 1, Interfaces: []string{"eth0"}}))
 			g.Expect(f.Spec.Enforcers).To(Equal([]string{"evpn"}))
+			g.Expect(f.Spec.HostAddresses).To(Equal([]string{hostAddress}), "a lost host is fenced at the addresses its instance reflects")
 			g.Expect(f.OwnerReferences).To(HaveLen(1))
 			g.Expect(f.OwnerReferences[0].UID).To(Equal(m.UID))
 			c := recoveryOf(g, m)
@@ -113,6 +114,7 @@ var _ = Describe("lifecycle controller", func() {
 			Expect(k8sClient.Apply(ctx, placement, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
 		}
 		place("web.e1")
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHostAddresses(hostAddress))
 
 		By("declaring the pool Lost a second after epoch 1 was created, and later than that")
 		lostAt := metav1.NewTime(e1.CreationTimestamp.Add(time.Second))
@@ -123,7 +125,9 @@ var _ = Describe("lifecycle controller", func() {
 		Expect(k8sClient.Status().Apply(ctx, lost, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
 
 		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonPoolLost))
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonPoolLost))
+			g.Expect(f.Spec.HostAddresses).To(Equal([]string{hostAddress}), "a lost pool's host is fenced at its addresses")
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
 
@@ -413,9 +417,15 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+		Expect(inst.Status.HostAddresses).To(Equal([]string{hostAddress}), "the instance shows its host's addresses")
+
 		annotate(m, "1")
 		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "a Manual Fence never fences its host's addresses, though a host loss was reported")
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
 	})

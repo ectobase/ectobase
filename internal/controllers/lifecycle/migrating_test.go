@@ -29,6 +29,7 @@ type reflection struct {
 	state      runtimev1alpha1.InstanceState
 	live       bool
 	group      string
+	addresses  []string
 	migration  *runtimev1alpha1.InstanceMigrationStatus
 	conditions []*metav1ac.ConditionApplyConfiguration
 }
@@ -41,6 +42,9 @@ func reflectOnto(name string, r reflection) {
 	}
 	if r.group != "" {
 		status.WithHostMigrationGroup(r.group)
+	}
+	if len(r.addresses) > 0 {
+		status.WithHostAddresses(r.addresses...)
 	}
 	if mig := r.migration; mig != nil {
 		report := runtimeac.InstanceMigrationStatus()
@@ -62,9 +66,9 @@ func reflectOnto(name string, r reflection) {
 }
 
 // source is name as a live migration's source: running on host-1, a
-// live-migration host of the group g1.
+// live-migration host of the group g1 at the address hostAddress.
 func source(name string, mutate ...func(*reflection)) {
-	r := reflection{host: "host-1", state: runtimev1alpha1.InstanceStateRunning, live: true, group: "g1"}
+	r := reflection{host: "host-1", state: runtimev1alpha1.InstanceStateRunning, live: true, group: "g1", addresses: []string{hostAddress}}
 	for _, f := range mutate {
 		f(&r)
 	}

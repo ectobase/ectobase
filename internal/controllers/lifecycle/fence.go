@@ -27,8 +27,9 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 }
 
 // FenceFor returns the Fence that cuts m's epoch off at the shared backends,
-// derived from that epoch's grants alone (recovery spec §2), so it never
-// fences beyond what the epoch held:
+// derived from that epoch's grants (recovery spec §2), so it never fences a
+// subject beyond what the epoch held, and from its host's addresses when that
+// host is lost:
 //   - network: m's interfaces at the epoch, up to the epoch, when it has
 //     network grants
 //   - one volume entry per volume and pool that the volumepoollet can have
@@ -37,10 +38,16 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 //     volume whose grants name two pools is fenced in both
 //   - enforcers: each network grant's provider label (its class when it has
 //     none), and volumepool/<pool> for every volume's pool
+//   - hostAddresses: hostAddresses, the storage-network addresses its
+//     central instance reflects of the host the epoch ran on, but only for
+//     HostLost and PoolLost: that host is lost as a whole. A Manual or
+//     Migration Fence never carries them, whatever it is given: it runs while
+//     the host is alive, and fencing the host's addresses would cut off
+//     healthy workloads on it.
 //
 // It is named after the epoch's instance, labelled with the Machine's UID,
 // name and the epoch, and owned (not controlled) by the Machine.
-func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason,
+func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason, hostAddresses []string,
 	nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) *runtimev1alpha1.Fence {
 	enforcers := sets.New[string]()
 	var network *runtimev1alpha1.FenceNetwork
@@ -92,6 +99,10 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 	if enforcers.Len() > 0 {
 		enforcerList = sets.List(enforcers)
 	}
+	var addresses []string
+	if HostIsLost(reason) && len(hostAddresses) > 0 {
+		addresses = slices.Clone(hostAddresses)
+	}
 	return &runtimev1alpha1.Fence{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: m.Namespace,
@@ -109,12 +120,13 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 			}},
 		},
 		Spec: runtimev1alpha1.FenceSpec{
-			MachineRef: runtimev1alpha1.MachineReference{Name: m.Name, UID: m.UID},
-			Epoch:      epoch,
-			Reason:     reason,
-			Network:    network,
-			Volumes:    volumes,
-			Enforcers:  enforcerList,
+			MachineRef:    runtimev1alpha1.MachineReference{Name: m.Name, UID: m.UID},
+			Epoch:         epoch,
+			Reason:        reason,
+			Network:       network,
+			Volumes:       volumes,
+			Enforcers:     enforcerList,
+			HostAddresses: addresses,
 		},
 	}
 }
@@ -171,4 +183,11 @@ func Unenforced(f *runtimev1alpha1.Fence) (missing []string, failed []runtimev1a
 // enforcer it requires report Enforced.
 func Complete(f *runtimev1alpha1.Fence) bool {
 	return meta.IsStatusConditionTrue(f.Status.Conditions, runtimev1alpha1.ConditionComplete)
+}
+
+// HostIsLost reports whether a Fence for reason fences a host that is lost as
+// a whole (HostLost, PoolLost), and so its addresses: a Manual or Migration
+// Fence fences an epoch whose host may be alive.
+func HostIsLost(reason runtimev1alpha1.FenceReason) bool {
+	return reason == runtimev1alpha1.FenceReasonHostLost || reason == runtimev1alpha1.FenceReasonPoolLost
 }
