@@ -65,6 +65,13 @@ func validateFence(f *Fence) field.ErrorList {
 		errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason,
 			[]FenceReason{FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual, FenceReasonMigration}))
 	}
+	// A lost host is fenced at its addresses; a live one never is: a Manual
+	// or Migration Fence runs while the host is alive, and fencing its
+	// addresses would cut off healthy workloads on it.
+	if len(f.Spec.HostAddresses) > 0 && f.Spec.Reason != FenceReasonHostLost && f.Spec.Reason != FenceReasonPoolLost {
+		errs = append(errs, field.Forbidden(spec.Child("hostAddresses"), "only a HostLost or PoolLost Fence fences its host's addresses"))
+	}
+	errs = append(errs, validateHostAddresses(f.Spec.HostAddresses, spec.Child("hostAddresses"))...)
 	enforcers := sets.New[string]()
 	networkEnforcers := 0
 	for i, e := range f.Spec.Enforcers {

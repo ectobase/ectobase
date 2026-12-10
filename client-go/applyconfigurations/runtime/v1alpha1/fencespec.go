@@ -30,6 +30,15 @@ type FenceSpecApplyConfiguration struct {
 	// Enforcers must each report Enforced before the Fence is Complete: a
 	// network grant's provider label, and volumepool/<pool> per volume pool.
 	Enforcers []string `json:"enforcers,omitempty"`
+	// HostAddresses are the storage-network addresses (plain IPs or CIDRs)
+	// of the host the epoch ran on, copied from its central instance's
+	// status.hostAddresses. They are set only when reason is HostLost or
+	// PoolLost: the host is lost as a whole, and every enforcer passes them
+	// on (the ERI FenceRequest's host_addresses), so a backend that can cuts
+	// off every client at them, not only the fenced holders. They are never
+	// set for Manual or Migration: those fence an epoch while its host is
+	// alive, and fencing its addresses would cut off healthy workloads on it.
+	HostAddresses []string `json:"hostAddresses,omitempty"`
 }
 
 // FenceSpecApplyConfiguration constructs a declarative configuration of the FenceSpec type for use with
@@ -89,6 +98,16 @@ func (b *FenceSpecApplyConfiguration) WithVolumes(values ...*FenceVolumeApplyCon
 func (b *FenceSpecApplyConfiguration) WithEnforcers(values ...string) *FenceSpecApplyConfiguration {
 	for i := range values {
 		b.Enforcers = append(b.Enforcers, values[i])
+	}
+	return b
+}
+
+// WithHostAddresses adds the given value to the HostAddresses field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the HostAddresses field.
+func (b *FenceSpecApplyConfiguration) WithHostAddresses(values ...string) *FenceSpecApplyConfiguration {
+	for i := range values {
+		b.HostAddresses = append(b.HostAddresses, values[i])
 	}
 	return b
 }

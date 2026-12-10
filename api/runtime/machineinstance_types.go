@@ -74,7 +74,12 @@ type MachineInstanceStatus struct {
 	// No controller acts on it; a drain reaches the lifecycle controller as
 	// the MigrationRequested condition the hostwatch sets on the copy.
 	HostDraining bool
-	Conditions   []metav1.Condition
+	// HostAddresses is, on a central instance, the broker's reflection of
+	// the bound host's storage-network addresses (Host status.addresses),
+	// kept once the Host is gone. A HostLost or PoolLost Fence of the
+	// instance's epoch fences them.
+	HostAddresses []string
+	Conditions    []metav1.Condition
 }
 
 // HostCapabilityLiveMigration is the host capability, in a central

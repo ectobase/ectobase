@@ -73,6 +73,37 @@ func TestValidateHost(t *testing.T) {
 			mutate:  func(h *Host) { h.Spec.Resources["nvidia.com/gpu"] = resource.MustParse("1") },
 			wantErr: "spec.resources[nvidia.com/gpu]: Unsupported value",
 		},
+		{
+			name: "addresses that are IPs and CIDRs",
+			mutate: func(h *Host) {
+				h.Status.Addresses = []string{"10.0.0.1", "fd00::1", "192.168.10.0/24", "fd00:10::/64"}
+			},
+		},
+		{
+			name:    "an address that is a host name",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{"10.0.0.1", "storage-1.example"} },
+			wantErr: "status.addresses[1]: Invalid value",
+		},
+		{
+			name:    "an empty address",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{""} },
+			wantErr: "status.addresses[0]: Invalid value",
+		},
+		{
+			name:    "an address with a port",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{"10.0.0.1:6789"} },
+			wantErr: "status.addresses[0]: Invalid value",
+		},
+		{
+			name:    "a CIDR with a bad prefix",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{"10.0.0.0/33"} },
+			wantErr: "status.addresses[0]: Invalid value",
+		},
+		{
+			name:    "an address twice",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{"10.0.0.1", "10.0.0.2", "10.0.0.1"} },
+			wantErr: "status.addresses[2]: Duplicate value",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -193,7 +224,18 @@ func TestValidateMachineInstance(t *testing.T) {
 				i.Status.HostCapabilities = []string{HostCapabilityLiveMigration}
 				i.Status.HostMigrationGroup = "rack-a"
 				i.Status.HostDraining = true
+				i.Status.HostAddresses = []string{"10.0.0.1", "fd00:10::/64"}
 			},
+		},
+		{
+			name:    "a host address that is no IP or CIDR",
+			mutate:  func(i *MachineInstance) { i.Status.HostAddresses = []string{"storage-1"} },
+			wantErr: "status.hostAddresses[0]: Invalid value",
+		},
+		{
+			name:    "a host address twice",
+			mutate:  func(i *MachineInstance) { i.Status.HostAddresses = []string{"10.0.0.1", "10.0.0.1"} },
+			wantErr: "status.hostAddresses[1]: Duplicate value",
 		},
 		{
 			name:    "a migration group that is no label value",

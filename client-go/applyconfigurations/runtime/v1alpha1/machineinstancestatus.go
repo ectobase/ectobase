@@ -32,8 +32,14 @@ type MachineInstanceStatusApplyConfiguration struct {
 	// HostDraining is informational: it shows central that the host drains.
 	// No controller acts on it; a drain reaches the lifecycle controller as
 	// the MigrationRequested condition the hostwatch sets on the copy.
-	HostDraining *bool                            `json:"hostDraining,omitempty"`
-	Conditions   []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
+	HostDraining *bool `json:"hostDraining,omitempty"`
+	// HostAddresses is, on a central instance, the broker's reflection of
+	// the bound host's storage-network addresses (Host status.addresses).
+	// A Host that is gone keeps its last reflection, as a lost host must
+	// stay fenceable. The lifecycle controller copies it into a HostLost or
+	// PoolLost Fence of the instance's epoch (spec.hostAddresses).
+	HostAddresses []string                         `json:"hostAddresses,omitempty"`
+	Conditions    []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // MachineInstanceStatusApplyConfiguration constructs a declarative configuration of the MachineInstanceStatus type for use with
@@ -89,6 +95,16 @@ func (b *MachineInstanceStatusApplyConfiguration) WithHostMigrationGroup(value s
 // If called multiple times, the HostDraining field is set to the value of the last call.
 func (b *MachineInstanceStatusApplyConfiguration) WithHostDraining(value bool) *MachineInstanceStatusApplyConfiguration {
 	b.HostDraining = &value
+	return b
+}
+
+// WithHostAddresses adds the given value to the HostAddresses field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the HostAddresses field.
+func (b *MachineInstanceStatusApplyConfiguration) WithHostAddresses(values ...string) *MachineInstanceStatusApplyConfiguration {
+	for i := range values {
+		b.HostAddresses = append(b.HostAddresses, values[i])
+	}
 	return b
 }
 

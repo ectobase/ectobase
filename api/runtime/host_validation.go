@@ -5,10 +5,12 @@ package runtime
 
 import (
 	"context"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -34,7 +36,8 @@ func (o *Host) ValidateUpdate(_ context.Context, _ kruntime.Object) field.ErrorL
 }
 
 // validateHost requires positive cpu and memory, and nothing else, in
-// spec.resources: the host scheduler fits instances by exactly those two.
+// spec.resources: the host scheduler fits instances by exactly those two. Its
+// status.addresses must be plain IPs or CIDRs (see validateHostAddresses).
 func validateHost(h *Host) field.ErrorList {
 	var errs field.ErrorList
 	p := field.NewPath("spec", "resources")
@@ -51,6 +54,28 @@ func validateHost(h *Host) field.ErrorList {
 		if name != corev1.ResourceCPU && name != corev1.ResourceMemory {
 			errs = append(errs, field.NotSupported(p.Key(string(name)), string(name), []string{string(corev1.ResourceCPU), string(corev1.ResourceMemory)}))
 		}
+	}
+	errs = append(errs, validateHostAddresses(h.Status.Addresses, field.NewPath("status", "addresses"))...)
+	return errs
+}
+
+// validateHostAddresses checks a host's storage-network addresses: each a
+// plain IP or a CIDR, in canonical form, and none twice. Canonical forms make
+// a duplicate a repeated string.
+func validateHostAddresses(addrs []string, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	seen := make(map[string]bool, len(addrs))
+	for i, a := range addrs {
+		ip := p.Index(i)
+		if strings.Contains(a, "/") {
+			errs = append(errs, validation.IsValidCIDR(ip, a)...)
+		} else {
+			errs = append(errs, validation.IsValidIP(ip, a)...)
+		}
+		if seen[a] {
+			errs = append(errs, field.Duplicate(ip, a))
+		}
+		seen[a] = true
 	}
 	return errs
 }

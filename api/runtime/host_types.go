@@ -19,6 +19,9 @@ type HostSpec struct {
 
 // HostStatus is reported by the host's poollet.
 type HostStatus struct {
+	// Addresses are the host's storage-network addresses, each a plain IP
+	// or a CIDR, written by its poollet.
+	Addresses  []string
 	Conditions []metav1.Condition
 }
 

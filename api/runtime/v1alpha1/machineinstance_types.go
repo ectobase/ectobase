@@ -98,6 +98,14 @@ type MachineInstanceStatus struct {
 	// the MigrationRequested condition the hostwatch sets on the copy.
 	// +optional
 	HostDraining bool `json:"hostDraining,omitempty"`
+	// HostAddresses is, on a central instance, the broker's reflection of
+	// the bound host's storage-network addresses (Host status.addresses).
+	// A Host that is gone keeps its last reflection, as a lost host must
+	// stay fenceable. The lifecycle controller copies it into a HostLost or
+	// PoolLost Fence of the instance's epoch (spec.hostAddresses).
+	// +optional
+	// +listType=atomic
+	HostAddresses []string `json:"hostAddresses,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type

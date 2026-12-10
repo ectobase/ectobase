@@ -40,6 +40,10 @@ type FenceSpec struct {
 	Volumes []FenceVolume
 	// Enforcers must each report Enforced before the Fence is Complete.
 	Enforcers []string
+	// HostAddresses are the storage-network addresses of the lost host the
+	// epoch ran on: set for HostLost and PoolLost only, never for Manual or
+	// Migration, whose host is alive.
+	HostAddresses []string
 }
 
 // FenceNetwork is the network part of a Fence.

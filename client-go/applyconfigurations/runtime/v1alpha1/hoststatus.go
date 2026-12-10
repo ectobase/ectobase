@@ -12,8 +12,14 @@ import (
 // HostStatusApplyConfiguration represents a declarative configuration of the HostStatus type for use
 // with apply.
 //
-// HostStatus is reported by the host's poollet (Ready) and the hostwatch (Lost, Drained).
+// HostStatus is reported by the host's poollet (Ready, addresses) and the hostwatch (Lost, Drained).
 type HostStatusApplyConfiguration struct {
+	// Addresses are the host's storage-network (underlay) addresses, each a
+	// plain IP or a CIDR, written by its poollet on every heartbeat: its
+	// configured storage addresses, or else its global unicast addresses.
+	// A lost host is fenced at them (Fence spec.hostAddresses), so a client
+	// of the shared backends on it that comes back is cut off as a whole.
+	Addresses  []string                         `json:"addresses,omitempty"`
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
@@ -21,6 +27,16 @@ type HostStatusApplyConfiguration struct {
 // apply.
 func HostStatus() *HostStatusApplyConfiguration {
 	return &HostStatusApplyConfiguration{}
+}
+
+// WithAddresses adds the given value to the Addresses field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Addresses field.
+func (b *HostStatusApplyConfiguration) WithAddresses(values ...string) *HostStatusApplyConfiguration {
+	for i := range values {
+		b.Addresses = append(b.Addresses, values[i])
+	}
+	return b
 }
 
 // WithConditions adds the given value to the Conditions field in the declarative configuration

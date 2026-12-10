@@ -18,8 +18,16 @@ type HostSpec struct {
 	Drain bool `json:"drain,omitempty"`
 }
 
-// HostStatus is reported by the host's poollet (Ready) and the hostwatch (Lost, Drained).
+// HostStatus is reported by the host's poollet (Ready, addresses) and the hostwatch (Lost, Drained).
 type HostStatus struct {
+	// Addresses are the host's storage-network (underlay) addresses, each a
+	// plain IP or a CIDR, written by its poollet on every heartbeat: its
+	// configured storage addresses, or else its global unicast addresses.
+	// A lost host is fenced at them (Fence spec.hostAddresses), so a client
+	// of the shared backends on it that comes back is cut off as a whole.
+	// +optional
+	// +listType=atomic
+	Addresses []string `json:"addresses,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type

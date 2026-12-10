@@ -1573,6 +1573,25 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 							},
 						},
 					},
+					"hostAddresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "HostAddresses are the storage-network addresses (plain IPs or CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set only when reason is HostLost or PoolLost: the host is lost as a whole, and every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. They are never set for Manual or Migration: those fence an epoch while its host is alive, and fencing its addresses would cut off healthy workloads on it.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
 				},
 				Required: []string{"machineRef", "epoch", "reason"},
 			},
@@ -1811,9 +1830,28 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "HostStatus is reported by the host's poollet (Ready) and the hostwatch (Lost, Drained).",
+				Description: "HostStatus is reported by the host's poollet (Ready, addresses) and the hostwatch (Lost, Drained).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"addresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Addresses are the host's storage-network (underlay) addresses, each a plain IP or a CIDR, written by its poollet on every heartbeat: its configured storage addresses, or else its global unicast addresses. A lost host is fenced at them (Fence spec.hostAddresses), so a client of the shared backends on it that comes back is cut off as a whole.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -2376,6 +2414,25 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 							Description: "HostDraining is informational: it shows central that the host drains. No controller acts on it; a drain reaches the lifecycle controller as the MigrationRequested condition the hostwatch sets on the copy.",
 							Type:        []string{"boolean"},
 							Format:      "",
+						},
+					},
+					"hostAddresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "HostAddresses is, on a central instance, the broker's reflection of the bound host's storage-network addresses (Host status.addresses). A Host that is gone keeps its last reflection, as a lost host must stay fenceable. The lifecycle controller copies it into a HostLost or PoolLost Fence of the instance's epoch (spec.hostAddresses).",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
 						},
 					},
 					"conditions": {

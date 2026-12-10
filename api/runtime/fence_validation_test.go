@@ -163,6 +163,40 @@ func TestValidateFence(t *testing.T) {
 			wantErr: "status.enforcers[0].name: Required value",
 		},
 		{
+			name:   "a lost host's addresses",
+			mutate: func(f *Fence) { f.Spec.HostAddresses = []string{"10.0.0.1", "fd00:10::/64"} },
+		},
+		{
+			name: "a lost pool's host addresses",
+			mutate: func(f *Fence) {
+				f.Spec.Reason, f.Spec.HostAddresses = FenceReasonPoolLost, []string{"10.0.0.1"}
+			},
+		},
+		{
+			name: "host addresses on a Manual Fence",
+			mutate: func(f *Fence) {
+				f.Spec.Reason, f.Spec.HostAddresses = FenceReasonManual, []string{"10.0.0.1"}
+			},
+			wantErr: "spec.hostAddresses: Forbidden",
+		},
+		{
+			name: "host addresses on a Migration Fence",
+			mutate: func(f *Fence) {
+				f.Spec.Reason, f.Spec.HostAddresses = FenceReasonMigration, []string{"10.0.0.1"}
+			},
+			wantErr: "spec.hostAddresses: Forbidden",
+		},
+		{
+			name:    "a host address that is no IP or CIDR",
+			mutate:  func(f *Fence) { f.Spec.HostAddresses = []string{"10.0.0.1", "storage-1"} },
+			wantErr: "spec.hostAddresses[1]: Invalid value",
+		},
+		{
+			name:    "a host address twice",
+			mutate:  func(f *Fence) { f.Spec.HostAddresses = []string{"10.0.0.1", "10.0.0.1"} },
+			wantErr: "spec.hostAddresses[1]: Duplicate value",
+		},
+		{
 			name:    "an unknown enforcer phase",
 			mutate:  func(f *Fence) { f.Status.Enforcers[0].Phase = "Trying" },
 			wantErr: "status.enforcers[0].phase: Unsupported value",
@@ -189,6 +223,7 @@ func TestValidateFenceUpdateKeepsTheSpec(t *testing.T) {
 		{name: "reason changed", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonManual }, wantErr: "spec: Forbidden"},
 		{name: "volume epoch raised", mutate: func(f *Fence) { f.Spec.Volumes[0].UpToEpoch = 4 }, wantErr: "spec: Forbidden"},
 		{name: "enforcer added", mutate: func(f *Fence) { f.Spec.Enforcers = append(f.Spec.Enforcers, "other") }, wantErr: "spec: Forbidden"},
+		{name: "host addresses added", mutate: func(f *Fence) { f.Spec.HostAddresses = []string{"10.0.0.1"} }, wantErr: "spec: Forbidden"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
