@@ -168,8 +168,13 @@ func TestLiveRefusal(t *testing.T) {
 	noGroup.Status.HostMigrationGroup = ""
 	emptyDisk := sourceInstance(nil)
 	emptyDisk.Spec.Volumes = []runtimev1alpha1.InstanceVolume{{Name: "root", AttachmentName: "web.e2.root"}, {Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}}}
+	// An EmptyDisk just hot-plugged into the Machine, which the cached
+	// instance does not show yet.
+	hotPlugged := migratingMachine(nil)
+	hotPlugged.Spec.Volumes = []computev1alpha1.MachineVolume{{Name: "fresh", EmptyDisk: &computev1alpha1.EmptyDiskSource{}}}
 	for _, tt := range []struct {
 		name string
+		m    *computev1alpha1.Machine
 		inst *runtimev1alpha1.MachineInstance
 		nets []runtimev1alpha1.NetworkAttachment
 		vols []runtimev1alpha1.VolumeAttachment
@@ -182,8 +187,13 @@ func TestLiveRefusal(t *testing.T) {
 		{name: "the host's capability", inst: noCapability, want: "host host-1 does not support live migration"},
 		{name: "the host's group", inst: noGroup, want: "host host-1 reports no migration group"},
 		{name: "an empty disk", inst: emptyDisk, nets: net(true), vols: vol(true), want: "volume scratch is an EmptyDisk, local to host host-1"},
+		{name: "an empty disk of the Machine only", m: hotPlugged, inst: sourceInstance(nil), nets: net(true), vols: vol(true), want: "volume fresh is an EmptyDisk, local to host host-1"},
 	} {
-		got := LiveRefusal(tt.inst, tt.nets, tt.vols)
+		m := tt.m
+		if m == nil {
+			m = migratingMachine(nil)
+		}
+		got := LiveRefusal(m, tt.inst, tt.nets, tt.vols)
 		if (tt.want == "") != (got == "") || !strings.Contains(got, tt.want) {
 			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
 		}

@@ -124,13 +124,15 @@ func ModeAllowed(inst *runtimev1alpha1.MachineInstance, mode computev1alpha1.Mig
 	return slices.Contains(mig.Modes, runtimev1alpha1.MigrationMode(mode))
 }
 
-// LiveRefusal names the level that refuses a live migration from inst, whose
-// grants at its epoch are nets and vols, or returns "" when Live is possible
-// (migration spec §2a): the class, every grant's data plane, the
-// instance's EmptyDisks (host-local scratch, which no host can hold from
-// two hosts), and the source host, which must report the live-migration
-// capability and a migration group, as the broker reflects them.
-func LiveRefusal(inst *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) string {
+// LiveRefusal names the level that refuses a live migration of m from inst,
+// whose grants at its epoch are nets and vols, or returns "" when Live is
+// possible (migration spec §2a): the class, every grant's data plane, the
+// EmptyDisks of the instance and of m (host-local scratch, which no host can
+// hold from two hosts; m's own catch one just hot-plugged that the cached
+// instance does not show yet), and the source host, which must report the
+// live-migration capability and a migration group, as the broker reflects
+// them.
+func LiveRefusal(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) string {
 	if !ModeAllowed(inst, computev1alpha1.MigrationModeLive) {
 		return fmt.Sprintf("class %s does not allow Live", inst.Spec.Class.Name)
 	}
@@ -145,6 +147,11 @@ func LiveRefusal(inst *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.N
 		}
 	}
 	for _, v := range inst.Spec.Volumes {
+		if v.EmptyDisk != nil {
+			return fmt.Sprintf("volume %s is an EmptyDisk, local to host %s", v.Name, inst.Status.Host)
+		}
+	}
+	for _, v := range m.Spec.Volumes {
 		if v.EmptyDisk != nil {
 			return fmt.Sprintf("volume %s is an EmptyDisk, local to host %s", v.Name, inst.Status.Host)
 		}

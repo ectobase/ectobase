@@ -677,7 +677,7 @@ func (r *Reconciler) retryAt(st *computev1alpha1.MachineMigrationStatus, epoch i
 }
 
 // liveRefusal lists the grants of m's epoch from the cache and returns
-// LiveRefusal's answer for them and inst.
+// LiveRefusal's answer for m, inst and them.
 func (r *Reconciler) liveRefusal(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) (string, error) {
 	ofEpoch := client.MatchingLabels{
 		runtimev1alpha1.LabelMachineUID: string(m.UID),
@@ -691,7 +691,7 @@ func (r *Reconciler) liveRefusal(ctx context.Context, m *computev1alpha1.Machine
 	if err := r.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch); err != nil {
 		return "", fmt.Errorf("listing volume attachments: %w", err)
 	}
-	return LiveRefusal(inst, nets.Items, vols.Items), nil
+	return LiveRefusal(m, inst, nets.Items, vols.Items), nil
 }
 
 // targetLost returns why the live target is lost (see TargetLost), reading
