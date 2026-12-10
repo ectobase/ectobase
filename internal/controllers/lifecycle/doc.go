@@ -28,3 +28,9 @@ const FieldManager = "ectobase-lifecycle"
 // of its own keeps FieldManager's applies (epoch and Recovery) and these from
 // removing each other's fields.
 const MigrationFieldManager = "ectobase-lifecycle-migration"
+
+// ReasonSharedHostAddresses is the reason of the Warning event the lifecycle
+// controller records on a Machine when the HostLost or PoolLost Fence it
+// creates leaves out addresses of the lost host that a host which is not lost
+// reports too (see SharedHostAddresses). Its note names them.
+const ReasonSharedHostAddresses = "SharedHostAddressesNotFenced"

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -261,4 +263,81 @@ func TestFenceForFencesHostAddressesOnlyForALostHost(t *testing.T) {
 			t.Fatalf("hostAddresses = %v, want none", got.Spec.HostAddresses)
 		}
 	})
+}
+
+// TestSharedHostAddresses: a lost host's address that a different host, not
+// lost, also reports is never fenced (a docker0 bridge, a shared VIP); one
+// unique to the lost host, or shared only with hosts that are lost too, is.
+func TestSharedHostAddresses(t *testing.T) {
+	on := func(name, pool, host string, lost bool, addrs ...string) runtimev1alpha1.MachineInstance {
+		inst := runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: name, UID: types.UID(name)},
+			Spec:       runtimev1alpha1.MachineInstanceSpec{PoolRef: &runtimev1alpha1.LocalObjectReference{Name: pool}},
+			Status:     runtimev1alpha1.MachineInstanceStatus{Host: host, HostAddresses: addrs},
+		}
+		if lost {
+			inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonHostLost}}
+		}
+		return inst
+	}
+	const docker0, unique, sharedWithLost = "172.17.0.1", "10.0.0.1", "10.0.9.9"
+	self := on("web.e1", "pool-a", "host-1", true, unique, docker0, sharedWithLost)
+	for _, tt := range []struct {
+		name      string
+		others    []runtimev1alpha1.MachineInstance
+		lostPools []string
+		want      []string
+	}{
+		{name: "none else", want: nil},
+		{
+			name:   "a docker0 address another live host reports",
+			others: []runtimev1alpha1.MachineInstance{on("db.e1", "pool-a", "host-2", false, "10.0.0.2", docker0)},
+			want:   []string{docker0},
+		},
+		{
+			name: "addresses shared only with a lost host",
+			others: []runtimev1alpha1.MachineInstance{
+				on("db.e1", "pool-a", "host-3", true, sharedWithLost),
+				on("db.e2", "pool-a", "host-3", false, docker0), // host-3 is lost: another of its instances says so
+			},
+			want: nil,
+		},
+		{
+			name:      "addresses shared only with hosts of a lost pool",
+			others:    []runtimev1alpha1.MachineInstance{on("db.e1", "pool-b", "host-1", false, docker0)},
+			lostPools: []string{"pool-b"},
+			want:      nil,
+		},
+		{
+			name:   "a host of the same name in another pool is another host",
+			others: []runtimev1alpha1.MachineInstance{on("db.e1", "pool-b", "host-1", false, docker0)},
+			want:   []string{docker0},
+		},
+		{
+			name:   "another instance on the lost host, not asked to recover yet",
+			others: []runtimev1alpha1.MachineInstance{on("db.e1", "pool-a", "host-1", false, unique, docker0)},
+			want:   nil,
+		},
+		{
+			name:   "an instance bound to no host",
+			others: []runtimev1alpha1.MachineInstance{on("db.e1", "pool-a", "", false, docker0)},
+			want:   nil,
+		},
+		{
+			name: "every address shared",
+			others: []runtimev1alpha1.MachineInstance{
+				on("db.e1", "pool-a", "host-2", false, docker0),
+				on("db.e2", "pool-a", "host-4", false, unique, sharedWithLost),
+			},
+			want: []string{unique, docker0, sharedWithLost},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			all := append([]runtimev1alpha1.MachineInstance{self}, tt.others...)
+			got := SharedHostAddresses(self.Status.HostAddresses, &self, all, sets.New(tt.lostPools...))
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("SharedHostAddresses = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }

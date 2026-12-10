@@ -7,15 +7,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -71,6 +76,10 @@ type Reconciler struct {
 	// apiserver shows, and only for the Machine's current epoch.
 	// SetupWithManager defaults it to the manager's.
 	APIReader client.Reader
+	// Recorder records an event on a Machine whose lost host's Fence leaves
+	// out addresses another host shares (ReasonSharedHostAddresses).
+	// SetupWithManager defaults it to the manager's; nil records none.
+	Recorder events.EventRecorder
 	// AdvanceBackoff is the shortest time between two automatic advances of
 	// one Machine, MaxAdvanceBackoff the longest; see NextAdvance. Zero means
 	// DefaultAdvanceBackoff and DefaultMaxAdvanceBackoff.
@@ -496,10 +505,10 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 	if err := r.APIReader.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch); err != nil {
 		return nil, fmt.Errorf("listing the volume attachments of epoch %d: %w", epoch, err)
 	}
-	var addresses []string
+	var addresses, shared []string
 	if HostIsLost(reason) {
 		var err error
-		if addresses, err = r.hostAddresses(ctx, live, epoch); err != nil {
+		if addresses, shared, err = r.hostAddresses(ctx, live, epoch); err != nil {
 			return nil, err
 		}
 	}
@@ -517,26 +526,53 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 		}
 		return existing, nil
 	}
+	if len(shared) > 0 && r.Recorder != nil {
+		r.Recorder.Eventf(live, fence, corev1.EventTypeWarning, ReasonSharedHostAddresses, "Fence",
+			"not fencing host addresses %s of epoch %d: a host that is not lost reports them too", strings.Join(shared, ", "), epoch)
+	}
 	return fence, nil
 }
 
-// hostAddresses returns the storage-network addresses of the host m's epoch
-// ran on, as the apiserver shows the epoch's central instance (the broker's
-// reflection, status.hostAddresses, kept once its Host is gone), or none
-// when there is no such instance. An instance is trusted as currentInstance
-// trusts it.
-func (r *Reconciler) hostAddresses(ctx context.Context, m *computev1alpha1.Machine, epoch int64) ([]string, error) {
+// hostAddresses returns the storage-network addresses at which the lost host
+// of m's epoch is fenced, and those it is not fenced at (shared), as the
+// apiserver shows them. They are the epoch's central instance's (the broker's
+// reflection, status.hostAddresses, kept once its Host is gone), none when
+// there is no such instance, less those a different host that is not lost
+// reports too (see SharedHostAddresses), read from every central instance and
+// MachinePool. An instance is trusted as currentInstance trusts it.
+func (r *Reconciler) hostAddresses(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (fenced, shared []string, err error) {
 	inst := &runtimev1alpha1.MachineInstance{}
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: instance.InstanceName(m, epoch)}, inst); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, fmt.Errorf("reading the instance of epoch %d: %w", epoch, err)
+		return nil, nil, fmt.Errorf("reading the instance of epoch %d: %w", epoch, err)
 	}
-	if inst.Labels[runtimev1alpha1.LabelMachineUID] != string(m.UID) || inst.Spec.MachineRef.UID != m.UID || inst.Spec.Epoch != epoch {
-		return nil, nil
+	if inst.Labels[runtimev1alpha1.LabelMachineUID] != string(m.UID) || inst.Spec.MachineRef.UID != m.UID || inst.Spec.Epoch != epoch ||
+		len(inst.Status.HostAddresses) == 0 {
+		return nil, nil, nil
 	}
-	return inst.Status.HostAddresses, nil
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.APIReader.List(ctx, instances); err != nil {
+		return nil, nil, fmt.Errorf("listing the instances whose hosts may share the addresses of epoch %d's: %w", epoch, err)
+	}
+	pools := &computev1alpha1.MachinePoolList{}
+	if err := r.APIReader.List(ctx, pools); err != nil {
+		return nil, nil, fmt.Errorf("listing the pools whose hosts may share the addresses of epoch %d's: %w", epoch, err)
+	}
+	lostPools := sets.New[string]()
+	for i := range pools.Items {
+		if meta.IsStatusConditionTrue(pools.Items[i].Status.Conditions, computev1alpha1.ConditionLost) {
+			lostPools.Insert(pools.Items[i].Name)
+		}
+	}
+	shared = SharedHostAddresses(inst.Status.HostAddresses, inst, instances.Items, lostPools)
+	for _, a := range inst.Status.HostAddresses {
+		if !slices.Contains(shared, a) {
+			fenced = append(fenced, a)
+		}
+	}
+	return fenced, shared, nil
 }
 
 // complete marks f Complete, guarded by its UID: every enforcer it requires
@@ -907,6 +943,9 @@ func (r *Reconciler) dropBrokerHold(ctx context.Context, grant client.Object) er
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
+	}
+	if r.Recorder == nil {
+		r.Recorder = mgr.GetEventRecorder(FieldManager)
 	}
 	toMachine := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		name := obj.GetLabels()[runtimev1alpha1.LabelMachine]

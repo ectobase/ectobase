@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -68,6 +69,40 @@ var _ = Describe("lifecycle controller", func() {
 			c := recoveryOf(g, m)
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRecovered))
+		}).Should(Succeed())
+	})
+
+	It("never fences a lost host's address that a host which is not lost reports too, and says so in an event", func() {
+		const docker0, lostOnly = "172.17.0.1", "10.0.7.7"
+		provider.HoldFence(key("web.e1"))
+		DeferCleanup(provider.ReleaseFence, key("web.e1"))
+
+		By("a live host-2 and a lost host-3 sharing addresses with the lost host-1")
+		newMachineNamed("db", "small")
+		asBroker("db.e1", runtimeac.MachineInstanceStatus().WithHost("host-2").WithHostAddresses("10.0.2.1", docker0))
+		newMachineNamed("cache", "small")
+		requestRecoveryOn("cache.e1", "host-3", "10.0.3.1", docker0, lostOnly)
+
+		newMachine("small")
+		requestRecoveryOn("web.e1", "host-1", hostAddress, docker0, lostOnly)
+
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+			g.Expect(f.Spec.HostAddresses).To(Equal([]string{hostAddress, lostOnly}),
+				"host-2, alive, reports docker0: it is not fenced; host-3 is lost too, so lostOnly is")
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			events := &corev1.EventList{}
+			g.Expect(k8sClient.List(ctx, events, client.InNamespace(ns.Name))).To(Succeed())
+			var notes []string
+			for _, e := range events.Items {
+				if e.Reason == lifecycle.ReasonSharedHostAddresses && e.InvolvedObject.Name == "web" {
+					notes = append(notes, e.Message)
+				}
+			}
+			g.Expect(notes).To(ConsistOf(ContainSubstring(docker0)))
+			g.Expect(notes[0]).NotTo(ContainSubstring(lostOnly))
 		}).Should(Succeed())
 	})
 

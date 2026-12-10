@@ -195,6 +195,17 @@ func requestRecovery(name string) {
 		WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())))
 }
 
+// requestRecoveryOn is requestRecovery of the central instance name on host,
+// a lost host with the addresses addrs.
+func requestRecoveryOn(name, host string, addrs ...string) {
+	inst := &runtimev1alpha1.MachineInstance{}
+	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+	asBroker(name, runtimeac.MachineInstanceStatus().WithHost(host).WithHostAddresses(addrs...).WithConditions(metav1ac.Condition().
+		WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
+		WithReason(runtimev1alpha1.ReasonHostLost).WithMessage("host "+host+" is lost").
+		WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())))
+}
+
 // runs reports the central instance name Running on host-2.
 func runs(name string) {
 	asBroker(name, runtimeac.MachineInstanceStatus().WithHost("host-2").WithState(runtimev1alpha1.InstanceStateRunning))

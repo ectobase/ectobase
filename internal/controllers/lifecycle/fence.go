@@ -191,3 +191,52 @@ func Complete(f *runtimev1alpha1.Fence) bool {
 func HostIsLost(reason runtimev1alpha1.FenceReason) bool {
 	return reason == runtimev1alpha1.FenceReasonHostLost || reason == runtimev1alpha1.FenceReasonPoolLost
 }
+
+// SharedHostAddresses returns those of addrs, the addresses of self's lost
+// host, that a different host which is not lost also reports, in the order of
+// addrs: a lost host's Fence never fences them. They are a docker0 bridge, a
+// VIP or NAT address every host shares, or another host's address a host
+// claims; fencing them would cut off healthy hosts. instances are the central
+// instances, as their status.host and status.hostAddresses reflect their
+// hosts; lostPools the MachinePools that are Lost.
+//
+// A host is its pool and status.host: self's is the lost one, and an instance
+// bound to no host shows none. A host is lost when one of its instances asks
+// for recovery (RecoveryRequested, which its pool sets for every instance of
+// a lost host) or its pool is Lost. Another instance on self's host counts as
+// that host whatever it shows, so a lost host whose other instances are not
+// asked to recover yet never loses its own addresses.
+func SharedHostAddresses(addrs []string, self *runtimev1alpha1.MachineInstance, instances []runtimev1alpha1.MachineInstance, lostPools sets.Set[string]) []string {
+	if len(addrs) == 0 {
+		return nil
+	}
+	type host struct{ pool, name string }
+	hostOf := func(inst *runtimev1alpha1.MachineInstance) host {
+		h := host{name: inst.Status.Host}
+		if inst.Spec.PoolRef != nil {
+			h.pool = inst.Spec.PoolRef.Name
+		}
+		return h
+	}
+	lost := sets.New(hostOf(self))
+	for i := range instances {
+		inst := &instances[i]
+		if h := hostOf(inst); lostPools.Has(h.pool) || meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested) {
+			lost.Insert(h)
+		}
+	}
+	elsewhere := sets.New[string]()
+	for i := range instances {
+		inst := &instances[i]
+		if h := hostOf(inst); h.name != "" && !lost.Has(h) && inst.UID != self.UID {
+			elsewhere.Insert(inst.Status.HostAddresses...)
+		}
+	}
+	var shared []string
+	for _, a := range addrs {
+		if elsewhere.Has(a) {
+			shared = append(shared, a)
+		}
+	}
+	return shared
+}
