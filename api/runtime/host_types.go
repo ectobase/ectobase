@@ -21,7 +21,11 @@ type HostSpec struct {
 type HostStatus struct {
 	// Addresses are the host's storage-network addresses, each a plain IP,
 	// never a CIDR, written by its poollet.
-	Addresses  []string
+	Addresses []string
+	// LostAt is when the hostwatch last declared the host Lost. The host
+	// scheduler binds nothing to it until LostAt plus the lost-host
+	// quarantine.
+	LostAt     *metav1.Time
 	Conditions []metav1.Condition
 }
 

@@ -8,6 +8,9 @@
 //     (RecoveryRequested=True/HostLost), which the broker reflects up
 //   - a Lost Host stays Lost when it returns: its instances may have moved.
 //     An operator clears the condition to put it back in service.
+//     Its status.lostAt records when it was declared Lost; the host
+//     scheduler keeps it in quarantine until a while after that, cleared or
+//     not (see hostscheduler.Quarantined).
 //   - deleting a Host is the operator's "this host is gone": every instance
 //     copy bound to it asks for recovery as if it were Lost, then the poollet
 //     finalizers of the copies are released, since their poollet can never
@@ -44,7 +47,8 @@ import (
 )
 
 // FieldManager is the server-side-apply field manager of the hostwatch: it
-// owns a Host's Lost condition and an instance copy's RecoveryRequested.
+// owns a Host's Lost condition and lostAt, and an instance copy's
+// RecoveryRequested.
 const FieldManager = "ectobase-hostwatch"
 
 // DrainFieldManager is the field manager under which the hostwatch carries a
@@ -141,8 +145,10 @@ func (r *Reconciler) hostGone(ctx context.Context, name string) (bool, error) {
 	return false, nil
 }
 
-// setLost applies the Host's Lost condition, guarded by its UID. A Host gone
-// meanwhile is done: its deletion is reconciled on its own.
+// setLost applies the Host's Lost condition, and its lostAt, now, guarded by
+// its UID. lostAt outlives the condition, so the host scheduler keeps the
+// host in quarantine after an operator cleared Lost. A Host gone meanwhile is
+// done: its deletion is reconciled on its own.
 func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease, now time.Time) error {
 	expiry, _ := r.leases.Expiry(lease, now)
 	lost := metav1ac.Condition().
@@ -152,7 +158,7 @@ func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, le
 		WithMessage(fmt.Sprintf("the host's Lease expired at %s, by this clock, and was not renewed within %s", expiry.UTC().Format(time.RFC3339), r.grace())).
 		WithObservedGeneration(host.Generation).
 		WithLastTransitionTime(metav1.Now())
-	obj := runtimeac.Host(host.Name).WithUID(host.UID).WithStatus(runtimeac.HostStatus().WithConditions(lost))
+	obj := runtimeac.Host(host.Name).WithUID(host.UID).WithStatus(runtimeac.HostStatus().WithConditions(lost).WithLostAt(metav1.NewTime(now)))
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
 			return nil

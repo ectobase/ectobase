@@ -306,6 +306,10 @@ func (in *HostStatus) DeepCopyInto(out *HostStatus) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.LostAt != nil {
+		in, out := &in.LostAt, &out.LostAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

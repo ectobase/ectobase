@@ -121,6 +121,11 @@ var _ = Describe("hostwatch", func() {
 		g.Expect(pool.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
 		return meta.FindStatusCondition(h.Status.Conditions, runtimev1alpha1.ConditionLost)
 	}
+	lostAtOf := func(g Gomega, host string) *metav1.Time {
+		h := &runtimev1alpha1.Host{}
+		g.Expect(pool.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
+		return h.Status.LostAt
+	}
 	isLost := func(g Gomega, host string) bool {
 		c := lostOf(g, host)
 		return c != nil && c.Status == metav1.ConditionTrue
@@ -157,12 +162,15 @@ var _ = Describe("hostwatch", func() {
 		newCopy("web.e1", h)
 		newCopy("db.e1", other)
 		renew(h, 10*time.Second, 5)
+		before := metav1.Now().Rfc3339Copy()
 
 		Eventually(func(g Gomega) {
 			c := lostOf(g, h)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonLeaseExpired))
+			g.Expect(lostAtOf(g, h)).NotTo(BeNil(), "when it was declared Lost is recorded")
+			g.Expect(lostAtOf(g, h).Before(&before)).To(BeFalse())
 			r, generation := recoveryOf(g, "web.e1")
 			g.Expect(r).NotTo(BeNil())
 			g.Expect(r.Status).To(Equal(metav1.ConditionTrue))
@@ -180,6 +188,8 @@ var _ = Describe("hostwatch", func() {
 		h := newHost("d")
 		renew(h, 10*time.Second, 5)
 		Eventually(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).Should(Succeed())
+		var lostAt *metav1.Time
+		Eventually(func(g Gomega) { lostAt = lostAtOf(g, h); g.Expect(lostAt).NotTo(BeNil()) }).Should(Succeed())
 
 		renew(h, 0, 40)
 		Consistently(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).WithTimeout(2 * grace).Should(Succeed())
@@ -189,7 +199,10 @@ var _ = Describe("hostwatch", func() {
 			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason("Returned").
 			WithMessage("back in service").WithLastTransitionTime(metav1.Now())))
 		Expect(pool.Status().Apply(ctx, clear, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
-		Consistently(func(g Gomega) { g.Expect(isLost(g, h)).To(BeFalse()) }).WithTimeout(2 * grace).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(isLost(g, h)).To(BeFalse())
+			g.Expect(lostAtOf(g, h)).To(Equal(lostAt), "clearing Lost keeps when it was declared, for the quarantine")
+		}).WithTimeout(2 * grace).Should(Succeed())
 	})
 
 	It("releases the poollet's hold on every copy bound to a deleted Host", func() {

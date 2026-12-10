@@ -6,7 +6,8 @@
 package v1alpha1
 
 import (
-	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
+	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1 "k8s.io/client-go/applyconfigurations/meta/v1"
 )
 
 // HostStatusApplyConfiguration represents a declarative configuration of the HostStatus type for use
@@ -19,8 +20,15 @@ type HostStatusApplyConfiguration struct {
 	// configured storage addresses, or else its global unicast addresses.
 	// A lost host is fenced at them (Fence spec.hostAddresses), so a client
 	// of the shared backends on it that comes back is cut off as a whole.
-	Addresses  []string                         `json:"addresses,omitempty"`
-	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
+	Addresses []string `json:"addresses,omitempty"`
+	// LostAt is when the hostwatch last declared the host Lost, by its clock.
+	// It outlives the Lost condition: the host scheduler binds nothing to the
+	// host until LostAt plus the lost-host quarantine (the broker's
+	// --lost-host-quarantine), even once an operator cleared Lost and the
+	// host is Ready again. A storage backend may still blocklist the lost
+	// host's addresses until then, and fencing does not lift that.
+	LostAt     *v1.Time                             `json:"lostAt,omitempty"`
+	Conditions []metav1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // HostStatusApplyConfiguration constructs a declarative configuration of the HostStatus type for use with
@@ -39,10 +47,18 @@ func (b *HostStatusApplyConfiguration) WithAddresses(values ...string) *HostStat
 	return b
 }
 
+// WithLostAt sets the LostAt field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the LostAt field is set to the value of the last call.
+func (b *HostStatusApplyConfiguration) WithLostAt(value v1.Time) *HostStatusApplyConfiguration {
+	b.LostAt = &value
+	return b
+}
+
 // WithConditions adds the given value to the Conditions field in the declarative configuration
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
 // If called multiple times, values provided by each call will be appended to the Conditions field.
-func (b *HostStatusApplyConfiguration) WithConditions(values ...*v1.ConditionApplyConfiguration) *HostStatusApplyConfiguration {
+func (b *HostStatusApplyConfiguration) WithConditions(values ...*metav1.ConditionApplyConfiguration) *HostStatusApplyConfiguration {
 	for i := range values {
 		if values[i] == nil {
 			panic("nil value passed to WithConditions")

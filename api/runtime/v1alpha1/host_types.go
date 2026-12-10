@@ -28,6 +28,14 @@ type HostStatus struct {
 	// +optional
 	// +listType=atomic
 	Addresses []string `json:"addresses,omitempty"`
+	// LostAt is when the hostwatch last declared the host Lost, by its clock.
+	// It outlives the Lost condition: the host scheduler binds nothing to the
+	// host until LostAt plus the lost-host quarantine (the broker's
+	// --lost-host-quarantine), even once an operator cleared Lost and the
+	// host is Ready again. A storage backend may still blocklist the lost
+	// host's addresses until then, and fencing does not lift that.
+	// +optional
+	LostAt *metav1.Time `json:"lostAt,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type
