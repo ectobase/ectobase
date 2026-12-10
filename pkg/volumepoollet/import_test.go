@@ -90,6 +90,7 @@ var _ = Describe("sourced volumes", func() {
 			Consistently(func() int { return b.calls.count(createVolume) }).WithTimeout(3 * time.Second).Should(Equal(settled))
 		},
 		Entry("too large", eristatus.ReasonSourceTooLarge, storagev1alpha1.ReasonSourceTooLarge),
+		Entry("rejected", eristatus.ReasonSourceInvalid, storagev1alpha1.ReasonSourceRejected),
 		Entry("not pulled", "", storagev1alpha1.ReasonSourcePullFailed),
 	)
 

@@ -149,6 +149,26 @@ func TestFailedImportFailsTheVolume(t *testing.T) {
 	}
 }
 
+// A source the backend rejects as no acceptable disk (SOURCE_INVALID) fails
+// the Volume with SourceRejected, held: unlike the backstop's SourceInvalid,
+// it is not retried.
+func TestRejectedSourceFailsTheVolume(t *testing.T) {
+	h := newHarness(t, sourcedVolume(), standardClass(), pullSecret())
+	h.backend.FailImport(testReference, eristatus.ReasonSourceInvalid, "the disk has a backing file")
+
+	if _, err := h.volumes.Reconcile(t.Context(), volumeKey); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.volumes.Reconcile(t.Context(), volumeKey)
+	if err != nil || res != (ctrl.Result{}) {
+		t.Fatalf("Reconcile = %+v, %v; want no requeue: a rejected source is held", res, err)
+	}
+	phase, reason, message := h.lastVolumeStatus(t)
+	if phase != storagev1alpha1.VolumePhaseFailed || reason != storagev1alpha1.ReasonSourceRejected || message != "the disk has a backing file" {
+		t.Fatalf("status %s, %s %q; want Failed, SourceRejected", phase, reason, message)
+	}
+}
+
 func TestSourceTooLargeAtCreateFailsTheVolume(t *testing.T) {
 	h := newHarness(t, sourcedVolume(), standardClass(), pullSecret())
 	h.backend.SetSourceSize(testReference, 100*gi)
@@ -480,7 +500,7 @@ func failedVolume(reason string) *storagev1alpha1.Volume {
 // backend's size CONFLICT: it stays Failed with its source reason, and says
 // it must be re-created, rather than going back to Provisioning for good.
 func TestGrowingAFailedImportKeepsItFailed(t *testing.T) {
-	for _, reason := range []string{storagev1alpha1.ReasonSourceTooLarge, storagev1alpha1.ReasonSourcePullFailed} {
+	for _, reason := range []string{storagev1alpha1.ReasonSourceTooLarge, storagev1alpha1.ReasonSourceRejected, storagev1alpha1.ReasonSourcePullFailed} {
 		t.Run(reason, func(t *testing.T) {
 			h := newHarness(t, failedVolume(reason), standardClass(), pullSecret())
 			h.backend.FailImport(testReference, "", "the disk is 2 TiB")

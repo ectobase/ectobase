@@ -245,6 +245,8 @@ func TestHeldSourceFailures(t *testing.T) {
 		want       bool
 	}{
 		{"too large, Failed", storagev1alpha1.VolumePhaseFailed, storagev1alpha1.ReasonSourceTooLarge, 2, true},
+		{"rejected, Failed", storagev1alpha1.VolumePhaseFailed, storagev1alpha1.ReasonSourceRejected, 2, true},
+		{"rejected at an earlier generation", storagev1alpha1.VolumePhaseFailed, storagev1alpha1.ReasonSourceRejected, 1, false},
 		{"not pulled, Failed", storagev1alpha1.VolumePhaseFailed, storagev1alpha1.ReasonSourcePullFailed, 2, true},
 		{"not pulled at an earlier generation", storagev1alpha1.VolumePhaseFailed, storagev1alpha1.ReasonSourcePullFailed, 1, false},
 		{"a pull Secret problem, still Pending", storagev1alpha1.VolumePhasePending, storagev1alpha1.ReasonSourcePullFailed, 2, false},

@@ -315,6 +315,9 @@ func (r *volumeReconciler) expand(ctx context.Context, vol *storagev1alpha1.Volu
 //     phase Failed, unless the Volume was Available (see FailedPhase)
 //   - SOURCE_TOO_LARGE: Ready=False/SourceTooLarge, Failed and held, as Invalid
 //
+// SOURCE_INVALID comes as a FAILED volume, not an error: CreatedPhase maps
+// it to Ready=False/SourceRejected, Failed and held.
+//
 // A Volume Failed for its source (see FailedForSource) whose call fails
 // with any other reason, e.g. the backend's size CONFLICT once the Volume
 // was grown, stays Failed with its source reason, held, and says it must be

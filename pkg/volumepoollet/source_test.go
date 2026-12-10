@@ -96,6 +96,8 @@ func TestCreatedPhase(t *testing.T) {
 		{"imported", sourced, info(ready, "", ""), storagev1alpha1.VolumePhaseAvailable, metav1.ConditionTrue, storagev1alpha1.ReasonReady, available().Message},
 		{"too large", sourced, info(failed, eristatus.ReasonSourceTooLarge, "the disk is 2 TiB"), storagev1alpha1.VolumePhaseFailed, metav1.ConditionFalse,
 			storagev1alpha1.ReasonSourceTooLarge, "the disk is 2 TiB"},
+		{"rejected", sourced, info(failed, eristatus.ReasonSourceInvalid, "the disk has a backing file"), storagev1alpha1.VolumePhaseFailed, metav1.ConditionFalse,
+			storagev1alpha1.ReasonSourceRejected, "the disk has a backing file"},
 		{"not pulled", sourced, info(failed, "", "manifest unknown"), storagev1alpha1.VolumePhaseFailed, metav1.ConditionFalse,
 			storagev1alpha1.ReasonSourcePullFailed, "manifest unknown"},
 		{"failed without a message", sourced, info(failed, "", ""), storagev1alpha1.VolumePhaseFailed, metav1.ConditionFalse,

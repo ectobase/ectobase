@@ -36,8 +36,14 @@ const (
 	// ReasonSourceTooLarge: the source's disk is larger than the Volume. The
 	// Volume is Failed; delete it and create it again with a larger size.
 	ReasonSourceTooLarge = "SourceTooLarge"
-	// ReasonSourceInvalid: the Volume's pool does not import its source.
+	// ReasonSourceInvalid: the Volume's pool does not import its source's
+	// kind. The phase is kept, and the volumepoollet tries again.
 	ReasonSourceInvalid = "SourceInvalid"
+	// ReasonSourceRejected: the backend pulled the source and rejected it as
+	// no acceptable disk: malformed, unsafe (e.g. it references files
+	// outside itself), or inconsistent with its annotations. The Volume is
+	// Failed; delete it and create it again from another source.
+	ReasonSourceRejected = "SourceRejected"
 	// ReasonSourcePullFailed: the source could not be pulled. With phase
 	// Failed, the backend gave up on the import; otherwise the pull Secret
 	// does not give the credentials, and the volumepoollet tries again.

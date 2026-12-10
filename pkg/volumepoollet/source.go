@@ -113,12 +113,21 @@ func CreatedPhase(vol *storagev1alpha1.Volume, info *volumeruntimev1alpha1.Volum
 }
 
 // FailedReason is the Ready reason of a Volume its backend reports FAILED:
-// SourceTooLarge when the backend says so, SourcePullFailed for any other
-// failed import, and Invalid for a Volume without a source.
+// SourceTooLarge or SourceRejected when the backend says so
+// (SOURCE_TOO_LARGE, SOURCE_INVALID), SourcePullFailed for any other failed
+// import, and Invalid for a Volume without a source.
+//
+// Decision: SOURCE_INVALID is SourceRejected, not SourceInvalid. SourceInvalid
+// is the backstop's: the pool does not import the source's kind, the phase is
+// kept and it is retried. SourceRejected is final: the backend read the
+// source and refused it, so the Volume is Failed and held, as for the other
+// source failures.
 func FailedReason(vol *storagev1alpha1.Volume, info *volumeruntimev1alpha1.VolumeInfo) string {
 	switch {
 	case info.GetReason() == eristatus.ReasonSourceTooLarge:
 		return storagev1alpha1.ReasonSourceTooLarge
+	case info.GetReason() == eristatus.ReasonSourceInvalid:
+		return storagev1alpha1.ReasonSourceRejected
 	case vol.Spec.Source != nil:
 		return storagev1alpha1.ReasonSourcePullFailed
 	default:
@@ -127,10 +136,10 @@ func FailedReason(vol *storagev1alpha1.Volume, info *volumeruntimev1alpha1.Volum
 }
 
 // FailedForSource reports whether vol is Failed for its source: Ready's
-// reason is SourceTooLarge or SourcePullFailed, at any generation. The
-// backend's FAILED is final, so such a Volume never goes back to
-// Provisioning: a pass after its spec changed (e.g. it was grown) keeps it
-// Failed unless the backend answers otherwise.
+// reason is SourceTooLarge, SourceRejected or SourcePullFailed, at any
+// generation. The backend's FAILED is final, so such a Volume never goes
+// back to Provisioning: a pass after its spec changed (e.g. it was grown)
+// keeps it Failed unless the backend answers otherwise.
 func FailedForSource(vol *storagev1alpha1.Volume) bool {
 	c := meta.FindStatusCondition(vol.Status.Conditions, storagev1alpha1.ConditionReady)
 	return vol.Status.Phase == storagev1alpha1.VolumePhaseFailed && c != nil && sourceReason(c.Reason)
@@ -139,7 +148,12 @@ func FailedForSource(vol *storagev1alpha1.Volume) bool {
 // sourceReason reports whether reason is one a Volume is Failed with for
 // its source.
 func sourceReason(reason string) bool {
-	return reason == storagev1alpha1.ReasonSourceTooLarge || reason == storagev1alpha1.ReasonSourcePullFailed
+	switch reason {
+	case storagev1alpha1.ReasonSourceTooLarge, storagev1alpha1.ReasonSourceRejected, storagev1alpha1.ReasonSourcePullFailed:
+		return true
+	default:
+		return false
+	}
 }
 
 // MustBeRecreated is Ready's message on a Volume Failed for its source
