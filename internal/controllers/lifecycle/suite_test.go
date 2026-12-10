@@ -10,6 +10,7 @@ package lifecycle_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -64,6 +65,13 @@ var (
 	provider  *fakes.Provider
 	// ns is the current spec's namespace.
 	ns *corev1.Namespace
+	// hostAddress is host-1's storage-network address in the current spec,
+	// as the broker reflects it. Each spec has its own: SharedHostAddresses
+	// compares a lost host's addresses with every instance's cluster-wide,
+	// and envtest never deletes the instances earlier specs left on host-1.
+	hostAddress string
+	// specs counts the specs begun, to give each its own hostAddress.
+	specs int
 )
 
 func TestLifecycle(t *testing.T) {
@@ -136,6 +144,8 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-"}}
 	Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+	specs++
+	hostAddress = fmt.Sprintf("10.1.%d.%d", specs/250, specs%250+1)
 })
 
 func key(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
@@ -180,19 +190,12 @@ func asBroker(name string, status *runtimeac.MachineInstanceStatusApplyConfigura
 	Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
 }
 
-// hostAddress is host-1's storage-network address, as the broker reflects it.
-const hostAddress = "10.0.0.1"
-
 // requestRecovery puts RecoveryRequested=True/HostLost on the central
-// instance name, as the broker reflects the hostwatch's request, with the
-// lost host-1's address hostAddress.
+// instance name, as the broker reflects the hostwatch's request: bound to
+// the lost host-1, with its address hostAddress, as a reflected address
+// always comes with the host that reports it.
 func requestRecovery(name string) {
-	inst := &runtimev1alpha1.MachineInstance{}
-	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
-	asBroker(name, runtimeac.MachineInstanceStatus().WithHostAddresses(hostAddress).WithConditions(metav1ac.Condition().
-		WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
-		WithReason(runtimev1alpha1.ReasonHostLost).WithMessage("host host-1 is lost").
-		WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())))
+	requestRecoveryOn(name, "host-1", hostAddress)
 }
 
 // requestRecoveryOn is requestRecovery of the central instance name on host,

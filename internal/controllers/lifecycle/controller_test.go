@@ -150,7 +150,7 @@ var _ = Describe("lifecycle controller", func() {
 			Expect(k8sClient.Apply(ctx, placement, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
 		}
 		place("web.e1")
-		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHostAddresses(hostAddress))
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost("host-1").WithHostAddresses(hostAddress))
 
 		By("declaring the pool Lost a second after epoch 1 was created, and later than that")
 		lostAt := metav1.NewTime(e1.CreationTimestamp.Add(time.Second))
