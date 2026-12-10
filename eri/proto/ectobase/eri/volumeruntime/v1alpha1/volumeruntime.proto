@@ -164,7 +164,7 @@ message FenceRequest {
   // up_to_epoch is a volume epoch (ERI spec §7.2).
   int64 up_to_epoch = 2;
   string reason = 3;
-  // host_addresses are the storage-network addresses (plain IPs or CIDRs)
+  // host_addresses are the storage-network addresses (plain IPs, never CIDRs)
   // of a host that is lost as a whole. The backend cuts off every client at
   // these addresses, not only the fenced holders, for at least as long as
   // stale credentials can stay valid. Empty for fences of a live host

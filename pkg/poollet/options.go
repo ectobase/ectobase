@@ -71,11 +71,12 @@ type Options struct {
 	// disables them.
 	MetricsBindAddress string
 	// StorageAddresses are the host's storage-network (underlay) addresses,
-	// each a plain IP or a CIDR in canonical form, which the Host reports in
-	// status.addresses. A lost host is fenced at them: a backend cuts off
-	// every client there. Empty: the poollet reports the host's global
-	// unicast addresses, detected every beat, which on a multi-homed host
-	// include its other networks'; configure them in production.
+	// each a plain global unicast IP in canonical form, never a CIDR, which
+	// the Host reports in status.addresses. A lost host is fenced at them: a
+	// backend cuts off every client there. Empty: the poollet reports the
+	// host's global unicast addresses, detected every beat, which on a
+	// multi-homed host include its other networks'; configure them in
+	// production.
 	StorageAddresses []string
 }
 

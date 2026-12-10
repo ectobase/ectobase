@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/netip"
 	"slices"
-	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -75,17 +74,17 @@ func globalUnicastAddresses(addrs []net.Addr) []string {
 }
 
 // validateStorageAddresses checks configured storage addresses as the API
-// checks Host status.addresses: each a plain IP or a CIDR, in canonical form,
-// and none twice.
+// checks Host status.addresses: each a plain global unicast IP in canonical
+// form, never a CIDR, and none twice.
 func validateStorageAddresses(addrs []string) error {
 	var errs field.ErrorList
 	seen := map[string]bool{}
 	for i, a := range addrs {
 		p := field.NewPath("StorageAddresses").Index(i)
-		if strings.Contains(a, "/") {
-			errs = append(errs, validation.IsValidCIDR(p, a)...)
-		} else {
-			errs = append(errs, validation.IsValidIP(p, a)...)
+		if ipErrs := validation.IsValidIP(p, a); len(ipErrs) > 0 {
+			errs = append(errs, ipErrs...)
+		} else if !netip.MustParseAddr(a).IsGlobalUnicast() {
+			errs = append(errs, field.Invalid(p, a, "must be a global unicast address: no loopback, link-local, multicast or unspecified address"))
 		}
 		if seen[a] {
 			errs = append(errs, field.Duplicate(p, a))

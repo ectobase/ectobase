@@ -74,10 +74,53 @@ func TestValidateHost(t *testing.T) {
 			wantErr: "spec.resources[nvidia.com/gpu]: Unsupported value",
 		},
 		{
-			name: "addresses that are IPs and CIDRs",
-			mutate: func(h *Host) {
-				h.Status.Addresses = []string{"10.0.0.1", "fd00::1", "192.168.10.0/24", "fd00:10::/64"}
-			},
+			name:   "addresses that are plain IPs",
+			mutate: func(h *Host) { h.Status.Addresses = []string{"10.0.0.1", "fd00::1", "192.0.2.7", "2001:db8::7"} },
+		},
+		{
+			name:    "an address that is a CIDR",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{"10.0.0.1", "192.168.10.0/24"} },
+			wantErr: "status.addresses[1]: Invalid value",
+		},
+		{
+			name:    "an address that is a single-address CIDR",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{"10.0.0.1/32"} },
+			wantErr: "status.addresses[0]: Invalid value",
+		},
+		{
+			name:    "an address that is all of IPv6",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{"::/0"} },
+			wantErr: "status.addresses[0]: Invalid value",
+		},
+		{
+			name:    "an address not in canonical form",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{"fd00:0:0::1"} },
+			wantErr: "status.addresses[0]: Invalid value",
+		},
+		{
+			name:    "an IPv4-mapped address",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{"::ffff:10.0.0.1"} },
+			wantErr: "status.addresses[0]: Invalid value",
+		},
+		{
+			name:    "the unspecified address",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{"0.0.0.0"} },
+			wantErr: "status.addresses[0]: Invalid value",
+		},
+		{
+			name:    "a loopback address",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{"::1"} },
+			wantErr: "status.addresses[0]: Invalid value",
+		},
+		{
+			name:    "a link-local address",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{"169.254.10.1"} },
+			wantErr: "status.addresses[0]: Invalid value",
+		},
+		{
+			name:    "a multicast address",
+			mutate:  func(h *Host) { h.Status.Addresses = []string{"ff02::1"} },
+			wantErr: "status.addresses[0]: Invalid value",
 		},
 		{
 			name:    "an address that is a host name",
@@ -92,11 +135,6 @@ func TestValidateHost(t *testing.T) {
 		{
 			name:    "an address with a port",
 			mutate:  func(h *Host) { h.Status.Addresses = []string{"10.0.0.1:6789"} },
-			wantErr: "status.addresses[0]: Invalid value",
-		},
-		{
-			name:    "a CIDR with a bad prefix",
-			mutate:  func(h *Host) { h.Status.Addresses = []string{"10.0.0.0/33"} },
 			wantErr: "status.addresses[0]: Invalid value",
 		},
 		{
@@ -224,11 +262,16 @@ func TestValidateMachineInstance(t *testing.T) {
 				i.Status.HostCapabilities = []string{HostCapabilityLiveMigration}
 				i.Status.HostMigrationGroup = "rack-a"
 				i.Status.HostDraining = true
-				i.Status.HostAddresses = []string{"10.0.0.1", "fd00:10::/64"}
+				i.Status.HostAddresses = []string{"10.0.0.1", "fd00:10::1"}
 			},
 		},
 		{
-			name:    "a host address that is no IP or CIDR",
+			name:    "a host address that is a CIDR",
+			mutate:  func(i *MachineInstance) { i.Status.HostAddresses = []string{"10.0.0.0/9"} },
+			wantErr: "status.hostAddresses[0]: Invalid value",
+		},
+		{
+			name:    "a host address that is no IP",
 			mutate:  func(i *MachineInstance) { i.Status.HostAddresses = []string{"storage-1"} },
 			wantErr: "status.hostAddresses[0]: Invalid value",
 		},

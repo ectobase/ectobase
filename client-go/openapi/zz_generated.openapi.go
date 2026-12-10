@@ -1580,7 +1580,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "HostAddresses are the storage-network addresses (plain IPs or CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set only when reason is HostLost or PoolLost: the host is lost as a whole, and every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. They are never set for Manual or Migration: those fence an epoch while its host is alive, and fencing its addresses would cut off healthy workloads on it.",
+							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set only when reason is HostLost or PoolLost: the host is lost as a whole, and every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. They are never set for Manual or Migration: those fence an epoch while its host is alive, and fencing its addresses would cut off healthy workloads on it.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1840,7 +1840,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Addresses are the host's storage-network (underlay) addresses, each a plain IP or a CIDR, written by its poollet on every heartbeat: its configured storage addresses, or else its global unicast addresses. A lost host is fenced at them (Fence spec.hostAddresses), so a client of the shared backends on it that comes back is cut off as a whole.",
+							Description: "Addresses are the host's storage-network (underlay) addresses, each a plain IP, never a CIDR, written by its poollet on every heartbeat: its configured storage addresses, or else its global unicast addresses. A lost host is fenced at them (Fence spec.hostAddresses), so a client of the shared backends on it that comes back is cut off as a whole.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

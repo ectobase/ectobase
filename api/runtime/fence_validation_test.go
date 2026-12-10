@@ -164,7 +164,7 @@ func TestValidateFence(t *testing.T) {
 		},
 		{
 			name:   "a lost host's addresses",
-			mutate: func(f *Fence) { f.Spec.HostAddresses = []string{"10.0.0.1", "fd00:10::/64"} },
+			mutate: func(f *Fence) { f.Spec.HostAddresses = []string{"10.0.0.1", "fd00:10::1"} },
 		},
 		{
 			name: "a lost pool's host addresses",
@@ -187,7 +187,12 @@ func TestValidateFence(t *testing.T) {
 			wantErr: "spec.hostAddresses: Forbidden",
 		},
 		{
-			name:    "a host address that is no IP or CIDR",
+			name:    "a host address that is a CIDR",
+			mutate:  func(f *Fence) { f.Spec.HostAddresses = []string{"10.0.0.1", "10.0.0.0/9"} },
+			wantErr: "spec.hostAddresses[1]: Invalid value",
+		},
+		{
+			name:    "a host address that is no IP",
 			mutate:  func(f *Fence) { f.Spec.HostAddresses = []string{"10.0.0.1", "storage-1"} },
 			wantErr: "spec.hostAddresses[1]: Invalid value",
 		},

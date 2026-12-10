@@ -55,7 +55,7 @@ type FenceSpec struct {
 	// +optional
 	// +listType=set
 	Enforcers []string `json:"enforcers,omitempty"`
-	// HostAddresses are the storage-network addresses (plain IPs or CIDRs)
+	// HostAddresses are the storage-network addresses (plain IPs, never CIDRs)
 	// of the host the epoch ran on, copied from its central instance's
 	// status.hostAddresses. They are set only when reason is HostLost or
 	// PoolLost: the host is lost as a whole, and every enforcer passes them

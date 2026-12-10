@@ -147,12 +147,12 @@ var _ = Describe("host facts reflection", func() {
 		}).Should(Succeed())
 
 		By("reporting the Host's storage addresses, as its poollet does")
-		addresses := runtimeac.Host(host.Name).WithStatus(runtimeac.HostStatus().WithAddresses("10.0.0.1", "fd00:10::/64"))
+		addresses := runtimeac.Host(host.Name).WithStatus(runtimeac.HostStatus().WithAddresses("10.0.0.1", "fd00:10::1"))
 		Expect(pool.Status().Apply(ctx, addresses, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(central.Get(ctx, key, inst)).To(Succeed())
-			g.Expect(inst.Status.HostAddresses).To(Equal([]string{"10.0.0.1", "fd00:10::/64"}))
+			g.Expect(inst.Status.HostAddresses).To(Equal([]string{"10.0.0.1", "fd00:10::1"}))
 		}).Should(Succeed())
 
 		By("deleting the Host: a lost host must stay fenceable, so its addresses stay")
@@ -165,7 +165,7 @@ var _ = Describe("host facts reflection", func() {
 		Consistently(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(central.Get(ctx, key, inst)).To(Succeed())
-			g.Expect(inst.Status.HostAddresses).To(Equal([]string{"10.0.0.1", "fd00:10::/64"}))
+			g.Expect(inst.Status.HostAddresses).To(Equal([]string{"10.0.0.1", "fd00:10::1"}))
 			g.Expect(inst.Status.HostMigrationGroup).To(Equal("g2"))
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})

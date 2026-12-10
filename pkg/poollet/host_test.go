@@ -60,12 +60,12 @@ var _ = Describe("host registration", func() {
 
 	It("reports its configured storage addresses on its Host, beside Ready, and follows a change", func() {
 		h := newFakeHost()
-		stop := h.start(func(o *poollet.Options) { o.StorageAddresses = []string{"10.0.0.1", "fd00:10::/64"} })
+		stop := h.start(func(o *poollet.Options) { o.StorageAddresses = []string{"10.0.0.1", "fd00:10::1"} })
 
 		Eventually(func(g Gomega) {
 			host := &runtimev1alpha1.Host{}
 			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
-			g.Expect(host.Status.Addresses).To(Equal([]string{"10.0.0.1", "fd00:10::/64"}))
+			g.Expect(host.Status.Addresses).To(Equal([]string{"10.0.0.1", "fd00:10::1"}))
 			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
 		}).Should(Succeed())
 

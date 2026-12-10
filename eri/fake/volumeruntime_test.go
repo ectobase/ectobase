@@ -353,7 +353,7 @@ func TestVolumeRuntimeRecordsFencedHostAddresses(t *testing.T) {
 		t.Fatalf("FencedHostAddresses after a Fence without addresses = %v, want none", got)
 	}
 	if _, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{
-		VolumeId: "vol", UpToEpoch: 2, Reason: "HostLost", HostAddresses: []string{"10.0.0.2", "fd00:10::/64"},
+		VolumeId: "vol", UpToEpoch: 2, Reason: "HostLost", HostAddresses: []string{"10.0.0.2", "fd00:10::1"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func TestVolumeRuntimeRecordsFencedHostAddresses(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := f.FencedHostAddresses("vol"), []string{"10.0.0.1", "10.0.0.2", "fd00:10::/64"}; !slices.Equal(got, want) {
+	if got, want := f.FencedHostAddresses("vol"), []string{"10.0.0.1", "10.0.0.2", "fd00:10::1"}; !slices.Equal(got, want) {
 		t.Fatalf("FencedHostAddresses = %v, want %v", got, want)
 	}
 	if got := f.FencedHostAddresses("other"); len(got) != 0 {

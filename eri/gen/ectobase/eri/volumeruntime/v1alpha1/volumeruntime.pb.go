@@ -788,7 +788,7 @@ type FenceRequest struct {
 	// up_to_epoch is a volume epoch (ERI spec §7.2).
 	UpToEpoch int64  `protobuf:"varint,2,opt,name=up_to_epoch,json=upToEpoch,proto3" json:"up_to_epoch,omitempty"`
 	Reason    string `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
-	// host_addresses are the storage-network addresses (plain IPs or CIDRs)
+	// host_addresses are the storage-network addresses (plain IPs, never CIDRs)
 	// of a host that is lost as a whole. The backend cuts off every client at
 	// these addresses, not only the fenced holders, for at least as long as
 	// stale credentials can stay valid. Empty for fences of a live host

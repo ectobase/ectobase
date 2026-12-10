@@ -42,11 +42,11 @@ func TestGlobalUnicastAddresses(t *testing.T) {
 }
 
 func TestHeartbeatReportsTheConfiguredStorageAddresses(t *testing.T) {
-	h := &heartbeat{opts: Options{StorageAddresses: []string{"10.0.0.1", "fd00::/64"}}, detect: func() ([]net.Addr, error) {
+	h := &heartbeat{opts: Options{StorageAddresses: []string{"10.0.0.1", "fd00::1"}}, detect: func() ([]net.Addr, error) {
 		t.Fatal("configured addresses are not auto-detected")
 		return nil, nil
 	}}
-	if got, err := h.storageAddresses(); err != nil || !slices.Equal(got, []string{"10.0.0.1", "fd00::/64"}) {
+	if got, err := h.storageAddresses(); err != nil || !slices.Equal(got, []string{"10.0.0.1", "fd00::1"}) {
 		t.Fatalf("storageAddresses = %v, want the configured ones", got)
 	}
 }

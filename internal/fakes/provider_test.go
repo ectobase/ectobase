@@ -386,7 +386,7 @@ func TestFenceRecordsTheHostAddresses(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1", UID: types.UID("f-uid")},
 		Spec: runtimev1alpha1.FenceSpec{
 			Reason: runtimev1alpha1.FenceReasonHostLost, Enforcers: []string{"evpn"},
-			HostAddresses: []string{"10.0.0.1", "fd00:10::/64"},
+			HostAddresses: []string{"10.0.0.1", "fd00:10::1"},
 		},
 	}
 	live := &runtimev1alpha1.Fence{

@@ -5,7 +5,7 @@ package runtime
 
 import (
 	"context"
-	"strings"
+	"net/netip"
 
 	corev1 "k8s.io/api/core/v1"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
@@ -37,7 +37,7 @@ func (o *Host) ValidateUpdate(_ context.Context, _ kruntime.Object) field.ErrorL
 
 // validateHost requires positive cpu and memory, and nothing else, in
 // spec.resources: the host scheduler fits instances by exactly those two. Its
-// status.addresses must be plain IPs or CIDRs (see validateHostAddresses).
+// status.addresses must be plain IPs (see validateHostAddresses).
 func validateHost(h *Host) field.ErrorList {
 	var errs field.ErrorList
 	p := field.NewPath("spec", "resources")
@@ -60,17 +60,19 @@ func validateHost(h *Host) field.ErrorList {
 }
 
 // validateHostAddresses checks a host's storage-network addresses: each a
-// plain IP or a CIDR, in canonical form, and none twice. Canonical forms make
-// a duplicate a repeated string.
+// plain global unicast IP in canonical form, and none twice. A host's storage
+// identity is its addresses, never a range: a CIDR is rejected, so a lost
+// host's Fence can never cut off a network. Canonical forms make a duplicate
+// a repeated string.
 func validateHostAddresses(addrs []string, p *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	seen := make(map[string]bool, len(addrs))
 	for i, a := range addrs {
 		ip := p.Index(i)
-		if strings.Contains(a, "/") {
-			errs = append(errs, validation.IsValidCIDR(ip, a)...)
-		} else {
-			errs = append(errs, validation.IsValidIP(ip, a)...)
+		if ipErrs := validation.IsValidIP(ip, a); len(ipErrs) > 0 {
+			errs = append(errs, ipErrs...)
+		} else if !netip.MustParseAddr(a).IsGlobalUnicast() {
+			errs = append(errs, field.Invalid(ip, a, "must be a global unicast address: no loopback, link-local, multicast or unspecified address"))
 		}
 		if seen[a] {
 			errs = append(errs, field.Duplicate(ip, a))

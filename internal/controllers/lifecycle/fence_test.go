@@ -231,7 +231,7 @@ func TestFenceForFencesAVolumeInEveryPoolThatHoldsAPublication(t *testing.T) {
 // or Migration Fence never does, whatever it is given: its host is alive,
 // and fencing the host's addresses would cut off healthy workloads on it.
 func TestFenceForFencesHostAddressesOnlyForALostHost(t *testing.T) {
-	addrs := []string{"10.0.0.1", "fd00:10::/64"}
+	addrs := []string{"10.0.0.1", "fd00:10::1"}
 	for _, tt := range []struct {
 		reason runtimev1alpha1.FenceReason
 		want   []string

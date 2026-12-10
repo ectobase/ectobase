@@ -22,7 +22,7 @@ func TestParseFlags(t *testing.T) {
 		"--lease-duration=20s",
 		"--call-timeout=5s",
 		"--storage-address=10.0.0.1",
-		"--storage-address=fd00:10::/64",
+		"--storage-address=fd00:10::1",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +43,7 @@ func TestParseFlags(t *testing.T) {
 	if o.CallTimeout != 5*time.Second {
 		t.Errorf("call timeout %v", o.CallTimeout)
 	}
-	if !slices.Equal(o.StorageAddresses, []string{"10.0.0.1", "fd00:10::/64"}) {
+	if !slices.Equal(o.StorageAddresses, []string{"10.0.0.1", "fd00:10::1"}) {
 		t.Errorf("storage addresses %v, want each --storage-address", o.StorageAddresses)
 	}
 	if o.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace {

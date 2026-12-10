@@ -109,7 +109,7 @@ var _ = Describe("fence enforcement", func() {
 				Reason:        runtimev1alpha1.FenceReasonHostLost,
 				Volumes:       []runtimev1alpha1.FenceVolume{{VolumeUID: vol.UID, UpToEpoch: 2, Pool: b.pool}},
 				Enforcers:     []string{mine},
-				HostAddresses: []string{"10.0.0.1", "fd00:10::/64"},
+				HostAddresses: []string{"10.0.0.1", "fd00:10::1"},
 			},
 		}
 		Expect(central.Create(ctx, f)).To(Succeed())
@@ -119,7 +119,7 @@ var _ = Describe("fence enforcement", func() {
 			g.Expect(e).NotTo(BeNil())
 			g.Expect(e.Phase).To(Equal(runtimev1alpha1.FenceEnforcerEnforced))
 		}).Should(Succeed())
-		Expect(b.volumes.FencedHostAddresses(string(vol.UID))).To(Equal([]string{"10.0.0.1", "fd00:10::/64"}))
+		Expect(b.volumes.FencedHostAddresses(string(vol.UID))).To(Equal([]string{"10.0.0.1", "fd00:10::1"}))
 	})
 
 	It("lets two volumepoollets enforce one Fence side by side, each reporting its own entry under its own field manager", func() {
