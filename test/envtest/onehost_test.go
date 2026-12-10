@@ -62,7 +62,7 @@ var _ = Describe("an offline migration in a one-host pool", func() {
 		}).WithTimeout(recoveryTimeout).Should(Succeed())
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).To(Equal(only.name), "back on the only host, once the source left it")
-		expectFenced(ns.Name, "lone.e1", runtimev1alpha1.FenceReasonMigration, "evpn")
+		expectFenced(ns.Name, "lone.e1", runtimev1alpha1.FenceReasonMigration, nil, "evpn")
 
 		releaseMachine(m, 2, only.client, []*fakeHost{only})
 	})

@@ -49,7 +49,7 @@ func expectOfflineAt(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, fr
 		g.Expect(c.Message).To(HavePrefix("offline"))
 		g.Expect(st.LastAttemptEpoch).To(Equal(epoch))
 	}).Should(Succeed())
-	expectFenced(m.Namespace, fmt.Sprintf("%s.e%d", m.Name, from), runtimev1alpha1.FenceReasonMigration,
+	expectFenced(m.Namespace, fmt.Sprintf("%s.e%d", m.Name, from), runtimev1alpha1.FenceReasonMigration, nil,
 		"evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 	at := fmt.Sprintf("%s.e%d", m.Name, epoch)
 	inst := &runtimev1alpha1.MachineInstance{}

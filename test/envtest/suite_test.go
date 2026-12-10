@@ -15,7 +15,9 @@ package envtest_test
 
 import (
 	"context"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,6 +97,10 @@ type fakeHost struct {
 	volumeNode     *fake.VolumeNode
 	volumeNodeConn grpc.ClientConnInterface
 	stagings       *stagings
+
+	// storageAddresses are the host's storage-network addresses, unique to
+	// it, which its poollet reports on its Host: a lost host is fenced at them.
+	storageAddresses []string
 
 	machineConn, networkConn grpc.ClientConnInterface
 	// client and cfg reach the host's pool cluster.
@@ -254,19 +260,24 @@ func startBroker(cfg *rest.Config, name string) func() {
 	}
 }
 
+// hostSeq numbers the fake hosts, so each gets storage addresses of its own.
+var hostSeq atomic.Int64
+
 // newFakeHost serves a fake host named name of pool, whose pool cluster c
 // at cfg reaches; start runs its poollet.
 func newFakeHost(name, poolName string, c client.Client, cfg *rest.Config) *fakeHost {
+	n := hostSeq.Add(1)
 	machines, network := fake.NewMachineRuntime(), fake.NewNetworkNode()
 	h := &fakeHost{
-		name:        name,
-		pool:        poolName,
-		machineConn: fake.Serve(GinkgoT(), machines.Register),
-		networkConn: fake.Serve(GinkgoT(), network.Register),
-		network:     network,
-		rt:          machines,
-		client:      c,
-		cfg:         cfg,
+		name:             name,
+		storageAddresses: []string{fmt.Sprintf("10.0.%d.%d", n/250, n%250+1), fmt.Sprintf("fd00:10::%x", n)},
+		pool:             poolName,
+		machineConn:      fake.Serve(GinkgoT(), machines.Register),
+		networkConn:      fake.Serve(GinkgoT(), network.Register),
+		network:          network,
+		rt:               machines,
+		client:           c,
+		cfg:              cfg,
 	}
 	h.machines = machinev1alpha1.NewMachineRuntimeClient(h.machineConn)
 	return h
@@ -281,12 +292,13 @@ func (h *fakeHost) start() {
 			corev1.ResourceCPU:    resource.MustParse("2"),
 			corev1.ResourceMemory: resource.MustParse("2Gi"),
 		},
-		Config:         h.cfg,
-		MachineRuntime: h.machineConn,
-		NetworkNode:    h.networkConn,
-		VolumeNode:     h.volumeNodeConn,
-		ResyncInterval: time.Second,
-		LeaseDuration:  hostLease,
+		Config:           h.cfg,
+		MachineRuntime:   h.machineConn,
+		NetworkNode:      h.networkConn,
+		VolumeNode:       h.volumeNodeConn,
+		StorageAddresses: h.storageAddresses,
+		ResyncInterval:   time.Second,
+		LeaseDuration:    hostLease,
 	})
 	Expect(err).NotTo(HaveOccurred())
 	pctx, cancel := context.WithCancel(context.Background())

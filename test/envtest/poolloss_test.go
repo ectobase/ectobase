@@ -110,7 +110,7 @@ var _ = Describe("pool loss", func() {
 
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).To(Equal(hostB.name))
-		expectFenced(ns.Name, "far.e1", runtimev1alpha1.FenceReasonPoolLost, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		expectFenced(ns.Name, "far.e1", runtimev1alpha1.FenceReasonPoolLost, zombieHost.storageAddresses, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(central.Get(ctx, key("far.e2"), inst)).To(Succeed())
 		Expect(inst.Spec.PoolRef.Name).To(Equal(otherPool))

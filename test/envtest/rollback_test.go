@@ -233,7 +233,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 		waitReason(m, computev1alpha1.ReasonRolledBack, "cancelled")
 		m = waitRunning(m, 3)
 		Expect(m.Status.Host).To(Equal(target.name))
-		expectFenced(ns.Name, "rec.e1", runtimev1alpha1.FenceReasonHostLost, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		expectFenced(ns.Name, "rec.e1", runtimev1alpha1.FenceReasonHostLost, source.storageAddresses, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		Expect(m.Status.Migration.LastAttemptEpoch).To(Equal(int64(2)))
 		Eventually(central.Get).WithArguments(ctx, key("rec.e2"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 

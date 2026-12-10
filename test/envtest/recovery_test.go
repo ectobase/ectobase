@@ -219,11 +219,18 @@ func deleteVolume(vol *storagev1alpha1.Volume) {
 }
 
 // expectFenced checks that the Fence name is Complete, for reason, every
-// enforcer it names having reported Enforced.
-func expectFenced(namespace, name string, reason runtimev1alpha1.FenceReason, enforcers ...string) {
+// enforcer it names having reported Enforced, and that it fences exactly
+// hostAddresses: a lost host's storage addresses, and none for a Fence of a
+// live host (Manual, Migration).
+func expectFenced(namespace, name string, reason runtimev1alpha1.FenceReason, hostAddresses []string, enforcers ...string) {
 	f := &runtimev1alpha1.Fence{}
 	Expect(central.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, f)).To(Succeed())
 	Expect(f.Spec.Reason).To(Equal(reason))
+	if len(hostAddresses) == 0 {
+		Expect(f.Spec.HostAddresses).To(BeEmpty(), "a Fence of a live host fences none of its addresses")
+	} else {
+		Expect(f.Spec.HostAddresses).To(Equal(hostAddresses), "a lost host is fenced at its storage addresses")
+	}
 	Expect(f.Spec.Enforcers).To(ConsistOf(enforcers))
 	Expect(lifecycle.Complete(f)).To(BeTrue())
 	missing, failed := lifecycle.Unenforced(f)
@@ -261,7 +268,8 @@ var _ = Describe("recovery", func() {
 
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name), "a Lost host gets nothing")
-		expectFenced(ns.Name, "rec.e1", runtimev1alpha1.FenceReasonHostLost, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		expectFenced(ns.Name, "rec.e1", runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(Equal(lostHost.storageAddresses), "the volume backend got the lost host's addresses")
 		second := &runtimev1alpha1.VolumeAttachment{}
 		Expect(central.Get(ctx, key("rec.e2.data"), second)).To(Succeed())
 		Expect(second.Spec.Epoch).To(Equal(first.Spec.Epoch+1), "the next holder takes the Volume's next epoch, above the fence")
@@ -337,7 +345,8 @@ var _ = Describe("recovery", func() {
 		}).Should(Succeed())
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
-		expectFenced(ns.Name, "man.e1", runtimev1alpha1.FenceReasonManual, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		expectFenced(ns.Name, "man.e1", runtimev1alpha1.FenceReasonManual, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(BeEmpty(), "a Manual Fence cuts off no address of the host")
 
 		lostHost.returnToService()
 		back = true
