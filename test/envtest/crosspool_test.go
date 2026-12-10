@@ -167,10 +167,14 @@ var _ = Describe("migration across pools and offline", func() {
 		Expect(central.Create(ctx, class)).To(Succeed())
 		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "ofl", "offline-only", vol, goldenOnly), 1)
+		m := waitRunning(liveMachine(ns.Name, "ofl", "offline-only", vol, goldenOnly), 1)
 		releaseAtEnd(m, vol, pool, goldenHosts)
 		violation := migrationHolds(vol, m, goldenHosts)
 
+		By("refusing Live, naming the class")
+		expectLiveBlocked(m, "Live was asked for, but class offline-only does not allow Live")
+
+		By("migrating it offline under Auto")
 		annotateMigrate(m, 1, nil)
 		m = waitMigrated(m, 2)
 		expectOfflineAt(m, vol, 1, 2)
@@ -221,7 +225,7 @@ var _ = Describe("migration across pools and offline", func() {
 	It("goes straight to an offline migration when a grant cannot be held from two hosts", func() {
 		provider.DenyLiveMigration(key("deny.e1.eth0"))
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "deny", "small", vol, goldenOnly), 1)
+		m := waitRunning(liveMachine(ns.Name, "deny", "small", vol, goldenOnly), 1)
 		releaseAtEnd(m, vol, pool, goldenHosts)
 		Eventually(func(g Gomega) {
 			na := &runtimev1alpha1.NetworkAttachment{}
@@ -234,6 +238,10 @@ var _ = Describe("migration across pools and offline", func() {
 		}).Should(Succeed())
 		violation := migrationHolds(vol, m, goldenHosts)
 
+		By("refusing Live, naming the grant")
+		expectLiveBlocked(m, "Live was asked for, but network attachment deny.e1.eth0 cannot be held from two hosts")
+
+		By("migrating it offline under Auto")
 		annotateMigrate(m, 1, nil)
 		m = waitMigrated(m, 2)
 		expectOfflineAt(m, vol, 1, 2)
@@ -246,3 +254,17 @@ var _ = Describe("migration across pools and offline", func() {
 		Expect(violation()).NotTo(HaveOccurred())
 	})
 })
+
+// expectLiveBlocked asks m, at epoch 1, to migrate Live and expects the
+// attempt Blocked with message, and no live target.
+func expectLiveBlocked(m *computev1alpha1.Machine, message string) {
+	annotateMigrate(m, 1, map[string]string{computev1alpha1.AnnotationMigrateMode: "Live"})
+	Eventually(func(g Gomega) {
+		c, st := migrationCondition(g, m)
+		g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonBlocked))
+		g.Expect(c.Message).To(Equal(message))
+		g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+	}).WithTimeout(migrationTimeout).Should(Succeed())
+	Expect(central.Get(context.Background(), client.ObjectKey{Namespace: m.Namespace, Name: m.Name + ".e2"}, &runtimev1alpha1.MachineInstance{})).
+		To(Satisfy(apierrors.IsNotFound), "no live target")
+}
