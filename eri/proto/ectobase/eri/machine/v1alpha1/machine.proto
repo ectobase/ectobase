@@ -25,8 +25,21 @@ service MachineRuntime {
   rpc ListMachines(ListMachinesRequest) returns (ListMachinesResponse);
   rpc UpdatePower(UpdatePowerRequest) returns (UpdatePowerResponse);
   rpc AttachInterface(AttachInterfaceRequest) returns (AttachInterfaceResponse);
+  // DetachInterface unplugs an interface. It is idempotent: an interface
+  // the machine does not have is no error. A running guest releases the
+  // device asynchronously (a hot-unplug completes when the guest ejects
+  // it): until it has, DetachInterface may answer UNAVAILABLE, and the
+  // interface must stay in GetMachine. The caller retries, and must not
+  // release what backs the device (e.g. its NetworkNode attachment) before
+  // an OK (ERI spec §7).
   rpc DetachInterface(DetachInterfaceRequest) returns (DetachInterfaceResponse);
   rpc AttachVolume(AttachVolumeRequest) returns (AttachVolumeResponse);
+  // DetachVolume unplugs a volume. It is idempotent: a volume the machine
+  // does not have is no error. A running guest releases the device
+  // asynchronously (a hot-unplug completes when the guest ejects it):
+  // until it has, DetachVolume may answer UNAVAILABLE, and the volume must
+  // stay in GetMachine. The caller retries, and must not unstage the
+  // volume (VolumeNode) before an OK (ERI spec §7).
   rpc DetachVolume(DetachVolumeRequest) returns (DetachVolumeResponse);
   // PrepareMigration readies a MIGRATION_TARGET machine to receive and returns its endpoint.
   rpc PrepareMigration(PrepareMigrationRequest) returns (PrepareMigrationResponse);
