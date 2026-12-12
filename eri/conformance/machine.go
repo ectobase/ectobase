@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ectobase/ectobase/eri/eristatus"
@@ -46,6 +47,16 @@ type MachineFixture struct {
 	// hot-plug. It is called once per attached volume. Default: a virtio
 	// empty disk of 1 MiB.
 	NewVolume func(t *testing.T, name string) *machinev1alpha1.Volume
+	// GuestReleasesDevices says whether the guests of NewSpec's machines
+	// release a hot-unplugged device (they answer the hypervisor's eject
+	// request). A Detach of a running machine's device may be UNAVAILABLE
+	// until its guest released the device (ERI spec §7), so the suite
+	// retries it for at most Eventually. True: it must then succeed. False
+	// (e.g. machines that run their firmware alone and never eject): it may
+	// also stay UNAVAILABLE for the whole wait. Any other error fails the
+	// row either way, and a Detach of a machine that is not running must
+	// succeed. Default: false.
+	GuestReleasesDevices bool
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
 	// Eventually bounds how long a host may take to reach an observed state,
@@ -196,6 +207,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		old := s.createReq(t, unique("m"), mid, 1, active)
 		_, err := s.create(t, c, old)
 		expectOK(t, err, "CreateMachine at epoch 1")
+		s.eventuallyMachine(t, c, old, "the machine at epoch 1", running)
 		iface, vol := s.newInterface(t, "eth1"), s.newVolume(t, "data")
 		for range 2 {
 			_, err = c.AttachInterface(t.Context(), &machinev1alpha1.AttachInterfaceRequest{Ref: old.GetRef(), Interface: iface})
@@ -203,14 +215,35 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 			_, err = c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: old.GetRef(), Volume: vol})
 			expectOK(t, err, "AttachVolume (idempotent)")
 		}
-		for range 2 {
-			_, err = c.DetachInterface(t.Context(), &machinev1alpha1.DetachInterfaceRequest{Ref: old.GetRef(), Name: iface.GetName()})
-			expectOK(t, err, "DetachInterface (idempotent)")
-			_, err = c.DetachVolume(t.Context(), &machinev1alpha1.DetachVolumeRequest{Ref: old.GetRef(), Name: vol.GetName()})
-			expectOK(t, err, "DetachVolume (idempotent)")
+		// The guest runs: each Detach completes once it released the
+		// device, or, with a guest that never does, may stay UNAVAILABLE.
+		ifaceDone, volDone := s.detachEventually(t, c, old.GetRef(), iface.GetName(), vol.GetName(), true)
+		// A repeated Detach is idempotent: OK for a device that is gone; for
+		// one the guest has not released, the retryable UNAVAILABLE, or OK
+		// if the guest released it meanwhile.
+		repeated := func(done bool, err error, what string) {
+			t.Helper()
+			if done || err == nil {
+				expectOK(t, err, what)
+			} else if status.Code(err) != codes.Unavailable || eristatus.Reason(err) != "" {
+				t.Fatalf("%s of a device being removed: expected OK or UNAVAILABLE with no ERI reason, got %v", what, err)
+			}
 		}
+		_, err = c.DetachInterface(t.Context(), &machinev1alpha1.DetachInterfaceRequest{Ref: old.GetRef(), Name: iface.GetName()})
+		repeated(ifaceDone, err, "repeated DetachInterface")
+		_, err = c.DetachVolume(t.Context(), &machinev1alpha1.DetachVolumeRequest{Ref: old.GetRef(), Name: vol.GetName()})
+		repeated(volDone, err, "repeated DetachVolume")
+		s.eventuallyMachine(t, c, old, "the machine after its devices' completed Detach", func(m *machinev1alpha1.Machine) error {
+			if (ifaceDone && slices.Contains(interfaceNames(m), iface.GetName())) || (volDone && slices.Contains(volumeNames(m), vol.GetName())) {
+				return fmt.Errorf("observed interfaces %v and volumes %v after DetachInterface %s and DetachVolume %s succeeded", interfaceNames(m), volumeNames(m), iface.GetName(), vol.GetName())
+			}
+			return nil
+		})
+
 		_, err = s.create(t, c, s.createReq(t, unique("m"), mid, 2, active))
 		expectOK(t, err, "CreateMachine at epoch 2")
+		// Strict, with no retry: a device still being removed must not turn
+		// STALE_EPOCH into UNAVAILABLE.
 		_, err = c.AttachInterface(t.Context(), &machinev1alpha1.AttachInterfaceRequest{Ref: old.GetRef(), Interface: iface})
 		expectReason(t, err, eristatus.ReasonStaleEpoch, "AttachInterface of the superseded machine")
 		_, err = c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: old.GetRef(), Volume: vol})
@@ -241,10 +274,9 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		expectOK(t, err, "UpdatePower POWER_OFF")
 		s.eventuallyMachine(t, c, req, "the powered-off machine", stopped)
 
-		_, err = c.DetachInterface(t.Context(), &machinev1alpha1.DetachInterfaceRequest{Ref: req.GetRef(), Name: iface.GetName()})
-		expectOK(t, err, "DetachInterface")
-		_, err = c.DetachVolume(t.Context(), &machinev1alpha1.DetachVolumeRequest{Ref: req.GetRef(), Name: vol.GetName()})
-		expectOK(t, err, "DetachVolume")
+		// The machine is stopped: no guest holds the devices, so each Detach
+		// must complete (after retries while UNAVAILABLE).
+		s.detachEventually(t, c, req.GetRef(), iface.GetName(), vol.GetName(), false)
 		s.eventuallyMachine(t, c, req, "the unplugged devices", func(m *machinev1alpha1.Machine) error {
 			if slices.Contains(interfaceNames(m), iface.GetName()) || slices.Contains(volumeNames(m), vol.GetName()) {
 				return fmt.Errorf("observed interfaces %v and volumes %v still include %s or %s", interfaceNames(m), volumeNames(m), iface.GetName(), vol.GetName())
@@ -509,6 +541,30 @@ func (s *machineSuite) eventuallyMachine(t *testing.T, c machinev1alpha1.Machine
 		}
 		return cond(got.GetMachine())
 	})
+}
+
+// detachEventually detaches iface and vol from the machine ref names and
+// reports whether each detach completed. A Detach may be UNAVAILABLE until
+// the guest released the device (ERI spec §7); it is retried within one
+// bound of Eventually. It must complete when the machine has no running
+// guest (guestRuns false) or its guest releases devices
+// (GuestReleasesDevices); otherwise it may also stay UNAVAILABLE for the
+// whole bound. Any other error fails the row.
+func (s *machineSuite) detachEventually(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, iface, vol string, guestRuns bool) (ifaceDone, volDone bool) {
+	t.Helper()
+	completed, err := awaitDetach(t.Context(), s.tm, !guestRuns || s.f.GuestReleasesDevices,
+		func(ctx context.Context) error {
+			_, err := c.DetachInterface(ctx, &machinev1alpha1.DetachInterfaceRequest{Ref: ref, Name: iface})
+			return err
+		},
+		func(ctx context.Context) error {
+			_, err := c.DetachVolume(ctx, &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: vol})
+			return err
+		})
+	if err != nil {
+		t.Fatalf("DetachInterface %s and DetachVolume %s (retried while UNAVAILABLE): %v", iface, vol, err)
+	}
+	return completed[0], completed[1]
 }
 
 func running(m *machinev1alpha1.Machine) error {

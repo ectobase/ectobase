@@ -96,6 +96,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -349,4 +350,49 @@ func expectNoEcho(t *testing.T, req proto.Message, err error, what string, texts
 func isRedacted(fd protoreflect.FieldDescriptor) bool {
 	opts, ok := fd.Options().(*descriptorpb.FieldOptions)
 	return ok && opts.GetDebugRedact()
+}
+
+// awaitDetach calls each of detaches until it succeeds, retrying those that
+// answer UNAVAILABLE with no ERI reason, all within one bound of
+// tm.eventually. A Detach of a running machine's device completes only once
+// its guest released the device (ERI spec §7: Detach is UNAVAILABLE until
+// then). With mustComplete, the guest is one that releases it, so every
+// Detach must succeed within the bound; without, one may also stay
+// UNAVAILABLE for the whole bound (a guest that never releases it, e.g.
+// firmware alone), and completed reports which succeeded. Any other error,
+// also after an UNAVAILABLE, is returned at once and never retried: an
+// UNAVAILABLE stands for no STALE_EPOCH, FENCED or other reason.
+func awaitDetach(ctx context.Context, tm timing, mustComplete bool, detaches ...func(ctx context.Context) error) (completed []bool, err error) {
+	completed = make([]bool, len(detaches))
+	deadline := time.Now().Add(tm.eventually)
+	for {
+		var last error
+		for i, detach := range detaches {
+			if completed[i] {
+				continue
+			}
+			switch err := detach(ctx); {
+			case err == nil:
+				completed[i] = true
+			case status.Code(err) != codes.Unavailable || eristatus.Reason(err) != "":
+				return completed, err
+			default:
+				last = err
+			}
+		}
+		switch {
+		case last == nil:
+			return completed, nil
+		case time.Now().After(deadline):
+			if mustComplete {
+				return completed, fmt.Errorf("still UNAVAILABLE after %v, although the guest releases devices: %w", tm.eventually, last)
+			}
+			return completed, nil
+		}
+		select {
+		case <-ctx.Done():
+			return completed, fmt.Errorf("%w (last: %w)", ctx.Err(), last)
+		case <-time.After(tm.poll):
+		}
+	}
 }

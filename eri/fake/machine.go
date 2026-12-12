@@ -52,8 +52,10 @@ const (
 // Test knobs shape what it reports. MigrationHook decides how each
 // migration ends: set it before the fake serves, or through
 // SetMigrationHook while it serves. StateDelay makes state progress
-// asynchronously; set it before the fake serves. SetMigrationGroup changes
-// the migration group the host reports, also while it serves.
+// asynchronously, and EjectDelay or NeverEject model how a guest releases
+// a hot-unplugged device; set them before the fake serves.
+// SetMigrationGroup changes the migration group the host reports, also
+// while it serves.
 type MachineRuntime struct {
 	machinev1alpha1.UnimplementedMachineRuntimeServer
 	Identity
@@ -70,6 +72,18 @@ type MachineRuntime struct {
 	// no observed power, a powered machine keeps its old state, and a
 	// migration stays RUNNING. Zero: every transition is immediate.
 	StateDelay time.Duration
+	// EjectDelay, when positive, models a guest that releases a
+	// hot-unplugged device asynchronously, as a real one ejects it: a
+	// Detach of a device of a running machine is UNAVAILABLE until
+	// EjectDelay after the first Detach of it, and the device stays in
+	// GetMachine meanwhile; an Attach of the same name is UNAVAILABLE too.
+	// A machine that is not running has no guest to wait for. Zero: every
+	// Detach completes at once. Set it before the fake serves.
+	EjectDelay time.Duration
+	// NeverEject models a guest that never releases a hot-unplugged device
+	// (firmware only): a Detach of a device of a running machine stays
+	// UNAVAILABLE. Set it before the fake serves.
+	NeverEject bool
 
 	mu       sync.Mutex
 	tracker  *subject.Tracker
@@ -89,6 +103,9 @@ type machineEntry struct {
 	settle          time.Time
 	interfaces      map[string]*machinev1alpha1.Interface
 	volumes         map[string]*machinev1alpha1.Volume
+	// ejecting holds the devices being removed from a running guest, keyed
+	// by ejectKey, with the time of their first Detach.
+	ejecting map[string]time.Time
 
 	migration        *machinev1alpha1.MigrationStatus
 	migrationOutcome MigrationOutcome
@@ -325,6 +342,9 @@ func (f *MachineRuntime) AttachInterface(_ context.Context, req *machinev1alpha1
 	if err != nil {
 		return nil, err
 	}
+	if f.removing(e, ejectKey("interface", name), time.Now()) {
+		return nil, status.Errorf(codes.Unavailable, "interface %s is still being removed; retry", name)
+	}
 	if have, ok := e.interfaces[name]; ok && !proto.Equal(have, req.GetInterface()) {
 		return nil, eristatus.Conflict("machine %s already has a different interface %s", req.GetRef().GetId(), name)
 	}
@@ -338,6 +358,9 @@ func (f *MachineRuntime) DetachInterface(_ context.Context, req *machinev1alpha1
 	e, err := f.use(req.GetRef())
 	if err != nil {
 		return nil, err
+	}
+	if _, ok := e.interfaces[req.GetName()]; ok && !f.ejected(e, ejectKey("interface", req.GetName()), time.Now()) {
+		return nil, status.Errorf(codes.Unavailable, "interface %s is being removed; the guest has not ejected it yet; retry", req.GetName())
 	}
 	delete(e.interfaces, req.GetName())
 	return &machinev1alpha1.DetachInterfaceResponse{}, nil
@@ -354,6 +377,9 @@ func (f *MachineRuntime) AttachVolume(_ context.Context, req *machinev1alpha1.At
 	if err != nil {
 		return nil, err
 	}
+	if f.removing(e, ejectKey("volume", name), time.Now()) {
+		return nil, status.Errorf(codes.Unavailable, "volume %s is still being removed; retry", name)
+	}
 	if have, ok := e.volumes[name]; ok && !proto.Equal(have, req.GetVolume()) {
 		return nil, eristatus.Conflict("machine %s already has a different volume %s", req.GetRef().GetId(), name)
 	}
@@ -368,8 +394,61 @@ func (f *MachineRuntime) DetachVolume(_ context.Context, req *machinev1alpha1.De
 	if err != nil {
 		return nil, err
 	}
+	if _, ok := e.volumes[req.GetName()]; ok && !f.ejected(e, ejectKey("volume", req.GetName()), time.Now()) {
+		return nil, status.Errorf(codes.Unavailable, "volume %s is being removed; the guest has not ejected it yet; retry", req.GetName())
+	}
 	delete(e.volumes, req.GetName())
 	return &machinev1alpha1.DetachVolumeResponse{}, nil
+}
+
+// ejectKey names a device of kind "interface" or "volume" in ejecting.
+func ejectKey(kind, name string) string { return kind + "/" + name }
+
+// guestRuns reports whether e has a running guest, which must release a
+// hot-unplugged device before it is gone.
+func (e *machineEntry) guestRuns(now time.Time) bool {
+	e.refresh(now)
+	return e.mode == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE && e.observed == machinev1alpha1.Power_POWER_ON
+}
+
+// ejected requests the removal of device key from e's guest and reports
+// whether the guest has released it, so that the device is gone. The
+// caller holds f.mu.
+func (f *MachineRuntime) ejected(e *machineEntry, key string, now time.Time) bool {
+	if !e.guestRuns(now) || (f.EjectDelay <= 0 && !f.NeverEject) {
+		delete(e.ejecting, key)
+		return true
+	}
+	since, ok := e.ejecting[key]
+	if !ok {
+		if e.ejecting == nil {
+			e.ejecting = map[string]time.Time{}
+		}
+		since, e.ejecting[key] = now, now
+	}
+	if !f.NeverEject && !now.Before(since.Add(f.EjectDelay)) {
+		delete(e.ejecting, key)
+		return true
+	}
+	return false
+}
+
+// removing reports whether device key of e is still being removed from its
+// guest. A device the guest has released meanwhile is removed now. The
+// caller holds f.mu.
+func (f *MachineRuntime) removing(e *machineEntry, key string, now time.Time) bool {
+	if _, ok := e.ejecting[key]; !ok {
+		return false
+	}
+	if !f.ejected(e, key, now) {
+		return true
+	}
+	if kind, name, _ := strings.Cut(key, "/"); kind == "interface" {
+		delete(e.interfaces, name)
+	} else {
+		delete(e.volumes, name)
+	}
+	return false
 }
 
 // migrationEndpoint is the endpoint PrepareMigration returns for machine id.

@@ -55,6 +55,47 @@ func TestMachineRuntimeConformanceAsync(t *testing.T) {
 	expectClean(t, source, target)
 }
 
+// TestMachineRuntimeConformanceEjectingGuest runs the suite against fakes
+// whose guests release a hot-unplugged device only a while after its
+// Detach, as a real guest ejects it: Detach is UNAVAILABLE meanwhile, and
+// the suite retries it until it succeeds (ERI spec §7).
+func TestMachineRuntimeConformanceEjectingGuest(t *testing.T) {
+	newHost := func() *fake.MachineRuntime {
+		f := fake.NewMachineRuntime()
+		f.EjectDelay = 200 * time.Millisecond
+		return f
+	}
+	source, target := newHost(), newHost()
+	conformance.MachineRuntime(t, conformance.MachineFixture{
+		Source:               dialer(fake.Serve(t, source.Register)),
+		Target:               dialer(fake.Serve(t, target.Register)),
+		GuestReleasesDevices: true,
+		Eventually:           5 * time.Second,
+		PollInterval:         10 * time.Millisecond,
+	})
+	expectClean(t, source, target)
+}
+
+// TestMachineRuntimeConformanceFirmwareOnly runs the suite against fakes
+// whose guests never release a hot-unplugged device, as a machine running
+// its firmware alone: a running machine's Detach stays UNAVAILABLE, which
+// the suite accepts for the whole bounded wait.
+func TestMachineRuntimeConformanceFirmwareOnly(t *testing.T) {
+	newHost := func() *fake.MachineRuntime {
+		f := fake.NewMachineRuntime()
+		f.NeverEject = true
+		return f
+	}
+	source, target := newHost(), newHost()
+	conformance.MachineRuntime(t, conformance.MachineFixture{
+		Source:       dialer(fake.Serve(t, source.Register)),
+		Target:       dialer(fake.Serve(t, target.Register)),
+		Eventually:   500 * time.Millisecond,
+		PollInterval: 10 * time.Millisecond,
+	})
+	expectClean(t, source, target)
+}
+
 func newMachineClient(t *testing.T, f *fake.MachineRuntime) machinev1alpha1.MachineRuntimeClient {
 	if f == nil {
 		f = fake.NewMachineRuntime()
@@ -514,4 +555,75 @@ func TestMachineRuntimeKeepsTerminalMigration(t *testing.T) {
 	if _, err := source.GetMachine(t.Context(), &machinev1alpha1.GetMachineRequest{Id: "src"}); status.Code(err) != codes.NotFound {
 		t.Fatalf("GetMachine after DeleteMachine: got %v, want NotFound", err)
 	}
+}
+
+// TestMachineRuntimeEject pins the fake's guest model: a running machine's
+// guest releases a hot-unplugged device EjectDelay after the first Detach,
+// and Detach is UNAVAILABLE until then; with NeverEject it never does. A
+// stopped machine has no guest to wait for.
+func TestMachineRuntimeEject(t *testing.T) {
+	const delay = 100 * time.Millisecond
+	detach := func(c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef) (iface, vol error) {
+		_, iface = c.DetachInterface(t.Context(), &machinev1alpha1.DetachInterfaceRequest{Ref: ref, Name: "eth1"})
+		_, vol = c.DetachVolume(t.Context(), &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: "data"})
+		return iface, vol
+	}
+	plug := func(t *testing.T, f *fake.MachineRuntime, power machinev1alpha1.Power) (machinev1alpha1.MachineRuntimeClient, *machinev1alpha1.MachineRef) {
+		t.Helper()
+		c := newMachineClient(t, f)
+		req := createMachine("a", "m", 1, active, power)
+		req.Spec.Interfaces = []*machinev1alpha1.Interface{{Name: "eth1"}}
+		req.Spec.Volumes = []*machinev1alpha1.Volume{{Name: "data"}}
+		mustCreate(t, c, req)
+		return c, req.GetRef()
+	}
+
+	t.Run("a guest that ejects", func(t *testing.T) {
+		f := fake.NewMachineRuntime()
+		f.EjectDelay = delay
+		c, ref := plug(t, f, machinev1alpha1.Power_POWER_ON)
+		if iface, vol := detach(c, ref); status.Code(iface) != codes.Unavailable || status.Code(vol) != codes.Unavailable {
+			t.Fatalf("Detach before the eject: %v, %v; want UNAVAILABLE", iface, vol)
+		}
+		if m := getMachine(t, c, "a"); len(m.GetInterfaces()) != 1 || len(m.GetVolumes()) != 1 {
+			t.Fatalf("before the eject GetMachine shows %v and %v, want the devices still there", m.GetInterfaces(), m.GetVolumes())
+		}
+		_, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: &machinev1alpha1.Volume{Name: "data"}})
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("AttachVolume of a volume being removed: %v, want UNAVAILABLE", err)
+		}
+		time.Sleep(2 * delay)
+		if iface, vol := detach(c, ref); iface != nil || vol != nil {
+			t.Fatalf("Detach after the eject: %v, %v; want OK", iface, vol)
+		}
+		if m := getMachine(t, c, "a"); len(m.GetInterfaces()) != 0 || len(m.GetVolumes()) != 0 {
+			t.Fatalf("after the eject GetMachine shows %v and %v, want none", m.GetInterfaces(), m.GetVolumes())
+		}
+	})
+	t.Run("a guest that never ejects", func(t *testing.T) {
+		f := fake.NewMachineRuntime()
+		f.NeverEject = true
+		c, ref := plug(t, f, machinev1alpha1.Power_POWER_ON)
+		for range 2 {
+			if iface, vol := detach(c, ref); status.Code(iface) != codes.Unavailable || status.Code(vol) != codes.Unavailable {
+				t.Fatalf("Detach: %v, %v; want UNAVAILABLE", iface, vol)
+			}
+			time.Sleep(delay)
+		}
+		// A superseded machine's Attach of a device being removed is
+		// STALE_EPOCH, not UNAVAILABLE.
+		mustCreate(t, c, createMachine("b", "m", 2, active, machinev1alpha1.Power_POWER_ON))
+		_, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: &machinev1alpha1.Volume{Name: "data"}})
+		if eristatus.Reason(err) != eristatus.ReasonStaleEpoch {
+			t.Fatalf("AttachVolume of the superseded machine: %v; want STALE_EPOCH", err)
+		}
+	})
+	t.Run("a stopped machine", func(t *testing.T) {
+		f := fake.NewMachineRuntime()
+		f.NeverEject = true
+		c, ref := plug(t, f, machinev1alpha1.Power_POWER_OFF)
+		if iface, vol := detach(c, ref); iface != nil || vol != nil {
+			t.Fatalf("Detach of a stopped machine's devices: %v, %v; want OK", iface, vol)
+		}
+	})
 }

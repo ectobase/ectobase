@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
@@ -144,5 +145,87 @@ func TestPinnedSourceIsConsistent(t *testing.T) {
 		if src.GetOci().GetReference() != ref {
 			t.Errorf("pinnedSource changed its source to %v", src)
 		}
+	}
+}
+
+// detachCalls returns a Detach that answers errs in turn, and the last one
+// for ever after, and counts its calls.
+func detachCalls(errs ...error) (call func(context.Context) error, calls *int) {
+	calls = new(int)
+	return func(context.Context) error {
+		err := errs[min(*calls, len(errs)-1)]
+		*calls++
+		return err
+	}, calls
+}
+
+func TestAwaitDetach(t *testing.T) {
+	tm := newTiming(time.Second, 300*time.Millisecond, time.Millisecond, 0)
+	unavailable := status.Error(codes.Unavailable, "volume data is being removed; retry")
+	for _, tc := range []struct {
+		name         string
+		errs         []error
+		mustComplete bool
+		completed    bool
+		fails        string // a part of the error, "" for none
+		maxCalls     int    // 0: any
+	}{
+		{name: "OK at once", errs: []error{nil}, mustComplete: true, completed: true, maxCalls: 1},
+		{name: "UNAVAILABLE until the eject", errs: []error{unavailable, unavailable, nil}, mustComplete: true, completed: true, maxCalls: 3},
+		{name: "UNAVAILABLE throughout, with no guest that ejects", errs: []error{unavailable}, mustComplete: false, completed: false},
+		{name: "UNAVAILABLE throughout, with a guest that ejects", errs: []error{unavailable}, mustComplete: true, fails: "UNAVAILABLE"},
+		{name: "another error", errs: []error{status.Error(codes.Internal, "boom")}, fails: "boom", maxCalls: 1},
+		{name: "another error after UNAVAILABLE", errs: []error{unavailable, status.Error(codes.NotFound, "gone")}, fails: "gone", maxCalls: 2},
+		{name: "STALE_EPOCH is no retry", errs: []error{eristatus.StaleEpoch("superseded")}, fails: "superseded", maxCalls: 1},
+		{name: "UNAVAILABLE with an ERI reason is no retry", errs: []error{eristatus.New(codes.Unavailable, eristatus.ReasonFenced, "fenced")}, fails: "fenced", maxCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call, calls := detachCalls(tc.errs...)
+			got, err := awaitDetach(t.Context(), tm, tc.mustComplete, call)
+			switch {
+			case tc.fails == "" && err != nil:
+				t.Fatalf("unexpected error: %v", err)
+			case tc.fails != "" && (err == nil || !strings.Contains(err.Error(), tc.fails)):
+				t.Fatalf("got error %v, want one naming %q", err, tc.fails)
+			case tc.fails == "" && got[0] != tc.completed:
+				t.Fatalf("completed = %v, want %v", got[0], tc.completed)
+			case tc.maxCalls > 0 && *calls > tc.maxCalls:
+				t.Fatalf("Detach was called %d times, want at most %d", *calls, tc.maxCalls)
+			}
+		})
+	}
+}
+
+func TestAwaitDetachWaitsTheWholeBound(t *testing.T) {
+	tm := newTiming(time.Second, 200*time.Millisecond, 10*time.Millisecond, 0)
+	call, _ := detachCalls(status.Error(codes.Unavailable, "retry"))
+	start := time.Now()
+	if _, err := awaitDetach(t.Context(), tm, false, call); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took < tm.eventually {
+		t.Fatalf("awaitDetach gave up after %v, before the bound of %v", took, tm.eventually)
+	}
+}
+
+func TestAwaitDetachWaitsForAllInOneBound(t *testing.T) {
+	tm := newTiming(time.Second, 200*time.Millisecond, 10*time.Millisecond, 0)
+	unavailable := status.Error(codes.Unavailable, "retry")
+	stuck, _ := detachCalls(unavailable)
+	ejects, calls := detachCalls(unavailable, nil)
+	again, _ := detachCalls(nil)
+	start := time.Now()
+	got, err := awaitDetach(t.Context(), tm, false, stuck, ejects, again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []bool{false, true, true}) {
+		t.Fatalf("completed = %v, want [false true true]", got)
+	}
+	if *calls != 2 {
+		t.Fatalf("a completed Detach was called %d times, want 2 (no call after its OK)", *calls)
+	}
+	if took := time.Since(start); took > 2*tm.eventually {
+		t.Fatalf("three Detaches took %v, want one bound of %v", took, tm.eventually)
 	}
 }
