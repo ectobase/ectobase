@@ -107,6 +107,7 @@ func TestTrigger(t *testing.T) {
 		{name: "the host loss outranks the pool loss", m: machine(1, ""), inst: requested, poolLost: true, want: runtimev1alpha1.FenceReasonHostLost},
 		{name: "the pool is lost", m: machine(1, ""), inst: notRequested, poolLost: true, want: runtimev1alpha1.FenceReasonPoolLost},
 		{name: "the machine terminated", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonTerminated), want: runtimev1alpha1.FenceReasonTerminated},
+		{name: "an interface was rebound", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonNetworkRebind), want: runtimev1alpha1.FenceReasonNetworkRebind},
 		{name: "the machine terminated, and the pool is lost", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonTerminated), poolLost: true, want: runtimev1alpha1.FenceReasonTerminated},
 		{name: "a reason this controller does not know reads as a lost host", m: machine(1, ""), inst: requestedFor("Unheard"), want: runtimev1alpha1.FenceReasonHostLost},
 	}

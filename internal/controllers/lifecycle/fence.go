@@ -5,6 +5,7 @@ package lifecycle
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +42,8 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 //     volume whose grants name two pools is fenced in both
 //   - enforcers: each network grant's provider label (its class when it has
 //     none), and volumepool/<pool> for every volume's pool
+//   - network.classes: each network enforcer's interfaces, so a class
+//     fences only its own
 //   - hostAddresses: hostAddresses, the storage-network addresses its
 //     central instance reflects of the host the epoch ran on, but only for
 //     HostLost and PoolLost: that host is lost as a whole. A Manual,
@@ -56,6 +59,7 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 	var network *runtimev1alpha1.FenceNetwork
 	if len(nets) > 0 {
 		interfaces := sets.New[string]()
+		byClass := map[string]sets.Set[string]{}
 		for i := range nets {
 			interfaces.Insert(nets[i].Spec.Interface)
 			provider := nets[i].Labels[runtimev1alpha1.LabelProvider]
@@ -63,12 +67,27 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 				provider = nets[i].Spec.ClassName
 			}
 			enforcers.Insert(provider)
+			if byClass[provider] == nil {
+				byClass[provider] = sets.New[string]()
+			}
+			byClass[provider].Insert(nets[i].Spec.Interface)
+		}
+		// An interface whose grants name two classes (a class changed between
+		// epochs) is fenced by the first, sorted: each belongs to one.
+		var classes []runtimev1alpha1.FenceNetworkClass
+		classed := sets.New[string]()
+		for _, class := range slices.Sorted(maps.Keys(byClass)) {
+			ifaces := sets.List(byClass[class].Difference(classed))
+			classed.Insert(ifaces...)
+			if len(ifaces) > 0 {
+				classes = append(classes, runtimev1alpha1.FenceNetworkClass{Class: class, Interfaces: ifaces})
+			}
 		}
 		upTo := epoch
 		for i := range nets {
 			upTo = max(upTo, nets[i].Spec.Epoch)
 		}
-		network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: upTo, Interfaces: sets.List(interfaces)}
+		network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: upTo, Interfaces: sets.List(interfaces), Classes: classes}
 	}
 
 	// One entry per volume and pool: every pool that may hold a publication

@@ -92,11 +92,19 @@ func Trigger(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, 
 
 // RequestedReason is the Fence reason inst's RecoveryRequested asks for:
 // Terminated when its poollet saw its machine terminate on a host that is
-// alive (ReasonTerminated); HostLost for the hostwatch's lost host and for
+// alive (ReasonTerminated); NetworkRebind when its poollet saw a host report
+// another node or mac for an interface it had bound at the epoch
+// (ReasonNetworkRebind), handled as Terminated: a live host, fenced per
+// policy without its addresses; HostLost for the hostwatch's lost host and for
 // any other reason, as it was read before there were two.
 func RequestedReason(inst *runtimev1alpha1.MachineInstance) runtimev1alpha1.FenceReason {
-	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil && c.Reason == runtimev1alpha1.ReasonTerminated {
-		return runtimev1alpha1.FenceReasonTerminated
+	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil {
+		switch c.Reason {
+		case runtimev1alpha1.ReasonTerminated:
+			return runtimev1alpha1.FenceReasonTerminated
+		case runtimev1alpha1.ReasonNetworkRebind:
+			return runtimev1alpha1.FenceReasonNetworkRebind
+		}
 	}
 	return runtimev1alpha1.FenceReasonHostLost
 }

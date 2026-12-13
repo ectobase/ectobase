@@ -47,12 +47,16 @@ func TestValidateFence(t *testing.T) {
 			wantErr: "spec.hostAddresses: Forbidden",
 		},
 		{
-			name:   "interfaces by class",
-			mutate: func(f *Fence) { f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0"}}} },
+			name: "interfaces by class",
+			mutate: func(f *Fence) {
+				f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0"}}}
+			},
 		},
 		{
-			name:    "a class fencing an interface the Fence does not list",
-			mutate:  func(f *Fence) { f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0", "eth9"}}} },
+			name: "a class fencing an interface the Fence does not list",
+			mutate: func(f *Fence) {
+				f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0", "eth9"}}}
+			},
 			wantErr: "spec.network.classes[0].interfaces[1]: Invalid value",
 		},
 		{
@@ -69,8 +73,10 @@ func TestValidateFence(t *testing.T) {
 			wantErr: "spec.network.classes: Invalid value",
 		},
 		{
-			name:    "a class that is no enforcer",
-			mutate:  func(f *Fence) { f.Spec.Network.Classes = []FenceNetworkClass{{Class: "sriov", Interfaces: []string{"eth0"}}} },
+			name: "a class that is no enforcer",
+			mutate: func(f *Fence) {
+				f.Spec.Network.Classes = []FenceNetworkClass{{Class: "sriov", Interfaces: []string{"eth0"}}}
+			},
 			wantErr: "spec.network.classes[0].class: Invalid value",
 		},
 		{
