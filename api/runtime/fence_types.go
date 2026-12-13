@@ -63,7 +63,8 @@ type FenceNetwork struct {
 	UpToEpoch  int64
 	Interfaces []string
 	// Classes says, per network provider class, which of Interfaces its
-	// enforcer fences. Unset (a Fence from before it), every network
+	// enforcer fences: each interface belongs to every class with a grant
+	// on it, at least one. Unset (a Fence from before it), every network
 	// enforcer fences every interface.
 	Classes []FenceNetworkClass
 }

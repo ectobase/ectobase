@@ -60,12 +60,20 @@ func TestValidateFence(t *testing.T) {
 			wantErr: "spec.network.classes[0].interfaces[1]: Invalid value",
 		},
 		{
+			// A class change between epochs: a burned target's grant in one
+			// class, the epoch's in another. Each fences it.
 			name: "an interface of two classes",
 			mutate: func(f *Fence) {
 				f.Spec.Enforcers = append(f.Spec.Enforcers, "sriov")
 				f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0"}}, {Class: "sriov", Interfaces: []string{"eth0"}}}
 			},
-			wantErr: "spec.network.classes[1].interfaces[0]: Duplicate value",
+		},
+		{
+			name: "an interface twice in one class",
+			mutate: func(f *Fence) {
+				f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0", "eth0"}}}
+			},
+			wantErr: "spec.network.classes[0].interfaces[1]: Duplicate value",
 		},
 		{
 			name:    "an interface of no class",

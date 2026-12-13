@@ -1507,7 +1507,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceNetwork(ref common.ReferenceCallb
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Classes says, per network provider class (an enforcer of the Fence), which of Interfaces its enforcer fences: each interface belongs to one class. Unset (a Fence from before it), every network enforcer fences every interface.",
+							Description: "Classes says, per network provider class (an enforcer of the Fence), which of Interfaces its enforcer fences: each interface belongs to every class with a grant on it, at least one. Unset (a Fence from before it), every network enforcer fences every interface.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

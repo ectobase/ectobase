@@ -52,6 +52,7 @@ func TestFenceFor(t *testing.T) {
 		network("eth1", "evpn", "evpn"),
 		network("eth0", "evpn", "evpn"),
 		network("eth2", "", "sriov"),
+		network("eth0", "sriov", "sriov"),
 	}
 	vols := []runtimev1alpha1.VolumeAttachment{
 		volume("root", "v-root", "vpool-b", 7),
@@ -81,7 +82,7 @@ func TestFenceFor(t *testing.T) {
 		Epoch:      2,
 		Reason:     runtimev1alpha1.FenceReasonHostLost,
 		Network: &runtimev1alpha1.FenceNetwork{MachineUID: "m-uid", UpToEpoch: 2, Interfaces: []string{"eth0", "eth1", "eth2"},
-			Classes: []runtimev1alpha1.FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0", "eth1"}}, {Class: "sriov", Interfaces: []string{"eth2"}}}},
+			Classes: []runtimev1alpha1.FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0", "eth1"}}, {Class: "sriov", Interfaces: []string{"eth0", "eth2"}}}},
 		Volumes: []runtimev1alpha1.FenceVolume{
 			{VolumeUID: "v-data", UpToEpoch: 3, Pool: "vpool-a"},
 			{VolumeUID: "v-root", UpToEpoch: 7, Pool: "vpool-b"},

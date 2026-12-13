@@ -96,8 +96,8 @@ type FenceNetwork struct {
 	Interfaces []string `json:"interfaces,omitempty"`
 	// Classes says, per network provider class (an enforcer of the Fence),
 	// which of Interfaces its enforcer fences: each interface belongs to
-	// one class. Unset (a Fence from before it), every network enforcer
-	// fences every interface.
+	// every class with a grant on it, at least one. Unset (a Fence from
+	// before it), every network enforcer fences every interface.
 	// +optional
 	// +listType=map
 	// +listMapKey=class

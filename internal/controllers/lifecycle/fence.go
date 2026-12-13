@@ -42,8 +42,9 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 //     volume whose grants name two pools is fenced in both
 //   - enforcers: each network grant's provider label (its class when it has
 //     none), and volumepool/<pool> for every volume's pool
-//   - network.classes: each network enforcer's interfaces, so a class
-//     fences only its own
+//   - network.classes: each network enforcer's interfaces, those it has a
+//     grant on, so a class fences only its own; an interface whose class
+//     changed between epochs belongs to both
 //   - hostAddresses: hostAddresses, the storage-network addresses its
 //     central instance reflects of the host the epoch ran on, but only for
 //     HostLost and PoolLost: that host is lost as a whole. A Manual,
@@ -72,16 +73,12 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 			}
 			byClass[provider].Insert(nets[i].Spec.Interface)
 		}
-		// An interface whose grants name two classes (a class changed between
-		// epochs) is fenced by the first, sorted: each belongs to one.
+		// An interface belongs to every class with a grant on it: one whose
+		// class changed between epochs (a burned target's grant in one, the
+		// epoch's in another) is fenced at both backends.
 		var classes []runtimev1alpha1.FenceNetworkClass
-		classed := sets.New[string]()
 		for _, class := range slices.Sorted(maps.Keys(byClass)) {
-			ifaces := sets.List(byClass[class].Difference(classed))
-			classed.Insert(ifaces...)
-			if len(ifaces) > 0 {
-				classes = append(classes, runtimev1alpha1.FenceNetworkClass{Class: class, Interfaces: ifaces})
-			}
+			classes = append(classes, runtimev1alpha1.FenceNetworkClass{Class: class, Interfaces: sets.List(byClass[class])})
 		}
 		upTo := epoch
 		for i := range nets {

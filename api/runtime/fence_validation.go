@@ -191,8 +191,9 @@ func validateFence(f *Fence) field.ErrorList {
 }
 
 // validateNetworkClasses checks a Fence's network classes, when set: each
-// class is one of the Fence's enforcers, and each of the Fence's interfaces
-// belongs to exactly one class.
+// class is one of the Fence's enforcers and lists an interface once, and
+// each of the Fence's interfaces belongs to at least one class: to every
+// class with a grant on it (a class change between epochs gives it two).
 func validateNetworkClasses(n *FenceNetwork, interfaces, enforcers sets.Set[string], p *field.Path) field.ErrorList {
 	if len(n.Classes) == 0 {
 		return nil
@@ -208,14 +209,16 @@ func validateNetworkClasses(n *FenceNetwork, interfaces, enforcers sets.Set[stri
 			errs = append(errs, field.Duplicate(cp.Child("class"), c.Class))
 		}
 		classes.Insert(c.Class)
+		seen := sets.New[string]()
 		for j, iface := range c.Interfaces {
 			ip := cp.Child("interfaces").Index(j)
 			switch {
 			case !interfaces.Has(iface):
 				errs = append(errs, field.Invalid(ip, iface, "must be an interface of spec.network.interfaces"))
-			case classed.Has(iface):
+			case seen.Has(iface):
 				errs = append(errs, field.Duplicate(ip, iface))
 			}
+			seen.Insert(iface)
 			classed.Insert(iface)
 		}
 	}
