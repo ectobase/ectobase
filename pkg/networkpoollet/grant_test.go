@@ -1,0 +1,184 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package networkpoollet_test
+
+import (
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
+	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/networkpoollet"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+const commitCall = networkruntimev1alpha1.NetworkRuntime_Commit_FullMethodName
+
+var _ = Describe("grants", func() {
+	active, target := runtimev1alpha1.GrantModeActive, runtimev1alpha1.GrantModeMigrationTarget
+
+	// routeOf is the route the backend prefers for Machine m-<machine>'s eth0.
+	routeOf := func(b *backend, machine string) func() fake.Route {
+		return func() fake.Route {
+			r, _ := b.network.Preferred(subject(machine))
+			return r
+		}
+	}
+
+	It("constrains an unplaced grant with the provider's topology and liveMigration, and leaves other classes' grants alone", func() {
+		b, other := newBackend(), newBackend()
+		ns := newNamespace()
+		b.start()
+		na := b.newGrant(ns, "web", 1, active, false)
+		theirs := other.newGrant(ns, "db", 1, active, false)
+
+		Eventually(func(g Gomega) {
+			c := readyOf(g, na)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonPending))
+			g.Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseConstrained))
+			g.Expect(na.Status.AllowedTopology).To(Equal([]metav1.LabelSelector{{MatchLabels: map[string]string{"zone": "a"}}}))
+			g.Expect(na.Status.LiveMigration).To(BeTrue())
+		}).Should(Succeed())
+		Expect(na.Finalizers).To(BeEmpty(), "nothing is prepared before the grant is placed")
+		Expect(na.ManagedFields).To(ContainElement(SatisfyAll(
+			HaveField("Manager", networkpoollet.FieldManager), HaveField("Subresource", "status"))))
+		Consistently(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(theirs), theirs)).To(Succeed())
+			g.Expect(theirs.Status.Phase).To(BeEmpty())
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+	})
+
+	It("puts its finalizer on a placed grant, prepares it once and makes it Ready with the context, and commits nothing before it is bound", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		na := b.newGrant(ns, "web", 1, active, true)
+
+		Eventually(func(g Gomega) {
+			c := readyOf(g, na)
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
+			g.Expect(string(na.Status.Context)).To(Equal("ctx:" + string(na.UID)))
+			g.Expect(na.Status.AllowedTopology).To(HaveLen(1), "a placed grant keeps its topology")
+			g.Expect(na.Status.LiveMigration).To(BeTrue())
+		}).Should(Succeed())
+		Expect(na.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerNetworkPoollet))
+		Consistently(func(g Gomega) {
+			g.Expect(b.hooks.preparedCount(na.UID)).To(Equal(1))
+			g.Expect(b.calls.count(commitCall)).To(BeZero())
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+	})
+
+	It("commits a Ready grant once its binding is at its epoch, records committedEpoch, and commits again every resync", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		na := b.newGrant(ns, "web", 1, active, true)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		bind(na, "vtep-1")
+
+		Eventually(routeOf(b, "web")).Should(Equal(fake.Route{AttachmentID: string(na.UID), Node: "vtep-1", Mac: mac(na)}))
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, na).Reason).To(Equal(runtimev1alpha1.ReasonReady))
+			g.Expect(na.Status.CommittedEpoch).To(Equal(int64(1)))
+		}).Should(Succeed())
+		commit := b.calls.requests(commitCall)[0].(*networkruntimev1alpha1.CommitRequest)
+		Expect(commit.GetContext()).To(Equal([]byte("ctx:" + string(na.UID))))
+		Expect(commit.GetMode()).To(Equal(corev1alpha1.GrantMode_GRANT_MODE_ACTIVE))
+		n := b.calls.count(commitCall)
+		Eventually(func() int { return b.calls.count(commitCall) }).WithTimeout(5*time.Second).Should(BeNumerically(">=", n+2),
+			"the ERI has no watch: the commit is repeated")
+	})
+
+	It("commits a migration target in MIGRATION_TARGET mode, below the active holder", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		source := b.newGrant(ns, "web", 1, active, true)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, source).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		bind(source, "vtep-1")
+		Eventually(routeOf(b, "web")).Should(HaveField("AttachmentID", string(source.UID)))
+
+		tgt := b.newGrant(ns, "web", 2, target, true)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, tgt).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		bind(tgt, "vtep-2")
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, tgt).Reason).To(Equal(runtimev1alpha1.ReasonMigrationTarget))
+			g.Expect(tgt.Status.CommittedEpoch).To(Equal(int64(2)))
+		}).Should(Succeed())
+		Consistently(routeOf(b, "web")).WithTimeout(2*time.Second).Should(HaveField("AttachmentID", string(source.UID)),
+			"a target is announced below the active holder until it is promoted")
+	})
+
+	It("reports BindingConflict when the binding changes for the same attachment, and keeps the committed route", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		na := b.newGrant(ns, "web", 1, active, true)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		bind(na, "vtep-1")
+		Eventually(routeOf(b, "web")).Should(HaveField("Node", "vtep-1"))
+
+		bind(na, "vtep-2")
+		Eventually(func(g Gomega) {
+			c := readyOf(g, na)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonBindingConflict))
+		}).Should(Succeed())
+		Expect(routeOf(b, "web")()).To(HaveField("Node", "vtep-1"))
+		Expect(na.Status.PromotedEpoch).To(BeZero(), "an active holder's no-op Promote is no promotion")
+		Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady), "the poollet goes by the phase: the VM keeps running")
+	})
+
+	It("holds a grant whose Commit is STALE_EPOCH: Superseded, and no more commits", func() {
+		b := newBackend()
+		ns := newNamespace()
+		_, err := b.raw.Commit(ctx, &networkruntimev1alpha1.CommitRequest{
+			AttachmentId: "newer", Subject: subject("web"), Epoch: 2, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Node: "vtep-9", Mac: "02:00:00:00:00:99",
+		})
+		Expect(err).NotTo(HaveOccurred())
+		b.start()
+		na := b.newGrant(ns, "web", 1, active, true)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		bind(na, "vtep-1")
+
+		Eventually(func(g Gomega) {
+			c := readyOf(g, na)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonSuperseded))
+		}).Should(Succeed())
+		n := b.calls.count(commitCall)
+		Consistently(func() int { return b.calls.count(commitCall) }).WithTimeout(3 * time.Second).Should(Equal(n))
+		Expect(routeOf(b, "web")()).To(HaveField("AttachmentID", "newer"))
+	})
+
+	It("reconciles nothing while the endpoint fails its check", func() {
+		b := newBackend()
+		ns := newNamespace()
+		getInfo := identityv1alpha1.Identity_GetInfo_FullMethodName
+		b.calls.failWith(getInfo, status.Error(codes.Unavailable, "backend down"))
+		b.start()
+		na := b.newGrant(ns, "web", 1, active, false)
+		Consistently(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
+			g.Expect(na.Status.Phase).To(BeEmpty())
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		b.calls.failWith(getInfo, nil)
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
+			g.Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseConstrained))
+		}).Should(Succeed())
+	})
+})

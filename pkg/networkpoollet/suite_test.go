@@ -1,0 +1,299 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package networkpoollet_test
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
+	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/pkg/networkpoollet"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var (
+	ctx        = context.Background()
+	central    client.Client
+	centralCfg *rest.Config
+	seq        atomic.Int32
+)
+
+func TestNetworkpoollet(t *testing.T) {
+	SetDefaultEventuallyPollingInterval(100 * time.Millisecond)
+	SetDefaultEventuallyTimeout(20 * time.Second)
+	RegisterFailHandler(Fail)
+	RunSpecs(t, "networkpoollet suite")
+}
+
+var _ = BeforeSuite(func() {
+	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
+	central, centralCfg = testenv.Start(testenv.Scheme())
+})
+
+// backend is one spec's network backend: a fake NetworkRuntime behind a
+// recording connection, the provider class a networkpoollet serves it as,
+// and that class's hooks. Classes are fresh per backend, so a networkpoollet
+// never sees another spec's grants.
+type backend struct {
+	class   string
+	network *fake.NetworkRuntime
+	calls   *recorder
+	// raw reaches the fake without recording.
+	raw   networkruntimev1alpha1.NetworkRuntimeClient
+	hooks *testHooks
+}
+
+func newBackend() *backend {
+	b := &backend{
+		class:   fmt.Sprintf("net-%d", seq.Add(1)),
+		network: fake.NewNetworkRuntime(),
+		hooks:   &testHooks{live: true, topology: []metav1.LabelSelector{{MatchLabels: map[string]string{"zone": "a"}}}},
+	}
+	conn := fake.Serve(GinkgoT(), b.network.Register)
+	b.calls = &recorder{ClientConnInterface: conn}
+	b.raw = networkruntimev1alpha1.NewNetworkRuntimeClient(conn)
+	return b
+}
+
+// start runs a networkpoollet for b against central until the spec ends: a
+// 1s resync, no leader election. mutate adjusts its options.
+func (b *backend) start(mutate ...func(*networkpoollet.Options)) {
+	opts := networkpoollet.Options{
+		Class:                 b.class,
+		Hooks:                 b.hooks,
+		Config:                centralCfg,
+		NetworkRuntime:        b.calls,
+		ResyncInterval:        time.Second,
+		DisableLeaderElection: true,
+	}
+	for _, m := range mutate {
+		m(&opts)
+	}
+	pctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer GinkgoRecover()
+		defer close(done)
+		Expect(networkpoollet.Run(pctx, opts)).To(Succeed())
+	}()
+	DeferCleanup(func() {
+		cancel()
+		<-done
+	})
+}
+
+// subject is the ERI subject of Machine m-<machine>'s eth0.
+func subject(machine string) *corev1alpha1.NetworkSubject {
+	return &corev1alpha1.NetworkSubject{MachineId: "m-" + machine, Interface: "eth0"}
+}
+
+// newGrant creates, as the instance controller would, the NetworkAttachment
+// <machine>.e<epoch>.eth0 of b's class for Machine m-<machine> in ns, in mode;
+// placed sets its poolRef, as the machine scheduler would.
+func (b *backend) newGrant(ns, machine string, epoch int64, mode runtimev1alpha1.GrantMode, placed bool) *runtimev1alpha1.NetworkAttachment {
+	na := &runtimev1alpha1.NetworkAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("%s.e%d.eth0", machine, epoch), Labels: map[string]string{
+			runtimev1alpha1.LabelProvider:   b.class,
+			runtimev1alpha1.LabelMachine:    machine,
+			runtimev1alpha1.LabelMachineUID: "m-" + machine,
+			runtimev1alpha1.LabelEpoch:      fmt.Sprint(epoch),
+		}},
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{
+			ClassName: b.class, InstanceName: fmt.Sprintf("%s.e%d", machine, epoch), Interface: "eth0",
+			Epoch: epoch, Mode: mode,
+		},
+	}
+	if placed {
+		na.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}
+	}
+	Expect(central.Create(ctx, na)).To(Succeed())
+	return na
+}
+
+// bind applies na's binding on node at its epoch, as the broker reflects it.
+func bind(na *runtimev1alpha1.NetworkAttachment, node string) {
+	obj := runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).
+		WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().
+			WithNode(node).WithMac(mac(na)).WithEpoch(na.Spec.Epoch)))
+	Expect(central.Status().Apply(ctx, obj, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
+}
+
+// mac is the mac na's host reports for it.
+func mac(na *runtimev1alpha1.NetworkAttachment) string {
+	return "02:00:00:00:00:" + fmt.Sprintf("%02x", na.Spec.Epoch)
+}
+
+// setMode switches na's mode, as the lifecycle controller's switch-over does.
+func setMode(na *runtimev1alpha1.NetworkAttachment, mode runtimev1alpha1.GrantMode) {
+	Eventually(func(g Gomega) {
+		g.Expect(central.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
+		na.Spec.Mode = mode
+		g.Expect(central.Update(ctx, na)).To(Succeed())
+	}).Should(Succeed())
+}
+
+// newNamespace creates a namespace for one spec.
+func newNamespace() string {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "networkpoollet-"}}
+	Expect(central.Create(ctx, ns)).To(Succeed())
+	DeferCleanup(central.Delete, ctx, ns)
+	return ns.Name
+}
+
+// readyOf returns na's Ready condition, read now, at na's generation.
+func readyOf(g Gomega, na *runtimev1alpha1.NetworkAttachment) *metav1.Condition {
+	g.Expect(central.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
+	c := meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionReady)
+	g.Expect(c).NotTo(BeNil())
+	g.Expect(c.ObservedGeneration).To(Equal(na.Generation))
+	return c
+}
+
+// testHooks are a provider's hooks: every grant is allowed the topology and
+// liveMigration they hold, and prepared with the context "ctx:<uid>".
+type testHooks struct {
+	mu       sync.Mutex
+	topology []metav1.LabelSelector
+	live     bool
+	prepared map[types.UID]int
+	released []types.UID
+}
+
+func (h *testHooks) Constrain(_ context.Context, _ *runtimev1alpha1.NetworkAttachment) ([]metav1.LabelSelector, bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.topology, h.live, nil
+}
+
+func (h *testHooks) Prepare(_ context.Context, na *runtimev1alpha1.NetworkAttachment) ([]byte, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.prepared == nil {
+		h.prepared = map[types.UID]int{}
+	}
+	h.prepared[na.UID]++
+	return []byte("ctx:" + string(na.UID)), nil
+}
+
+func (h *testHooks) Release(_ context.Context, na *runtimev1alpha1.NetworkAttachment) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.released = append(h.released, na.UID)
+	return nil
+}
+
+// preparedCount is how often grant uid was prepared.
+func (h *testHooks) preparedCount(uid types.UID) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.prepared[uid]
+}
+
+// releasedOnce reports whether grant uid was released exactly once.
+func (h *testHooks) releasedOnce(uid types.UID) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, r := range h.released {
+		if r == uid {
+			n++
+		}
+	}
+	return n == 1
+}
+
+// recorder is a client connection that records every call but Identity's,
+// and fails the methods it has a fault for without reaching the fake.
+type recorder struct {
+	grpc.ClientConnInterface
+
+	mu     sync.Mutex
+	calls  []call
+	faults map[string]error
+}
+
+// call is one recorded call.
+type call struct {
+	method  string
+	request any
+}
+
+var identityMethods = "/" + identityv1alpha1.Identity_ServiceDesc.ServiceName + "/"
+
+func (r *recorder) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	r.mu.Lock()
+	err := r.faults[method]
+	if !strings.HasPrefix(method, identityMethods) {
+		r.calls = append(r.calls, call{method: method, request: args})
+	}
+	r.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return r.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+}
+
+// count is how many calls to method were made.
+func (r *recorder) count(method string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, c := range r.calls {
+		if c.method == method {
+			n++
+		}
+	}
+	return n
+}
+
+// requests returns the requests of every call to method, in order.
+func (r *recorder) requests(method string) []any {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var reqs []any
+	for _, c := range r.calls {
+		if c.method == method {
+			reqs = append(reqs, c.request)
+		}
+	}
+	return reqs
+}
+
+// failWith makes every later call to method fail with err; nil lets them through again.
+func (r *recorder) failWith(method string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.faults == nil {
+		r.faults = map[string]error{}
+	}
+	if err == nil {
+		delete(r.faults, method)
+		return
+	}
+	r.faults[method] = err
+}
