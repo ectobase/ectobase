@@ -27,11 +27,13 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 }
 
 // FenceFor returns the Fence that cuts m's epoch off at the shared backends,
-// derived from that epoch's grants (recovery spec §2), so it never fences a
-// subject beyond what the epoch held, and from its host's addresses when that
-// host is lost:
-//   - network: m's interfaces at the epoch, up to the epoch, when it has
-//     network grants
+// derived from that epoch's grants (recovery spec §2), and from those of the
+// burned epochs above it that are still shown (see CoversEpoch), which the
+// caller lists along, so it never fences a subject beyond what those epochs
+// held; and from its host's addresses when that host is lost:
+//   - network: m's interfaces at those epochs, up to the highest of them
+//     (the epoch, or a burned target's above it), when there are network
+//     grants
 //   - one volume entry per volume and pool that the volumepoollet can have
 //     published (a grant labelled with its Volume's UID and pool), up to the
 //     highest volume epoch of the grants of that volume in that pool: a
@@ -61,7 +63,11 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 			}
 			enforcers.Insert(provider)
 		}
-		network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: epoch, Interfaces: sets.List(interfaces)}
+		upTo := epoch
+		for i := range nets {
+			upTo = max(upTo, nets[i].Spec.Epoch)
+		}
+		network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: upTo, Interfaces: sets.List(interfaces)}
 	}
 
 	// One entry per volume and pool: every pool that may hold a publication
@@ -129,6 +135,35 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 			HostAddresses: addresses,
 		},
 	}
+}
+
+// CoversEpoch reports whether the Fence of m's epoch covers the grants of
+// the machine epoch grantEpoch (terminated-recovery spec §2): the epoch's
+// own, and those of every epoch above it that a migration attempt took, up
+// to lastAttemptEpoch, which is never handed out again (NextEpoch). A burned
+// target that may still run the guest, a rolling-back target after its
+// hand-off above all, is cut off with the epoch. Only the target of an
+// attempt in progress that is not rolling back is left out: it may still
+// become the Machine's epoch, and an offline attempt's own Migration Fence
+// never fences its target.
+func CoversEpoch(m *computev1alpha1.Machine, grantEpoch int64) bool {
+	epoch := m.Status.Epoch
+	if grantEpoch == epoch {
+		return true
+	}
+	st := m.Status.Migration
+	if grantEpoch < epoch || st == nil || grantEpoch > st.LastAttemptEpoch {
+		return false
+	}
+	inPlay := computev1alpha1.MigrationActive(st) && st.Phase != computev1alpha1.MigrationPhaseRollingBack
+	return !inPlay || grantEpoch != st.TargetEpoch
+}
+
+// grantEpoch returns the machine epoch of a grant, from its epoch label:
+// a VolumeAttachment's spec.epoch is its volume's.
+func grantEpoch(grant client.Object) (int64, bool) {
+	e, err := strconv.ParseInt(grant.GetLabels()[runtimev1alpha1.LabelEpoch], 10, 64)
+	return e, err == nil
 }
 
 // Covers reports whether f cut grant off at its backend, so that a Complete f

@@ -369,3 +369,59 @@ func TestHostIsLost(t *testing.T) {
 		}
 	}
 }
+
+// TestFenceForABurnedTarget: given the grants of a burned migration target
+// above the epoch too (see CoversEpoch), the Fence fences the network up to
+// the target's epoch, and each volume up to the target's higher volume
+// epoch (terminated-recovery spec §2).
+func TestFenceForABurnedTarget(t *testing.T) {
+	source, target := network("eth0", "evpn", "evpn"), network("eth0", "evpn", "evpn")
+	source.Spec.Epoch, target.Spec.Epoch = 1, 2
+	got := FenceFor(testMachine(), 1, runtimev1alpha1.FenceReasonManual, nil,
+		[]runtimev1alpha1.NetworkAttachment{target, source},
+		[]runtimev1alpha1.VolumeAttachment{volume("data", "v-data", "vpool-a", 3), volume("data", "v-data", "vpool-a", 5)})
+	if n := got.Spec.Network; n == nil || n.UpToEpoch != 2 || !reflect.DeepEqual(n.Interfaces, []string{"eth0"}) {
+		t.Fatalf("network = %+v, want eth0 up to the target's epoch 2", n)
+	}
+	if want := []runtimev1alpha1.FenceVolume{{VolumeUID: "v-data", UpToEpoch: 5, Pool: "vpool-a"}}; !reflect.DeepEqual(got.Spec.Volumes, want) {
+		t.Fatalf("volumes = %+v, want %+v", got.Spec.Volumes, want)
+	}
+	if got.Spec.Epoch != 1 || got.Name != "web.e1" {
+		t.Fatalf("the Fence is of epoch %d (%s), want the source's, 1", got.Spec.Epoch, got.Name)
+	}
+}
+
+// TestCoversEpoch: the Fence of a Machine's epoch covers the grants of that
+// epoch and of the burned epochs above it, up to lastAttemptEpoch, but never
+// those of an attempt in progress that may still become the Machine's.
+func TestCoversEpoch(t *testing.T) {
+	at := func(st *computev1alpha1.MachineMigrationStatus) *computev1alpha1.Machine {
+		m := testMachine()
+		m.Status.Epoch, m.Status.Migration = 3, st
+		return m
+	}
+	ended := &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 4, SourceEpoch: 3}
+	active := func(mode computev1alpha1.MigrationMode, phase computev1alpha1.MigrationPhase, target int64) *computev1alpha1.MachineMigrationStatus {
+		return &computev1alpha1.MachineMigrationStatus{TargetEpoch: target, LastAttemptEpoch: target, Phase: phase, Mode: mode, SourceEpoch: 3}
+	}
+	for _, tt := range []struct {
+		name  string
+		m     *computev1alpha1.Machine
+		epoch int64
+		want  bool
+	}{
+		{"its own epoch", at(nil), 3, true},
+		{"an epoch below", at(nil), 2, false},
+		{"an epoch above, never taken", at(nil), 4, false},
+		{"a burned epoch of an ended attempt", at(ended), 4, true},
+		{"above the last attempt", at(ended), 5, false},
+		{"the target of a live attempt rolling back", at(active(computev1alpha1.MigrationModeLive, computev1alpha1.MigrationPhaseRollingBack, 4)), 4, true},
+		{"the target of a live attempt migrating", at(active(computev1alpha1.MigrationModeLive, computev1alpha1.MigrationPhaseMigrating, 4)), 4, false},
+		{"the target of an offline attempt", at(active(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhaseStopping, 5)), 5, false},
+		{"an epoch an earlier attempt burned, below an offline target", at(active(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhaseStopping, 5)), 4, true},
+	} {
+		if got := CoversEpoch(tt.m, tt.epoch); got != tt.want {
+			t.Errorf("%s: CoversEpoch(%d) = %v, want %v", tt.name, tt.epoch, got, tt.want)
+		}
+	}
+}

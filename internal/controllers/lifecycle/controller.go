@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -479,7 +478,9 @@ func PlacedAt(inst *runtimev1alpha1.MachineInstance) time.Time {
 // createFence creates the Fence of m's epoch, derived from what the apiserver
 // shows: the Machine first, whose status.epoch must still be epoch (a Fence
 // is never made for an epoch below the current one, whatever the cache
-// says), then the epoch's grants, terminating ones included (they may still
+// says), then the grants of the epoch and of the burned epochs above it the
+// Machine as read shows (see CoversEpoch: a migration target a recovery cuts
+// short is fenced with the epoch), terminating ones included (they may still
 // be published), and, for a lost host (HostIsLost), the host addresses the
 // epoch's central instance reflects. It returns nil, and creates nothing, when
 // the Machine moved on or is gone. A Fence created meanwhile under the name is
@@ -493,17 +494,26 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 		// The cache is behind; catching up enqueues the Machine again.
 		return nil, nil
 	}
-	ofEpoch := client.MatchingLabels{
-		runtimev1alpha1.LabelMachineUID: string(m.UID),
-		runtimev1alpha1.LabelEpoch:      strconv.FormatInt(epoch, 10),
-	}
-	nets := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.APIReader.List(ctx, nets, client.InNamespace(m.Namespace), ofEpoch); err != nil {
+	ofMachine := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}
+	listed := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.APIReader.List(ctx, listed, client.InNamespace(m.Namespace), ofMachine); err != nil {
 		return nil, fmt.Errorf("listing the network attachments of epoch %d: %w", epoch, err)
 	}
-	vols := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.APIReader.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch); err != nil {
+	nets := &runtimev1alpha1.NetworkAttachmentList{}
+	for i := range listed.Items {
+		if e, ok := grantEpoch(&listed.Items[i]); ok && CoversEpoch(live, e) {
+			nets.Items = append(nets.Items, listed.Items[i])
+		}
+	}
+	listedVols := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.APIReader.List(ctx, listedVols, client.InNamespace(m.Namespace), ofMachine); err != nil {
 		return nil, fmt.Errorf("listing the volume attachments of epoch %d: %w", epoch, err)
+	}
+	vols := &runtimev1alpha1.VolumeAttachmentList{}
+	for i := range listedVols.Items {
+		if e, ok := grantEpoch(&listedVols.Items[i]); ok && CoversEpoch(live, e) {
+			vols.Items = append(vols.Items, listedVols.Items[i])
+		}
 	}
 	var addresses, shared []string
 	if HostIsLost(reason) {
@@ -842,29 +852,32 @@ func refusedFinalizer(err error) bool {
 	return false
 }
 
-// coveredGrants returns m's grants of f's epoch that f covers, as reader
-// lists them.
+// coveredGrants returns m's grants that f covers (see Covers), as reader
+// lists them: of f's epoch, and of the burned epochs above it whose grants f
+// lists too (see CoversEpoch). A grant of an epoch below f's is another
+// Fence's.
 func (r *Reconciler) coveredGrants(ctx context.Context, reader client.Reader, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) ([]client.Object, error) {
-	ofEpoch := client.MatchingLabels{
-		runtimev1alpha1.LabelMachineUID: string(m.UID),
-		runtimev1alpha1.LabelEpoch:      strconv.FormatInt(f.Spec.Epoch, 10),
+	ofMachine := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}
+	covered := func(grant client.Object) bool {
+		e, ok := grantEpoch(grant)
+		return ok && e >= f.Spec.Epoch && Covers(f, grant)
 	}
 	var grants []client.Object
 	nets := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := reader.List(ctx, nets, client.InNamespace(m.Namespace), ofEpoch); err != nil {
+	if err := reader.List(ctx, nets, client.InNamespace(m.Namespace), ofMachine); err != nil {
 		return nil, fmt.Errorf("listing network attachments: %w", err)
 	}
 	for i := range nets.Items {
-		if Covers(f, &nets.Items[i]) {
+		if covered(&nets.Items[i]) {
 			grants = append(grants, &nets.Items[i])
 		}
 	}
 	vols := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := reader.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch); err != nil {
+	if err := reader.List(ctx, vols, client.InNamespace(m.Namespace), ofMachine); err != nil {
 		return nil, fmt.Errorf("listing volume attachments: %w", err)
 	}
 	for i := range vols.Items {
-		if Covers(f, &vols.Items[i]) {
+		if covered(&vols.Items[i]) {
 			grants = append(grants, &vols.Items[i])
 		}
 	}
