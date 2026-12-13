@@ -628,6 +628,7 @@ func TestStopped(t *testing.T) {
 		{"the Machine powered off", computev1alpha1.PowerOff, runtimev1alpha1.PowerOn, runtimev1alpha1.InstanceStateRunning, true},
 		{"the instance powered off", computev1alpha1.PowerOn, runtimev1alpha1.PowerOff, runtimev1alpha1.InstanceStateRunning, true},
 		{"the instance reports Stopped", computev1alpha1.PowerOn, runtimev1alpha1.PowerOn, runtimev1alpha1.InstanceStateStopped, true},
+		{"the instance reports Terminated: its VM died", computev1alpha1.PowerOn, runtimev1alpha1.PowerOn, runtimev1alpha1.InstanceStateTerminated, true},
 	} {
 		m := &computev1alpha1.Machine{Spec: computev1alpha1.MachineSpec{Power: tt.mPower}}
 		inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Power: tt.iPower}, Status: runtimev1alpha1.MachineInstanceStatus{State: tt.state}}

@@ -315,7 +315,7 @@ func (r *Reconciler) driveOffline(ctx context.Context, m *computev1alpha1.Machin
 	}
 	now := r.now()
 	deadline := st.StartTime.Add(r.offlineStopTimeout())
-	if (source == nil || source.Status.State != runtimev1alpha1.InstanceStateStopped) && now.Before(deadline) {
+	if (source == nil || !sourceStopped(source)) && now.Before(deadline) {
 		res, err := r.setMigration(ctx, m, st, ptr.To(MigrationProgress(st)))
 		if err != nil || !res.IsZero() {
 			return res, err
@@ -907,4 +907,11 @@ func cmpOr(d, def time.Duration) time.Duration {
 		return d
 	}
 	return def
+}
+
+// sourceStopped reports whether an offline attempt's source reports its
+// machine stopped: Stopped, or Terminated, a VM that died and never runs
+// again on its host. Either is fenced at once, without the stop timeout.
+func sourceStopped(source *runtimev1alpha1.MachineInstance) bool {
+	return source.Status.State == runtimev1alpha1.InstanceStateStopped || source.Status.State == runtimev1alpha1.InstanceStateTerminated
 }

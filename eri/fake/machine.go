@@ -508,6 +508,10 @@ func (f *MachineRuntime) Migrate(_ context.Context, req *machinev1alpha1.Migrate
 	if e.mode != corev1alpha1.GrantMode_GRANT_MODE_ACTIVE {
 		return nil, eristatus.ModeConflict("machine %s is not active and cannot be migrated", req.GetRef().GetId())
 	}
+	if e.terminated {
+		// As a real host answers for a machine that does not run.
+		return nil, eristatus.Unsupported("machine %s is TERMINATED: there is no guest to migrate", req.GetRef().GetId())
+	}
 	now := time.Now()
 	e.refresh(now)
 	if m := e.migration; m != nil {

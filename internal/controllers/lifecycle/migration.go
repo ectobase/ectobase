@@ -170,11 +170,12 @@ const StoppedMessage = "the machine is stopped; live migration needs a running m
 
 // Stopped reports whether m, whose current epoch's instance is inst, is
 // stopped (terminated-recovery spec §4): the Machine or its instance is
-// powered off, or the instance reports Stopped. A stopped Machine has nothing
+// powered off, or the instance reports Stopped, or Terminated (its VM died:
+// it never runs again on its host). A stopped Machine has nothing
 // to migrate live: Auto moves it offline, and Live is Blocked.
 func Stopped(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) bool {
 	return m.Spec.Power == computev1alpha1.PowerOff || inst.Spec.Power == runtimev1alpha1.PowerOff ||
-		inst.Status.State == runtimev1alpha1.InstanceStateStopped
+		inst.Status.State == runtimev1alpha1.InstanceStateStopped || inst.Status.State == runtimev1alpha1.InstanceStateTerminated
 }
 
 // ChooseMode is the mode table (migration spec §2a): the mode an attempt

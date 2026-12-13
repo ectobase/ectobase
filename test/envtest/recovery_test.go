@@ -457,4 +457,32 @@ var _ = Describe("recovery", func() {
 		releaseMachine(m, 2, pool, hosts)
 		deleteVolume(vol)
 	})
+
+	It("moves a Machine whose VM terminated as a migration races its recovery, whichever wins", func() {
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		m := waitRunning(liveMachine(ns.Name, "race", "small", vol, goldenOnly), 1)
+		releaseAtEnd(m, vol, pool, func() []*fakeHost { return hosts })
+		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
+
+		By("the VM dying, and a migration asked for as central sees it, within the terminated grace")
+		terminate(hostNamed(hosts, m.Status.Host), m)
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(central.Get(ctx, key("race.e1"), inst)).To(Succeed())
+			g.Expect(inst.Status.State).To(Equal(runtimev1alpha1.InstanceStateTerminated))
+		}).Should(Succeed())
+		annotateMigrate(m, 1, nil)
+
+		m = waitRunning(m, 2)
+		f := &runtimev1alpha1.Fence{}
+		Expect(central.Get(ctx, key("race.e1"), f)).To(Succeed())
+		Expect(f.Spec.Reason).To(BeElementOf(runtimev1alpha1.FenceReasonMigration, runtimev1alpha1.FenceReasonTerminated),
+			"an offline migration of the dead VM, or its recovery")
+		got := &computev1alpha1.Machine{}
+		Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		if st := got.Status.Migration; st != nil {
+			Expect(st.LiveAttempts).To(BeZero(), "a dead VM never migrates live")
+		}
+		Expect(violation()).NotTo(HaveOccurred())
+	})
 })

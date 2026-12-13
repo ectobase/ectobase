@@ -77,3 +77,17 @@ func TestMachineRuntimeCreateHook(t *testing.T) {
 	f.SetCreateHook(nil)
 	mustCreate(t, c, createMachine("b", "m-b", 1, active, machinev1alpha1.Power_POWER_ON))
 }
+
+// A terminated machine has no guest to migrate: Migrate is UNSUPPORTED, as a
+// real host answers for a machine that does not run.
+func TestMachineRuntimeTerminatedNeverMigrates(t *testing.T) {
+	f := fake.NewMachineRuntime()
+	c := newMachineClient(t, f)
+	req := createMachine("a", "m", 1, active, machinev1alpha1.Power_POWER_ON)
+	mustCreate(t, c, req)
+	f.SetTerminated("a", true)
+	_, err := c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: req.GetRef(), TargetEndpoint: "fake://b"})
+	if eristatus.Reason(err) != eristatus.ReasonUnsupported {
+		t.Fatalf("Migrate of a terminated machine: %v, want UNSUPPORTED", err)
+	}
+}

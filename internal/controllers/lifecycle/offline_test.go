@@ -137,4 +137,25 @@ var _ = Describe("lifecycle controller: a stopped Machine", func() {
 		st := expectMigration(m, computev1alpha1.ReasonSucceeded, "offline")
 		Expect(st.LiveAttempts).To(BeZero())
 	})
+
+	It("migrates a Machine whose VM terminated offline under Auto at once, without waiting for it to stop", func() {
+		m := newMachineNamed("dead", "small")
+		source("dead.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStateTerminated })
+		annotateMigrate(m, "1", nil)
+		Eventually(func(g Gomega) {
+			g.Expect(fenceOf(g, "dead.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
+		}).WithTimeout(stopTimeout/2).Should(Succeed(), "a dead VM is stopped already: no live attempt, no stop timeout")
+		_, st := migrationOf(Default, m)
+		Expect(st.Mode).To(Equal(computev1alpha1.MigrationModeOffline))
+		Expect(st.LiveAttempts).To(BeZero())
+	})
+
+	It("fences an offline attempt's terminated source at once, without the stop timeout", func() {
+		m := newMachineNamed("gone", "offline")
+		source("gone.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStateTerminated })
+		annotateMigrate(m, "1", nil)
+		Eventually(func(g Gomega) {
+			g.Expect(fenceOf(g, "gone.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
+		}).WithTimeout(stopTimeout / 2).Should(Succeed())
+	})
 })
