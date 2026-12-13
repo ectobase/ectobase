@@ -100,9 +100,7 @@ var _ = Describe("switch-over and release", func() {
 		committedAt(na, "vtep-1")
 		Eventually(routeOf(b, "web")).Should(HaveField("AttachmentID", string(na.UID)))
 
-		Expect(central.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
-		controllerutil.AddFinalizer(na, foreign)
-		Expect(central.Update(ctx, na)).To(Succeed())
+		setForeign(na, true)
 		Expect(central.Delete(ctx, na)).To(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
@@ -110,9 +108,7 @@ var _ = Describe("switch-over and release", func() {
 			g.Expect(routeOf(b, "web")()).To(HaveField("AttachmentID", string(na.UID)), "routes stay while the host may still use the interface")
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 
-		Expect(central.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
-		controllerutil.RemoveFinalizer(na, foreign)
-		Expect(central.Update(ctx, na)).To(Succeed())
+		setForeign(na, false)
 		Eventually(func() error { return central.Get(ctx, client.ObjectKeyFromObject(na), na) }).Should(Satisfy(isNotFound))
 		Expect(routeOf(b, "web")()).To(Equal(fake.Route{}))
 		Expect(b.hooks.releasedOnce(na.UID)).To(BeTrue())
@@ -143,9 +139,7 @@ var _ = Describe("switch-over and release", func() {
 				WithReason(runtimev1alpha1.ReasonEnforced).WithMessage("enforced").WithLastTransitionTime(metav1.Now())))
 		Expect(central.Status().Apply(ctx, complete, client.FieldOwner(lifecycle.FieldManager), client.ForceOwnership)).To(Succeed())
 
-		Expect(central.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
-		controllerutil.AddFinalizer(na, foreign)
-		Expect(central.Update(ctx, na)).To(Succeed())
+		setForeign(na, true)
 		DeferCleanup(func() {
 			if err := central.Get(ctx, client.ObjectKeyFromObject(na), na); err == nil {
 				controllerutil.RemoveFinalizer(na, foreign)
@@ -173,3 +167,17 @@ var _ = Describe("switch-over and release", func() {
 		Expect(b.hooks.releasedOnce(na.UID)).To(BeTrue())
 	})
 })
+
+// setForeign adds (want) or removes the foreign finalizer on na, retrying
+// while the networkpoollet's own writes change it in between.
+func setForeign(na *runtimev1alpha1.NetworkAttachment, want bool) {
+	Eventually(func(g Gomega) {
+		g.Expect(central.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
+		if want {
+			controllerutil.AddFinalizer(na, foreign)
+		} else {
+			controllerutil.RemoveFinalizer(na, foreign)
+		}
+		g.Expect(central.Update(ctx, na)).To(Succeed())
+	}).Should(Succeed())
+}

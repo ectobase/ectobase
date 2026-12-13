@@ -49,9 +49,11 @@ var _ = Describe("fences", func() {
 		}
 		Expect(central.Create(ctx, f)).To(Succeed())
 		DeferCleanup(func() {
-			if err := central.Get(ctx, client.ObjectKeyFromObject(f), f); err == nil && controllerutil.RemoveFinalizer(f, lifecycle.FinalizerRelease) {
-				Expect(central.Update(ctx, f)).To(Succeed())
-			}
+			Eventually(func(g Gomega) {
+				if err := central.Get(ctx, client.ObjectKeyFromObject(f), f); err == nil && controllerutil.RemoveFinalizer(f, lifecycle.FinalizerRelease) {
+					g.Expect(central.Update(ctx, f)).To(Succeed())
+				}
+			}).Should(Succeed())
 		})
 		return f
 	}
