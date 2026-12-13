@@ -359,7 +359,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		}).Should(Succeed())
 	})
 
-	It("reports Blocked: a class that never migrates, Live asked of a grant that cannot go live, a powered-off Machine; and clears it once nothing asks", func() {
+	It("reports Blocked: a class that never migrates, Live asked of a grant that cannot go live, Live asked of a stopped Machine; and clears it once nothing asks", func() {
 		pinned := newMachineNamed("pin", "pinned")
 		source("pin.e1")
 		annotateMigrate(pinned, "1", nil)
@@ -373,8 +373,8 @@ var _ = Describe("lifecycle controller: live migration", func() {
 
 		off := newMachineNamed("off", "small", func(m *computev1alpha1.Machine) { m.Spec.Power = computev1alpha1.PowerOff })
 		source("off.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStateStopped })
-		annotateMigrate(off, "1", nil)
-		expectMigration(off, computev1alpha1.ReasonBlocked, "powered off")
+		annotateMigrate(off, "1", map[string]string{computev1alpha1.AnnotationMigrateMode: "Live"})
+		expectMigration(off, computev1alpha1.ReasonBlocked, lifecycle.StoppedMessage)
 
 		Consistently(func(g Gomega) {
 			for _, name := range []string{"pin.e2", "deny.e2", "off.e2"} {

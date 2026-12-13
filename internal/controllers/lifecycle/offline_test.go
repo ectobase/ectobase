@@ -117,3 +117,24 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		expectMigration(m, computev1alpha1.ReasonSucceeded, "offline")
 	})
 })
+
+var _ = Describe("lifecycle controller: a stopped Machine", func() {
+	It("migrates offline under Auto, with no live attempt", func() {
+		m := newMachineNamed("off", "small", func(m *computev1alpha1.Machine) { m.Spec.Power = computev1alpha1.PowerOff })
+		source("off.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStateStopped })
+		annotateMigrate(m, "1", nil)
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "off.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+		}).Should(Succeed())
+		target := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("off.e2"), target)).To(Succeed())
+		Expect(target.Spec.Role).To(Equal(runtimev1alpha1.RoleActive), "no live target was made")
+		Expect(target.Spec.Power).To(Equal(runtimev1alpha1.PowerOff), "the new epoch keeps the Machine's power")
+
+		reflectOnto("off.e2", reflection{host: "host-2", state: runtimev1alpha1.InstanceStateStopped})
+		st := expectMigration(m, computev1alpha1.ReasonSucceeded, "offline")
+		Expect(st.LiveAttempts).To(BeZero())
+	})
+})

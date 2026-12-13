@@ -86,9 +86,6 @@ func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, in
 		// Invalid migrate annotations (Decision 5): never ignored.
 		return r.block(ctx, m, req.Blocked)
 	}
-	if m.Spec.Power == computev1alpha1.PowerOff {
-		return r.block(ctx, m, "the Machine is powered off; only a running Machine migrates")
-	}
 	if inst == nil || inst.Status.Host == "" {
 		// The instance, and its host's reflection, enqueue the Machine.
 		return ctrl.Result{}, true, nil
@@ -97,7 +94,7 @@ func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, in
 	if err != nil {
 		return ctrl.Result{}, true, err
 	}
-	mode, why := ChooseMode(req.Mode, refusal, ModeAllowed(inst, computev1alpha1.MigrationModeOffline), FallsBack(st, m.Status.Epoch))
+	mode, why := ChooseMode(req.Mode, refusal, ModeAllowed(inst, computev1alpha1.MigrationModeOffline), FallsBack(st, m.Status.Epoch), Stopped(m, inst))
 	if mode == "" {
 		return r.block(ctx, m, why)
 	}

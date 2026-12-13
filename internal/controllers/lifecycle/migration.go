@@ -165,14 +165,34 @@ func LiveRefusal(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstan
 	return ""
 }
 
+// StoppedMessage is why a stopped Machine is Blocked when Live is asked for.
+const StoppedMessage = "the machine is stopped; live migration needs a running machine"
+
+// Stopped reports whether m, whose current epoch's instance is inst, is
+// stopped (terminated-recovery spec §4): the Machine or its instance is
+// powered off, or the instance reports Stopped. A stopped Machine has nothing
+// to migrate live: Auto moves it offline, and Live is Blocked.
+func Stopped(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) bool {
+	return m.Spec.Power == computev1alpha1.PowerOff || inst.Spec.Power == runtimev1alpha1.PowerOff ||
+		inst.Status.State == runtimev1alpha1.InstanceStateStopped
+}
+
 // ChooseMode is the mode table (migration spec §2a): the mode an attempt
 // requested in requested starts in, or "" and why it is Blocked. liveRefusal
-// is LiveRefusal's answer, offline whether the class allows Offline, and
+// is LiveRefusal's answer, offline whether the class allows Offline,
 // fallBack whether earlier live attempts from this epoch make Auto go
-// Offline (see FallsBack).
-func ChooseMode(requested computev1alpha1.MigrationMode, liveRefusal string, offline, fallBack bool) (computev1alpha1.MigrationMode, string) {
+// Offline (see FallsBack), and stopped whether the Machine is stopped (see
+// Stopped): Live is then Blocked with StoppedMessage, and Auto goes Offline
+// up front (terminated-recovery spec §4).
+func ChooseMode(requested computev1alpha1.MigrationMode, liveRefusal string, offline, fallBack, stopped bool) (computev1alpha1.MigrationMode, string) {
+	if stopped {
+		liveRefusal = StoppedMessage
+	}
 	switch requested {
 	case computev1alpha1.MigrationModeLive:
+		if stopped {
+			return "", StoppedMessage
+		}
 		if liveRefusal != "" {
 			return "", "Live was asked for, but " + liveRefusal
 		}

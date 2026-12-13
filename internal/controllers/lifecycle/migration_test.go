@@ -209,6 +209,7 @@ func TestChooseMode(t *testing.T) {
 		liveRefusal string
 		offline     bool
 		fallBack    bool
+		stopped     bool
 		want        computev1alpha1.MigrationMode
 		blocked     string
 	}{
@@ -222,8 +223,12 @@ func TestChooseMode(t *testing.T) {
 		{name: "Auto, nothing possible", requested: auto, liveRefusal: refused, blocked: refused + ", and the class does not allow Offline"},
 		{name: "Auto, fell back, no Offline", requested: auto, fallBack: true, blocked: "an earlier live attempt from this epoch failed, and the class does not allow Offline"},
 		{name: "unknown", requested: "Teleport", offline: true, blocked: `unknown migration mode "Teleport"`},
+		{name: "Live, stopped", requested: live, offline: true, stopped: true, blocked: StoppedMessage},
+		{name: "Auto, stopped", requested: auto, offline: true, stopped: true, want: offline},
+		{name: "Auto, stopped, no Offline", requested: auto, stopped: true, blocked: StoppedMessage + ", and the class does not allow Offline"},
+		{name: "Offline, stopped", requested: offline, offline: true, stopped: true, want: offline},
 	} {
-		got, blocked := ChooseMode(tt.requested, tt.liveRefusal, tt.offline, tt.fallBack)
+		got, blocked := ChooseMode(tt.requested, tt.liveRefusal, tt.offline, tt.fallBack, tt.stopped)
 		if got != tt.want || (tt.blocked == "") != (blocked == "") || !strings.Contains(blocked, tt.blocked) {
 			t.Errorf("%s: %q, blocked %q; want %q, blocked %q", tt.name, got, blocked, tt.want, tt.blocked)
 		}
@@ -606,5 +611,28 @@ func TestTargetLostNotForATerminatedMachine(t *testing.T) {
 	}}}}
 	if got := TargetLost(target, nil); got != "" {
 		t.Errorf("a terminated target's host is lost: %q", got)
+	}
+}
+
+// TestStopped: a Machine is stopped when it, or its instance, is powered off,
+// or its instance reports Stopped (terminated-recovery spec §4).
+func TestStopped(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		mPower  computev1alpha1.Power
+		iPower  runtimev1alpha1.Power
+		state   runtimev1alpha1.InstanceState
+		stopped bool
+	}{
+		{"running", computev1alpha1.PowerOn, runtimev1alpha1.PowerOn, runtimev1alpha1.InstanceStateRunning, false},
+		{"the Machine powered off", computev1alpha1.PowerOff, runtimev1alpha1.PowerOn, runtimev1alpha1.InstanceStateRunning, true},
+		{"the instance powered off", computev1alpha1.PowerOn, runtimev1alpha1.PowerOff, runtimev1alpha1.InstanceStateRunning, true},
+		{"the instance reports Stopped", computev1alpha1.PowerOn, runtimev1alpha1.PowerOn, runtimev1alpha1.InstanceStateStopped, true},
+	} {
+		m := &computev1alpha1.Machine{Spec: computev1alpha1.MachineSpec{Power: tt.mPower}}
+		inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Power: tt.iPower}, Status: runtimev1alpha1.MachineInstanceStatus{State: tt.state}}
+		if got := Stopped(m, inst); got != tt.stopped {
+			t.Errorf("%s: Stopped = %v, want %v", tt.name, got, tt.stopped)
+		}
 	}
 }
