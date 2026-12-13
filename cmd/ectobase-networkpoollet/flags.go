@@ -1,0 +1,49 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"errors"
+	"flag"
+	"io"
+
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+
+	"github.com/ectobase/ectobase/pkg/networkpoollet"
+)
+
+// config is the parsed command line. Its networkpoollet options lack
+// central's config, the NetworkRuntime connection and the hooks, which main
+// builds.
+type config struct {
+	kubeconfig     string
+	networkRuntime string
+	options        networkpoollet.Options
+	zap            zap.Options
+}
+
+func parseFlags(args []string) (*config, error) {
+	fs := flag.NewFlagSet("ectobase-networkpoollet", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	c := &config{}
+	var leaderElect bool
+	fs.StringVar(&c.kubeconfig, "kubeconfig", "", "Kubeconfig of central; empty uses the in-cluster config or $KUBECONFIG.")
+	fs.StringVar(&c.options.Class, "class", "", "Network provider class served: the runtime.ectobase.dev/provider label of its NetworkAttachments, and its Fence enforcer name (required).")
+	fs.StringVar(&c.networkRuntime, "network-runtime-endpoint", "unix:///run/ectobase/network-runtime.sock", "NetworkRuntime ERI endpoint: unix:///abs/path or tcp://host:port.")
+	fs.DurationVar(&c.options.ResyncInterval, "resync-interval", networkpoollet.DefaultResyncInterval, "How often the endpoint is checked and each Ready grant committed again.")
+	fs.DurationVar(&c.options.CallTimeout, "call-timeout", networkpoollet.DefaultCallTimeout, "How long one ERI call may take.")
+	// On by default: one networkpoollet is active per class.
+	fs.BoolVar(&leaderElect, "leader-elect", true, "Enable leader election in central, so one networkpoollet per class is active.")
+	fs.StringVar(&c.options.LeaderElectionNamespace, "leader-election-namespace", networkpoollet.DefaultLeaderElectionNamespace, "Namespace of the leader-election Lease in central.")
+	fs.StringVar(&c.options.MetricsBindAddress, "metrics-bind-address", "0", "Address the metrics endpoint binds to; 0 disables it.")
+	c.zap.BindFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	if c.options.Class == "" {
+		return nil, errors.New("--class is required")
+	}
+	c.options.DisableLeaderElection = !leaderElect
+	return c, nil
+}

@@ -1,0 +1,76 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/networkpoollet"
+)
+
+func TestParseFlags(t *testing.T) {
+	c, err := parseFlags([]string{
+		"--class=evpn",
+		"--network-runtime-endpoint=unix:///run/ectobase/evpn.sock",
+		"--call-timeout=5s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := c.options
+	if o.Class != "evpn" || c.networkRuntime != "unix:///run/ectobase/evpn.sock" {
+		t.Errorf("class %q endpoint %q", o.Class, c.networkRuntime)
+	}
+	if o.CallTimeout != 5*time.Second || o.ResyncInterval != networkpoollet.DefaultResyncInterval {
+		t.Errorf("call timeout %v, resync %v", o.CallTimeout, o.ResyncInterval)
+	}
+	if o.DisableLeaderElection || o.LeaderElectionNamespace != networkpoollet.DefaultLeaderElectionNamespace {
+		t.Errorf("leader election disabled %v, namespace %q; want on by default", o.DisableLeaderElection, o.LeaderElectionNamespace)
+	}
+
+	c, err = parseFlags([]string{"--class=evpn", "--leader-elect=false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.options.DisableLeaderElection {
+		t.Error("--leader-elect=false left leader election on")
+	}
+}
+
+func TestParseFlagsRejects(t *testing.T) {
+	for name, args := range map[string][]string{
+		"no class":     {},
+		"unknown flag": {"--class=evpn", "--bogus"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := parseFlags(args); err == nil || strings.TrimSpace(err.Error()) == "" {
+				t.Fatalf("parseFlags(%q) = %v, want an error", args, err)
+			}
+		})
+	}
+}
+
+// TestAnyPool: the binary's hooks allow every pool and a live migration,
+// prepare a context naming the class and the grant, and release nothing.
+func TestAnyPool(t *testing.T) {
+	h := anyPool{class: "evpn"}
+	na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{UID: "na-uid"}}
+	topology, live, err := h.Constrain(context.Background(), na)
+	if err != nil || len(topology) != 0 || !live {
+		t.Errorf("Constrain = %v, %v, %v; want any pool, live migration", topology, live, err)
+	}
+	ctx, err := h.Prepare(context.Background(), na)
+	if err != nil || string(ctx) != "evpn/na-uid" {
+		t.Errorf("Prepare = %q, %v", ctx, err)
+	}
+	if err := h.Release(context.Background(), na); err != nil {
+		t.Errorf("Release = %v", err)
+	}
+}
