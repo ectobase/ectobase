@@ -437,6 +437,39 @@ var _ = Describe("recovery", func() {
 		Expect(violation()).NotTo(HaveOccurred())
 	})
 
+	It("moves a Machine whose host rebinds its interface to its next epoch, fenced without the live host's addresses, on a new route", func() {
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		m := waitRunning(recoveryMachine(ns.Name, "rebind", "small", vol, goldenOnly), 1)
+		expectRoute(m, 1)
+		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
+		fencedRoute := fencedRouteMonitor(m, 1)
+		DeferCleanup(func() { _ = fencedRoute() })
+		grant := &runtimev1alpha1.NetworkAttachment{}
+		Expect(central.Get(ctx, key("rebind.e1.eth0"), grant)).To(Succeed())
+		host := hostNamed(hosts, m.Status.Host)
+
+		By("the host reporting another node for the interface's attachment")
+		Expect(host.network.Rebind(string(grant.UID), "vtep-rebound")).To(BeTrue())
+
+		m = waitRunning(m, 2)
+		expectFenced(ns.Name, "rebind.e1", runtimev1alpha1.FenceReasonNetworkRebind, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		Expect(network.Fenced()).To(ContainElement(SatisfyAll(
+			HaveField("Subject.MachineId", string(m.UID)), HaveField("Subject.Interface", "eth0"),
+			HaveField("UpToEpoch", int64(1)), HaveField("Reason", string(runtimev1alpha1.FenceReasonNetworkRebind)),
+			HaveField("HostAddresses", BeEmpty()),
+		)), "the network backend fenced the rebound epoch's interface, at no address: its host is alive")
+		expectRoute(m, 2)
+		route, _ := routeOf(m)
+		Expect(route.Node).NotTo(Equal("vtep-rebound"), "the new epoch is committed on its own binding")
+		Expect(fencedRoute()).To(Succeed())
+		Eventually(recoveryReason).WithArguments(m).Should(Equal(computev1alpha1.ReasonRecovered))
+		Expect(violation()).NotTo(HaveOccurred())
+
+		releaseMachine(m, 2, pool, hosts)
+		deleteVolume(vol)
+		Expect(violation()).NotTo(HaveOccurred())
+	})
+
 	It("fences a Machine whose VM terminated and holds it under Wait, until the operator recovers it", func() {
 		class := &computev1alpha1.MachineClass{
 			ObjectMeta: metav1.ObjectMeta{Name: "careful-golden"},
