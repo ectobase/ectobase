@@ -32,6 +32,11 @@ const FinalizerBroker = "runtime.ectobase.dev/broker"
 // the machine or hot-unplugged the disk.
 const FinalizerPoollet = "runtime.ectobase.dev/poollet"
 
+// FinalizerNetworkPoollet holds a central NetworkAttachment its network
+// provider (pkg/networkpoollet) prepared, until it withdrew the grant from
+// its backend and released what it prepared.
+const FinalizerNetworkPoollet = "runtime.ectobase.dev/networkpoollet"
+
 // DefaultHostLeaseNamespace is the pool-cluster namespace in which poollets
 // renew their hosts' Leases, one per Host and named after it, unless
 // configured otherwise.

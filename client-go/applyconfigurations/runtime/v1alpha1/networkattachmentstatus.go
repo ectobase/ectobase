@@ -14,8 +14,10 @@ import (
 // with apply.
 //
 // NetworkAttachmentStatus is written by the grant's network provider: its phase,
-// topology and context, whether it can be held from two hosts at once, and
-// the epoch it promoted the grant at.
+// topology and context, whether it can be held from two hosts at once, the
+// epochs it committed and promoted the grant at, and Ready. Its binding is
+// written by the poollet on the pool copy, and by the broker on the central
+// grant.
 type NetworkAttachmentStatusApplyConfiguration struct {
 	// Phase is the grant's progress; empty means Pending.
 	Phase *runtimev1alpha1.GrantPhase `json:"phase,omitempty"`
@@ -31,6 +33,14 @@ type NetworkAttachmentStatusApplyConfiguration struct {
 	// PromotedEpoch is the epoch at which the provider promoted the grant
 	// from a migration target to active.
 	PromotedEpoch *int64 `json:"promotedEpoch,omitempty"`
+	// Binding is where the host plumbed the grant.
+	Binding *NetworkBindingApplyConfiguration `json:"binding,omitempty"`
+	// CommittedEpoch is the epoch at which the provider last committed the
+	// grant with its binding.
+	CommittedEpoch *int64 `json:"committedEpoch,omitempty"`
+	// Conditions holds Ready: whether the provider prepared the grant, and
+	// committed it once it was bound.
+	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // NetworkAttachmentStatusApplyConfiguration constructs a declarative configuration of the NetworkAttachmentStatus type for use with
@@ -83,5 +93,34 @@ func (b *NetworkAttachmentStatusApplyConfiguration) WithLiveMigration(value bool
 // If called multiple times, the PromotedEpoch field is set to the value of the last call.
 func (b *NetworkAttachmentStatusApplyConfiguration) WithPromotedEpoch(value int64) *NetworkAttachmentStatusApplyConfiguration {
 	b.PromotedEpoch = &value
+	return b
+}
+
+// WithBinding sets the Binding field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Binding field is set to the value of the last call.
+func (b *NetworkAttachmentStatusApplyConfiguration) WithBinding(value *NetworkBindingApplyConfiguration) *NetworkAttachmentStatusApplyConfiguration {
+	b.Binding = value
+	return b
+}
+
+// WithCommittedEpoch sets the CommittedEpoch field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the CommittedEpoch field is set to the value of the last call.
+func (b *NetworkAttachmentStatusApplyConfiguration) WithCommittedEpoch(value int64) *NetworkAttachmentStatusApplyConfiguration {
+	b.CommittedEpoch = &value
+	return b
+}
+
+// WithConditions adds the given value to the Conditions field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Conditions field.
+func (b *NetworkAttachmentStatusApplyConfiguration) WithConditions(values ...*v1.ConditionApplyConfiguration) *NetworkAttachmentStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithConditions")
+		}
+		b.Conditions = append(b.Conditions, *values[i])
+	}
 	return b
 }

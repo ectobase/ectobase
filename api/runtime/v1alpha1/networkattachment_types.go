@@ -26,9 +26,24 @@ type NetworkAttachmentSpec struct {
 	Mode    GrantMode             `json:"mode"`
 }
 
+// NetworkBinding is where a host plumbed a network grant: the poollet writes
+// it on the pool copy once its machine is created, and the broker reflects
+// it onto the central grant. The network provider commits the grant with it
+// (the ERI NetworkRuntime.Commit's node and mac).
+type NetworkBinding struct {
+	// Node is the host's fabric identity, NetworkNode.Attach's node.
+	Node string `json:"node"`
+	// Mac is the interface's MAC address, NetworkNode.Attach's mac.
+	Mac string `json:"mac"`
+	// Epoch is the epoch the grant was attached at: its spec.epoch.
+	Epoch int64 `json:"epoch"`
+}
+
 // NetworkAttachmentStatus is written by the grant's network provider: its phase,
-// topology and context, whether it can be held from two hosts at once, and
-// the epoch it promoted the grant at.
+// topology and context, whether it can be held from two hosts at once, the
+// epochs it committed and promoted the grant at, and Ready. Its binding is
+// written by the poollet on the pool copy, and by the broker on the central
+// grant.
 type NetworkAttachmentStatus struct {
 	// Phase is the grant's progress; empty means Pending.
 	// +optional
@@ -50,6 +65,19 @@ type NetworkAttachmentStatus struct {
 	// from a migration target to active.
 	// +optional
 	PromotedEpoch int64 `json:"promotedEpoch,omitempty"`
+	// Binding is where the host plumbed the grant.
+	// +optional
+	Binding *NetworkBinding `json:"binding,omitempty"`
+	// CommittedEpoch is the epoch at which the provider last committed the
+	// grant with its binding.
+	// +optional
+	CommittedEpoch int64 `json:"committedEpoch,omitempty"`
+	// Conditions holds Ready: whether the provider prepared the grant, and
+	// committed it once it was bound.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // +genclient

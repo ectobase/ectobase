@@ -154,6 +154,11 @@ func (in NetworkAttachmentStatus) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkBinding) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.NetworkBinding"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in TypedObjectReference) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.TypedObjectReference"
 }

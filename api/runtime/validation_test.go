@@ -444,3 +444,38 @@ func TestValidatePromotedEpoch(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateNetworkAttachmentBinding(t *testing.T) {
+	bound := func(node, mac string, epoch int64) *NetworkBinding {
+		return &NetworkBinding{Node: node, Mac: mac, Epoch: epoch}
+	}
+	tests := []struct {
+		name      string
+		binding   *NetworkBinding
+		committed int64
+		wantErr   string
+	}{
+		{name: "unbound"},
+		{name: "bound at the epoch", binding: bound("vtep-1", "02:00:00:00:00:01", 4)},
+		{name: "bound at another epoch", binding: bound("vtep-1", "02:00:00:00:00:01", 3), wantErr: "status.binding.epoch: Invalid value"},
+		{name: "bound without a node", binding: bound("", "02:00:00:00:00:01", 4), wantErr: "status.binding.node: Required value"},
+		{name: "bound without a mac", binding: bound("vtep-1", "", 4), wantErr: "status.binding.mac: Required value"},
+		{name: "committed at the epoch", committed: 4},
+		{name: "committed past the epoch", committed: 5, wantErr: "status.committedEpoch: Invalid value"},
+		{name: "committed negative", committed: -1, wantErr: "status.committedEpoch: Invalid value"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			valid := func() *NetworkAttachment {
+				return &NetworkAttachment{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e4.eth0"},
+					Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e4", Interface: "eth0", Epoch: 4, Mode: GrantModeActive},
+				}
+			}
+			na := valid()
+			na.Status.Binding = tt.binding
+			na.Status.CommittedEpoch = tt.committed
+			checkValidation(t, na.Validate(context.Background()), na.ValidateUpdate(context.Background(), valid()), tt.wantErr)
+		})
+	}
+}

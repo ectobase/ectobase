@@ -109,6 +109,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.NetworkAttachmentSpecApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkAttachmentStatus"):
 		return &applyconfigurationsruntimev1alpha1.NetworkAttachmentStatusApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkBinding"):
+		return &applyconfigurationsruntimev1alpha1.NetworkBindingApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("TypedObjectReference"):
 		return &applyconfigurationsruntimev1alpha1.TypedObjectReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachment"):

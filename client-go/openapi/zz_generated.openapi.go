@@ -73,6 +73,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.NetworkAttachmentList{}.OpenAPIModelName():   schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentList(ref),
 		runtimev1alpha1.NetworkAttachmentSpec{}.OpenAPIModelName():   schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref),
 		runtimev1alpha1.NetworkAttachmentStatus{}.OpenAPIModelName(): schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref),
+		runtimev1alpha1.NetworkBinding{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_NetworkBinding(ref),
 		runtimev1alpha1.TypedObjectReference{}.OpenAPIModelName():    schema_ectobase_api_runtime_v1alpha1_TypedObjectReference(ref),
 		runtimev1alpha1.VolumeAttachment{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_VolumeAttachment(ref),
 		runtimev1alpha1.VolumeAttachmentList{}.OpenAPIModelName():    schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentList(ref),
@@ -2672,7 +2673,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "NetworkAttachmentStatus is written by the grant's network provider: its phase, topology and context, whether it can be held from two hosts at once, and the epoch it promoted the grant at.",
+				Description: "NetworkAttachmentStatus is written by the grant's network provider: its phase, topology and context, whether it can be held from two hosts at once, the epochs it committed and promoted the grant at, and Ready. Its binding is written by the poollet on the pool copy, and by the broker on the central grant.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"phase": {
@@ -2721,11 +2722,83 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 							Format:      "int64",
 						},
 					},
+					"binding": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Binding is where the host plumbed the grant.",
+							Ref:         ref(runtimev1alpha1.NetworkBinding{}.OpenAPIModelName()),
+						},
+					},
+					"committedEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CommittedEpoch is the epoch at which the provider last committed the grant with its binding.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions holds Ready: whether the provider prepared the grant, and committed it once it was bound.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 		},
 		Dependencies: []string{
-			metav1.LabelSelector{}.OpenAPIModelName()},
+			runtimev1alpha1.NetworkBinding{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_NetworkBinding(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkBinding is where a host plumbed a network grant: the poollet writes it on the pool copy once its machine is created, and the broker reflects it onto the central grant. The network provider commits the grant with it (the ERI NetworkRuntime.Commit's node and mac).",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"node": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Node is the host's fabric identity, NetworkNode.Attach's node.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"mac": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Mac is the interface's MAC address, NetworkNode.Attach's mac.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"epoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Epoch is the epoch the grant was attached at: its spec.epoch.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+				},
+				Required: []string{"node", "mac", "epoch"},
+			},
+		},
 	}
 }
 

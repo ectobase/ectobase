@@ -34,8 +34,9 @@ const (
 
 	// ConditionReady reports, on an instance, whether its machine has reached
 	// the desired power state; on a Host, whether its ERI endpoints passed
-	// their probe and contract check; and on a VolumeAttachment, whether its
-	// volumepoollet published it.
+	// their probe and contract check; on a VolumeAttachment, whether its
+	// volumepoollet published it; and on a NetworkAttachment, whether its
+	// network provider prepared it, and committed it once it was bound.
 	ConditionReady = "Ready"
 	// ReasonReady: the machine's state matches its desired power, the host's
 	// endpoints passed their checks, or the grant is published.
@@ -50,6 +51,10 @@ const (
 	ReasonSuperseded = "Superseded"
 	// ReasonConflict: the host holds a conflicting machine or attachment.
 	ReasonConflict = "Conflict"
+	// ReasonBindingConflict: the network backend refused to commit the grant
+	// with its binding: the attachment is committed with another node or mac
+	// (ERI §7.6). Retried after the resync interval.
+	ReasonBindingConflict = "BindingConflict"
 	// ReasonInsufficientCapacity: the host cannot fit a device of the
 	// instance's machine now; retried after the resync interval. A machine
 	// the host cannot create is rejected instead (NoFit).

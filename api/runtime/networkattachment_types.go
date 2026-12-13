@@ -23,9 +23,24 @@ type NetworkAttachmentSpec struct {
 	Mode       GrantMode
 }
 
+// NetworkBinding is where a host plumbed a network grant: the poollet writes
+// it on the pool copy once its machine is created, and the broker reflects
+// it onto the central grant. The network provider commits the grant with it
+// (the ERI NetworkRuntime.Commit's node and mac).
+type NetworkBinding struct {
+	// Node is the host's fabric identity, NetworkNode.Attach's node.
+	Node string
+	// Mac is the interface's MAC address, NetworkNode.Attach's mac.
+	Mac string
+	// Epoch is the epoch the grant was attached at: its spec.epoch.
+	Epoch int64
+}
+
 // NetworkAttachmentStatus is written by the grant's network provider: its phase,
-// topology and context, whether it can be held from two hosts at once, and
-// the epoch it promoted the grant at.
+// topology and context, whether it can be held from two hosts at once, the
+// epochs it committed and promoted the grant at, and Ready. Its binding is
+// written by the poollet on the pool copy, and by the broker on the central
+// grant.
 type NetworkAttachmentStatus struct {
 	// Phase is the grant's progress; empty means Pending.
 	Phase GrantPhase
@@ -41,6 +56,14 @@ type NetworkAttachmentStatus struct {
 	// PromotedEpoch is the epoch at which the provider promoted the grant
 	// from a migration target to active.
 	PromotedEpoch int64
+	// Binding is where the host plumbed the grant.
+	Binding *NetworkBinding
+	// CommittedEpoch is the epoch at which the provider last committed the
+	// grant with its binding.
+	CommittedEpoch int64
+	// Conditions holds Ready: whether the provider prepared the grant, and
+	// committed it once it was bound.
+	Conditions []metav1.Condition
 }
 
 // +genclient
