@@ -247,4 +247,89 @@ var _ = Describe("migration rollback after the hand-off", func() {
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
+
+	It("fences the target's holders with the source epoch when the operator's recover ends a rollback waiting for the source", func() {
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		m := waitRunning(liveMachine(ns.Name, "burn", "small", vol, goldenOnly), 1)
+		releaseAtEnd(m, vol, pool, goldenHosts)
+		source := hostNamed(hosts, m.Status.Host)
+		target := otherHost(source)
+		source.rt.SetMigrationHook(func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome { return fake.MigrationNeverFinishes })
+		DeferCleanup(source.rt.SetMigrationHook, noHook)
+		var (
+			mu   sync.Mutex
+			gone bool
+		)
+		liveHosts := func() []*fakeHost {
+			mu.Lock()
+			defer mu.Unlock()
+			if gone {
+				return []*fakeHost{target}
+			}
+			return hosts
+		}
+		violation := migrationHoldsAmid(vol, m, goldenHosts, liveHosts)
+
+		annotateMigrate(m, 1, live)
+		waitReason(m, computev1alpha1.ReasonMigrating, "")
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(central.Get(ctx, key("burn.e1"), inst)).To(Succeed())
+			g.Expect(inst.Status.Migration).NotTo(BeNil())
+			g.Expect(inst.Status.Migration.Phase).To(Equal(runtimev1alpha1.InstanceMigrationRunning))
+		}).Should(Succeed(), "central sees the source's transfer running")
+		targetGrant := &runtimev1alpha1.VolumeAttachment{}
+		Expect(central.Get(ctx, key("burn.e2.data"), targetGrant)).To(Succeed())
+
+		By("stopping the source host's poollet, then cancelling: the rollback waits for an outcome the source cannot report")
+		mu.Lock()
+		gone = true
+		mu.Unlock()
+		source.stop()
+		back := false
+		DeferCleanup(func() {
+			if !back {
+				source.returnToService()
+			}
+		})
+		annotateMigrate(m, 0, nil)
+		waitReason(m, computev1alpha1.ReasonRollingBack, "waiting for the source")
+
+		By("the operator's recover: the Fence of epoch 1 covers the kept target too")
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			if got.Annotations == nil {
+				got.Annotations = map[string]string{}
+			}
+			got.Annotations[computev1alpha1.AnnotationRecover] = "1"
+			g.Expect(central.Update(ctx, got)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			f := &runtimev1alpha1.Fence{}
+			g.Expect(central.Get(ctx, key("burn.e1"), f)).To(Succeed())
+			// The source host may turn Lost before the annotation lands; either
+			// recovery fences the kept target.
+			g.Expect(f.Spec.Reason).To(BeElementOf(runtimev1alpha1.FenceReasonManual, runtimev1alpha1.FenceReasonHostLost))
+			g.Expect(f.Spec.Network).NotTo(BeNil())
+			g.Expect(f.Spec.Network.UpToEpoch).To(Equal(int64(2)), "the target's interfaces are fenced up to its epoch")
+			g.Expect(f.Spec.Volumes).To(ConsistOf(runtimev1alpha1.FenceVolume{
+				VolumeUID: vol.UID, UpToEpoch: targetGrant.Spec.Epoch, Pool: storage.Pool,
+			}), "the volume is fenced up to the target's volume epoch")
+		}).WithTimeout(recoveryTimeout).Should(Succeed())
+		Eventually(storage.Backend.Usable).WithArguments(string(targetGrant.UID)).Should(BeFalse(), "the target's holder is cut off")
+
+		m = waitRunning(m, 3)
+		Expect(m.Status.Migration.LastAttemptEpoch).To(Equal(int64(2)), "the advance went past both epochs")
+
+		By("the source host returning, whose poollet cleans up its zombie")
+		source.returnToService()
+		back = true
+		Eventually(func(g Gomega) { g.Expect(machineOn(g, source, m)).To(BeFalse()) }).Should(Succeed())
+		Expect(violation()).NotTo(HaveOccurred())
+
+		releaseMachine(m, 3, pool, hosts)
+		deleteVolume(vol)
+		Expect(violation()).NotTo(HaveOccurred())
+	})
 })

@@ -145,7 +145,7 @@ func drainedOf(g Gomega, h *fakeHost) *metav1.Condition {
 type machineView struct {
 	m *computev1alpha1.Machine
 	// running: the Machine is not being deleted, and it and the instance of
-	// its epoch report Running.
+	// its epoch report Running, and that epoch has no Fence.
 	running bool
 	// unpromoted: the Machine's epoch was reached by a live attempt's advance,
 	// and the grant of the volume data at that epoch, the target's, does not
@@ -184,8 +184,19 @@ func viewMachine(ctx context.Context, m *computev1alpha1.Machine) (machineView, 
 	if got.DeletionTimestamp != nil || got.Status.State != computev1alpha1.MachineStateRunning {
 		return v, nil
 	}
+	// A fenced epoch holds nothing usable by design, though the Machine
+	// shows it Running until the advance: since a recovery that ends a
+	// rollback fences the burned target with it (terminated-recovery spec
+	// §2), no holder bridges that window any more.
+	err := central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: at}, &runtimev1alpha1.Fence{})
+	if err == nil {
+		return v, nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return machineView{}, err
+	}
 	inst := &runtimev1alpha1.MachineInstance{}
-	err := central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: at}, inst)
+	err = central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: at}, inst)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return machineView{}, err
 	}
