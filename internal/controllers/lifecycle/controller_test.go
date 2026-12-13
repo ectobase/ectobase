@@ -27,7 +27,7 @@ import (
 
 var _ = Describe("lifecycle controller", func() {
 	It("fences a Machine whose host is lost, waits for the Fence, then advances it, and reports it recovered", func() {
-		provider.HoldFence(key("web.e1"))
+		network.HoldFence(key("web.e1"))
 		m := newMachine("small")
 		requestRecovery("web.e1")
 
@@ -51,13 +51,13 @@ var _ = Describe("lifecycle controller", func() {
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 
 		By("letting the network provider enforce the Fence")
-		provider.ReleaseFence(key("web.e1"))
+		network.ReleaseFence(key("web.e1"))
 		Eventually(func(g Gomega) {
 			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue())
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAdvancing))
 		}).Should(Succeed())
-		Expect(provider.FencedHostAddresses(key("web.e1"))).To(Equal([]string{hostAddress}), "the network provider got the lost host's address")
+		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(Equal([]string{hostAddress}), "the network provider got the lost host's address")
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).
 			Should(Satisfy(apierrors.IsNotFound), "the fenced epoch is pruned")
@@ -74,8 +74,8 @@ var _ = Describe("lifecycle controller", func() {
 
 	It("never fences a lost host's address that a host which is not lost reports too, and says so in an event", func() {
 		const docker0, lostOnly = "172.17.0.1", "10.0.7.7"
-		provider.HoldFence(key("web.e1"))
-		DeferCleanup(provider.ReleaseFence, key("web.e1"))
+		network.HoldFence(key("web.e1"))
+		DeferCleanup(network.ReleaseFence, key("web.e1"))
 
 		By("a live host-2 and a lost host-3 sharing addresses with the lost host-1")
 		newMachineNamed("db", "small")
@@ -107,8 +107,8 @@ var _ = Describe("lifecycle controller", func() {
 	})
 
 	It("neither completes nor advances past a Fence an enforcer reported Failed", func() {
-		provider.HoldFence(key("web.e1"))
-		DeferCleanup(provider.ReleaseFence, key("web.e1"))
+		network.HoldFence(key("web.e1"))
+		DeferCleanup(network.ReleaseFence, key("web.e1"))
 		m := newMachine("small")
 		requestRecovery("web.e1")
 		Eventually(func(g Gomega) { fenceOf(g, "web.e1") }).Should(Succeed())
@@ -246,7 +246,7 @@ var _ = Describe("lifecycle controller", func() {
 	})
 
 	It("completes the Fence of an epoch whose instance is gone, then waits for the operator, as its policy is unknown", func() {
-		provider.HoldFence(key("web.e1"))
+		network.HoldFence(key("web.e1"))
 		m := newMachine("small")
 		requestRecovery("web.e1")
 		Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonFencing)) }).Should(Succeed())
@@ -254,7 +254,7 @@ var _ = Describe("lifecycle controller", func() {
 		By("deleting the fenced epoch's instance, which the instance controller does not re-create")
 		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
-		provider.ReleaseFence(key("web.e1"))
+		network.ReleaseFence(key("web.e1"))
 
 		Eventually(func(g Gomega) {
 			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue(), "the enforcers are done, instance or not")
@@ -270,7 +270,7 @@ var _ = Describe("lifecycle controller", func() {
 	})
 
 	It("drops the broker's hold on the fenced epoch's grants only once the Fence is Complete", func() {
-		provider.HoldFence(key("web.e1"))
+		network.HoldFence(key("web.e1"))
 		newMachine("small")
 		grant := &runtimev1alpha1.NetworkAttachment{}
 		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), grant)).To(Succeed())
@@ -286,13 +286,13 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(controllerutil.ContainsFinalizer(held, runtimev1alpha1.FinalizerBroker)).To(BeTrue())
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 
-		provider.ReleaseFence(key("web.e1"))
+		network.ReleaseFence(key("web.e1"))
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).
 			Should(Satisfy(apierrors.IsNotFound), "the Complete Fence stands in for the pool's release")
 	})
 
 	It("keeps the broker's hold on a grant of the fenced epoch that the Fence does not list", func() {
-		provider.HoldFence(key("web.e1"))
+		network.HoldFence(key("web.e1"))
 		m := newMachine("small")
 		listed := &runtimev1alpha1.NetworkAttachment{}
 		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), listed)).To(Succeed())
@@ -324,7 +324,7 @@ var _ = Describe("lifecycle controller", func() {
 		Expect(k8sClient.Delete(ctx, listed)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, late)).To(Succeed())
 
-		provider.ReleaseFence(key("web.e1"))
+		network.ReleaseFence(key("web.e1"))
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).
 			Should(Satisfy(apierrors.IsNotFound), "the listed grant is released")
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
@@ -361,7 +361,7 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(lifecycle.Complete(f)).To(BeTrue())
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
-		Expect(provider.FencedHostAddresses(key("web.e1"))).To(BeEmpty())
+		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(BeEmpty())
 	})
 
 	It("fences a Machine whose machine terminated, then waits for the operator, when the policy is Wait", func() {
@@ -516,7 +516,7 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "a Manual Fence never fences its host's addresses, though a host loss was reported")
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
-		Expect(provider.FencedHostAddresses(key("web.e1"))).To(BeEmpty(), "the network provider got no address to cut off")
+		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(BeEmpty(), "the network provider got no address to cut off")
 	})
 
 	It("recovers on the operator's annotation, and only from the epoch it names", func() {

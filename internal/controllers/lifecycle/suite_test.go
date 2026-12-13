@@ -33,7 +33,7 @@ import (
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
-	"github.com/ectobase/ectobase/internal/fakes"
+	"github.com/ectobase/ectobase/internal/testnetwork"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -62,7 +62,7 @@ const (
 var (
 	ctx       = context.Background()
 	k8sClient client.Client
-	provider  *fakes.Provider
+	network   *testnetwork.Network
 	// ns is the current spec's namespace.
 	ns *corev1.Namespace
 	// hostAddress is host-1's storage-network address in the current spec,
@@ -134,9 +134,10 @@ var _ = BeforeSuite(func() {
 		LeaseNamespace: runtimev1alpha1.DefaultPoolLeaseNamespace,
 		Grace:          poolGrace,
 	}).SetupWithManager(mgr)).To(Succeed())
-	provider = &fakes.Provider{Client: mgr.GetClient()}
-	Expect(provider.SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
+	// The network provider of every Machine's interfaces, and the enforcer of
+	// their Fences.
+	network = testnetwork.Start(k8sClient, cfg, "evpn")
 	// The pool reconciler declares nothing Lost for a grace period after it starts.
 	time.Sleep(poolGrace)
 })
@@ -176,7 +177,7 @@ func newMachineNamed(name, class string, mutate ...func(*computev1alpha1.Machine
 		g.Expect(k8sClient.Get(ctx, key(name+".e1"), &runtimev1alpha1.MachineInstance{})).To(Succeed())
 		na := &runtimev1alpha1.NetworkAttachment{}
 		g.Expect(k8sClient.Get(ctx, key(name+".e1.eth0"), na)).To(Succeed())
-		g.Expect(na.Status.Phase).NotTo(BeEmpty(), "the fake provider reported the grant, its liveMigration included")
+		g.Expect(na.Status.Phase).NotTo(BeEmpty(), "the network provider constrained the grant, its liveMigration included")
 	}).Should(Succeed())
 	return m
 }

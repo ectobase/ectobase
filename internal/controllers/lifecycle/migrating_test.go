@@ -365,7 +365,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		annotateMigrate(pinned, "1", nil)
 		expectMigration(pinned, computev1alpha1.ReasonBlocked, "the class does not allow Offline")
 
-		provider.DenyLiveMigration(key("deny.e1.eth0"))
+		network.DenyLiveMigration(key("deny.e1.eth0"))
 		denied := newMachineNamed("deny", "small")
 		source("deny.e1")
 		annotateMigrate(denied, "1", map[string]string{computev1alpha1.AnnotationMigrateMode: "Live"})
@@ -390,8 +390,8 @@ var _ = Describe("lifecycle controller: live migration", func() {
 	})
 
 	It("starts no migration while the epoch is being recovered", func() {
-		provider.HoldFence(key("web.e1"))
-		DeferCleanup(provider.ReleaseFence, key("web.e1"))
+		network.HoldFence(key("web.e1"))
+		DeferCleanup(network.ReleaseFence, key("web.e1"))
 		m := newMachine("careful")
 		source("web.e1")
 		requestRecovery("web.e1")

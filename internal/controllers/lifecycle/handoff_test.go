@@ -295,8 +295,8 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationRunning))
 		annotateMigrate(m, "", nil)
 		expectMigration(m, computev1alpha1.ReasonRollingBack, "waiting for the source")
-		provider.HoldFence(key("web.e1"))
-		DeferCleanup(provider.ReleaseFence, key("web.e1"))
+		network.HoldFence(key("web.e1"))
+		DeferCleanup(network.ReleaseFence, key("web.e1"))
 
 		annotate(m, "1")
 		Eventually(func(g Gomega) {

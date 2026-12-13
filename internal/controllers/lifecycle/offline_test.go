@@ -100,8 +100,8 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 	})
 
 	It("runs forward once its Fence exists, though nothing asks for the migration any more", func() {
-		provider.HoldFence(key("web.e1"))
-		DeferCleanup(provider.ReleaseFence, key("web.e1"))
+		network.HoldFence(key("web.e1"))
+		DeferCleanup(network.ReleaseFence, key("web.e1"))
 		m := newMachine("offline")
 		source("web.e1")
 		annotateMigrate(m, "1", nil)
@@ -111,7 +111,7 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		expectMigration(m, computev1alpha1.ReasonStopping, "waiting for: evpn")
 
 		annotateMigrate(m, "", nil)
-		provider.ReleaseFence(key("web.e1"))
+		network.ReleaseFence(key("web.e1"))
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 		reflectOnto("web.e2", reflection{host: "host-2", state: runtimev1alpha1.InstanceStateRunning})
 		expectMigration(m, computev1alpha1.ReasonSucceeded, "offline")
