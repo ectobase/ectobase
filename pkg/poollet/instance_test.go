@@ -1375,4 +1375,59 @@ var _ = Describe("instance reconciler", func() {
 		Expect(h.machines.SetTerminated("ci-web", true)).To(BeTrue())
 		Consistently(notRequested).WithTimeout(2 * terminatedGrace).Should(Succeed())
 	})
+
+	// The terminated-recovery spec §3: a host that cannot fit a machine
+	// answers CreateMachine INSUFFICIENT_CAPACITY; the poollet gives the copy
+	// back to its host scheduler, having released everything it acquired.
+	noRoom := eristatus.InsufficientCapacity("the scratch filesystem is full")
+	finalizers := func(g Gomega) (inst, na, va []string) {
+		i := &runtimev1alpha1.MachineInstance{}
+		g.Expect(pool.Get(ctx, key("web"), i)).To(Succeed())
+		n := &runtimev1alpha1.NetworkAttachment{}
+		g.Expect(pool.Get(ctx, key("web.eth0"), n)).To(Succeed())
+		v := &runtimev1alpha1.VolumeAttachment{}
+		g.Expect(pool.Get(ctx, key("web.root"), v)).To(Succeed())
+		return i.Finalizers, n.Finalizers, v.Finalizers
+	}
+
+	It("rejects a machine its host cannot fit: reports NoFit, releases what it acquired and keeps the copy", func() {
+		h := newFakeHost()
+		h.calls.failWith(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName, noRoom)
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+
+		expectReason("web", runtimev1alpha1.ReasonNoFit)
+		Eventually(func(g Gomega) {
+			inst, na, va := finalizers(g)
+			g.Expect(inst).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet), "the host scheduler waits for it to go")
+			g.Expect(na).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
+			g.Expect(va).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
+		}).Should(Succeed())
+		Expect(h.calls.count(networknodev1alpha1.NetworkNode_Detach_FullMethodName)).To(BeNumerically(">=", 1), "the attached interface is detached")
+		Expect(h.machineCount()).To(BeZero())
+		creates := h.calls.count(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName)
+		Consistently(func(g Gomega) {
+			g.Expect(h.calls.count(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName)).To(Equal(creates))
+			g.Expect(h.calls.count(networknodev1alpha1.NetworkNode_Attach_FullMethodName)).To(Equal(1))
+			c := ready(g, "web")
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
+			g.Expect(c.Message).To(ContainSubstring(h.name))
+		}).WithTimeout(3*time.Second).Should(Succeed(), "a rejected copy acquires nothing again")
+	})
+
+	It("reports a running machine its host answers INSUFFICIENT_CAPACITY for in place, and keeps it", func() {
+		h, _ := running()
+		h.calls.failWith(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName, noRoom)
+		expectReason("web", runtimev1alpha1.ReasonInsufficientCapacity)
+		Consistently(func(g Gomega) {
+			inst, na, va := finalizers(g)
+			g.Expect(inst).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
+			g.Expect(na).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
+			g.Expect(va).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+		Expect(h.machineCount()).To(Equal(1), "a machine the host has is never released for want of room")
+
+		h.calls.failWith(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName, nil)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+	})
 })

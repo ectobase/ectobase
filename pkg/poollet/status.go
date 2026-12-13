@@ -89,3 +89,12 @@ func Held(inst *runtimev1alpha1.MachineInstance) bool {
 		return false
 	}
 }
+
+// Rejected reports whether inst's poollet rejected it, its host unable to
+// fit its machine: Ready=False/NoFit at its generation. The poollet then only
+// finishes releasing what it acquired for it, and its host scheduler binds it
+// to another host; that binding is a new generation.
+func Rejected(inst *runtimev1alpha1.MachineInstance) bool {
+	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonNoFit && c.ObservedGeneration == inst.Generation
+}

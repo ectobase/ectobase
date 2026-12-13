@@ -132,3 +132,28 @@ func TestHostReady(t *testing.T) {
 		t.Errorf("HostReady(err) = %s/%s %q, want False/EndpointsUnavailable with the error", c.Status, c.Reason, c.Message)
 	}
 }
+
+// TestRejected: a copy its poollet rejected, its host unable to fit its
+// machine, is Ready=False/NoFit at its generation.
+func TestRejected(t *testing.T) {
+	ready := func(reason string, gen int64) []metav1.Condition {
+		return []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: reason, ObservedGeneration: gen}}
+	}
+	for _, tt := range []struct {
+		name       string
+		conditions []metav1.Condition
+		want       bool
+	}{
+		{"no condition", nil, false},
+		{"NoFit at this generation", ready(runtimev1alpha1.ReasonNoFit, 4), true},
+		{"NoFit at an older generation: bound anew", ready(runtimev1alpha1.ReasonNoFit, 3), false},
+		{"in-place insufficient capacity", ready(runtimev1alpha1.ReasonInsufficientCapacity, 4), false},
+		{"pending", ready(runtimev1alpha1.ReasonPending, 4), false},
+	} {
+		inst := testInstance()
+		inst.Status.Conditions = tt.conditions
+		if got := Rejected(inst); got != tt.want {
+			t.Errorf("%s: Rejected = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}

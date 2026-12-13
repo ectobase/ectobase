@@ -29,10 +29,17 @@ const (
 	// Invalid (InvalidArgument, UNSUPPORTED, ErrInvalid): Ready=False/Invalid,
 	// not retried until the instance's generation changes.
 	Invalid
+	// NoFit (INSUFFICIENT_CAPACITY): the host cannot fit the machine, or a
+	// device, now. A CreateMachine of a machine the host does not have
+	// rejects the copy (Ready=False/NoFit): the poollet releases what it
+	// acquired, and the host scheduler binds the copy to another host. Any
+	// other is Ready=False/InsufficientCapacity, retried after the resync
+	// interval.
+	NoFit
 )
 
 func (o Outcome) String() string {
-	return [...]string{"Transient", "Superseded", "Conflict", "Invalid"}[o]
+	return [...]string{"Transient", "Superseded", "Conflict", "Invalid", "NoFit"}[o]
 }
 
 // Classify maps an error to its Outcome, by its ERI reason first, then by its
@@ -46,6 +53,8 @@ func Classify(err error) Outcome {
 		return Superseded
 	case eristatus.ReasonConflict, eristatus.ReasonModeConflict:
 		return Conflict
+	case eristatus.ReasonInsufficientCapacity:
+		return NoFit
 	case eristatus.ReasonUnsupported:
 		return Invalid
 	}
@@ -62,6 +71,8 @@ func (o Outcome) Reason() string {
 		return runtimev1alpha1.ReasonSuperseded
 	case Conflict:
 		return runtimev1alpha1.ReasonConflict
+	case NoFit:
+		return runtimev1alpha1.ReasonInsufficientCapacity
 	case Invalid:
 		return runtimev1alpha1.ReasonInvalid
 	default:

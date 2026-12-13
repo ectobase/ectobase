@@ -122,6 +122,14 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 		return ctrl.Result{}, r.release(ctx, inst)
 	}
+	if Rejected(inst) {
+		// Its host cannot fit it: nothing is acquired again, and what was is
+		// released, until its host scheduler binds it elsewhere.
+		if !controllerutil.ContainsFinalizer(inst, runtimev1alpha1.FinalizerPoollet) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, r.release(ctx, inst)
+	}
 	switch inst.Spec.Role {
 	case runtimev1alpha1.RoleActive:
 	case runtimev1alpha1.RoleMigrationTarget:
@@ -332,7 +340,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 
 	created, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CreateMachine, create)
 	if err != nil {
-		return nil, fmt.Errorf("creating machine: %w", err)
+		return nil, fmt.Errorf("%w: %w", errCreateMachine, err)
 	}
 	machine := created.GetMachine()
 	// A migration target's power follows its promotion, and a source's is
@@ -427,19 +435,69 @@ func (r *instanceReconciler) waitForGrants(ctx context.Context, inst *runtimev1a
 	})
 }
 
-// fail reacts to an error of realize as its Outcome says (spec §7).
+// errCreateMachine marks an error of CreateMachine, which realize returns
+// wrapped: a host that cannot fit a new machine rejects it (see fail).
+var errCreateMachine = errors.New("creating machine")
+
+// fail reacts to an error of realize as its Outcome says (spec §7). A
+// CreateMachine answered INSUFFICIENT_CAPACITY (NoFit) for a machine the
+// host does not have rejects inst (see reject); any other NoFit is reported
+// in place and retried after the resync interval, like a Conflict: a machine
+// the host has is never released for want of room.
 func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.MachineInstance, err error) (ctrl.Result, error) {
 	outcome := Classify(err)
 	if outcome == Transient {
 		return ctrl.Result{}, err // backoff; conditions stay as they are
 	}
+	if outcome == NoFit && errors.Is(err, errCreateMachine) {
+		absent, gerr := r.machineAbsent(ctx, inst)
+		if gerr != nil {
+			return ctrl.Result{}, gerr
+		}
+		if absent {
+			return ctrl.Result{}, r.reject(ctx, inst, err)
+		}
+	}
 	var result ctrl.Result
-	if outcome == Conflict {
+	if outcome == Conflict || outcome == NoFit {
 		result.RequeueAfter = r.resync
 	}
 	return result, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
 		Status: metav1.ConditionFalse, Reason: outcome.Reason(), Message: err.Error(),
 	})
+}
+
+// reject gives inst back to its host scheduler, as its host cannot fit its
+// machine (terminated-recovery spec §3; err is CreateMachine's answer):
+// Ready=False/NoFit first, so that no later pass acquires anything for it
+// again (see Rejected), then the release of everything acquired for it on
+// this host (see release), its own finalizer last. The host scheduler binds
+// it to another host once that finalizer is gone; this host tombstoned its
+// ids, and never gets it back.
+func (r *instanceReconciler) reject(ctx context.Context, inst *runtimev1alpha1.MachineInstance, err error) error {
+	if serr := r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
+		Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit,
+		Message: fmt.Sprintf("host %s cannot fit the machine, and gives it back to be placed on another host: %v", r.host, err),
+	}); serr != nil {
+		return serr
+	}
+	return r.release(ctx, inst)
+}
+
+// machineAbsent reports whether the host has no machine for inst.
+func (r *instanceReconciler) machineAbsent(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (bool, error) {
+	ref, err := MachineRef(inst)
+	if err != nil {
+		return false, err
+	}
+	_, err = eriCall(ctx, r, endpointMachineRuntime, r.machines.GetMachine, &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
+	switch {
+	case status.Code(err) == codes.NotFound:
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("reading the machine the host cannot fit: %w", err)
+	}
+	return false, nil
 }
 
 // release undoes the create sequence (spec §6, Delete):

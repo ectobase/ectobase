@@ -33,6 +33,9 @@ func TestClassify(t *testing.T) {
 		{"deadline exceeded", status.Error(codes.DeadlineExceeded, "x"), Transient},
 		{"not found", status.Error(codes.NotFound, "x"), Transient},
 		{"not a gRPC error", errors.New("boom"), Transient},
+		{"insufficient capacity", eristatus.InsufficientCapacity("x"), NoFit},
+		{"wrapped insufficient capacity", fmt.Errorf("creating machine: %w", eristatus.InsufficientCapacity("x")), NoFit},
+		{"resource exhausted without the reason", status.Error(codes.ResourceExhausted, "x"), Transient},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -49,9 +52,16 @@ func TestOutcomeReason(t *testing.T) {
 		Superseded: runtimev1alpha1.ReasonSuperseded,
 		Conflict:   runtimev1alpha1.ReasonConflict,
 		Invalid:    runtimev1alpha1.ReasonInvalid,
+		NoFit:      runtimev1alpha1.ReasonInsufficientCapacity,
 	} {
 		if got := o.Reason(); got != want {
 			t.Errorf("%v.Reason() = %q, want %q", o, got, want)
 		}
+	}
+}
+
+func TestOutcomeString(t *testing.T) {
+	if got := NoFit.String(); got != "NoFit" {
+		t.Errorf("NoFit.String() = %q", got)
 	}
 }
