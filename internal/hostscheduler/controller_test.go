@@ -430,6 +430,35 @@ var _ = Describe("host scheduler", func() {
 		Expect(inst.Labels).NotTo(HaveKey(runtimev1alpha1.LabelHost))
 	})
 
+	It("takes back a rejected copy whose spec changed before its poollet let go of it", func() {
+		a, b := newHost("a", "4", "4Gi"), newHost("b", "4", "4Gi")
+		renew(a)
+		renew(b)
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(a))
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		held := runtimeac.MachineInstance("web", ns.Name).WithUID(inst.UID).WithFinalizers(runtimev1alpha1.FinalizerPoollet)
+		Expect(pool.Apply(ctx, held, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		rejectAs(a, "web")
+
+		By("the spec changing, a new generation, while the poollet still releases")
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			inst.Spec.Power = runtimev1alpha1.PowerOff
+			g.Expect(pool.Update(ctx, inst)).To(Succeed())
+		}).Should(Succeed())
+		Consistently(hostOf).WithArguments("web").WithTimeout(time.Second).Should(Equal(a))
+
+		By("the poollet letting go")
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			inst.Finalizers = nil
+			g.Expect(pool.Update(ctx, inst)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(hostOf).WithArguments("web").Should(Equal(b))
+	})
+
 	It("keeps a rejected copy bound while its poollet still holds it", func() {
 		a, b := newHost("a", "4", "4Gi"), newHost("b", "4", "4Gi")
 		renew(a)

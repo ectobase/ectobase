@@ -369,16 +369,17 @@ func NoFitMessage(inst *runtimev1alpha1.MachineInstance, pool string) string {
 
 // Rejected reports whether inst's poollet rejected it for want of room on
 // its host, and let go of everything it acquired there
-// (terminated-recovery spec §3): bound, its Ready False with reason NoFit at
-// its generation, reported by the host it is bound to (status.host), and no
-// longer held by the poollet's finalizer. The host scheduler then takes the
-// binding back and binds it to another host (see Reconciler.unbind).
+// (terminated-recovery spec §3): bound, its Ready False with reason NoFit
+// reported by the host it is bound to (status.host), at whatever generation
+// (its spec may change before the binding is taken back), and no longer held
+// by the poollet's finalizer. The host scheduler then takes the binding back
+// and binds it to another host (see Reconciler.unbind).
 func Rejected(inst *runtimev1alpha1.MachineInstance) bool {
 	if inst.Spec.HostRef == nil || inst.Status.Host != inst.Spec.HostRef.Name || controllerutil.ContainsFinalizer(inst, runtimev1alpha1.FinalizerPoollet) {
 		return false
 	}
 	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
-	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonNoFit && c.ObservedGeneration == inst.Generation
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonNoFit
 }
 
 // RejectedHosts returns the hosts inst's AnnotationRejectedHosts names: each

@@ -36,7 +36,7 @@ func TestRejected(t *testing.T) {
 	}{
 		{"rejected and released", func(*runtimev1alpha1.MachineInstance) {}, true},
 		{"still held by its poollet", func(i *runtimev1alpha1.MachineInstance) { i.Finalizers = []string{runtimev1alpha1.FinalizerPoollet} }, false},
-		{"rejected at an older generation", func(i *runtimev1alpha1.MachineInstance) { i.Generation = 3 }, false},
+		{"rejected at an older generation: the spec changed before the unbind", func(i *runtimev1alpha1.MachineInstance) { i.Generation = 3 }, true},
 		{"reported by another host", func(i *runtimev1alpha1.MachineInstance) { i.Status.Host = "h-b" }, false},
 		{"unbound", func(i *runtimev1alpha1.MachineInstance) { i.Spec.HostRef = nil }, false},
 		{"not ready for another reason", func(i *runtimev1alpha1.MachineInstance) {

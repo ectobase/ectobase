@@ -1430,4 +1430,29 @@ var _ = Describe("instance reconciler", func() {
 		h.calls.failWith(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName, nil)
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
+
+	It("keeps a rejected copy released when its spec changes before its host scheduler takes the binding back", func() {
+		h := newFakeHost()
+		h.calls.failWith(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName, noRoom)
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectReason("web", runtimev1alpha1.ReasonNoFit)
+		Eventually(func(g Gomega) {
+			inst, _, _ := finalizers(g)
+			g.Expect(inst).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
+		}).Should(Succeed())
+		attaches := h.calls.count(networknodev1alpha1.NetworkNode_Attach_FullMethodName)
+
+		By("a power toggle bumping the copy's generation, and the host room again")
+		h.calls.failWith(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName, nil)
+		setPower("web", runtimev1alpha1.PowerOff)
+		Consistently(func(g Gomega) {
+			inst, na, _ := finalizers(g)
+			g.Expect(inst).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
+			g.Expect(na).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
+			g.Expect(h.calls.count(networknodev1alpha1.NetworkNode_Attach_FullMethodName)).To(Equal(attaches),
+				"the host tombstoned the copy's ids: nothing is acquired there again")
+			g.Expect(h.machineCount()).To(BeZero())
+		}).WithTimeout(4 * time.Second).Should(Succeed())
+	})
 })

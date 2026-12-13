@@ -91,10 +91,18 @@ func Held(inst *runtimev1alpha1.MachineInstance) bool {
 }
 
 // Rejected reports whether inst's poollet rejected it, its host unable to
-// fit its machine: Ready=False/NoFit at its generation. The poollet then only
-// finishes releasing what it acquired for it, and its host scheduler binds it
-// to another host; that binding is a new generation.
+// fit its machine: Ready=False/NoFit as reported by the host it is bound to
+// (status.host is spec.hostRef's). The poollet then only finishes releasing
+// what it acquired for it, and its host scheduler binds it to another host.
+// It holds at whatever generation: the copy's spec may change (a power
+// toggle, the broker's re-apply) before the binding is taken back, and the
+// rejecting host tombstoned the copy's ids, so it must never acquire there
+// again. Bound anew, the copy's status.host names the host that rejected it
+// until its new host reports, so it is not Rejected there.
 func Rejected(inst *runtimev1alpha1.MachineInstance) bool {
+	if inst.Spec.HostRef == nil || inst.Status.Host == "" || inst.Status.Host != inst.Spec.HostRef.Name {
+		return false
+	}
 	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
-	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonNoFit && c.ObservedGeneration == inst.Generation
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonNoFit
 }

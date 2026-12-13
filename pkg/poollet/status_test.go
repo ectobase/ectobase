@@ -134,7 +134,10 @@ func TestHostReady(t *testing.T) {
 }
 
 // TestRejected: a copy its poollet rejected, its host unable to fit its
-// machine, is Ready=False/NoFit at its generation.
+// machine, is Ready=False/NoFit as reported by the host it is bound to, at
+// whatever generation: a spec change before its host scheduler takes the
+// binding back must not make the poollet acquire again on a host that
+// tombstoned the copy's ids. Bound anew to another host, it is not.
 func TestRejected(t *testing.T) {
 	ready := func(reason string, gen int64) []metav1.Condition {
 		return []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: reason, ObservedGeneration: gen}}
@@ -142,16 +145,19 @@ func TestRejected(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
 		conditions []metav1.Condition
+		host       string
 		want       bool
 	}{
-		{"no condition", nil, false},
-		{"NoFit at this generation", ready(runtimev1alpha1.ReasonNoFit, 4), true},
-		{"NoFit at an older generation: bound anew", ready(runtimev1alpha1.ReasonNoFit, 3), false},
-		{"in-place insufficient capacity", ready(runtimev1alpha1.ReasonInsufficientCapacity, 4), false},
-		{"pending", ready(runtimev1alpha1.ReasonPending, 4), false},
+		{"no condition", nil, "host-1", false},
+		{"NoFit at this generation", ready(runtimev1alpha1.ReasonNoFit, 4), "host-1", true},
+		{"NoFit at an older generation, still bound to the host that reported it", ready(runtimev1alpha1.ReasonNoFit, 3), "host-1", true},
+		{"NoFit reported by another host: bound anew", ready(runtimev1alpha1.ReasonNoFit, 3), "host-0", false},
+		{"NoFit with no host reported", ready(runtimev1alpha1.ReasonNoFit, 4), "", false},
+		{"in-place insufficient capacity", ready(runtimev1alpha1.ReasonInsufficientCapacity, 4), "host-1", false},
+		{"pending", ready(runtimev1alpha1.ReasonPending, 4), "host-1", false},
 	} {
 		inst := testInstance()
-		inst.Status.Conditions = tt.conditions
+		inst.Status.Conditions, inst.Status.Host = tt.conditions, tt.host
 		if got := Rejected(inst); got != tt.want {
 			t.Errorf("%s: Rejected = %v, want %v", tt.name, got, tt.want)
 		}
