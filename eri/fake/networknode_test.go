@@ -119,3 +119,36 @@ func TestNetworkNodeReportsAStableNode(t *testing.T) {
 		}
 	}
 }
+
+// TestNetworkNodeRebind: the Rebind knob makes the fake report another node
+// for one attachment, as a misbehaving host would (ERI §7.6 forbids it);
+// other attachments keep the host's node.
+func TestNetworkNodeRebind(t *testing.T) {
+	f := fake.NewNetworkNode()
+	c := networknodev1alpha1.NewNetworkNodeClient(fake.Serve(t, f.Register))
+	attach := func(id string) *networknodev1alpha1.AttachResponse {
+		t.Helper()
+		resp, err := c.Attach(t.Context(), &networknodev1alpha1.AttachRequest{
+			AttachmentId: id, Subject: &corev1alpha1.NetworkSubject{MachineId: "m-" + id, Interface: "eth0"}, Epoch: 1,
+			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	first := attach("a")
+	attach("b")
+	if !f.Rebind("a", "vtep-elsewhere") {
+		t.Fatal("Rebind of an attachment the fake holds = false")
+	}
+	if got := attach("a"); got.GetNode() != "vtep-elsewhere" || got.GetMac() != first.GetMac() {
+		t.Errorf("a after Rebind: node %q mac %q", got.GetNode(), got.GetMac())
+	}
+	if got := attach("b"); got.GetNode() != f.Node {
+		t.Errorf("b after a's Rebind: node %q, want the host's %q", got.GetNode(), f.Node)
+	}
+	if f.Rebind("unknown", "x") {
+		t.Error("Rebind of an unknown attachment = true")
+	}
+}

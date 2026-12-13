@@ -185,3 +185,18 @@ func (f *NetworkNode) AttachmentIDs() []string {
 	defer f.mu.Unlock()
 	return slices.Sorted(maps.Keys(f.attachments))
 }
+
+// Rebind makes the fake report node for the attachment id from now on, as
+// a host whose fabric identity changed under a live attachment would (a
+// VTEP address that changed across a reboot). ERI §7.6 forbids it: core's
+// poollet answers it by asking central to recover the Machine. It reports
+// whether the fake holds the attachment.
+func (f *NetworkNode) Rebind(id, node string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.attachments[id]
+	if ok {
+		a.resp.Node = node
+	}
+	return ok
+}
