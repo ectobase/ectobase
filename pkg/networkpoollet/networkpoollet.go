@@ -60,6 +60,16 @@ func New(opts Options) (*NetworkPoollet, error) {
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the grant reconciler: %w", err)
 	}
+	if err := (&fenceReconciler{
+		Client:      mgr.GetClient(),
+		class:       opts.Class,
+		resync:      opts.ResyncInterval,
+		callTimeout: opts.CallTimeout,
+		eps:         eps,
+		network:     backend,
+	}).SetupWithManager(mgr); err != nil {
+		return nil, fmt.Errorf("setting up the fence reconciler: %w", err)
+	}
 	return &NetworkPoollet{mgr: mgr}, nil
 }
 
