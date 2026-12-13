@@ -47,6 +47,7 @@ func parseFlags(args []string) (*config, error) {
 	fs.DurationVar(&c.options.ResyncInterval, "resync-interval", poollet.DefaultResyncInterval, "How often a bound instance's machine is observed.")
 	fs.DurationVar(&c.options.LeaseDuration, "lease-duration", poollet.DefaultLeaseDuration, "Duration of the Host's Lease; it is renewed every quarter of it.")
 	fs.DurationVar(&c.options.CallTimeout, "call-timeout", poollet.DefaultCallTimeout, "How long one ERI call of the instance reconciler may take.")
+	fs.DurationVar(&c.options.TerminatedGrace, "terminated-grace", poollet.DefaultTerminatedGrace, "How long a machine must stay TERMINATED while it should run before the poollet asks central to recover it.")
 	fs.StringVar(&c.options.LeaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the Host's Lease.")
 	fs.StringVar(&c.options.MetricsBindAddress, "metrics-bind-address", "0", "Address the metrics endpoint binds to; 0 disables it.")
 	fs.Func("storage-address", "A storage-network (underlay) address of this host, a plain IP, never a CIDR; repeat it for each. A lost host is fenced at them. Default: the host's global unicast addresses, detected; configure it in production.", func(s string) error {

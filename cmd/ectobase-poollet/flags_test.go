@@ -21,6 +21,7 @@ func TestParseFlags(t *testing.T) {
 		"--volume-node-endpoint=unix:///run/ectobase/volume-node.sock",
 		"--lease-duration=20s",
 		"--call-timeout=5s",
+		"--terminated-grace=45s",
 		"--storage-address=10.0.0.1",
 		"--storage-address=fd00:10::1",
 	})
@@ -39,6 +40,9 @@ func TestParseFlags(t *testing.T) {
 	}
 	if o.LeaseDuration != 20*time.Second || o.ResyncInterval != poollet.DefaultResyncInterval {
 		t.Errorf("lease duration %v, resync %v", o.LeaseDuration, o.ResyncInterval)
+	}
+	if o.TerminatedGrace != 45*time.Second {
+		t.Errorf("terminated grace %v", o.TerminatedGrace)
 	}
 	if o.CallTimeout != 5*time.Second {
 		t.Errorf("call timeout %v", o.CallTimeout)

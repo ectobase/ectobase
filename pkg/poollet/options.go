@@ -25,6 +25,9 @@ const (
 	DefaultLeaseDuration = 40 * time.Second
 	// DefaultCallTimeout is how long one ERI call of the instance reconciler may take.
 	DefaultCallTimeout = 30 * time.Second
+	// DefaultTerminatedGrace is how long a machine must stay TERMINATED
+	// while it should run before the poollet asks central to recover it.
+	DefaultTerminatedGrace = 30 * time.Second
 )
 
 // Options configure one poollet, the agent of one host.
@@ -64,6 +67,11 @@ type Options struct {
 	// wedged endpoint cannot hold a reconcile forever. Default
 	// DefaultCallTimeout.
 	CallTimeout time.Duration
+	// TerminatedGrace is how long a machine must stay TERMINATED while it
+	// should run (see Terminated) before the poollet asks central to recover
+	// its instance (RecoveryRequested=True/Terminated); one that leaves the
+	// state sooner is not reported. Default DefaultTerminatedGrace.
+	TerminatedGrace time.Duration
 	// LeaseNamespace holds the Host's Lease. Default
 	// runtimev1alpha1.DefaultHostLeaseNamespace.
 	LeaseNamespace string
@@ -122,6 +130,12 @@ func (o *Options) complete() error {
 	}
 	if o.CallTimeout == 0 {
 		o.CallTimeout = DefaultCallTimeout
+	}
+	if o.TerminatedGrace < 0 {
+		return errors.New("poollet options: TerminatedGrace must not be negative")
+	}
+	if o.TerminatedGrace == 0 {
+		o.TerminatedGrace = DefaultTerminatedGrace
 	}
 	if o.LeaseNamespace == "" {
 		o.LeaseNamespace = runtimev1alpha1.DefaultHostLeaseNamespace

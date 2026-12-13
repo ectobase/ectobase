@@ -53,6 +53,12 @@ type instanceReconciler struct {
 	// volumeNode is nil when the host has no VolumeNode endpoint: volumes
 	// are then consumed natively, and nothing is staged.
 	volumeNode volumenodev1alpha1.VolumeNodeClient
+	// terminatedGrace is how long a machine must stay TERMINATED before its
+	// instance asks for recovery (see watchTerminated), timed in terminated
+	// by now (nil: time.Now).
+	terminatedGrace time.Duration
+	terminated      terminations
+	now             func() time.Time
 }
 
 // Reconcile drives one instance (see reconcile). A returned error, which
@@ -208,8 +214,41 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	state := State(machine.GetState())
 	// The ERI has no watch: observe the machine, and its migration, again
-	// after the resync interval.
-	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, state, ReadyFor(inst.Spec.Power, state))
+	// after the resync interval, or when a terminated machine's grace ends.
+	again, err := r.watchTerminated(ctx, inst, machine)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: again}, r.setStatus(ctx, inst, state, ReadyFor(inst.Spec.Power, state))
+}
+
+// watchTerminated asks central to recover inst once its machine has stayed
+// Terminated (see Terminated) for longer than the grace period, as the
+// local clock times it (terminated-recovery spec §1), and returns when to
+// observe the machine again: when the grace period ends, if sooner than the
+// resync interval. A machine that leaves the state before starts over. The
+// request is applied under RecoveryFieldManager (see RecoveryRequest).
+func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) (time.Duration, error) {
+	now := time.Now()
+	if r.now != nil {
+		now = r.now()
+	}
+	since := r.terminated.observe(inst.UID, Terminated(inst, machine), now)
+	if since.IsZero() {
+		return r.resync, nil
+	}
+	if wait := since.Add(r.terminatedGrace).Sub(now); wait >= 0 {
+		// Look again just past the grace period's end.
+		return min(r.resync, wait+10*time.Millisecond), nil
+	}
+	obj := RecoveryRequest(inst, r.host, r.terminatedGrace, metav1.NewTime(now))
+	if obj == nil {
+		return r.resync, nil
+	}
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(RecoveryFieldManager), client.ForceOwnership); err != nil {
+		return 0, ignoreGone(fmt.Errorf("asking for the recovery of a terminated machine: %w", err))
+	}
+	return r.resync, nil
 }
 
 // realize runs the create sequence (spec §6). It builds everything it can
@@ -297,8 +336,11 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	}
 	machine := created.GetMachine()
 	// A migration target's power follows its promotion, and a source's is
-	// held by its migration (see MigrationHolds).
-	if want := Power(inst.Spec.Power); inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget && !MigrationHolds(inst, machine) && machine.GetPower() != want {
+	// held by its migration (see MigrationHolds). A TERMINATED machine is
+	// never powered on again: its VM died, a host refuses to start it, and
+	// its recovery is central's (see watchTerminated).
+	if want := Power(inst.Spec.Power); inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget && !MigrationHolds(inst, machine) &&
+		machine.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED && machine.GetPower() != want {
 		updated, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.UpdatePower, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: want})
 		if err != nil {
 			return nil, fmt.Errorf("updating power: %w", err)
@@ -473,6 +515,7 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 			}
 		}
 	}
+	r.terminated.forget(inst.UID)
 	return r.setFinalizer(ctx, inst, false)
 }
 

@@ -40,7 +40,7 @@ func TestOptionsDefaults(t *testing.T) {
 	}
 	if o.ResyncInterval != 10*time.Second || o.LeaseDuration != 40*time.Second ||
 		o.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace || o.MetricsBindAddress != "0" ||
-		o.CallTimeout != 30*time.Second {
+		o.CallTimeout != 30*time.Second || o.TerminatedGrace != DefaultTerminatedGrace || DefaultTerminatedGrace != 30*time.Second {
 		t.Fatalf("defaults not applied: %+v", o)
 	}
 	labels := o.hostLabels()
@@ -59,6 +59,7 @@ func TestOptionsValidation(t *testing.T) {
 		"zero memory":                           func(o *Options) { o.Resources[corev1.ResourceMemory] = resource.MustParse("0") },
 		"sub-second lease":                      func(o *Options) { o.LeaseDuration = 500 * time.Millisecond },
 		"negative call timeout":                 func(o *Options) { o.CallTimeout = -time.Second },
+		"negative terminated grace":             func(o *Options) { o.TerminatedGrace = -time.Second },
 		"a pool label":                          func(o *Options) { o.Labels[runtimev1alpha1.LabelPool] = "pool-b" },
 		"a live-migration label":                func(o *Options) { o.Labels[runtimev1alpha1.LabelLiveMigration] = "true" },
 		"a migration-group label":               func(o *Options) { o.Labels[runtimev1alpha1.LabelMigrationGroup] = "g1" },

@@ -1294,4 +1294,85 @@ var _ = Describe("instance reconciler", func() {
 		Expect(promote.GetAttachmentId()).To(Equal("cv-web-root"))
 		Expect(promote.GetEpoch()).To(Equal(int64(2)))
 	})
+
+	// The terminated-recovery spec §1: a machine whose VM died is reported to
+	// central once it stayed TERMINATED longer than the grace period, while
+	// it should run and no migration is in progress on it.
+	const terminatedGrace = 3 * time.Second
+	withGrace := func(o *poollet.Options) { o.TerminatedGrace = terminatedGrace }
+	recoveryRequested := func(g Gomega) *metav1.Condition {
+		inst := &runtimev1alpha1.MachineInstance{}
+		g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		return meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
+	}
+	notRequested := func(g Gomega) { g.Expect(recoveryRequested(g)).To(BeNil()) }
+	updatePowers := func(h *fakeHost) func() int {
+		return func() int { return h.calls.count(machinev1alpha1.MachineRuntime_UpdatePower_FullMethodName) }
+	}
+	runningWithGrace := func(mutate ...func(*fakeHost)) *fakeHost {
+		h := newFakeHost(mutate...)
+		h.start(withGrace)
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+		return h
+	}
+
+	It("asks central to recover an instance whose machine stays TERMINATED past the grace, and never powers it on", func() {
+		h := runningWithGrace()
+		Expect(h.machines.SetTerminated("ci-web", true)).To(BeTrue())
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			g.Expect(inst.Status.State).To(Equal(runtimev1alpha1.InstanceStateTerminated))
+		}).Should(Succeed())
+		powers := updatePowers(h)()
+		Consistently(notRequested).WithTimeout(terminatedGrace/2).Should(Succeed(), "not before the grace period ends")
+
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonTerminated))
+			g.Expect(c.ObservedGeneration).To(Equal(inst.Generation), "stamped so the broker reflects it")
+		}).WithTimeout(2 * terminatedGrace).Should(Succeed())
+		Consistently(updatePowers(h)).WithTimeout(2*time.Second).Should(Equal(powers), "a TERMINATED machine is never powered on")
+		Consistently(func(g Gomega) {
+			g.Expect(recoveryRequested(g).Reason).To(Equal(runtimev1alpha1.ReasonTerminated))
+		}).WithTimeout(2*time.Second).Should(Succeed(), "the poollet's own status writes leave the request alone")
+	})
+
+	It("does not report a machine that leaves TERMINATED within the grace", func() {
+		h := runningWithGrace()
+		Expect(h.machines.SetTerminated("ci-web", true)).To(BeTrue())
+		time.Sleep(terminatedGrace / 3)
+		Expect(h.machines.SetTerminated("ci-web", false)).To(BeTrue())
+		Consistently(notRequested).WithTimeout(2 * terminatedGrace).Should(Succeed())
+	})
+
+	It("does not report a powered-off machine that terminates", func() {
+		h := runningWithGrace()
+		setPower("web", runtimev1alpha1.PowerOff)
+		expectState("web", runtimev1alpha1.InstanceStateStopped)
+		Expect(h.machines.SetTerminated("ci-web", true)).To(BeTrue())
+		Consistently(notRequested).WithTimeout(2 * terminatedGrace).Should(Succeed())
+	})
+
+	It("does not report a source whose migration is in progress", func() {
+		h := runningWithGrace(hooked(fake.MigrationNeverFinishes))
+		setTargetEndpoint("web", "fake://target")
+		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationRunning)
+		Expect(h.machines.SetTerminated("ci-web", true)).To(BeTrue())
+		Consistently(notRequested).WithTimeout(2 * terminatedGrace).Should(Succeed())
+	})
+
+	It("does not report a source that migrated away", func() {
+		h := runningWithGrace()
+		setTargetEndpoint("web", "fake://target")
+		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationSucceeded)
+		setTargetEndpoint("web", "")
+		Expect(h.machines.SetTerminated("ci-web", true)).To(BeTrue())
+		Consistently(notRequested).WithTimeout(2 * terminatedGrace).Should(Succeed())
+	})
 })

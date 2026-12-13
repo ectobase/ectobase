@@ -74,15 +74,16 @@ func New(opts Options) (*Poollet, error) {
 		volumeNode = volumenodev1alpha1.NewVolumeNodeClient(opts.VolumeNode)
 	}
 	if err := (&instanceReconciler{
-		Client:      mgr.GetClient(),
-		reader:      mgr.GetAPIReader(),
-		host:        opts.HostName,
-		resync:      opts.ResyncInterval,
-		callTimeout: opts.CallTimeout,
-		eps:         eps,
-		machines:    machinev1alpha1.NewMachineRuntimeClient(opts.MachineRuntime),
-		network:     network,
-		volumeNode:  volumeNode,
+		Client:          mgr.GetClient(),
+		reader:          mgr.GetAPIReader(),
+		host:            opts.HostName,
+		resync:          opts.ResyncInterval,
+		callTimeout:     opts.CallTimeout,
+		eps:             eps,
+		machines:        machinev1alpha1.NewMachineRuntimeClient(opts.MachineRuntime),
+		network:         network,
+		volumeNode:      volumeNode,
+		terminatedGrace: opts.TerminatedGrace,
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the instance reconciler: %w", err)
 	}
