@@ -126,7 +126,10 @@ type AttachResponse struct {
 	Mtu    uint32                  `protobuf:"varint,3,opt,name=mtu,proto3" json:"mtu,omitempty"`
 	// node is the host's fabric identity (e.g. its VTEP address): the node
 	// NetworkRuntime.Commit is given for this attachment. It is non-empty and
-	// the same for every attachment this endpoint plumbs. Added after the
+	// the same for every attachment this endpoint plumbs. node and mac are
+	// part of the attachment: they stay the same for an attachment_id for
+	// its holder's whole life, across restarts of the host and its agents,
+	// as the backend refuses a Commit that changes them. Added after the
 	// network-provider slice; additive.
 	Node          string `protobuf:"bytes,4,opt,name=node,proto3" json:"node,omitempty"`
 	unknownFields protoimpl.UnknownFields

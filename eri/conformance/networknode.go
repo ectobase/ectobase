@@ -43,6 +43,11 @@ type NetworkNodeFixture struct {
 	UnsupportedDeviceKind corev1alpha1.DeviceKind
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
+	// Restart, when set, restarts the provider's NetworkNode as a host
+	// reboot or an agent restart would, and returns once it serves again.
+	// The node and mac an attachment was given must survive it (ERI §7.6).
+	// Optional: without it, the row checks a repeated Attach only.
+	Restart func(t *testing.T)
 }
 
 // NetworkNode checks a NetworkNode endpoint against ERI spec §3, as revised
@@ -128,6 +133,22 @@ func NetworkNode(t *testing.T, f NetworkNodeFixture) {
 		expectOK(t, err, "Attach of another subject")
 		if second.GetNode() != first.GetNode() {
 			t.Fatalf("Attach node = %q, then %q: want the host's node, stable", first.GetNode(), second.GetNode())
+		}
+	})
+
+	t.Run("Attach keeps an attachment's node and mac for its whole life, restarts included", func(t *testing.T) {
+		// ERI §7.6: node and mac are part of the attachment; the backend
+		// refuses a Commit that changes them.
+		req := attachReq(newNetwork(t), unique("att"), 1, active)
+		first, err := attach(t, req)
+		expectOK(t, err, "Attach")
+		if f.Restart != nil {
+			f.Restart(t)
+		}
+		again, err := client(t).Attach(t.Context(), req)
+		expectOK(t, err, "Attach after a restart")
+		if again.GetNode() != first.GetNode() || again.GetMac() != first.GetMac() {
+			t.Fatalf("Attach after a restart = node %q mac %q, want node %q mac %q", again.GetNode(), again.GetMac(), first.GetNode(), first.GetMac())
 		}
 	})
 

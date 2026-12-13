@@ -18,13 +18,22 @@ import (
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
 )
 
+// restarts counts the fixture's restarts of the fake NetworkNode.
+var restarts int
+
 func TestNetworkNodeConformance(t *testing.T) {
 	f := fake.NewNetworkNode()
 	conformance.NetworkNode(t, conformance.NetworkNodeFixture{
+		// The fake keeps its attachments across a "restart" as a provider
+		// persists them: a restart changes nothing it reports.
+		Restart:               func(*testing.T) { restarts++ },
 		Dial:                  dialer(fake.Serve(t, f.Register)),
 		NewContext:            fakeNetworkContext,
 		UnsupportedDeviceKind: corev1alpha1.DeviceKind_DEVICE_KIND_VF,
 	})
+	if restarts == 0 {
+		t.Error("the suite never restarted the fixture")
+	}
 	expectClean(t, f)
 }
 
