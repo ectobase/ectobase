@@ -377,7 +377,9 @@ func TestHostIsLost(t *testing.T) {
 func TestFenceForABurnedTarget(t *testing.T) {
 	source, target := network("eth0", "evpn", "evpn"), network("eth0", "evpn", "evpn")
 	source.Spec.Epoch, target.Spec.Epoch = 1, 2
-	got := FenceFor(testMachine(), 1, runtimev1alpha1.FenceReasonManual, nil,
+	m := testMachine()
+	m.Status.Epoch, m.Status.Migration = 1, &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 2, SourceEpoch: 1}
+	got := FenceFor(m, 1, runtimev1alpha1.FenceReasonManual, nil,
 		[]runtimev1alpha1.NetworkAttachment{target, source},
 		[]runtimev1alpha1.VolumeAttachment{volume("data", "v-data", "vpool-a", 3), volume("data", "v-data", "vpool-a", 5)})
 	if n := got.Spec.Network; n == nil || n.UpToEpoch != 2 || !reflect.DeepEqual(n.Interfaces, []string{"eth0"}) {
@@ -385,6 +387,13 @@ func TestFenceForABurnedTarget(t *testing.T) {
 	}
 	if want := []runtimev1alpha1.FenceVolume{{VolumeUID: "v-data", UpToEpoch: 5, Pool: "vpool-a"}}; !reflect.DeepEqual(got.Spec.Volumes, want) {
 		t.Fatalf("volumes = %+v, want %+v", got.Spec.Volumes, want)
+	}
+	if got.Spec.BurnedUpToEpoch != 2 {
+		t.Fatalf("burnedUpToEpoch = %d, want the last attempt's epoch, 2", got.Spec.BurnedUpToEpoch)
+	}
+	m.Status.Epoch = 2
+	if got := FenceFor(m, 2, runtimev1alpha1.FenceReasonManual, nil, nil, nil); got.Spec.BurnedUpToEpoch != 0 {
+		t.Fatalf("burnedUpToEpoch = %d for an epoch at the last attempt's, want none", got.Spec.BurnedUpToEpoch)
 	}
 	if got.Spec.Epoch != 1 || got.Name != "web.e1" {
 		t.Fatalf("the Fence is of epoch %d (%s), want the source's, 1", got.Spec.Epoch, got.Name)

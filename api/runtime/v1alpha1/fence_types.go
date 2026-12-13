@@ -45,10 +45,16 @@ type FenceSpec struct {
 	// Epoch is the fenced machine epoch.
 	Epoch  int64       `json:"epoch"`
 	Reason FenceReason `json:"reason"`
+	// BurnedUpToEpoch, when set, is above Epoch: the highest epoch a
+	// migration attempt of the Machine took (its status.migration.
+	// lastAttemptEpoch when the Fence was made), never handed out again. The
+	// Fence covers the grants of those burned epochs too, a migration target
+	// a recovery cut short above all, and fences no network above it.
+	// +optional
+	BurnedUpToEpoch int64 `json:"burnedUpToEpoch,omitempty"`
 	// Network fences the Machine's interfaces up to Epoch, or up to the
 	// epoch of a burned migration target above it that the epoch's recovery
-	// cuts off too: an epoch a migration attempt took is never handed out
-	// again.
+	// cuts off too, at most BurnedUpToEpoch.
 	// +optional
 	Network *FenceNetwork `json:"network,omitempty"`
 	// Volumes fences each volume the epoch held, up to the volume epoch of

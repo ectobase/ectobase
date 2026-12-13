@@ -68,7 +68,26 @@ func TestValidateFence(t *testing.T) {
 		},
 		{
 			name:   "network fenced above the epoch, up to a burned target's",
-			mutate: func(f *Fence) { f.Spec.Network.UpToEpoch = 2 },
+			mutate: func(f *Fence) { f.Spec.Network.UpToEpoch, f.Spec.BurnedUpToEpoch = 2, 2 },
+		},
+		{
+			name:   "network fenced below the burned epochs' bound",
+			mutate: func(f *Fence) { f.Spec.Network.UpToEpoch, f.Spec.BurnedUpToEpoch = 2, 3 },
+		},
+		{
+			name:    "network fenced above the epoch without burned epochs",
+			mutate:  func(f *Fence) { f.Spec.Network.UpToEpoch = 2 },
+			wantErr: "spec.network.upToEpoch: Invalid value",
+		},
+		{
+			name:    "network fenced above the burned epochs",
+			mutate:  func(f *Fence) { f.Spec.Network.UpToEpoch, f.Spec.BurnedUpToEpoch = 3, 2 },
+			wantErr: "spec.network.upToEpoch: Invalid value",
+		},
+		{
+			name:    "burned epochs not above the epoch",
+			mutate:  func(f *Fence) { f.Spec.BurnedUpToEpoch = 1 },
+			wantErr: "spec.burnedUpToEpoch: Invalid value",
 		},
 		{
 			name:    "network fenced below the epoch",

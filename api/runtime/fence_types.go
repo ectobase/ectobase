@@ -34,7 +34,13 @@ type FenceSpec struct {
 	// Epoch is the fenced machine epoch.
 	Epoch  int64
 	Reason FenceReason
-	// Network fences the Machine's interfaces up to Epoch.
+	// BurnedUpToEpoch, when set, is above Epoch: the highest epoch a
+	// migration attempt of the Machine took (its lastAttemptEpoch when the
+	// Fence was made). The Fence covers the grants of those burned epochs
+	// too, and fences no network above it.
+	BurnedUpToEpoch int64
+	// Network fences the Machine's interfaces up to Epoch, or up to a burned
+	// epoch's, at most BurnedUpToEpoch.
 	Network *FenceNetwork
 	// Volumes fences each volume the epoch held up to the volume epoch of
 	// its attachment: one entry per volume and pool.

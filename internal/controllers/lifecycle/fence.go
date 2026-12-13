@@ -33,7 +33,8 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 // held; and from its host's addresses when that host is lost:
 //   - network: m's interfaces at those epochs, up to the highest of them
 //     (the epoch, or a burned target's above it), when there are network
-//     grants
+//     grants; burnedUpToEpoch, the last attempt's epoch when above the
+//     epoch, bounds it (the Fence validation refuses a network above it)
 //   - one volume entry per volume and pool that the volumepoollet can have
 //     published (a grant labelled with its Volume's UID and pool), up to the
 //     highest volume epoch of the grants of that volume in that pool: a
@@ -105,6 +106,12 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 	if enforcers.Len() > 0 {
 		enforcerList = sets.List(enforcers)
 	}
+	// The burned epochs a Fence may cover: up to the last attempt's epoch,
+	// which the validation bounds network.upToEpoch by.
+	var burned int64
+	if st := m.Status.Migration; st != nil && st.LastAttemptEpoch > epoch {
+		burned = st.LastAttemptEpoch
+	}
 	var addresses []string
 	if HostIsLost(reason) && len(hostAddresses) > 0 {
 		addresses = slices.Clone(hostAddresses)
@@ -126,13 +133,14 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 			}},
 		},
 		Spec: runtimev1alpha1.FenceSpec{
-			MachineRef:    runtimev1alpha1.MachineReference{Name: m.Name, UID: m.UID},
-			Epoch:         epoch,
-			Reason:        reason,
-			Network:       network,
-			Volumes:       volumes,
-			Enforcers:     enforcerList,
-			HostAddresses: addresses,
+			MachineRef:      runtimev1alpha1.MachineReference{Name: m.Name, UID: m.UID},
+			Epoch:           epoch,
+			Reason:          reason,
+			BurnedUpToEpoch: burned,
+			Network:         network,
+			Volumes:         volumes,
+			Enforcers:       enforcerList,
+			HostAddresses:   addresses,
 		},
 	}
 }

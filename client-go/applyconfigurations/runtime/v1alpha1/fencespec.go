@@ -21,10 +21,15 @@ type FenceSpecApplyConfiguration struct {
 	// Epoch is the fenced machine epoch.
 	Epoch  *int64                       `json:"epoch,omitempty"`
 	Reason *runtimev1alpha1.FenceReason `json:"reason,omitempty"`
+	// BurnedUpToEpoch, when set, is above Epoch: the highest epoch a
+	// migration attempt of the Machine took (its status.migration.
+	// lastAttemptEpoch when the Fence was made), never handed out again. The
+	// Fence covers the grants of those burned epochs too, a migration target
+	// a recovery cut short above all, and fences no network above it.
+	BurnedUpToEpoch *int64 `json:"burnedUpToEpoch,omitempty"`
 	// Network fences the Machine's interfaces up to Epoch, or up to the
 	// epoch of a burned migration target above it that the epoch's recovery
-	// cuts off too: an epoch a migration attempt took is never handed out
-	// again.
+	// cuts off too, at most BurnedUpToEpoch.
 	Network *FenceNetworkApplyConfiguration `json:"network,omitempty"`
 	// Volumes fences each volume the epoch held, up to the volume epoch of
 	// the epoch's attachment of it: one entry per volume and pool, as a
@@ -72,6 +77,14 @@ func (b *FenceSpecApplyConfiguration) WithEpoch(value int64) *FenceSpecApplyConf
 // If called multiple times, the Reason field is set to the value of the last call.
 func (b *FenceSpecApplyConfiguration) WithReason(value runtimev1alpha1.FenceReason) *FenceSpecApplyConfiguration {
 	b.Reason = &value
+	return b
+}
+
+// WithBurnedUpToEpoch sets the BurnedUpToEpoch field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the BurnedUpToEpoch field is set to the value of the last call.
+func (b *FenceSpecApplyConfiguration) WithBurnedUpToEpoch(value int64) *FenceSpecApplyConfiguration {
+	b.BurnedUpToEpoch = &value
 	return b
 }
 
