@@ -136,3 +136,23 @@ func RecoveryStatus(m *computev1alpha1.Machine, epoch int64, c metav1.Condition,
 				WithObservedGeneration(c.ObservedGeneration).
 				WithLastTransitionTime(c.LastTransitionTime)))
 }
+
+// AwaitingSourceAnswer is the Recovery condition of an epoch whose recovery
+// trigger waits for the operator (a Manual policy, or a source instance gone,
+// whose policy is unknown) while a migration's rollback waits for the
+// source's answer for the endpoint it was handed: the target is kept, as the
+// source may have handed the Machine over. The operator's annotation fences
+// the epoch with the kept target and moves the Machine on; a late Succeeded
+// from the source rolls the migration forward instead.
+func AwaitingSourceAnswer(epoch int64, trigger runtimev1alpha1.FenceReason, sourceGone bool) metav1.Condition {
+	why := fmt.Sprintf("the recovery policy is %s", computev1alpha1.RecoveryPolicyManual)
+	if sourceGone {
+		why = "its instance is gone, so its recovery policy is unknown"
+	}
+	return metav1.Condition{
+		Status: metav1.ConditionFalse,
+		Reason: computev1alpha1.ReasonAwaitingOperator,
+		Message: fmt.Sprintf("epoch %d is not recovered (%s), and a migration's rollback waits for the source's answer, keeping its target; %s: annotate %s=%d to fence the epoch and the target and recover",
+			epoch, trigger, why, computev1alpha1.AnnotationRecover, epoch),
+	}
+}

@@ -135,3 +135,17 @@ func TestAdvancingTo(t *testing.T) {
 		t.Error("Advancing moves to the next epoch")
 	}
 }
+
+// TestAwaitingSourceAnswer: a recovery that waits for the operator while a
+// rollback waits for the source's answer says both, and names the remedy.
+func TestAwaitingSourceAnswer(t *testing.T) {
+	c := AwaitingSourceAnswer(1, runtimev1alpha1.FenceReasonHostLost, false)
+	if c.Status != metav1.ConditionFalse || c.Reason != computev1alpha1.ReasonAwaitingOperator ||
+		!strings.Contains(c.Message, "the recovery policy is Manual") || !strings.Contains(c.Message, "waits for the source") ||
+		!strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=1") {
+		t.Errorf("Manual policy: %+v", c)
+	}
+	if c := AwaitingSourceAnswer(1, runtimev1alpha1.FenceReasonPoolLost, true); !strings.Contains(c.Message, "its instance is gone") {
+		t.Errorf("source gone: %+v", c)
+	}
+}
