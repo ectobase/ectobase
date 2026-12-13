@@ -20,6 +20,10 @@ const (
 	FenceReasonManual FenceReason = "Manual"
 	// FenceReasonMigration: an offline migration fences the stopped source.
 	FenceReasonMigration FenceReason = "Migration"
+	// FenceReasonTerminated: the instance's machine terminated (its VM died)
+	// on a host that is alive; its pool asked. Its host's addresses are
+	// never fenced.
+	FenceReasonTerminated FenceReason = "Terminated"
 )
 
 // FenceEnforcerPhase is how far one enforcer got with a Fence.
@@ -41,7 +45,10 @@ type FenceSpec struct {
 	// Epoch is the fenced machine epoch.
 	Epoch  int64       `json:"epoch"`
 	Reason FenceReason `json:"reason"`
-	// Network fences the Machine's interfaces up to Epoch.
+	// Network fences the Machine's interfaces up to Epoch, or up to the
+	// epoch of a burned migration target above it that the epoch's recovery
+	// cuts off too: an epoch a migration attempt took is never handed out
+	// again.
 	// +optional
 	Network *FenceNetwork `json:"network,omitempty"`
 	// Volumes fences each volume the epoch held, up to the volume epoch of
@@ -61,8 +68,9 @@ type FenceSpec struct {
 	// PoolLost: the host is lost as a whole, and every enforcer passes them
 	// on (the ERI FenceRequest's host_addresses), so a backend that can cuts
 	// off every client at them, not only the fenced holders. They are never
-	// set for Manual or Migration: those fence an epoch while its host is
-	// alive, and fencing its addresses would cut off healthy workloads on it.
+	// set for Manual, Migration or Terminated: those fence an epoch while
+	// its host is alive, and fencing its addresses would cut off healthy
+	// workloads on it.
 	// +optional
 	// +listType=atomic
 	HostAddresses []string `json:"hostAddresses,omitempty"`

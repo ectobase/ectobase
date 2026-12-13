@@ -23,6 +23,8 @@ const (
 	// ReasonHostScheduled: the instance is bound to a host.
 	ReasonHostScheduled = "HostScheduled"
 	// ReasonNoFit: no live host of the instance's pool has room for its class.
+	// On Ready, the poollet's: its host cannot fit the machine, and it released
+	// everything it acquired for it; the host scheduler binds it elsewhere.
 	ReasonNoFit = "NoFit"
 
 	// ConditionReady reports, on an instance, whether its machine has reached
@@ -43,6 +45,10 @@ const (
 	ReasonSuperseded = "Superseded"
 	// ReasonConflict: the host holds a conflicting machine or attachment.
 	ReasonConflict = "Conflict"
+	// ReasonInsufficientCapacity: the host cannot fit a device of the
+	// instance's machine now; retried after the resync interval. A machine
+	// the host cannot create is rejected instead (NoFit).
+	ReasonInsufficientCapacity = "InsufficientCapacity"
 	// ReasonInvalid: the host rejected a request as invalid or unsupported, or
 	// the poollet could not build one (e.g. a volume context that does not decode).
 	ReasonInvalid = "Invalid"
@@ -69,10 +75,14 @@ const (
 
 	// ConditionRecoveryRequested reports, on an instance, that its pool asks
 	// central to recover it away from its epoch. The hostwatch sets it on a
-	// pool copy; the broker reflects it to central.
+	// pool copy whose host is lost, its poollet on one whose machine
+	// terminated; the broker reflects it to central.
 	ConditionRecoveryRequested = "RecoveryRequested"
 	// ReasonHostLost: the host the instance is bound to is lost.
 	ReasonHostLost = "HostLost"
+	// ReasonTerminated: the instance's machine terminated (its VM died) while
+	// it should run, on a host that is alive. Its poollet sets it.
+	ReasonTerminated = "Terminated"
 
 	// ReasonAwaitingMigration: a migration target's machine waits to receive
 	// its live migration.

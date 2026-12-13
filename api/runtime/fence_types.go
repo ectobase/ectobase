@@ -12,10 +12,11 @@ import (
 type FenceReason string
 
 const (
-	FenceReasonHostLost  FenceReason = "HostLost"
-	FenceReasonPoolLost  FenceReason = "PoolLost"
-	FenceReasonManual    FenceReason = "Manual"
-	FenceReasonMigration FenceReason = "Migration"
+	FenceReasonHostLost   FenceReason = "HostLost"
+	FenceReasonPoolLost   FenceReason = "PoolLost"
+	FenceReasonManual     FenceReason = "Manual"
+	FenceReasonMigration  FenceReason = "Migration"
+	FenceReasonTerminated FenceReason = "Terminated"
 )
 
 // FenceEnforcerPhase is how far one enforcer got with a Fence.
@@ -41,8 +42,8 @@ type FenceSpec struct {
 	// Enforcers must each report Enforced before the Fence is Complete.
 	Enforcers []string
 	// HostAddresses are the storage-network addresses of the lost host the
-	// epoch ran on: set for HostLost and PoolLost only, never for Manual or
-	// Migration, whose host is alive.
+	// epoch ran on: set for HostLost and PoolLost only, never for Manual,
+	// Migration or Terminated, whose host is alive.
 	HostAddresses []string
 }
 

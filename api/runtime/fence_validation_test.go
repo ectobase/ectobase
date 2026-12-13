@@ -39,6 +39,7 @@ func TestValidateFence(t *testing.T) {
 		{name: "nothing to fence", mutate: func(f *Fence) { f.Spec.Network, f.Spec.Volumes, f.Spec.Enforcers = nil, nil, nil }},
 		{name: "pool lost", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonPoolLost }},
 		{name: "manual", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonManual }},
+		{name: "terminated", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonTerminated }},
 		{
 			name:    "no machine name",
 			mutate:  func(f *Fence) { f.Spec.MachineRef.Name = "" },
@@ -66,9 +67,8 @@ func TestValidateFence(t *testing.T) {
 			wantErr: "spec.network.machineUID: Invalid value",
 		},
 		{
-			name:    "network fenced above the epoch",
-			mutate:  func(f *Fence) { f.Spec.Network.UpToEpoch = 2 },
-			wantErr: "spec.network.upToEpoch: Invalid value",
+			name:   "network fenced above the epoch, up to a burned target's",
+			mutate: func(f *Fence) { f.Spec.Network.UpToEpoch = 2 },
 		},
 		{
 			name:    "network fenced below the epoch",
@@ -183,6 +183,13 @@ func TestValidateFence(t *testing.T) {
 			name: "host addresses on a Migration Fence",
 			mutate: func(f *Fence) {
 				f.Spec.Reason, f.Spec.HostAddresses = FenceReasonMigration, []string{"10.0.0.1"}
+			},
+			wantErr: "spec.hostAddresses: Forbidden",
+		},
+		{
+			name: "host addresses on a Terminated Fence",
+			mutate: func(f *Fence) {
+				f.Spec.Reason, f.Spec.HostAddresses = FenceReasonTerminated, []string{"10.0.0.1"}
 			},
 			wantErr: "spec.hostAddresses: Forbidden",
 		},

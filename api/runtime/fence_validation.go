@@ -60,14 +60,14 @@ func validateFence(f *Fence) field.ErrorList {
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), f.Name, "must be <spec.machineRef.name>.e<spec.epoch>, "+want))
 	}
 	switch f.Spec.Reason {
-	case FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual, FenceReasonMigration:
+	case FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated:
 	default:
 		errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason,
-			[]FenceReason{FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual, FenceReasonMigration}))
+			[]FenceReason{FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated}))
 	}
-	// A lost host is fenced at its addresses; a live one never is: a Manual
-	// or Migration Fence runs while the host is alive, and fencing its
-	// addresses would cut off healthy workloads on it.
+	// A lost host is fenced at its addresses; a live one never is: a Manual,
+	// Migration or Terminated Fence runs while the host is alive, and fencing
+	// its addresses would cut off healthy workloads on it.
 	if len(f.Spec.HostAddresses) > 0 && f.Spec.Reason != FenceReasonHostLost && f.Spec.Reason != FenceReasonPoolLost {
 		errs = append(errs, field.Forbidden(spec.Child("hostAddresses"), "only a HostLost or PoolLost Fence fences its host's addresses"))
 	}
@@ -87,15 +87,19 @@ func validateFence(f *Fence) field.ErrorList {
 			networkEnforcers++
 		}
 	}
-	// A Fence never fences beyond the epoch it is for, and fences what it
-	// lists through an enforcer that answers for it.
+	// A Fence never fences beyond the epochs it is for (its own, and the
+	// burned ones above it), and fences what it lists through an enforcer
+	// that answers for it.
 	if n := f.Spec.Network; n != nil {
 		p := spec.Child("network")
 		if n.MachineUID != f.Spec.MachineRef.UID {
 			errs = append(errs, field.Invalid(p.Child("machineUID"), n.MachineUID, "must be the fenced Machine's UID"))
 		}
-		if n.UpToEpoch != f.Spec.Epoch {
-			errs = append(errs, field.Invalid(p.Child("upToEpoch"), n.UpToEpoch, "must be the fenced epoch"))
+		// Up to the fenced epoch, or up to a burned migration target's above
+		// it, which a recovery that ends the migration cuts off too: an epoch
+		// a migration attempt took is never handed out again.
+		if n.UpToEpoch < f.Spec.Epoch {
+			errs = append(errs, field.Invalid(p.Child("upToEpoch"), n.UpToEpoch, "must be at least the fenced epoch"))
 		}
 		if networkEnforcers == 0 {
 			errs = append(errs, field.Invalid(p, "", "a fenced network needs at least one enforcer that is not a volume pool's"))

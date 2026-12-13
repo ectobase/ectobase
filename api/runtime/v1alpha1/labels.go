@@ -59,3 +59,9 @@ const LabelMigrationGroup = "runtime.ectobase.dev/migration-group"
 // HostCapabilityLiveMigration is the host capability, in a central
 // instance's status.hostCapabilities, of a host labelled live-migration=true.
 const HostCapabilityLiveMigration = "live-migration"
+
+// AnnotationRejectedHosts, on a pool instance copy, lists the hosts whose
+// poollet rejected it for want of room (comma-separated, sorted). The host
+// scheduler writes it in the apply that takes the binding back, and never
+// binds the copy to one of them again: each tombstoned the copy's ids.
+const AnnotationRejectedHosts = "runtime.ectobase.dev/rejected-hosts"

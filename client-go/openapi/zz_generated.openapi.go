@@ -1532,7 +1532,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 					},
 					"network": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Network fences the Machine's interfaces up to Epoch.",
+							Description: "Network fences the Machine's interfaces up to Epoch, or up to the epoch of a burned migration target above it that the epoch's recovery cuts off too: an epoch a migration attempt took is never handed out again.",
 							Ref:         ref(runtimev1alpha1.FenceNetwork{}.OpenAPIModelName()),
 						},
 					},
@@ -1580,7 +1580,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set only when reason is HostLost or PoolLost: the host is lost as a whole, and every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. They are never set for Manual or Migration: those fence an epoch while its host is alive, and fencing its addresses would cut off healthy workloads on it.",
+							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set only when reason is HostLost or PoolLost: the host is lost as a whole, and every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. They are never set for Manual, Migration or Terminated: those fence an epoch while its host is alive, and fencing its addresses would cut off healthy workloads on it.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
