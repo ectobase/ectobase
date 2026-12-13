@@ -274,6 +274,8 @@ func PromoteOnConflict(na *runtimev1alpha1.NetworkAttachment, commitErr error) b
 // PromoteOnConflict): it promotes na, and commits it again, which its
 // promoted holder answers; only then is the promote recorded in facts. A
 // Promote answered STALE_EPOCH is logged and ends the pass (errPromoteStale);
+// once the Promote succeeded, it is recorded unless the Commit after it
+// answers CONFLICT (the binding's);
 // FENCED, or a transient error, is the outcome; NotFound or a conflict
 // leaves the Commit's conflict as the outcome. A conflict that stays after
 // the Promote is the binding's: the holder was active already, and its
@@ -294,10 +296,19 @@ func (r *grantReconciler) promote(ctx context.Context, na *runtimev1alpha1.Netwo
 			return conflict
 		}
 	}
-	if _, err := eriCall(ctx, r.callTimeout, r.network.Commit, commit); err != nil {
+	_, err = eriCall(ctx, r.callTimeout, r.network.Commit, commit)
+	if eristatus.Reason(err) == eristatus.ReasonConflict {
+		// The holder was active already, its Promote a no-op: its binding
+		// changed.
 		return fmt.Errorf("committing after the promote: %w", err)
 	}
+	// The backend promoted the holder: recorded whatever the Commit after it
+	// answered, as the volumepoollet records a Promote (migration spec
+	// §3.7.4). A failed Commit is retried, its outcome reported as any.
 	facts.promotedEpoch = na.Spec.Epoch
+	if err != nil {
+		return fmt.Errorf("committing after the promote: %w", err)
+	}
 	return nil
 }
 

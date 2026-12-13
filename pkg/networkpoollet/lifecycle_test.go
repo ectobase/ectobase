@@ -6,6 +6,8 @@ package networkpoollet_test
 import (
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -165,6 +167,21 @@ var _ = Describe("switch-over and release", func() {
 		Eventually(func() error { return central.Get(ctx, client.ObjectKeyFromObject(na), na) }).Should(Satisfy(isNotFound))
 		Expect(b.calls.count(withdrawCall)).To(BeNumerically(">=", 1))
 		Expect(b.hooks.releasedOnce(na.UID)).To(BeTrue())
+	})
+
+	It("records the promote of a target whose Commit after the Promote failed for a passing reason", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		_, tgt := migrating(b, ns)
+		b.calls.failAfter(promoteCall, commitCall, status.Error(codes.Unavailable, "the backend blinked"))
+
+		setMode(tgt, active)
+		Eventually(func(g Gomega) {
+			readyOf(g, tgt)
+			g.Expect(tgt.Status.PromotedEpoch).To(Equal(int64(2)), "the backend promoted it")
+		}).Should(Succeed())
+		Eventually(routeOf(b, "web")).Should(HaveField("AttachmentID", string(tgt.UID)))
 	})
 })
 

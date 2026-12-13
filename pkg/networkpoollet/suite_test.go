@@ -239,6 +239,15 @@ type recorder struct {
 	// hung are the methods whose calls wait until unhung (or their
 	// context ends), by the channel that releases them.
 	hung map[string]chan struct{}
+	// after fails the next call to a method once a call to another was made.
+	after *afterFault
+}
+
+// afterFault fails the first call to method made after a call to trigger.
+type afterFault struct {
+	trigger, method string
+	err             error
+	armed           bool
 }
 
 // call is one recorded call.
@@ -253,6 +262,14 @@ func (r *recorder) Invoke(ctx context.Context, method string, args, reply any, o
 	r.mu.Lock()
 	err := r.faults[method]
 	release := r.hung[method]
+	if a := r.after; a != nil {
+		switch {
+		case method == a.trigger:
+			a.armed = true
+		case method == a.method && a.armed:
+			err, r.after = a.err, nil
+		}
+	}
 	if !strings.HasPrefix(method, identityMethods) {
 		r.calls = append(r.calls, call{method: method, request: args})
 	}
@@ -333,4 +350,12 @@ func (r *recorder) unhang(method string) {
 		close(c)
 		delete(r.hung, method)
 	}
+}
+
+// failAfter makes the first call to method made after a call to trigger
+// fail with err, once.
+func (r *recorder) failAfter(trigger, method string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.after = &afterFault{trigger: trigger, method: method, err: err}
 }
