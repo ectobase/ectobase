@@ -33,8 +33,8 @@ import (
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
-	"github.com/ectobase/ectobase/internal/testnetwork"
 	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/internal/testnetwork"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
