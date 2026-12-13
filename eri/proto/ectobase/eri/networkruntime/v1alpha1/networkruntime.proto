@@ -58,7 +58,7 @@ message FenceRequest {
   // of a host that is lost as a whole. The backend cuts off every client at
   // these addresses, not only the fenced holders, for at least as long as
   // stale credentials can stay valid. Empty for fences of a live host
-  // (reasons Manual and Migration). A backend that cannot fence by address
+  // (reasons Manual, Migration and Terminated). A backend that cannot fence by address
   // ignores the field; it never makes the Fence fail.
   repeated string host_addresses = 4;
 }

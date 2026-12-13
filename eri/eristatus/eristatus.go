@@ -42,6 +42,12 @@ const (
 	// source; a source the backend cannot read at all is a pull failure,
 	// not SOURCE_INVALID.
 	ReasonSourceInvalid = "SOURCE_INVALID"
+	// ReasonInsufficientCapacity: the host cannot fit the machine, or the
+	// device, now: a full scratch filesystem, memory it cannot reserve. Its
+	// code is ResourceExhausted, and nothing was created or attached.
+	// Answered by CreateMachine, the manager places the machine on another
+	// host; by AttachInterface or AttachVolume, it reports it and retries.
+	ReasonInsufficientCapacity = "INSUFFICIENT_CAPACITY"
 )
 
 // New returns a gRPC error with code and an ERI ErrorInfo carrying reason.
@@ -86,6 +92,11 @@ func Unsupported(format string, args ...any) error {
 // SourceTooLarge rejects a CreateVolume whose source does not fit the volume.
 func SourceTooLarge(format string, args ...any) error {
 	return New(codes.InvalidArgument, ReasonSourceTooLarge, format, args...)
+}
+
+// InsufficientCapacity rejects a request the host cannot fit now.
+func InsufficientCapacity(format string, args ...any) error {
+	return New(codes.ResourceExhausted, ReasonInsufficientCapacity, format, args...)
 }
 
 // Reason returns the ERI reason err carries, or "" if it carries none.

@@ -19,11 +19,19 @@ import "ectobase/eri/core/v1alpha1/core.proto";
 // as given, so a caller must not log or persist a Machine as is either.
 // protobuf-go (v1.36) does not redact String() itself.
 service MachineRuntime {
+  // CreateMachine creates a machine, or returns the one it created before
+  // under the same id. A host that cannot fit a new machine now (a full
+  // scratch filesystem, memory it cannot reserve) answers RESOURCE_EXHAUSTED
+  // with reason INSUFFICIENT_CAPACITY and creates and acquires nothing; its
+  // manager then places the machine on another host (ERI spec §7).
   rpc CreateMachine(CreateMachineRequest) returns (CreateMachineResponse);
   rpc DeleteMachine(DeleteMachineRequest) returns (DeleteMachineResponse);
   rpc GetMachine(GetMachineRequest) returns (GetMachineResponse);
   rpc ListMachines(ListMachinesRequest) returns (ListMachinesResponse);
   rpc UpdatePower(UpdatePowerRequest) returns (UpdatePowerResponse);
+  // AttachInterface hot-plugs an interface. A host that cannot fit the
+  // device now answers RESOURCE_EXHAUSTED with reason INSUFFICIENT_CAPACITY
+  // and attaches nothing; its manager reports it and retries.
   rpc AttachInterface(AttachInterfaceRequest) returns (AttachInterfaceResponse);
   // DetachInterface unplugs an interface. It is idempotent: an interface
   // the machine does not have is no error. A running guest releases the
@@ -33,6 +41,9 @@ service MachineRuntime {
   // release what backs the device (e.g. its NetworkNode attachment) before
   // an OK (ERI spec §7).
   rpc DetachInterface(DetachInterfaceRequest) returns (DetachInterfaceResponse);
+  // AttachVolume hot-plugs a volume. A host that cannot fit the device now
+  // answers RESOURCE_EXHAUSTED with reason INSUFFICIENT_CAPACITY and
+  // attaches nothing; its manager reports it and retries.
   rpc AttachVolume(AttachVolumeRequest) returns (AttachVolumeResponse);
   // DetachVolume unplugs a volume. It is idempotent: a volume the machine
   // does not have is no error. A running guest releases the device

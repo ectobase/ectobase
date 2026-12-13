@@ -24,6 +24,7 @@ func TestErrors(t *testing.T) {
 		{InUse("volume %s is published", "v"), codes.FailedPrecondition, ReasonInUse},
 		{Unsupported("no acceptable device kind"), codes.FailedPrecondition, ReasonUnsupported},
 		{SourceTooLarge("the disk is %d bytes", 2<<30), codes.InvalidArgument, ReasonSourceTooLarge},
+		{InsufficientCapacity("the scratch disk of %d bytes does not fit", 1<<30), codes.ResourceExhausted, ReasonInsufficientCapacity},
 	}
 	for _, tt := range tests {
 		if got := status.Code(tt.err); got != tt.code {
@@ -48,5 +49,13 @@ func TestFailedVolumeReasons(t *testing.T) {
 		if reason != want {
 			t.Errorf("reason %q, want %q", reason, want)
 		}
+	}
+}
+
+// TestInsufficientCapacityWire pins the wire value of INSUFFICIENT_CAPACITY:
+// providers in other repositories answer it.
+func TestInsufficientCapacityWire(t *testing.T) {
+	if ReasonInsufficientCapacity != "INSUFFICIENT_CAPACITY" {
+		t.Errorf("reason %q", ReasonInsufficientCapacity)
 	}
 }

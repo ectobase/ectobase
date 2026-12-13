@@ -54,11 +54,19 @@ const (
 // as given, so a caller must not log or persist a Machine as is either.
 // protobuf-go (v1.36) does not redact String() itself.
 type MachineRuntimeClient interface {
+	// CreateMachine creates a machine, or returns the one it created before
+	// under the same id. A host that cannot fit a new machine now (a full
+	// scratch filesystem, memory it cannot reserve) answers RESOURCE_EXHAUSTED
+	// with reason INSUFFICIENT_CAPACITY and creates and acquires nothing; its
+	// manager then places the machine on another host (ERI spec §7).
 	CreateMachine(ctx context.Context, in *CreateMachineRequest, opts ...grpc.CallOption) (*CreateMachineResponse, error)
 	DeleteMachine(ctx context.Context, in *DeleteMachineRequest, opts ...grpc.CallOption) (*DeleteMachineResponse, error)
 	GetMachine(ctx context.Context, in *GetMachineRequest, opts ...grpc.CallOption) (*GetMachineResponse, error)
 	ListMachines(ctx context.Context, in *ListMachinesRequest, opts ...grpc.CallOption) (*ListMachinesResponse, error)
 	UpdatePower(ctx context.Context, in *UpdatePowerRequest, opts ...grpc.CallOption) (*UpdatePowerResponse, error)
+	// AttachInterface hot-plugs an interface. A host that cannot fit the
+	// device now answers RESOURCE_EXHAUSTED with reason INSUFFICIENT_CAPACITY
+	// and attaches nothing; its manager reports it and retries.
 	AttachInterface(ctx context.Context, in *AttachInterfaceRequest, opts ...grpc.CallOption) (*AttachInterfaceResponse, error)
 	// DetachInterface unplugs an interface. It is idempotent: an interface
 	// the machine does not have is no error. A running guest releases the
@@ -68,6 +76,9 @@ type MachineRuntimeClient interface {
 	// release what backs the device (e.g. its NetworkNode attachment) before
 	// an OK (ERI spec §7).
 	DetachInterface(ctx context.Context, in *DetachInterfaceRequest, opts ...grpc.CallOption) (*DetachInterfaceResponse, error)
+	// AttachVolume hot-plugs a volume. A host that cannot fit the device now
+	// answers RESOURCE_EXHAUSTED with reason INSUFFICIENT_CAPACITY and
+	// attaches nothing; its manager reports it and retries.
 	AttachVolume(ctx context.Context, in *AttachVolumeRequest, opts ...grpc.CallOption) (*AttachVolumeResponse, error)
 	// DetachVolume unplugs a volume. It is idempotent: a volume the machine
 	// does not have is no error. A running guest releases the device
@@ -264,11 +275,19 @@ type MachineRuntime_ExecClient = grpc.BidiStreamingClient[ExecRequest, ExecRespo
 // as given, so a caller must not log or persist a Machine as is either.
 // protobuf-go (v1.36) does not redact String() itself.
 type MachineRuntimeServer interface {
+	// CreateMachine creates a machine, or returns the one it created before
+	// under the same id. A host that cannot fit a new machine now (a full
+	// scratch filesystem, memory it cannot reserve) answers RESOURCE_EXHAUSTED
+	// with reason INSUFFICIENT_CAPACITY and creates and acquires nothing; its
+	// manager then places the machine on another host (ERI spec §7).
 	CreateMachine(context.Context, *CreateMachineRequest) (*CreateMachineResponse, error)
 	DeleteMachine(context.Context, *DeleteMachineRequest) (*DeleteMachineResponse, error)
 	GetMachine(context.Context, *GetMachineRequest) (*GetMachineResponse, error)
 	ListMachines(context.Context, *ListMachinesRequest) (*ListMachinesResponse, error)
 	UpdatePower(context.Context, *UpdatePowerRequest) (*UpdatePowerResponse, error)
+	// AttachInterface hot-plugs an interface. A host that cannot fit the
+	// device now answers RESOURCE_EXHAUSTED with reason INSUFFICIENT_CAPACITY
+	// and attaches nothing; its manager reports it and retries.
 	AttachInterface(context.Context, *AttachInterfaceRequest) (*AttachInterfaceResponse, error)
 	// DetachInterface unplugs an interface. It is idempotent: an interface
 	// the machine does not have is no error. A running guest releases the
@@ -278,6 +297,9 @@ type MachineRuntimeServer interface {
 	// release what backs the device (e.g. its NetworkNode attachment) before
 	// an OK (ERI spec §7).
 	DetachInterface(context.Context, *DetachInterfaceRequest) (*DetachInterfaceResponse, error)
+	// AttachVolume hot-plugs a volume. A host that cannot fit the device now
+	// answers RESOURCE_EXHAUSTED with reason INSUFFICIENT_CAPACITY and
+	// attaches nothing; its manager reports it and retries.
 	AttachVolume(context.Context, *AttachVolumeRequest) (*AttachVolumeResponse, error)
 	// DetachVolume unplugs a volume. It is idempotent: a volume the machine
 	// does not have is no error. A running guest releases the device
