@@ -236,6 +236,9 @@ type recorder struct {
 	mu     sync.Mutex
 	calls  []call
 	faults map[string]error
+	// hung are the methods whose calls wait until unhung (or their
+	// context ends), by the channel that releases them.
+	hung map[string]chan struct{}
 }
 
 // call is one recorded call.
@@ -249,10 +252,18 @@ var identityMethods = "/" + identityv1alpha1.Identity_ServiceDesc.ServiceName + 
 func (r *recorder) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
 	r.mu.Lock()
 	err := r.faults[method]
+	release := r.hung[method]
 	if !strings.HasPrefix(method, identityMethods) {
 		r.calls = append(r.calls, call{method: method, request: args})
 	}
 	r.mu.Unlock()
+	if release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -301,3 +312,25 @@ func (r *recorder) failWith(method string, err error) {
 
 // isNotFound reports whether err is the apiserver's NotFound.
 func isNotFound(err error) bool { return apierrors.IsNotFound(err) }
+
+// hang makes every later call to method wait until unhang.
+func (r *recorder) hang(method string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.hung == nil {
+		r.hung = map[string]chan struct{}{}
+	}
+	if r.hung[method] == nil {
+		r.hung[method] = make(chan struct{})
+	}
+}
+
+// unhang releases the calls to method hang held, and lets later ones through.
+func (r *recorder) unhang(method string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c := r.hung[method]; c != nil {
+		close(c)
+		delete(r.hung, method)
+	}
+}

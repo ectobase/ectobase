@@ -163,4 +163,49 @@ var _ = Describe("fences", func() {
 			Expect(commitAt(b, "after-"+iface, iface, 4)).To(Succeed(), "the fence on %s is lifted", iface)
 		}
 	})
+
+	It("never lets an Unfence lift a Fence of the same Machine that arrives while it runs", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		first := newFence(ns, 3, runtimev1alpha1.FenceReasonManual, nil, b.class)
+		enforced(first, b.class)
+		complete(first)
+
+		By("letting the first Fence go while the backend holds its Unfence")
+		b.calls.hang(unfenceCall)
+		DeferCleanup(b.calls.unhang, unfenceCall)
+		letGo(first)
+		Eventually(func() int { return b.calls.count(unfenceCall) }).Should(BeNumerically(">=", 1))
+
+		By("a second Fence of the Machine arriving meanwhile")
+		second := newFence(ns, 4, runtimev1alpha1.FenceReasonManual, nil, b.class)
+		Consistently(func(g Gomega) { g.Expect(entryOf(g, second, b.class)).To(BeNil()) }).WithTimeout(2*time.Second).Should(Succeed(),
+			"the second Fence waits for the Unfence of its Machine")
+		b.calls.unhang(unfenceCall)
+		enforced(second, b.class)
+		for _, iface := range []string{"eth0", "eth1"} {
+			Expect(eristatus.Reason(commitAt(b, "zombie-"+iface, iface, 4))).To(Equal(eristatus.ReasonFenced), "the second Fence stands on %s", iface)
+		}
+	})
+
+	It("unfences a deleted Fence, unless another Fence of the Machine stands", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		first := newFence(ns, 3, runtimev1alpha1.FenceReasonManual, nil, b.class)
+		enforced(first, b.class)
+		second := newFence(ns, 4, runtimev1alpha1.FenceReasonManual, nil, b.class)
+		enforced(second, b.class)
+
+		Expect(central.Delete(ctx, first)).To(Succeed())
+		Consistently(func() int { return b.calls.count(unfenceCall) }).WithTimeout(2*time.Second).Should(BeZero(),
+			"the second Fence still stands")
+
+		Expect(central.Delete(ctx, second)).To(Succeed())
+		Eventually(func() int { return b.calls.count(unfenceCall) }).Should(BeNumerically(">=", 2))
+		for _, iface := range []string{"eth0", "eth1"} {
+			Expect(commitAt(b, "after-"+iface, iface, 4)).To(Succeed(), "the fence on %s is lifted once the Machine's Fences are gone", iface)
+		}
+	})
 })

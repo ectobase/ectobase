@@ -62,6 +62,7 @@ func New(opts Options) (*NetworkPoollet, error) {
 	}
 	if err := (&fenceReconciler{
 		Client:      mgr.GetClient(),
+		reader:      mgr.GetAPIReader(),
 		class:       opts.Class,
 		resync:      opts.ResyncInterval,
 		callTimeout: opts.CallTimeout,
