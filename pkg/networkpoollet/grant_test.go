@@ -181,4 +181,31 @@ var _ = Describe("grants", func() {
 			g.Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseConstrained))
 		}).Should(Succeed())
 	})
+
+	It("never commits a grant a Fence of its Machine covers, Complete or not", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		na := b.newGrant(ns, "web", 1, active, true)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		f := &runtimev1alpha1.Fence{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web.e1", Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m-web"}},
+			Spec: runtimev1alpha1.FenceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"},
+				Epoch:      1, Reason: runtimev1alpha1.FenceReasonManual,
+				Network:   &runtimev1alpha1.FenceNetwork{MachineUID: "m-web", UpToEpoch: 1, Interfaces: []string{"eth0"}},
+				Enforcers: []string{"another-class"},
+			},
+		}
+		Expect(central.Create(ctx, f)).To(Succeed())
+		bind(na, "vtep-1")
+
+		Eventually(func(g Gomega) {
+			c := readyOf(g, na)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonSuperseded))
+			g.Expect(c.Message).To(ContainSubstring("web.e1"))
+		}).Should(Succeed())
+		Consistently(func() int { return b.calls.count(commitCall) }).WithTimeout(2 * time.Second).Should(BeZero())
+	})
 })

@@ -122,6 +122,16 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		// The binding's reflection enqueues the grant.
 		return ctrl.Result{}, nil
 	}
+	// Defence in depth: a grant a Fence covers, Complete or not, is never
+	// committed: its epoch is being cut off. It is held as Superseded, and
+	// withdrawn as it goes. A Fence's creation enqueues the grants of its
+	// Machine.
+	if fence, err := r.fenced(ctx, na, false); err != nil {
+		return ctrl.Result{}, err
+	} else if fence != "" {
+		return ctrl.Result{}, r.setStatus(ctx, na, na.Status.Phase, na.Status.AllowedTopology, na.Status.Context,
+			notReady(runtimev1alpha1.ReasonSuperseded, fmt.Sprintf("the Fence %s of its Machine covers the grant", fence)), facts)
+	}
 	return r.commit(ctx, na, facts)
 }
 
@@ -322,34 +332,34 @@ func (r *grantReconciler) finish(ctx context.Context, na *runtimev1alpha1.Networ
 		return ctrl.Result{}, nil
 	}
 	if foreignFinalizers(na) {
-		covered, err := r.fenced(ctx, na)
+		covered, err := r.fenced(ctx, na, true)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if !covered {
+		if covered == "" {
 			return ctrl.Result{RequeueAfter: r.resync}, nil
 		}
 	}
 	return ctrl.Result{}, r.release(ctx, na)
 }
 
-// fenced reports whether a Complete Fence of na's Machine covers na
-// (lifecycle.Covers).
-func (r *grantReconciler) fenced(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) (bool, error) {
+// fenced returns the Fence of na's Machine that covers na
+// (lifecycle.Covers), a Complete one only when complete, or "" when none.
+func (r *grantReconciler) fenced(ctx context.Context, na *runtimev1alpha1.NetworkAttachment, complete bool) (string, error) {
 	machine := na.Labels[runtimev1alpha1.LabelMachineUID]
 	if machine == "" {
-		return false, nil
+		return "", nil
 	}
 	fences := &runtimev1alpha1.FenceList{}
 	if err := r.List(ctx, fences, client.InNamespace(na.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: machine}); err != nil {
-		return false, fmt.Errorf("listing fences: %w", err)
+		return "", fmt.Errorf("listing fences: %w", err)
 	}
 	for i := range fences.Items {
-		if lifecycle.Complete(&fences.Items[i]) && lifecycle.Covers(&fences.Items[i], na) {
-			return true, nil
+		if (!complete || lifecycle.Complete(&fences.Items[i])) && lifecycle.Covers(&fences.Items[i], na) {
+			return fences.Items[i].Name, nil
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 // release withdraws na with the ids and epoch it was committed with, has
