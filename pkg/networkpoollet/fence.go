@@ -63,7 +63,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if e := runtimev1alpha1.EnforcerStatus(f, r.class); e != nil && e.Phase == runtimev1alpha1.FenceEnforcerEnforced {
 		return ctrl.Result{}, r.unfence(ctx, f)
 	}
-	reqs := FenceRequests(f)
+	reqs := FenceRequests(f, r.class)
 	for _, fr := range reqs {
 		_, err := eriCall(ctx, r.callTimeout, r.network.Fence, fr)
 		if err = ignoreERINotFound(err); err == nil {
@@ -109,7 +109,7 @@ func (r *fenceReconciler) unfence(ctx context.Context, f *runtimev1alpha1.Fence)
 			return nil
 		}
 	}
-	for _, req := range UnfenceRequests(f) {
+	for _, req := range UnfenceRequests(f, r.class) {
 		_, err := eriCall(ctx, r.callTimeout, r.network.Unfence, req)
 		if err = ignoreERINotFound(err); err == nil {
 			continue

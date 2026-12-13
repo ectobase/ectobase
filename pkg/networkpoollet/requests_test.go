@@ -124,7 +124,7 @@ func TestFenceAndUnfenceRequests(t *testing.T) {
 		},
 		HostAddresses: []string{"10.0.0.1"},
 	}}
-	fences := FenceRequests(f)
+	fences := FenceRequests(f, "evpn")
 	if len(fences) != 2 {
 		t.Fatalf("FenceRequests = %v, want one per interface", fences)
 	}
@@ -139,13 +139,46 @@ func TestFenceAndUnfenceRequests(t *testing.T) {
 			t.Errorf("FenceRequests[%d] = %v, want %v", i, fences[i], want)
 		}
 	}
-	unfences := UnfenceRequests(f)
+	unfences := UnfenceRequests(f, "evpn")
 	if len(unfences) != 2 || unfences[1].GetSubject().GetInterface() != "eth1" || unfences[0].GetSubject().GetMachineId() != "m-web" {
 		t.Errorf("UnfenceRequests = %v", unfences)
 	}
 
 	f.Spec.Network = nil
-	if len(FenceRequests(f)) != 0 || len(UnfenceRequests(f)) != 0 {
+	if len(FenceRequests(f, "evpn")) != 0 || len(UnfenceRequests(f, "evpn")) != 0 {
 		t.Error("a Fence without a network part fences no interface")
+	}
+}
+
+// TestFenceRequestsOfAClass: a Fence that names each class's interfaces has
+// a class fence its own only; one from before has it fence them all.
+func TestFenceRequestsOfAClass(t *testing.T) {
+	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{
+		Reason: runtimev1alpha1.FenceReasonManual,
+		Network: &runtimev1alpha1.FenceNetwork{
+			MachineUID: "m-web", UpToEpoch: 3, Interfaces: []string{"eth0", "eth1"},
+			Classes: []runtimev1alpha1.FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0"}}, {Class: "sriov", Interfaces: []string{"eth1"}}},
+		},
+	}}
+	interfaces := func(class string) []string {
+		var got []string
+		for _, r := range FenceRequests(f, class) {
+			got = append(got, r.GetSubject().GetInterface())
+		}
+		for i, r := range UnfenceRequests(f, class) {
+			if r.GetSubject().GetInterface() != got[i] {
+				t.Errorf("class %s unfences %v, fences %v", class, r.GetSubject(), got)
+			}
+		}
+		return got
+	}
+	if got := interfaces("evpn"); len(got) != 1 || got[0] != "eth0" {
+		t.Errorf("evpn fences %v, want eth0", got)
+	}
+	if got := interfaces("sriov"); len(got) != 1 || got[0] != "eth1" {
+		t.Errorf("sriov fences %v, want eth1", got)
+	}
+	if got := interfaces("other"); len(got) != 0 {
+		t.Errorf("a class the Fence does not name fences %v", got)
 	}
 }
