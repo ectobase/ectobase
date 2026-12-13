@@ -406,6 +406,9 @@ var _ = Describe("recovery", func() {
 	It("recovers a Machine whose VM terminated at its next epoch, fenced without its live host's addresses", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "dead", "small", vol, goldenOnly), 1)
+		expectRoute(m, 1)
+		fencedRoute := fencedRouteMonitor(m, 1)
+		DeferCleanup(func() { _ = fencedRoute() })
 		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
 		deadHost := hostNamed(hosts, m.Status.Host)
 
@@ -416,6 +419,8 @@ var _ = Describe("recovery", func() {
 		// central instance of epoch 1 is pruned at once after the advance.
 		m = waitRunning(m, 2)
 		expectFenced(ns.Name, "dead.e1", runtimev1alpha1.FenceReasonTerminated, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		expectRoute(m, 2)
+		Expect(fencedRoute()).To(Succeed())
 		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(BeEmpty(), "a live host's addresses are never fenced")
 		Eventually(recoveryReason).WithArguments(m).Should(Equal(computev1alpha1.ReasonRecovered))
 		Eventually(func(g Gomega) {
@@ -498,18 +503,35 @@ var _ = Describe("recovery", func() {
 })
 
 // fencedRouteMonitor watches, until the returned func is called, that the
-// network backend never prefers the route of m's eth0 grant at epoch once
-// the Fence of that epoch is Complete: a fenced epoch's route never stays
-// preferred. The func returns the first violation.
-func fencedRouteMonitor(m *computev1alpha1.Machine, epoch int64) func() error {
+// network backend never prefers, for any interface of m, the route of a
+// grant of m at grantEpochs (fenceEpoch alone when none are given) once the
+// Fence of fenceEpoch is Complete: a fenced epoch's route never stays
+// preferred, a burned target's above it included. The grants are read as
+// they come and go; a read that keeps failing for longer than
+// persistentErrors, other than NotFound, is a violation too. The func
+// returns the first violation.
+func fencedRouteMonitor(m *computev1alpha1.Machine, fenceEpoch int64, grantEpochs ...int64) func() error {
+	const persistentErrors = 5 * time.Second
 	ctx := context.Background()
-	name := fmt.Sprintf("%s.e%d", m.Name, epoch)
-	grant := &runtimev1alpha1.NetworkAttachment{}
-	Expect(central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: name + ".eth0"}, grant)).To(Succeed())
+	if len(grantEpochs) == 0 {
+		grantEpochs = []int64{fenceEpoch}
+	}
+	fenceKey := client.ObjectKey{Namespace: m.Namespace, Name: fmt.Sprintf("%s.e%d", m.Name, fenceEpoch)}
 	stop := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
 		defer GinkgoRecover()
+		fenced := map[string]bool{} // the UIDs of the fenced epochs' grants seen
+		var failingSince time.Time
+		failed := func(err error) bool {
+			if err == nil || apierrors.IsNotFound(err) {
+				return false
+			}
+			if failingSince.IsZero() {
+				failingSince = time.Now()
+			}
+			return time.Since(failingSince) > persistentErrors
+		}
 		for {
 			select {
 			case <-stop:
@@ -517,13 +539,36 @@ func fencedRouteMonitor(m *computev1alpha1.Machine, epoch int64) func() error {
 				return
 			case <-time.After(100 * time.Millisecond):
 			}
-			f := &runtimev1alpha1.Fence{}
-			if err := central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: name}, f); err != nil || !lifecycle.Complete(f) {
-				continue
+			var lastErr error
+			for _, epoch := range grantEpochs {
+				for _, iface := range m.Spec.Interfaces {
+					na := &runtimev1alpha1.NetworkAttachment{}
+					err := central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: fmt.Sprintf("%s.e%d.%s", m.Name, epoch, iface.Name)}, na)
+					if err == nil {
+						fenced[string(na.UID)] = true
+					} else if !apierrors.IsNotFound(err) {
+						lastErr = err
+					}
+				}
 			}
-			if route, ok := routeOf(m); ok && route.AttachmentID == string(grant.UID) {
-				done <- fmt.Errorf("the route of %s stays preferred after its Fence is Complete", grant.Name)
+			f := &runtimev1alpha1.Fence{}
+			if err := central.Get(ctx, fenceKey, f); err != nil && !apierrors.IsNotFound(err) {
+				lastErr = err
+			} else if err == nil && lifecycle.Complete(f) {
+				for _, iface := range m.Spec.Interfaces {
+					route, ok := network.Backend.Preferred(&corev1alpha1.NetworkSubject{MachineId: string(m.UID), Interface: iface.Name})
+					if ok && fenced[route.AttachmentID] {
+						done <- fmt.Errorf("the route of a grant of %s on %s stays preferred after the Fence %s is Complete", m.Name, iface.Name, f.Name)
+						return
+					}
+				}
+			}
+			if failed(lastErr) {
+				done <- fmt.Errorf("reading the fenced grants of %s keeps failing: %w", m.Name, lastErr)
 				return
+			}
+			if lastErr == nil {
+				failingSince = time.Time{}
 			}
 		}
 	}()

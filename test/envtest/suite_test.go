@@ -416,11 +416,12 @@ func routeOf(m *computev1alpha1.Machine) (fake.Route, bool) {
 	return network.Backend.Preferred(&corev1alpha1.NetworkSubject{MachineId: string(m.UID), Interface: "eth0"})
 }
 
-// expectRoute waits until the network backend prefers, for m's eth0, the
-// central grant of epoch, committed on the node of the host m's instance at
-// epoch runs on (that host's NetworkNode's), with the mac it reported: one
-// route, at the Machine's epoch, where it runs.
+// expectRoute waits until the network backend prefers, for each interface
+// of m, the central grant of epoch, committed on the node of the host m's
+// instance at epoch runs on (that host's NetworkNode's), with the mac it
+// reported: one route per interface, at the Machine's epoch, where it runs.
 func expectRoute(m *computev1alpha1.Machine, epoch int64) {
+	Expect(m.Spec.Interfaces).NotTo(BeEmpty())
 	Eventually(func(g Gomega) {
 		name := fmt.Sprintf("%s.e%d", m.Name, epoch)
 		inst := &runtimev1alpha1.MachineInstance{}
@@ -432,12 +433,14 @@ func expectRoute(m *computev1alpha1.Machine, epoch int64) {
 			}
 		}
 		g.Expect(h).NotTo(BeNil(), "the instance runs on a golden host")
-		na := &runtimev1alpha1.NetworkAttachment{}
-		g.Expect(central.Get(context.Background(), client.ObjectKey{Namespace: m.Namespace, Name: name + ".eth0"}, na)).To(Succeed())
-		g.Expect(na.Status.Binding).NotTo(BeNil(), "the broker reflected the binding")
-		g.Expect(na.Status.CommittedEpoch).To(Equal(epoch))
-		route, ok := routeOf(m)
-		g.Expect(ok).To(BeTrue(), "the backend prefers a route")
-		g.Expect(route).To(Equal(fake.Route{AttachmentID: string(na.UID), Node: h.network.Node, Mac: na.Status.Binding.Mac}))
+		for _, iface := range m.Spec.Interfaces {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(central.Get(context.Background(), client.ObjectKey{Namespace: m.Namespace, Name: name + "." + iface.Name}, na)).To(Succeed())
+			g.Expect(na.Status.Binding).NotTo(BeNil(), "the broker reflected the binding of %s", iface.Name)
+			g.Expect(na.Status.CommittedEpoch).To(Equal(epoch))
+			route, ok := network.Backend.Preferred(&corev1alpha1.NetworkSubject{MachineId: string(m.UID), Interface: iface.Name})
+			g.Expect(ok).To(BeTrue(), "the backend prefers a route for %s", iface.Name)
+			g.Expect(route).To(Equal(fake.Route{AttachmentID: string(na.UID), Node: h.network.Node, Mac: na.Status.Binding.Mac}), iface.Name)
+		}
 	}).Should(Succeed())
 }

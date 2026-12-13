@@ -643,6 +643,9 @@ var _ = Describe("migration", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "stop", "small", vol, goldenOnly), 1)
 		releaseAtEnd(m, vol, pool, goldenHosts)
+		expectRoute(m, 1)
+		fencedRoute := fencedRouteMonitor(m, 1)
+		DeferCleanup(func() { _ = fencedRoute() })
 		stopped := func(g Gomega, epoch int64) {
 			got := &computev1alpha1.Machine{}
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
@@ -667,6 +670,8 @@ var _ = Describe("migration", func() {
 		f := &runtimev1alpha1.Fence{}
 		Expect(central.Get(ctx, key("stop.e1"), f)).To(Succeed())
 		Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration), "an offline migration fences its source")
+		expectRoute(m, 2)
+		Expect(fencedRoute()).To(Succeed())
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(central.Get(ctx, key("stop.e2"), inst)).To(Succeed())
 		Expect(inst.Spec.Role).To(Equal(runtimev1alpha1.RoleActive), "no live target was ever made")

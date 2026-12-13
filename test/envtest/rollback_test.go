@@ -252,6 +252,8 @@ var _ = Describe("migration rollback after the hand-off", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "burn", "small", vol, goldenOnly), 1)
 		releaseAtEnd(m, vol, pool, goldenHosts)
+		fencedRoute := fencedRouteMonitor(m, 1, 1, 2)
+		DeferCleanup(func() { _ = fencedRoute() })
 		source := hostNamed(hosts, m.Status.Host)
 		target := otherHost(source)
 		source.rt.SetMigrationHook(func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome { return fake.MigrationNeverFinishes })
@@ -321,6 +323,8 @@ var _ = Describe("migration rollback after the hand-off", func() {
 
 		m = waitRunning(m, 3)
 		Expect(m.Status.Migration.LastAttemptEpoch).To(Equal(int64(2)), "the advance went past both epochs")
+		expectRoute(m, 3)
+		Expect(fencedRoute()).To(Succeed(), "neither the source's nor the burned target's route stays preferred")
 
 		By("the source host returning, whose poollet cleans up its zombie")
 		source.returnToService()
