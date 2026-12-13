@@ -55,7 +55,9 @@ const (
 // asynchronously, and EjectDelay or NeverEject model how a guest releases
 // a hot-unplugged device; set them before the fake serves.
 // SetMigrationGroup changes the migration group the host reports, also
-// while it serves.
+// while it serves. SetTerminated makes a machine TERMINATED, as one whose VM
+// died, and CreateHook (SetCreateHook) refuses new machines, as a host
+// without room does.
 type MachineRuntime struct {
 	machinev1alpha1.UnimplementedMachineRuntimeServer
 	Identity
@@ -84,6 +86,12 @@ type MachineRuntime struct {
 	// (firmware only): a Detach of a device of a running machine stays
 	// UNAVAILABLE. Set it before the fake serves.
 	NeverEject bool
+	// CreateHook, when set, is asked before CreateMachine creates a new
+	// machine: an error it returns is the answer, and nothing is created or
+	// acquired. A repeated CreateMachine of an existing machine never asks
+	// it. It is called with the fake's lock held, so it must not call the
+	// fake. Set it before the fake serves, or through SetCreateHook.
+	CreateHook func(ref *machinev1alpha1.MachineRef) error
 
 	mu       sync.Mutex
 	tracker  *subject.Tracker
@@ -110,6 +118,10 @@ type machineEntry struct {
 	migration        *machinev1alpha1.MigrationStatus
 	migrationOutcome MigrationOutcome
 	migrationSettle  time.Time
+
+	// terminated reports the machine TERMINATED, as a host reports one whose
+	// VM died (SetTerminated).
+	terminated bool
 }
 
 // NewMachineRuntime returns an empty fake MachineRuntime.
@@ -191,6 +203,8 @@ func (e *machineEntry) snapshot(now time.Time) *machinev1alpha1.Machine {
 		Power:     e.observed,
 	}
 	switch {
+	case e.terminated && e.mode == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE:
+		m.State, m.Power = machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED, machinev1alpha1.Power_POWER_OFF
 	case e.mode == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET:
 		m.State = machinev1alpha1.MachineState_MACHINE_STATE_AWAITING_MIGRATION
 	case e.observed == machinev1alpha1.Power_POWER_ON:
@@ -228,6 +242,11 @@ func (f *MachineRuntime) CreateMachine(_ context.Context, req *machinev1alpha1.C
 	stored, exists := f.machines[ref.GetId()]
 	if exists && stored.ref.GetMachineId() != ref.GetMachineId() {
 		return nil, eristatus.Conflict("machine %s already exists for machine_id %s", ref.GetId(), stored.ref.GetMachineId())
+	}
+	if !exists && f.CreateHook != nil {
+		if err := f.CreateHook(proto.CloneOf(ref)); err != nil {
+			return nil, err
+		}
 	}
 	if err := f.tracker.Acquire(ref.GetMachineId(), ref.GetId(), ref.GetEpoch(), mode); err != nil {
 		return nil, err
@@ -327,6 +346,10 @@ func (f *MachineRuntime) UpdatePower(_ context.Context, req *machinev1alpha1.Upd
 	}
 	// A migration target keeps AWAITING_MIGRATION until promoted.
 	now := time.Now()
+	if e.terminated && req.GetPower() == machinev1alpha1.Power_POWER_ON {
+		// As a real host refuses it: a VM that died is never started again.
+		return nil, status.Errorf(codes.FailedPrecondition, "machine %s is TERMINATED: its VM ended, and the fake never starts it again", e.ref.GetId())
+	}
 	f.setPower(e, req.GetPower(), now)
 	return &machinev1alpha1.UpdatePowerResponse{Machine: e.snapshot(now)}, nil
 }
@@ -610,6 +633,32 @@ func (f *MachineRuntime) SetMigrationHook(hook func(source *machinev1alpha1.Mach
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.MigrationHook = hook
+}
+
+// SetCreateHook replaces CreateHook; it is safe while the fake serves.
+func (f *MachineRuntime) SetCreateHook(hook func(ref *machinev1alpha1.MachineRef) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.CreateHook = hook
+}
+
+// SetTerminated makes the machine id TERMINATED, as a host reports a machine
+// whose VM died (observed power off; it is never powered on again), or,
+// false, puts it back: it then reports its requested power at once. It
+// reports whether the fake has the machine. It is safe while the fake
+// serves.
+func (f *MachineRuntime) SetTerminated(id string, terminated bool) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, ok := f.machines[id]
+	if !ok {
+		return false
+	}
+	e.terminated = terminated
+	if !terminated {
+		e.observed = e.power
+	}
+	return true
 }
 
 // SetMigrationGroup reports group as the host's migration group
