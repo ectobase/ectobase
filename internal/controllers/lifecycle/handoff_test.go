@@ -258,9 +258,56 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
 		Expect(st.LastAttemptEpoch).To(Equal(int64(2)))
 		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+			g.Expect(f.Spec.Network.UpToEpoch).To(Equal(int64(2)), "the Fence was made while the target was kept, and covers it")
 			g.Expect(epochOf(g, m)).To(Equal(int64(3)), "recovery skips the epoch the attempt burned")
 		}).Should(Succeed())
+	})
+
+	It("fences the kept target with the source epoch when the operator's recover ends a rollback waiting for the source", func() {
+		m := newMachine("small")
+		handedOff(m, nil)
+		grant := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.e2.eth0"), grant)).To(Succeed())
+		holdAsBroker(grant)
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationRunning))
+		annotateMigrate(m, "", nil)
+		expectMigration(m, computev1alpha1.ReasonRollingBack, "waiting for the source")
+
+		annotate(m, "1")
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			g.Expect(f.Spec.Network).NotTo(BeNil())
+			g.Expect(f.Spec.Network.UpToEpoch).To(Equal(int64(2)), "the kept target's grants are fenced with the source's")
+			g.Expect(epochOf(g, m)).To(Equal(int64(3)), "the advance goes past both epochs")
+		}).Should(Succeed())
+		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
+		Expect(st.LastAttemptEpoch).To(Equal(int64(2)))
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth0"), grant).Should(Satisfy(apierrors.IsNotFound),
+			"the Fence stands in for the target pool's release of the burned target's grant")
+	})
+
+	It("never rolls a rollback forward once its source epoch's Fence covers the target", func() {
+		m := newMachine("careful")
+		handedOff(m, nil)
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationRunning))
+		annotateMigrate(m, "", nil)
+		expectMigration(m, computev1alpha1.ReasonRollingBack, "waiting for the source")
+		provider.HoldFence(key("web.e1"))
+		DeferCleanup(provider.ReleaseFence, key("web.e1"))
+
+		annotate(m, "1")
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Network).NotTo(BeNil())
+			g.Expect(f.Spec.Network.UpToEpoch).To(Equal(int64(2)))
+		}).Should(Succeed())
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationSucceeded))
+		Consistently(func(g Gomega) {
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)), "a fenced target never becomes the Machine's epoch")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
 	})
 
 	It("rolls a waiting rollback forward rather than recovering when the source reports Succeeded", func() {
