@@ -146,7 +146,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if found {
 		current = existing
 	}
-	if res, err := r.applyStatus(ctx, ProjectStatus(m, current, VolumesReady(volumes.issues), metav1.Now())); err != nil || res.RequeueAfter > 0 {
+	nets := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.List(ctx, nets, client.InNamespace(m.Namespace), client.MatchingLabels{
+		runtimev1alpha1.LabelMachineUID: string(m.UID), runtimev1alpha1.LabelEpoch: strconv.FormatInt(epoch, 10),
+	}); err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing the epoch's network grants: %w", err)
+	}
+	if res, err := r.applyStatus(ctx, ProjectStatusWith(m, current, VolumesReady(volumes.issues), NetworkConflict(nets.Items), metav1.Now())); err != nil || res.RequeueAfter > 0 {
 		return res, err
 	}
 	if targetErr != nil || targetStop != nil {

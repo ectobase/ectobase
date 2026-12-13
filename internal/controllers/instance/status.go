@@ -4,6 +4,9 @@
 package instance
 
 import (
+	"fmt"
+	"strings"
+
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -27,6 +30,13 @@ import (
 // projection. Every field is written, empty ones included, so a host the
 // instance no longer reports is cleared on the Machine explicitly.
 func ProjectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
+	return ProjectStatusWith(m, inst, volumesReady, nil, now)
+}
+
+// ProjectStatusWith is ProjectStatus with network, the NetworkReady
+// condition (see NetworkConflict): written, stamped as volumesReady, while it
+// is not nil, and left out, which removes it, once it is.
+func ProjectStatusWith(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady metav1.Condition, network *metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
 	state, host := computev1alpha1.MachineStatePending, ""
 	if inst != nil {
 		if inst.Status.State != "" {
@@ -38,13 +48,14 @@ func ProjectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 	volumesReady.Type = computev1alpha1.ConditionVolumesReady
 	volumesReady.ObservedGeneration = m.Generation
 	volumesReady.LastTransitionTime = now
-	prev := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionVolumesReady)
-	if prev != nil && prev.Status == volumesReady.Status {
-		volumesReady.LastTransitionTime = prev.LastTransitionTime
-		if prev.Reason == volumesReady.Reason && prev.Message == volumesReady.Message && prev.ObservedGeneration == volumesReady.ObservedGeneration &&
-			m.Status.State == state && m.Status.Host == host {
-			return nil
-		}
+	same := stampCondition(&volumesReady, m, now)
+	networkSame := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionNetworkReady) == nil
+	if network != nil {
+		network.Type = computev1alpha1.ConditionNetworkReady
+		networkSame = stampCondition(network, m, now)
+	}
+	if same && networkSame && m.Status.State == state && m.Status.Host == host {
+		return nil
 	}
 
 	status := computeac.MachineStatus().
@@ -57,6 +68,9 @@ func ProjectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 			WithMessage(volumesReady.Message).
 			WithObservedGeneration(volumesReady.ObservedGeneration).
 			WithLastTransitionTime(volumesReady.LastTransitionTime))
+	if network != nil {
+		status.WithConditions(conditionApply(*network))
+	}
 	return computeac.Machine(m.Name, m.Namespace).
 		WithResourceVersion(m.ResourceVersion).
 		WithStatus(status)
@@ -68,7 +82,7 @@ func ProjectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 // epoch's instance inst has not reported (or does not exist, as at an epoch
 // fenced before it was expanded), the epoch is Pending on no host; anything
 // else m shows is an earlier epoch's, left from before the advance. That is
-// replaced, with VolumesReady applied exactly as m shows it, as the apply
+// replaced, with VolumesReady and NetworkReady applied exactly as m shows them, as the apply
 // leaves out nothing the instance controller owns.
 func ProjectFenced(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) *computeac.MachineApplyConfiguration {
 	if inst != nil && inst.Status.State != "" {
@@ -80,16 +94,58 @@ func ProjectFenced(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 	status := computeac.MachineStatus().
 		WithState(computev1alpha1.MachineStatePending).
 		WithHost("")
-	if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionVolumesReady); c != nil {
-		status.WithConditions(metav1ac.Condition().
-			WithType(c.Type).
-			WithStatus(c.Status).
-			WithReason(c.Reason).
-			WithMessage(c.Message).
-			WithObservedGeneration(c.ObservedGeneration).
-			WithLastTransitionTime(c.LastTransitionTime))
+	for _, t := range []string{computev1alpha1.ConditionVolumesReady, computev1alpha1.ConditionNetworkReady} {
+		if c := meta.FindStatusCondition(m.Status.Conditions, t); c != nil {
+			status.WithConditions(conditionApply(*c))
+		}
 	}
 	return computeac.Machine(m.Name, m.Namespace).
 		WithResourceVersion(m.ResourceVersion).
 		WithStatus(status)
+}
+
+// stampCondition completes c as a condition of m at its generation: it keeps
+// m's lastTransitionTime while c's status holds, and takes now when it
+// flips. It reports whether m already shows exactly c.
+func stampCondition(c *metav1.Condition, m *computev1alpha1.Machine, now metav1.Time) bool {
+	c.ObservedGeneration = m.Generation
+	c.LastTransitionTime = now
+	prev := meta.FindStatusCondition(m.Status.Conditions, c.Type)
+	if prev == nil || prev.Status != c.Status {
+		return false
+	}
+	c.LastTransitionTime = prev.LastTransitionTime
+	return prev.Reason == c.Reason && prev.Message == c.Message && prev.ObservedGeneration == c.ObservedGeneration
+}
+
+func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
+	return metav1ac.Condition().
+		WithType(c.Type).
+		WithStatus(c.Status).
+		WithReason(c.Reason).
+		WithMessage(c.Message).
+		WithObservedGeneration(c.ObservedGeneration).
+		WithLastTransitionTime(c.LastTransitionTime)
+}
+
+// NetworkConflict returns the Machine's NetworkReady condition from its
+// current epoch's network grants nets: False/BindingConflict while a
+// grant's provider reports that the backend refused its binding (the
+// interfaces named, sorted as given), and nil otherwise, which leaves the
+// condition out. The poollet asks for the Machine's recovery when its host
+// rebinds an interface (RecoveryRequested=NetworkRebind); this shows a
+// conflict whatever caused it.
+func NetworkConflict(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition {
+	var msgs []string
+	for i := range nets {
+		if c := meta.FindStatusCondition(nets[i].Status.Conditions, runtimev1alpha1.ConditionReady); c != nil &&
+			c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonBindingConflict {
+			msgs = append(msgs, fmt.Sprintf("interface %s: %s", nets[i].Spec.Interface, c.Message))
+		}
+	}
+	if len(msgs) == 0 {
+		return nil
+	}
+	return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
+		Reason: computev1alpha1.ReasonBindingConflict, Message: strings.Join(msgs, "; ")}
 }

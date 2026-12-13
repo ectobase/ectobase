@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -561,5 +562,31 @@ var _ = Describe("instance controller", func() {
 			g.Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumePool, "vpool-a"))
 			g.Expect(va.Spec.Epoch).To(Equal(int64(1)))
 		}).Should(Succeed())
+	})
+
+	It("shows a binding conflict of a current-epoch network grant on the Machine, until it is gone", func() {
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web-0.e1.eth1"), na).Should(Succeed())
+		provider := func(c *metav1ac.ConditionApplyConfiguration) {
+			obj := runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).
+				WithStatus(runtimeac.NetworkAttachmentStatus().WithConditions(c.WithType(runtimev1alpha1.ConditionReady).WithLastTransitionTime(metav1.Now())))
+			Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner("test-network-provider"), client.ForceOwnership)).To(Succeed())
+		}
+		networkReady := func(g Gomega) *metav1.Condition {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			return meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionNetworkReady)
+		}
+
+		provider(metav1ac.Condition().WithStatus(metav1.ConditionFalse).WithReason(runtimev1alpha1.ReasonBindingConflict).WithMessage("committed on vtep-1"))
+		Eventually(func(g Gomega) {
+			c := networkReady(g)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonBindingConflict))
+			g.Expect(c.Message).To(Equal("interface eth1: committed on vtep-1"))
+		}).Should(Succeed())
+
+		provider(metav1ac.Condition().WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonReady).WithMessage("committed"))
+		Eventually(func(g Gomega) { g.Expect(networkReady(g)).To(BeNil()) }).Should(Succeed())
 	})
 })
