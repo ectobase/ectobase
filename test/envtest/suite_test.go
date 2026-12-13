@@ -72,6 +72,9 @@ const (
 	poolLease          = 6 * time.Second
 	poolGrace          = 4 * time.Second
 	lostHostQuarantine = 5 * time.Second
+	// terminatedGrace is how long a machine stays TERMINATED before its
+	// poollet asks central to recover it.
+	terminatedGrace = 2 * time.Second
 )
 
 // Migration timings: a live target may take prepareTimeout to report its
@@ -303,6 +306,7 @@ func (h *fakeHost) start() {
 		StorageAddresses: h.storageAddresses,
 		ResyncInterval:   time.Second,
 		LeaseDuration:    hostLease,
+		TerminatedGrace:  terminatedGrace,
 	})
 	Expect(err).NotTo(HaveOccurred())
 	pctx, cancel := context.WithCancel(context.Background())
