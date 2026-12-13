@@ -617,6 +617,39 @@ var _ = Describe("migration", func() {
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
+
+	It("migrates a stopped Machine offline under Auto, with no live attempt", func() {
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		m := waitRunning(liveMachine(ns.Name, "stop", "small", vol, goldenOnly), 1)
+		releaseAtEnd(m, vol, pool, goldenHosts)
+		stopped := func(g Gomega, epoch int64) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.Epoch).To(Equal(epoch))
+			g.Expect(got.Status.State).To(Equal(computev1alpha1.MachineStateStopped))
+		}
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			m.Spec.Power = computev1alpha1.PowerOff
+			g.Expect(central.Update(ctx, m)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(stopped).WithArguments(int64(1)).Should(Succeed())
+
+		annotateMigrate(m, 1, nil)
+		Eventually(func(g Gomega) {
+			c, st := migrationCondition(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonSucceeded), c.Message)
+			g.Expect(c.Message).To(HavePrefix("offline"))
+			g.Expect(st.LiveAttempts).To(BeZero())
+			stopped(g, 2)
+		}).WithTimeout(migrationTimeout).Should(Succeed())
+		f := &runtimev1alpha1.Fence{}
+		Expect(central.Get(ctx, key("stop.e1"), f)).To(Succeed())
+		Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration), "an offline migration fences its source")
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(central.Get(ctx, key("stop.e2"), inst)).To(Succeed())
+		Expect(inst.Spec.Role).To(Equal(runtimev1alpha1.RoleActive), "no live target was ever made")
+	})
 })
 
 // TestHoldViolation pins the usable-disk monitor's rule (holdViolation) on
