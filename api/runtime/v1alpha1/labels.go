@@ -62,6 +62,8 @@ const HostCapabilityLiveMigration = "live-migration"
 
 // AnnotationRejectedHosts, on a pool instance copy, lists the hosts whose
 // poollet rejected it for want of room (comma-separated, sorted). The host
-// scheduler writes it in the apply that takes the binding back, and never
-// binds the copy to one of them again: each tombstoned the copy's ids.
+// scheduler writes it, under a field manager of its own, before it takes
+// the binding back, and never binds the copy to one of them again: each
+// released, and so tombstoned, the holders it had acquired there (the
+// interfaces it attached, the volumes it staged).
 const AnnotationRejectedHosts = "runtime.ectobase.dev/rejected-hosts"

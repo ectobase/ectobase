@@ -385,7 +385,8 @@ func Rejected(inst *runtimev1alpha1.MachineInstance) bool {
 }
 
 // RejectedHosts returns the hosts inst's AnnotationRejectedHosts names: each
-// rejected it and tombstoned its ids, so none binds it again.
+// rejected it, and released, so tombstoned, the holders it had acquired for
+// it there: none binds it again.
 func RejectedHosts(inst *runtimev1alpha1.MachineInstance) sets.Set[string] {
 	hosts := sets.New[string]()
 	for _, h := range strings.Split(inst.Annotations[runtimev1alpha1.AnnotationRejectedHosts], ",") {

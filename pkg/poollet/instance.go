@@ -472,8 +472,8 @@ func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.Mac
 // Ready=False/NoFit first, so that no later pass acquires anything for it
 // again (see Rejected), then the release of everything acquired for it on
 // this host (see release), its own finalizer last. The host scheduler binds
-// it to another host once that finalizer is gone; this host tombstoned its
-// ids, and never gets it back.
+// it to another host once that finalizer is gone, and never back here: this
+// host tombstoned the holders it released (see AnnotationRejectedHosts).
 func (r *instanceReconciler) reject(ctx context.Context, inst *runtimev1alpha1.MachineInstance, err error) error {
 	if serr := r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
 		Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit,

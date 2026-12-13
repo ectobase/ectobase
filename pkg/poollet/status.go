@@ -96,9 +96,9 @@ func Held(inst *runtimev1alpha1.MachineInstance) bool {
 // what it acquired for it, and its host scheduler binds it to another host.
 // It holds at whatever generation: the copy's spec may change (a power
 // toggle, the broker's re-apply) before the binding is taken back, and the
-// rejecting host tombstoned the copy's ids, so it must never acquire there
-// again. Bound anew, the copy's status.host names the host that rejected it
-// until its new host reports, so it is not Rejected there.
+// rejecting host tombstoned the holders it released, so it must never acquire
+// there again. Bound anew, the copy's status.host names the host that
+// rejected it until its new host reports, so it is not Rejected there.
 func Rejected(inst *runtimev1alpha1.MachineInstance) bool {
 	if inst.Spec.HostRef == nil || inst.Status.Host == "" || inst.Status.Host != inst.Spec.HostRef.Name {
 		return false
