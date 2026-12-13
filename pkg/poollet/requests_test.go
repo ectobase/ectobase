@@ -264,3 +264,38 @@ func TestVolumesBootFromTheFirst(t *testing.T) {
 		t.Fatalf("volume %s has boot order %d, want 0", got[1].GetName(), got[1].GetBootOrder())
 	}
 }
+
+func TestBindingStatus(t *testing.T) {
+	na := &runtimev1alpha1.NetworkAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.eth0", UID: "copy-uid"},
+		Spec:       runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e3", Interface: "eth0", Epoch: 3},
+	}
+	attached := &networknodev1alpha1.AttachResponse{Mac: "02:00:00:00:00:01", Node: "vtep-1"}
+
+	obj := BindingStatus(na, attached, 3)
+	if obj == nil || obj.Status == nil || obj.Status.Binding == nil {
+		t.Fatalf("BindingStatus of an unbound copy = %v, want a binding", obj)
+	}
+	if *obj.UID != "copy-uid" || *obj.Name != "web.e3.eth0" || *obj.Namespace != "tenant-a" {
+		t.Errorf("apply names %s/%s uid %s", *obj.Namespace, *obj.Name, *obj.UID)
+	}
+	b := obj.Status.Binding
+	if *b.Node != "vtep-1" || *b.Mac != "02:00:00:00:00:01" || *b.Epoch != 3 {
+		t.Errorf("binding = %s %s %d", *b.Node, *b.Mac, *b.Epoch)
+	}
+
+	na.Status.Binding = &runtimev1alpha1.NetworkBinding{Node: "vtep-1", Mac: "02:00:00:00:00:01", Epoch: 3}
+	if obj := BindingStatus(na, attached, 3); obj != nil {
+		t.Errorf("BindingStatus of a copy showing the binding = %v, want nil", obj)
+	}
+	moved := proto.CloneOf(attached)
+	moved.Node = "vtep-2"
+	if obj := BindingStatus(na, moved, 3); obj == nil || *obj.Status.Binding.Node != "vtep-2" {
+		t.Errorf("BindingStatus of another node = %v, want the new binding", obj)
+	}
+	nodeless := proto.CloneOf(attached)
+	nodeless.Node = ""
+	if obj := BindingStatus(na, nodeless, 3); obj != nil {
+		t.Errorf("BindingStatus without a node = %v, want nil", obj)
+	}
+}

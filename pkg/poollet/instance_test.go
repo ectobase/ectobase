@@ -1455,4 +1455,41 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(h.machineCount()).To(BeZero())
 		}).WithTimeout(4 * time.Second).Should(Succeed())
 	})
+
+	// The network-provider spec §3: once the machine is created, each grant
+	// copy shows where its interface was plumbed, which the broker reflects
+	// and the network provider commits.
+	It("reports each interface's binding on its grant copy once the machine is created", func() {
+		h := newFakeHost()
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+
+		create := h.calls.last(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName).(*machinev1alpha1.CreateMachineRequest)
+		mac := create.GetSpec().GetInterfaces()[0].GetMac()
+		Expect(mac).NotTo(BeEmpty())
+		Eventually(func(g Gomega) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+			g.Expect(na.Status.Binding).To(Equal(&runtimev1alpha1.NetworkBinding{Node: h.network.Node, Mac: mac, Epoch: 1}))
+			g.Expect(na.ManagedFields).To(ContainElement(SatisfyAll(
+				HaveField("Manager", poollet.FieldManager),
+				HaveField("Subresource", "status"),
+			)), "the binding is the poollet's")
+			g.Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady), "the broker's status stays")
+		}).Should(Succeed())
+	})
+
+	It("reports no binding for a machine its host cannot create", func() {
+		h := newFakeHost()
+		h.calls.failWith(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName, noRoom)
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectReason("web", runtimev1alpha1.ReasonNoFit)
+		Consistently(func(g Gomega) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+			g.Expect(na.Status.Binding).To(BeNil(), "a host that rejected the machine is never where its interface is committed")
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+	})
 })

@@ -323,11 +323,13 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		}
 	}
 
+	attachedBy := make(map[string]*networknodev1alpha1.AttachResponse, len(inst.Spec.Interfaces))
 	for i, iface := range inst.Spec.Interfaces {
 		attached, err := eriCall(ctx, r, endpointNetworkNode, r.network.Attach, attaches[i])
 		if err != nil {
 			return nil, fmt.Errorf("attaching interface %s: %w", iface.Name, err)
 		}
+		attachedBy[iface.AttachmentName] = attached
 		create.Spec.Interfaces = append(create.Spec.Interfaces, Interface(iface.Name, attached))
 	}
 	if len(stages) > 0 {
@@ -355,7 +357,30 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		}
 		machine = updated.GetMachine()
 	}
-	return machine, nil
+	return machine, r.bind(ctx, inst, nets, attachedBy)
+}
+
+// bind reports on each network grant copy of inst where its interface was
+// plumbed (see BindingStatus), once the machine is created: a host that
+// cannot create it, and rejects it to another host at the same epoch, never
+// becomes the node its interface is committed with. An Attach that reported
+// no node gives no binding.
+func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, attached map[string]*networknodev1alpha1.AttachResponse) error {
+	for _, iface := range inst.Spec.Interfaces {
+		na, resp := nets[iface.AttachmentName], attached[iface.AttachmentName]
+		if resp.GetNode() == "" {
+			ctrl.LoggerFrom(ctx).Info("reporting no binding: the NetworkNode reported no node", "interface", iface.Name)
+			continue
+		}
+		obj := BindingStatus(na, resp, inst.Spec.Epoch)
+		if obj == nil {
+			continue
+		}
+		if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+			return ignoreGone(fmt.Errorf("reporting the binding of interface %s: %w", iface.Name, err))
+		}
+	}
+	return nil
 }
 
 // volumeStage is the Stage of one instance volume.

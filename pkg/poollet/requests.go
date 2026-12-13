@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
@@ -127,6 +128,29 @@ func AttachRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runt
 		Context:             bytes.Clone(na.Status.Context),
 		AcceptedDeviceKinds: slices.Clone(kinds),
 	}, nil
+}
+
+// BindingStatus returns the apply of the network grant copy na's
+// status.binding, guarded by its UID: the node and mac Attach reported for
+// it, at epoch (network-provider spec §3). The broker reflects it onto the
+// central grant, whose network provider commits the grant with it. It is nil
+// when na shows exactly that binding, and when Attach reported no node (a
+// NetworkNode from before AttachResponse.node): such a grant is never
+// committed.
+func BindingStatus(na *runtimev1alpha1.NetworkAttachment, attached *networknodev1alpha1.AttachResponse, epoch int64) *runtimeac.NetworkAttachmentApplyConfiguration {
+	if attached.GetNode() == "" {
+		return nil
+	}
+	want := runtimev1alpha1.NetworkBinding{Node: attached.GetNode(), Mac: attached.GetMac(), Epoch: epoch}
+	if b := na.Status.Binding; b != nil && *b == want {
+		return nil
+	}
+	return runtimeac.NetworkAttachment(na.Name, na.Namespace).
+		WithUID(na.UID).
+		WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().
+			WithNode(want.Node).
+			WithMac(want.Mac).
+			WithEpoch(want.Epoch)))
 }
 
 // DetachRequest releases what AttachRequest acquired: the same id, subject and epoch.
