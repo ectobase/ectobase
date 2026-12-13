@@ -33,7 +33,8 @@ import (
 // cluster and keeps the copies in sync. It also reflects what each pool copy
 // reports (its host, state, migration report and conditions, and the facts of
 // its host) back onto the central instance's status, next to Delivered (see
-// CentralStatusWith). It runs in the pool cluster.
+// CentralStatusWith), and each network grant copy's binding onto its
+// central grant (see NetworkBindingStatus). It runs in the pool cluster.
 type Reconciler struct {
 	// Central reads from central's pool-filtered cache and writes to central.
 	Central client.Client
@@ -166,7 +167,8 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 	keepNets, keepVols := sets.New[string](), sets.New[string]()
 	for _, na := range grants.Network {
 		keepNets.Insert(na.Name)
-		if deliver, err := r.deliverable(ctx, na, &runtimev1alpha1.NetworkAttachment{}); err != nil || !deliver {
+		copiedNA := &runtimev1alpha1.NetworkAttachment{}
+		if deliver, err := r.deliverable(ctx, na, copiedNA); err != nil || !deliver {
 			if err != nil {
 				return err
 			}
@@ -178,6 +180,13 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 		}
 		if err := r.applyNetworkGrant(ctx, obj, status); err != nil {
 			return fmt.Errorf("delivering network attachment %s: %w", na.Name, err)
+		}
+		// The copy as read before this delivery: its binding is the
+		// poollet's, which a delivery never changes.
+		if obj := NetworkBindingStatus(na, copiedNA); obj != nil {
+			if err := r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); ignoreGone(err) != nil {
+				return fmt.Errorf("reflecting the binding of network attachment %s: %w", na.Name, err)
+			}
 		}
 	}
 	for _, va := range grants.Volume {

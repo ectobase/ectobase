@@ -188,3 +188,26 @@ func instanceOwner(name string, uid types.UID) *metav1ac.OwnerReferenceApplyConf
 		WithController(true).
 		WithBlockOwnerDeletion(true)
 }
+
+// NetworkBindingStatus returns the apply that reflects the pool copy copied's
+// status.binding onto the central NetworkAttachment central, guarded by its
+// UID: where the host plumbed the grant, which its network provider commits
+// the grant with (network-provider spec §3). It is nil when there is no copy,
+// when the copy is another incarnation's (its central-uid label is not
+// central's UID), when it has no binding (central keeps the one it shows),
+// and when central shows that binding already.
+func NetworkBindingStatus(central, copied *runtimev1alpha1.NetworkAttachment) *runtimeac.NetworkAttachmentApplyConfiguration {
+	if copied == nil || copied.Labels[runtimev1alpha1.LabelCentralUID] != string(central.UID) || copied.Status.Binding == nil {
+		return nil
+	}
+	b := copied.Status.Binding
+	if central.Status.Binding != nil && *central.Status.Binding == *b {
+		return nil
+	}
+	return runtimeac.NetworkAttachment(central.Name, central.Namespace).
+		WithUID(central.UID).
+		WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().
+			WithNode(b.Node).
+			WithMac(b.Mac).
+			WithEpoch(b.Epoch)))
+}

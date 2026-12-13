@@ -233,3 +233,43 @@ func TestDecide(t *testing.T) {
 		})
 	}
 }
+
+func TestNetworkBindingStatus(t *testing.T) {
+	central := &runtimev1alpha1.NetworkAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1.eth0", UID: "central-uid"},
+		Spec:       runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth0", Epoch: 1},
+	}
+	binding := &runtimev1alpha1.NetworkBinding{Node: "vtep-1", Mac: "02:00:00:00:00:01", Epoch: 1}
+	copied := func(uid string, b *runtimev1alpha1.NetworkBinding) *runtimev1alpha1.NetworkAttachment {
+		return &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1.eth0", UID: "copy-uid",
+				Labels: map[string]string{runtimev1alpha1.LabelCentralUID: uid}},
+			Status: runtimev1alpha1.NetworkAttachmentStatus{Binding: b},
+		}
+	}
+
+	for name, c := range map[string]*runtimev1alpha1.NetworkAttachment{
+		"no copy":                       nil,
+		"a copy of another incarnation": copied("earlier-uid", binding),
+		"a copy without a binding":      copied("central-uid", nil),
+	} {
+		if obj := NetworkBindingStatus(central, c); obj != nil {
+			t.Errorf("%s: NetworkBindingStatus = %v, want nil: central keeps its own", name, obj)
+		}
+	}
+
+	obj := NetworkBindingStatus(central, copied("central-uid", binding))
+	assertJSON(t, obj, `{"kind":"NetworkAttachment","apiVersion":"runtime.ectobase.dev/v1alpha1",
+		"metadata":{"name":"web.e1.eth0","namespace":"tenant-a","uid":"central-uid"},
+		"status":{"binding":{"node":"vtep-1","mac":"02:00:00:00:00:01","epoch":1}}}`)
+
+	central.Status.Binding = binding.DeepCopy()
+	if obj := NetworkBindingStatus(central, copied("central-uid", binding)); obj != nil {
+		t.Errorf("NetworkBindingStatus of a binding central shows = %v, want nil", obj)
+	}
+	moved := binding.DeepCopy()
+	moved.Node = "vtep-2"
+	if obj := NetworkBindingStatus(central, copied("central-uid", moved)); obj == nil || *obj.Status.Binding.Node != "vtep-2" {
+		t.Errorf("NetworkBindingStatus of a new node = %v, want it reflected", obj)
+	}
+}

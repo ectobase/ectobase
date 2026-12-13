@@ -565,6 +565,35 @@ var _ = Describe("broker", func() {
 			g.Expect(ready.ObservedGeneration).To(Equal(reflectedAt), "a stale copy condition is not reported as observed")
 		}).Should(Succeed())
 	})
+	It("reflects a network grant copy's binding onto the central grant", func() {
+		newMachine("web", servedPool)
+		copied := &runtimev1alpha1.NetworkAttachment{}
+		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), copied).Should(Succeed())
+
+		bind := func(node string) {
+			obj := runtimeac.NetworkAttachment(copied.Name, copied.Namespace).WithUID(copied.UID).
+				WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().
+					WithNode(node).WithMac("02:00:00:00:00:01").WithEpoch(1)))
+			Expect(pool.Status().Apply(ctx, obj, client.FieldOwner("ectobase-poollet"), client.ForceOwnership)).To(Succeed())
+		}
+		reflected := func(node string) {
+			Eventually(func(g Gomega) {
+				na := &runtimev1alpha1.NetworkAttachment{}
+				g.Expect(central.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
+				g.Expect(na.Status.Binding).To(Equal(&runtimev1alpha1.NetworkBinding{Node: node, Mac: "02:00:00:00:00:01", Epoch: 1}))
+				g.Expect(na.ManagedFields).To(ContainElement(SatisfyAll(
+					HaveField("Manager", broker.FieldManager),
+					HaveField("Subresource", "status"),
+				)))
+				g.Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady), "the provider's status stays")
+			}).Should(Succeed())
+		}
+		bind("vtep-1")
+		reflected("vtep-1")
+		By("a binding that changes is reflected too: the provider decides what it means")
+		bind("vtep-2")
+		reflected("vtep-2")
+	})
 })
 
 // absentClient stands in for a central cache that does not show any object.
