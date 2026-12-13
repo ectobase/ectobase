@@ -386,6 +386,69 @@ var _ = Describe("host scheduler", func() {
 			reconcile.Request{NamespacedName: key("ready")}))
 		Expect(hostscheduler.UnboundIn(r, ctx, "other-pool")).To(BeEmpty())
 	})
+
+	// rejectAs reports, as host's poollet would after its release, that host
+	// cannot fit the instance name: status.host and Ready=False/NoFit at the
+	// copy's current generation.
+	rejectAs := func(host, name string) {
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
+			g.Expect(inst.Spec.HostRef).NotTo(BeNil())
+			g.Expect(inst.Spec.HostRef.Name).To(Equal(host))
+			obj := runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
+				WithHost(host).
+				WithConditions(metav1ac.Condition().
+					WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionFalse).
+					WithReason(runtimev1alpha1.ReasonNoFit).WithMessage("host " + host + " cannot fit the machine").
+					WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())))
+			g.Expect(pool.Status().Apply(ctx, obj, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		}).Should(Succeed())
+	}
+
+	It("binds a copy its host rejected for want of room to another host, and never back", func() {
+		a, b := newHost("a", "4", "4Gi"), newHost("b", "4", "4Gi")
+		renew(a)
+		renew(b)
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(a), "ties go to the smallest name")
+
+		By("its poollet rejecting it, having released everything")
+		rejectAs(a, "web")
+		Eventually(hostOf).WithArguments("web").Should(Equal(b))
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		Expect(inst.Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationRejectedHosts, a))
+		Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, b))
+
+		By("b rejecting it too: no host is left, and it waits")
+		rejectAs(b, "web")
+		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty())
+		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		Expect(inst.Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationRejectedHosts, a+","+b))
+		Expect(inst.Labels).NotTo(HaveKey(runtimev1alpha1.LabelHost))
+	})
+
+	It("keeps a rejected copy bound while its poollet still holds it", func() {
+		a, b := newHost("a", "4", "4Gi"), newHost("b", "4", "4Gi")
+		renew(a)
+		renew(b)
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(a))
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		held := runtimeac.MachineInstance("web", ns.Name).WithUID(inst.UID).WithFinalizers(runtimev1alpha1.FinalizerPoollet)
+		Expect(pool.Apply(ctx, held, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			inst.Finalizers = nil
+			Expect(pool.Update(ctx, inst)).To(Succeed())
+		})
+
+		rejectAs(a, "web")
+		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(Equal(a), "the poollet is still releasing it there")
+	})
 })
 
 // hostRefHidingClient lists instances as a cache that has not caught up with

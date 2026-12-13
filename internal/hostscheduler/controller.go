@@ -6,6 +6,7 @@ package hostscheduler
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -67,11 +69,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !inst.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
+	if Rejected(inst) {
+		// The unbind's event brings the instance back, unbound, to be placed.
+		return ctrl.Result{}, ignoreGone(r.unbind(ctx, inst))
+	}
 
 	// Binding is sticky: a set hostRef, or one this scheduler assumed, is
 	// never changed. Once the cache shows the binding, with its host label,
 	// it is not applied again; only a lost label, or a binding the cache
-	// does not show yet, is.
+	// does not show yet, is. The one exception, a copy its host rejected for
+	// want of room, is taken back above (see unbind).
 	if host, ok := r.binding(inst); ok {
 		if inst.Spec.HostRef == nil || inst.Labels[runtimev1alpha1.LabelHost] != host {
 			if err := r.bind(ctx, inst, host); err != nil {
@@ -248,6 +255,47 @@ func (r *Reconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInst
 	if binding.Generation != nil {
 		inst.Generation = *binding.Generation
 	}
+	return nil
+}
+
+// RejectedFieldManager is the field manager under which the host scheduler
+// records the hosts that rejected an instance (AnnotationRejectedHosts). A
+// manager of its own keeps a binding's apply under FieldManager, which
+// leaves the annotation out, from removing it.
+const RejectedFieldManager = "ectobase-hostscheduler-rejected"
+
+// unbind takes back inst's binding to the host that rejected it for want of
+// room (terminated-recovery spec §3; see Rejected). It first records that
+// host in AnnotationRejectedHosts (under RejectedFieldManager, guarded by
+// inst's UID and the resourceVersion read, so a copy changed since stays as
+// it is), which then lists every host that rejected it, none of which binds
+// it again (see Eligible); the record is durable before the binding goes.
+// Then an apply of FieldManager that leaves out spec.hostRef and the host
+// label removes both, and any binding assumed for inst is forgotten. This is
+// the one exception to sticky bindings: the rejecting host never created the
+// machine, and its poollet released what it acquired before it let go of
+// the copy.
+func (r *Reconciler) unbind(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
+	host := inst.Spec.HostRef.Name
+	hosts := RejectedHosts(inst)
+	hosts.Insert(host)
+	record := runtimeac.MachineInstance(inst.Name, inst.Namespace).
+		WithUID(inst.UID).
+		WithResourceVersion(inst.ResourceVersion).
+		WithAnnotations(map[string]string{runtimev1alpha1.AnnotationRejectedHosts: strings.Join(sets.List(hosts), ",")})
+	if err := r.Apply(ctx, record, client.FieldOwner(RejectedFieldManager), client.ForceOwnership); err != nil {
+		return fmt.Errorf("recording that host %s rejected the instance: %w", host, err)
+	}
+	unbound := runtimeac.MachineInstance(inst.Name, inst.Namespace).WithUID(inst.UID)
+	if record.ResourceVersion != nil {
+		unbound.WithResourceVersion(*record.ResourceVersion)
+	}
+	if err := r.Apply(ctx, unbound, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return fmt.Errorf("taking back the binding of an instance host %s rejected: %w", host, err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.assumed, inst.UID)
 	return nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
@@ -300,17 +302,19 @@ func SiblingHosts(inst *runtimev1alpha1.MachineInstance, instances []runtimev1al
 }
 
 // Eligible returns the hosts among hosts inst may be bound to (migration
-// spec §3.2): none of its siblings' hosts; and, for a MigrationTarget, only a
+// spec §3.2): none of its siblings' hosts, nor a host that rejected it for
+// want of room (RejectedHosts); and, for a MigrationTarget, only a
 // host that can receive a live migration from its source's group (see
 // MigrationCompatible), and only the host its targetHostRef names, if it
 // names one. An Active instance's targetHostRef (an offline migration's
 // hint) is a preference, which Place honours.
 func Eligible(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance, siblings sets.Set[string]) []HostInfo {
 	target := inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget
+	rejected := RejectedHosts(inst)
 	var out []HostInfo
 	for _, h := range hosts {
 		switch {
-		case siblings.Has(h.Name):
+		case siblings.Has(h.Name), rejected.Has(h.Name):
 		case target && inst.Spec.TargetHostRef != nil && inst.Spec.TargetHostRef.Name != h.Name:
 		case target && !MigrationCompatible(h, inst.Spec.MigrationGroup):
 		default:
@@ -357,5 +361,34 @@ func NoFitMessage(inst *runtimev1alpha1.MachineInstance, pool string) string {
 	if ref := inst.Spec.TargetHostRef; ref != nil && inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
 		msg += fmt.Sprintf(" on host %s, which the migration asks for", ref.Name)
 	}
+	if rejected := RejectedHosts(inst); rejected.Len() > 0 {
+		msg += fmt.Sprintf("; hosts %s rejected it for want of room", strings.Join(sets.List(rejected), ", "))
+	}
 	return msg
+}
+
+// Rejected reports whether inst's poollet rejected it for want of room on
+// its host, and let go of everything it acquired there
+// (terminated-recovery spec §3): bound, its Ready False with reason NoFit at
+// its generation, reported by the host it is bound to (status.host), and no
+// longer held by the poollet's finalizer. The host scheduler then takes the
+// binding back and binds it to another host (see Reconciler.unbind).
+func Rejected(inst *runtimev1alpha1.MachineInstance) bool {
+	if inst.Spec.HostRef == nil || inst.Status.Host != inst.Spec.HostRef.Name || controllerutil.ContainsFinalizer(inst, runtimev1alpha1.FinalizerPoollet) {
+		return false
+	}
+	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonNoFit && c.ObservedGeneration == inst.Generation
+}
+
+// RejectedHosts returns the hosts inst's AnnotationRejectedHosts names: each
+// rejected it and tombstoned its ids, so none binds it again.
+func RejectedHosts(inst *runtimev1alpha1.MachineInstance) sets.Set[string] {
+	hosts := sets.New[string]()
+	for _, h := range strings.Split(inst.Annotations[runtimev1alpha1.AnnotationRejectedHosts], ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			hosts.Insert(h)
+		}
+	}
+	return hosts
 }
