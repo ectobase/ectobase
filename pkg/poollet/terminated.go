@@ -97,3 +97,27 @@ func RecoveryRequest(inst *runtimev1alpha1.MachineInstance, host string, grace t
 			WithObservedGeneration(inst.Generation).
 			WithLastTransitionTime(now)))
 }
+
+// RebindRequest returns the apply, under RecoveryFieldManager, that asks
+// central to recover inst, whose host reported another node or mac for an
+// interface than the binding it wrote at the epoch (see Rebound; message
+// says which): RecoveryRequested=True/NetworkRebind, stamped with inst's
+// generation, guarded by inst's UID. Central fences and advances it as a
+// Terminated machine: its host is alive. It returns nil when inst shows
+// RecoveryRequested=True for another reason, at whatever generation (that
+// request stands), or with reason NetworkRebind at its generation already.
+func RebindRequest(inst *runtimev1alpha1.MachineInstance, message string, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
+	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil &&
+		c.Status == metav1.ConditionTrue && (c.Reason != runtimev1alpha1.ReasonNetworkRebind || c.ObservedGeneration == inst.Generation) {
+		return nil
+	}
+	return runtimeac.MachineInstance(inst.Name, inst.Namespace).
+		WithUID(inst.UID).
+		WithStatus(runtimeac.MachineInstanceStatus().WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionRecoveryRequested).
+			WithStatus(metav1.ConditionTrue).
+			WithReason(runtimev1alpha1.ReasonNetworkRebind).
+			WithMessage(message).
+			WithObservedGeneration(inst.Generation).
+			WithLastTransitionTime(now)))
+}

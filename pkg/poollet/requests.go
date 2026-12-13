@@ -135,10 +135,11 @@ func AttachRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runt
 // it, at epoch (network-provider spec §3). The broker reflects it onto the
 // central grant, whose network provider commits the grant with it. It is nil
 // when na shows exactly that binding, and when Attach reported no node (a
-// NetworkNode from before AttachResponse.node): such a grant is never
-// committed.
+// NetworkNode from before AttachResponse.node) or no mac: such a grant is
+// never committed. A binding at epoch that differs is never overwritten:
+// see Rebound.
 func BindingStatus(na *runtimev1alpha1.NetworkAttachment, attached *networknodev1alpha1.AttachResponse, epoch int64) *runtimeac.NetworkAttachmentApplyConfiguration {
-	if attached.GetNode() == "" {
+	if attached.GetNode() == "" || attached.GetMac() == "" {
 		return nil
 	}
 	want := runtimev1alpha1.NetworkBinding{Node: attached.GetNode(), Mac: attached.GetMac(), Epoch: epoch}
@@ -324,4 +325,20 @@ func PromoteInterfaceRequest(inst *runtimev1alpha1.MachineInstance, iface string
 		return nil, err
 	}
 	return &networknodev1alpha1.PromoteRequest{AttachmentId: id, Subject: networkSubject(inst, iface), Epoch: inst.Spec.Epoch}, nil
+}
+
+// Rebound reports, for the network grant copy na of an instance at epoch,
+// how the host's Attach answer contradicts the binding na shows at that
+// epoch: "" when it does not (no binding, one of another epoch, or the same
+// node and mac). Node and mac are part of the attachment (ERI §7.6): the
+// backend keeps the binding it committed, so the instance must move on to
+// a new epoch (see RebindRequest).
+func Rebound(na *runtimev1alpha1.NetworkAttachment, attached *networknodev1alpha1.AttachResponse, epoch int64) string {
+	b := na.Status.Binding
+	if b == nil || b.Epoch != epoch || attached.GetNode() == "" || attached.GetMac() == "" ||
+		(b.Node == attached.GetNode() && b.Mac == attached.GetMac()) {
+		return ""
+	}
+	return fmt.Sprintf("interface %s was bound on node %s with mac %s at epoch %d, and its host now reports node %s with mac %s",
+		na.Spec.Interface, b.Node, b.Mac, epoch, attached.GetNode(), attached.GetMac())
 }

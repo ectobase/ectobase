@@ -299,3 +299,36 @@ func TestBindingStatus(t *testing.T) {
 		t.Errorf("BindingStatus without a node = %v, want nil", obj)
 	}
 }
+
+func TestRebindRequest(t *testing.T) {
+	inst := testInstance()
+	now := metav1.Now()
+	obj := RebindRequest(inst, "interface eth0 was bound on node vtep-1, and its host now reports vtep-2", now)
+	if obj == nil || *obj.UID != inst.UID {
+		t.Fatalf("RebindRequest = %v", obj)
+	}
+	c := obj.Status.Conditions[0]
+	if *c.Type != runtimev1alpha1.ConditionRecoveryRequested || *c.Status != metav1.ConditionTrue ||
+		*c.Reason != runtimev1alpha1.ReasonNetworkRebind || *c.ObservedGeneration != inst.Generation {
+		t.Errorf("condition = %+v", c)
+	}
+	for name, tc := range map[string]struct {
+		reason     string
+		generation int64
+		want       bool
+	}{
+		"a lost host's request stands":          {runtimev1alpha1.ReasonHostLost, 1, false},
+		"a terminated machine's request stands": {runtimev1alpha1.ReasonTerminated, inst.Generation, false},
+		"the request at its generation":         {runtimev1alpha1.ReasonNetworkRebind, inst.Generation, false},
+		"the request at an earlier generation":  {runtimev1alpha1.ReasonNetworkRebind, inst.Generation - 1, true},
+	} {
+		asked := inst.DeepCopy()
+		asked.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: tc.reason, ObservedGeneration: tc.generation}}
+		if got := RebindRequest(asked, "m", now) != nil; got != tc.want {
+			t.Errorf("%s: RebindRequest != nil is %v, want %v", name, got, tc.want)
+		}
+	}
+	if obj := BindingStatus(&runtimev1alpha1.NetworkAttachment{}, &networknodev1alpha1.AttachResponse{Node: "vtep-1"}, 1); obj != nil {
+		t.Errorf("BindingStatus without a mac = %v, want nil", obj)
+	}
+}

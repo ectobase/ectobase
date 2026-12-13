@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -357,30 +358,61 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		}
 		machine = updated.GetMachine()
 	}
-	return machine, r.bind(ctx, inst, nets, attachedBy)
+	r.bind(ctx, inst, nets, attachedBy)
+	return machine, nil
 }
 
 // bind reports on each network grant copy of inst where its interface was
 // plumbed (see BindingStatus), once the machine is created: a host that
 // cannot create it, and rejects it to another host at the same epoch, never
 // becomes the node its interface is committed with. An Attach that reported
-// no node gives no binding.
-func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, attached map[string]*networknodev1alpha1.AttachResponse) error {
+// no node or no mac gives no binding.
+//
+// A binding the copy shows at the epoch is never overwritten with another
+// node or mac (see Rebound): the backend keeps the one it committed. An
+// Active instance then asks central to recover it (RebindRequest), which
+// moves the Machine to a new epoch with new grants.
+//
+// Nothing here stops the instance's pass: a write that fails is logged,
+// and repeated on the next resync, while the instance's status, migration
+// and termination watch go on.
+func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, attached map[string]*networknodev1alpha1.AttachResponse) {
+	log := ctrl.LoggerFrom(ctx)
+	var rebound []string
 	for _, iface := range inst.Spec.Interfaces {
 		na, resp := nets[iface.AttachmentName], attached[iface.AttachmentName]
-		if resp.GetNode() == "" {
-			ctrl.LoggerFrom(ctx).Info("reporting no binding: the NetworkNode reported no node", "interface", iface.Name)
+		if resp.GetNode() == "" || resp.GetMac() == "" {
+			log.Info("reporting no binding: the NetworkNode reported no node or no mac", "interface", iface.Name)
+			continue
+		}
+		if msg := Rebound(na, resp, inst.Spec.Epoch); msg != "" {
+			rebound = append(rebound, msg)
 			continue
 		}
 		obj := BindingStatus(na, resp, inst.Spec.Epoch)
 		if obj == nil {
 			continue
 		}
-		if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-			return ignoreGone(fmt.Errorf("reporting the binding of interface %s: %w", iface.Name, err))
+		if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); ignoreGone(err) != nil {
+			log.Error(err, "reporting the binding", "interface", iface.Name)
 		}
 	}
-	return nil
+	if len(rebound) == 0 {
+		return
+	}
+	msg := strings.Join(rebound, "; ")
+	if inst.Spec.Role != runtimev1alpha1.RoleActive {
+		// A migration target's grants go with its attempt; its source runs on.
+		log.Info("a migration target's host reported another binding; leaving it to its attempt", "rebound", msg)
+		return
+	}
+	obj := RebindRequest(inst, msg, metav1.Now())
+	if obj == nil {
+		return
+	}
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(RecoveryFieldManager), client.ForceOwnership); ignoreGone(err) != nil {
+		log.Error(err, "asking for the recovery of an instance whose interface was rebound")
+	}
 }
 
 // volumeStage is the Stage of one instance volume.
