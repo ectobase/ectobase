@@ -17,6 +17,10 @@ const (
 	FenceReasonManual     FenceReason = "Manual"
 	FenceReasonMigration  FenceReason = "Migration"
 	FenceReasonTerminated FenceReason = "Terminated"
+	// FenceReasonNetworkRebind: the host that runs the instance reported
+	// another node or mac for an attachment it had bound at the epoch; its
+	// pool asked. The host is alive: its addresses are never fenced.
+	FenceReasonNetworkRebind FenceReason = "NetworkRebind"
 )
 
 // FenceEnforcerPhase is how far one enforcer got with a Fence.
@@ -57,6 +61,17 @@ type FenceSpec struct {
 type FenceNetwork struct {
 	MachineUID types.UID
 	UpToEpoch  int64
+	Interfaces []string
+	// Classes says, per network provider class, which of Interfaces its
+	// enforcer fences. Unset (a Fence from before it), every network
+	// enforcer fences every interface.
+	Classes []FenceNetworkClass
+}
+
+// FenceNetworkClass is the interfaces of a Fence that one network
+// provider class fences.
+type FenceNetworkClass struct {
+	Class      string
 	Interfaces []string
 }
 

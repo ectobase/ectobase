@@ -24,6 +24,10 @@ const (
 	// on a host that is alive; its pool asked. Its host's addresses are
 	// never fenced.
 	FenceReasonTerminated FenceReason = "Terminated"
+	// FenceReasonNetworkRebind: the host that runs the instance reported
+	// another node or mac for an attachment it had bound at the epoch; its
+	// pool asked. The host is alive: its addresses are never fenced.
+	FenceReasonNetworkRebind FenceReason = "NetworkRebind"
 )
 
 // FenceEnforcerPhase is how far one enforcer got with a Fence.
@@ -90,6 +94,22 @@ type FenceNetwork struct {
 	// +optional
 	// +listType=set
 	Interfaces []string `json:"interfaces,omitempty"`
+	// Classes says, per network provider class (an enforcer of the Fence),
+	// which of Interfaces its enforcer fences: each interface belongs to
+	// one class. Unset (a Fence from before it), every network enforcer
+	// fences every interface.
+	// +optional
+	// +listType=map
+	// +listMapKey=class
+	Classes []FenceNetworkClass `json:"classes,omitempty"`
+}
+
+// FenceNetworkClass is the interfaces of a Fence that one network
+// provider class fences.
+type FenceNetworkClass struct {
+	Class string `json:"class"`
+	// +listType=set
+	Interfaces []string `json:"interfaces"`
 }
 
 // FenceVolume is one volume of a Fence.

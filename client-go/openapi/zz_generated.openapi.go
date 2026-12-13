@@ -49,6 +49,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.FenceEnforcerStatus{}.OpenAPIModelName():     schema_ectobase_api_runtime_v1alpha1_FenceEnforcerStatus(ref),
 		runtimev1alpha1.FenceList{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_FenceList(ref),
 		runtimev1alpha1.FenceNetwork{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_FenceNetwork(ref),
+		runtimev1alpha1.FenceNetworkClass{}.OpenAPIModelName():       schema_ectobase_api_runtime_v1alpha1_FenceNetworkClass(ref),
 		runtimev1alpha1.FenceSpec{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref),
 		runtimev1alpha1.FenceStatus{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_FenceStatus(ref),
 		runtimev1alpha1.FenceVolume{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_FenceVolume(ref),
@@ -1496,8 +1497,70 @@ func schema_ectobase_api_runtime_v1alpha1_FenceNetwork(ref common.ReferenceCallb
 							},
 						},
 					},
+					"classes": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"class",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Classes says, per network provider class (an enforcer of the Fence), which of Interfaces its enforcer fences: each interface belongs to one class. Unset (a Fence from before it), every network enforcer fences every interface.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.FenceNetworkClass{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 				},
 				Required: []string{"machineUID", "upToEpoch"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.FenceNetworkClass{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_FenceNetworkClass(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "FenceNetworkClass is the interfaces of a Fence that one network provider class fences.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"class": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"interfaces": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"class", "interfaces"},
 			},
 		},
 	}

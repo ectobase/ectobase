@@ -63,10 +63,10 @@ func validateFence(f *Fence) field.ErrorList {
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), f.Name, "must be <spec.machineRef.name>.e<spec.epoch>, "+want))
 	}
 	switch f.Spec.Reason {
-	case FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated:
+	case FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated, FenceReasonNetworkRebind:
 	default:
 		errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason,
-			[]FenceReason{FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated}))
+			[]FenceReason{FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated, FenceReasonNetworkRebind}))
 	}
 	// A lost host is fenced at its addresses; a live one never is: a Manual,
 	// Migration or Terminated Fence runs while the host is alive, and fencing
@@ -124,6 +124,7 @@ func validateFence(f *Fence) field.ErrorList {
 			}
 			interfaces.Insert(iface)
 		}
+		errs = append(errs, validateNetworkClasses(n, interfaces, enforcers, p.Child("classes"))...)
 	}
 	// A Volume appears once per pool: a Fence derived while it moved
 	// between pools lists it in each pool that holds an attachment of it.
@@ -185,6 +186,41 @@ func validateFence(f *Fence) field.ErrorList {
 			errs = append(errs, field.Invalid(field.NewPath("status", "conditions").Index(i), c.Status,
 				fmt.Sprintf("a Fence is Complete only once every enforcer reports Enforced; not yet: %s", strings.Join(sets.List(missing), ", "))))
 		}
+	}
+	return errs
+}
+
+// validateNetworkClasses checks a Fence's network classes, when set: each
+// class is one of the Fence's enforcers, and each of the Fence's interfaces
+// belongs to exactly one class.
+func validateNetworkClasses(n *FenceNetwork, interfaces, enforcers sets.Set[string], p *field.Path) field.ErrorList {
+	if len(n.Classes) == 0 {
+		return nil
+	}
+	var errs field.ErrorList
+	classes, classed := sets.New[string](), sets.New[string]()
+	for i, c := range n.Classes {
+		cp := p.Index(i)
+		switch {
+		case !enforcers.Has(c.Class):
+			errs = append(errs, field.Invalid(cp.Child("class"), c.Class, "must be an enforcer of the Fence"))
+		case classes.Has(c.Class):
+			errs = append(errs, field.Duplicate(cp.Child("class"), c.Class))
+		}
+		classes.Insert(c.Class)
+		for j, iface := range c.Interfaces {
+			ip := cp.Child("interfaces").Index(j)
+			switch {
+			case !interfaces.Has(iface):
+				errs = append(errs, field.Invalid(ip, iface, "must be an interface of spec.network.interfaces"))
+			case classed.Has(iface):
+				errs = append(errs, field.Duplicate(ip, iface))
+			}
+			classed.Insert(iface)
+		}
+	}
+	if missing := interfaces.Difference(classed); missing.Len() > 0 {
+		errs = append(errs, field.Invalid(p, sets.List(missing), "every interface belongs to a class"))
 	}
 	return errs
 }

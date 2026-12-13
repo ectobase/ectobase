@@ -18,6 +18,11 @@ type FenceNetworkApplyConfiguration struct {
 	MachineUID *types.UID `json:"machineUID,omitempty"`
 	UpToEpoch  *int64     `json:"upToEpoch,omitempty"`
 	Interfaces []string   `json:"interfaces,omitempty"`
+	// Classes says, per network provider class (an enforcer of the Fence),
+	// which of Interfaces its enforcer fences: each interface belongs to
+	// one class. Unset (a Fence from before it), every network enforcer
+	// fences every interface.
+	Classes []FenceNetworkClassApplyConfiguration `json:"classes,omitempty"`
 }
 
 // FenceNetworkApplyConfiguration constructs a declarative configuration of the FenceNetwork type for use with
@@ -48,6 +53,19 @@ func (b *FenceNetworkApplyConfiguration) WithUpToEpoch(value int64) *FenceNetwor
 func (b *FenceNetworkApplyConfiguration) WithInterfaces(values ...string) *FenceNetworkApplyConfiguration {
 	for i := range values {
 		b.Interfaces = append(b.Interfaces, values[i])
+	}
+	return b
+}
+
+// WithClasses adds the given value to the Classes field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Classes field.
+func (b *FenceNetworkApplyConfiguration) WithClasses(values ...*FenceNetworkClassApplyConfiguration) *FenceNetworkApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithClasses")
+		}
+		b.Classes = append(b.Classes, *values[i])
 	}
 	return b
 }

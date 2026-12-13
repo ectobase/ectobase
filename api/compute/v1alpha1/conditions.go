@@ -16,4 +16,10 @@ const (
 	// ReasonVolumeReleasing: an earlier attachment under the same name is
 	// still being released.
 	ReasonVolumeReleasing = "VolumeReleasing"
+	// ConditionNetworkReady reports, while it is False, that a network grant
+	// of the Machine's current epoch is not usable; it is absent otherwise.
+	ConditionNetworkReady = "NetworkReady"
+	// ReasonBindingConflict: the network backend refused a grant's binding:
+	// its attachment is committed with another node or mac.
+	ReasonBindingConflict = "BindingConflict"
 )

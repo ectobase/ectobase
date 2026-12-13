@@ -67,6 +67,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.FenceEnforcerStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("FenceNetwork"):
 		return &applyconfigurationsruntimev1alpha1.FenceNetworkApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("FenceNetworkClass"):
+		return &applyconfigurationsruntimev1alpha1.FenceNetworkClassApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("FenceSpec"):
 		return &applyconfigurationsruntimev1alpha1.FenceSpecApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("FenceStatus"):

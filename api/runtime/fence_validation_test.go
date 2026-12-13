@@ -40,6 +40,39 @@ func TestValidateFence(t *testing.T) {
 		{name: "pool lost", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonPoolLost }},
 		{name: "manual", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonManual }},
 		{name: "terminated", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonTerminated }},
+		{name: "network rebind", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonNetworkRebind }},
+		{
+			name:    "host addresses on a NetworkRebind Fence",
+			mutate:  func(f *Fence) { f.Spec.Reason, f.Spec.HostAddresses = FenceReasonNetworkRebind, []string{"10.0.0.1"} },
+			wantErr: "spec.hostAddresses: Forbidden",
+		},
+		{
+			name:   "interfaces by class",
+			mutate: func(f *Fence) { f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0"}}} },
+		},
+		{
+			name:    "a class fencing an interface the Fence does not list",
+			mutate:  func(f *Fence) { f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0", "eth9"}}} },
+			wantErr: "spec.network.classes[0].interfaces[1]: Invalid value",
+		},
+		{
+			name: "an interface of two classes",
+			mutate: func(f *Fence) {
+				f.Spec.Enforcers = append(f.Spec.Enforcers, "sriov")
+				f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0"}}, {Class: "sriov", Interfaces: []string{"eth0"}}}
+			},
+			wantErr: "spec.network.classes[1].interfaces[0]: Duplicate value",
+		},
+		{
+			name:    "an interface of no class",
+			mutate:  func(f *Fence) { f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn"}} },
+			wantErr: "spec.network.classes: Invalid value",
+		},
+		{
+			name:    "a class that is no enforcer",
+			mutate:  func(f *Fence) { f.Spec.Network.Classes = []FenceNetworkClass{{Class: "sriov", Interfaces: []string{"eth0"}}} },
+			wantErr: "spec.network.classes[0].class: Invalid value",
+		},
 		{
 			name:    "no machine name",
 			mutate:  func(f *Fence) { f.Spec.MachineRef.Name = "" },

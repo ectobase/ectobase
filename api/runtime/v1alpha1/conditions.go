@@ -93,6 +93,11 @@ const (
 	// ReasonTerminated: the instance's machine terminated (its VM died) while
 	// it should run, on a host that is alive. Its poollet sets it.
 	ReasonTerminated = "Terminated"
+	// ReasonNetworkRebind: the host that runs the instance reported another
+	// node or mac for one of its interfaces than the binding it wrote at the
+	// epoch; the network backend keeps the first, so the Machine moves to a
+	// new epoch with new grants. Its poollet sets it.
+	ReasonNetworkRebind = "NetworkRebind"
 
 	// ReasonAwaitingMigration: a migration target's machine waits to receive
 	// its live migration.
