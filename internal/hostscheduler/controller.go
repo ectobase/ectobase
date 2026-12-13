@@ -110,7 +110,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// Host changes, a Lease going live, and instance deletions on the pool
 		// re-enqueue its bindable unbound instances. A quarantine ending makes
 		// no event: look again when the first ends.
-		return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit, NoFitMessage(inst, pool))
+		reason := runtimev1alpha1.ReasonNoFit
+		if RejectedHosts(inst).Len() > 0 {
+			// Hosts that rejected it never take it at this epoch: the
+			// operator is told (see NoFitMessage), and central shows it.
+			reason = runtimev1alpha1.ReasonRejected
+		}
+		return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, NoFitMessage(inst, pool))
 	}
 	if err := r.bind(ctx, inst, host); err != nil {
 		return ctrl.Result{}, ignoreGone(err)

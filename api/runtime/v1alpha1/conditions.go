@@ -26,6 +26,11 @@ const (
 	// On Ready, the poollet's: its host cannot fit the machine, and it released
 	// everything it acquired for it; the host scheduler binds it elsewhere.
 	ReasonNoFit = "NoFit"
+	// ReasonRejected (HostScheduled False): no live host of the pool takes
+	// the instance, and hosts of it rejected it for want of room
+	// (runtime.ectobase.dev/rejected-hosts), which never take it at this
+	// epoch: its Machine waits for capacity or the operator's recover.
+	ReasonRejected = "Rejected"
 
 	// ConditionReady reports, on an instance, whether its machine has reached
 	// the desired power state; on a Host, whether its ERI endpoints passed

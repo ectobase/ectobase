@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
@@ -362,7 +363,8 @@ func NoFitMessage(inst *runtimev1alpha1.MachineInstance, pool string) string {
 		msg += fmt.Sprintf(" on host %s, which the migration asks for", ref.Name)
 	}
 	if rejected := RejectedHosts(inst); rejected.Len() > 0 {
-		msg += fmt.Sprintf("; hosts %s rejected it for want of room", strings.Join(sets.List(rejected), ", "))
+		msg += fmt.Sprintf("; hosts %s rejected it for want of room, and never take it at epoch %d: add capacity to pool %s, or annotate the Machine %s=%d to move it to a new epoch",
+			strings.Join(sets.List(rejected), ", "), inst.Spec.Epoch, pool, computev1alpha1.AnnotationRecover, inst.Spec.Epoch)
 	}
 	return msg
 }

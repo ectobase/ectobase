@@ -389,6 +389,20 @@ var _ = Describe("lifecycle controller", func() {
 		Consistently(func(g Gomega) { noFence(g, "web.e1") }).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 
+	It("reports a Machine every host of its pool rejected for want of room, and leaves it to the operator", func() {
+		m := newMachine("small")
+		rejected := condition("web.e1", runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonRejected).
+			WithStatus(metav1.ConditionFalse).WithMessage("no live host of pool pool-a has room for class small; hosts h-a, h-b rejected it for want of room")
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithConditions(rejected))
+		Eventually(func(g Gomega) {
+			c := recoveryOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+			g.Expect(c.Message).To(ContainSubstring("h-a, h-b rejected it"))
+			g.Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=1"))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) { noFence(g, "web.e1") }).WithTimeout(time.Second).Should(Succeed())
+	})
+
 	It("releases what a Complete Fence covers before a deleted Machine goes", func() {
 		m := newMachine("careful")
 		grant := &runtimev1alpha1.NetworkAttachment{}

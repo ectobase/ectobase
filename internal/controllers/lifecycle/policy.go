@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -126,4 +127,13 @@ func Reached(inst *runtimev1alpha1.MachineInstance) bool {
 		want = runtimev1alpha1.InstanceStateStopped
 	}
 	return inst.Status.State == want
+}
+
+// RejectedEverywhere reports whether inst's pool reports that no host takes
+// it, and hosts of it rejected it for want of room: HostScheduled=False with
+// reason Rejected, as the broker reflects it. Its Machine then waits for the
+// operator (NoHostFits).
+func RejectedEverywhere(inst *runtimev1alpha1.MachineInstance) bool {
+	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonRejected
 }

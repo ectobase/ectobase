@@ -149,3 +149,29 @@ func TestAwaitingSourceAnswer(t *testing.T) {
 		t.Errorf("source gone: %+v", c)
 	}
 }
+
+// TestNoHostFits: a copy every host of its pool rejected for want of room is
+// the operator's, and the Recovery condition says what to do.
+func TestNoHostFits(t *testing.T) {
+	c := NoHostFits(2, "pool-a", "hosts h-a, h-b rejected it for want of room")
+	if c.Status != metav1.ConditionFalse || c.Reason != computev1alpha1.ReasonAwaitingOperator ||
+		!strings.Contains(c.Message, "no host of pool pool-a can fit epoch 2") || !strings.Contains(c.Message, "h-a, h-b") ||
+		!strings.Contains(c.Message, "add capacity") || !strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=2") {
+		t.Errorf("%+v", c)
+	}
+}
+
+func TestRejectedEverywhere(t *testing.T) {
+	inst := &runtimev1alpha1.MachineInstance{}
+	if RejectedEverywhere(inst) {
+		t.Error("no condition")
+	}
+	inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionHostScheduled, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit}}
+	if RejectedEverywhere(inst) {
+		t.Error("a plain NoFit waits for room, as before")
+	}
+	inst.Status.Conditions[0].Reason = runtimev1alpha1.ReasonRejected
+	if !RejectedEverywhere(inst) {
+		t.Error("every host rejected it")
+	}
+}

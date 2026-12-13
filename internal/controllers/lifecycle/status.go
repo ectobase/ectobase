@@ -156,3 +156,18 @@ func AwaitingSourceAnswer(epoch int64, trigger runtimev1alpha1.FenceReason, sour
 			epoch, trigger, why, computev1alpha1.AnnotationRecover, epoch),
 	}
 }
+
+// NoHostFits is the Recovery condition of an epoch whose copy no host of its
+// pool takes, and hosts of which rejected it for want of room (see
+// RejectedEverywhere): those never take it at this epoch, so it waits for
+// added capacity or the operator's annotation, which moves the Machine to a
+// new epoch with new ids. why is the pool's own word, its HostScheduled
+// message.
+func NoHostFits(epoch int64, pool, why string) metav1.Condition {
+	return metav1.Condition{
+		Status: metav1.ConditionFalse,
+		Reason: computev1alpha1.ReasonAwaitingOperator,
+		Message: fmt.Sprintf("no host of pool %s can fit epoch %d (%s): add capacity to the pool, or annotate %s=%d to move the Machine to a new epoch",
+			pool, epoch, why, computev1alpha1.AnnotationRecover, epoch),
+	}
+}

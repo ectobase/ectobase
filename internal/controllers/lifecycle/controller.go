@@ -109,7 +109,8 @@ type Reconciler struct {
 //     releaseFence). A Fence whose Machine is gone, or is an earlier
 //     incarnation, is released as one of a Machine being deleted.
 //  2. without a trigger: report Recovered once epoch N runs, or
-//     AwaitingOperator while it is placed on a pool after that was Lost
+//     AwaitingOperator while it is placed on a pool after that was Lost, or
+//     while hosts of its pool rejected it for want of room and none takes it
 //  3. with one, per the policy table: report AwaitingOperator; or create the
 //     Fence of N and report Fencing; or, once every enforcer reported,
 //     mark the Fence Complete; then hold (AwaitingOperator) or advance the
@@ -189,6 +190,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if late != "" {
 			// Nothing recovers it, and nothing moves it: the operator is told.
 			return r.setRecovery(ctx, m, epoch, PlacedOnLostPool(epoch, late))
+		}
+		if inst != nil && RejectedEverywhere(inst) {
+			// Hosts of its pool rejected it for want of room, and none takes
+			// it: the operator is told.
+			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+			return r.setRecovery(ctx, m, epoch, NoHostFits(epoch, poolName(inst), c.Message))
 		}
 		return r.settle(ctx, m, inst)
 	}

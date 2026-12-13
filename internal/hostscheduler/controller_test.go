@@ -423,7 +423,7 @@ var _ = Describe("host scheduler", func() {
 
 		By("b rejecting it too: no host is left, and it waits")
 		rejectAs(b, "web")
-		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonRejected), "every host rejected it: the operator is told")
 		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty())
 		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
 		Expect(inst.Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationRejectedHosts, a+","+b))
