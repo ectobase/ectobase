@@ -7,16 +7,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/pkg/poollet"
 )
 
@@ -42,7 +51,10 @@ type grantReconciler struct {
 //   - placed: the finalizer, then Prepare while the phase is not Ready, then
 //     phase Ready with the context
 //   - Ready and bound at its epoch: Commit with the binding, every resync;
-//     committedEpoch records it
+//     committedEpoch records it. A target turned Active is promoted (see
+//     PromoteOnConflict).
+//   - being deleted: Withdraw, then the provider's Release, then the
+//     finalizer goes (see finish)
 //
 // A pass that finds the cache stale stops there (see errStale).
 func (r *grantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -60,7 +72,10 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if !r.eps.Ready() {
 		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
 	}
-	if !na.DeletionTimestamp.IsZero() || HeldGrant(na) {
+	if !na.DeletionTimestamp.IsZero() {
+		return r.finish(ctx, na)
+	}
+	if HeldGrant(na) {
 		return ctrl.Result{}, nil
 	}
 	facts := factsOf(na)
@@ -90,6 +105,11 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, err
 	}
 	if na.Status.Phase != runtimev1alpha1.GrantPhaseReady {
+		// The cache may not show the Ready an earlier pass wrote: a live
+		// read keeps Prepare to the passes that need it.
+		if err := r.unprepared(ctx, na); err != nil {
+			return ctrl.Result{}, err
+		}
 		grantContext, err := r.hooks.Prepare(ctx, na)
 		if err != nil {
 			return r.hookFailed(ctx, na, "preparing", err, facts)
@@ -113,8 +133,20 @@ func (r *grantReconciler) commit(ctx context.Context, na *runtimev1alpha1.Networ
 	if err != nil {
 		return r.fail(ctx, na, err, facts)
 	}
-	if _, err := eriCall(ctx, r.callTimeout, r.network.Commit, req); err != nil {
-		return r.fail(ctx, na, fmt.Errorf("committing: %w", err), facts)
+	_, err = eriCall(ctx, r.callTimeout, r.network.Commit, req)
+	if err != nil {
+		err = fmt.Errorf("committing: %w", err)
+	}
+	// A target whose mode turned Active is promoted once its ACTIVE Commit
+	// conflicts (see PromoteOnConflict).
+	if PromoteOnConflict(na, err) {
+		err = r.promote(ctx, na, req, err, &facts)
+		if errors.Is(err, errPromoteStale) {
+			return ctrl.Result{RequeueAfter: r.resync}, nil
+		}
+	}
+	if err != nil {
+		return r.fail(ctx, na, err, facts)
 	}
 	facts.committedEpoch = na.Spec.Epoch
 	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, na, na.Status.Phase, na.Status.AllowedTopology, na.Status.Context, committed(na), facts)
@@ -192,10 +224,165 @@ func (r *grantReconciler) setStatus(ctx context.Context, na *runtimev1alpha1.Net
 	return nil
 }
 
-// SetupWithManager registers the reconciler.
+// SetupWithManager registers the reconciler. A Fence maps to the grants of
+// its Machine, so a deleted grant it covers is withdrawn once it is
+// Complete, without waiting for the resync.
 func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	fenceToGrants := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		machine := obj.GetLabels()[runtimev1alpha1.LabelMachineUID]
+		if machine == "" {
+			return nil
+		}
+		grants := &runtimev1alpha1.NetworkAttachmentList{}
+		if err := r.List(ctx, grants, client.InNamespace(obj.GetNamespace()), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: machine}); err != nil {
+			return nil
+		}
+		reqs := make([]reconcile.Request, 0, len(grants.Items))
+		for i := range grants.Items {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&grants.Items[i])})
+		}
+		return reqs
+	})
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("networkpoollet-grant").
 		For(&runtimev1alpha1.NetworkAttachment{}).
+		Watches(&runtimev1alpha1.Fence{}, fenceToGrants).
 		Complete(r)
+}
+
+// errPromoteStale ends a pass whose Promote answered STALE_EPOCH: the grant
+// was superseded. It is logged, and nothing is written (spec §4).
+var errPromoteStale = errors.New("the promote is stale")
+
+// PromoteOnConflict reports whether commitErr, from the Commit of na, calls
+// for a Promote: na is Active and was not promoted at its epoch yet, and the
+// backend answered CONFLICT or MODE_CONFLICT, as it answers the ACTIVE
+// Commit of a holder it still holds as an unpromoted MIGRATION_TARGET: a
+// target whose mode the lifecycle controller's switch-over turned Active.
+//
+// The backend's answer, not a mark in na's status, says a holder is an
+// unpromoted target, as for the volumepoollet: the status records no "was
+// committed as a target". A conflict of any other cause gets a Promote that
+// is a no-op (na's holder is active already) or refused, and keeps its
+// conflict (see promote).
+func PromoteOnConflict(na *runtimev1alpha1.NetworkAttachment, commitErr error) bool {
+	return commitErr != nil && na.Spec.Mode == runtimev1alpha1.GrantModeActive && na.Status.PromotedEpoch < na.Spec.Epoch &&
+		poollet.Classify(commitErr) == poollet.Conflict
+}
+
+// promote answers the conflict an ACTIVE Commit of na got (see
+// PromoteOnConflict): it promotes na, and commits it again, which its
+// promoted holder answers; only then is the promote recorded in facts. A
+// Promote answered STALE_EPOCH is logged and ends the pass (errPromoteStale);
+// FENCED, or a transient error, is the outcome; NotFound or a conflict
+// leaves the Commit's conflict as the outcome. A conflict that stays after
+// the Promote is the binding's: the holder was active already, and its
+// binding changed.
+func (r *grantReconciler) promote(ctx context.Context, na *runtimev1alpha1.NetworkAttachment, commit *networkruntimev1alpha1.CommitRequest, conflict error, facts *grantFacts) error {
+	req, err := PromoteRequest(na)
+	if err != nil {
+		return err
+	}
+	if _, err := eriCall(ctx, r.callTimeout, r.network.Promote, req); err != nil {
+		switch o := poollet.Classify(err); {
+		case eristatus.Reason(err) == eristatus.ReasonStaleEpoch:
+			ctrl.LoggerFrom(ctx).Info("the grant was superseded before its promote; writing nothing", "error", err.Error())
+			return errPromoteStale
+		case o == poollet.Superseded || (o == poollet.Transient && status.Code(err) != codes.NotFound):
+			return fmt.Errorf("promoting: %w", err)
+		default:
+			return conflict
+		}
+	}
+	if _, err := eriCall(ctx, r.callTimeout, r.network.Commit, commit); err != nil {
+		return fmt.Errorf("committing after the promote: %w", err)
+	}
+	facts.promotedEpoch = na.Spec.Epoch
+	return nil
+}
+
+// finish releases na, which is being deleted, once it may (Decision 9 of
+// the plan): no finalizer but the library's holds it (the broker's stays
+// until the pool copy is gone, which the poollet keeps until it detached
+// the interface), or a Complete Fence covers it (its backend fenced it
+// already). Meanwhile it is looked at again after the resync interval.
+func (r *grantReconciler) finish(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerNetworkPoollet) {
+		return ctrl.Result{}, nil
+	}
+	if foreignFinalizers(na) {
+		covered, err := r.fenced(ctx, na)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !covered {
+			return ctrl.Result{RequeueAfter: r.resync}, nil
+		}
+	}
+	return ctrl.Result{}, r.release(ctx, na)
+}
+
+// fenced reports whether a Complete Fence of na's Machine covers na
+// (lifecycle.Covers).
+func (r *grantReconciler) fenced(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) (bool, error) {
+	machine := na.Labels[runtimev1alpha1.LabelMachineUID]
+	if machine == "" {
+		return false, nil
+	}
+	fences := &runtimev1alpha1.FenceList{}
+	if err := r.List(ctx, fences, client.InNamespace(na.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: machine}); err != nil {
+		return false, fmt.Errorf("listing fences: %w", err)
+	}
+	for i := range fences.Items {
+		if lifecycle.Complete(&fences.Items[i]) && lifecycle.Covers(&fences.Items[i], na) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// release withdraws na with the ids and epoch it was committed with, has
+// the provider release it, then drops the finalizer. Cleanup never fails on
+// staleness or fencing, so a superseded grant is withdrawn too; NotFound
+// counts as done. A grant without a subject had nothing committed: it is
+// logged and still released.
+func (r *grantReconciler) release(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) error {
+	req, err := WithdrawRequest(na)
+	switch {
+	case errors.Is(err, poollet.ErrInvalid):
+		ctrl.LoggerFrom(ctx).Info("withdrawing nothing: the grant has no subject", "reason", err.Error())
+	case err != nil:
+		return err
+	default:
+		if _, err := eriCall(ctx, r.callTimeout, r.network.Withdraw, req); ignoreERINotFound(err) != nil {
+			return fmt.Errorf("withdrawing: %w", err)
+		}
+	}
+	if err := r.hooks.Release(ctx, na); err != nil {
+		return fmt.Errorf("releasing the grant: %w", err)
+	}
+	return setFinalizer(ctx, r.Client, r.reader, na, false)
+}
+
+// foreignFinalizers reports whether a finalizer other than the library's
+// holds na.
+func foreignFinalizers(na *runtimev1alpha1.NetworkAttachment) bool {
+	return slices.ContainsFunc(na.Finalizers, func(f string) bool { return f != runtimev1alpha1.FinalizerNetworkPoollet })
+}
+
+// unprepared reads na past the cache, and returns an error wrapping
+// errStale when it is gone, another incarnation, or Ready already: an
+// earlier pass prepared it, and the cache catching up enqueues it again.
+func (r *grantReconciler) unprepared(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) error {
+	live := &runtimev1alpha1.NetworkAttachment{}
+	if err := r.reader.Get(ctx, client.ObjectKeyFromObject(na), live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("reading %s: %w: %w", na.Name, errStale, err)
+		}
+		return fmt.Errorf("reading %s: %w", na.Name, err)
+	}
+	if live.UID != na.UID || live.Status.Phase == runtimev1alpha1.GrantPhaseReady {
+		return fmt.Errorf("%s was prepared already: %w", na.Name, errStale)
+	}
+	return nil
 }
