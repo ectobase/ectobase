@@ -17,6 +17,12 @@
 // carries the same ids, which is a liability rather than a benefit: if the
 // host still holds a tombstone or a stale record under such an id, the
 // re-delivered instance can be stuck at Conflict.
+//
+// Besides its instances, grant copies and Host, it patches (server-side
+// apply) the status of the pool's NetworkAttachment copies: their binding,
+// where the host plumbed each interface (see BindingStatus), which the
+// broker reflects and the network provider commits. Grant that verb to the
+// pool's poollets and broker only.
 package poollet
 
 import (

@@ -24,4 +24,20 @@
 // subject is {machine_id: the Machine UID (label runtime.ectobase.dev/
 // machine-uid), interface: spec.interface}, and the epoch is spec.epoch, the
 // machine epoch (ERI §7.2).
+//
+// RBAC, in central: get, list and watch NetworkAttachments, Fences and
+// Leases; patch (server-side apply) NetworkAttachments and their status
+// subresource (its finalizer, and its status but the binding); patch the
+// Fences' status subresource (its own enforcer entry only, under
+// ectobase-fence-enforcer/<class>); create and update Leases in the
+// leader-election namespace. It never writes a Fence's spec or metadata.
+// The broker needs patch on central NetworkAttachments' status to reflect
+// the binding, and the poollet patch on the pool copies' status to write it.
+//
+// The binding is trusted as the poollet wrote it: the library does not
+// check its node against the node of the host the instance is bound to,
+// as no record maps a host to its fabric node apart from the binding
+// itself (a Host field would be written by the same poollet). Restricting
+// who may patch the pool copies' status (the poollets of the pool, and the
+// broker) is what guards it.
 package networkpoollet

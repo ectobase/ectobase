@@ -52,8 +52,13 @@ type Hooks interface {
 	// It must be idempotent per grant UID: a pass that could not record its
 	// answer calls it again.
 	Prepare(ctx context.Context, grant *runtimev1alpha1.NetworkAttachment) ([]byte, error)
-	// Release frees what Prepare allocated, once the grant is withdrawn and
-	// goes. It must be idempotent too.
+	// Release frees what Prepare allocated for this grant, once it is
+	// withdrawn and goes. It must be idempotent too. It runs per grant,
+	// while other grants of the same subject may still be live: a live
+	// migration's source and target are two grants of one interface, and
+	// a provider that gives both the same allocation (one MAC and IP, as
+	// the guest keeps them) must reference-count it, and free it only with
+	// the last grant that holds it.
 	Release(ctx context.Context, grant *runtimev1alpha1.NetworkAttachment) error
 }
 

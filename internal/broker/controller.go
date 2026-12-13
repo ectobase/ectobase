@@ -35,6 +35,9 @@ import (
 // its host) back onto the central instance's status, next to Delivered (see
 // CentralStatusWith), and each network grant copy's binding onto its
 // central grant (see NetworkBindingStatus). It runs in the pool cluster.
+//
+// In central it patches the status of NetworkAttachments, besides its
+// instances' status and its grants' finalizer: the binding it reflects.
 type Reconciler struct {
 	// Central reads from central's pool-filtered cache and writes to central.
 	Central client.Client
