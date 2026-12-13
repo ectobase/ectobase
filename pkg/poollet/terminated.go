@@ -78,11 +78,13 @@ func (t *terminations) forget(uid types.UID) {
 // central to recover inst, whose machine on host stayed terminated longer
 // than grace: RecoveryRequested=True/Terminated, stamped with inst's
 // generation so the broker reflects it, and guarded by inst's UID. It
-// returns nil when inst shows RecoveryRequested=True at its generation
-// already, for whatever reason: a lost host's request stands.
+// returns nil when inst shows RecoveryRequested=True for another reason, at
+// whatever generation (a lost host's request stands: its Fence fences the
+// host's addresses, a Terminated one does not), or with reason Terminated
+// at its generation already.
 func RecoveryRequest(inst *runtimev1alpha1.MachineInstance, host string, grace time.Duration, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
 	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil &&
-		c.Status == metav1.ConditionTrue && c.ObservedGeneration == inst.Generation {
+		c.Status == metav1.ConditionTrue && (c.Reason != runtimev1alpha1.ReasonTerminated || c.ObservedGeneration == inst.Generation) {
 		return nil
 	}
 	return runtimeac.MachineInstance(inst.Name, inst.Namespace).

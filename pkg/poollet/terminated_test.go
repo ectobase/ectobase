@@ -138,3 +138,17 @@ func TestRecoveryRequest(t *testing.T) {
 		t.Error("a request stamped with an older generation is not asked again, so the broker never reflects it")
 	}
 }
+
+// TestRecoveryRequestLeavesALostHostsRequest: a request for another reason
+// than Terminated, the hostwatch's HostLost above all, is never replaced, at
+// whatever generation: a HostLost Fence fences the host's addresses, a
+// Terminated one does not.
+func TestRecoveryRequestLeavesALostHostsRequest(t *testing.T) {
+	inst := boundInstance(func(i *runtimev1alpha1.MachineInstance) { i.Generation = 3 })
+	meta.SetStatusCondition(&inst.Status.Conditions, metav1.Condition{
+		Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonHostLost, ObservedGeneration: 2,
+	})
+	if got := RecoveryRequest(inst, testHost, 30*time.Second, metav1.Unix(1040, 0)); got != nil {
+		t.Fatalf("an older generation's HostLost request is replaced by %+v", got)
+	}
+}
