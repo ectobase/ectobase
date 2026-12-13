@@ -70,8 +70,9 @@ func PolicyOf(inst *runtimev1alpha1.MachineInstance) runtimev1alpha1.RecoveryPol
 //  1. the annotation compute.ectobase.dev/recover naming N: Manual
 //  2. a Fence of N: its reason. A fenced epoch is cut off at the backends and
 //     must be left even if what triggered the Fence went away.
-//  3. inst's RecoveryRequested, which its pool sets when its host is lost:
-//     HostLost
+//  3. inst's RecoveryRequested, which its pool sets when its host is lost
+//     (HostLost) or its machine terminated on a live host (Terminated):
+//     see RequestedReason
 //  4. inst's pool being Lost: PoolLost
 func Trigger(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, fence *runtimev1alpha1.Fence, poolLost bool) runtimev1alpha1.FenceReason {
 	switch {
@@ -80,12 +81,31 @@ func Trigger(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, 
 	case fence != nil:
 		return fence.Spec.Reason
 	case inst != nil && meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested):
-		return runtimev1alpha1.FenceReasonHostLost
+		return RequestedReason(inst)
 	case poolLost:
 		return runtimev1alpha1.FenceReasonPoolLost
 	default:
 		return ""
 	}
+}
+
+// RequestedReason is the Fence reason inst's RecoveryRequested asks for:
+// Terminated when its poollet saw its machine terminate on a host that is
+// alive (ReasonTerminated); HostLost for the hostwatch's lost host and for
+// any other reason, as it was read before there were two.
+func RequestedReason(inst *runtimev1alpha1.MachineInstance) runtimev1alpha1.FenceReason {
+	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil && c.Reason == runtimev1alpha1.ReasonTerminated {
+		return runtimev1alpha1.FenceReasonTerminated
+	}
+	return runtimev1alpha1.FenceReasonHostLost
+}
+
+// HostLossRequested reports whether inst's pool asks for its recovery
+// because its host is lost: RecoveryRequested=True for any reason but
+// Terminated, which says the host is alive.
+func HostLossRequested(inst *runtimev1alpha1.MachineInstance) bool {
+	return meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested) &&
+		RequestedReason(inst) == runtimev1alpha1.FenceReasonHostLost
 }
 
 // RecoveryAsked reports whether m's compute.ectobase.dev/recover annotation

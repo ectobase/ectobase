@@ -351,6 +351,44 @@ var _ = Describe("lifecycle controller", func() {
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 	})
 
+	It("fences a Machine whose machine terminated with reason Terminated, without its live host's addresses, and advances it", func() {
+		m := newMachine("small")
+		requestRecoveryFor("web.e1", "host-1", runtimev1alpha1.ReasonTerminated, hostAddress)
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonTerminated))
+			g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "the host is alive")
+			g.Expect(lifecycle.Complete(f)).To(BeTrue())
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+		}).Should(Succeed())
+		Expect(provider.FencedHostAddresses(key("web.e1"))).To(BeEmpty())
+	})
+
+	It("fences a Machine whose machine terminated, then waits for the operator, when the policy is Wait", func() {
+		m := newMachine("careful")
+		requestRecoveryFor("web.e1", "host-1", runtimev1alpha1.ReasonTerminated, hostAddress)
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonTerminated))
+			g.Expect(lifecycle.Complete(f)).To(BeTrue())
+			c := recoveryOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+			g.Expect(c.Message).To(ContainSubstring("Terminated"))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(2 * time.Second).Should(Succeed())
+	})
+
+	It("only reports a Machine whose machine terminated when the policy is Manual", func() {
+		m := newMachineNamed("web", "manual")
+		requestRecoveryFor("web.e1", "host-1", runtimev1alpha1.ReasonTerminated, hostAddress)
+		Eventually(func(g Gomega) {
+			c := recoveryOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+			g.Expect(c.Message).To(ContainSubstring("Terminated"))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) { noFence(g, "web.e1") }).WithTimeout(2 * time.Second).Should(Succeed())
+	})
+
 	It("releases what a Complete Fence covers before a deleted Machine goes", func() {
 		m := newMachine("careful")
 		grant := &runtimev1alpha1.NetworkAttachment{}

@@ -242,6 +242,7 @@ func TestFenceForFencesHostAddressesOnlyForALostHost(t *testing.T) {
 		{runtimev1alpha1.FenceReasonPoolLost, addrs},
 		{runtimev1alpha1.FenceReasonManual, nil},
 		{runtimev1alpha1.FenceReasonMigration, nil},
+		{runtimev1alpha1.FenceReasonTerminated, nil},
 	} {
 		t.Run(string(tt.reason), func(t *testing.T) {
 			got := FenceFor(testMachine(), 2, tt.reason, addrs, []runtimev1alpha1.NetworkAttachment{network("eth0", "evpn", "evpn")}, nil)
@@ -319,6 +320,17 @@ func TestSharedHostAddresses(t *testing.T) {
 			want:   nil,
 		},
 		{
+			name: "a docker0 address of a live host whose machine terminated",
+			others: []runtimev1alpha1.MachineInstance{func() runtimev1alpha1.MachineInstance {
+				dead := on("db.e1", "pool-a", "host-2", false, docker0)
+				dead.Status.Conditions = []metav1.Condition{{
+					Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonTerminated,
+				}}
+				return dead
+			}()},
+			want: []string{docker0},
+		},
+		{
 			name:   "an instance bound to no host",
 			others: []runtimev1alpha1.MachineInstance{on("db.e1", "pool-a", "", false, docker0)},
 			want:   nil,
@@ -339,5 +351,21 @@ func TestSharedHostAddresses(t *testing.T) {
 				t.Fatalf("SharedHostAddresses = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestHostIsLost: only HostLost and PoolLost fence a host that is lost as a
+// whole; Manual, Migration and Terminated fence an epoch on a live host.
+func TestHostIsLost(t *testing.T) {
+	for reason, want := range map[runtimev1alpha1.FenceReason]bool{
+		runtimev1alpha1.FenceReasonHostLost:   true,
+		runtimev1alpha1.FenceReasonPoolLost:   true,
+		runtimev1alpha1.FenceReasonManual:     false,
+		runtimev1alpha1.FenceReasonMigration:  false,
+		runtimev1alpha1.FenceReasonTerminated: false,
+	} {
+		if got := HostIsLost(reason); got != want {
+			t.Errorf("HostIsLost(%s) = %v, want %v", reason, got, want)
+		}
 	}
 }

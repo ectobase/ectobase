@@ -40,10 +40,10 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 //     none), and volumepool/<pool> for every volume's pool
 //   - hostAddresses: hostAddresses, the storage-network addresses its
 //     central instance reflects of the host the epoch ran on, but only for
-//     HostLost and PoolLost: that host is lost as a whole. A Manual or
-//     Migration Fence never carries them, whatever it is given: it runs while
-//     the host is alive, and fencing the host's addresses would cut off
-//     healthy workloads on it.
+//     HostLost and PoolLost: that host is lost as a whole. A Manual,
+//     Migration or Terminated Fence never carries them, whatever it is
+//     given: it runs while the host is alive, and fencing the host's
+//     addresses would cut off healthy workloads on it.
 //
 // It is named after the epoch's instance, labelled with the Machine's UID,
 // name and the epoch, and owned (not controlled) by the Machine.
@@ -186,8 +186,8 @@ func Complete(f *runtimev1alpha1.Fence) bool {
 }
 
 // HostIsLost reports whether a Fence for reason fences a host that is lost as
-// a whole (HostLost, PoolLost), and so its addresses: a Manual or Migration
-// Fence fences an epoch whose host may be alive.
+// a whole (HostLost, PoolLost), and so its addresses: a Manual, Migration or
+// Terminated Fence fences an epoch whose host may be, or is, alive.
 func HostIsLost(reason runtimev1alpha1.FenceReason) bool {
 	return reason == runtimev1alpha1.FenceReasonHostLost || reason == runtimev1alpha1.FenceReasonPoolLost
 }
@@ -202,10 +202,11 @@ func HostIsLost(reason runtimev1alpha1.FenceReason) bool {
 //
 // A host is its pool and status.host: self's is the lost one, and an instance
 // bound to no host shows none. A host is lost when one of its instances asks
-// for recovery (RecoveryRequested, which its pool sets for every instance of
-// a lost host) or its pool is Lost. Another instance on self's host counts as
-// that host whatever it shows, so a lost host whose other instances are not
-// asked to recover yet never loses its own addresses.
+// for recovery from a lost host (HostLossRequested, which its pool sets for
+// every instance of a lost host; a machine that terminated on a live host
+// says nothing of its host) or its pool is Lost. Another instance on self's
+// host counts as that host whatever it shows, so a lost host whose other
+// instances are not asked to recover yet never loses its own addresses.
 func SharedHostAddresses(addrs []string, self *runtimev1alpha1.MachineInstance, instances []runtimev1alpha1.MachineInstance, lostPools sets.Set[string]) []string {
 	if len(addrs) == 0 {
 		return nil
@@ -221,7 +222,7 @@ func SharedHostAddresses(addrs []string, self *runtimev1alpha1.MachineInstance, 
 	lost := sets.New(hostOf(self))
 	for i := range instances {
 		inst := &instances[i]
-		if h := hostOf(inst); lostPools.Has(h.pool) || meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested) {
+		if h := hostOf(inst); lostPools.Has(h.pool) || HostLossRequested(inst) {
 			lost.Insert(h)
 		}
 	}

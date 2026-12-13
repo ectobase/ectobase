@@ -597,3 +597,14 @@ func TestRollbackCauseRecordsALostTarget(t *testing.T) {
 		t.Errorf("RollbackCause = %+v, %v; want the source gone, the target recorded lost", cause, ok)
 	}
 }
+
+// TestTargetLostNotForATerminatedMachine: a target whose pool asks for its
+// recovery because its machine terminated is on a host that is alive.
+func TestTargetLostNotForATerminatedMachine(t *testing.T) {
+	target := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Host: "host-2", Conditions: []metav1.Condition{{
+		Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonTerminated,
+	}}}}
+	if got := TargetLost(target, nil); got != "" {
+		t.Errorf("a terminated target's host is lost: %q", got)
+	}
+}

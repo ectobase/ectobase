@@ -201,11 +201,23 @@ func requestRecovery(name string) {
 // requestRecoveryOn is requestRecovery of the central instance name on host,
 // a lost host with the addresses addrs.
 func requestRecoveryOn(name, host string, addrs ...string) {
+	requestRecoveryFor(name, host, runtimev1alpha1.ReasonHostLost, addrs...)
+}
+
+// requestRecoveryFor puts RecoveryRequested=True with reason on the central
+// instance name, bound to host with the addresses addrs, as the broker
+// reflects its pool's request: the hostwatch's for a lost host (HostLost),
+// the poollet's for a machine that terminated (Terminated).
+func requestRecoveryFor(name, host, reason string, addrs ...string) {
+	msg := "host " + host + " is lost"
+	if reason == runtimev1alpha1.ReasonTerminated {
+		msg = "the machine on host " + host + " terminated"
+	}
 	inst := &runtimev1alpha1.MachineInstance{}
 	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
 	asBroker(name, runtimeac.MachineInstanceStatus().WithHost(host).WithHostAddresses(addrs...).WithConditions(metav1ac.Condition().
 		WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
-		WithReason(runtimev1alpha1.ReasonHostLost).WithMessage("host "+host+" is lost").
+		WithReason(reason).WithMessage(msg).
 		WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())))
 }
 

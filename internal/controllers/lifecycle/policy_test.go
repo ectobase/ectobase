@@ -17,6 +17,7 @@ func TestDecide(t *testing.T) {
 		host   = runtimev1alpha1.FenceReasonHostLost
 		pool   = runtimev1alpha1.FenceReasonPoolLost
 		manual = runtimev1alpha1.FenceReasonManual
+		dead   = runtimev1alpha1.FenceReasonTerminated
 	)
 	tests := []struct {
 		policy  runtimev1alpha1.RecoveryPolicy
@@ -34,6 +35,10 @@ func TestDecide(t *testing.T) {
 		{runtimev1alpha1.RecoveryPolicyManual, host, AwaitOperator},
 		{runtimev1alpha1.RecoveryPolicyManual, pool, AwaitOperator},
 		{runtimev1alpha1.RecoveryPolicyManual, manual, FenceThenAdvance},
+		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, dead, FenceThenAdvance},
+		{"", dead, FenceThenAdvance},
+		{runtimev1alpha1.RecoveryPolicyWait, dead, FenceThenHold},
+		{runtimev1alpha1.RecoveryPolicyManual, dead, AwaitOperator},
 	}
 	for _, tt := range tests {
 		if got := Decide(tt.policy, tt.trigger); got != tt.want {
@@ -74,6 +79,11 @@ func TestTrigger(t *testing.T) {
 	notRequested := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Conditions: []metav1.Condition{{
 		Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionFalse, Reason: "Returned",
 	}}}}
+	requestedFor := func(reason string) *runtimev1alpha1.MachineInstance {
+		return &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Conditions: []metav1.Condition{{
+			Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: reason,
+		}}}}
+	}
 	fenced := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Reason: runtimev1alpha1.FenceReasonPoolLost}}
 
 	tests := []struct {
@@ -96,6 +106,9 @@ func TestTrigger(t *testing.T) {
 		{name: "the pool asks for recovery", m: machine(1, ""), inst: requested, want: runtimev1alpha1.FenceReasonHostLost},
 		{name: "the host loss outranks the pool loss", m: machine(1, ""), inst: requested, poolLost: true, want: runtimev1alpha1.FenceReasonHostLost},
 		{name: "the pool is lost", m: machine(1, ""), inst: notRequested, poolLost: true, want: runtimev1alpha1.FenceReasonPoolLost},
+		{name: "the machine terminated", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonTerminated), want: runtimev1alpha1.FenceReasonTerminated},
+		{name: "the machine terminated, and the pool is lost", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonTerminated), poolLost: true, want: runtimev1alpha1.FenceReasonTerminated},
+		{name: "a reason this controller does not know reads as a lost host", m: machine(1, ""), inst: requestedFor("Unheard"), want: runtimev1alpha1.FenceReasonHostLost},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

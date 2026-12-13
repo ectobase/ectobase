@@ -396,12 +396,12 @@ func OfflineRollbackCause(requested bool, sourceRecovery runtimev1alpha1.FenceRe
 
 // TargetLost says why a live target, whose MachinePool is pool (nil if
 // unplaced or unknown), is lost, or returns "": its pool asks for its
-// recovery (its host is lost), or its pool is Lost.
+// recovery from a lost host (HostLossRequested), or its pool is Lost.
 func TargetLost(target *runtimev1alpha1.MachineInstance, pool *computev1alpha1.MachinePool) string {
 	if target == nil {
 		return ""
 	}
-	if meta.IsStatusConditionTrue(target.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested) {
+	if HostLossRequested(target) {
 		return fmt.Sprintf("the target's host %s is lost", target.Status.Host)
 	}
 	if pool != nil && meta.IsStatusConditionTrue(pool.Status.Conditions, computev1alpha1.ConditionLost) {
