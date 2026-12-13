@@ -352,6 +352,19 @@ var _ = Describe("lifecycle controller", func() {
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 	})
 
+	It("fences a Machine whose host rebound an interface with reason NetworkRebind, without its live host's addresses, and advances it", func() {
+		m := newMachine("small")
+		requestRecoveryFor("web.e1", "host-1", runtimev1alpha1.ReasonNetworkRebind, hostAddress)
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonNetworkRebind))
+			g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "the host is alive")
+			g.Expect(lifecycle.Complete(f)).To(BeTrue())
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+		}).Should(Succeed())
+		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(BeEmpty())
+	})
+
 	It("fences a Machine whose machine terminated with reason Terminated, without its live host's addresses, and advances it", func() {
 		m := newMachine("small")
 		requestRecoveryFor("web.e1", "host-1", runtimev1alpha1.ReasonTerminated, hostAddress)
