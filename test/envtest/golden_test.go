@@ -158,6 +158,9 @@ var _ = Describe("golden path", Ordered, func() {
 		Eventually(pool.Get).WithArguments(ctx, key(m.Name+".e1.root"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 		Eventually(central.Get).WithArguments(ctx, key(m.Name+".e1.root"), &runtimev1alpha1.VolumeAttachment{}).
 			Should(Satisfy(apierrors.IsNotFound), "the volumepoollet unpublished the grant and let it go")
+		Eventually(central.Get).WithArguments(ctx, key(m.Name+".e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).
+			Should(Satisfy(apierrors.IsNotFound), "the networkpoollet withdrew the grant and let it go")
+		Eventually(func() bool { _, ok := routeOf(m); return ok }).Should(BeFalse(), "no route is left for the Machine")
 	}
 
 	BeforeAll(func() {
@@ -175,6 +178,7 @@ var _ = Describe("golden path", Ordered, func() {
 
 		expectState(web, computev1alpha1.MachineStateRunning)
 		expectPublished(web, "web.e1.root", 1)
+		expectRoute(web, 1)
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
 		Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
 		Expect(vol.Status.VolumePoolRef.Name).To(Equal(storage.Pool))
@@ -217,6 +221,7 @@ var _ = Describe("golden path", Ordered, func() {
 
 		expectState(db, computev1alpha1.MachineStateRunning)
 		expectPublished(db, "db.e1.root", 2)
+		expectRoute(db, 1)
 		Expect(storage.Backend.AttachmentIDs()).To(HaveLen(1), "web's attachment is unpublished, db's published")
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
 		Expect(vol.Status.AttachmentEpoch).To(Equal(int64(2)))

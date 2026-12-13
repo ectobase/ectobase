@@ -223,7 +223,7 @@ var _ = Describe("migration across pools and offline", func() {
 	})
 
 	It("goes straight to an offline migration when a grant cannot be held from two hosts", func() {
-		provider.DenyLiveMigration(key("deny.e1.eth0"))
+		network.DenyLiveMigration(key("deny.e1.eth0"))
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "deny", "small", vol, goldenOnly), 1)
 		releaseAtEnd(m, vol, pool, goldenHosts)

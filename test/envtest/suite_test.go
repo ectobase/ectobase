@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package envtest_test runs the whole of core against fake ERI hosts:
-//   - central runs the instance controller, the scheduler, the fake network
-//     provider, the lifecycle controllers (migration included), the volume
-//     scheduler and a volumepoollet on a fake VolumeRuntime whose class
-//     allows live migration
+//   - central runs the instance controller, the scheduler, the lifecycle
+//     controllers (migration included), a networkpoollet of the class evpn on
+//     a fake NetworkRuntime, the volume scheduler and a volumepoollet on a
+//     fake VolumeRuntime whose class allows live migration
 //   - the pool cluster runs the broker, with the host scheduler, the capacity
 //     reporter, the hostwatch and the pool Lease renewer, and two poollets on
 //     fake hosts
@@ -43,16 +43,17 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
-	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/internal/testnetwork"
 	"github.com/ectobase/ectobase/internal/teststorage"
 	"github.com/ectobase/ectobase/pkg/poollet"
 
@@ -121,8 +122,9 @@ var (
 	scheme              *runtime.Scheme
 	hosts               []*fakeHost
 	storage             *teststorage.Storage
-	// provider is central's fake network provider.
-	provider *fakes.Provider
+	// network is central's network provider: a networkpoollet of the class
+	// evpn on a fake NetworkRuntime, whose routes the specs check.
+	network *testnetwork.Network
 	// stopGoldenBroker stops the golden pool's broker; startGoldenBroker
 	// runs a new one.
 	stopGoldenBroker func()
@@ -139,15 +141,13 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	scheme = testenv.Scheme()
 
-	By("starting central with the instance controller, the scheduler, the fake network provider and the lifecycle controllers")
+	By("starting central with the instance controller, the scheduler and the lifecycle controllers")
 	central, centralCfg = testenv.Start(scheme)
 	Expect(central.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultPoolLeaseNamespace}})).To(Succeed())
 	centralMgr, err := ctrl.NewManager(centralCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&instance.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&scheduler.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
-	provider = &fakes.Provider{Client: centralMgr.GetClient()}
-	Expect(provider.SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&lifecycle.Reconciler{
 		Client:             centralMgr.GetClient(),
 		AdvanceBackoff:     2 * time.Second,
@@ -164,6 +164,9 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		Grace:          poolGrace,
 	}).SetupWithManager(centralMgr)).To(Succeed())
 	testenv.RunManager(centralMgr)
+
+	By("starting central's network provider: a networkpoollet of the class evpn on a fake NetworkRuntime")
+	network = testnetwork.Start(central, centralCfg, "evpn")
 
 	By("starting central's storage: the volume scheduler and a volumepoollet on a fake VolumeRuntime")
 	storage = teststorage.Start(ctx, central, centralCfg, scheme, "vpool-golden")
@@ -405,4 +408,36 @@ func (r *stagingRecorder) Invoke(ctx context.Context, method string, args, reply
 		r.s.mu.Unlock()
 	}
 	return nil
+}
+
+// routeOf returns the route the network backend prefers for m's eth0, and
+// whether it has one.
+func routeOf(m *computev1alpha1.Machine) (fake.Route, bool) {
+	return network.Backend.Preferred(&corev1alpha1.NetworkSubject{MachineId: string(m.UID), Interface: "eth0"})
+}
+
+// expectRoute waits until the network backend prefers, for m's eth0, the
+// central grant of epoch, committed on the node of the host m's instance at
+// epoch runs on (that host's NetworkNode's), with the mac it reported: one
+// route, at the Machine's epoch, where it runs.
+func expectRoute(m *computev1alpha1.Machine, epoch int64) {
+	Eventually(func(g Gomega) {
+		name := fmt.Sprintf("%s.e%d", m.Name, epoch)
+		inst := &runtimev1alpha1.MachineInstance{}
+		g.Expect(central.Get(context.Background(), client.ObjectKey{Namespace: m.Namespace, Name: name}, inst)).To(Succeed())
+		var h *fakeHost
+		for _, candidate := range hosts {
+			if candidate.name == inst.Status.Host {
+				h = candidate
+			}
+		}
+		g.Expect(h).NotTo(BeNil(), "the instance runs on a golden host")
+		na := &runtimev1alpha1.NetworkAttachment{}
+		g.Expect(central.Get(context.Background(), client.ObjectKey{Namespace: m.Namespace, Name: name + ".eth0"}, na)).To(Succeed())
+		g.Expect(na.Status.Binding).NotTo(BeNil(), "the broker reflected the binding")
+		g.Expect(na.Status.CommittedEpoch).To(Equal(epoch))
+		route, ok := routeOf(m)
+		g.Expect(ok).To(BeTrue(), "the backend prefers a route")
+		g.Expect(route).To(Equal(fake.Route{AttachmentID: string(na.UID), Node: h.network.Node, Mac: na.Status.Binding.Mac}))
+	}).Should(Succeed())
 }

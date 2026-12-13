@@ -267,8 +267,11 @@ var _ = Describe("recovery", func() {
 		m := waitRunning(recoveryMachine(ns.Name, "rec", "small", vol, goldenOnly), 1)
 		first := &runtimev1alpha1.VolumeAttachment{}
 		Expect(central.Get(ctx, key("rec.e1.data"), first)).To(Succeed())
+		expectRoute(m, 1)
 		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
 		lostHost := hostNamed(hosts, m.Status.Host)
+		fencedRoute := fencedRouteMonitor(m, 1)
+		DeferCleanup(func() { _ = fencedRoute() })
 
 		By("stopping the poollet of the Machine's host")
 		lostHost.stop()
@@ -286,6 +289,13 @@ var _ = Describe("recovery", func() {
 		Expect(lost.Status.LostAt).NotTo(BeNil(), "the pool records when it declared the host Lost, for its quarantine")
 		expectFenced(ns.Name, "rec.e1", runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(Equal(lostHost.storageAddresses), "the volume backend got the lost host's addresses")
+		Expect(network.Fenced()).To(ContainElement(SatisfyAll(
+			HaveField("Subject.MachineId", string(m.UID)), HaveField("Subject.Interface", "eth0"),
+			HaveField("UpToEpoch", int64(1)), HaveField("Reason", string(runtimev1alpha1.FenceReasonHostLost)),
+			HaveField("HostAddresses", lostHost.storageAddresses),
+		)), "the network backend fenced the lost epoch's interface, at the lost host's addresses")
+		expectRoute(m, 2)
+		Expect(fencedRoute()).To(Succeed())
 		second := &runtimev1alpha1.VolumeAttachment{}
 		Expect(central.Get(ctx, key("rec.e2.data"), second)).To(Succeed())
 		Expect(second.Spec.Epoch).To(Equal(first.Spec.Epoch+1), "the next holder takes the Volume's next epoch, above the fence")
@@ -486,3 +496,44 @@ var _ = Describe("recovery", func() {
 		Expect(violation()).NotTo(HaveOccurred())
 	})
 })
+
+// fencedRouteMonitor watches, until the returned func is called, that the
+// network backend never prefers the route of m's eth0 grant at epoch once
+// the Fence of that epoch is Complete: a fenced epoch's route never stays
+// preferred. The func returns the first violation.
+func fencedRouteMonitor(m *computev1alpha1.Machine, epoch int64) func() error {
+	ctx := context.Background()
+	name := fmt.Sprintf("%s.e%d", m.Name, epoch)
+	grant := &runtimev1alpha1.NetworkAttachment{}
+	Expect(central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: name + ".eth0"}, grant)).To(Succeed())
+	stop := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		defer GinkgoRecover()
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+			f := &runtimev1alpha1.Fence{}
+			if err := central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: name}, f); err != nil || !lifecycle.Complete(f) {
+				continue
+			}
+			if route, ok := routeOf(m); ok && route.AttachmentID == string(grant.UID) {
+				done <- fmt.Errorf("the route of %s stays preferred after its Fence is Complete", grant.Name)
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	var err error
+	return func() error {
+		once.Do(func() {
+			close(stop)
+			err = <-done
+		})
+		return err
+	}
+}

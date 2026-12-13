@@ -472,11 +472,19 @@ var _ = Describe("migration", func() {
 		releaseAtEnd(m, vol, pool, goldenHosts)
 		source := hostNamed(hosts, m.Status.Host)
 		target := otherHost(source)
+		expectRoute(m, 1)
 		violation := migrationHolds(vol, m, goldenHosts)
 
 		annotateMigrate(m, 1, nil)
 		m = waitMigrated(m, 2)
 		Expect(m.Status.Host).To(Equal(target.name))
+		By("flipping the interface's route to the target at its promote")
+		expectRoute(m, 2)
+		Eventually(func(g Gomega) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(central.Get(ctx, key("live.e2.eth0"), na)).To(Succeed())
+			g.Expect(na.Status.PromotedEpoch).To(Equal(int64(2)), "the networkpoollet promoted the target's grant")
+		}).Should(Succeed())
 		Expect(m.Status.Migration.LastAttemptEpoch).To(Equal(int64(2)))
 		Eventually(func(g Gomega) {
 			c, _ := migrationCondition(g, m)
