@@ -120,10 +120,15 @@ func (x *AttachRequest) GetMac() string {
 }
 
 type AttachResponse struct {
-	state         protoimpl.MessageState  `protogen:"open.v1"`
-	Device        *v1alpha1.NetworkDevice `protobuf:"bytes,1,opt,name=device,proto3" json:"device,omitempty"`
-	Mac           string                  `protobuf:"bytes,2,opt,name=mac,proto3" json:"mac,omitempty"`
-	Mtu           uint32                  `protobuf:"varint,3,opt,name=mtu,proto3" json:"mtu,omitempty"`
+	state  protoimpl.MessageState  `protogen:"open.v1"`
+	Device *v1alpha1.NetworkDevice `protobuf:"bytes,1,opt,name=device,proto3" json:"device,omitempty"`
+	Mac    string                  `protobuf:"bytes,2,opt,name=mac,proto3" json:"mac,omitempty"`
+	Mtu    uint32                  `protobuf:"varint,3,opt,name=mtu,proto3" json:"mtu,omitempty"`
+	// node is the host's fabric identity (e.g. its VTEP address): the node
+	// NetworkRuntime.Commit is given for this attachment. It is non-empty and
+	// the same for every attachment this endpoint plumbs. Added after the
+	// network-provider slice; additive.
+	Node          string `protobuf:"bytes,4,opt,name=node,proto3" json:"node,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -177,6 +182,13 @@ func (x *AttachResponse) GetMtu() uint32 {
 		return x.Mtu
 	}
 	return 0
+}
+
+func (x *AttachResponse) GetNode() string {
+	if x != nil {
+		return x.Node
+	}
+	return ""
 }
 
 type PromoteRequest struct {
@@ -383,11 +395,12 @@ const file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDesc = "" +
 	"\x04mode\x18\x04 \x01(\x0e2%.ectobase.eri.core.v1alpha1.GrantModeR\x04mode\x12\x18\n" +
 	"\acontext\x18\x05 \x01(\fR\acontext\x12Z\n" +
 	"\x15accepted_device_kinds\x18\x06 \x03(\x0e2&.ectobase.eri.core.v1alpha1.DeviceKindR\x13acceptedDeviceKinds\x12\x10\n" +
-	"\x03mac\x18\a \x01(\tR\x03mac\"w\n" +
+	"\x03mac\x18\a \x01(\tR\x03mac\"\x8b\x01\n" +
 	"\x0eAttachResponse\x12A\n" +
 	"\x06device\x18\x01 \x01(\v2).ectobase.eri.core.v1alpha1.NetworkDeviceR\x06device\x12\x10\n" +
 	"\x03mac\x18\x02 \x01(\tR\x03mac\x12\x10\n" +
-	"\x03mtu\x18\x03 \x01(\rR\x03mtu\"\x91\x01\n" +
+	"\x03mtu\x18\x03 \x01(\rR\x03mtu\x12\x12\n" +
+	"\x04node\x18\x04 \x01(\tR\x04node\"\x91\x01\n" +
 	"\x0ePromoteRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
 	"\asubject\x18\x02 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x14\n" +

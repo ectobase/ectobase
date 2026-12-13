@@ -84,3 +84,29 @@ func TestNetworkNodeFakeDevice(t *testing.T) {
 		t.Fatalf("Attach with GRANT_MODE_UNSPECIFIED: got %v, want InvalidArgument", err)
 	}
 }
+
+// TestNetworkNodeReportsAStableNode: every Attach of one fake reports its
+// node, the same for every attachment; two fakes report different nodes.
+func TestNetworkNodeReportsAStableNode(t *testing.T) {
+	a, b := fake.NewNetworkNode(), fake.NewNetworkNode()
+	if a.Node == "" || a.Node == b.Node {
+		t.Fatalf("nodes %q and %q: want non-empty and distinct", a.Node, b.Node)
+	}
+	c := networknodev1alpha1.NewNetworkNodeClient(fake.Serve(t, a.Register))
+	var nodes []string
+	for _, id := range []string{"att-1", "att-1", "att-2"} {
+		resp, err := c.Attach(t.Context(), &networknodev1alpha1.AttachRequest{
+			AttachmentId: id, Subject: &corev1alpha1.NetworkSubject{MachineId: "m-" + id, Interface: "eth0"}, Epoch: 1,
+			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodes = append(nodes, resp.GetNode())
+	}
+	for _, n := range nodes {
+		if n != a.Node {
+			t.Fatalf("Attach nodes %v, want each %q", nodes, a.Node)
+		}
+	}
+}

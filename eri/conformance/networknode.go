@@ -117,6 +117,20 @@ func NetworkNode(t *testing.T, f NetworkNodeFixture) {
 		}
 	})
 
+	t.Run("Attach reports the host's node, the same for every attachment", func(t *testing.T) {
+		// AttachResponse.node, which NetworkRuntime.Commit is given.
+		first, err := attach(t, attachReq(newNetwork(t), unique("att"), 1, active))
+		expectOK(t, err, "Attach")
+		if first.GetNode() == "" {
+			t.Fatal("Attach must report the host's node (AttachResponse.node)")
+		}
+		second, err := attach(t, attachReq(newNetwork(t), unique("att"), 1, active))
+		expectOK(t, err, "Attach of another subject")
+		if second.GetNode() != first.GetNode() {
+			t.Fatalf("Attach node = %q, then %q: want the host's node, stable", first.GetNode(), second.GetNode())
+		}
+	})
+
 	t.Run("Attach with the same id and a different mac is CONFLICT", func(t *testing.T) {
 		req := attachReq(newNetwork(t), unique("att"), 1, active)
 		req.Mac = "02:00:00:00:00:01"

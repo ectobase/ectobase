@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -29,6 +30,11 @@ type NetworkNode struct {
 	networknodev1alpha1.UnimplementedNetworkNodeServer
 	Identity
 
+	// Node is the fake host's fabric identity, which every Attach reports
+	// (AttachResponse.node). NewNetworkNode gives each fake its own,
+	// fake-node-<n>; set it before the fake serves to choose another.
+	Node string
+
 	mu          sync.Mutex
 	tracker     *subject.Tracker
 	attachments map[string]*networkAttachment
@@ -40,9 +46,13 @@ type networkAttachment struct {
 	resp *networknodev1alpha1.AttachResponse
 }
 
-// NewNetworkNode returns an empty fake NetworkNode.
+// nodeSeq numbers the fake NetworkNodes, so each reports a node of its own.
+var nodeSeq atomic.Int64
+
+// NewNetworkNode returns an empty fake NetworkNode, with a node of its own.
 func NewNetworkNode() *NetworkNode {
 	return &NetworkNode{
+		Node:        fmt.Sprintf("fake-node-%d", nodeSeq.Add(1)),
 		tracker:     subject.NewTracker(subject.NodeTier),
 		attachments: map[string]*networkAttachment{},
 		released:    map[string]released{},
@@ -118,6 +128,7 @@ func (f *NetworkNode) Attach(_ context.Context, req *networknodev1alpha1.AttachR
 		Device: &corev1alpha1.NetworkDevice{Kind: &corev1alpha1.NetworkDevice_Tap{Tap: &corev1alpha1.TapDevice{Name: "tap-" + name}}},
 		Mac:    mac,
 		Mtu:    1500,
+		Node:   f.Node,
 	}
 	f.attachments[req.GetAttachmentId()] = &networkAttachment{req: proto.CloneOf(req), resp: resp}
 	return proto.CloneOf(resp), nil
