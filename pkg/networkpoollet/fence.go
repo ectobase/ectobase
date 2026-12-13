@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
@@ -57,9 +58,9 @@ type fenceReconciler struct {
 	eps         *endpoint
 	network     networkruntimev1alpha1.NetworkRuntimeClient
 	locks       machineLocks
-	// gone holds the Fences deleted since they were last reconciled, by
-	// name: a deleted Fence is unfenced, and its spec is gone from the
-	// cache by the time it is reconciled. A deletion while the
+	// gone holds the Fences deleted and not lifted yet, by UID: a deleted
+	// Fence is unfenced (see liftGone), and its spec is gone from the cache
+	// by the time it is reconciled. A deletion while the
 	// networkpoollet does not run is missed, and its subjects stay fenced:
 	// the Machine's UID is never used again.
 	gone sync.Map
@@ -86,26 +87,31 @@ func (l *machineLocks) lock(uid types.UID) func() {
 // the error, and retries after the resync interval.
 func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	f := &runtimev1alpha1.Fence{}
-	if err := r.Get(ctx, req.NamespacedName, f); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, err
-		}
-		if gone, ok := r.gone.LoadAndDelete(req.NamespacedName); ok {
-			if err := r.lift(ctx, gone.(*runtimev1alpha1.Fence), true); err != nil {
-				r.gone.Store(req.NamespacedName, gone)
-				return ctrl.Result{}, err
-			}
-		}
-		return ctrl.Result{}, nil
+	err := r.Get(ctx, req.NamespacedName, f)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
 	}
-	if !slices.Contains(f.Spec.Enforcers, r.class) {
-		return ctrl.Result{}, nil
+	found := err == nil
+	retry, err := r.liftGone(ctx, req.NamespacedName, f.UID)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	var res ctrl.Result
+	if retry {
+		res.RequeueAfter = r.resync
+	}
+	if !found || !slices.Contains(f.Spec.Enforcers, r.class) {
+		return res, nil
 	}
 	if !r.eps.Ready() {
 		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
 	}
 	if e := runtimev1alpha1.EnforcerStatus(f, r.class); e != nil && e.Phase == runtimev1alpha1.FenceEnforcerEnforced {
-		return ctrl.Result{}, r.lift(ctx, f, false)
+		if !LetGo(f) {
+			return res, nil
+		}
+		_, err := r.lift(ctx, f)
+		return res, err
 	}
 	unlock := r.locks.lock(f.Spec.MachineRef.UID)
 	n, err := r.fence(ctx, f)
@@ -116,7 +122,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, err.Error())
 	}
-	return ctrl.Result{}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerEnforced,
+	return res, r.report(ctx, f, runtimev1alpha1.FenceEnforcerEnforced,
 		fmt.Sprintf("fenced %d interface(s) of machine %s", n, f.Spec.MachineRef.Name))
 }
 
@@ -147,52 +153,121 @@ func (r *fenceReconciler) standing(f *runtimev1alpha1.Fence) bool {
 	return f.Spec.Network != nil && slices.Contains(f.Spec.Enforcers, r.class) && !LetGo(f)
 }
 
-// lift lifts f's fence on each of the class's subjects of it once f is let
-// go (see LetGo), or deleted, unless another Fence of the same Machine
-// stands, as the apiserver shows them: lifting the watermark for an earlier
-// epoch's Fence would lift a later one too. The Machine runs at an epoch
-// above every fenced one by then, and stale callers stay stale (its UID is
-// never used again once it is deleted). It runs under the Machine's lock,
-// and fences again, after the Unfence, every Fence of the Machine that
-// stands by then, read anew: none may have been lifted. Unfence is
-// idempotent: a restart may repeat it. A transient error retries with
-// backoff; any other refusal of an Unfence is logged, as the fence then
-// simply stays.
-func (r *fenceReconciler) lift(ctx context.Context, f *runtimev1alpha1.Fence, deleted bool) error {
-	if f.Spec.Network == nil || !slices.Contains(f.Spec.Enforcers, r.class) || (!deleted && !LetGo(f)) {
-		return nil
+// liftGone lifts the Fences deleted under name (see gone), other than the
+// live one, uid, of that name now: one at a time, each once it may be
+// lifted (see liftable). A deleted Fence stays in gone until every one of
+// its interfaces is lifted, as no standing Fence of its Machine covers it
+// any more; retry says some stays, to be looked at again after the resync
+// interval.
+func (r *fenceReconciler) liftGone(ctx context.Context, name types.NamespacedName, uid types.UID) (retry bool, err error) {
+	var deleted []*runtimev1alpha1.Fence
+	r.gone.Range(func(k, v any) bool {
+		if f := v.(*runtimev1alpha1.Fence); client.ObjectKeyFromObject(f) == name && f.UID != uid {
+			deleted = append(deleted, f)
+		}
+		return true
+	})
+	for _, f := range deleted {
+		ok, err := r.liftable(ctx, f)
+		if err != nil {
+			return true, err
+		}
+		if !ok {
+			retry = true
+			continue
+		}
+		blocked, err := r.lift(ctx, f)
+		if err != nil {
+			return true, err
+		}
+		if blocked > 0 {
+			retry = true
+			continue
+		}
+		r.gone.Delete(f.UID)
+	}
+	return retry, nil
+}
+
+// liftable reports whether the deleted Fence f may be lifted: it was let go
+// before it was deleted (Complete, not held, and deleted without a
+// deletionTimestamp ever shown, so the lifecycle controller had moved past
+// its epochs), or its Machine is gone or being deleted, read past the
+// cache. A Fence an operator deleted while the lifecycle controller held it
+// (under the Wait policy, say), or before it was Complete, fences an epoch
+// its Machine may still run at: it stays fenced while the Machine lives,
+// and the lifecycle controller fences the epoch anew.
+func (r *fenceReconciler) liftable(ctx context.Context, f *runtimev1alpha1.Fence) (bool, error) {
+	if lifecycle.Complete(f) && !controllerutil.ContainsFinalizer(f, lifecycle.FinalizerRelease) && f.DeletionTimestamp.IsZero() {
+		return true, nil
+	}
+	m := &computev1alpha1.Machine{}
+	if err := r.reader.Get(ctx, client.ObjectKey{Namespace: f.Namespace, Name: f.Spec.MachineRef.Name}, m); err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, fmt.Errorf("reading the Machine of the fence %s: %w", f.Name, err)
+	}
+	return m.UID != f.Spec.MachineRef.UID || !m.DeletionTimestamp.IsZero(), nil
+}
+
+// lift lifts f's fence on each of the class's subjects of it that no other
+// Fence of the same Machine that stands covers, as the apiserver shows
+// them: a subject has one watermark, and lifting it for an earlier epoch's
+// Fence would lift a later one too. It returns how many of f's interfaces
+// it left fenced for that reason; the standing Fence lifts them once it is
+// let go. The caller decides that f may be lifted: let go (see LetGo), or
+// deleted and liftable. The Machine runs at an epoch above every fenced one
+// by then, or is gone, and stale callers stay stale.
+//
+// It runs under the Machine's lock, and fences again, after the Unfence,
+// every Fence of the Machine that stands by then, read anew: none may have
+// been lifted. Unfence is idempotent: a restart may repeat it. A transient
+// error retries with backoff; any other refusal of an Unfence is logged,
+// as the fence then simply stays.
+func (r *fenceReconciler) lift(ctx context.Context, f *runtimev1alpha1.Fence) (int, error) {
+	if f.Spec.Network == nil || !slices.Contains(f.Spec.Enforcers, r.class) {
+		return 0, nil
 	}
 	defer r.locks.lock(f.Spec.MachineRef.UID)()
 	others, err := r.siblings(ctx, f)
 	if err != nil {
-		return err
+		return 0, err
 	}
+	covered := map[string]bool{}
 	for i := range others {
 		if r.standing(&others[i]) {
-			return nil
+			for _, iface := range Interfaces(&others[i], r.class) {
+				covered[iface] = true
+			}
 		}
 	}
+	blocked := 0
 	for _, req := range UnfenceRequests(f, r.class) {
+		if covered[req.GetSubject().GetInterface()] {
+			blocked++
+			continue
+		}
 		_, err := eriCall(ctx, r.callTimeout, r.network.Unfence, req)
 		if err = ignoreERINotFound(err); err == nil {
 			continue
 		}
 		if poollet.Classify(err) == poollet.Transient {
-			return fmt.Errorf("unfencing interface %s: %w", req.GetSubject().GetInterface(), err)
+			return 0, fmt.Errorf("unfencing interface %s: %w", req.GetSubject().GetInterface(), err)
 		}
 		ctrl.LoggerFrom(ctx).Info("the backend refused to unfence", "interface", req.GetSubject().GetInterface(), "error", err.Error())
 	}
 	if others, err = r.siblings(ctx, f); err != nil {
-		return err
+		return 0, err
 	}
 	for i := range others {
 		if r.standing(&others[i]) {
 			if _, err := r.fence(ctx, &others[i]); err != nil {
-				return fmt.Errorf("fencing again the fence %s after an unfence: %w", others[i].Name, err)
+				return 0, fmt.Errorf("fencing again the fence %s after an unfence: %w", others[i].Name, err)
 			}
 		}
 	}
-	return nil
+	return blocked, nil
 }
 
 // siblings lists the other Fences of f's Machine, past the cache.
@@ -243,7 +318,7 @@ func (r *fenceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&runtimev1alpha1.Fence{}, builder.WithPredicates(predicate.Funcs{DeleteFunc: func(e event.DeleteEvent) bool {
 			// The deleted Fence's spec, which its reconcile unfences.
 			if f, ok := e.Object.(*runtimev1alpha1.Fence); ok && slices.Contains(f.Spec.Enforcers, r.class) {
-				r.gone.Store(client.ObjectKeyFromObject(f), f.DeepCopy())
+				r.gone.Store(f.UID, f.DeepCopy())
 			}
 			return true
 		}})).
