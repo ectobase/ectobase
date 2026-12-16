@@ -1,0 +1,86 @@
+{{- if .Values.etcd.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-etcd
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "etcd") | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "ectobase.selectorLabels" (list . "etcd") | nindent 4 }}
+  # Resolvable before the member is ready: the apiserver waits for it.
+  publishNotReadyAddresses: true
+  ports:
+    - name: client
+      port: 2379
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-etcd
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "etcd") | nindent 4 }}
+spec:
+  serviceName: {{ .Release.Name }}-etcd
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ectobase.selectorLabels" (list . "etcd") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ectobase.labels" (list . "etcd") | nindent 8 }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+      containers:
+        - name: etcd
+          image: {{ include "ectobase.image" (list . .Values.etcd.image) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --name=etcd
+            - --data-dir=/var/lib/etcd
+            - --listen-client-urls=http://0.0.0.0:2379
+            - --advertise-client-urls=http://{{ .Release.Name }}-etcd-0.{{ .Release.Name }}-etcd.{{ .Release.Namespace }}.svc:2379
+            - --listen-peer-urls=http://127.0.0.1:2380
+            - --initial-advertise-peer-urls=http://127.0.0.1:2380
+            - --initial-cluster=etcd=http://127.0.0.1:2380
+          ports:
+            - name: client
+              containerPort: 2379
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 2379
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/etcd
+      {{- if not .Values.etcd.persistence.enabled }}
+      volumes:
+        - name: data
+          emptyDir: {}
+      {{- end }}
+  {{- if .Values.etcd.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.etcd.persistence.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.etcd.persistence.size }}
+  {{- end }}
+{{- end }}

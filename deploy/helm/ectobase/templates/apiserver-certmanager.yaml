@@ -1,0 +1,29 @@
+{{- if and .Values.apiserver.enabled .Values.certManager.enabled }}
+{{- $svc := printf "%s-apiserver" .Release.Name }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ .Release.Name }}-selfsigned
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "apiserver") | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $svc }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "apiserver") | nindent 4 }}
+spec:
+  secretName: {{ .Release.Name }}-apiserver-tls
+  dnsNames:
+    - {{ $svc }}
+    - {{ $svc }}.{{ .Release.Namespace }}
+    - {{ $svc }}.{{ .Release.Namespace }}.svc
+  issuerRef:
+    kind: Issuer
+    name: {{ .Release.Name }}-selfsigned
+{{- end }}

@@ -1,0 +1,65 @@
+{{- /*
+The serving certificate's Secret (unless supplied or issued by
+cert-manager) and the APIServices, in one template: the CA generated here
+is the APIServices' caBundle. A generated certificate is made once and
+kept: an upgrade reads it back (lookup).
+*/ -}}
+{{- if .Values.apiserver.enabled }}
+{{- $ca := "" }}
+{{- if .Values.apiserver.tls.existingSecret }}
+{{- $ca = required "apiserver.tls.caBundle is required with apiserver.tls.existingSecret" .Values.apiserver.tls.caBundle }}
+{{- else if not .Values.certManager.enabled }}
+{{- $name := printf "%s-apiserver-tls" .Release.Name }}
+{{- $crt := "" }}{{- $key := "" }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $name }}
+{{- if $existing }}
+{{- $crt = index $existing.data "tls.crt" }}
+{{- $key = index $existing.data "tls.key" }}
+{{- $ca = index $existing.data "ca.crt" }}
+{{- else }}
+{{- $svc := printf "%s-apiserver" .Release.Name }}
+{{- $caCert := genCA "ectobase-apiserver-ca" 3650 }}
+{{- $cert := genSignedCert $svc nil (list $svc (printf "%s.%s" $svc .Release.Namespace) (printf "%s.%s.svc" $svc .Release.Namespace)) 3650 $caCert }}
+{{- $crt = $cert.Cert | b64enc }}
+{{- $key = $cert.Key | b64enc }}
+{{- $ca = $caCert.Cert | b64enc }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "apiserver") | nindent 4 }}
+type: kubernetes.io/tls
+data:
+  tls.crt: {{ $crt }}
+  tls.key: {{ $key }}
+  ca.crt: {{ $ca }}
+{{- end }}
+{{- range (include "ectobase.apiGroups" . | splitList " ") }}
+---
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1alpha1.{{ . }}.ectobase.dev
+  labels:
+    {{- include "ectobase.labels" (list $ "apiserver") | nindent 4 }}
+  {{- if $.Values.certManager.enabled }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ $.Release.Namespace }}/{{ $.Release.Name }}-apiserver
+  {{- end }}
+spec:
+  group: {{ . }}.ectobase.dev
+  version: v1alpha1
+  service:
+    namespace: {{ $.Release.Namespace }}
+    name: {{ $.Release.Name }}-apiserver
+    port: 443
+  {{- with $ca }}
+  caBundle: {{ . }}
+  {{- end }}
+  groupPriorityMinimum: 2000
+  versionPriority: 100
+{{- end }}
+{{- end }}
