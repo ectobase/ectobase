@@ -36,6 +36,16 @@ type config struct {
 }
 
 func parseFlags(args []string) (*config, error) {
+	fs, finish := newFlagSet()
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	return finish()
+}
+
+// newFlagSet returns the binary's flags, and a function that checks them
+// once parsed and returns the config.
+func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs := flag.NewFlagSet("ectobase-broker", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	c := &config{}
@@ -54,28 +64,27 @@ func parseFlags(args []string) (*config, error) {
 	fs.DurationVar(&c.poolLeaseDuration, "pool-lease-duration", broker.DefaultPoolLeaseDuration, "Duration of each served pool's Lease in central; it is renewed every quarter of it.")
 	fs.StringVar(&c.poolLeaseNamespace, "pool-lease-namespace", runtimev1alpha1.DefaultPoolLeaseNamespace, "Central namespace of the pools' Leases.")
 	c.zap.BindFlags(fs)
-	if err := fs.Parse(args); err != nil {
-		return nil, err
-	}
+	return fs, func() (*config, error) {
 
-	c.pools = sets.New[string]()
-	for _, p := range strings.Split(pools, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			c.pools.Insert(p)
+		c.pools = sets.New[string]()
+		for _, p := range strings.Split(pools, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				c.pools.Insert(p)
+			}
 		}
+		if c.centralKubeconfig == "" || c.pools.Len() == 0 {
+			return nil, errors.New("--central-kubeconfig and --pools are required")
+		}
+		switch {
+		case c.hostGrace <= 0:
+			return nil, errors.New("--host-grace must be positive")
+		case c.lostHostQuarantine <= 0:
+			return nil, errors.New("--lost-host-quarantine must be positive")
+		case c.poolLeaseDuration < time.Second:
+			return nil, errors.New("--pool-lease-duration must be at least 1s")
+		case c.poolLeaseNamespace == "":
+			return nil, errors.New("--pool-lease-namespace must not be empty")
+		}
+		return c, nil
 	}
-	if c.centralKubeconfig == "" || c.pools.Len() == 0 {
-		return nil, errors.New("--central-kubeconfig and --pools are required")
-	}
-	switch {
-	case c.hostGrace <= 0:
-		return nil, errors.New("--host-grace must be positive")
-	case c.lostHostQuarantine <= 0:
-		return nil, errors.New("--lost-host-quarantine must be positive")
-	case c.poolLeaseDuration < time.Second:
-		return nil, errors.New("--pool-lease-duration must be at least 1s")
-	case c.poolLeaseNamespace == "":
-		return nil, errors.New("--pool-lease-namespace must not be empty")
-	}
-	return c, nil
 }

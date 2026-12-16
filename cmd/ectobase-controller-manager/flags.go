@@ -33,6 +33,16 @@ type config struct {
 }
 
 func parseFlags(args []string) (*config, error) {
+	fs, finish := newFlagSet()
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	return finish()
+}
+
+// newFlagSet returns the binary's flags, and a function that checks them
+// once parsed and returns the config.
+func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs := flag.NewFlagSet("ectobase-controller-manager", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	c := &config{}
@@ -52,28 +62,27 @@ func parseFlags(args []string) (*config, error) {
 	fs.DurationVar(&c.offlineStopTimeout, "offline-stop-timeout", lifecycle.DefaultOfflineStopTimeout, "How long an offline migration waits for its source to stop before it fences it anyway.")
 	fs.IntVar(&c.drainConcurrency, "drain-concurrency", lifecycle.DefaultDrainConcurrency, "How many Machines migrate away from one draining host at once.")
 	c.zap.BindFlags(fs)
-	if err := fs.Parse(args); err != nil {
-		return nil, err
+	return fs, func() (*config, error) {
+		switch {
+		case c.poolGrace <= 0:
+			return nil, errors.New("--pool-grace must be positive")
+		case c.poolLeaseNamespace == "":
+			return nil, errors.New("--pool-lease-namespace must not be empty")
+		case c.advanceBackoff <= 0:
+			return nil, errors.New("--advance-backoff must be positive")
+		case c.maxAdvanceBackoff < c.advanceBackoff:
+			return nil, errors.New("--max-advance-backoff must be at least --advance-backoff")
+		case c.migrationPrepareTimeout <= 0:
+			return nil, errors.New("--migration-prepare-timeout must be positive")
+		case c.migrationTimeout < c.migrationPrepareTimeout:
+			return nil, errors.New("--migration-timeout must be at least --migration-prepare-timeout")
+		case c.offlineStopTimeout <= 0:
+			return nil, errors.New("--offline-stop-timeout must be positive")
+		case c.drainConcurrency <= 0:
+			return nil, errors.New("--drain-concurrency must be positive")
+		}
+		return c, nil
 	}
-	switch {
-	case c.poolGrace <= 0:
-		return nil, errors.New("--pool-grace must be positive")
-	case c.poolLeaseNamespace == "":
-		return nil, errors.New("--pool-lease-namespace must not be empty")
-	case c.advanceBackoff <= 0:
-		return nil, errors.New("--advance-backoff must be positive")
-	case c.maxAdvanceBackoff < c.advanceBackoff:
-		return nil, errors.New("--max-advance-backoff must be at least --advance-backoff")
-	case c.migrationPrepareTimeout <= 0:
-		return nil, errors.New("--migration-prepare-timeout must be positive")
-	case c.migrationTimeout < c.migrationPrepareTimeout:
-		return nil, errors.New("--migration-timeout must be at least --migration-prepare-timeout")
-	case c.offlineStopTimeout <= 0:
-		return nil, errors.New("--offline-stop-timeout must be positive")
-	case c.drainConcurrency <= 0:
-		return nil, errors.New("--drain-concurrency must be positive")
-	}
-	return c, nil
 }
 
 // usage is the command line, as printed when it does not parse.

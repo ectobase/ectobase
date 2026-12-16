@@ -31,6 +31,16 @@ type config struct {
 }
 
 func parseFlags(args []string) (*config, error) {
+	fs, finish := newFlagSet()
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	return finish()
+}
+
+// newFlagSet returns the binary's flags, and a function that checks them
+// once parsed and returns the config.
+func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs := flag.NewFlagSet("ectobase-poollet", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	c := &config{}
@@ -55,28 +65,27 @@ func parseFlags(args []string) (*config, error) {
 		return nil
 	})
 	c.zap.BindFlags(fs)
-	if err := fs.Parse(args); err != nil {
-		return nil, err
-	}
+	return fs, func() (*config, error) {
 
-	if c.options.HostName == "" || c.options.Pool == "" || cpu == "" || memory == "" {
-		return nil, errors.New("--host-name, --pool, --cpu and --memory are required")
-	}
-	cpuQ, err := resource.ParseQuantity(cpu)
-	if err != nil {
-		return nil, fmt.Errorf("--cpu: %w", err)
-	}
-	memQ, err := resource.ParseQuantity(memory)
-	if err != nil {
-		return nil, fmt.Errorf("--memory: %w", err)
-	}
-	c.options.Resources = corev1.ResourceList{corev1.ResourceCPU: cpuQ, corev1.ResourceMemory: memQ}
-	if hostLabels != "" {
-		set, err := labels.ConvertSelectorToLabelsMap(hostLabels)
-		if err != nil {
-			return nil, fmt.Errorf("--host-labels: %w", err)
+		if c.options.HostName == "" || c.options.Pool == "" || cpu == "" || memory == "" {
+			return nil, errors.New("--host-name, --pool, --cpu and --memory are required")
 		}
-		c.options.Labels = set
+		cpuQ, err := resource.ParseQuantity(cpu)
+		if err != nil {
+			return nil, fmt.Errorf("--cpu: %w", err)
+		}
+		memQ, err := resource.ParseQuantity(memory)
+		if err != nil {
+			return nil, fmt.Errorf("--memory: %w", err)
+		}
+		c.options.Resources = corev1.ResourceList{corev1.ResourceCPU: cpuQ, corev1.ResourceMemory: memQ}
+		if hostLabels != "" {
+			set, err := labels.ConvertSelectorToLabelsMap(hostLabels)
+			if err != nil {
+				return nil, fmt.Errorf("--host-labels: %w", err)
+			}
+			c.options.Labels = set
+		}
+		return c, nil
 	}
-	return c, nil
 }
