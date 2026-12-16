@@ -47,3 +47,23 @@ contexts:
       user: in-cluster
 current-context: in-cluster
 {{- end -}}
+
+{{/* The Secret (ca.crt, tls.crt, tls.key) of etcd's serving certificate. */}}
+{{- define "ectobase.etcdServerSecret" -}}
+{{ .Values.etcd.tls.existingSecret | default (printf "%s-etcd-tls" .Release.Name) }}
+{{- end -}}
+
+{{/* The Secret (ca.crt, tls.crt, tls.key) of the apiserver's etcd client
+certificate; empty: the apiserver dials etcd without TLS. */}}
+{{- define "ectobase.etcdClientSecret" -}}
+{{- if .Values.apiserver.etcdTLS.existingSecret -}}
+{{ .Values.apiserver.etcdTLS.existingSecret }}
+{{- else if .Values.etcd.enabled -}}
+{{ printf "%s-etcd-client-tls" .Release.Name }}
+{{- end -}}
+{{- end -}}
+
+{{/* The chart's etcd member's client URL. */}}
+{{- define "ectobase.etcdURL" -}}
+https://{{ .Release.Name }}-etcd-0.{{ .Release.Name }}-etcd.{{ .Release.Namespace }}.svc:2379
+{{- end -}}

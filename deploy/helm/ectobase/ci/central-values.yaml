@@ -1,6 +1,11 @@
-# Central, with a supplied serving certificate (deterministic output), a
-# broker for pool-a running here, and access for pool-b's broker.
+# Central, with supplied certificates (deterministic output), a broker for
+# pool-a running here, and access for pool-b's broker.
+etcd:
+  tls:
+    existingSecret: ectobase-etcd-server-tls
 apiserver:
+  etcdTLS:
+    existingSecret: ectobase-etcd-client-tls
   tls:
     existingSecret: ectobase-apiserver-tls
     caBundle: Y2EK

@@ -1,4 +1,53 @@
 {{- if .Values.etcd.enabled }}
+{{- $serverSecret := include "ectobase.etcdServerSecret" . }}
+{{- if ne (not .Values.etcd.tls.existingSecret) (not .Values.apiserver.etcdTLS.existingSecret) }}
+{{- fail "set both etcd.tls.existingSecret and apiserver.etcdTLS.existingSecret, or neither" }}
+{{- end }}
+{{- if not .Values.etcd.tls.existingSecret }}
+{{- /*
+etcd's CA, its serving certificate and the apiserver's client
+certificate, generated once and kept: an upgrade reads them back (lookup).
+*/}}
+{{- $clientSecret := include "ectobase.etcdClientSecret" . }}
+{{- $server := lookup "v1" "Secret" .Release.Namespace $serverSecret }}
+{{- $client := lookup "v1" "Secret" .Release.Namespace $clientSecret }}
+{{- $serverData := dict }}
+{{- $clientData := dict }}
+{{- if and $server $client }}
+{{- $serverData = $server.data }}
+{{- $clientData = $client.data }}
+{{- else }}
+{{- $svc := printf "%s-etcd" .Release.Name }}
+{{- $ca := genCA "ectobase-etcd-ca" 3650 }}
+{{- $names := list (printf "%s-0.%s.%s.svc" $svc $svc .Release.Namespace) $svc (printf "%s.%s" $svc .Release.Namespace) (printf "%s.%s.svc" $svc .Release.Namespace) "localhost" }}
+{{- $serverCert := genSignedCert $svc (list "127.0.0.1") $names 3650 $ca }}
+{{- $clientCert := genSignedCert "ectobase-apiserver" nil nil 3650 $ca }}
+{{- $serverData = dict "ca.crt" ($ca.Cert | b64enc) "tls.crt" ($serverCert.Cert | b64enc) "tls.key" ($serverCert.Key | b64enc) }}
+{{- $clientData = dict "ca.crt" ($ca.Cert | b64enc) "tls.crt" ($clientCert.Cert | b64enc) "tls.key" ($clientCert.Key | b64enc) }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $serverSecret }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "etcd") | nindent 4 }}
+type: kubernetes.io/tls
+data:
+  {{- toYaml $serverData | nindent 2 }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $clientSecret }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "apiserver") | nindent 4 }}
+type: kubernetes.io/tls
+data:
+  {{- toYaml $clientData | nindent 2 }}
+---
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -15,6 +64,30 @@ spec:
   ports:
     - name: client
       port: 2379
+---
+# Only the apiserver reaches etcd's clients' port; the probes' port (2381:
+# health and metrics, no data) stays open to the kubelet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-etcd
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "etcd") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ectobase.selectorLabels" (list . "etcd") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "ectobase.selectorLabels" (list . "apiserver") | nindent 14 }}
+      ports:
+        - port: 2379
+    - ports:
+        - port: 2381
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -45,18 +118,25 @@ spec:
           args:
             - --name=etcd
             - --data-dir=/var/lib/etcd
-            - --listen-client-urls=http://0.0.0.0:2379
-            - --advertise-client-urls=http://{{ .Release.Name }}-etcd-0.{{ .Release.Name }}-etcd.{{ .Release.Namespace }}.svc:2379
+            - --listen-client-urls=https://0.0.0.0:2379
+            - --advertise-client-urls={{ include "ectobase.etcdURL" . }}
+            - --client-cert-auth
+            - --trusted-ca-file=/etc/etcd/tls/ca.crt
+            - --cert-file=/etc/etcd/tls/tls.crt
+            - --key-file=/etc/etcd/tls/tls.key
+            - --listen-metrics-urls=http://0.0.0.0:2381
             - --listen-peer-urls=http://127.0.0.1:2380
             - --initial-advertise-peer-urls=http://127.0.0.1:2380
             - --initial-cluster=etcd=http://127.0.0.1:2380
           ports:
             - name: client
               containerPort: 2379
+            - name: probes
+              containerPort: 2381
           readinessProbe:
             httpGet:
               path: /readyz
-              port: 2379
+              port: probes
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -65,11 +145,18 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/etcd
-      {{- if not .Values.etcd.persistence.enabled }}
+            - name: tls
+              mountPath: /etc/etcd/tls
+              readOnly: true
       volumes:
+        - name: tls
+          secret:
+            secretName: {{ $serverSecret }}
+            defaultMode: 0440
+        {{- if not .Values.etcd.persistence.enabled }}
         - name: data
           emptyDir: {}
-      {{- end }}
+        {{- end }}
   {{- if .Values.etcd.persistence.enabled }}
   volumeClaimTemplates:
     - metadata:

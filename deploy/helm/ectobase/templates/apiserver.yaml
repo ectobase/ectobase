@@ -1,9 +1,10 @@
 {{- if .Values.apiserver.enabled }}
 {{- $tlsSecret := .Values.apiserver.tls.existingSecret | default (printf "%s-apiserver-tls" .Release.Name) }}
 {{- $etcd := .Values.apiserver.etcdServers }}
+{{- $etcdClient := include "ectobase.etcdClientSecret" . }}
 {{- if not $etcd }}
 {{- if not .Values.etcd.enabled }}{{ fail "apiserver.etcdServers is required when etcd.enabled is false" }}{{ end }}
-{{- $etcd = list (printf "http://%s-etcd-0.%s-etcd.%s.svc:2379" .Release.Name .Release.Name .Release.Namespace) }}
+{{- $etcd = list (include "ectobase.etcdURL" .) }}
 {{- end }}
 apiVersion: v1
 kind: ServiceAccount
@@ -49,6 +50,7 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
+        fsGroup: 65532
       containers:
         - name: apiserver
           image: {{ include "ectobase.image" (list . .Values.apiserver.image) }}
@@ -59,6 +61,11 @@ spec:
             - --secure-port={{ .Values.apiserver.securePort }}
             - --tls-cert-file=/etc/ectobase/tls/tls.crt
             - --tls-private-key-file=/etc/ectobase/tls/tls.key
+            {{- if $etcdClient }}
+            - --etcd-cafile=/etc/ectobase/etcd/ca.crt
+            - --etcd-certfile=/etc/ectobase/etcd/tls.crt
+            - --etcd-keyfile=/etc/ectobase/etcd/tls.key
+            {{- end }}
             {{- with .Values.apiserver.extraArgs }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -85,10 +92,22 @@ spec:
             - name: tls
               mountPath: /etc/ectobase/tls
               readOnly: true
+            {{- if $etcdClient }}
+            - name: etcd
+              mountPath: /etc/ectobase/etcd
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tls
           secret:
             secretName: {{ $tlsSecret }}
+            defaultMode: 0440
+        {{- if $etcdClient }}
+        - name: etcd
+          secret:
+            secretName: {{ $etcdClient }}
+            defaultMode: 0440
+        {{- end }}
 ---
 # Delegated authentication and authorization, and the informers of the
 # generic apiserver (namespaces, admission webhooks, flow control).
