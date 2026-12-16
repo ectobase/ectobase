@@ -59,3 +59,32 @@ controllerManager:
     pool-grace: 5m
     pool-lease-namespace: ectobase-system
   extraArgs: []
+
+# The brokers, one Deployment each. A broker runs against the pool cluster
+# and central: whichever of the two it does not run in is reached through a
+# kubeconfig Secret (key "kubeconfig"), the other in-cluster.
+#   - name: pool-a
+#     pools: [pool-a]
+#     centralKubeconfigSecret: ""   # empty: central is this cluster
+#     poolKubeconfigSecret: ""      # empty: the pool is this cluster
+brokers: []
+broker:
+  image: ectobase-broker
+  # The flags of ectobase-broker, by name, with its defaults
+  # (--central-kubeconfig and --pools come from brokers[]).
+  flags:
+    health-probe-bind-address: ":8081"
+    host-grace: 2m
+    leader-elect: true
+    leader-election-namespace: ""
+    lease-namespace: ectobase-system
+    lost-host-quarantine: 3h
+    metrics-bind-address: ":8080"
+    pool-lease-duration: 40s
+    pool-lease-namespace: ectobase-system
+  extraArgs: []
+
+# Identities a broker running in another cluster uses to reach this one: a
+# ServiceAccount with the broker's permissions and a token Secret
+# (<release>-broker-<name>-token) to build its kubeconfig from.
+brokerAccess: []

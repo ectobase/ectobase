@@ -13,6 +13,34 @@ metadata:
     app.kubernetes.io/managed-by: Helm
 
 ---
+# Source: ectobase/templates/broker.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ectobase-broker-pool-a
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: broker
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+
+---
+# Source: ectobase/templates/broker.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ectobase-broker-pool-b
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: broker
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+
+---
 # Source: ectobase/templates/controller-manager.yaml
 apiVersion: v1
 kind: ServiceAccount
@@ -25,6 +53,56 @@ metadata:
     app.kubernetes.io/name: ectobase
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
+
+---
+# Source: ectobase/templates/broker.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ectobase-broker-pool-b-token
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: broker
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    kubernetes.io/service-account.name: ectobase-broker-pool-b
+type: kubernetes.io/service-account-token
+
+---
+# Source: ectobase/templates/broker.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ectobase-broker-pool-a-in-cluster
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: broker
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+data:
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: in-cluster
+        cluster:
+          server: https://kubernetes.default.svc
+          certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    users:
+      - name: in-cluster
+        user:
+          tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    contexts:
+      - name: in-cluster
+        context:
+          cluster: in-cluster
+          user: in-cluster
+    current-context: in-cluster
 
 ---
 # Source: ectobase/templates/apiserver.yaml
@@ -53,6 +131,36 @@ rules:
   - apiGroups: ["flowcontrol.apiserver.k8s.io"]
     resources: ["prioritylevelconfigurations/status", "flowschemas/status"]
     verbs: ["patch"]
+
+---
+# Source: ectobase/templates/broker.yaml
+# The broker's permissions, in the pool cluster and in central alike.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ectobase-broker
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: broker
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "runtime.ectobase.dev"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["", "events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
 
 ---
 # Source: ectobase/templates/controller-manager.yaml
@@ -123,6 +231,48 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: ectobase-apiserver
+    namespace: ectobase-system
+
+---
+# Source: ectobase/templates/broker.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ectobase-broker-pool-a
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: broker
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ectobase-broker
+subjects:
+  - kind: ServiceAccount
+    name: ectobase-broker-pool-a
+    namespace: ectobase-system
+
+---
+# Source: ectobase/templates/broker.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ectobase-broker-pool-b
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: broker
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ectobase-broker
+subjects:
+  - kind: ServiceAccount
+    name: ectobase-broker-pool-b
     namespace: ectobase-system
 
 ---
@@ -283,6 +433,80 @@ spec:
         - name: tls
           secret:
             secretName: ectobase-apiserver-tls
+
+---
+# Source: ectobase/templates/broker.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ectobase-broker-pool-a
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: broker
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+    ectobase.dev/broker: pool-a
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: ectobase
+      app.kubernetes.io/component: broker
+      ectobase.dev/broker: pool-a
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: ectobase
+        app.kubernetes.io/component: broker
+        app.kubernetes.io/name: ectobase
+        app.kubernetes.io/version: "dev"
+        app.kubernetes.io/managed-by: Helm
+        ectobase.dev/broker: pool-a
+    spec:
+      serviceAccountName: ectobase-broker-pool-a
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+      containers:
+        - name: broker
+          image: ghcr.io/ectobase/ectobase-broker:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - --central-kubeconfig=/etc/ectobase/central/kubeconfig
+            - --health-probe-bind-address=:8081
+            - --host-grace=2m
+            - --leader-elect=true
+            - --leader-election-namespace=ectobase-system
+            - --lease-namespace=ectobase-system
+            - --lost-host-quarantine=3h
+            - --metrics-bind-address=:8080
+            - --pool-lease-duration=40s
+            - --pool-lease-namespace=ectobase-system
+            - --pools=pool-a
+          env:
+            - name: KUBECONFIG
+              value: /etc/ectobase/pool/kubeconfig
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: central
+              mountPath: /etc/ectobase/central
+              readOnly: true
+            - name: pool
+              mountPath: /etc/ectobase/pool
+              readOnly: true
+      volumes:
+        - name: central
+          configMap:
+            name: ectobase-broker-pool-a-in-cluster
+        - name: pool
+          secret:
+            secretName: pool-a-kubeconfig
 
 ---
 # Source: ectobase/templates/controller-manager.yaml
