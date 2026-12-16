@@ -23,7 +23,8 @@ let
     # into the vendor directory, whose fixed name and hash would then build
     # a stale eri/ forever: it is removed there, and preBuild copies the
     # source's eri/ in (hack/test-nix-eri.sh checks it). The vendor
-    # directory's preBuild is not the build's.
+    # directory's preBuild is not the build's. Importing a new eri package
+    # still changes vendor/modules.txt: run make vendor-hash then.
     overrideModAttrs = _: {
       name = "ectobase-go-modules";
       preBuild = "";

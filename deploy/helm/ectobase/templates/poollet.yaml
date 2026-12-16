@@ -61,7 +61,8 @@ spec:
         {{- include "ectobase.labels" (list . "poollet") | nindent 8 }}
     spec:
       serviceAccountName: {{ .Release.Name }}-poollet
-      # The host's addresses are the Host's storage addresses by default.
+      # The Host's storage address defaults to the node IP ($(HOST_IP),
+      # poollet.flags.storage-address); set it to the storage network's address.
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
       {{- with .Values.poollet.priorityClassName }}

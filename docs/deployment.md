@@ -165,6 +165,11 @@ new one and replace the Secret's `token` (`kubectl create secret …
 ServiceAccount (`helm upgrade` without that `brokerAccess` entry), so keep
 its duration short.
 
+An expired token stops the broker: central answers 401, the pool's Lease
+in central is no longer renewed, and after `--pool-grace` the pool is
+declared Lost and its Machines are fenced. Automate the renewal (for
+example with a CronJob) or alert on the broker's 401s.
+
 Alternatives: a cluster whose apiserver trusts the other cluster's
 ServiceAccount issuer (structured authentication configuration, a JWT
 authenticator) lets the broker use a projected token of its own pod with
@@ -206,5 +211,6 @@ follow-up.
   NetworkPolicy, the broker through a requested token, the poollet
   scheduled, certificates kept by `helm upgrade`).
 - `make test-nix-eri`: the Nix build compiles the working tree's `eri/`
-  (the vendor directory holds no copy of it, so `nix/vendor-hash` does not
-  change with `eri/`).
+  (the vendor directory holds no copy of it, so editing `eri/` does not
+  change `nix/vendor-hash`; after core starts or stops importing an `eri`
+  package, run `make vendor-hash`).
