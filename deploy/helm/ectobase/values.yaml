@@ -88,3 +88,30 @@ broker:
 # ServiceAccount with the broker's permissions and a token Secret
 # (<release>-broker-<name>-token) to build its kubeconfig from.
 brokerAccess: []
+
+# The poollet, one per host (DaemonSet), in a pool cluster.
+poollet:
+  enabled: false
+  image: ectobase-poollet
+  nodeSelector: {}
+  tolerations: []
+  # The flags of ectobase-poollet, by name, with its defaults. host-name ""
+  # is the node's name. --cpu and --memory are required.
+  flags:
+    call-timeout: 30s
+    cpu: ""
+    host-labels: ""
+    host-name: ""
+    kubeconfig: ""
+    lease-duration: 40s
+    lease-namespace: ectobase-system
+    machine-runtime-endpoint: unix:///run/ectobase/machine-runtime.sock
+    memory: ""
+    metrics-bind-address: "0"
+    network-node-endpoint: ""
+    pool: ""
+    resync-interval: 10s
+    storage-address: []
+    terminated-grace: 30s
+    volume-node-endpoint: ""
+  extraArgs: []
