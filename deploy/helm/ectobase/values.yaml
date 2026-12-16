@@ -12,10 +12,18 @@ etcd:
   enabled: true
   image: ectobase-etcd
   persistence:
+    # false: an emptyDir, for tests only (a new pod loses every object).
     enabled: true
-    size: 1Gi
+    size: 4Gi
     # "" uses the cluster's default StorageClass.
     storageClassName: ""
+  # etcd's space quota (--quota-backend-bytes), below persistence.size: at
+  # the quota etcd refuses writes (an alarm) instead of filling its volume.
+  # Raise both together.
+  quotaBackendBytes: 2147483648
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 2Gi}
   # etcd's serving certificate: a Secret of your own (ca.crt: the CA
   # clients' certificates must be signed by; tls.crt, tls.key), with
   # apiserver.etcdTLS.existingSecret. Both empty: the chart generates a CA,
@@ -44,6 +52,9 @@ apiserver:
     # A kubernetes.io/tls Secret of your own, and the CA that signed it.
     existingSecret: ""
     caBundle: ""
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 1Gi}
   # Other flags of the generic apiserver (--help lists them).
   extraArgs: []
 
@@ -72,6 +83,9 @@ controllerManager:
     pool-grace: 5m
     pool-lease-namespace: ectobase-system
   extraArgs: []
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
 
 # The brokers, one Deployment each. A broker runs against the pool cluster
 # and central: whichever of the two it does not run in is reached through a
@@ -96,6 +110,9 @@ broker:
     pool-lease-duration: 40s
     pool-lease-namespace: ectobase-system
   extraArgs: []
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
 
 # Identities a broker running in another cluster uses to reach this one: a
 # ServiceAccount (<release>-broker-<name>) with the broker's permissions.
@@ -110,8 +127,13 @@ poollet:
   image: ectobase-poollet
   nodeSelector: {}
   tolerations: []
+  # E.g. system-node-critical, so that the host's agent is not evicted
+  # before the workloads it runs.
+  priorityClassName: ""
   # The flags of ectobase-poollet, by name, with its defaults. host-name ""
-  # is the node's name. --cpu and --memory are required.
+  # is the node's name, storage-address [] the node's IP ($(HOST_IP));
+  # set it to the host's storage-network addresses in production. --pool,
+  # --cpu and --memory are required.
   flags:
     call-timeout: 30s
     cpu: ""
@@ -130,3 +152,6 @@ poollet:
     terminated-grace: 30s
     volume-node-endpoint: ""
   extraArgs: []
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}

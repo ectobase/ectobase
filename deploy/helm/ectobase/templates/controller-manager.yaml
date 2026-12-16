@@ -52,6 +52,8 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: controller-manager
           image: {{ include "ectobase.image" (list . .Values.controllerManager.image) }}
@@ -61,6 +63,10 @@ spec:
             {{- with .Values.controllerManager.extraArgs }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- include "ectobase.controllerProbes" (list "ports" .Values.controllerManager.flags) | nindent 10 }}
+          {{- include "ectobase.controllerProbes" (list "probes" .Values.controllerManager.flags) | nindent 10 }}
+          resources:
+            {{- toYaml .Values.controllerManager.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

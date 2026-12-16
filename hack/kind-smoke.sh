@@ -124,9 +124,12 @@ pk create namespace "$ns"
 pk --namespace "$ns" create secret generic central-kubeconfig \
   --from-file="$tmp/kubeconfig" --from-file="$tmp/token" --from-file="$tmp/ca.crt"
 pk label node "$pool-control-plane" ectobase.dev/host=true
-# The pool profile, without waiting: the poollet has no providers to reach.
+# The pool profile with generated certificates (ci/pool-values.yaml
+# supplies some for the golden file), without waiting: the poollet has no
+# providers to reach.
 helm install ectobase "$chart" --kubeconfig "$pool_kc" --namespace "$ns" \
-  -f "$chart/ci/pool-values.yaml" --set image.tag="$tag"
+  -f "$chart/ci/pool-values.yaml" --set image.tag="$tag" \
+  --set apiserver.tls.existingSecret=,apiserver.tls.caBundle=,etcd.tls.existingSecret=,apiserver.etcdTLS.existingSecret=
 pk wait --for=condition=Available --timeout=180s apiservice/v1alpha1.runtime.ectobase.dev
 pk get machineinstances,hosts -A
 pk --namespace "$ns" rollout status deployment/ectobase-broker-pool-a --timeout=120s

@@ -111,6 +111,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: etcd
           image: {{ include "ectobase.image" (list . .Values.etcd.image) }}
@@ -124,6 +126,7 @@ spec:
             - --trusted-ca-file=/etc/etcd/tls/ca.crt
             - --cert-file=/etc/etcd/tls/tls.crt
             - --key-file=/etc/etcd/tls/tls.key
+            - --quota-backend-bytes={{ int64 .Values.etcd.quotaBackendBytes }}
             - --listen-metrics-urls=http://0.0.0.0:2381
             - --listen-peer-urls=http://127.0.0.1:2380
             - --initial-advertise-peer-urls=http://127.0.0.1:2380
@@ -137,6 +140,13 @@ spec:
             httpGet:
               path: /readyz
               port: probes
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: probes
+            initialDelaySeconds: 15
+          resources:
+            {{- toYaml .Values.etcd.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

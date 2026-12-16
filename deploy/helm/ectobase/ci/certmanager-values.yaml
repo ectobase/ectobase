@@ -1,0 +1,3 @@
+# Central with cert-manager issuing the apiserver's serving certificate.
+certManager:
+  enabled: true

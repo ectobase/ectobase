@@ -3,5 +3,5 @@ name: ectobase
 description: The ectobase control plane - aggregated apiserver, controller manager, brokers and the per-host poollet.
 type: application
 version: 0.1.0
-# The images' tag: make chart-version sets it to the repository's revision.
+# The images' default tag; set image.tag to the revision make images builds.
 appVersion: "dev"

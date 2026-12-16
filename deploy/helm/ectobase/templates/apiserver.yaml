@@ -1,4 +1,7 @@
 {{- if .Values.apiserver.enabled }}
+{{- if and .Values.certManager.enabled .Values.apiserver.tls.existingSecret }}
+{{- fail "certManager.enabled and apiserver.tls.existingSecret exclude each other: cert-manager issues the serving certificate into <release>-apiserver-tls" }}
+{{- end }}
 {{- $tlsSecret := .Values.apiserver.tls.existingSecret | default (printf "%s-apiserver-tls" .Release.Name) }}
 {{- $etcd := .Values.apiserver.etcdServers }}
 {{- $etcdClient := include "ectobase.etcdClientSecret" . }}
@@ -51,6 +54,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: apiserver
           image: {{ include "ectobase.image" (list . .Values.apiserver.image) }}
@@ -83,6 +88,8 @@ spec:
               port: https
               scheme: HTTPS
             initialDelaySeconds: 15
+          resources:
+            {{- toYaml .Values.apiserver.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

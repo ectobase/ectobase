@@ -4,6 +4,9 @@
 {{- $_ := required "poollet.flags.cpu is required" (get $flags "cpu") }}
 {{- $_ := required "poollet.flags.memory is required" (get $flags "memory") }}
 {{- include "ectobase.default" (list $flags "host-name" "$(NODE_NAME)") }}
+{{- if not (get $flags "storage-address") }}
+{{- $_ := set $flags "storage-address" (list "$(HOST_IP)") }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -61,6 +64,12 @@ spec:
       # The host's addresses are the Host's storage addresses by default.
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
+      {{- with .Values.poollet.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       {{- with .Values.poollet.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -78,6 +87,8 @@ spec:
             {{- with .Values.poollet.extraArgs }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          resources:
+            {{- toYaml .Values.poollet.resources | nindent 12 }}
           env:
             - name: NODE_NAME
               valueFrom:

@@ -1,3 +1,12 @@
+{{- /* brokers[] and brokerAccess both make <release>-broker-<name>. */}}
+{{- $names := list }}
+{{- range .Values.brokers }}{{ $names = append $names (required "brokers[].name is required" .name) }}{{ end }}
+{{- range .Values.brokerAccess }}{{ $names = append $names . }}{{ end }}
+{{- range $i, $n := $names }}
+{{- if has $n (slice $names 0 $i) }}
+{{- fail (printf "broker name %q is used twice in brokers[] and brokerAccess" $n) }}
+{{- end }}
+{{- end }}
 {{- if or .Values.brokers .Values.brokerAccess }}
 # The broker's permissions, in the pool cluster and in central alike. It
 # creates the namespaces of the instances it copies into the pool cluster.
@@ -82,6 +91,8 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: broker
           image: {{ include "ectobase.image" (list $ $.Values.broker.image) }}
@@ -91,6 +102,10 @@ spec:
             {{- with $.Values.broker.extraArgs }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- include "ectobase.controllerProbes" (list "ports" $flags) | nindent 10 }}
+          {{- include "ectobase.controllerProbes" (list "probes" $flags) | nindent 10 }}
+          resources:
+            {{- toYaml $.Values.broker.resources | nindent 12 }}
           {{- if .poolKubeconfigSecret }}
           env:
             - name: KUBECONFIG

@@ -410,6 +410,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: apiserver
           image: ghcr.io/ectobase/ectobase-apiserver:dev
@@ -437,6 +439,12 @@ spec:
               port: https
               scheme: HTTPS
             initialDelaySeconds: 15
+          resources:
+            limits:
+              memory: 1Gi
+            requests:
+              cpu: 100m
+              memory: 256Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -494,22 +502,41 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: broker
           image: ghcr.io/ectobase/ectobase-broker:dev
           imagePullPolicy: IfNotPresent
           args:
-            - --central-kubeconfig=/etc/ectobase/central/kubeconfig
-            - --health-probe-bind-address=:8081
-            - --host-grace=2m
-            - --leader-elect=true
-            - --leader-election-namespace=ectobase-system
-            - --lease-namespace=ectobase-system
-            - --lost-host-quarantine=3h
-            - --metrics-bind-address=:8080
-            - --pool-lease-duration=40s
-            - --pool-lease-namespace=ectobase-system
-            - --pools=pool-a
+            - "--central-kubeconfig=/etc/ectobase/central/kubeconfig"
+            - "--health-probe-bind-address=:8081"
+            - "--host-grace=2m"
+            - "--leader-elect=true"
+            - "--leader-election-namespace=ectobase-system"
+            - "--lease-namespace=ectobase-system"
+            - "--lost-host-quarantine=3h"
+            - "--metrics-bind-address=:8080"
+            - "--pool-lease-duration=40s"
+            - "--pool-lease-namespace=ectobase-system"
+            - "--pools=pool-a"
+          ports:
+            - name: probes
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+          resources:
+            limits:
+              memory: 512Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi
           env:
             - name: KUBECONFIG
               value: /etc/ectobase/pool/kubeconfig
@@ -565,22 +592,41 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: controller-manager
           image: ghcr.io/ectobase/ectobase-controller-manager:dev
           imagePullPolicy: IfNotPresent
           args:
-            - --advance-backoff=10s
-            - --drain-concurrency=1
-            - --health-probe-bind-address=:8081
-            - --leader-elect=true
-            - --max-advance-backoff=5m
-            - --metrics-bind-address=:8080
-            - --migration-prepare-timeout=5m
-            - --migration-timeout=30m
-            - --offline-stop-timeout=2m
-            - --pool-grace=5m
-            - --pool-lease-namespace=ectobase-system
+            - "--advance-backoff=10s"
+            - "--drain-concurrency=1"
+            - "--health-probe-bind-address=:8081"
+            - "--leader-elect=true"
+            - "--max-advance-backoff=5m"
+            - "--metrics-bind-address=:8080"
+            - "--migration-prepare-timeout=5m"
+            - "--migration-timeout=30m"
+            - "--offline-stop-timeout=2m"
+            - "--pool-grace=5m"
+            - "--pool-lease-namespace=ectobase-system"
+          ports:
+            - name: probes
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+          resources:
+            limits:
+              memory: 512Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -620,6 +666,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: etcd
           image: ghcr.io/ectobase/ectobase-etcd:dev
@@ -633,6 +681,7 @@ spec:
             - --trusted-ca-file=/etc/etcd/tls/ca.crt
             - --cert-file=/etc/etcd/tls/tls.crt
             - --key-file=/etc/etcd/tls/tls.key
+            - --quota-backend-bytes=2147483648
             - --listen-metrics-urls=http://0.0.0.0:2381
             - --listen-peer-urls=http://127.0.0.1:2380
             - --initial-advertise-peer-urls=http://127.0.0.1:2380
@@ -646,6 +695,17 @@ spec:
             httpGet:
               path: /readyz
               port: probes
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: probes
+            initialDelaySeconds: 15
+          resources:
+            limits:
+              memory: 2Gi
+            requests:
+              cpu: 100m
+              memory: 256Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -669,7 +729,7 @@ spec:
         accessModes: [ReadWriteOnce]
         resources:
           requests:
-            storage: 1Gi
+            storage: 4Gi
 
 ---
 # Source: ectobase/templates/apiservices.yaml

@@ -67,3 +67,27 @@ certificate; empty: the apiserver dials etcd without TLS. */}}
 {{- define "ectobase.etcdURL" -}}
 https://{{ .Release.Name }}-etcd-0.{{ .Release.Name }}-etcd.{{ .Release.Namespace }}.svc:2379
 {{- end -}}
+
+{{/* A controller's probes port and its liveness (/healthz) and readiness
+(/readyz) probes, from its --health-probe-bind-address ("[host]:port"):
+(list "ports"|"probes" $flags). Nothing when the address has no port. */}}
+{{- define "ectobase.controllerProbes" -}}
+{{- $addr := toString (get (index . 1) "health-probe-bind-address") -}}
+{{- if contains ":" $addr -}}
+{{- $port := splitList ":" $addr | last | int -}}
+{{- if eq (index . 0) "ports" -}}
+ports:
+  - name: probes
+    containerPort: {{ $port }}
+{{- else -}}
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: probes
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: probes
+{{- end -}}
+{{- end -}}
+{{- end -}}

@@ -1,7 +1,17 @@
 # A pool cluster: the runtime group, the poollet on every host, and the
-# pool's broker reaching central through a kubeconfig Secret.
+# pool's broker reaching central through a kubeconfig Secret. The
+# certificates are supplied (deterministic output; hack/kind-smoke.sh
+# clears them to have the chart generate them).
 apiserver:
   groups: runtime
+  etcdTLS:
+    existingSecret: ectobase-etcd-client-tls
+  tls:
+    existingSecret: ectobase-apiserver-tls
+    caBundle: Y2EK
+etcd:
+  tls:
+    existingSecret: ectobase-etcd-server-tls
 controllerManager:
   enabled: false
 poollet:
@@ -15,7 +25,6 @@ poollet:
     machine-runtime-endpoint: unix:///run/ectobase/eri/machine.sock
     network-node-endpoint: unix:///run/ectobase/evpn-node.sock
     volume-node-endpoint: unix:///run/ectobase/ceph-volume-node.sock
-    storage-address: ["$(HOST_IP)"]
 brokers:
   - name: pool-a
     pools: [pool-a]

@@ -84,12 +84,12 @@ push-images: images ## Push every image to ghcr.io (for CI; needs a login)
 CHART := deploy/helm/ectobase
 
 .PHONY: test-chart
-test-chart: ## Lint, render and validate the chart (kubeconform, Kubernetes 1.33) and compare its golden file
-	hack/test-chart.sh $(CHART) ectobase-system central
+test-chart: ## Lint, render and validate the chart (kubeconform, Kubernetes 1.33) and compare its golden files
+	hack/test-chart.sh $(CHART) ectobase-system central pool
 
 .PHONY: chart-golden
-chart-golden: ## Rewrite the chart's golden file (deploy/helm/testdata) from its render
-	UPDATE_GOLDEN=1 hack/test-chart.sh $(CHART) ectobase-system central
+chart-golden: ## Rewrite the chart's golden files (deploy/helm/testdata) from its renders
+	UPDATE_GOLDEN=1 hack/test-chart.sh $(CHART) ectobase-system central pool
 
 .PHONY: kind-smoke
 kind-smoke: images ## Install the chart's central profile into a new kind cluster and wait for the APIServices (deletes it again)

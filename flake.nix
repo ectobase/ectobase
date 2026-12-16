@@ -26,7 +26,7 @@
           src = lib.cleanSource ./.;
           chart = "deploy/helm/ectobase";
           namespace = "ectobase-system";
-          golden = "central";
+          golden = "central pool";
         };
 
         devShells.default = pkgs.mkShell {
