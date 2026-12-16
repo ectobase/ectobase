@@ -9,6 +9,13 @@ make images        # build and docker load ghcr.io/ectobase/<binary>:<rev>
 make test-images   # run each image's binary with --help
 ```
 
+A dirty tree's tag stays the same however the tree changes (`<rev>-dirty`
+until the next commit), so a rebuilt image does not reach running pods by
+itself: with `imagePullPolicy: IfNotPresent` a node keeps the image it has.
+Load the new image (`kind load docker-image`, or push it) and restart the
+pods (`kubectl -n ectobase-system rollout restart deployment,statefulset,daemonset`).
+Commit before building images meant to last.
+
 ## Profiles
 
 One chart serves both kinds of cluster; install it into `ectobase-system`,
@@ -17,10 +24,11 @@ the namespace of the hosts' and pools' Leases.
 - **Central** (the defaults): etcd, the aggregated apiserver serving
   `compute`, `storage` and `runtime` (`apiserver.groups: all`), the
   controller manager.
-- **Pool cluster** (`ci/pool-values.yaml`): `apiserver.groups: runtime`,
-  `controllerManager.enabled: false`, `poollet.enabled: true` with the
-  pool's `--pool`, `--cpu`, `--memory` and the providers' endpoints, and the
-  pool's broker.
+- **Pool cluster** (`ci/pool-values.yaml`, which also supplies certificate
+  Secrets for the golden file: leave those out to have them generated):
+  `apiserver.groups: runtime`, `controllerManager.enabled: false`,
+  `poollet.enabled: true` with the pool's `--pool`, `--cpu`, `--memory` and
+  the providers' endpoints, and the pool's broker.
 
 ```
 helm install ectobase deploy/helm/ectobase -n ectobase-system --create-namespace \
@@ -28,14 +36,42 @@ helm install ectobase deploy/helm/ectobase -n ectobase-system --create-namespace
 ```
 
 Every component's `flags` value holds its binary's flags by name, at the
-binary's defaults (a test holds them to the binary); `extraArgs` adds
-others (the logging flags, the generic apiserver's flags).
+binary's defaults (a test renders the chart and holds them to the binary,
+and requires a value for every flag); each is rendered as one quoted arg.
+`extraArgs` adds others (the zap logging flags, the generic apiserver's
+flags).
+
+Every pod runs with `seccompProfile: RuntimeDefault`; each component has a
+`resources` value (requests and a memory limit; size them for your load).
+The controller manager and the brokers are probed on their
+`--health-probe-bind-address` port (liveness `/healthz`, readiness
+`/readyz`).
 
 ## etcd
 
-`etcd.enabled` (default) runs a single-member etcd (StatefulSet, a 1 GiB
-PVC of the default StorageClass; `etcd.persistence.enabled: false` uses an
-emptyDir). Otherwise set `apiserver.etcdServers`.
+`etcd.enabled` (default) runs a single-member etcd (StatefulSet, a 4 GiB
+PVC of the default StorageClass). `--quota-backend-bytes` is
+`etcd.quotaBackendBytes` (2 GiB): at the quota etcd raises an alarm and
+refuses writes instead of filling its volume; raise it together with
+`etcd.persistence.size`, and keep it below. `etcd.persistence.enabled:
+false` uses an emptyDir and is for tests only: a new pod starts empty.
+
+etcd serves only TLS (`https://…:2379`) and only to clients with a
+certificate its CA signed (`--client-cert-auth`); the apiserver presents
+its client certificate (`--etcd-certfile`, `--etcd-keyfile`) and checks
+etcd's against the same CA (`--etcd-cafile`). The chart generates the CA,
+etcd's serving certificate (`<release>-etcd-tls`) and the apiserver's
+client certificate (`<release>-etcd-client-tls`) once and keeps them on
+upgrades; or supply both: `etcd.tls.existingSecret` and
+`apiserver.etcdTLS.existingSecret` (Secrets with `ca.crt`, `tls.crt`,
+`tls.key`; each `ca.crt` the CA of the other side's certificate). A
+NetworkPolicy admits only the apiserver's pods to port 2379 (the probes'
+port 2381 serves health and metrics); it takes a CNI that enforces
+NetworkPolicies (kind's kindnet does).
+
+Otherwise set `apiserver.etcdServers` to an etcd of your own, and
+`apiserver.etcdTLS.existingSecret` for its client certificate (without it
+the apiserver uses no TLS for etcd).
 
 ## The apiserver's serving certificate
 
@@ -45,16 +81,37 @@ The APIServices need the CA of the apiserver's certificate. One of:
 - `apiserver.tls.existingSecret` (a `kubernetes.io/tls` Secret) with
   `apiserver.tls.caBundle` (base64 PEM of its CA);
 - `certManager.enabled: true`: a self-signed cert-manager Issuer issues it
-  and cert-manager's CA injector fills in the APIServices.
+  and cert-manager's CA injector fills in the APIServices. It excludes
+  `apiserver.tls.existingSecret` (the render fails with both).
 
 The apiserver always gets the certificate as files: it cannot write its
 own as non-root.
+
+## Rotating the generated certificates
+
+The generated certificates are valid for ten years and kept by every
+upgrade. To replace them, delete their Secrets and upgrade; the upgrade
+generates new ones (and the APIServices' new CA), then restart the pods so
+that they load them:
+
+```
+kubectl -n ectobase-system delete secret ectobase-apiserver-tls   # the serving certificate
+kubectl -n ectobase-system delete secret ectobase-etcd-tls ectobase-etcd-client-tls   # etcd's (both together)
+helm upgrade ectobase deploy/helm/ectobase -n ectobase-system --reuse-values
+kubectl -n ectobase-system rollout restart statefulset/ectobase-etcd deployment/ectobase-apiserver
+```
+
+etcd's two Secrets share their CA: delete both or neither (with only one
+deleted the upgrade keeps neither, since it cannot sign a new certificate
+with the kept CA, and generates both).
 
 ## Brokers
 
 A broker serves pools of one pool cluster and talks to central. Run it in
 either cluster: each `brokers[]` entry reaches the cluster it runs in
-in-cluster and the other through a kubeconfig Secret (key `kubeconfig`):
+in-cluster and the other through a kubeconfig Secret (key `kubeconfig`).
+Broker names are unique across `brokers[]` and `brokerAccess` (both name
+the ServiceAccount `<release>-broker-<name>`; the render fails otherwise):
 
 ```yaml
 brokers:
@@ -117,11 +174,14 @@ anyone who can read it has the broker's permissions until it is deleted.
 
 ## The poollet
 
-A DaemonSet on the hosts (`poollet.nodeSelector`), root, host network
-(so that its default `--storage-address` is the host's), sharing
-`/run/ectobase` with the providers' per-host agents. `--host-name` defaults
-to the node's name. Set `--storage-address` to the host's storage-network
-addresses in production (`$(HOST_IP)` is the node's IP).
+A DaemonSet on the hosts (`poollet.nodeSelector`), root, host network,
+sharing `/run/ectobase` with the providers' per-host agents. `--host-name`
+defaults to the node's name and `--storage-address` to the node's IP
+(`$(HOST_IP)`); set `poollet.flags.storage-address` to the host's
+storage-network addresses in production (a lost host is fenced at them).
+`poollet.priorityClassName` (empty by default) can keep the host's agent
+from being evicted before the workloads it runs, e.g.
+`system-node-critical`.
 
 ## RBAC
 
@@ -132,3 +192,19 @@ cluster, for the instances it copies there). None reads Secrets: the
 brokers' kubeconfigs and the certificates are mounted, not read through
 the API. Narrower rules per component on the ectobase groups are a
 follow-up.
+
+## Tests
+
+- `make test-chart`: `helm lint`, renders of the defaults and each
+  `ci/*-values.yaml` (central, cert-manager, pool) validated by
+  kubeconform, and the golden files of the central and pool profiles
+  (`make chart-golden` rewrites them); also the offline flake check
+  `checks.chart`.
+- `make test` includes the chart's Go tests (`internal/charttest`,
+  `cmd/*/chart_test.go`): they render the chart with `helm template`.
+- `make kind-smoke`: central and a pool cluster in kind (etcd's TLS and
+  NetworkPolicy, the broker through a requested token, the poollet
+  scheduled, certificates kept by `helm upgrade`).
+- `make test-nix-eri`: the Nix build compiles the working tree's `eri/`
+  (the vendor directory holds no copy of it, so `nix/vendor-hash` does not
+  change with `eri/`).

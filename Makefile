@@ -92,5 +92,5 @@ chart-golden: ## Rewrite the chart's golden files (deploy/helm/testdata) from it
 	UPDATE_GOLDEN=1 hack/test-chart.sh $(CHART) ectobase-system central pool
 
 .PHONY: kind-smoke
-kind-smoke: images ## Install the chart's central profile into a new kind cluster and wait for the APIServices (deletes it again)
+kind-smoke: images ## Install the chart into new kind clusters (central and a pool cluster) and check them (deletes them again)
 	hack/kind-smoke.sh
