@@ -40,7 +40,6 @@ func Flags(t testing.TB, values, component string) map[string]any {
 	return flags
 }
 
-
 // FlagsAreTheDefaults requires that a component's rendered args, passed to
 // its binary's parse, give what parse gives for the flags the template sets
 // from other values (templateSet, by name) alone: every other flag the chart
