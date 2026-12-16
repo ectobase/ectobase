@@ -1,0 +1,61 @@
+# Images: <registry>/<component image>:<tag>; tag defaults to the chart's appVersion.
+image:
+  registry: ghcr.io/ectobase
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# A single-member etcd for the aggregated apiserver. Disable it and set
+# apiserver.etcdServers to use an etcd of your own.
+etcd:
+  enabled: true
+  image: ectobase-etcd
+  persistence:
+    enabled: true
+    size: 1Gi
+    # "" uses the cluster's default StorageClass.
+    storageClassName: ""
+
+# The ectobase aggregated apiserver.
+apiserver:
+  enabled: true
+  image: ectobase-apiserver
+  replicas: 1
+  # "all": central (compute, storage, runtime); "runtime": a pool cluster.
+  groups: all
+  securePort: 8443
+  # etcd URLs; empty: the chart's etcd.
+  etcdServers: []
+  # The serving certificate. Empty existingSecret and certManager disabled:
+  # the chart generates a CA and a certificate once and keeps them.
+  tls:
+    # A kubernetes.io/tls Secret of your own, and the CA that signed it.
+    existingSecret: ""
+    caBundle: ""
+  # Other flags of the generic apiserver (--help lists them).
+  extraArgs: []
+
+# cert-manager issues the serving certificate (self-signed) and injects its
+# CA into the APIServices.
+certManager:
+  enabled: false
+
+# The controller manager (central).
+controllerManager:
+  enabled: true
+  image: ectobase-controller-manager
+  replicas: 1
+  # The flags of ectobase-controller-manager, by name, with its defaults.
+  flags:
+    advance-backoff: 10s
+    drain-concurrency: 1
+    health-probe-bind-address: ":8081"
+    leader-elect: true
+    leader-election-namespace: ""
+    max-advance-backoff: 5m
+    metrics-bind-address: ":8080"
+    migration-prepare-timeout: 5m
+    migration-timeout: 30m
+    offline-stop-timeout: 2m
+    pool-grace: 5m
+    pool-lease-namespace: ectobase-system
+  extraArgs: []

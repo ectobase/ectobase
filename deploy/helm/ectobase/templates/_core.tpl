@@ -1,0 +1,52 @@
+{{/* The API groups the apiserver serves, space-separated. */}}
+{{- define "ectobase.apiGroups" -}}
+{{- if eq .Values.apiserver.groups "all" -}}
+compute storage runtime
+{{- else if eq .Values.apiserver.groups "runtime" -}}
+runtime
+{{- else -}}
+{{- fail "apiserver.groups must be \"all\" or \"runtime\"" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The rules of core's controllers (controller manager, brokers,
+poollet): the ectobase API groups, leases, events, namespaces, and the
+Secrets they read. */}}
+{{- define "ectobase.controllerRules" -}}
+- apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "runtime.ectobase.dev"]
+  resources: ["*"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["", "events.k8s.io"]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+- apiGroups: [""]
+  resources: ["namespaces"]
+  verbs: ["get", "list", "watch", "create"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get"]
+{{- end -}}
+
+{{/* A kubeconfig for the cluster the pod runs in, from its ServiceAccount. */}}
+{{- define "ectobase.inClusterKubeconfig" -}}
+apiVersion: v1
+kind: Config
+clusters:
+  - name: in-cluster
+    cluster:
+      server: https://kubernetes.default.svc
+      certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+users:
+  - name: in-cluster
+    user:
+      tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+contexts:
+  - name: in-cluster
+    context:
+      cluster: in-cluster
+      user: in-cluster
+current-context: in-cluster
+{{- end -}}

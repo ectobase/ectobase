@@ -1,0 +1,11 @@
+# Central, with a supplied serving certificate (deterministic output), a
+# broker for pool-a running here, and access for pool-b's broker.
+apiserver:
+  tls:
+    existingSecret: ectobase-apiserver-tls
+    caBundle: Y2EK
+brokers:
+  - name: pool-a
+    pools: [pool-a]
+    poolKubeconfigSecret: pool-a-kubeconfig
+brokerAccess: [pool-b]

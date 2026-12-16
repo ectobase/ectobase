@@ -1,0 +1,117 @@
+---
+# Source: ectobase/templates/controller-manager.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ectobase-controller-manager
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: controller-manager
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+
+---
+# Source: ectobase/templates/controller-manager.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ectobase-controller-manager
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: controller-manager
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "runtime.ectobase.dev"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["", "events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+
+---
+# Source: ectobase/templates/controller-manager.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ectobase-controller-manager
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: controller-manager
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ectobase-controller-manager
+subjects:
+  - kind: ServiceAccount
+    name: ectobase-controller-manager
+    namespace: ectobase-system
+
+---
+# Source: ectobase/templates/controller-manager.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ectobase-controller-manager
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: controller-manager
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: ectobase
+      app.kubernetes.io/component: controller-manager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: ectobase
+        app.kubernetes.io/component: controller-manager
+        app.kubernetes.io/name: ectobase
+        app.kubernetes.io/version: "dev"
+        app.kubernetes.io/managed-by: Helm
+    spec:
+      serviceAccountName: ectobase-controller-manager
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+      containers:
+        - name: controller-manager
+          image: ghcr.io/ectobase/ectobase-controller-manager:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - --advance-backoff=10s
+            - --drain-concurrency=1
+            - --health-probe-bind-address=:8081
+            - --leader-elect=true
+            - --max-advance-backoff=5m
+            - --metrics-bind-address=:8080
+            - --migration-prepare-timeout=5m
+            - --migration-timeout=30m
+            - --offline-stop-timeout=2m
+            - --pool-grace=5m
+            - --pool-lease-namespace=ectobase-system
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]

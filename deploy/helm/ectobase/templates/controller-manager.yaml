@@ -1,0 +1,69 @@
+{{- if .Values.controllerManager.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-controller-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "controller-manager") | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-controller-manager
+  labels:
+    {{- include "ectobase.labels" (list . "controller-manager") | nindent 4 }}
+rules:
+  {{- include "ectobase.controllerRules" . | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-controller-manager
+  labels:
+    {{- include "ectobase.labels" (list . "controller-manager") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-controller-manager
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-controller-manager
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-controller-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "controller-manager") | nindent 4 }}
+spec:
+  replicas: {{ .Values.controllerManager.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ectobase.selectorLabels" (list . "controller-manager") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ectobase.labels" (list . "controller-manager") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-controller-manager
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+      containers:
+        - name: controller-manager
+          image: {{ include "ectobase.image" (list . .Values.controllerManager.image) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            {{- include "ectobase.flags" .Values.controllerManager.flags | trim | nindent 12 }}
+            {{- with .Values.controllerManager.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+{{- end }}

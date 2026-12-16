@@ -11,6 +11,7 @@
       let
         pkgs = import nixpkgs { inherit system; };
         lib = pkgs.lib;
+        k8sSchemas = pkgs.callPackage ./nix/k8s-schemas.nix { };
       in
       {
         # The binaries and their images (nix/packages.nix), x86_64-linux
@@ -20,6 +21,14 @@
           rev = self.shortRev or self.dirtyShortRev or "unknown";
         });
 
+        checks.chart = pkgs.callPackage ./nix/chart-check.nix {
+          inherit k8sSchemas;
+          src = lib.cleanSource ./.;
+          chart = "deploy/helm/ectobase";
+          namespace = "ectobase-system";
+          golden = "central";
+        };
+
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
             go
@@ -28,10 +37,14 @@
             git
             kubectl
             kind
+            kubernetes-helm
+            kubeconform
             buf
             protoc-gen-go
             protoc-gen-go-grpc
           ];
+          # hack/test-chart.sh validates against these.
+          ECTOBASE_K8S_SCHEMAS = k8sSchemas;
         };
       });
 }
