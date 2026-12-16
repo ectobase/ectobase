@@ -214,3 +214,17 @@ follow-up.
   (the vendor directory holds no copy of it, so editing `eri/` does not
   change `nix/vendor-hash`; after core starts or stops importing an `eri`
   package, run `make vendor-hash`).
+
+## Working across the repositories
+
+The providers require core and its `eri` module from the Go module proxy,
+at the commit their `go.mod` pins. `make dev-workspace` (here or in any
+provider) writes `../go.work`, which uses the sibling checkouts that exist
+(core, `eri`, the three providers; add `apiserver-kit` through
+`WORKSPACE_MODULES`), so `go build` and `go test` there use the local core.
+No repository tracks it, `GOWORK=off` builds without it, and the Nix builds
+(images, `checks.chart`) never see it. Delete `../go.work` to go back.
+
+After core's commit is pushed, `make bump-core REV=<core commit>` in each
+provider moves its pin: `go.mod`, `go.sum` (tidied with `GOWORK=off`) and
+`nix/vendor-hash`.

@@ -94,3 +94,11 @@ chart-golden: ## Rewrite the chart's golden files (deploy/helm/testdata) from it
 .PHONY: kind-smoke
 kind-smoke: images ## Install the chart into new kind clusters (central and a pool cluster) and check them (deletes them again)
 	hack/kind-smoke.sh
+
+# The sibling checkouts make dev-workspace puts into ../go.work. Add
+# apiserver-kit to work on it too (its checkout is the v0.6.0-based fork).
+WORKSPACE_MODULES ?= ectobase ectobase/eri ectobase-provider-ceph ectobase-provider-cloud-hypervisor ectobase-provider-evpn
+
+.PHONY: dev-workspace
+dev-workspace: ## Write ../go.work using the sibling checkouts, for local multi-repo work (untracked; GOWORK=off ignores it)
+	hack/dev-workspace.sh $(WORKSPACE_MODULES)
