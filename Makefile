@@ -86,3 +86,7 @@ test-chart: ## Lint, render and validate the chart (kubeconform, Kubernetes 1.33
 .PHONY: chart-golden
 chart-golden: ## Rewrite the chart's golden file (deploy/helm/testdata) from its render
 	UPDATE_GOLDEN=1 hack/test-chart.sh $(CHART) ectobase-system central
+
+.PHONY: kind-smoke
+kind-smoke: images ## Install the chart's central profile into a new kind cluster and wait for the APIServices (deletes it again)
+	hack/kind-smoke.sh
