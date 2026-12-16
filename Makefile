@@ -57,6 +57,10 @@ VENDOR_PACKAGE := ectobase
 vendor-hash: ## Set nix/vendor-hash to the Go modules of go.mod and go.sum (after every change of them)
 	hack/update-vendor-hash.sh $(VENDOR_PACKAGE)
 
+.PHONY: test-nix-eri
+test-nix-eri: ## Check that the Nix build compiles the working tree's eri/ (breaks it, expects nix build to fail, restores it)
+	hack/test-nix-eri.sh
+
 # The images (flake outputs image-<name>): ghcr.io/ectobase/<name>:<revision>.
 IMAGES := ectobase-apiserver ectobase-controller-manager ectobase-broker ectobase-poollet ectobase-volumepoollet ectobase-networkpoollet ectobase-etcd
 
