@@ -19,8 +19,24 @@ let
     src = lib.cleanSource ../.;
     vendorHash = lib.fileContents ./vendor-hash;
     # One name at every revision: the modules are fetched again only when
-    # go.mod or go.sum change.
-    overrideModAttrs = _: { name = "ectobase-go-modules"; };
+    # go.mod or go.sum change. go mod vendor copies eri/ (replace => ./eri)
+    # into the vendor directory, whose fixed name and hash would then build
+    # a stale eri/ forever: it is removed there, and preBuild copies the
+    # source's eri/ in (hack/test-nix-eri.sh checks it). The vendor
+    # directory's preBuild is not the build's.
+    overrideModAttrs = _: {
+      name = "ectobase-go-modules";
+      preBuild = "";
+      postInstall = ''
+        rm -r $out/github.com/ectobase/ectobase/eri
+        rmdir --ignore-fail-on-non-empty $out/github.com/ectobase/ectobase $out/github.com/ectobase
+      '';
+    };
+    preBuild = ''
+      chmod -R u+w vendor
+      mkdir -p vendor/github.com/ectobase/ectobase
+      cp -r eri vendor/github.com/ectobase/ectobase/eri
+    '';
     subPackages = map (b: "cmd/${b}") binaries;
     env.CGO_ENABLED = "0";
     ldflags = [ "-s" "-w" ];
