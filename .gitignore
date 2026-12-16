@@ -8,3 +8,6 @@ apiserver.local.config/
 /ectobase-poollet
 /ectobase-volumepoollet
 /ectobase-networkpoollet
+# make dev-workspace writes ../go.work (outside the repository); never one here.
+go.work
+go.work.sum

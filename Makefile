@@ -42,7 +42,7 @@ proto-breaking: ## Check the ERI protos for breaking changes against $(BREAKING_
 
 .PHONY: tidy
 tidy: ## Tidy every module
-	@set -e; for m in $(MODULES); do (cd $$m && $(GO) mod tidy); done
+	@set -e; for m in $(MODULES); do (cd $$m && GOWORK=off $(GO) mod tidy); done
 
 .PHONY: test
 test: ## Run tests in every module (under envtest)
