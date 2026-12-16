@@ -85,8 +85,10 @@ broker:
   extraArgs: []
 
 # Identities a broker running in another cluster uses to reach this one: a
-# ServiceAccount with the broker's permissions and a token Secret
-# (<release>-broker-<name>-token) to build its kubeconfig from.
+# ServiceAccount (<release>-broker-<name>) with the broker's permissions.
+# Request its token with `kubectl create token` (expiring; no token Secret
+# is made) and put it in the broker's kubeconfig Secret
+# (docs/deployment.md).
 brokerAccess: []
 
 # The poollet, one per host (DaemonSet), in a pool cluster.

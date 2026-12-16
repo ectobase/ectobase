@@ -1,5 +1,6 @@
 {{- if or .Values.brokers .Values.brokerAccess }}
-# The broker's permissions, in the pool cluster and in central alike.
+# The broker's permissions, in the pool cluster and in central alike. It
+# creates the namespaces of the instances it copies into the pool cluster.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -8,6 +9,9 @@ metadata:
     {{- include "ectobase.labels" (list . "broker") | nindent 4 }}
 rules:
   {{- include "ectobase.controllerRules" . | nindent 2 }}
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["create"]
 {{- end }}
 {{- range .Values.brokers }}
 {{- $name := printf "%s-broker-%s" $.Release.Name .name }}
@@ -131,17 +135,6 @@ metadata:
   namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "ectobase.labels" (list $ "broker") | nindent 4 }}
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ $name }}-token
-  namespace: {{ $.Release.Namespace }}
-  labels:
-    {{- include "ectobase.labels" (list $ "broker") | nindent 4 }}
-  annotations:
-    kubernetes.io/service-account.name: {{ $name }}
-type: kubernetes.io/service-account-token
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

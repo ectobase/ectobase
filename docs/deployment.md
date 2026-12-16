@@ -66,18 +66,54 @@ brokers:
 
 The other cluster's release gives the broker its identity there:
 `brokerAccess: [pool-a]` creates the ServiceAccount
-`<release>-broker-pool-a`, its permissions and its token Secret
-`<release>-broker-pool-a-token`. Build the kubeconfig from it:
+`<release>-broker-pool-a` and its permissions, but no token: request one
+with the TokenRequest API (`kubectl create token`), which expires, and put
+it into the kubeconfig Secret next to a kubeconfig that reads it from a
+file. The Secret is mounted at `/etc/ectobase/central` (or
+`/etc/ectobase/pool` for `poolKubeconfigSecret`), and client-go re-reads a
+`tokenFile` every minute, so replacing the token in the Secret renews it
+without a restart:
 
 ```
-kubectl -n ectobase-system get secret ectobase-broker-pool-a-token -o jsonpath='{.data.ca\.crt}' | base64 -d > ca.crt
-token=$(kubectl -n ectobase-system get secret ectobase-broker-pool-a-token -o jsonpath='{.data.token}' | base64 -d)
-kubectl config --kubeconfig=kubeconfig set-cluster c --server=https://<apiserver>:6443 --certificate-authority=ca.crt --embed-certs
-kubectl config --kubeconfig=kubeconfig set-credentials b --token="$token"
-kubectl config --kubeconfig=kubeconfig set-context c --cluster=c --user=b
-kubectl config --kubeconfig=kubeconfig use-context c
-kubectl -n ectobase-system create secret generic central-kubeconfig --from-file=kubeconfig=kubeconfig   # in the broker's cluster
+# In the cluster the broker reaches (here: central).
+kubectl -n ectobase-system create token ectobase-broker-pool-a --duration=168h > token
+kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > ca.crt
+cat > kubeconfig <<EOK
+apiVersion: v1
+kind: Config
+clusters:
+  - name: central
+    cluster:
+      server: https://<central apiserver>:6443
+      certificate-authority: /etc/ectobase/central/ca.crt
+users:
+  - name: broker
+    user:
+      tokenFile: /etc/ectobase/central/token
+contexts:
+  - name: central
+    context: {cluster: central, user: broker}
+current-context: central
+EOK
+# In the broker's cluster.
+kubectl -n ectobase-system create secret generic central-kubeconfig \
+  --from-file=kubeconfig --from-file=token --from-file=ca.crt
 ```
+
+Renew the token before it expires (the cluster caps `--duration` with
+the kube-apiserver's `--service-account-max-token-expiration`): create a
+new one and replace the Secret's `token` (`kubectl create secret …
+--dry-run=client -o yaml | kubectl apply -f -`). A token created with
+`kubectl create token` cannot be revoked short of deleting the
+ServiceAccount (`helm upgrade` without that `brokerAccess` entry), so keep
+its duration short.
+
+Alternatives: a cluster whose apiserver trusts the other cluster's
+ServiceAccount issuer (structured authentication configuration, a JWT
+authenticator) lets the broker use a projected token of its own pod with
+that audience instead. A non-expiring legacy token Secret
+(`kubernetes.io/service-account-token`) works but is not made by the chart:
+anyone who can read it has the broker's permissions until it is deleted.
 
 ## The poollet
 
@@ -90,5 +126,9 @@ addresses in production (`$(HOST_IP)` is the node's IP).
 ## RBAC
 
 The controller manager, brokers and poollet get the three ectobase API
-groups, Leases, events, namespaces and `secrets` get. Narrower rules are a
+groups (all verbs), Leases, events (create, patch) and namespaces (get,
+list, watch); only the broker also creates namespaces (in the pool
+cluster, for the instances it copies there). None reads Secrets: the
+brokers' kubeconfigs and the certificates are mounted, not read through
+the API. Narrower rules per component on the ectobase groups are a
 follow-up.

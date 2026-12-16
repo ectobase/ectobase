@@ -57,23 +57,6 @@ metadata:
 ---
 # Source: ectobase/templates/broker.yaml
 apiVersion: v1
-kind: Secret
-metadata:
-  name: ectobase-broker-pool-b-token
-  namespace: ectobase-system
-  labels:
-    app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: broker
-    app.kubernetes.io/name: ectobase
-    app.kubernetes.io/version: "dev"
-    app.kubernetes.io/managed-by: Helm
-  annotations:
-    kubernetes.io/service-account.name: ectobase-broker-pool-b
-type: kubernetes.io/service-account-token
-
----
-# Source: ectobase/templates/broker.yaml
-apiVersion: v1
 kind: ConfigMap
 metadata:
   name: ectobase-broker-pool-a-in-cluster
@@ -134,7 +117,8 @@ rules:
 
 ---
 # Source: ectobase/templates/broker.yaml
-# The broker's permissions, in the pool cluster and in central alike.
+# The broker's permissions, in the pool cluster and in central alike. It
+# creates the namespaces of the instances it copies into the pool cluster.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -157,10 +141,10 @@ rules:
     verbs: ["create", "patch"]
   - apiGroups: [""]
     resources: ["namespaces"]
-    verbs: ["get", "list", "watch", "create"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get"]
+    resources: ["namespaces"]
+    verbs: ["create"]
 
 ---
 # Source: ectobase/templates/controller-manager.yaml
@@ -186,10 +170,7 @@ rules:
     verbs: ["create", "patch"]
   - apiGroups: [""]
     resources: ["namespaces"]
-    verbs: ["get", "list", "watch", "create"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get"]
+    verbs: ["get", "list", "watch"]
 
 ---
 # Source: ectobase/templates/apiserver.yaml

@@ -10,8 +10,8 @@ runtime
 {{- end -}}
 
 {{/* The rules of core's controllers (controller manager, brokers,
-poollet): the ectobase API groups, leases, events, namespaces, and the
-Secrets they read. */}}
+poollet): the ectobase API groups, leases, events and reading namespaces.
+No core binary reads Secrets. */}}
 {{- define "ectobase.controllerRules" -}}
 - apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "runtime.ectobase.dev"]
   resources: ["*"]
@@ -24,10 +24,7 @@ Secrets they read. */}}
   verbs: ["create", "patch"]
 - apiGroups: [""]
   resources: ["namespaces"]
-  verbs: ["get", "list", "watch", "create"]
-- apiGroups: [""]
-  resources: ["secrets"]
-  verbs: ["get"]
+  verbs: ["get", "list", "watch"]
 {{- end -}}
 
 {{/* A kubeconfig for the cluster the pod runs in, from its ServiceAccount. */}}
