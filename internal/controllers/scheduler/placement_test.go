@@ -214,8 +214,14 @@ func TestFeasibleNeedsANetworkProfile(t *testing.T) {
 	if len(candidates) != 1 || candidates[0].Pool != "dual" {
 		t.Fatalf("candidates %+v: only a pool one of whose profiles has both plugins", candidates)
 	}
-	if rejections != (Rejections{Network: 2}) || !strings.Contains(rejections.String(), "2 without a network profile that realizes every interface") {
+	if rejections != (Rejections{Network: 2, NetworkPool: "none", NetworkReason: "it reports no network profile"}) ||
+		!strings.Contains(rejections.String(), "2 without a network profile that realizes every interface") ||
+		!strings.HasSuffix(rejections.String(), "; pool none: it reports no network profile") {
 		t.Fatalf("rejections %+v: %s", rejections, rejections)
+	}
+	// Without "none", split is the first pool rejected, by name.
+	if _, rejections := Feasible(req, pools[:2], nil); !strings.HasSuffix(rejections.String(), "; pool split: interface eth1: plugin routed.test is not offered") {
+		t.Fatalf("the first rejected pool's first profile names its misfit: %s", rejections)
 	}
 	req.NICs = nil
 	if candidates, _ := Feasible(req, pools, nil); len(candidates) != 3 {

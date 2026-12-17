@@ -125,16 +125,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		reason := runtimev1alpha1.ReasonNoFit
 		if RejectedHosts(inst).Len() > 0 {
 			// Hosts that rejected it never take it at this epoch: the
-			// operator is told (see NoFitMessage), and central shows it.
+			// operator is told (see UnplacedMessage), and central shows it.
 			reason = runtimev1alpha1.ReasonRejected
 		}
-		// When no host realizes the NICs, the message names each host's
-		// failing NIC and why.
-		msg := NoFitMessage(inst, pool)
-		if len(misfits) > 0 {
-			msg = NetworkMisfitMessage(pool, misfits)
-		}
-		return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, msg)
+		return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, UnplacedMessage(inst, pool, misfits))
 	}
 	if err := r.bind(ctx, inst, host); err != nil {
 		return ctrl.Result{}, ignoreGone(err)

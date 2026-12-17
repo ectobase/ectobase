@@ -104,10 +104,14 @@ var _ = Describe("host scheduler", func() {
 		return inst
 	}
 
-	// newGrant creates inst's eth0 grant copy at epoch, in phase.
+	// newGrant creates inst's eth0 grant copy at epoch, in phase, owned by
+	// inst as the broker owns the copies it delivers (PluginUsage counts
+	// only those).
 	newGrant := func(inst *runtimev1alpha1.MachineInstance, epoch int64, phase runtimev1alpha1.GrantPhase) *runtimev1alpha1.NetworkAttachment {
 		na := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth0"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth0", OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID,
+			}}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
 				ClassName: "evpn", InstanceName: inst.Name, Interface: "eth0", Plugin: "evpn",
 				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: poolName()},
@@ -196,7 +200,7 @@ var _ = Describe("host scheduler", func() {
 			c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
-			g.Expect(c.Message).To(ContainSubstring("host " + other + ": interface eth0: plugin evpn is not offered"))
+			g.Expect(c.Message).To(ContainSubstring("interface eth0: plugin evpn is not offered (host " + other + ")"))
 		}).Should(Succeed())
 
 		By("a host that advertises the plugin takes it")
@@ -219,7 +223,7 @@ var _ = Describe("host scheduler", func() {
 			c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
-			g.Expect(c.Message).To(ContainSubstring("host " + h + ": interface eth0: plugin evpn takes 1 NIC(s), 1 are bound"))
+			g.Expect(c.Message).To(ContainSubstring("interface eth0: plugin evpn at capacity 1 has no room for the instance's 1 NIC(s) on it (host " + h + ")"))
 		}).Should(Succeed())
 		Consistently(hostOf).WithArguments("second").WithTimeout(2 * time.Second).Should(BeEmpty())
 	})
@@ -275,7 +279,7 @@ var _ = Describe("host scheduler", func() {
 			c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
-			g.Expect(c.Message).To(ContainSubstring("host " + routed + ": interface eth0: plugin evpn is not offered"))
+			g.Expect(c.Message).To(ContainSubstring("interface eth0: plugin evpn is not offered (host " + routed + ")"))
 			g.Expect(c.Message).NotTo(ContainSubstring(plain), "a host the target could never take is not named")
 		}).Should(Succeed())
 

@@ -6,6 +6,7 @@
 package scheduler
 
 import (
+	"errors"
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -84,11 +85,18 @@ type Candidate struct {
 // Rejections counts why pools were not feasible.
 type Rejections struct {
 	Lost, Selector, Topology, Network, Class, Full int
+	// NetworkPool is the first pool by name that no network profile fits,
+	// and NetworkReason why (see ProfileMisfit).
+	NetworkPool, NetworkReason string
 }
 
 func (r Rejections) String() string {
-	return fmt.Sprintf("no pool fits: %d lost, %d excluded by pool selector, %d outside grant topology, %d without a network profile that realizes every interface, %d do not offer class, %d without capacity",
+	msg := fmt.Sprintf("no pool fits: %d lost, %d excluded by pool selector, %d outside grant topology, %d without a network profile that realizes every interface, %d do not offer class, %d without capacity",
 		r.Lost, r.Selector, r.Topology, r.Network, r.Class, r.Full)
+	if r.NetworkPool != "" {
+		msg += fmt.Sprintf("; pool %s: %s", r.NetworkPool, r.NetworkReason)
+	}
+	return msg
 }
 
 // Feasible returns the pools that can take req. placed maps a pool name to
@@ -114,8 +122,11 @@ func Feasible(req Request, pools []computev1alpha1.MachinePool, placed map[strin
 			rejections.Topology++
 			continue
 		}
-		if !ProfileFits(pool, req.NICs) {
+		if err := ProfileMisfit(pool, req.NICs); err != nil {
 			rejections.Network++
+			if rejections.NetworkPool == "" || pool.Name < rejections.NetworkPool {
+				rejections.NetworkPool, rejections.NetworkReason = pool.Name, err.Error()
+			}
 			continue
 		}
 		available, ok := Available(pool, req.Class, placed[pool.Name])
@@ -135,19 +146,34 @@ func Feasible(req Request, pools []computev1alpha1.MachinePool, placed map[strin
 // NIC (network-plugins spec §4.3: rules 1–3 of §4.2; capacity is the host
 // scheduler's). An instance without NICs fits any pool.
 func ProfileFits(pool *computev1alpha1.MachinePool, nics []netclass.NIC) bool {
+	return ProfileMisfit(pool, nics) == nil
+}
+
+// ProfileMisfit is nil when ProfileFits, else why not: the pool reports no
+// profile, or the first NIC its first profile does not realize (a
+// *netclass.Misfit).
+func ProfileMisfit(pool *computev1alpha1.MachinePool, nics []netclass.NIC) error {
 	if len(nics) == 0 {
-		return true
+		return nil
 	}
+	if len(pool.Status.NetworkProfiles) == 0 {
+		return errors.New("it reports no network profile")
+	}
+	var first error
 	for _, prof := range pool.Status.NetworkProfiles {
 		plugins := make([]netclass.Plugin, 0, len(prof.Plugins))
 		for _, p := range prof.Plugins {
 			plugins = append(plugins, netclass.FromProfile(p))
 		}
-		if netclass.FitAll(nics, plugins) == nil {
-			return true
+		err := netclass.FitAll(nics, plugins)
+		if err == nil {
+			return nil
+		}
+		if first == nil {
+			first = err
 		}
 	}
-	return false
+	return first
 }
 
 // withinTopology reports whether the pool labels satisfy every grant: each

@@ -117,10 +117,10 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// The report replaces the whole list, so a class nothing names any more
 	// is dropped; the profiles are replaced the same way. The update carries
 	// the pool's UID and resourceVersion, so it fails rather than overwrite
-	// a pool that was replaced or changed since it was read. The status it sends is the one it read, so the
-	// lifecycle controller's Lost condition, the only other part of
-	// MachinePool status, is never overwritten: a change to it since the
-	// read is a conflict.
+	// a pool that was replaced or changed since it was read. The status it
+	// sends is the one it read, so the lifecycle controller's Lost
+	// condition, the only other part of MachinePool status, is never
+	// overwritten: a change to it since the read is a conflict.
 	mp.Status.Classes = make([]computev1alpha1.MachinePoolClassStatus, 0, len(report))
 	for _, c := range report {
 		mp.Status.Classes = append(mp.Status.Classes, computev1alpha1.MachinePoolClassStatus{

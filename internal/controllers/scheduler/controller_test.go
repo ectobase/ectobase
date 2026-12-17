@@ -186,6 +186,7 @@ var _ = Describe("scheduler", func() {
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonUnschedulable))
 			g.Expect(c.Message).To(ContainSubstring("1 without a network profile that realizes every interface"))
+			g.Expect(c.Message).To(ContainSubstring("; pool " + poolName("routed") + ": interface eth0: plugin evpn is not offered"))
 		}).Should(Succeed())
 
 		By("a pool with less room whose profile has the class's plugin")

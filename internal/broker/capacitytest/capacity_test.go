@@ -134,25 +134,47 @@ var _ = Describe("capacity reporter", func() {
 
 	It("reports the live hosts' network profiles, deduplicated, without capacity", func() {
 		h := newHost("2", "2Gi")
-		advertise := func(plugins ...*runtimeac.NetworkPluginApplyConfiguration) {
-			status := runtimeac.HostStatus().WithNetworkPlugins(plugins...)
-			Expect(pool.Status().Apply(ctx, runtimeac.Host(h).WithStatus(status), client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		other := &runtimev1alpha1.Host{
+			ObjectMeta: metav1.ObjectMeta{Name: ns.Name + "-h2", Labels: map[string]string{runtimev1alpha1.LabelPool: reportedPool}},
+			Spec:       runtimev1alpha1.HostSpec{Resources: resources("2", "2Gi")},
 		}
-		profiles := func(g Gomega) []computev1alpha1.MachinePoolNetworkProfile {
+		Expect(pool.Create(ctx, other)).To(Succeed())
+		DeferCleanup(pool.Delete, ctx, other)
+		advertise := func(host string, plugins ...*runtimeac.NetworkPluginApplyConfiguration) {
+			status := runtimeac.HostStatus().WithNetworkPlugins(plugins...)
+			Expect(pool.Status().Apply(ctx, runtimeac.Host(host).WithStatus(status), client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		}
+		poolStatus := func(g Gomega) *computev1alpha1.MachinePool {
 			mp := &computev1alpha1.MachinePool{}
 			g.Expect(central.Get(ctx, client.ObjectKey{Name: reportedPool}, mp)).To(Succeed())
-			return mp.Status.NetworkProfiles
+			return mp
 		}
-		advertise(runtimeac.NetworkPlugin().WithName("evpn.test").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithCapacity(4))
+		profiles := func(g Gomega) []computev1alpha1.MachinePoolNetworkProfile {
+			return poolStatus(g).Status.NetworkProfiles
+		}
+		evpn := func(capacity int64) *runtimeac.NetworkPluginApplyConfiguration {
+			return runtimeac.NetworkPlugin().WithName("evpn.test").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithCapacity(capacity)
+		}
+		advertise(h, evpn(4))
+		advertise(other.Name, evpn(8)) // the same plugin set: capacity is left out
 		renew(h)
+		renew(other.Name)
+		want := []computev1alpha1.MachinePoolNetworkProfile{{Plugins: []computev1alpha1.MachinePoolNetworkPlugin{
+			{Name: "evpn.test", DeviceKinds: []computev1alpha1.DeviceKind{"TAP"}},
+		}}}
 		Eventually(func(g Gomega) {
-			g.Expect(profiles(g)).To(Equal([]computev1alpha1.MachinePoolNetworkProfile{{Plugins: []computev1alpha1.MachinePoolNetworkPlugin{
-				{Name: "evpn.test", DeviceKinds: []computev1alpha1.DeviceKind{"TAP"}},
-			}}}))
+			g.Expect(profiles(g)).To(Equal(want), "two hosts with the same plugins make one profile")
+			g.Expect(poolStatus(g).Status.Classes).To(ContainElement(report("small", 4, 0)), "both hosts are counted")
 		}).Should(Succeed())
 
-		By("the host dropping its plugins")
-		advertise()
+		By("writing nothing more while the report does not change")
+		rv := poolStatus(Default).ResourceVersion
+		advertise(h, evpn(2)) // a capacity change alone changes no profile
+		Consistently(func(g Gomega) string { return poolStatus(g).ResourceVersion }).WithTimeout(2 * time.Second).Should(Equal(rv))
+
+		By("the hosts dropping their plugins")
+		advertise(h)
+		advertise(other.Name)
 		Eventually(func(g Gomega) { g.Expect(profiles(g)).To(BeEmpty()) }).Should(Succeed())
 	})
 

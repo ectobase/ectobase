@@ -208,6 +208,34 @@ its source after the transfer: about half of it on average. Each poll is
 one pass of the idempotent create sequence (`Attach`, `Stage`,
 `CreateMachine`), only for the machines that migrate.
 
+### Network plugins and placement
+
+The poollet advertises the network plugins of its
+`--network-plugin-endpoint` sockets on its Host
+(`status.networkPlugins`), and the broker reports each pool's distinct
+plugin sets as `MachinePool.status.networkProfiles`. Central places an
+instance only on a pool with a profile that realizes every interface, and
+the host scheduler binds it only to a host whose plugins realize every
+interface within their capacity (`eri.ectobase.dev/capacity`). Known
+limitations:
+
+- Plugin capacity can be double-booked for a short time after the host
+  scheduler's leader changes, the same as CPU and memory: the new leader
+  does not know the bindings the old one assumed but its cache does not
+  show yet.
+- Central has no per-plugin capacity signal. A pool whose profiles fit can
+  still have no host with room for the plugin, and the instance then
+  waits there with `HostScheduled=False/NoFit`.
+- Keep plugin attributes shared across a pool's hosts. An attribute that
+  is unique per host (a host name, a serial) makes every host a profile of
+  its own: the profiles no longer deduplicate and
+  `MachinePool.status.networkProfiles` grows with the pool.
+- An interface added to an instance that is already placed and bound is
+  not checked against its host's plugins in the current epoch. Placement
+  is sticky and the poollet does not hot-plug NICs, so the machine gets the
+  interface at its next epoch, whose placement checks every interface.
+  Hot-plug of interfaces, like that of volumes, is a follow-up.
+
 ## RBAC
 
 The controller manager, brokers and poollet get the three ectobase API

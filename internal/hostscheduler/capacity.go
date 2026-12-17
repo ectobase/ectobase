@@ -369,11 +369,21 @@ func NoFitMessage(inst *runtimev1alpha1.MachineInstance, pool string) string {
 	if ref := inst.Spec.TargetHostRef; ref != nil && inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
 		msg += fmt.Sprintf(" on host %s, which the migration asks for", ref.Name)
 	}
-	if rejected := RejectedHosts(inst); rejected.Len() > 0 {
-		msg += fmt.Sprintf("; hosts %s rejected it for want of room, and never take it at epoch %d: add capacity to pool %s, or annotate the Machine %s=%d to move it to a new epoch",
-			strings.Join(sets.List(rejected), ", "), inst.Spec.Epoch, pool, computev1alpha1.AnnotationRecover, inst.Spec.Epoch)
+	if hint := RejectedHint(inst, pool); hint != "" {
+		msg += "; " + hint
 	}
 	return msg
+}
+
+// RejectedHint names the hosts that rejected inst (RejectedHosts) and how to
+// move it on, or is empty when none did.
+func RejectedHint(inst *runtimev1alpha1.MachineInstance, pool string) string {
+	rejected := RejectedHosts(inst)
+	if rejected.Len() == 0 {
+		return ""
+	}
+	return fmt.Sprintf("hosts %s rejected it for want of room, and never take it at epoch %d: add capacity to pool %s, or annotate the Machine %s=%d to move it to a new epoch",
+		strings.Join(sets.List(rejected), ", "), inst.Spec.Epoch, pool, computev1alpha1.AnnotationRecover, inst.Spec.Epoch)
 }
 
 // Rejected reports whether inst's poollet rejected it for want of room on
