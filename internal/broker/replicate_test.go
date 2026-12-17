@@ -273,3 +273,21 @@ func TestNetworkBindingStatus(t *testing.T) {
 		t.Errorf("NetworkBindingStatus of a new node = %v, want it reflected", obj)
 	}
 }
+
+func TestNetworkAttachmentReplicaKeepsThePins(t *testing.T) {
+	na := &runtimev1alpha1.NetworkAttachment{
+		ObjectMeta: metav1.ObjectMeta{Name: "web.e1.eth0", Namespace: "t", UID: "c-uid"},
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e1", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			Plugin: "evpn.ectobase.dev", LiveMigration: true, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP},
+			Selectors: []runtimev1alpha1.NetworkPluginSelector{{CEL: &runtimev1alpha1.CELSelector{Expression: "plugin.name != ''"}}}},
+	}
+	obj, _, err := NetworkAttachmentReplica(na, "i-uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := obj.Spec
+	if *s.Plugin != "evpn.ectobase.dev" || !*s.LiveMigration || len(s.DeviceKinds) != 1 || s.DeviceKinds[0] != runtimev1alpha1.DeviceKindTAP ||
+		len(s.Selectors) != 1 || *s.Selectors[0].CEL.Expression != "plugin.name != ''" {
+		t.Fatalf("the pool copy loses what the grant pinned: %+v", s)
+	}
+}
