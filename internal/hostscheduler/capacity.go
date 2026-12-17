@@ -196,9 +196,9 @@ func NextQuarantineEnd(hosts []runtimev1alpha1.Host, now time.Time, quarantine t
 
 // Bindable reports whether inst may be bound to a host. It must be unbound,
 // Active or a migration target, and not terminating, and every grant it
-// names must have a Ready copy: a network grant at the instance's epoch, a
-// volume grant for this instance (see volumeReadyFor). nets and vols hold the
-// grant copies by name.
+// names must have a Ready copy: a network grant at the instance's epoch and
+// owned by the instance (see grantOf), a volume grant for this instance (see
+// volumeReadyFor). nets and vols hold the grant copies by name.
 func Bindable(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) bool {
 	if inst.Spec.HostRef != nil || !inst.DeletionTimestamp.IsZero() ||
 		(inst.Spec.Role != runtimev1alpha1.RoleActive && inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget) {
@@ -206,7 +206,7 @@ func Bindable(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1a
 	}
 	for _, iface := range inst.Spec.Interfaces {
 		na, ok := nets[iface.AttachmentName]
-		if !ok || !readyAt(na.Status.Phase, na.Spec.Epoch, inst.Spec.Epoch) {
+		if !ok || !grantOf(na, inst) || !readyAt(na.Status.Phase, na.Spec.Epoch, inst.Spec.Epoch) {
 			return false
 		}
 	}

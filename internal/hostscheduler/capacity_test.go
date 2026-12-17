@@ -212,10 +212,17 @@ func TestBindable(t *testing.T) {
 		}
 		return &i
 	}
-	na := func(phase runtimev1alpha1.GrantPhase, epoch int64) map[string]*runtimev1alpha1.NetworkAttachment {
+	// na is the eth0 network grant copy, owned by the instance copy uid-web,
+	// or by owner when one is given.
+	na := func(phase runtimev1alpha1.GrantPhase, epoch int64, owner ...apitypes.UID) map[string]*runtimev1alpha1.NetworkAttachment {
+		uid := apitypes.UID("uid-web")
+		if len(owner) > 0 {
+			uid = owner[0]
+		}
 		return map[string]*runtimev1alpha1.NetworkAttachment{"web.eth0": {
-			Spec:   runtimev1alpha1.NetworkAttachmentSpec{Epoch: epoch},
-			Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: phase},
+			ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: uid}}},
+			Spec:       runtimev1alpha1.NetworkAttachmentSpec{Epoch: epoch},
+			Status:     runtimev1alpha1.NetworkAttachmentStatus{Phase: phase},
 		}}
 	}
 	// va is the root volume grant copy, Ready or not, for the named instance,
@@ -255,6 +262,9 @@ func TestBindable(t *testing.T) {
 		{"a grant copy missing", nil, nil, va(ready, "web"), false},
 		{"a grant not Ready", nil, na(runtimev1alpha1.GrantPhaseConstrained, 1), va(ready, "web"), false},
 		{"a network grant of another epoch", nil, na(ready, 2), va(ready, "web"), false},
+		// A lingering same-name copy of an earlier incarnation of the Machine,
+		// Ready at the same epoch.
+		{"a network grant of an earlier incarnation of the Machine", nil, na(ready, 1, "uid-web-earlier"), va(ready, "web"), false},
 		{"a volume grant of another instance", nil, na(ready, 1), va(ready, "web-old"), false},
 		{"a volume grant not Ready", nil, na(ready, 1), va(runtimev1alpha1.GrantPhaseConstrained, "web"), false},
 		{"a volume grant of an earlier incarnation of the Machine", nil, na(ready, 1), va(ready, "web", ofEarlierInstance), false},

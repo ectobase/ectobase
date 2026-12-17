@@ -17,11 +17,13 @@ import (
 
 // NICs are what inst's interfaces ask of a host (netclass.FromGrant), from
 // its grant copies nets by name, in the instance's order. An interface
-// without a copy is left out: Bindable holds such an instance back.
+// without a copy, or whose copy another incarnation of a Machine re-created
+// under its name owns (see grantOf), is left out: Bindable holds such an
+// instance back.
 func NICs(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment) []netclass.NIC {
 	var nics []netclass.NIC
 	for _, iface := range inst.Spec.Interfaces {
-		if na, ok := nets[iface.AttachmentName]; ok {
+		if na, ok := nets[iface.AttachmentName]; ok && grantOf(na, inst) {
 			nics = append(nics, netclass.FromGrant(na))
 		}
 	}

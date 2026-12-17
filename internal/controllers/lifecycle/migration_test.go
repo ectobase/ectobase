@@ -158,7 +158,7 @@ func TestModeAllowed(t *testing.T) {
 func TestLiveRefusal(t *testing.T) {
 	net := func(class, provider bool) []runtimev1alpha1.NetworkAttachment {
 		return []runtimev1alpha1.NetworkAttachment{{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.eth0"},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{LiveMigration: class}, Status: runtimev1alpha1.NetworkAttachmentStatus{LiveMigration: provider}}}
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn-pinned", LiveMigration: class}, Status: runtimev1alpha1.NetworkAttachmentStatus{LiveMigration: provider}}}
 	}
 	vol := func(live bool) []runtimev1alpha1.VolumeAttachment {
 		return []runtimev1alpha1.VolumeAttachment{{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.data"}, Status: runtimev1alpha1.VolumeAttachmentStatus{LiveMigration: live}}}
@@ -184,7 +184,7 @@ func TestLiveRefusal(t *testing.T) {
 		{name: "possible", inst: sourceInstance(nil), nets: net(true, true), vols: vol(true)},
 		{name: "the class", inst: sourceInstance([]runtimev1alpha1.MigrationMode{runtimev1alpha1.MigrationModeOffline}), nets: net(true, true), want: "class small"},
 		{name: "a network grant", inst: sourceInstance(nil), nets: net(true, false), vols: vol(true), want: "web.e2.eth0 cannot be held from two hosts"},
-		{name: "a network grant's class", inst: sourceInstance(nil), nets: net(false, true), vols: vol(true), want: "network attachment web.e2.eth0: its class does not allow live migration"},
+		{name: "a network grant's class", inst: sourceInstance(nil), nets: net(false, true), vols: vol(true), want: "network attachment web.e2.eth0 is of network class evpn-pinned, which does not allow live migration"},
 		{name: "a volume grant", inst: sourceInstance(nil), nets: net(true, true), vols: vol(false), want: "web.e2.data"},
 		{name: "the host's capability", inst: noCapability, want: "host host-1 does not support live migration"},
 		{name: "the host's group", inst: noGroup, want: "host host-1 reports no migration group"},

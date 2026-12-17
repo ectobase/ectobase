@@ -10,6 +10,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/networkpoollet"
 )
 
@@ -36,6 +37,7 @@ func parseFlags(args []string) (*config, error) {
 	// On by default: one networkpoollet is active per plugin.
 	fs.BoolVar(&leaderElect, "leader-elect", true, "Enable leader election in central, so one networkpoollet per plugin is active.")
 	fs.StringVar(&c.options.LeaderElectionNamespace, "leader-election-namespace", networkpoollet.DefaultLeaderElectionNamespace, "Namespace of the leader-election Lease in central.")
+	fs.StringVar(&c.options.ProviderLeaseNamespace, "provider-lease-namespace", runtimev1alpha1.DefaultProviderLeaseNamespace, "Central namespace of the provider Lease this networkpoollet renews while it leads; must equal the controller manager's --pool-lease-namespace.")
 	fs.StringVar(&c.options.MetricsBindAddress, "metrics-bind-address", "0", "Address the metrics endpoint binds to; 0 disables it.")
 	c.zap.BindFlags(fs)
 	if err := fs.Parse(args); err != nil {
@@ -43,6 +45,9 @@ func parseFlags(args []string) (*config, error) {
 	}
 	if c.options.Plugin == "" {
 		return nil, errors.New("--plugin is required")
+	}
+	if c.options.ProviderLeaseNamespace == "" {
+		return nil, errors.New("--provider-lease-namespace must not be empty")
 	}
 	c.options.DisableLeaderElection = !leaderElect
 	return c, nil

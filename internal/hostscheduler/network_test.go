@@ -146,6 +146,11 @@ func TestPluginUsageAndNICs(t *testing.T) {
 	if got := NICs(&a, byName); len(got) != 1 || got[0].Interface != "eth0" || got[0].Plugin != "evpn.test" {
 		t.Fatalf("NICs %+v: an interface without a copy is left out", got)
 	}
+	d := inst("d", "", "eth0")
+	lingering := map[string]*runtimev1alpha1.NetworkAttachment{"d.eth0": nets[types.NamespacedName{Namespace: "t", Name: "d.eth0"}]}
+	if got := NICs(&d, lingering); len(got) != 0 {
+		t.Fatalf("NICs %+v: a copy another incarnation owns is left out", got)
+	}
 }
 
 func TestUnplacedMessage(t *testing.T) {

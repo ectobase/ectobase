@@ -92,9 +92,10 @@ type Options struct {
 	// ProviderLeaseNamespace holds the provider Lease
 	// (runtimev1alpha1.ProviderLeaseName of the plugin served), renewed while
 	// this networkpoollet leads: central reports grants of a plugin without a
-	// live one NoProvider. Default
-	// runtimev1alpha1.DefaultProviderLeaseNamespace. RBAC: get, create, patch
-	// of Leases there.
+	// live one NoProvider. It must equal central's --pool-lease-namespace,
+	// where the controller manager looks for the Lease. Default
+	// runtimev1alpha1.DefaultProviderLeaseNamespace. RBAC: get, create,
+	// update, patch of Leases there.
 	ProviderLeaseNamespace string
 	// MetricsBindAddress is where the networkpoollet serves metrics; "0" or
 	// empty disables them.

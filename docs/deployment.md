@@ -219,10 +219,15 @@ the host scheduler binds it only to a host whose plugins realize every
 interface within their capacity (`eri.ectobase.dev/capacity`).
 
 Every networkpoollet, while it leads, renews a Lease
-`network-plugin.<plugin>` in central's `--pool-lease-namespace`
-(`ectobase-system`); it needs get, create and patch of Leases there. A
-grant still Pending whose plugin has no live Lease gets
-`ProviderAvailable=False/NoProvider`, and its Machine
+`network-plugin.<plugin>`, held by its pod (`POD_NAME`, else the
+hostname), in its `--provider-lease-namespace`
+(`Options.ProviderLeaseNamespace`, default `ectobase-system`). That
+namespace must equal the controller manager's `--pool-lease-namespace`,
+where central looks for the Lease; a mismatch marks every Pending grant
+of the plugin NoProvider. In that namespace the network provider needs a
+Role granting `get`, `create`, `update` and `patch` on
+`coordination.k8s.io` `leases`. A grant still Pending whose plugin has no
+live Lease gets `ProviderAvailable=False/NoProvider`, and its Machine
 `NetworkReady=False/NoProvider`.
 
 Known limitations:

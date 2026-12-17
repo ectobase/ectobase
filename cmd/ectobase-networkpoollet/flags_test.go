@@ -34,19 +34,26 @@ func TestParseFlags(t *testing.T) {
 	if o.DisableLeaderElection || o.LeaderElectionNamespace != networkpoollet.DefaultLeaderElectionNamespace {
 		t.Errorf("leader election disabled %v, namespace %q; want on by default", o.DisableLeaderElection, o.LeaderElectionNamespace)
 	}
+	if o.ProviderLeaseNamespace != runtimev1alpha1.DefaultProviderLeaseNamespace {
+		t.Errorf("provider Lease namespace %q, want the default", o.ProviderLeaseNamespace)
+	}
 
-	c, err = parseFlags([]string{"--plugin=evpn.ectobase.dev", "--leader-elect=false"})
+	c, err = parseFlags([]string{"--plugin=evpn.ectobase.dev", "--leader-elect=false", "--provider-lease-namespace=leases"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !c.options.DisableLeaderElection {
 		t.Error("--leader-elect=false left leader election on")
 	}
+	if c.options.ProviderLeaseNamespace != "leases" {
+		t.Errorf("--provider-lease-namespace=leases gave %q", c.options.ProviderLeaseNamespace)
+	}
 }
 
 func TestParseFlagsRejects(t *testing.T) {
 	for name, args := range map[string][]string{
-		"unknown flag": {"--plugin=evpn.ectobase.dev", "--bogus"},
+		"unknown flag":                {"--plugin=evpn.ectobase.dev", "--bogus"},
+		"no provider Lease namespace": {"--plugin=evpn.ectobase.dev", "--provider-lease-namespace="},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := parseFlags(args); err == nil || strings.TrimSpace(err.Error()) == "" {

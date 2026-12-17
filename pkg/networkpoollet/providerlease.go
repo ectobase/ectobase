@@ -5,6 +5,7 @@ package networkpoollet
 
 import (
 	"context"
+	"os"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,6 +27,8 @@ const ProviderLeaseDuration = 40 * time.Second
 type providerLease struct {
 	client            client.Client
 	plugin, namespace string
+	// holder is the Lease's holderIdentity, this replica (see holderIdentity).
+	holder string
 }
 
 func (l *providerLease) Start(ctx context.Context) error {
@@ -34,7 +37,7 @@ func (l *providerLease) Start(ctx context.Context) error {
 	for {
 		lease := coordinationv1ac.Lease(runtimev1alpha1.ProviderLeaseName(l.plugin), l.namespace).
 			WithSpec(coordinationv1ac.LeaseSpec().
-				WithHolderIdentity(l.plugin).
+				WithHolderIdentity(l.holder).
 				WithLeaseDurationSeconds(int32(ProviderLeaseDuration / time.Second)).
 				WithRenewTime(metav1.NewMicroTime(time.Now())))
 		if err := l.client.Apply(ctx, lease, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
@@ -50,3 +53,17 @@ func (l *providerLease) Start(ctx context.Context) error {
 
 // NeedLeaderElection is true: only the leading networkpoollet serves.
 func (l *providerLease) NeedLeaderElection() bool { return true }
+
+// holderIdentity names this replica as the provider Lease's holder: its pod
+// (POD_NAME, from the downward API) when set, else its hostname, which is
+// the pod's name too unless the pod sets another. The plugin is named by the
+// Lease itself.
+func holderIdentity() string {
+	if pod := os.Getenv("POD_NAME"); pod != "" {
+		return pod
+	}
+	if host, err := os.Hostname(); err == nil {
+		return host
+	}
+	return "unknown"
+}

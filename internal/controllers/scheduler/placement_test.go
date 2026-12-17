@@ -4,6 +4,7 @@
 package scheduler
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -220,7 +221,7 @@ func TestFeasibleNeedsANetworkProfile(t *testing.T) {
 		t.Fatalf("rejections %+v: %s", rejections, rejections)
 	}
 	// Without "none", split is the first pool rejected, by name.
-	if _, rejections := Feasible(req, pools[:2], nil); !strings.HasSuffix(rejections.String(), "; pool split: interface eth1: plugin routed.test is not offered") {
+	if _, rejections := Feasible(req, pools[:2], nil); !strings.HasSuffix(rejections.String(), "; pool split: interface eth1: plugin routed.test is not offered (first of 2 profiles)") {
 		t.Fatalf("the first rejected pool's first profile names its misfit: %s", rejections)
 	}
 	req.NICs = nil
@@ -259,5 +260,18 @@ func TestProfileFits(t *testing.T) {
 	if ProfileFits(&p, []netclass.NIC{{Interface: "eth0", Plugin: "evpn.test", Selectors: []string{selector}},
 		{Interface: "eth1", Plugin: "evpn.test", Selectors: []string{`plugin.attributes["evpn.test/fabric"].string == "blue"`}}}) {
 		t.Error("two NICs that each fit a different profile: no single profile realizes both")
+	}
+
+	// The misfit names the first profile's reason and says how many failed.
+	red := []netclass.NIC{{Interface: "eth0", Plugin: "evpn.test", Selectors: []string{`plugin.attributes["evpn.test/fabric"].string == "red"`}}}
+	err := ProfileMisfit(&p, red)
+	var misfit *netclass.Misfit
+	if err == nil || !errors.As(err, &misfit) || !strings.HasPrefix(err.Error(), "interface eth0: ") || !strings.HasSuffix(err.Error(), " (first of 2 profiles)") {
+		t.Errorf("several profiles failing: %v", err)
+	}
+	one := pool("one", nil, small(4, 0))
+	one.Status.NetworkProfiles = p.Status.NetworkProfiles[:1]
+	if err := ProfileMisfit(&one, red); err == nil || strings.Contains(err.Error(), "first of") {
+		t.Errorf("a single profile failing: %v", err)
 	}
 }

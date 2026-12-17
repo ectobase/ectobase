@@ -30,14 +30,14 @@ const ProviderFieldManager = "ectobase-provider-watch"
 // NoProvider returns the ProviderAvailable condition a network grant gets
 // (network-plugins spec §4.3): False/NoProvider while it is Pending (no
 // provider set its phase) and served is false (no live provider Lease
-// names its plugin), and nil otherwise, which removes it.
-func NoProvider(na *runtimev1alpha1.NetworkAttachment, served bool) *metav1.Condition {
+// in namespace names its plugin), and nil otherwise, which removes it.
+func NoProvider(na *runtimev1alpha1.NetworkAttachment, served bool, namespace string) *metav1.Condition {
 	if na.Status.Phase != "" || served {
 		return nil
 	}
 	msg := "the grant names no network plugin"
 	if na.Spec.Plugin != "" {
-		msg = fmt.Sprintf("no networkpoollet serves plugin %q: no live Lease %s", na.Spec.Plugin, runtimev1alpha1.ProviderLeaseName(na.Spec.Plugin))
+		msg = fmt.Sprintf("no networkpoollet serves plugin %q: no live Lease %s/%s", na.Spec.Plugin, namespace, runtimev1alpha1.ProviderLeaseName(na.Spec.Plugin))
 	}
 	return &metav1.Condition{Type: runtimev1alpha1.ConditionProviderAvailable, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoProvider, Message: msg}
 }
@@ -81,7 +81,7 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			}
 		}
 	}
-	want := NoProvider(na, served)
+	want := NoProvider(na, served, r.namespace())
 	have := meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionProviderAvailable)
 	switch {
 	case want == nil && have == nil:
@@ -116,27 +116,44 @@ func (r *ProviderReconciler) now() time.Time {
 	return time.Now()
 }
 
-// SetupWithManager watches the network grants, and the provider Leases,
-// each of which wakes the grants of its plugin.
+// SetupWithManager watches the network grants, and the provider Leases.
+// Every event of a Lease, a renewal every 10s included, wakes the grants of
+// its plugin it can change (see grantsOfLease). A renewal is not filtered
+// out: a predicate passing only revivals would advance the Observer from
+// the event handler, for little gain, as the grants woken are few. A Lease
+// that stops renewing sends no event: a served Pending grant is looked at
+// again when its Lease would lapse (RequeueAfter).
 func (r *ProviderReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	byLease := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		plugin, ok := strings.CutPrefix(obj.GetName(), runtimev1alpha1.ProviderLeaseName(""))
-		if obj.GetNamespace() != r.namespace() || !ok {
-			return nil
-		}
-		grants := &runtimev1alpha1.NetworkAttachmentList{}
-		if err := r.List(ctx, grants, client.MatchingLabels{runtimev1alpha1.LabelProvider: plugin}); err != nil {
-			return nil
-		}
-		var reqs []reconcile.Request
-		for i := range grants.Items {
-			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&grants.Items[i])})
-		}
-		return reqs
-	})
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("network-provider-watch").
 		For(&runtimev1alpha1.NetworkAttachment{}).
-		Watches(&coordinationv1.Lease{}, byLease).
+		Watches(&coordinationv1.Lease{}, handler.EnqueueRequestsFromMapFunc(r.grantsOfLease)).
 		Complete(r)
+}
+
+// grantsOfLease returns the network grants of the plugin of a provider
+// Lease that its liveness can change: those still Pending, and those that
+// carry ProviderAvailable, which a provider moved on since and whose mark
+// must go. A grant a provider moved on without the mark has nothing to
+// change, so a renewal does not wake every grant of the plugin. The List is
+// by label, from the cache.
+func (r *ProviderReconciler) grantsOfLease(ctx context.Context, obj client.Object) []reconcile.Request {
+	plugin, ok := strings.CutPrefix(obj.GetName(), runtimev1alpha1.ProviderLeaseName(""))
+	if obj.GetNamespace() != r.namespace() || !ok {
+		return nil
+	}
+	grants := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.List(ctx, grants, client.MatchingLabels{runtimev1alpha1.LabelProvider: plugin}); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "listing the network grants of a provider Lease", "lease", client.ObjectKeyFromObject(obj), "plugin", plugin)
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range grants.Items {
+		na := &grants.Items[i]
+		if na.Status.Phase != "" && meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionProviderAvailable) == nil {
+			continue
+		}
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(na)})
+	}
+	return reqs
 }

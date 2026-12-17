@@ -4,6 +4,8 @@
 package networkpoollet_test
 
 import (
+	"os"
+
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -17,7 +19,12 @@ import (
 )
 
 var _ = Describe("provider Lease", func() {
-	It("is renewed for the plugin served, in the provider Lease namespace", func() {
+	It("is renewed for the plugin served, in the provider Lease namespace, by this replica", func() {
+		holder, err := os.Hostname()
+		Expect(err).NotTo(HaveOccurred())
+		if pod := os.Getenv("POD_NAME"); pod != "" {
+			holder = pod
+		}
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "provider-leases-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
 		DeferCleanup(central.Delete, ctx, ns)
@@ -27,7 +34,7 @@ var _ = Describe("provider Lease", func() {
 		Eventually(func(g Gomega) {
 			lease := &coordinationv1.Lease{}
 			g.Expect(central.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: runtimev1alpha1.ProviderLeaseName(b.plugin)}, lease)).To(Succeed())
-			g.Expect(lease.Spec.HolderIdentity).To(HaveValue(Equal(b.plugin)))
+			g.Expect(lease.Spec.HolderIdentity).To(HaveValue(Equal(holder)))
 			g.Expect(lease.Spec.LeaseDurationSeconds).To(HaveValue(BeEquivalentTo(networkpoollet.ProviderLeaseDuration.Seconds())))
 			g.Expect(lease.Spec.RenewTime).NotTo(BeNil())
 		}).Should(Succeed())

@@ -150,8 +150,8 @@ func ProfileFits(pool *computev1alpha1.MachinePool, nics []netclass.NIC) bool {
 }
 
 // ProfileMisfit is nil when ProfileFits, else why not: the pool reports no
-// profile, or the first NIC its first profile does not realize (a
-// *netclass.Misfit).
+// profile, or the first NIC its first profile does not realize (wrapping a
+// *netclass.Misfit), followed by "(first of N profiles)" when it has N > 1.
 func ProfileMisfit(pool *computev1alpha1.MachinePool, nics []netclass.NIC) error {
 	if len(nics) == 0 {
 		return nil
@@ -172,6 +172,9 @@ func ProfileMisfit(pool *computev1alpha1.MachinePool, nics []netclass.NIC) error
 		if first == nil {
 			first = err
 		}
+	}
+	if n := len(pool.Status.NetworkProfiles); n > 1 {
+		return fmt.Errorf("%w (first of %d profiles)", first, n)
 	}
 	return first
 }

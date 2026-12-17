@@ -25,7 +25,7 @@ import (
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-networkpoollet --plugin=PLUGIN [--network-runtime-endpoint=unix:///...] [--leader-elect=false]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-networkpoollet --plugin=PLUGIN [--network-runtime-endpoint=unix:///...] [--leader-elect=false] [--provider-lease-namespace=NS]")
 		os.Exit(0)
 	}
 	if err != nil {

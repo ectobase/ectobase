@@ -140,7 +140,7 @@ func LiveRefusal(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstan
 	}
 	for i := range nets {
 		if !nets[i].Spec.LiveMigration {
-			return fmt.Sprintf("network attachment %s: its class does not allow live migration", nets[i].Name)
+			return fmt.Sprintf("network attachment %s is of network class %s, which does not allow live migration", nets[i].Name, nets[i].Spec.ClassName)
 		}
 		if !nets[i].Status.LiveMigration {
 			return fmt.Sprintf("network attachment %s cannot be held from two hosts", nets[i].Name)

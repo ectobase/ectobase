@@ -30,10 +30,11 @@
 // subresource (its finalizer, and its status but the binding); patch the
 // Fences' status subresource (its own enforcer entry only, under
 // ectobase-fence-enforcer/<plugin>); create and update Leases in the
-// leader-election namespace; get, create and patch its provider Lease
-// (network-plugin.<plugin>) in the provider Lease namespace; get Machines (read past the cache, to decide
-// whether a deleted Fence may be lifted). It never writes a Fence's spec
-// or metadata.
+// leader-election namespace; get, create, update and patch Leases in the
+// provider Lease namespace (its provider Lease network-plugin.<plugin>),
+// which must be central's --pool-lease-namespace; get Machines (read past
+// the cache, to decide whether a deleted Fence may be lifted). It never
+// writes a Fence's spec or metadata.
 // The broker needs patch on central NetworkAttachments' status to reflect
 // the binding, and the poollet patch on the pool copies' status to write it.
 //
