@@ -10,7 +10,10 @@
 //     reporter, the hostwatch and the pool Lease renewer, and two poollets on
 //     fake hosts
 //
-// The pool loss spec starts a second pool cluster of its own.
+// The pool loss spec starts a second pool cluster of its own. The
+// network-plugins spec runs its first slice on a pool cluster of its own,
+// pool-slice: three hosts with the fake plugins evpn.test and routed.test,
+// and a networkpoollet per plugin.
 package envtest_test
 
 import (

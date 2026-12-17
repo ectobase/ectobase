@@ -1,0 +1,476 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package envtest_test
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/internal/testnetwork"
+	"github.com/ectobase/ectobase/pkg/poollet"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+const slicePool = "pool-slice"
+
+// pluginRecorder is a fake NetworkPlugin's socket that records the
+// attachment id of every Attach and Detach, and fails the next failAttach
+// Attaches with Unavailable before they reach the fake.
+type pluginRecorder struct {
+	grpc.ClientConnInterface
+	mu                 sync.Mutex
+	failAttach         int
+	attaches, detaches []string
+}
+
+func (r *pluginRecorder) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	r.mu.Lock()
+	switch req := args.(type) {
+	case *networkpluginv1alpha1.AttachRequest:
+		r.attaches = append(r.attaches, req.GetAttachmentId())
+		if r.failAttach > 0 {
+			r.failAttach--
+			r.mu.Unlock()
+			return status.Error(codes.Unavailable, "the spec fails this Attach")
+		}
+	case *networkpluginv1alpha1.DetachRequest:
+		r.detaches = append(r.detaches, req.GetAttachmentId())
+	}
+	r.mu.Unlock()
+	return r.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+}
+
+func (r *pluginRecorder) failNextAttaches(n int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failAttach = n
+}
+
+func (r *pluginRecorder) attachIDs() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.attaches)
+}
+
+func (r *pluginRecorder) detachIDs() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.detaches)
+}
+
+// sliceHost is a fake host of the slice pool with fake network plugins.
+type sliceHost struct {
+	name        string
+	machineConn grpc.ClientConnInterface
+	plugins     map[string]*fake.NetworkPlugin
+	sockets     map[string]*pluginRecorder
+	address     string
+	cfg         *rest.Config
+	stop        func()
+}
+
+// newSliceHost serves a fake MachineRuntime and one fake NetworkPlugin per
+// plugin name, each reporting that name (evpn.test with fabric "default",
+// routed.test with mtu 9000).
+func newSliceHost(cfg *rest.Config, name string, plugins ...string) *sliceHost {
+	n := hostSeq.Add(1)
+	h := &sliceHost{name: name, cfg: cfg, plugins: map[string]*fake.NetworkPlugin{}, sockets: map[string]*pluginRecorder{},
+		address: fmt.Sprintf("10.9.%d.%d", n/250, n%250+1)}
+	h.machineConn = fake.Serve(GinkgoT(), fake.NewMachineRuntime().Register)
+	for _, p := range plugins {
+		np := fake.NewNetworkPlugin()
+		np.Provider = p
+		switch p {
+		case "evpn.test":
+			np.SetCapability("evpn.test/fabric", "default")
+		case "routed.test":
+			np.SetCapability("routed.test/mtu", "int:9000")
+		}
+		h.plugins[p] = np
+		h.sockets[p] = &pluginRecorder{ClientConnInterface: fake.Serve(GinkgoT(), np.Register)}
+	}
+	return h
+}
+
+// start runs a poollet for h with the sockets of plugins (every one of
+// h's when none is named) until stop.
+func (h *sliceHost) start(plugins ...string) {
+	if len(plugins) == 0 {
+		plugins = slices.Sorted(maps.Keys(h.plugins))
+	}
+	var eps []poollet.NetworkPluginEndpoint
+	for _, p := range plugins {
+		eps = append(eps, poollet.NetworkPluginEndpoint{Endpoint: "unix:///run/ectobase/" + p + ".sock", Conn: h.sockets[p]})
+	}
+	pl, err := poollet.New(poollet.Options{
+		HostName: h.name, Pool: slicePool,
+		Resources:        corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")},
+		Config:           h.cfg,
+		MachineRuntime:   h.machineConn,
+		NetworkPlugins:   eps,
+		StorageAddresses: []string{h.address},
+		ResyncInterval:   time.Second,
+		LeaseDuration:    hostLease,
+	})
+	Expect(err).NotTo(HaveOccurred())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer GinkgoRecover()
+		defer close(done)
+		Expect(pl.Start(ctx)).To(Succeed())
+	}()
+	h.stop = func() {
+		cancel()
+		<-done
+	}
+}
+
+func (h *sliceHost) machines() []*machinev1alpha1.Machine {
+	resp, err := machinev1alpha1.NewMachineRuntimeClient(h.machineConn).ListMachines(context.Background(), &machinev1alpha1.ListMachinesRequest{})
+	Expect(err).NotTo(HaveOccurred())
+	return resp.GetMachines()
+}
+
+// serves makes h's socket of plugin pass its contract check (it serves a
+// NetworkPlugin) or fail it (it serves nothing).
+func (h *sliceHost) serves(plugin string, ok bool) {
+	var services []string
+	if ok {
+		services = []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName}
+	}
+	h.plugins[plugin].SetIdentity(plugin, services)
+}
+
+// detachIDs returns the attachment ids of every Detach through any of h's sockets.
+func (h *sliceHost) detachIDs() []string {
+	var ids []string
+	for _, s := range h.sockets {
+		ids = append(ids, s.detachIDs()...)
+	}
+	return ids
+}
+
+var _ = Describe("network plugins: the first slice", Ordered, func() {
+	ctx := context.Background()
+	var (
+		ns                  *corev1.Namespace
+		slice               client.Client
+		evpnHost, routedHst *sliceHost
+		dual                *sliceHost
+	)
+	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+
+	newClass := func(name, plugin string, selectors ...string) {
+		c := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: plugin, DeviceKinds: []networkingv1alpha1.DeviceKind{"TAP"}}}
+		for _, s := range selectors {
+			c.Spec.Selectors = append(c.Spec.Selectors, networkingv1alpha1.NetworkPluginSelector{CEL: &networkingv1alpha1.CELSelector{Expression: s}})
+		}
+		Expect(central.Create(ctx, c)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { Expect(client.IgnoreNotFound(central.Delete(ctx, c))).To(Succeed()) })
+	}
+	// machine is a Machine of class small on the slice pool, its interfaces
+	// eth0, eth1, ... of the given classes.
+	machine := func(name string, classes ...string) *computev1alpha1.Machine {
+		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name}, Spec: computev1alpha1.MachineSpec{
+			Power:               computev1alpha1.PowerOn,
+			MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "small"},
+			MachinePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"slice": "true"}},
+		}}
+		for i, c := range classes {
+			m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{Name: fmt.Sprintf("eth%d", i),
+				Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: c}})
+		}
+		return m
+	}
+	newMachine := func(name string, classes ...string) *computev1alpha1.Machine {
+		m := machine(name, classes...)
+		Expect(central.Create(ctx, m)).To(Succeed())
+		return m
+	}
+	runningOn := func(g Gomega, name string) string {
+		m := &computev1alpha1.Machine{}
+		g.Expect(central.Get(ctx, key(name), m)).To(Succeed())
+		g.Expect(m.Status.State).To(Equal(computev1alpha1.MachineStateRunning))
+		return m.Status.Host
+	}
+	grantUID := func(name string) string {
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(central.Get(ctx, key(name), na)).To(Succeed())
+		return string(na.UID)
+	}
+	hostPlugins := func(g Gomega, h *sliceHost) []string {
+		host := &runtimev1alpha1.Host{}
+		g.Expect(slice.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+		var names []string
+		for _, p := range host.Status.NetworkPlugins {
+			names = append(names, p.Name)
+		}
+		return names
+	}
+	poolProfiles := func(g Gomega) []computev1alpha1.MachinePoolNetworkProfile {
+		mp := &computev1alpha1.MachinePool{}
+		g.Expect(central.Get(ctx, client.ObjectKey{Name: slicePool}, mp)).To(Succeed())
+		return mp.Status.NetworkProfiles
+	}
+	// expectUnschedulable waits until central reports the instance of
+	// Machine name's first epoch Unschedulable for want of a profile.
+	expectUnschedulable := func(name string) {
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(central.Get(ctx, key(name+".e1"), inst)).To(Succeed())
+			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonUnschedulable))
+			g.Expect(c.Message).To(ContainSubstring("1 without a network profile that realizes every interface"))
+		}).Should(Succeed())
+	}
+	// expectKept waits until the pool copy of two.e1 shows its eth1 kept on
+	// the dual host without routed.test, while it stays Ready.
+	expectKept := func() {
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(slice.Get(ctx, key("two.e1"), inst)).To(Succeed())
+			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionNetworkPluginsReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonPluginUnavailable))
+			g.Expect(c.Message).To(And(ContainSubstring("eth1"), ContainSubstring("routed.test"), ContainSubstring(dual.name)))
+			g.Expect(meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+		}).Should(Succeed())
+	}
+	// expectUntouched checks, for a while, that Machine two keeps running on
+	// the dual host with its routed NIC eth1, and that nothing was detached
+	// through any socket of the dual host.
+	expectUntouched := func(eth1 string, machines int) {
+		Consistently(func(g Gomega) {
+			g.Expect(runningOn(g, "two")).To(Equal(dual.name))
+			g.Expect(dual.plugins["routed.test"].AttachmentIDs()).To(ConsistOf(eth1), "the running Machine keeps its NIC")
+			g.Expect(dual.detachIDs()).To(BeEmpty(), "no Detach through any socket")
+			g.Expect(dual.machines()).To(HaveLen(machines))
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(slice.Get(ctx, key("two.e1.eth1"), na)).To(Succeed())
+			g.Expect(na.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet), "the attachment is still held")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+	}
+
+	BeforeAll(func() {
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "plugins-"}}
+		Expect(central.Create(ctx, ns)).To(Succeed())
+
+		By("central: the slice pool, its classes, a networkpoollet per plugin")
+		mp := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: slicePool, Labels: map[string]string{"slice": "true"}}}
+		Expect(central.Create(ctx, mp)).To(Succeed())
+		newClass("slice-evpn", "evpn.test", `plugin.attributes["evpn.test/fabric"].string == "default"`)
+		newClass("slice-routed", "routed.test")
+		testnetwork.Start(central, centralCfg, "evpn.test")
+		testnetwork.Start(central, centralCfg, "routed.test")
+
+		By("the slice pool cluster, its broker, and three hosts: evpn only, routed only, both")
+		var cfg *rest.Config
+		slice, cfg = testenv.StartPool(scheme)
+		Expect(slice.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultHostLeaseNamespace}})).To(Succeed())
+		stopBroker := startBroker(cfg, slicePool)
+		DeferCleanup(func(ctx SpecContext) {
+			stopBroker()
+			// Nothing renews the pool's Lease any more: remove the pool and
+			// its Lease before the lifecycle controller declares it Lost.
+			Expect(client.IgnoreNotFound(central.Delete(ctx, mp))).To(Succeed())
+			Expect(client.IgnoreNotFound(central.Delete(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{
+				Namespace: runtimev1alpha1.DefaultPoolLeaseNamespace, Name: runtimev1alpha1.PoolLeaseName(slicePool),
+			}}))).To(Succeed())
+		})
+		evpnHost = newSliceHost(cfg, "plugins-evpn", "evpn.test")
+		routedHst = newSliceHost(cfg, "plugins-routed", "routed.test")
+		dual = newSliceHost(cfg, "plugins-dual", "evpn.test", "routed.test")
+		for _, h := range []*sliceHost{evpnHost, routedHst, dual} {
+			h.start()
+			DeferCleanup(func() { h.stop() })
+		}
+		// Runs first: the Machines go while their hosts and providers serve.
+		// envtest runs no garbage collector, so their instances and grants
+		// are deleted too, as releaseMachine does.
+		DeferCleanup(func(ctx SpecContext) {
+			for _, obj := range []client.Object{&computev1alpha1.Machine{}, &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.NetworkAttachment{}} {
+				Expect(central.DeleteAllOf(ctx, obj, client.InNamespace(ns.Name))).To(Succeed())
+			}
+			Eventually(func(g Gomega) {
+				insts := &runtimev1alpha1.MachineInstanceList{}
+				g.Expect(slice.List(ctx, insts, client.InNamespace(ns.Name))).To(Succeed())
+				g.Expect(insts.Items).To(BeEmpty(), "the pool copies are released")
+				for _, h := range []*sliceHost{evpnHost, routedHst, dual} {
+					g.Expect(h.machines()).To(BeEmpty(), h.name)
+				}
+			}).Should(Succeed())
+			Eventually(func(g Gomega) {
+				insts := &runtimev1alpha1.MachineInstanceList{}
+				g.Expect(central.List(ctx, insts, client.InNamespace(ns.Name))).To(Succeed())
+				g.Expect(insts.Items).To(BeEmpty())
+				grants := &runtimev1alpha1.NetworkAttachmentList{}
+				g.Expect(central.List(ctx, grants, client.InNamespace(ns.Name))).To(Succeed())
+				g.Expect(grants.Items).To(BeEmpty())
+			}).Should(Succeed())
+		})
+		Eventually(poolProfiles).Should(HaveLen(3), "evpn, routed, and both")
+	})
+
+	It("places a two-NIC Machine only on the host with both plugins, attaches each NIC through its own socket, and retries a failed second Attach with the same ids", func() {
+		dual.sockets["routed.test"].failNextAttaches(2)
+		newMachine("two", "slice-evpn", "slice-routed")
+
+		Eventually(runningOn).WithArguments("two").Should(Equal(dual.name))
+		eth0, eth1 := grantUID("two.e1.eth0"), grantUID("two.e1.eth1")
+		Expect(dual.plugins["evpn.test"].AttachmentIDs()).To(ConsistOf(eth0))
+		Expect(dual.plugins["routed.test"].AttachmentIDs()).To(ConsistOf(eth1), "no duplicate after the retries")
+		for _, h := range []*sliceHost{evpnHost, routedHst} {
+			for p, np := range h.plugins {
+				Expect(np.AttachmentIDs()).To(BeEmpty(), "%s on %s", p, h.name)
+			}
+			Expect(h.machines()).To(BeEmpty(), h.name)
+		}
+		Expect(len(dual.sockets["routed.test"].attachIDs())).To(BeNumerically(">=", 3), "two failed Attaches, then the one that took")
+		Expect(dual.sockets["routed.test"].attachIDs()).To(HaveEach(eth1), "each retry with the same id")
+		Expect(dual.sockets["evpn.test"].attachIDs()).To(HaveEach(eth0), "the first NIC's repeated Attach, the same id")
+		Expect(dual.detachIDs()).To(BeEmpty(), "no Detach through any socket")
+	})
+
+	It("follows a host's plugin set for new placements and Attaches, and leaves the running Machine alone", func() {
+		eth1 := grantUID("two.e1.eth1")
+		two := &computev1alpha1.Machine{}
+		Expect(central.Get(ctx, key("two"), two)).To(Succeed())
+
+		By("the dual host's routed socket failing its check: the host drops the plugin")
+		dual.serves("routed.test", false)
+		Eventually(hostPlugins).WithArguments(dual).Should(ConsistOf("evpn.test"))
+		Eventually(poolProfiles).Should(HaveLen(2), "evpn, routed")
+		expectKept()
+
+		By("a new two-NIC Machine has no host to go to")
+		newMachine("later", "slice-evpn", "slice-routed")
+		expectUnschedulable("later")
+		expectUntouched(eth1, 1)
+
+		By("the running Machine is still observed: a power-off it did not ask for is corrected")
+		var ref *machinev1alpha1.MachineRef
+		for _, m := range dual.machines() {
+			if m.GetRef().GetMachineId() == string(two.UID) {
+				ref = m.GetRef()
+			}
+		}
+		Expect(ref).NotTo(BeNil())
+		_, err := machinev1alpha1.NewMachineRuntimeClient(dual.machineConn).UpdatePower(ctx,
+			&machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: machinev1alpha1.Power_POWER_OFF})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			resp, err := machinev1alpha1.NewMachineRuntimeClient(dual.machineConn).GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(resp.GetMachine().GetPower()).To(Equal(machinev1alpha1.Power_POWER_ON))
+		}).Should(Succeed())
+		expectKept()
+
+		By("restarting the dual host's poollet without its routed socket")
+		dual.stop()
+		dual.serves("routed.test", true)
+		dual.start("evpn.test")
+		Eventually(hostPlugins).WithArguments(dual).Should(ConsistOf("evpn.test"))
+		expectKept()
+		expectUntouched(eth1, 1)
+		expectUnschedulable("later")
+
+		By("giving it its routed socket back")
+		dual.stop()
+		dual.start()
+		Eventually(runningOn).WithArguments("later").Should(Equal(dual.name))
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(slice.Get(ctx, key("two.e1"), inst)).To(Succeed())
+			g.Expect(meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionNetworkPluginsReady)).To(BeNil())
+		}).Should(Succeed())
+		laterEth0, laterEth1 := grantUID("later.e1.eth0"), grantUID("later.e1.eth1")
+		Expect(dual.plugins["routed.test"].AttachmentIDs()).To(ConsistOf(eth1, laterEth1))
+		Expect(dual.plugins["evpn.test"].AttachmentIDs()).To(ConsistOf(grantUID("two.e1.eth0"), laterEth0))
+		Expect(dual.detachIDs()).To(BeEmpty(), "no Detach through any socket")
+		Expect(runningOn(Default, "two")).To(Equal(dual.name))
+	})
+
+	It("keeps what existing grants pinned when their class is edited; new grants pin the edit", func() {
+		class := &networkingv1alpha1.NetworkAttachmentClass{}
+		Expect(central.Get(ctx, client.ObjectKey{Name: "slice-routed"}, class)).To(Succeed())
+		class.Spec.LiveMigration = true
+		class.Spec.Selectors = []networkingv1alpha1.NetworkPluginSelector{{CEL: &networkingv1alpha1.CELSelector{Expression: `plugin.attributes["routed.test/mtu"].int >= 9000`}}}
+		Expect(central.Update(ctx, class)).To(Succeed())
+
+		newMachine("third", "slice-routed")
+		Eventually(func(g Gomega) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(central.Get(ctx, key("third.e1.eth0"), na)).To(Succeed())
+			g.Expect(na.Spec.LiveMigration).To(BeTrue())
+			g.Expect(na.Spec.Selectors).To(HaveLen(1))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			for _, name := range []string{"two.e1.eth1", "later.e1.eth1"} {
+				na := &runtimev1alpha1.NetworkAttachment{}
+				g.Expect(central.Get(ctx, key(name), na)).To(Succeed())
+				g.Expect(na.Spec.LiveMigration).To(BeFalse(), name)
+				g.Expect(na.Spec.Selectors).To(BeEmpty(), name)
+			}
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		// The dual host is full (two Machines of 1 cpu on 2): the routed host
+		// takes it, its selector true there.
+		Eventually(runningOn).WithArguments("third").Should(Equal(routedHst.name))
+		Expect(routedHst.plugins["routed.test"].AttachmentIDs()).To(ConsistOf(grantUID("third.e1.eth0")))
+	})
+
+	It("rejects a Machine whose interface names no class", func() {
+		err := central.Create(ctx, machine("nowhere", "slice-nope"))
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+		Expect(err.Error()).To(ContainSubstring(`"slice-nope"`))
+	})
+
+	It("reports NoProvider for a grant whose plugin no networkpoollet serves", func() {
+		newClass("slice-ghost", "ghost.test")
+		m := newMachine("ghosted", "slice-ghost")
+		Eventually(func(g Gomega) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(central.Get(ctx, key("ghosted.e1.eth0"), na)).To(Succeed())
+			c := meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionProviderAvailable)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoProvider))
+			got := &computev1alpha1.Machine{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			nr := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionNetworkReady)
+			g.Expect(nr).NotTo(BeNil())
+			g.Expect(nr.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(nr.Reason).To(Equal(computev1alpha1.ReasonNoProvider))
+		}).Should(Succeed())
+	})
+})
