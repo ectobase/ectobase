@@ -16,6 +16,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -129,6 +130,30 @@ var _ = Describe("capacity reporter", func() {
 		By("renewing the host's Lease for a second only, and letting it lapse")
 		renewFor(h, 0, 1)
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 0)))
+	})
+
+	It("reports the live hosts' network profiles, deduplicated, without capacity", func() {
+		h := newHost("2", "2Gi")
+		advertise := func(plugins ...*runtimeac.NetworkPluginApplyConfiguration) {
+			status := runtimeac.HostStatus().WithNetworkPlugins(plugins...)
+			Expect(pool.Status().Apply(ctx, runtimeac.Host(h).WithStatus(status), client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		}
+		profiles := func(g Gomega) []computev1alpha1.MachinePoolNetworkProfile {
+			mp := &computev1alpha1.MachinePool{}
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: reportedPool}, mp)).To(Succeed())
+			return mp.Status.NetworkProfiles
+		}
+		advertise(runtimeac.NetworkPlugin().WithName("evpn.test").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithCapacity(4))
+		renew(h)
+		Eventually(func(g Gomega) {
+			g.Expect(profiles(g)).To(Equal([]computev1alpha1.MachinePoolNetworkProfile{{Plugins: []computev1alpha1.MachinePoolNetworkPlugin{
+				{Name: "evpn.test", DeviceKinds: []computev1alpha1.DeviceKind{"TAP"}},
+			}}}))
+		}).Should(Succeed())
+
+		By("the host dropping its plugins")
+		advertise()
+		Eventually(func(g Gomega) { g.Expect(profiles(g)).To(BeEmpty()) }).Should(Succeed())
 	})
 
 	It("reports a class only instance copies name, with their resources", func() {

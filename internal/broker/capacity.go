@@ -10,6 +10,7 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -27,8 +28,10 @@ import (
 )
 
 // CapacityReporter writes, for every pool the broker serves, what the pool's
-// live hosts offer per machine class to central's MachinePool.status.classes.
-// It runs in the pool cluster's manager, like the broker.
+// live hosts offer per machine class to central's MachinePool.status.classes,
+// and the deduplicated network profiles of its live hosts
+// (status.networkProfiles). It runs in the pool cluster's manager, like the
+// broker.
 type CapacityReporter struct {
 	// Central reads MachinePools and MachineClasses from central's cache and
 	// writes MachinePool status.
@@ -100,6 +103,7 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	live := hostscheduler.LiveHosts(name, hosts.Items, leases.Items, hostscheduler.Usage(instances.Items), isLive, now, quarantine)
 	report := hostscheduler.Capacity(live, onPool, classes)
+	profiles := NetworkProfiles(live)
 
 	// A host going stale, or leaving quarantine, makes no event; look again
 	// when the next live Lease expires or the next quarantine ends.
@@ -107,13 +111,13 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if end := hostscheduler.NextQuarantineEnd(hosts.Items, now, quarantine); end > 0 && (result.RequeueAfter == 0 || end < result.RequeueAfter) {
 		result.RequeueAfter = end
 	}
-	if sameCapacity(mp.Status.Classes, report) {
+	if sameCapacity(mp.Status.Classes, report) && apiequality.Semantic.DeepEqual(mp.Status.NetworkProfiles, profiles) {
 		return result, nil
 	}
 	// The report replaces the whole list, so a class nothing names any more
-	// is dropped. The update carries the pool's UID and resourceVersion, so
-	// it fails rather than overwrite a pool that was replaced or changed
-	// since it was read. The status it sends is the one it read, so the
+	// is dropped; the profiles are replaced the same way. The update carries
+	// the pool's UID and resourceVersion, so it fails rather than overwrite
+	// a pool that was replaced or changed since it was read. The status it sends is the one it read, so the
 	// lifecycle controller's Lost condition, the only other part of
 	// MachinePool status, is never overwritten: a change to it since the
 	// read is a conflict.
@@ -123,6 +127,7 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			Name: c.Name, Allocatable: c.Allocatable, Allocated: c.Allocated,
 		})
 	}
+	mp.Status.NetworkProfiles = profiles
 	if err := r.Central.Status().Update(ctx, mp, client.FieldOwner(FieldManager)); err != nil {
 		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
 			// The pool is gone or changed; its deletion or change re-enqueues it.
