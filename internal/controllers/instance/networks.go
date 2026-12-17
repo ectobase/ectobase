@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -88,10 +87,10 @@ func ResolveNetworks(m *computev1alpha1.Machine, epoch int64, grants []runtimev1
 
 // networks resolves m's interfaces at epoch (see ResolveNetworks): its
 // network grants are read past the cache (the one at epoch may have been
-// created a moment ago), its classes from the cache, and only for the
+// created a moment ago), its classes (see networkClass) only for the
 // interfaces no grant resolves. An interface whose class does not exist
-// and that has no grant to copy is an error: admission rejects such an
-// interface, so its class was deleted before its first grant.
+// and that has no grant to copy is a *ClassNotFoundError naming every such
+// interface.
 //
 // The grants at epoch and at the epoch below are read by name first: a GET
 // past the cache is served from storage, while a List past the cache waits
@@ -132,26 +131,77 @@ func (r *Reconciler) networks(ctx context.Context, m *computev1alpha1.Machine, e
 	if len(missing) == 0 {
 		return resolved, nil
 	}
+	// Each class is read once; nil records one that does not exist.
 	classes := map[string]*networkingv1alpha1.NetworkAttachmentClass{}
-	var gone []string
+	var gone []MissingClass
 	for _, iface := range m.Spec.Interfaces {
 		if !slices.Contains(missing, iface.Name) {
 			continue
 		}
-		class := &networkingv1alpha1.NetworkAttachmentClass{}
-		err := r.Get(ctx, client.ObjectKey{Name: iface.Attachment.ClassName}, class)
-		switch {
-		case apierrors.IsNotFound(err):
-			gone = append(gone, fmt.Sprintf("%s (class %s)", iface.Name, iface.Attachment.ClassName))
-		case err != nil:
-			return nil, fmt.Errorf("getting network attachment class %q: %w", iface.Attachment.ClassName, err)
-		default:
-			classes[class.Name] = class
+		name := iface.Attachment.ClassName
+		class, read := classes[name]
+		if !read {
+			var err error
+			if class, err = r.networkClass(ctx, name); err != nil {
+				return nil, err
+			}
+			classes[name] = class
+		}
+		if class == nil {
+			gone = append(gone, MissingClass{Interface: iface.Name, Class: name})
 		}
 	}
 	if len(gone) > 0 {
-		return nil, fmt.Errorf("no NetworkAttachmentClass and no earlier grant to resolve interfaces %s", strings.Join(gone, ", "))
+		return nil, &ClassNotFoundError{Missing: gone}
 	}
 	resolved, _ = ResolveNetworks(m, epoch, grants, classes)
 	return resolved, nil
+}
+
+// networkClass reads the NetworkAttachmentClass name from the cache, and
+// past it when the cache does not show it: a class created a moment ago
+// would otherwise wait for the next retry. It returns nil when the class
+// does not exist.
+func (r *Reconciler) networkClass(ctx context.Context, name string) (*networkingv1alpha1.NetworkAttachmentClass, error) {
+	class := &networkingv1alpha1.NetworkAttachmentClass{}
+	ok, err := r.lookup(ctx, class, client.ObjectKey{Name: name})
+	if err == nil && !ok {
+		ok, err = lookupIn(ctx, r.APIReader, class, client.ObjectKey{Name: name})
+	}
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("getting network attachment class %q: %w", name, err)
+	case !ok:
+		return nil, nil
+	}
+	return class, nil
+}
+
+// MissingClass is an interface that has no grant to copy and whose
+// NetworkAttachmentClass does not exist.
+type MissingClass struct {
+	Interface string
+	Class     string
+}
+
+// ClassNotFoundError is networks' error while an interface has no grant to
+// copy and no class: admission rejects such an interface, so its class was
+// deleted before its first grant (or before it was re-added under another
+// class). The Machine shows it (see ClassNotFound) and waits for the class.
+type ClassNotFoundError struct {
+	Missing []MissingClass
+}
+
+func (e *ClassNotFoundError) Error() string {
+	return "no NetworkAttachmentClass and no earlier grant to resolve " + e.interfaces()
+}
+
+// interfaces names the missing interfaces and their classes, in the
+// Machine's order.
+func (e *ClassNotFoundError) interfaces() string {
+	names := make([]string, 0, len(e.Missing))
+	for _, mc := range e.Missing {
+		names = append(names, fmt.Sprintf("interface %s (class %q)", mc.Interface, mc.Class))
+	}
+	return strings.Join(names, ", ")
 }

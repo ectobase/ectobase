@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
@@ -35,6 +37,11 @@ const foreignRetry = 5 * time.Second
 // epochRetry is how soon a Machine is reconciled again after a Volume changed
 // while its next attachment epoch was taken.
 const epochRetry = time.Second
+
+// classRetry is how soon a Machine is reconciled again while an interface
+// has no NetworkAttachmentClass to resolve it. The class's watch brings the
+// pass that follows its creation; this is the fallback.
+const classRetry = time.Minute
 
 // EpochFieldManager is the field manager under which the instance controller
 // initialises Machine.status.epoch to 1. The lifecycle controller owns the
@@ -114,7 +121,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// An interface without a class to resolve it ends the expansion before
+	// any grant is applied, but not the pass: the Machine shows it, and the
+	// class's watch (or classRetry) brings the next one.
 	volumes, stop, err := r.expand(ctx, m, epoch, existing, found, opts)
+	noClass := classNotFound(ctx, err)
+	if noClass != nil {
+		err = nil
+	}
 	if err != nil || stop != nil {
 		return orZero(stop), err
 	}
@@ -130,6 +144,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			source = existing
 		}
 		targetStop, targetErr = r.expandTarget(ctx, m, target, source)
+		// A target copies the current epoch's grants, so a class it misses
+		// the current epoch misses too, and NetworkReady shows that.
+		if classNotFound(ctx, targetErr) != nil {
+			targetStop, targetErr = &ctrl.Result{RequeueAfter: classRetry}, nil
+		}
 	}
 
 	// The current epoch is applied: what the lifecycle controller advanced
@@ -145,6 +164,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	var current *runtimev1alpha1.MachineInstance
 	if found {
 		current = existing
+	}
+	if noClass != nil {
+		// The pass granted nothing: VolumesReady stays as the Machine shows it.
+		if res, err := r.applyStatus(ctx, projectStatus(m, current, nil, ClassNotFound(noClass), metav1.Now())); err != nil || res.RequeueAfter > 0 {
+			return res, err
+		}
+		if targetErr != nil {
+			return ctrl.Result{}, targetErr
+		}
+		if targetStop != nil && targetStop.RequeueAfter > 0 && targetStop.RequeueAfter < classRetry {
+			return *targetStop, nil
+		}
+		return ctrl.Result{RequeueAfter: classRetry}, nil
 	}
 	nets := &runtimev1alpha1.NetworkAttachmentList{}
 	if err := r.List(ctx, nets, client.InNamespace(m.Namespace), client.MatchingLabels{
@@ -163,6 +195,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: foreignRetry}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// classNotFound returns err as a *ClassNotFoundError, logged, or nil when it
+// is none.
+func classNotFound(ctx context.Context, err error) *ClassNotFoundError {
+	var noClass *ClassNotFoundError
+	if !errors.As(err, &noClass) {
+		return nil
+	}
+	ctrl.LoggerFrom(ctx).Info("waiting for a NetworkAttachmentClass", "reason", noClass.Error())
+	return noClass
 }
 
 // applyStatus applies the Machine status the instance controller projected,
@@ -218,7 +261,8 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 	}
 
 	// What the network grants pin is resolved before any volume epoch is
-	// taken, for the same reason: a missing class fails the pass.
+	// taken, for the same reason: a missing class (a *ClassNotFoundError)
+	// ends the expansion here, and no grant of the epoch is applied or pruned.
 	networks, err := r.networks(ctx, m, epoch)
 	if err != nil {
 		return machineVolumes{}, nil, err
@@ -503,6 +547,10 @@ func (r *Reconciler) prune(ctx context.Context, m *computev1alpha1.Machine, epoc
 //   - a placement re-labels their attachments
 //   - a Volume created late clears VolumeNotFound
 //   - the holder's attachment being deleted lets a waiting Machine attach
+//
+// A MachineClass maps to every Machine of it, and a NetworkAttachmentClass to
+// every Machine with an interface of it (a class created late clears
+// NetworkReady=False/ClassNotFound).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
@@ -559,6 +607,24 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return reqs
 	})
+	// A NetworkAttachmentClass created (or re-created) lets a Machine whose
+	// interface waits for it expand: every Machine with an interface of the
+	// class is enqueued.
+	networkClassToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		machines := &computev1alpha1.MachineList{}
+		if err := r.List(ctx, machines); err != nil {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for i := range machines.Items {
+			if slices.ContainsFunc(machines.Items[i].Spec.Interfaces, func(iface computev1alpha1.MachineInterface) bool {
+				return iface.Attachment.ClassName == obj.GetName()
+			}) {
+				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&machines.Items[i])})
+			}
+		}
+		return reqs
+	})
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("instance").
@@ -568,6 +634,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&runtimev1alpha1.VolumeAttachment{}, volumeGrantToMachines).
 		Watches(&storagev1alpha1.Volume{}, volumeToMachines).
 		Watches(&computev1alpha1.MachineClass{}, classToMachines).
+		Watches(&networkingv1alpha1.NetworkAttachmentClass{}, networkClassToMachines).
 		Complete(r)
 }
 

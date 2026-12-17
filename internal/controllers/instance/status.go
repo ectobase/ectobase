@@ -34,9 +34,17 @@ func ProjectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 }
 
 // ProjectStatusWith is ProjectStatus with network, the NetworkReady
-// condition (see NetworkConflict): written, stamped as volumesReady, while it
-// is not nil, and left out, which removes it, once it is.
+// condition (see NetworkConflict and ClassNotFound): written, stamped as
+// volumesReady, while it is not nil, and left out, which removes it, once
+// it is.
 func ProjectStatusWith(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady metav1.Condition, network *metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
+	return projectStatus(m, inst, &volumesReady, network, now)
+}
+
+// projectStatus is ProjectStatusWith, but a nil volumesReady is VolumesReady
+// as m shows it (left out while m shows none): a pass that granted nothing
+// (see ClassNotFound) decided nothing about the volumes.
+func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady, network *metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
 	state, host := computev1alpha1.MachineStatePending, ""
 	if inst != nil {
 		if inst.Status.State != "" {
@@ -45,10 +53,13 @@ func ProjectStatusWith(m *computev1alpha1.Machine, inst *runtimev1alpha1.Machine
 		host = inst.Status.Host
 	}
 
-	volumesReady.Type = computev1alpha1.ConditionVolumesReady
-	volumesReady.ObservedGeneration = m.Generation
-	volumesReady.LastTransitionTime = now
-	same := stampCondition(&volumesReady, m, now)
+	same := true
+	if volumesReady != nil {
+		volumesReady.Type = computev1alpha1.ConditionVolumesReady
+		same = stampCondition(volumesReady, m, now)
+	} else if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionVolumesReady); c != nil {
+		volumesReady = c.DeepCopy()
+	}
 	networkSame := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionNetworkReady) == nil
 	if network != nil {
 		network.Type = computev1alpha1.ConditionNetworkReady
@@ -60,14 +71,10 @@ func ProjectStatusWith(m *computev1alpha1.Machine, inst *runtimev1alpha1.Machine
 
 	status := computeac.MachineStatus().
 		WithState(state).
-		WithHost(host).
-		WithConditions(metav1ac.Condition().
-			WithType(volumesReady.Type).
-			WithStatus(volumesReady.Status).
-			WithReason(volumesReady.Reason).
-			WithMessage(volumesReady.Message).
-			WithObservedGeneration(volumesReady.ObservedGeneration).
-			WithLastTransitionTime(volumesReady.LastTransitionTime))
+		WithHost(host)
+	if volumesReady != nil {
+		status.WithConditions(conditionApply(*volumesReady))
+	}
 	if network != nil {
 		status.WithConditions(conditionApply(*network))
 	}
@@ -148,4 +155,17 @@ func NetworkConflict(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition
 	}
 	return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
 		Reason: computev1alpha1.ReasonBindingConflict, Message: strings.Join(msgs, "; ")}
+}
+
+// ClassNotFound returns the Machine's NetworkReady condition while err names
+// interfaces that have no grant to copy and no NetworkAttachmentClass:
+// False/ClassNotFound, naming each interface and its class. It goes before
+// what the grants report (see NetworkConflict): the pass created none.
+func ClassNotFound(err *ClassNotFoundError) *metav1.Condition {
+	msgs := make([]string, 0, len(err.Missing))
+	for _, mc := range err.Missing {
+		msgs = append(msgs, fmt.Sprintf("interface %s: NetworkAttachmentClass %q not found, and no earlier grant to copy", mc.Interface, mc.Class))
+	}
+	return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
+		Reason: computev1alpha1.ReasonClassNotFound, Message: strings.Join(msgs, "; ")}
 }

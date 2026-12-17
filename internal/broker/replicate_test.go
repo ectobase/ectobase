@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/ptr"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
@@ -286,8 +287,20 @@ func TestNetworkAttachmentReplicaKeepsThePins(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := obj.Spec
-	if *s.Plugin != "evpn.ectobase.dev" || !*s.LiveMigration || len(s.DeviceKinds) != 1 || s.DeviceKinds[0] != runtimev1alpha1.DeviceKindTAP ||
-		len(s.Selectors) != 1 || *s.Selectors[0].CEL.Expression != "plugin.name != ''" {
+	if ptr.Deref(s.Plugin, "") != "evpn.ectobase.dev" || !ptr.Deref(s.LiveMigration, false) || len(s.DeviceKinds) != 1 || s.DeviceKinds[0] != runtimev1alpha1.DeviceKindTAP ||
+		len(s.Selectors) != 1 || s.Selectors[0].CEL == nil || ptr.Deref(s.Selectors[0].CEL.Expression, "") != "plugin.name != ''" {
 		t.Fatalf("the pool copy loses what the grant pinned: %+v", s)
+	}
+
+	// A grant that pins no live migration, no selectors and no device kinds
+	// keeps its plugin, and its copy pins none of the others either.
+	na.Spec.LiveMigration, na.Spec.Selectors, na.Spec.DeviceKinds = false, nil, nil
+	obj, _, err = NetworkAttachmentReplica(na, "i-uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = obj.Spec
+	if ptr.Deref(s.Plugin, "") != "evpn.ectobase.dev" || ptr.Deref(s.LiveMigration, false) || len(s.DeviceKinds) != 0 || len(s.Selectors) != 0 {
+		t.Fatalf("the pool copy of a grant without live migration, selectors or device kinds: %+v", s)
 	}
 }

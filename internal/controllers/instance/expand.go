@@ -156,6 +156,10 @@ func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID
 // networks holds, by interface name, what each interface's grant pins (see
 // ResolveNetworks); an interface without an entry gets no NetworkAttachment
 // this time. The grant's runtime.ectobase.dev/provider label is its plugin.
+// The caller passes every interface or none: the epoch's prune deletes the
+// grants ExpandGrantsWith did not return, so an interface left out of a
+// partial map would lose its grant (see Reconciler.expand, which stops
+// before the grants on a *ClassNotFoundError).
 func ExpandGrantsWith(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant, networks map[string]NetworkResolution, mode runtimev1alpha1.GrantMode) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
 	instance := InstanceName(m, epoch)
 	owner := controllerRef(runtimev1alpha1.SchemeGroupVersion.String(), "MachineInstance", instance, instanceUID)

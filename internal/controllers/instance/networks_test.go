@@ -4,10 +4,16 @@
 package instance
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
@@ -54,5 +60,134 @@ func TestResolveNetworks(t *testing.T) {
 	got, missing = ResolveNetworks(m, 3, []runtimev1alpha1.NetworkAttachment{other, foreign}, nil)
 	if len(got) != 0 || !reflect.DeepEqual(missing, []string{"eth0", "eth1"}) {
 		t.Fatalf("a grant of another class or incarnation is not copied, and without the class nothing resolves: %+v, missing %v", got, missing)
+	}
+}
+
+// TestNetworksReads checks what networks reads: the grants at the epoch and
+// at the epoch below by name past the cache, the Machine's grants listed
+// past the cache only when an interface is still unresolved, and a class
+// only for an interface no grant resolves, from the cache and else past it.
+func TestNetworksReads(t *testing.T) {
+	scheme := k8sruntime.NewScheme()
+	for _, add := range []func(*k8sruntime.Scheme) error{runtimev1alpha1.AddToScheme, networkingv1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := testMachine() // eth0 and eth1 of class evpn, at epoch 3 below
+	grant := func(epoch int64, iface, class, plugin string) client.Object {
+		na := pinned(m, epoch, iface, class, plugin, false)
+		na.Namespace = m.Namespace
+		return &na
+	}
+	class := func(plugin string) client.Object {
+		return &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: "evpn"}, Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: plugin}}
+	}
+	get := func(name string) string { return "get " + name }
+	const list = "list grants"
+
+	for _, tc := range []struct {
+		name string
+		// stored is what the apiserver holds; cached is what the cache shows
+		// besides the grants (a class the cache may not show yet).
+		stored, cached []client.Object
+		epoch          int64
+		want           map[string]string // interface: plugin
+		missing        []MissingClass
+		reads          []string
+	}{{
+		name:   "the grants at the epoch",
+		stored: []client.Object{grant(3, "eth0", "evpn", "at.test"), grant(3, "eth1", "evpn", "at.test"), grant(2, "eth0", "evpn", "below.test")},
+		cached: []client.Object{class("class.test")},
+		epoch:  3,
+		want:   map[string]string{"eth0": "at.test", "eth1": "at.test"},
+		reads:  []string{get("web-0.e3.eth0"), get("web-0.e3.eth1")},
+	}, {
+		name:   "the grants at the epoch below",
+		stored: []client.Object{grant(3, "eth0", "evpn", "at.test"), grant(2, "eth1", "evpn", "below.test")},
+		epoch:  3,
+		want:   map[string]string{"eth0": "at.test", "eth1": "below.test"},
+		reads:  []string{get("web-0.e3.eth0"), get("web-0.e3.eth1"), get("web-0.e2.eth1")},
+	}, {
+		name:   "an epoch gap falls through to the list",
+		stored: []client.Object{grant(1, "eth0", "evpn", "gap.test"), grant(1, "eth1", "evpn", "gap.test")},
+		cached: []client.Object{class("class.test")},
+		epoch:  3,
+		want:   map[string]string{"eth0": "gap.test", "eth1": "gap.test"},
+		reads:  []string{get("web-0.e3.eth0"), get("web-0.e3.eth1"), get("web-0.e2.eth0"), get("web-0.e2.eth1"), list},
+	}, {
+		name:   "a class change falls through to the class",
+		stored: []client.Object{grant(2, "eth0", "routed", "routed.test"), grant(2, "eth1", "evpn", "below.test")},
+		cached: []client.Object{class("class.test")},
+		epoch:  3,
+		want:   map[string]string{"eth0": "class.test", "eth1": "below.test"},
+		reads:  []string{get("web-0.e3.eth0"), get("web-0.e3.eth1"), get("web-0.e2.eth0"), get("web-0.e2.eth1"), list, "cached get evpn"},
+	}, {
+		name:   "the first grants at epoch 1 read the class",
+		cached: []client.Object{class("class.test")},
+		epoch:  1,
+		want:   map[string]string{"eth0": "class.test", "eth1": "class.test"},
+		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn"},
+	}, {
+		name:   "a class the cache does not show yet is read past it",
+		stored: []client.Object{class("stored.test")},
+		epoch:  1,
+		want:   map[string]string{"eth0": "stored.test", "eth1": "stored.test"},
+		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("evpn")},
+	}, {
+		name:    "an interface with neither a grant to copy nor a class",
+		stored:  []client.Object{grant(2, "eth1", "evpn", "below.test")},
+		epoch:   3,
+		missing: []MissingClass{{Interface: "eth0", Class: "evpn"}},
+		reads:   []string{get("web-0.e3.eth0"), get("web-0.e3.eth1"), get("web-0.e2.eth0"), get("web-0.e2.eth1"), list, "cached get evpn", get("evpn")},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads []string
+			var grants []client.Object
+			for _, o := range tc.stored {
+				if _, ok := o.(*runtimev1alpha1.NetworkAttachment); ok {
+					grants = append(grants, o)
+				}
+			}
+			api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tc.stored...).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					reads = append(reads, get(key.Name))
+					return c.Get(ctx, key, obj, opts...)
+				},
+				List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
+					reads = append(reads, list)
+					return c.List(ctx, l, opts...)
+				},
+			}).Build()
+			cache := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(grants, tc.cached...)...).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					reads = append(reads, "cached get "+key.Name)
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+			r := &Reconciler{Client: cache, APIReader: api}
+
+			got, err := r.networks(context.Background(), m, tc.epoch)
+			if !reflect.DeepEqual(reads, tc.reads) {
+				t.Errorf("reads = %q, want %q", reads, tc.reads)
+			}
+			if tc.missing != nil {
+				var notFound *ClassNotFoundError
+				if !errors.As(err, &notFound) || !reflect.DeepEqual(notFound.Missing, tc.missing) {
+					t.Fatalf("networks = %v, want a ClassNotFoundError of %v", err, tc.missing)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			plugins := map[string]string{}
+			for iface, res := range got {
+				plugins[iface] = res.Plugin
+			}
+			if !reflect.DeepEqual(plugins, tc.want) {
+				t.Errorf("networks = %v, want %v", plugins, tc.want)
+			}
+		})
 	}
 }
