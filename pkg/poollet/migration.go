@@ -471,11 +471,12 @@ func NeedsPromote(inst *runtimev1alpha1.MachineInstance) bool {
 }
 
 // promote finalizes, on the target host, the migration inst received
-// (migration spec §4.4): NetworkPlugin.Promote for every interface,
-// VolumePlugin.Promote for every staged volume when the host has a
-// VolumePlugin, then MachineRuntime.Promote, all idempotent, then the Promoted
-// condition. The interfaces and the volumes go first: a pass that stops
-// between finds the machine still a target, and promotes everything again.
+// (migration spec §4.4): NetworkPlugin.Promote for every interface, through
+// its plugin's socket (see pluginFor), VolumePlugin.Promote for every
+// staged volume when the host has a VolumePlugin, then
+// MachineRuntime.Promote, all idempotent, then the Promoted condition. The
+// interfaces and the volumes go first: a pass that stops between finds the
+// machine still a target, and promotes everything again.
 //
 // The finalizer of every grant copy goes on before the first call, as in
 // realize: a copy that is gone stops the pass with errGone. The target's
@@ -486,8 +487,13 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	if err != nil {
 		return err
 	}
-	if len(inst.Spec.Interfaces) > 0 && r.network == nil {
-		return fmt.Errorf("%w: the instance has interfaces, and this host has no NetworkPlugin endpoint", ErrInvalid)
+	via := make([]pluginConn, 0, len(inst.Spec.Interfaces))
+	for _, iface := range inst.Spec.Interfaces {
+		p, _, err := r.pluginFor(iface.Name, nets[iface.AttachmentName])
+		if err != nil {
+			return err
+		}
+		via = append(via, p)
 	}
 	reqs := make([]*networkpluginv1alpha1.PromoteRequest, 0, len(inst.Spec.Interfaces))
 	for _, iface := range inst.Spec.Interfaces {
@@ -528,7 +534,7 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 		}
 	}
 	for i, iface := range inst.Spec.Interfaces {
-		if _, err := eriCall(ctx, r, endpointNetworkPlugin, r.network.Promote, reqs[i]); err != nil {
+		if _, err := eriCall(ctx, r, via[i].eriEndpoint(), via[i].client.Promote, reqs[i]); err != nil {
 			return fmt.Errorf("promoting interface %s: %w", iface.Name, err)
 		}
 	}

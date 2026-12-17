@@ -76,7 +76,7 @@ func boundGrant(mutate ...func(*runtimev1alpha1.NetworkAttachment)) *runtimev1al
 			runtimev1alpha1.LabelCentralUID: "cn-web-eth0",
 		}},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
-			ClassName: "evpn", InstanceName: "web", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			ClassName: "evpn", InstanceName: "web", Interface: "eth0", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 		},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")},
 	}
@@ -151,12 +151,14 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 				}
 			},
 		}).Build()
+	machines, network := fake.Serve(t, h.machines.Register), fake.Serve(t, h.network.Register)
+	h.calls = &methodLog{}
 	eps := &endpoints{}
 	eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP})
-	machines, network := fake.Serve(t, h.machines.Register), fake.Serve(t, h.network.Register)
+	eps.setPlugins(map[string]pluginConn{"evpn": {name: "evpn", endpoint: "evpn", kinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
+		client: networkpluginv1alpha1.NewNetworkPluginClient(&countingConn{ClientConnInterface: network, log: h.calls})}})
 	h.machineC = machinev1alpha1.NewMachineRuntimeClient(machines)
 	h.networkC = networkpluginv1alpha1.NewNetworkPluginClient(network)
-	h.calls = &methodLog{}
 	h.r = &instanceReconciler{
 		Client:        c,
 		reader:        c,
@@ -166,7 +168,6 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		callTimeout:   DefaultCallTimeout,
 		eps:           eps,
 		machines:      machinev1alpha1.NewMachineRuntimeClient(&countingConn{ClientConnInterface: machines, log: h.calls}),
-		network:       networkpluginv1alpha1.NewNetworkPluginClient(&countingConn{ClientConnInterface: network, log: h.calls}),
 	}
 	return h
 }
@@ -457,7 +458,8 @@ func TestEveryERICallHasADeadline(t *testing.T) {
 	h := newHarness(t, boundInstance(), boundGrant())
 	conn := &hangingConn{ClientConnInterface: fake.Serve(t, h.network.Register)}
 	conn.hang.Store(true)
-	h.r.network = networkpluginv1alpha1.NewNetworkPluginClient(conn)
+	h.r.eps.setPlugins(map[string]pluginConn{"evpn": {name: "evpn", endpoint: "evpn", kinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
+		client: networkpluginv1alpha1.NewNetworkPluginClient(conn)}})
 	h.r.callTimeout = 100 * time.Millisecond
 
 	for i := range stalledAfter {

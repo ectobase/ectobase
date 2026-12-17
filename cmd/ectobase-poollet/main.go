@@ -52,7 +52,7 @@ func main() {
 			log.Error(err, "dialing the NetworkPlugin endpoint", "endpoint", c.networkPlugin)
 			os.Exit(1)
 		}
-		opts.NetworkPlugin = networkConn
+		opts.NetworkPlugins = []poollet.NetworkPluginEndpoint{{Endpoint: c.networkPlugin, Conn: networkConn}}
 	}
 	if c.volumePlugin != "" {
 		volumeConn, err := socket.Dial(c.volumePlugin)

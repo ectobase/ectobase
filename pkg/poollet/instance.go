@@ -52,8 +52,6 @@ type instanceReconciler struct {
 	callTimeout time.Duration
 	eps         *endpoints
 	machines    machinev1alpha1.MachineRuntimeClient
-	// network is nil when the host has no NetworkPlugin endpoint.
-	network networkpluginv1alpha1.NetworkPluginClient
 	// volumePlugin is nil when the host has no VolumePlugin endpoint: volumes
 	// are then consumed natively, and nothing is staged.
 	volumePlugin volumepluginv1alpha1.VolumePluginClient
@@ -269,8 +267,9 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 
 // realize runs the create sequence (spec §6). It builds everything it can
 // without calling the host first, so an invalid instance acquires nothing.
-// It then attaches every interface, stages every volume grant on the host's
-// VolumePlugin when it has one, creates the machine, and corrects its power.
+// It then attaches every interface through its plugin's socket (see
+// pluginFor), stages every volume grant on the host's VolumePlugin when it
+// has one, creates the machine, and corrects its power.
 // Every call is idempotent, so a reconcile after a partial failure simply
 // repeats the sequence. A MigrationTarget instance is acquired in
 // MIGRATION_TARGET mode (see InstanceGrantMode), and its power is not
@@ -290,9 +289,6 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	if err != nil {
 		return nil, err
 	}
-	if len(inst.Spec.Interfaces) > 0 && r.network == nil {
-		return nil, fmt.Errorf("%w: the instance has interfaces, and this host has no NetworkPlugin endpoint", ErrInvalid)
-	}
 
 	// The machine's interfaces come from the attaches, so they are filled in
 	// below; building the request now checks the class.
@@ -301,12 +297,19 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		return nil, err
 	}
 	attaches := make([]*networkpluginv1alpha1.AttachRequest, 0, len(inst.Spec.Interfaces))
+	via := make([]pluginConn, 0, len(inst.Spec.Interfaces))
 	for _, iface := range inst.Spec.Interfaces {
-		req, err := AttachRequest(inst, iface.Name, nets[iface.AttachmentName], r.eps.DeviceKinds())
+		na := nets[iface.AttachmentName]
+		p, kinds, err := r.pluginFor(iface.Name, na)
+		if err != nil {
+			return nil, err
+		}
+		req, err := AttachRequest(inst, iface.Name, na, kinds)
 		if err != nil {
 			return nil, err
 		}
 		attaches = append(attaches, req)
+		via = append(via, p)
 	}
 	stages, err := r.stageRequests(inst, vols)
 	if err != nil {
@@ -333,7 +336,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 
 	attachedBy := make(map[string]*networkpluginv1alpha1.AttachResponse, len(inst.Spec.Interfaces))
 	for i, iface := range inst.Spec.Interfaces {
-		attached, err := eriCall(ctx, r, endpointNetworkPlugin, r.network.Attach, attaches[i])
+		attached, err := eriCall(ctx, r, via[i].eriEndpoint(), via[i].client.Attach, attaches[i])
 		if err != nil {
 			return nil, fmt.Errorf("attaching interface %s: %w", iface.Name, err)
 		}
@@ -367,6 +370,28 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	}
 	r.bind(ctx, inst, nets, attachedBy)
 	return machine, nil
+}
+
+// errPluginUnavailable marks an interface whose grant's plugin this host
+// does not serve, or serves with no device kind the grant accepts: the
+// instance reports Ready=False/PluginUnavailable, naming the plugin and the
+// host, and is retried after the resync interval. Nothing goes through
+// another plugin's socket.
+var errPluginUnavailable = errors.New("network plugin unavailable")
+
+// pluginFor returns the socket of the plugin na pins and the device kinds
+// its Attach accepts (see AcceptedKinds).
+func (r *instanceReconciler) pluginFor(iface string, na *runtimev1alpha1.NetworkAttachment) (pluginConn, []corev1alpha1.DeviceKind, error) {
+	p, ok := r.eps.Plugin(na.Spec.Plugin)
+	if !ok {
+		return pluginConn{}, nil, fmt.Errorf("%w: interface %s needs network plugin %q, which host %s does not have", errPluginUnavailable, iface, na.Spec.Plugin, r.host)
+	}
+	kinds := AcceptedKinds(p.kinds, na.Spec.DeviceKinds)
+	if len(kinds) == 0 {
+		return pluginConn{}, nil, fmt.Errorf("%w: interface %s: host %s realizes device kinds %v through network plugin %q, and its grant accepts %v",
+			errPluginUnavailable, iface, r.host, p.kinds, na.Spec.Plugin, na.Spec.DeviceKinds)
+	}
+	return p, kinds, nil
 }
 
 // bind reports on each network grant copy of inst where its interface was
@@ -509,6 +534,11 @@ var errCreateMachine = errors.New("creating machine")
 // in place and retried after the resync interval, like a Conflict: a machine
 // the host has is never released for want of room.
 func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.MachineInstance, err error) (ctrl.Result, error) {
+	if errors.Is(err, errPluginUnavailable) {
+		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
+			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonPluginUnavailable, Message: err.Error(),
+		})
+	}
 	outcome := Classify(err)
 	if outcome == Transient {
 		return ctrl.Result{}, err // backoff; conditions stay as they are
@@ -824,14 +854,17 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 		ctrl.LoggerFrom(ctx).Info("releasing no attachment: the grant copy has no attachment id", "interface", iface, "reason", err.Error())
 	case err != nil:
 		return err
-	case r.network == nil:
-		if held {
-			return fmt.Errorf("interface %s was attached, but this host has no NetworkPlugin endpoint", iface)
-		}
-		// Without a NetworkPlugin endpoint nothing was attached.
 	default:
-		if _, err := eriCall(ctx, r, endpointNetworkPlugin, r.network.Detach, detach); ignoreERINotFound(err) != nil {
-			return fmt.Errorf("detaching interface %s: %w", iface, err)
+		p, ok := r.eps.Plugin(na.Spec.Plugin)
+		switch {
+		case !ok && held:
+			return fmt.Errorf("interface %s was attached through network plugin %q, which host %s does not have now; it is only ever detached through it", iface, na.Spec.Plugin, r.host)
+		case !ok:
+			// Not held, and its plugin is not here: nothing was attached under it.
+		default:
+			if _, err := eriCall(ctx, r, p.eriEndpoint(), p.client.Detach, detach); ignoreERINotFound(err) != nil {
+				return fmt.Errorf("detaching interface %s: %w", iface, err)
+			}
 		}
 	}
 	return r.setFinalizer(ctx, na, false)

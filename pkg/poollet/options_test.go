@@ -92,3 +92,22 @@ func TestOptionsAcceptStorageAddresses(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOptionsNetworkPlugins(t *testing.T) {
+	o := validOptions()
+	o.NetworkPlugins = []NetworkPluginEndpoint{{Endpoint: "unix:///run/a.sock", Conn: nopConn{}}, {Endpoint: "unix:///run/b.sock", Conn: nopConn{}}}
+	if err := o.complete(); err != nil {
+		t.Fatal(err)
+	}
+	for name, eps := range map[string][]NetworkPluginEndpoint{
+		"no endpoint name": {{Conn: nopConn{}}},
+		"no connection":    {{Endpoint: "unix:///run/a.sock"}},
+		"twice":            {{Endpoint: "unix:///run/a.sock", Conn: nopConn{}}, {Endpoint: "unix:///run/a.sock", Conn: nopConn{}}},
+	} {
+		o := validOptions()
+		o.NetworkPlugins = eps
+		if err := o.complete(); err == nil || !strings.Contains(err.Error(), "NetworkPlugins") {
+			t.Errorf("%s: %v, want an error naming NetworkPlugins", name, err)
+		}
+	}
+}

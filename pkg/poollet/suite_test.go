@@ -88,6 +88,7 @@ func newFakeHost(mutate ...func(*fakeHost)) *fakeHost {
 		network:  fake.NewNetworkPlugin(),
 		calls:    &callLog{},
 	}
+	h.network.Provider = "evpn"
 	for _, m := range mutate {
 		m(h)
 	}
@@ -112,7 +113,7 @@ func (h *fakeHost) start(mutate ...func(*poollet.Options)) (stop func()) {
 		Labels:         map[string]string{"zone": "a"},
 		Config:         poolCfg,
 		MachineRuntime: h.machineConn,
-		NetworkPlugin:  h.networkConn,
+		NetworkPlugins: []poollet.NetworkPluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}},
 		ResyncInterval: time.Second,
 		LeaseDuration:  4 * time.Second,
 	}

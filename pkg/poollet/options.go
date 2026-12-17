@@ -52,9 +52,13 @@ type Options struct {
 	// MachineRuntime is the host's MachineRuntime endpoint, which also serves
 	// Identity. Required.
 	MachineRuntime grpc.ClientConnInterface
-	// NetworkPlugin is the host's NetworkPlugin endpoint, which also serves
-	// Identity. Required once an instance has interfaces.
-	NetworkPlugin grpc.ClientConnInterface
+	// NetworkPlugins are the host's NetworkPlugin sockets, each serving one
+	// network plugin, the provider its Identity names. The heartbeat
+	// advertises them on the Host (status.networkPlugins), and each
+	// interface is attached, promoted and detached through the socket of its
+	// grant's plugin only. An instance whose interface's plugin the host
+	// does not have reports PluginUnavailable.
+	NetworkPlugins []NetworkPluginEndpoint
 	// VolumePlugin is the host's VolumePlugin endpoint, which also serves
 	// Identity. Optional: when set, every volume grant is staged on it
 	// before the machine is created, and the machine gets the staged device
@@ -97,6 +101,16 @@ type Options struct {
 	StorageAddresses []string
 }
 
+// NetworkPluginEndpoint is one NetworkPlugin socket of the host.
+type NetworkPluginEndpoint struct {
+	// Endpoint names the socket, as configured (e.g.
+	// unix:///run/ectobase/evpn-plugin.sock), in the Host's
+	// NetworkPluginsReady condition and in logs.
+	Endpoint string
+	// Conn reaches it; it serves Identity too.
+	Conn grpc.ClientConnInterface
+}
+
 // complete validates o and fills in its defaults.
 func (o *Options) complete() error {
 	var missing []string
@@ -119,6 +133,16 @@ func (o *Options) complete() error {
 		if _, ok := o.Labels[key]; ok {
 			return fmt.Errorf("poollet options: Labels must not set %s, which the poollet sets itself", key)
 		}
+	}
+	seen := map[string]bool{}
+	for i, ep := range o.NetworkPlugins {
+		switch {
+		case ep.Endpoint == "" || ep.Conn == nil:
+			return fmt.Errorf("poollet options: NetworkPlugins[%d] needs an Endpoint and a Conn", i)
+		case seen[ep.Endpoint]:
+			return fmt.Errorf("poollet options: NetworkPlugins names %s twice", ep.Endpoint)
+		}
+		seen[ep.Endpoint] = true
 	}
 	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
 		if q, ok := o.Resources[name]; !ok || q.Sign() <= 0 {

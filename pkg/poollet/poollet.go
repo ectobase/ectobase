@@ -62,12 +62,12 @@ func New(opts Options) (*Poollet, error) {
 		return nil, fmt.Errorf("creating the poollet's manager: %w", err)
 	}
 	eps := &endpoints{}
-	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), opts: opts, eps: eps}); err != nil {
-		return nil, fmt.Errorf("adding the heartbeat: %w", err)
+	clients := make(map[string]networkpluginv1alpha1.NetworkPluginClient, len(opts.NetworkPlugins))
+	for _, ep := range opts.NetworkPlugins {
+		clients[ep.Endpoint] = networkpluginv1alpha1.NewNetworkPluginClient(ep.Conn)
 	}
-	var network networkpluginv1alpha1.NetworkPluginClient
-	if opts.NetworkPlugin != nil {
-		network = networkpluginv1alpha1.NewNetworkPluginClient(opts.NetworkPlugin)
+	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), opts: opts, eps: eps, clients: clients}); err != nil {
+		return nil, fmt.Errorf("adding the heartbeat: %w", err)
 	}
 	var volumePlugin volumepluginv1alpha1.VolumePluginClient
 	if opts.VolumePlugin != nil {
@@ -82,7 +82,6 @@ func New(opts Options) (*Poollet, error) {
 		callTimeout:     opts.CallTimeout,
 		eps:             eps,
 		machines:        machinev1alpha1.NewMachineRuntimeClient(opts.MachineRuntime),
-		network:         network,
 		volumePlugin:    volumePlugin,
 		terminatedGrace: opts.TerminatedGrace,
 	}).SetupWithManager(mgr); err != nil {

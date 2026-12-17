@@ -79,16 +79,21 @@ var _ = Describe("instance reconciler", func() {
 		return inst
 	}
 
-	// newGrants creates inst's grant copies, Ready at its epoch, each volume
-	// grant's context given by volumeContext.
-	newGrants := func(inst *runtimev1alpha1.MachineInstance, volumeContext func(volume string) []byte) {
+	// newGrantsVia creates inst's grant copies, Ready at its epoch, each
+	// interface's pinned to its plugin from plugins ("evpn" when it names
+	// none), each volume grant's context given by volumeContext.
+	newGrantsVia := func(inst *runtimev1alpha1.MachineInstance, plugins map[string]string, volumeContext func(volume string) []byte) {
 		for _, iface := range inst.Spec.Interfaces {
+			plugin := plugins[iface.Name]
+			if plugin == "" {
+				plugin = "evpn"
+			}
 			na := &runtimev1alpha1.NetworkAttachment{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: iface.AttachmentName, Labels: map[string]string{
 					runtimev1alpha1.LabelCentralUID: "cn-" + inst.Name + "-" + iface.Name,
 				}},
 				Spec: runtimev1alpha1.NetworkAttachmentSpec{
-					ClassName: "evpn", InstanceName: inst.Name, Interface: iface.Name,
+					ClassName: "evpn", InstanceName: inst.Name, Interface: iface.Name, Plugin: plugin,
 					PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool},
 					Epoch:   inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive,
 				},
@@ -124,6 +129,11 @@ var _ = Describe("instance reconciler", func() {
 			va.Status = runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: volumeContext(volume)}
 			Expect(pool.Status().Update(ctx, va)).To(Succeed())
 		}
+	}
+
+	// newGrants is newGrantsVia with every interface on plugin evpn.
+	newGrants := func(inst *runtimev1alpha1.MachineInstance, volumeContext func(volume string) []byte) {
+		newGrantsVia(inst, nil, volumeContext)
 	}
 
 	ready := func(g Gomega, name string) *metav1.Condition {
@@ -638,6 +648,51 @@ var _ = Describe("instance reconciler", func() {
 		Expect(h.network.AttachmentIDs()).To(BeEmpty())
 	})
 
+	It("attaches each interface through its own plugin's socket, with the device kinds the runtime and the plugin share", func() {
+		routed := fake.NewNetworkPlugin()
+		routed.Provider = "routed.test"
+		routedCalls := &callLog{}
+		routedConn := &recorder{ClientConnInterface: fake.Serve(GinkgoT(), routed.Register), log: routedCalls}
+		h := newFakeHost()
+		h.start(func(o *poollet.Options) {
+			o.NetworkPlugins = append(o.NetworkPlugins, poollet.NetworkPluginEndpoint{Endpoint: "routed", Conn: routedConn})
+		})
+		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Interfaces = append(i.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: "eth1", AttachmentName: "web.eth1"})
+		})
+		newGrantsVia(inst, map[string]string{"eth1": "routed.test"}, fakes.VolumeContext)
+
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+		Expect(h.network.AttachmentIDs()).To(ConsistOf("cn-web-eth0"))
+		Expect(routed.AttachmentIDs()).To(ConsistOf("cn-web-eth1"))
+		attach := routedCalls.last(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName).(*networkpluginv1alpha1.AttachRequest)
+		Expect(attach.GetAcceptedDeviceKinds()).To(ConsistOf(corev1alpha1.DeviceKind_DEVICE_KIND_TAP))
+
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		Eventually(func() int { return len(routed.AttachmentIDs()) + len(h.network.AttachmentIDs()) }).Should(BeZero())
+		Expect(routedCalls.last(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName).(*networkpluginv1alpha1.DetachRequest).GetAttachmentId()).To(Equal("cn-web-eth1"))
+		for _, c := range h.calls.all() {
+			if d, ok := c.Request.(*networkpluginv1alpha1.DetachRequest); ok {
+				Expect(d.GetAttachmentId()).To(Equal("cn-web-eth0"), "nothing is detached through another plugin's socket")
+			}
+		}
+	})
+
+	It("reports PluginUnavailable for an interface whose plugin the host does not have, and attaches nothing through another socket", func() {
+		h := newFakeHost()
+		h.start()
+		newGrantsVia(newInstance("web", h.name), map[string]string{"eth0": "ovn.test"}, fakes.VolumeContext)
+
+		Eventually(func(g Gomega) {
+			c := ready(g, "web")
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonPluginUnavailable))
+			g.Expect(c.Message).To(And(ContainSubstring("ovn.test"), ContainSubstring(h.name)))
+		}).Should(Succeed())
+		Consistently(func() int { return h.calls.count(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName) }).WithTimeout(3 * time.Second).Should(BeZero())
+		Expect(h.machineCount()).To(BeZero())
+	})
+
 	It("drops its finalizer from a grant copy that lost its central UID, rather than holding it forever", func() {
 		h := newFakeHost()
 		h.start()
@@ -645,7 +700,7 @@ var _ = Describe("instance reconciler", func() {
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth0"},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: "web", Interface: "eth0",
+				ClassName: "evpn", InstanceName: "web", Interface: "eth0", Plugin: "evpn",
 				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool},
 				Epoch:   1, Mode: runtimev1alpha1.GrantModeActive,
 			},

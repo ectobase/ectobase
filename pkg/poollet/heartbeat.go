@@ -22,6 +22,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
@@ -45,6 +46,9 @@ type endpoints struct {
 	mu          sync.RWMutex
 	ready       bool
 	deviceKinds []corev1alpha1.DeviceKind
+	// plugins are the network plugins the host serves, by name (see
+	// HostPlugins).
+	plugins map[string]pluginConn
 	// timeouts counts, per endpoint, the instance reconciler's ERI calls that
 	// timed out since the last one that returned.
 	timeouts map[string]timeouts
@@ -113,10 +117,37 @@ func (e *endpoints) DeviceKinds() []corev1alpha1.DeviceKind {
 	return slices.Clone(e.deviceKinds)
 }
 
+// pluginConn is a network plugin the host serves: its socket, the client
+// of its NetworkPlugin service, and the device kinds the host realizes
+// through it.
+type pluginConn struct {
+	name, endpoint string
+	kinds          []corev1alpha1.DeviceKind
+	client         networkpluginv1alpha1.NetworkPluginClient
+}
+
+// eriEndpoint names it for stalled.
+func (p pluginConn) eriEndpoint() string { return endpointNetworkPlugin + "/" + p.name }
+
+func (e *endpoints) setPlugins(plugins map[string]pluginConn) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.plugins = plugins
+}
+
+// Plugin returns the network plugin name, if the host serves it.
+func (e *endpoints) Plugin(name string) (pluginConn, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	p, ok := e.plugins[name]
+	return p, ok
+}
+
 // heartbeat registers the Host and keeps it current. Every beat (a quarter of
 // the Lease duration) it:
 //   - checks every endpoint
-//   - applies the Host, its Ready condition and its storage addresses
+//   - applies the Host, its Ready condition, its storage addresses and its
+//     network plugins with their NetworkPluginsReady condition
 //   - renews the Lease, but only while the endpoints are usable: they pass
 //     their check, and the instance reconciler's calls are not stalled
 //
@@ -141,6 +172,18 @@ type heartbeat struct {
 	// Options.StorageAddresses is empty (see storageAddresses).
 	detect   func() ([]net.Addr, error)
 	detected []string
+
+	// clients are the NetworkPlugin clients, by socket (Options.NetworkPlugins).
+	clients map[string]networkpluginv1alpha1.NetworkPluginClient
+	// plugins and pluginsReady are what the last beat whose MachineRuntime
+	// check passed found of the network plugin sockets (see networkPlugins);
+	// known once one did. pluginsStatus is NetworkPluginsReady's status, and
+	// pluginsSince when it took it.
+	plugins       []HostPlugin
+	pluginsReady  metav1.Condition
+	pluginsKnown  bool
+	pluginsStatus metav1.ConditionStatus
+	pluginsSince  metav1.Time
 }
 
 // Start beats until ctx is done.
@@ -177,7 +220,8 @@ func (h *heartbeat) beat(ctx context.Context) {
 	if err != nil {
 		log.Error(err, "keeping the host's last detected addresses")
 	}
-	if err := h.applyHost(ctx, HostReady(usableErr), migration, addresses); err != nil {
+	plugins, pluginsReady := h.networkPlugins(ctx, caps, checkErr)
+	if err := h.applyHost(ctx, HostReady(usableErr), migration, addresses, plugins, pluginsReady); err != nil {
 		h.eps.set(false, nil)
 		log.Error(err, "registering the host")
 		return
@@ -185,6 +229,7 @@ func (h *heartbeat) beat(ctx context.Context) {
 	// Only the check gates the instance reconciler: stalled calls do not, so
 	// it keeps calling, and the first call that returns clears the stall.
 	h.eps.set(checkErr == nil, DeviceKinds(caps))
+	h.eps.setPlugins(h.pluginConns(plugins))
 	if usableErr != nil {
 		log.Info("the host's ERI endpoints are not usable", "reason", usableErr.Error())
 		return
@@ -223,8 +268,46 @@ func (h *heartbeat) migrationLabels(ctx context.Context, caps map[string]string,
 	return kept, nil
 }
 
-// check probes and contract-checks every endpoint, and returns the
-// MachineRuntime's capabilities: the device kinds it consumes, and its live
+// networkPlugins returns the host's plugins and its NetworkPluginsReady
+// condition for this beat (see HostPlugins). They follow only a beat
+// whose MachineRuntime check passed, whose device kinds they are narrowed
+// to; before one did, the host serves none.
+func (h *heartbeat) networkPlugins(ctx context.Context, caps map[string]string, checkErr error) ([]HostPlugin, metav1.Condition) {
+	if checkErr == nil {
+		ctx, cancel := context.WithTimeout(ctx, h.opts.LeaseDuration/4)
+		defer cancel()
+		probes := make([]PluginProbe, 0, len(h.opts.NetworkPlugins))
+		for _, ep := range h.opts.NetworkPlugins {
+			p := PluginProbe{Endpoint: ep.Endpoint}
+			info, err := CheckEndpointInfo(ctx, ep.Conn, networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName)
+			if err == nil {
+				p.Plugin, err = capability.ParsePlugin(info)
+			}
+			p.Err = err
+			probes = append(probes, p)
+		}
+		h.plugins, h.pluginsReady = HostPlugins(probes, DeviceKinds(caps))
+		h.pluginsKnown = true
+	}
+	if !h.pluginsKnown {
+		return nil, metav1.Condition{Type: runtimev1alpha1.ConditionNetworkPluginsReady, Status: metav1.ConditionUnknown,
+			Reason: runtimev1alpha1.ReasonEndpointsUnavailable, Message: "the network plugins are checked once the MachineRuntime passes its check"}
+	}
+	return h.plugins, h.pluginsReady
+}
+
+// pluginConns are plugins with their sockets' clients, by name.
+func (h *heartbeat) pluginConns(plugins []HostPlugin) map[string]pluginConn {
+	conns := make(map[string]pluginConn, len(plugins))
+	for _, p := range plugins {
+		conns[p.Name] = pluginConn{name: p.Name, endpoint: p.Endpoint, kinds: slices.Clone(p.DeviceKinds), client: h.clients[p.Endpoint]}
+	}
+	return conns
+}
+
+// check probes and contract-checks the MachineRuntime and the VolumePlugin,
+// the endpoints that gate the host (the network plugin sockets do not; see
+// networkPlugins), and returns the MachineRuntime's capabilities: the device kinds it consumes, and its live
 // migration capability and group, which label the Host.
 func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, h.opts.LeaseDuration/4)
@@ -232,11 +315,6 @@ func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
 	caps, err := CheckEndpoint(ctx, h.opts.MachineRuntime, machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName)
 	if err != nil {
 		return nil, fmt.Errorf("MachineRuntime endpoint: %w", err)
-	}
-	if h.opts.NetworkPlugin != nil {
-		if _, err := CheckEndpoint(ctx, h.opts.NetworkPlugin, networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName); err != nil {
-			return nil, fmt.Errorf("NetworkPlugin endpoint: %w", err)
-		}
 	}
 	if h.opts.VolumePlugin != nil {
 		if _, err := CheckEndpoint(ctx, h.opts.VolumePlugin, volumepluginv1alpha1.VolumePlugin_ServiceDesc.ServiceName); err != nil {
@@ -248,14 +326,15 @@ func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
 
 // applyHost applies the Host, which the poollet owns and so creates by apply,
 // with migration's labels added to its own (see MigrationLabels), then its
-// status: its Ready condition and its storage addresses (see
-// storageAddresses), the whole status the poollet owns, in one apply, so an
-// address it no longer reports goes. Ready keeps its lastTransitionTime while
-// its status holds, so an unchanged beat changes nothing, though it still
-// sends both applies, each a no-op. The migration labels follow every check that passes (see
+// status: its Ready and NetworkPluginsReady conditions, its storage addresses
+// (see storageAddresses) and its network plugins (see networkPlugins), the
+// whole status the poollet owns, in one apply, so an address or plugin it no
+// longer reports goes. Each condition keeps its lastTransitionTime while its
+// status holds, so an unchanged beat changes nothing, though it still sends
+// both applies, each a no-op. The migration labels follow every check that passes (see
 // migrationLabels): one the MachineRuntime no longer reports goes, as the
 // apply leaves it out.
-func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migration map[string]string, addresses []string) error {
+func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migration map[string]string, addresses []string, plugins []HostPlugin, pluginsReady metav1.Condition) error {
 	labels := h.opts.hostLabels()
 	maps.Copy(labels, migration)
 	host := runtimeac.Host(h.opts.HostName).
@@ -266,6 +345,9 @@ func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migra
 	}
 	if ready.Status != h.readyStatus {
 		h.readyStatus, h.readySince = ready.Status, metav1.Now()
+	}
+	if pluginsReady.Status != h.pluginsStatus {
+		h.pluginsStatus, h.pluginsSince = pluginsReady.Status, metav1.Now()
 	}
 	var generation int64
 	if host.Generation != nil {
@@ -278,9 +360,18 @@ func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migra
 			WithReason(ready.Reason).
 			WithMessage(ready.Message).
 			WithObservedGeneration(generation).
-			WithLastTransitionTime(h.readySince)))
+			WithLastTransitionTime(h.readySince), metav1ac.Condition().
+			WithType(pluginsReady.Type).
+			WithStatus(pluginsReady.Status).
+			WithReason(pluginsReady.Reason).
+			WithMessage(pluginsReady.Message).
+			WithObservedGeneration(generation).
+			WithLastTransitionTime(h.pluginsSince)))
 	if len(addresses) > 0 {
 		status.Status.WithAddresses(addresses...)
+	}
+	for _, p := range plugins {
+		status.Status.WithNetworkPlugins(NetworkPluginStatus(p))
 	}
 	if host.UID != nil {
 		status.WithUID(*host.UID)

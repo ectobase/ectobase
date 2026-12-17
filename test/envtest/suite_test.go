@@ -279,6 +279,7 @@ var hostSeq atomic.Int64
 func newFakeHost(name, poolName string, c client.Client, cfg *rest.Config) *fakeHost {
 	n := hostSeq.Add(1)
 	machines, network := fake.NewMachineRuntime(), fake.NewNetworkPlugin()
+	network.Provider = "evpn"
 	h := &fakeHost{
 		name:             name,
 		storageAddresses: []string{fmt.Sprintf("10.0.%d.%d", n/250, n%250+1), fmt.Sprintf("fd00:10::%x", n)},
@@ -305,7 +306,7 @@ func (h *fakeHost) start() {
 		},
 		Config:           h.cfg,
 		MachineRuntime:   h.machineConn,
-		NetworkPlugin:    h.networkConn,
+		NetworkPlugins:   []poollet.NetworkPluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}},
 		VolumePlugin:     h.volumePluginConn,
 		StorageAddresses: h.storageAddresses,
 		ResyncInterval:   time.Second,
