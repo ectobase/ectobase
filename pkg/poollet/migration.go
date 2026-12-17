@@ -317,6 +317,16 @@ func MigrationHolds(inst *runtimev1alpha1.MachineInstance, machine *machinev1alp
 	return report == nil || report.TargetEndpoint != endpoint || !ended(report)
 }
 
+// Migrating reports whether inst, a live migration's source, reports its
+// migration Running. The ERI has no watch, and the lifecycle controller
+// switches over, and the target's routes are promoted, only once the source
+// reports the migration Succeeded: while it runs, the machine is observed
+// every migration poll interval instead of every resync. A target needs no
+// poll: its promotion follows its role, which an event delivers.
+func Migrating(inst *runtimev1alpha1.MachineInstance) bool {
+	return inst.Status.Migration != nil && inst.Status.Migration.Phase == runtimev1alpha1.InstanceMigrationRunning
+}
+
 // ended reports whether the migration report r ended Failed or Cancelled.
 func ended(r *runtimev1alpha1.InstanceMigrationStatus) bool {
 	return r != nil && (r.Phase == runtimev1alpha1.InstanceMigrationFailed || r.Phase == runtimev1alpha1.InstanceMigrationCancelled)

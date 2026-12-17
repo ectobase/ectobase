@@ -6,6 +6,7 @@ package poollet
 import (
 	"context"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -236,6 +237,82 @@ func TestMigrationHoldsPowerAndVolumes(t *testing.T) {
 			}
 			if got := h.calls.count(updatePower) > 0; got == tt.held {
 				t.Errorf("power changed %v, want %v", got, !tt.held)
+			}
+		})
+	}
+}
+
+// The ERI has no watch, and the lifecycle controller switches over only once
+// the source reports its migration Succeeded: a source observes its
+// migration every migration poll interval while it runs, and falls
+// back to the resync interval once it ended.
+func TestMigrationPollsWhileItRuns(t *testing.T) {
+	tests := []struct {
+		name string
+		inst *runtimev1alpha1.MachineInstance
+		// setup brings the fake host's machine into the test's state.
+		setup  func(*testing.T, *harness)
+		polled bool
+	}{
+		{
+			name: "handed off: the pass starts it",
+			inst: boundInstance(migratingTo(testEndpoint)),
+			setup: func(_ *testing.T, h *harness) {
+				h.machines.SetMigrationHook(func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome { return fake.MigrationNeverFinishes })
+			},
+			polled: true,
+		},
+		{
+			name:   "running",
+			inst:   boundInstance(migratingTo(testEndpoint)),
+			setup:  func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationNeverFinishes) },
+			polled: true,
+		},
+		{
+			name:  "succeeded",
+			inst:  boundInstance(migratingTo(testEndpoint)),
+			setup: func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationSucceeds) },
+		},
+		{
+			name:  "failed",
+			inst:  boundInstance(migratingTo(testEndpoint)),
+			setup: func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationFails) },
+		},
+		{
+			name: "refused, which the instance reports Failed",
+			inst: boundInstance(migratingTo(testEndpoint), reporting(runtimev1alpha1.InstanceMigrationStatus{
+				TargetEndpoint: testEndpoint, Phase: runtimev1alpha1.InstanceMigrationFailed, Message: "refused",
+			})),
+			setup: func(*testing.T, *harness) {},
+		},
+		{
+			name:  "withdrawn while it runs: cancelled by the pass",
+			inst:  boundInstance(migratingTo(testEndpoint), func(inst *runtimev1alpha1.MachineInstance) { inst.Spec.Migration.Withdrawn = true }),
+			setup: func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationNeverFinishes) },
+		},
+		{
+			name:  "no migration",
+			inst:  boundInstance(),
+			setup: func(*testing.T, *harness) {},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, tt.inst, boundGrant())
+			h.r.migrationPoll = 300 * time.Millisecond
+			h.acquire(t)
+			tt.setup(t, h)
+
+			res, err := h.reconcile(t)
+			if err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			want := h.r.resync
+			if tt.polled {
+				want = h.r.migrationPoll
+			}
+			if res.RequeueAfter != want {
+				t.Errorf("RequeueAfter = %v, want %v (polled=%v)", res.RequeueAfter, want, tt.polled)
 			}
 		})
 	}

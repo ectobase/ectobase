@@ -188,6 +188,16 @@ storage-network addresses in production (a lost host is fenced at them).
 from being evicted before the workloads it runs, e.g.
 `system-node-critical`.
 
+The ERI has no watch: the poollet observes each machine every
+`--resync-interval` (10s), and a live migration's source every
+`--migration-poll-interval` (500ms, at most the resync interval) while its
+migration runs. The switch-over, and with it the target's route promotion,
+waits for the source to report the migration Succeeded, so this interval,
+not the resync, bounds how long a migrated machine's traffic still goes to
+its source after the transfer: about half of it on average. Each poll is
+one pass of the idempotent create sequence (`Attach`, `Stage`,
+`CreateMachine`), only for the machines that migrate.
+
 ## RBAC
 
 The controller manager, brokers and poollet get the three ectobase API

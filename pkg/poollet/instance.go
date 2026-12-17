@@ -45,6 +45,9 @@ type instanceReconciler struct {
 	reader client.Reader
 	host   string
 	resync time.Duration
+	// migrationPoll replaces resync while a source's migration runs (see
+	// Migrating).
+	migrationPoll time.Duration
 	// callTimeout bounds every ERI call (see eriCall).
 	callTimeout time.Duration
 	eps         *endpoints
@@ -223,10 +226,14 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	state := State(machine.GetState())
 	// The ERI has no watch: observe the machine, and its migration, again
-	// after the resync interval, or when a terminated machine's grace ends.
+	// after the resync interval, or when a terminated machine's grace ends,
+	// or after the migration poll interval while its migration runs.
 	again, err := r.watchTerminated(ctx, inst, machine)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if Migrating(inst) {
+		again = min(again, r.migrationPoll)
 	}
 	return ctrl.Result{RequeueAfter: again}, r.setStatus(ctx, inst, state, ReadyFor(inst.Spec.Power, state))
 }

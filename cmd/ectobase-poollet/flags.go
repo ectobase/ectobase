@@ -55,6 +55,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.StringVar(&c.networkNode, "network-node-endpoint", "", "NetworkNode ERI endpoint; required for instances with interfaces.")
 	fs.StringVar(&c.volumeNode, "volume-node-endpoint", "", "VolumeNode ERI endpoint; when set, every volume is staged on it before its machine is created, and the machine gets the staged device.")
 	fs.DurationVar(&c.options.ResyncInterval, "resync-interval", poollet.DefaultResyncInterval, "How often a bound instance's machine is observed.")
+	fs.DurationVar(&c.options.MigrationPollInterval, "migration-poll-interval", poollet.DefaultMigrationPollInterval, "How often a source's machine is observed while its live migration runs, instead of every resync; the switch-over waits for it. Capped at --resync-interval.")
 	fs.DurationVar(&c.options.LeaseDuration, "lease-duration", poollet.DefaultLeaseDuration, "Duration of the Host's Lease; it is renewed every quarter of it.")
 	fs.DurationVar(&c.options.CallTimeout, "call-timeout", poollet.DefaultCallTimeout, "How long one ERI call of the instance reconciler may take.")
 	fs.DurationVar(&c.options.TerminatedGrace, "terminated-grace", poollet.DefaultTerminatedGrace, "How long a machine must stay TERMINATED while it should run before the poollet asks central to recover it.")

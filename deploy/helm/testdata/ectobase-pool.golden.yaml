@@ -364,6 +364,7 @@ spec:
             - "--machine-runtime-endpoint=unix:///run/ectobase/eri/machine.sock"
             - "--memory=8Gi"
             - "--metrics-bind-address=0"
+            - "--migration-poll-interval=500ms"
             - "--network-node-endpoint=unix:///run/ectobase/evpn-node.sock"
             - "--pool=pool-a"
             - "--resync-interval=10s"

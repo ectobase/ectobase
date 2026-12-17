@@ -961,6 +961,36 @@ var _ = Describe("instance reconciler", func() {
 			WithTimeout(3*time.Second).Should(Equal(1), "a migration to the endpoint is not started again")
 	})
 
+	It("observes a running migration every migration poll interval, not every resync, and stops once it ended", func() {
+		// The migration takes a second; the resync interval is a minute. No
+		// event reaches the poollet when the transfer completes: only the
+		// migration poll sees it, so the lifecycle controller can switch
+		// over, and the target's routes be promoted, without waiting a
+		// resync.
+		h := newFakeHost(func(h *fakeHost) { h.machines.StateDelay = time.Second })
+		h.start(func(o *poollet.Options) {
+			o.ResyncInterval = time.Minute
+			o.MigrationPollInterval = 200 * time.Millisecond
+		})
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		Eventually(h.calls.count).WithArguments(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName).Should(BeNumerically(">=", 1))
+
+		setTargetEndpoint("web", "fake://target")
+		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationRunning)
+		Eventually(func(g Gomega) {
+			m := migrationOf(g, "web")
+			g.Expect(m).NotTo(BeNil())
+			g.Expect(m.Phase).To(Equal(runtimev1alpha1.InstanceMigrationSucceeded))
+		}).WithTimeout(3*time.Second).Should(Succeed(), "the poll sees the migration succeed within its interval of the transfer's end")
+
+		By("falling back to the resync interval once the migration ended")
+		create := machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName
+		time.Sleep(500 * time.Millisecond) // the events of the report's write settle
+		observed := h.calls.count(create)
+		Consistently(h.calls.count).WithArguments(create).WithTimeout(3*time.Second).Should(Equal(observed),
+			"a migration that ended is not polled")
+	})
+
 	It("never powers a source on again once its migration succeeded, its target endpoint set or withdrawn", func() {
 		h := newFakeHost()
 		h.start()

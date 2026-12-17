@@ -145,6 +145,7 @@ poollet:
     machine-runtime-endpoint: unix:///run/ectobase/machine-runtime.sock
     memory: ""
     metrics-bind-address: "0"
+    migration-poll-interval: 500ms
     network-node-endpoint: ""
     pool: ""
     resync-interval: 10s

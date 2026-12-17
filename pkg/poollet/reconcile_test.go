@@ -158,14 +158,15 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	h.networkC = networknodev1alpha1.NewNetworkNodeClient(network)
 	h.calls = &methodLog{}
 	h.r = &instanceReconciler{
-		Client:      c,
-		reader:      c,
-		host:        testHost,
-		resync:      DefaultResyncInterval,
-		callTimeout: DefaultCallTimeout,
-		eps:         eps,
-		machines:    machinev1alpha1.NewMachineRuntimeClient(&countingConn{ClientConnInterface: machines, log: h.calls}),
-		network:     networknodev1alpha1.NewNetworkNodeClient(&countingConn{ClientConnInterface: network, log: h.calls}),
+		Client:        c,
+		reader:        c,
+		host:          testHost,
+		resync:        DefaultResyncInterval,
+		migrationPoll: DefaultMigrationPollInterval,
+		callTimeout:   DefaultCallTimeout,
+		eps:           eps,
+		machines:      machinev1alpha1.NewMachineRuntimeClient(&countingConn{ClientConnInterface: machines, log: h.calls}),
+		network:       networknodev1alpha1.NewNetworkNodeClient(&countingConn{ClientConnInterface: network, log: h.calls}),
 	}
 	return h
 }

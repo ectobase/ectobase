@@ -28,6 +28,9 @@ const (
 	// DefaultTerminatedGrace is how long a machine must stay TERMINATED
 	// while it should run before the poollet asks central to recover it.
 	DefaultTerminatedGrace = 30 * time.Second
+	// DefaultMigrationPollInterval is how often a source's machine is
+	// observed while its live migration runs.
+	DefaultMigrationPollInterval = 500 * time.Millisecond
 )
 
 // Options configure one poollet, the agent of one host.
@@ -61,6 +64,12 @@ type Options struct {
 	// ResyncInterval is how often a bound instance's machine is observed
 	// (the ERI has no watch). Default DefaultResyncInterval.
 	ResyncInterval time.Duration
+	// MigrationPollInterval is how often a source's machine is observed
+	// instead, while its live migration runs (see Migrating): the
+	// lifecycle controller switches over, and the target's routes are
+	// promoted, only once the source reports the migration Succeeded. It
+	// never exceeds ResyncInterval. Default DefaultMigrationPollInterval.
+	MigrationPollInterval time.Duration
 	// LeaseDuration is the Host's Lease duration. Default DefaultLeaseDuration.
 	LeaseDuration time.Duration
 	// CallTimeout bounds every ERI call the instance reconciler makes, so a
@@ -118,6 +127,12 @@ func (o *Options) complete() error {
 	}
 	if o.ResyncInterval == 0 {
 		o.ResyncInterval = DefaultResyncInterval
+	}
+	if o.MigrationPollInterval < 0 {
+		return errors.New("poollet options: MigrationPollInterval must not be negative")
+	}
+	if o.MigrationPollInterval == 0 {
+		o.MigrationPollInterval = DefaultMigrationPollInterval
 	}
 	if o.LeaseDuration == 0 {
 		o.LeaseDuration = DefaultLeaseDuration

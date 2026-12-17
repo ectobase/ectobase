@@ -78,6 +78,7 @@ func New(opts Options) (*Poollet, error) {
 		reader:          mgr.GetAPIReader(),
 		host:            opts.HostName,
 		resync:          opts.ResyncInterval,
+		migrationPoll:   min(opts.MigrationPollInterval, opts.ResyncInterval),
 		callTimeout:     opts.CallTimeout,
 		eps:             eps,
 		machines:        machinev1alpha1.NewMachineRuntimeClient(opts.MachineRuntime),
