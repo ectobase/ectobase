@@ -10,6 +10,8 @@ import (
 	clientset "github.com/ectobase/ectobase/client-go/clientset/versioned"
 	computev1alpha1 "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/compute/v1alpha1"
 	fakecomputev1alpha1 "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/compute/v1alpha1/fake"
+	networkingv1alpha1 "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/networking/v1alpha1"
+	fakenetworkingv1alpha1 "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/networking/v1alpha1/fake"
 	runtimev1alpha1 "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/runtime/v1alpha1"
 	fakeruntimev1alpha1 "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/runtime/v1alpha1/fake"
 	storagev1alpha1 "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/storage/v1alpha1"
@@ -130,6 +132,11 @@ var (
 // ComputeV1alpha1 retrieves the ComputeV1alpha1Client
 func (c *Clientset) ComputeV1alpha1() computev1alpha1.ComputeV1alpha1Interface {
 	return &fakecomputev1alpha1.FakeComputeV1alpha1{Fake: &c.Fake}
+}
+
+// NetworkingV1alpha1 retrieves the NetworkingV1alpha1Client
+func (c *Clientset) NetworkingV1alpha1() networkingv1alpha1.NetworkingV1alpha1Interface {
+	return &fakenetworkingv1alpha1.FakeNetworkingV1alpha1{Fake: &c.Fake}
 }
 
 // RuntimeV1alpha1 retrieves the RuntimeV1alpha1Client

@@ -7,10 +7,12 @@ package applyconfigurations
 
 import (
 	v1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computev1alpha1 "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	internal "github.com/ectobase/ectobase/client-go/applyconfigurations/internal"
+	applyconfigurationsnetworkingv1alpha1 "github.com/ectobase/ectobase/client-go/applyconfigurations/networking/v1alpha1"
 	applyconfigurationsruntimev1alpha1 "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	applyconfigurationsstoragev1alpha1 "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
@@ -63,6 +65,16 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.NetworkPluginAttributeApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("TypedObjectReference"):
 		return &computev1alpha1.TypedObjectReferenceApplyConfiguration{}
+
+		// Group=networking.ectobase.dev, Version=v1alpha1
+	case networkingv1alpha1.SchemeGroupVersion.WithKind("CELSelector"):
+		return &applyconfigurationsnetworkingv1alpha1.CELSelectorApplyConfiguration{}
+	case networkingv1alpha1.SchemeGroupVersion.WithKind("NetworkAttachmentClass"):
+		return &applyconfigurationsnetworkingv1alpha1.NetworkAttachmentClassApplyConfiguration{}
+	case networkingv1alpha1.SchemeGroupVersion.WithKind("NetworkAttachmentClassSpec"):
+		return &applyconfigurationsnetworkingv1alpha1.NetworkAttachmentClassSpecApplyConfiguration{}
+	case networkingv1alpha1.SchemeGroupVersion.WithKind("NetworkPluginSelector"):
+		return &applyconfigurationsnetworkingv1alpha1.NetworkPluginSelectorApplyConfiguration{}
 
 		// Group=runtime.ectobase.dev, Version=v1alpha1
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CELSelector"):

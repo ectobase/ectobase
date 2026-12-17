@@ -162,7 +162,7 @@ metadata:
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
 rules:
-  - apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "runtime.ectobase.dev"]
+  - apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "networking.ectobase.dev", "runtime.ectobase.dev"]
     resources: ["*"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["coordination.k8s.io"]
@@ -191,7 +191,7 @@ metadata:
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
 rules:
-  - apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "runtime.ectobase.dev"]
+  - apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "networking.ectobase.dev", "runtime.ectobase.dev"]
     resources: ["*"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["coordination.k8s.io"]
@@ -768,6 +768,29 @@ metadata:
     app.kubernetes.io/managed-by: Helm
 spec:
   group: storage.ectobase.dev
+  version: v1alpha1
+  service:
+    namespace: ectobase-system
+    name: ectobase-apiserver
+    port: 443
+  caBundle: Y2EK
+  groupPriorityMinimum: 2000
+  versionPriority: 100
+
+---
+# Source: ectobase/templates/apiservices.yaml
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1alpha1.networking.ectobase.dev
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: apiserver
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  group: networking.ectobase.dev
   version: v1alpha1
   service:
     namespace: ectobase-system

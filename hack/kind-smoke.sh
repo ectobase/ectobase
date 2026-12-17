@@ -53,10 +53,10 @@ done
 # Central.
 helm install ectobase "$chart" --kubeconfig "$central_kc" --namespace "$ns" \
   --create-namespace --set image.tag="$tag" --set-json 'brokerAccess=["pool-a"]' --wait --timeout 180s
-for group in compute storage runtime; do
+for group in compute storage networking runtime; do
   ck wait --for=condition=Available --timeout=120s "apiservice/v1alpha1.$group.ectobase.dev"
 done
-ck get machines,machineclasses,machinepools,volumes -A
+ck get machines,machineclasses,machinepools,volumes,networkattachmentclasses -A
 ck --namespace "$ns" rollout status deployment/ectobase-controller-manager --timeout=60s
 
 # etcd: TLS with client certificates only. etcdctl is next to etcd in its
@@ -151,7 +151,7 @@ helm upgrade ectobase "$chart" --kubeconfig "$central_kc" --namespace "$ns" \
   --set image.tag="$tag" --set-json 'brokerAccess=["pool-a"]' --wait --timeout 180s
 [ "$(certs)" = "$before" ] || fail "helm upgrade changed the certificates"
 ca=$(ck --namespace "$ns" get secret ectobase-apiserver-tls -o jsonpath='{.data.ca\.crt}')
-for group in compute storage runtime; do
+for group in compute storage networking runtime; do
   [ "$(ck get apiservice "v1alpha1.$group.ectobase.dev" -o jsonpath='{.spec.caBundle}')" = "$ca" ] \
     || fail "the APIService of $group lost the serving certificate's CA"
 done

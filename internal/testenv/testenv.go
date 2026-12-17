@@ -29,12 +29,14 @@ import (
 	"go.opendefense.cloud/kit/envtest"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
 
-// Scheme returns a scheme with the client-go, apiregistration, compute, runtime and storage types.
+// Scheme returns a scheme with the client-go, apiregistration, compute,
+// networking, runtime and storage types.
 func Scheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(s))
@@ -43,6 +45,7 @@ func Scheme() *runtime.Scheme {
 	utilruntime.Must(computev1alpha1.AddToScheme(s))
 	utilruntime.Must(runtimev1alpha1.AddToScheme(s))
 	utilruntime.Must(storagev1alpha1.AddToScheme(s))
+	utilruntime.Must(networkingv1alpha1.AddToScheme(s))
 	return s
 }
 

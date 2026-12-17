@@ -22,6 +22,9 @@ import (
 	"github.com/ectobase/ectobase/api/compute"
 	computeinstall "github.com/ectobase/ectobase/api/compute/install"
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	"github.com/ectobase/ectobase/api/networking"
+	networkinginstall "github.com/ectobase/ectobase/api/networking/install"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimeinstall "github.com/ectobase/ectobase/api/runtime/install"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -39,6 +42,7 @@ func init() {
 	computeinstall.Install(scheme)
 	runtimeinstall.Install(scheme)
 	storageinstall.Install(scheme)
+	networkinginstall.Install(scheme)
 
 	metav1.AddToGroupVersion(scheme, schema.GroupVersion{Version: "v1"})
 
@@ -72,7 +76,9 @@ func main() {
 			// Storage is central only: pools reach volumes through grants.
 			With(apiserver.Resource(&storage.Volume{}, storagev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&storage.VolumeClass{}, storagev1alpha1.SchemeGroupVersion)).
-			With(apiserver.Resource(&storage.VolumePool{}, storagev1alpha1.SchemeGroupVersion))
+			With(apiserver.Resource(&storage.VolumePool{}, storagev1alpha1.SchemeGroupVersion)).
+			// Networking classes are central only, as storage.
+			With(apiserver.Resource(&networking.NetworkAttachmentClass{}, networkingv1alpha1.SchemeGroupVersion))
 	case "runtime":
 		// A pool cluster serves only the runtime group.
 	default:
@@ -99,7 +105,7 @@ func main() {
 		// ready. Disable them explicitly.
 		WithFlags(func(fs *pflag.FlagSet) {
 			_ = fs.Set("disable-admission-plugins", "MutatingAdmissionPolicy,ValidatingAdmissionPolicy")
-			fs.String("groups", groups, `API groups to serve: "all" (central: compute, storage and runtime) or "runtime" (pool cluster).`)
+			fs.String("groups", groups, `API groups to serve: "all" (central: compute, storage, networking and runtime) or "runtime" (pool cluster).`)
 		}).
 		Execute()
 	os.Exit(code)

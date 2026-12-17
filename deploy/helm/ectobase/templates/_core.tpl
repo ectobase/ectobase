@@ -1,7 +1,7 @@
 {{/* The API groups the apiserver serves, space-separated. */}}
 {{- define "ectobase.apiGroups" -}}
 {{- if eq .Values.apiserver.groups "all" -}}
-compute storage runtime
+compute storage networking runtime
 {{- else if eq .Values.apiserver.groups "runtime" -}}
 runtime
 {{- else -}}
@@ -13,7 +13,7 @@ runtime
 poollet): the ectobase API groups, leases, events and reading namespaces.
 No core binary reads Secrets. */}}
 {{- define "ectobase.controllerRules" -}}
-- apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "runtime.ectobase.dev"]
+- apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "networking.ectobase.dev", "runtime.ectobase.dev"]
   resources: ["*"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 - apiGroups: ["coordination.k8s.io"]

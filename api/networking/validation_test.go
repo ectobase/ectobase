@@ -1,0 +1,73 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package networking
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+func validClass() *NetworkAttachmentClass {
+	return &NetworkAttachmentClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "evpn"},
+		Spec: NetworkAttachmentClassSpec{
+			Plugin:        "evpn.ectobase.dev",
+			Selectors:     []NetworkPluginSelector{{CEL: &CELSelector{Expression: `plugin.attributes["evpn.ectobase.dev/fabric"].string == "default"`}}},
+			LiveMigration: true,
+			DeviceKinds:   []DeviceKind{"TAP"},
+		},
+	}
+}
+
+func TestValidateNetworkAttachmentClass(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mutate  func(c *NetworkAttachmentClass)
+		wantErr string
+	}{
+		"valid":             {mutate: func(*NetworkAttachmentClass) {}},
+		"no plugin":         {mutate: func(c *NetworkAttachmentClass) { c.Spec.Plugin = "" }, wantErr: "spec.plugin: Required value"},
+		"plugin not a name": {mutate: func(c *NetworkAttachmentClass) { c.Spec.Plugin = "Evpn_Plugin" }, wantErr: "spec.plugin: Invalid value"},
+		"no cel":            {mutate: func(c *NetworkAttachmentClass) { c.Spec.Selectors[0].CEL = nil }, wantErr: "spec.selectors[0].cel: Required value"},
+		"does not compile":  {mutate: func(c *NetworkAttachmentClass) { c.Spec.Selectors[0].CEL.Expression = "plugin.nope == 1" }, wantErr: "spec.selectors[0].cel.expression: Invalid value"},
+		"not bool":          {mutate: func(c *NetworkAttachmentClass) { c.Spec.Selectors[0].CEL.Expression = "plugin.name" }, wantErr: "must evaluate to bool"},
+		"too costly": {mutate: func(c *NetworkAttachmentClass) {
+			c.Spec.Selectors[0].CEL.Expression = `plugin.attributes.all(a, plugin.attributes.all(b, plugin.attributes.all(c, plugin.attributes.all(d, a + b + c + d != ""))))`
+		}, wantErr: "exceeds the cost limit"},
+		"too many selectors": {mutate: func(c *NetworkAttachmentClass) {
+			for range MaxSelectors {
+				c.Spec.Selectors = append(c.Spec.Selectors, c.Spec.Selectors[0])
+			}
+		}, wantErr: "spec.selectors: Too many"},
+		"unknown kind":   {mutate: func(c *NetworkAttachmentClass) { c.Spec.DeviceKinds = []DeviceKind{"tap"} }, wantErr: "spec.deviceKinds[0]: Unsupported value"},
+		"duplicate kind": {mutate: func(c *NetworkAttachmentClass) { c.Spec.DeviceKinds = []DeviceKind{"TAP", "TAP"} }, wantErr: "spec.deviceKinds[1]: Duplicate value"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := validClass()
+			tc.mutate(c)
+			errs := c.Validate(context.Background()).ToAggregate()
+			if tc.wantErr == "" && errs != nil || tc.wantErr != "" && (errs == nil || !strings.Contains(errs.Error(), tc.wantErr)) {
+				t.Fatalf("%v, want %q", errs, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestNetworkAttachmentClassPluginIsImmutable(t *testing.T) {
+	c := validClass()
+	c.Spec.Plugin = "routed.test"
+	if errs := c.ValidateUpdate(context.Background(), validClass()).ToAggregate(); errs == nil || !strings.Contains(errs.Error(), "spec.plugin: Invalid value") {
+		t.Fatalf("plugin change: %v", errs)
+	}
+	edited := validClass()
+	edited.Spec.Selectors, edited.Spec.LiveMigration, edited.Spec.DeviceKinds = nil, false, nil
+	if errs := edited.ValidateUpdate(context.Background(), validClass()); len(errs) != 0 {
+		t.Fatalf("selectors, liveMigration and deviceKinds may change: %v", errs)
+	}
+	if msgs := c.ValidateName("evpn.x", false); len(msgs) == 0 {
+		t.Fatal("a class name is a Machine's className: a DNS label")
+	}
+}
