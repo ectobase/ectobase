@@ -12,6 +12,7 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/discovery"
@@ -95,8 +96,11 @@ func main() {
 			if err != nil {
 				return nil, err
 			}
-			if _, err := dc.ServerResourcesForGroupVersion(runtimev1alpha1.SchemeGroupVersion.String()); err != nil {
-				return nil, fmt.Errorf("central does not serve %s yet: %w", runtimev1alpha1.SchemeGroupVersion, err)
+			// The central cluster's cache and controllers watch both groups.
+			for _, gv := range []schema.GroupVersion{runtimev1alpha1.SchemeGroupVersion, computev1alpha1.SchemeGroupVersion} {
+				if _, err := dc.ServerResourcesForGroupVersion(gv.String()); err != nil {
+					return nil, fmt.Errorf("central does not serve %s yet: %w", gv, err)
+				}
 			}
 			return broker.NewCentralCluster(centralCfg, scheme, sets.List(served))
 		},
