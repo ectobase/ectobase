@@ -8,16 +8,20 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -71,23 +75,55 @@ func main() {
 		os.Exit(1)
 	}
 
-	central, err := broker.NewCentralCluster(centralCfg, scheme, sets.List(served))
+	// Central's ectobase API may be down when the broker starts (a regional
+	// outage): the pool Leases (central's kube-apiserver) are renewed
+	// through a plain client from the start, and the controllers that need
+	// central's ectobase API are attached once it answers (CentralAttacher).
+	centralLeases, err := client.New(centralCfg, client.Options{Scheme: scheme})
 	if err != nil {
-		log.Error(err, "attaching central")
+		log.Error(err, "creating central's Lease client")
 		os.Exit(1)
 	}
-	if err := mgr.Add(central); err != nil {
-		log.Error(err, "adding central to the manager")
-		os.Exit(1)
-	}
-	if err := (&broker.Reconciler{
-		Central:       central.GetClient(),
-		CentralReader: central.GetAPIReader(),
-		Pool:          mgr.GetClient(),
-		PoolReader:    mgr.GetAPIReader(),
-		Pools:         served,
-	}).SetupWithManager(mgr, central); err != nil {
-		log.Error(err, "setting up broker")
+	if err := mgr.Add(&broker.CentralAttacher{
+		Attach: func() (cluster.Cluster, error) {
+			// cluster.New takes no context and can hang on a partitioned
+			// connection; a short discovery probe bounds the common case
+			// without a Timeout on centralCfg, which would cut its watches.
+			probe := rest.CopyConfig(centralCfg)
+			probe.Timeout = 10 * time.Second
+			dc, err := discovery.NewDiscoveryClientForConfig(probe)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := dc.ServerResourcesForGroupVersion(runtimev1alpha1.SchemeGroupVersion.String()); err != nil {
+				return nil, fmt.Errorf("central does not serve %s yet: %w", runtimev1alpha1.SchemeGroupVersion, err)
+			}
+			return broker.NewCentralCluster(centralCfg, scheme, sets.List(served))
+		},
+		Add: mgr.Add,
+		Setup: func(central cluster.Cluster) error {
+			if err := (&broker.Reconciler{
+				Central:       central.GetClient(),
+				CentralReader: central.GetAPIReader(),
+				Pool:          mgr.GetClient(),
+				PoolReader:    mgr.GetAPIReader(),
+				Pools:         served,
+			}).SetupWithManager(mgr, central); err != nil {
+				return fmt.Errorf("setting up broker: %w", err)
+			}
+			if err := (&broker.CapacityReporter{
+				Central:            central.GetClient(),
+				Pool:               mgr.GetClient(),
+				Pools:              served,
+				LeaseNamespace:     c.leaseNamespace,
+				LostHostQuarantine: c.lostHostQuarantine,
+			}).SetupWithManager(mgr, central); err != nil {
+				return fmt.Errorf("setting up the capacity reporter: %w", err)
+			}
+			return nil
+		},
+	}); err != nil {
+		log.Error(err, "adding the central attacher")
 		os.Exit(1)
 	}
 	if err := (&hostscheduler.Reconciler{
@@ -96,16 +132,6 @@ func main() {
 		LostHostQuarantine: c.lostHostQuarantine,
 	}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up the host scheduler")
-		os.Exit(1)
-	}
-	if err := (&broker.CapacityReporter{
-		Central:            central.GetClient(),
-		Pool:               mgr.GetClient(),
-		Pools:              served,
-		LeaseNamespace:     c.leaseNamespace,
-		LostHostQuarantine: c.lostHostQuarantine,
-	}).SetupWithManager(mgr, central); err != nil {
-		log.Error(err, "setting up the capacity reporter")
 		os.Exit(1)
 	}
 	if err := (&hostwatch.Reconciler{
@@ -117,7 +143,7 @@ func main() {
 		os.Exit(1)
 	}
 	if err := mgr.Add(&broker.PoolLeaseRenewer{
-		Central:   central.GetClient(),
+		Central:   centralLeases,
 		Pools:     served,
 		Namespace: c.poolLeaseNamespace,
 		Duration:  c.poolLeaseDuration,

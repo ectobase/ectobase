@@ -170,6 +170,15 @@ in central is no longer renewed, and after `--pool-grace` the pool is
 declared Lost and its Machines are fenced. Automate the renewal (for
 example with a CronJob) or alert on the broker's 401s.
 
+Central's ectobase API being down (its `ectobase-apiserver`, behind the
+APIServices) does not stop the broker, nor keep a restarted one from
+starting: the pool Leases are Leases of central's kube-apiserver, and the
+broker renews them from the start, as it runs its host scheduler and
+hostwatch. It delivers and reflects instances and reports capacity once
+central serves `runtime.ectobase.dev` again; until then it logs `central's
+ectobase API is not available yet; the pool Leases are still renewed`
+every few seconds, then `attached to central's ectobase API`.
+
 Alternatives: a cluster whose apiserver trusts the other cluster's
 ServiceAccount issuer (structured authentication configuration, a JWT
 authenticator) lets the broker use a projected token of its own pod with
