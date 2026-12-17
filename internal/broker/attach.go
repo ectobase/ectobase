@@ -29,11 +29,17 @@ const DefaultAttachInterval = 5 * time.Second
 // Attach succeeds. It runs only while the broker leads its pool cluster.
 type CentralAttacher struct {
 	// Attach makes the central cluster; an error means central's ectobase
-	// API is not available yet.
+	// API is not available yet. One attempt cannot be cancelled
+	// (cluster.New takes no context), so Attach must bound its own time;
+	// the broker's main probes central's discovery with a short timeout
+	// before calling NewCentralCluster.
 	Attach func() (cluster.Cluster, error)
 	// Add adds the attached cluster to the manager, which starts it.
 	Add func(manager.Runnable) error
 	// Setup sets up, on the attached cluster, the controllers that need it.
+	// An error from Add or Setup stops the whole broker, deliberately: it
+	// is deterministic (a controller that cannot be built), unlike
+	// central's absence, which Attach already covers by retrying.
 	Setup func(cluster.Cluster) error
 	// Interval is the pause between attempts; zero means
 	// DefaultAttachInterval.
@@ -41,14 +47,18 @@ type CentralAttacher struct {
 }
 
 // Start tries Attach every Interval until it succeeds or ctx ends, then
-// adds the cluster and sets up its controllers. It returns nil when ctx
-// ends first, and the error of Add or Setup, which stops the broker.
+// adds the cluster and sets up its controllers. It returns nil at once if
+// ctx is already done, and nil if ctx ends while waiting between attempts;
+// a broker shutting down is not an error. It returns the error of Add or
+// Setup, which stops the broker.
 func (a *CentralAttacher) Start(ctx context.Context) error {
-	log := ctrl.LoggerFrom(ctx).WithName("central-attacher")
-	interval := a.Interval
-	if interval <= 0 {
-		interval = DefaultAttachInterval
+	if err := ctx.Err(); err != nil {
+		return nil
 	}
+	log := ctrl.LoggerFrom(ctx).WithName("central-attacher")
+	interval := a.interval()
+	t := time.NewTimer(interval)
+	defer t.Stop()
 	for {
 		c, err := a.Attach()
 		if err == nil {
@@ -56,7 +66,7 @@ func (a *CentralAttacher) Start(ctx context.Context) error {
 				return fmt.Errorf("adding central to the manager: %w", err)
 			}
 			if err := a.Setup(c); err != nil {
-				return err
+				return fmt.Errorf("setting up the controllers on central: %w", err)
 			}
 			log.Info("attached to central's ectobase API")
 			return nil
@@ -65,9 +75,18 @@ func (a *CentralAttacher) Start(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(interval):
+		case <-t.C:
+			t.Reset(interval)
 		}
 	}
+}
+
+// interval is the pause between attempts; zero means DefaultAttachInterval.
+func (a *CentralAttacher) interval() time.Duration {
+	if a.Interval > 0 {
+		return a.Interval
+	}
+	return DefaultAttachInterval
 }
 
 // NeedLeaderElection is true: a broker that does not lead does not serve.

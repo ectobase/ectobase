@@ -76,3 +76,47 @@ func TestCentralAttacherReturnsSetupErrors(t *testing.T) {
 		t.Fatalf("Start = %v, want the setup's error: a broker that cannot set up its controllers must stop", err)
 	}
 }
+
+func TestCentralAttacherReturnsAddErrorsAndSkipsSetup(t *testing.T) {
+	boom := errors.New("adding central to the manager")
+	setupCalled := false
+	a := &CentralAttacher{
+		Attach:   func() (cluster.Cluster, error) { return &fakeCluster{}, nil },
+		Add:      func(manager.Runnable) error { return boom },
+		Setup:    func(cluster.Cluster) error { setupCalled = true; return nil },
+		Interval: time.Millisecond,
+	}
+	if err := a.Start(context.Background()); !errors.Is(err, boom) {
+		t.Fatalf("Start = %v, want the add's error: a broker that cannot add central to the manager must stop", err)
+	}
+	if setupCalled {
+		t.Error("Setup was called after Add failed; it must not set up controllers on a cluster the manager never got")
+	}
+}
+
+func TestCentralAttacherIntervalDefaultsWhenZero(t *testing.T) {
+	a := &CentralAttacher{}
+	if got := a.interval(); got != DefaultAttachInterval {
+		t.Errorf("interval() = %v, want DefaultAttachInterval %v", got, DefaultAttachInterval)
+	}
+	a.Interval = 7 * time.Second
+	if got := a.interval(); got != 7*time.Second {
+		t.Errorf("interval() = %v, want the configured 7s", got)
+	}
+}
+
+func TestCentralAttacherNeverAttachesWithACancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	a := &CentralAttacher{
+		Attach: func() (cluster.Cluster, error) {
+			t.Error("Attach was called although ctx was already done")
+			return nil, errors.New("down")
+		},
+		Add:   func(manager.Runnable) error { t.Error("Add was called"); return nil },
+		Setup: func(cluster.Cluster) error { t.Error("Setup was called"); return nil },
+	}
+	if err := a.Start(ctx); err != nil {
+		t.Fatalf("Start = %v, want nil: a broker shutting down before its first attempt is not an error", err)
+	}
+}
