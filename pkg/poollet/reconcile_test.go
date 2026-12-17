@@ -154,9 +154,8 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	machines, network := fake.Serve(t, h.machines.Register), fake.Serve(t, h.network.Register)
 	h.calls = &methodLog{}
 	eps := &endpoints{}
-	eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP})
-	eps.setPlugins(map[string]pluginConn{"evpn": {name: "evpn", endpoint: "evpn", kinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
-		client: networkpluginv1alpha1.NewNetworkPluginClient(&countingConn{ClientConnInterface: network, log: h.calls})}})
+	eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
+		map[string]pluginConn{"evpn": tapPlugin("evpn", &countingConn{ClientConnInterface: network, log: h.calls})})
 	h.machineC = machinev1alpha1.NewMachineRuntimeClient(machines)
 	h.networkC = networkpluginv1alpha1.NewNetworkPluginClient(network)
 	h.r = &instanceReconciler{
@@ -458,8 +457,7 @@ func TestEveryERICallHasADeadline(t *testing.T) {
 	h := newHarness(t, boundInstance(), boundGrant())
 	conn := &hangingConn{ClientConnInterface: fake.Serve(t, h.network.Register)}
 	conn.hang.Store(true)
-	h.r.eps.setPlugins(map[string]pluginConn{"evpn": {name: "evpn", endpoint: "evpn", kinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
-		client: networkpluginv1alpha1.NewNetworkPluginClient(conn)}})
+	h.r.servePlugins(map[string]pluginConn{"evpn": tapPlugin("evpn", conn)})
 	h.r.callTimeout = 100 * time.Millisecond
 
 	for i := range stalledAfter {
@@ -746,4 +744,17 @@ func TestReleaseLetsVolumeCopiesGoOnlyOnceTheMachineIsDeleted(t *testing.T) {
 			t.Errorf("%s finalizer applied=%v set=%v, want it dropped", name, applied, set)
 		}
 	}
+}
+
+// tapPlugin is the network plugin name on conn, through which the host
+// realizes TAP devices.
+func tapPlugin(name string, conn grpc.ClientConnInterface) pluginConn {
+	return pluginConn{name: name, endpoint: name, kinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
+		client: networkpluginv1alpha1.NewNetworkPluginClient(conn)}
+}
+
+// servePlugins makes the host serve plugins, and only them, as a beat whose
+// check passed would.
+func (r *instanceReconciler) servePlugins(plugins map[string]pluginConn) {
+	r.eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP}, plugins)
 }

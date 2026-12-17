@@ -128,7 +128,11 @@ const (
 	ReasonDraining = "Draining"
 
 	// ConditionNetworkPluginsReady reports, on a Host, whether every
-	// configured network plugin socket passed its check.
+	// configured network plugin socket passed its check. On an instance it
+	// is set, False, only while the host holds an interface through a
+	// network plugin it no longer serves: a running machine keeps such an
+	// interface and stays Ready, and an interface being released stays held
+	// until the plugin is back. It never flips the instance's Ready.
 	ConditionNetworkPluginsReady = "NetworkPluginsReady"
 	// ReasonNetworkPluginsReady: every socket passed.
 	ReasonNetworkPluginsReady = "NetworkPluginsReady"

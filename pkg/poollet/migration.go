@@ -130,7 +130,7 @@ func (r *instanceReconciler) reconcileTarget(ctx context.Context, inst *runtimev
 	if !ready {
 		return ctrl.Result{}, r.waitForGrants(ctx, inst)
 	}
-	machine, err := r.realize(ctx, inst, nets, vols)
+	machine, _, err := r.realize(ctx, inst, nets, vols)
 	if errors.Is(err, errGone) {
 		return ctrl.Result{}, nil
 	}

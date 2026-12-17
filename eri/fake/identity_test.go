@@ -35,3 +35,29 @@ func TestIdentityConformance(t *testing.T) {
 	})
 	conformance.Identity(t, conformance.IdentityFixture{Dial: dialer(conn), Services: []string{"x.y.Z"}})
 }
+
+func TestSetIdentity(t *testing.T) {
+	id := &fake.Identity{Provider: "a.test", Services: []string{"x.y.Z"}}
+	conn := fake.Serve(t, func(s *grpc.Server) { identityv1alpha1.RegisterIdentityServer(s, id) })
+	client := identityv1alpha1.NewIdentityClient(conn)
+
+	id.SetIdentity("b.test", []string{"x.y.W"})
+	info, err := client.GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.GetProvider() != "b.test" || len(info.GetServices()) != 1 || info.GetServices()[0] != "x.y.W" {
+		t.Fatalf("GetInfo = %v, want provider b.test serving x.y.W", info)
+	}
+
+	services := []string{"x.y.V"}
+	id.SetIdentity("c.test", services)
+	services[0] = "changed"
+	info, err = client.GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.GetServices()[0] != "x.y.V" {
+		t.Fatalf("GetInfo serves %v: SetIdentity keeps its own copy of the services", info.GetServices())
+	}
+}

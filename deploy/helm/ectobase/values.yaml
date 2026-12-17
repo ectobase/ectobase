@@ -146,7 +146,7 @@ poollet:
     memory: ""
     metrics-bind-address: "0"
     migration-poll-interval: 500ms
-    network-plugin-endpoint: []  # one per network plugin of the host
+    network-plugin-endpoint: []  # one per network plugin of the host; empty: the host serves no network plugin
     pool: ""
     resync-interval: 10s
     storage-address: []

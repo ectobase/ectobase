@@ -29,7 +29,7 @@ var _ = Describe("network plugin advertisement", func() {
 		routed.SetCapability("routed.test/mtu", "int:9000")
 		routed.SetCapability("eri.ectobase.dev/capacity", "8")
 		broken := fake.NewNetworkPlugin()
-		broken.Services = nil
+		broken.SetIdentity(broken.Provider, nil)
 		twinA, twinB := fake.NewNetworkPlugin(), fake.NewNetworkPlugin()
 		twinA.Provider, twinB.Provider = "twin.test", "twin.test"
 		h := newFakeHost()
@@ -58,8 +58,7 @@ var _ = Describe("network plugin advertisement", func() {
 		}).Should(Succeed())
 
 		By("a plugin that comes right is advertised at a later beat")
-		broken.Services = []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName}
-		broken.Provider = "late.test"
+		broken.SetIdentity("late.test", []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName})
 		Eventually(func(g Gomega) {
 			host := &runtimev1alpha1.Host{}
 			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())

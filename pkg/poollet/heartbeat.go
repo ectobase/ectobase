@@ -97,10 +97,14 @@ func (e *endpoints) stalled(now time.Time, ttl time.Duration) error {
 	return nil
 }
 
-func (e *endpoints) set(ready bool, kinds []corev1alpha1.DeviceKind) {
+// set records a beat's outcome, all under one lock, so the instance
+// reconciler never sees the host ready without its plugins: ready, the
+// device kinds the MachineRuntime consumes, and the network plugins the host
+// serves, by name.
+func (e *endpoints) set(ready bool, kinds []corev1alpha1.DeviceKind, plugins map[string]pluginConn) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.ready, e.deviceKinds = ready, kinds
+	e.ready, e.deviceKinds, e.plugins = ready, kinds, plugins
 }
 
 // Ready reports whether the last check passed and the Host was registered.
@@ -129,12 +133,6 @@ type pluginConn struct {
 // eriEndpoint names it for stalled.
 func (p pluginConn) eriEndpoint() string { return endpointNetworkPlugin + "/" + p.name }
 
-func (e *endpoints) setPlugins(plugins map[string]pluginConn) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.plugins = plugins
-}
-
 // Plugin returns the network plugin name, if the host serves it.
 func (e *endpoints) Plugin(name string) (pluginConn, bool) {
 	e.mu.RLock()
@@ -153,6 +151,16 @@ func (e *endpoints) Plugin(name string) (pluginConn, bool) {
 //
 // A host whose endpoints fail therefore goes stale, and the host scheduler
 // stops binding instances to it.
+//
+// The network plugins are treated two ways. A plugin socket that fails its
+// probe or contract check only sets NetworkPluginsReady and drops that
+// plugin: the host stays Ready for its other plugins and keeps its running
+// machines. A plugin whose real calls keep timing out (see
+// endpoints.stalled) takes the whole host down with its Lease, because the
+// instance reconciler has a single worker: every call to the wedged socket
+// holds it for the call timeout, so every instance of the host, whatever
+// its plugins, is reconciled that much later, and no new instance should
+// be bound there until the stall clears.
 type heartbeat struct {
 	client client.Client
 	opts   Options
@@ -212,7 +220,7 @@ func (h *heartbeat) beat(ctx context.Context) {
 	}
 	migration, err := h.migrationLabels(ctx, caps, checkErr)
 	if err != nil {
-		h.eps.set(false, nil)
+		h.eps.set(false, nil, nil)
 		log.Error(err, "reading the host's migration labels")
 		return
 	}
@@ -222,14 +230,13 @@ func (h *heartbeat) beat(ctx context.Context) {
 	}
 	plugins, pluginsReady := h.networkPlugins(ctx, caps, checkErr)
 	if err := h.applyHost(ctx, HostReady(usableErr), migration, addresses, plugins, pluginsReady); err != nil {
-		h.eps.set(false, nil)
+		h.eps.set(false, nil, nil)
 		log.Error(err, "registering the host")
 		return
 	}
 	// Only the check gates the instance reconciler: stalled calls do not, so
 	// it keeps calling, and the first call that returns clears the stall.
-	h.eps.set(checkErr == nil, DeviceKinds(caps))
-	h.eps.setPlugins(h.pluginConns(plugins))
+	h.eps.set(checkErr == nil, DeviceKinds(caps), h.pluginConns(plugins))
 	if usableErr != nil {
 		log.Info("the host's ERI endpoints are not usable", "reason", usableErr.Error())
 		return
@@ -274,18 +281,24 @@ func (h *heartbeat) migrationLabels(ctx context.Context, caps map[string]string,
 // to; before one did, the host serves none.
 func (h *heartbeat) networkPlugins(ctx context.Context, caps map[string]string, checkErr error) ([]HostPlugin, metav1.Condition) {
 	if checkErr == nil {
-		ctx, cancel := context.WithTimeout(ctx, h.opts.LeaseDuration/4)
-		defer cancel()
-		probes := make([]PluginProbe, 0, len(h.opts.NetworkPlugins))
-		for _, ep := range h.opts.NetworkPlugins {
-			p := PluginProbe{Endpoint: ep.Endpoint}
-			info, err := CheckEndpointInfo(ctx, ep.Conn, networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName)
-			if err == nil {
-				p.Plugin, err = capability.ParsePlugin(info)
-			}
-			p.Err = err
-			probes = append(probes, p)
+		// Every socket is probed at once, each within the beat's budget: a
+		// wedged one is left out alone, and the beat still ends in time.
+		probes := make([]PluginProbe, len(h.opts.NetworkPlugins))
+		var wg sync.WaitGroup
+		for i, ep := range h.opts.NetworkPlugins {
+			wg.Go(func() {
+				ctx, cancel := context.WithTimeout(ctx, h.opts.LeaseDuration/4)
+				defer cancel()
+				p := PluginProbe{Endpoint: ep.Endpoint}
+				info, err := CheckEndpointInfo(ctx, ep.Conn, networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName)
+				if err == nil {
+					p.Plugin, err = capability.ParsePlugin(info)
+				}
+				p.Err = err
+				probes[i] = p
+			})
 		}
+		wg.Wait()
 		h.plugins, h.pluginsReady = HostPlugins(probes, DeviceKinds(caps))
 		h.pluginsKnown = true
 	}

@@ -693,6 +693,122 @@ var _ = Describe("instance reconciler", func() {
 		Expect(h.machineCount()).To(BeZero())
 	})
 
+	// runningOnRouted runs instance web on a fresh host whose second socket
+	// serves plugin routed.test, its eth0 on evpn and its eth1 on routed.test.
+	runningOnRouted := func() (*fakeHost, *fake.NetworkPlugin, *callLog, *runtimev1alpha1.MachineInstance) {
+		routed := fake.NewNetworkPlugin()
+		routed.Provider = "routed.test"
+		routedCalls := &callLog{}
+		routedConn := &recorder{ClientConnInterface: fake.Serve(GinkgoT(), routed.Register), log: routedCalls}
+		h := newFakeHost()
+		h.start(func(o *poollet.Options) {
+			o.NetworkPlugins = append(o.NetworkPlugins, poollet.NetworkPluginEndpoint{Endpoint: "routed", Conn: routedConn})
+		})
+		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Interfaces = append(i.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: "eth1", AttachmentName: "web.eth1"})
+		})
+		newGrantsVia(inst, map[string]string{"eth1": "routed.test"}, fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+		Expect(routed.AttachmentIDs()).To(ConsistOf("cn-web-eth1"))
+		return h, routed, routedCalls, inst
+	}
+	// dropPlugin makes routed's socket fail its contract check (it serves no
+	// NetworkPlugin), or pass it again (back), and waits for host to show it.
+	dropPlugin := func(h *fakeHost, routed *fake.NetworkPlugin, back bool) {
+		var services []string
+		if back {
+			services = []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName}
+		}
+		routed.SetIdentity("routed.test", services)
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(slices.ContainsFunc(host.Status.NetworkPlugins, func(p runtimev1alpha1.NetworkPlugin) bool { return p.Name == "routed.test" })).To(Equal(back))
+		}).Should(Succeed())
+	}
+	pluginsCondition := func(g Gomega) *metav1.Condition {
+		inst := &runtimev1alpha1.MachineInstance{}
+		g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		return meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionNetworkPluginsReady)
+	}
+	detachesOf := func(calls *callLog, id string) int {
+		n := 0
+		for _, c := range calls.all() {
+			if d, ok := c.Request.(*networkpluginv1alpha1.DetachRequest); ok && d.GetAttachmentId() == id {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Spec §4.1: a plugin dropped while in use leaves running machines their
+	// NICs; the host only takes no new NIC of it.
+	It("keeps observing a running machine whose interface's plugin the host drops, reports that apart from Ready, and detaches nothing", func() {
+		h, routed, routedCalls, _ := runningOnRouted()
+
+		dropPlugin(h, routed, false)
+		Eventually(func(g Gomega) {
+			c := pluginsCondition(g)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonPluginUnavailable))
+			g.Expect(c.Message).To(And(ContainSubstring("eth1"), ContainSubstring("routed.test"), ContainSubstring(h.name)))
+			g.Expect(ready(g, "web").Status).To(Equal(metav1.ConditionTrue))
+		}).Should(Succeed())
+
+		By("the machine is still observed: a power-off it did not ask for is corrected")
+		powers := h.calls.count(machinev1alpha1.MachineRuntime_UpdatePower_FullMethodName)
+		_, err := h.rawMachines.UpdatePower(ctx, &machinev1alpha1.UpdatePowerRequest{
+			Ref:   &machinev1alpha1.MachineRef{Id: "ci-web", MachineId: "m-web", Epoch: 1},
+			Power: machinev1alpha1.Power_POWER_OFF,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() int { return h.calls.count(machinev1alpha1.MachineRuntime_UpdatePower_FullMethodName) }).Should(BeNumerically(">", powers))
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+		Expect(routedCalls.count(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName)).To(BeZero())
+		Expect(detachesOf(h.calls, "cn-web-eth1")).To(BeZero(), "nothing is detached through another plugin's socket")
+		Expect(routed.AttachmentIDs()).To(ConsistOf("cn-web-eth1"))
+
+		By("the plugin is back: the condition goes")
+		dropPlugin(h, routed, true)
+		Eventually(func(g Gomega) { g.Expect(pluginsCondition(g)).To(BeNil()) }).Should(Succeed())
+		Expect(ready(Default, "web").Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("holds an interface whose plugin is gone while its instance is deleted, says how to free it, and detaches it once the plugin is back", func() {
+		h, routed, routedCalls, inst := runningOnRouted()
+		dropPlugin(h, routed, false)
+
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		Eventually(func(g Gomega) {
+			c := pluginsCondition(g)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonPluginUnavailable))
+			g.Expect(c.Message).To(And(ContainSubstring("eth1"), ContainSubstring("routed.test"), ContainSubstring(h.name),
+				ContainSubstring("restore"), ContainSubstring(runtimev1alpha1.FinalizerPoollet)))
+		}).Should(Succeed())
+		Eventually(h.network.AttachmentIDs).Should(BeEmpty(), "the other interface is released")
+		Expect(h.machineCount()).To(BeZero())
+		Consistently(func(g Gomega) {
+			g.Expect(routedCalls.count(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName)).To(BeZero())
+			g.Expect(detachesOf(h.calls, "cn-web-eth1")).To(BeZero(), "nothing is detached through another plugin's socket")
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(pool.Get(ctx, key("web.eth1"), na)).To(Succeed())
+			g.Expect(na.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			g.Expect(got.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		Expect(routed.AttachmentIDs()).To(ConsistOf("cn-web-eth1"))
+
+		By("the plugin is back: the interface is detached through it, and the deletion completes")
+		dropPlugin(h, routed, true)
+		Eventually(func() error { return pool.Get(ctx, key("web"), &runtimev1alpha1.MachineInstance{}) }).Should(Satisfy(apierrors.IsNotFound))
+		Expect(routed.AttachmentIDs()).To(BeEmpty())
+		Expect(detachesOf(routedCalls, "cn-web-eth1")).To(BeNumerically(">=", 1))
+	})
+
 	It("drops its finalizer from a grant copy that lost its central UID, rather than holding it forever", func() {
 		h := newFakeHost()
 		h.start()

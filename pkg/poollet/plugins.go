@@ -39,9 +39,11 @@ type HostPlugin struct {
 //   - each plugin's device kinds are narrowed to those the MachineRuntime
 //     consumes (runtimeKinds): what the host can realize through it
 //
-// The condition is True when every socket is kept.
+// The condition is True when every socket is kept. Its message also names
+// a kept plugin that shares no device kind with the MachineRuntime: it is
+// advertised, with no device kind, and nothing can be attached through it.
 func HostPlugins(probes []PluginProbe, runtimeKinds []corev1alpha1.DeviceKind) ([]HostPlugin, metav1.Condition) {
-	var problems []string
+	var problems, unusable []string
 	byName := map[string][]PluginProbe{}
 	for _, p := range probes {
 		if p.Err != nil {
@@ -64,17 +66,21 @@ func HostPlugins(probes []PluginProbe, runtimeKinds []corev1alpha1.DeviceKind) (
 			continue
 		}
 		p := ps[0]
-		p.Plugin.DeviceKinds = slices.DeleteFunc(slices.Clone(p.Plugin.DeviceKinds), func(k corev1alpha1.DeviceKind) bool {
+		offered := p.Plugin.DeviceKinds
+		p.Plugin.DeviceKinds = slices.DeleteFunc(slices.Clone(offered), func(k corev1alpha1.DeviceKind) bool {
 			return !slices.Contains(runtimeKinds, k)
 		})
+		if len(p.Plugin.DeviceKinds) == 0 {
+			unusable = append(unusable, fmt.Sprintf("plugin %s offers device kinds %v, none of which the MachineRuntime consumes (%v): nothing can be attached through it", name, offered, runtimeKinds))
+		}
 		plugins = append(plugins, HostPlugin{Endpoint: p.Endpoint, Plugin: p.Plugin})
 	}
 	if len(problems) == 0 {
 		return plugins, metav1.Condition{Type: runtimev1alpha1.ConditionNetworkPluginsReady, Status: metav1.ConditionTrue,
-			Reason: runtimev1alpha1.ReasonNetworkPluginsReady, Message: fmt.Sprintf("%d network plugin(s) serve", len(plugins))}
+			Reason: runtimev1alpha1.ReasonNetworkPluginsReady, Message: strings.Join(append([]string{fmt.Sprintf("%d network plugin(s) serve", len(plugins))}, unusable...), "; ")}
 	}
 	return plugins, metav1.Condition{Type: runtimev1alpha1.ConditionNetworkPluginsReady, Status: metav1.ConditionFalse,
-		Reason: reason, Message: strings.Join(problems, "; ")}
+		Reason: reason, Message: strings.Join(append(problems, unusable...), "; ")}
 }
 
 // APIDeviceKind is an ERI device kind's API name: DEVICE_KIND_TAP is TAP.

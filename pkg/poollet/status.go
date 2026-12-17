@@ -5,6 +5,7 @@ package poollet
 
 import (
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -105,4 +106,45 @@ func Rejected(inst *runtimev1alpha1.MachineInstance) bool {
 	}
 	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
 	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonNoFit
+}
+
+// PluginsFieldManager is the field manager under which the poollet writes
+// an instance's NetworkPluginsReady condition. A manager of its own keeps
+// InstanceStatus's apply, which leaves it out, from removing it, and lets
+// the condition go by an apply of nothing.
+const PluginsFieldManager = "ectobase-poollet-plugins"
+
+// PluginsStatus returns the status PluginsFieldManager owns on inst, whole:
+// NetworkPluginsReady=False/PluginUnavailable while problems name an
+// interface the host holds through a network plugin it no longer serves
+// (problems joined as its message), and no condition otherwise. The
+// condition never flips Ready: a running machine keeps its interfaces (spec
+// §4.1). It keeps its lastTransitionTime while inst shows it False, and
+// PluginsStatus returns nil when inst already shows exactly that.
+func PluginsStatus(inst *runtimev1alpha1.MachineInstance, problems []string, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
+	prev := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionNetworkPluginsReady)
+	status := runtimeac.MachineInstanceStatus()
+	if len(problems) == 0 {
+		if prev == nil {
+			return nil
+		}
+	} else {
+		c := metav1.Condition{Type: runtimev1alpha1.ConditionNetworkPluginsReady, Status: metav1.ConditionFalse,
+			Reason: runtimev1alpha1.ReasonPluginUnavailable, Message: strings.Join(problems, "; "),
+			ObservedGeneration: inst.Generation, LastTransitionTime: now}
+		if prev != nil && prev.Status == c.Status {
+			c.LastTransitionTime = prev.LastTransitionTime
+			if prev.Reason == c.Reason && prev.Message == c.Message && prev.ObservedGeneration == c.ObservedGeneration {
+				return nil
+			}
+		}
+		status.WithConditions(metav1ac.Condition().
+			WithType(c.Type).
+			WithStatus(c.Status).
+			WithReason(c.Reason).
+			WithMessage(c.Message).
+			WithObservedGeneration(c.ObservedGeneration).
+			WithLastTransitionTime(c.LastTransitionTime))
+	}
+	return runtimeac.MachineInstance(inst.Name, inst.Namespace).WithUID(inst.UID).WithStatus(status)
 }
