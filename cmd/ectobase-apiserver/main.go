@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,9 +13,12 @@ import (
 	"slices"
 
 	"github.com/spf13/pflag"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/admission"
+	genericapiserver "k8s.io/apiserver/pkg/server"
 
 	"go.opendefense.cloud/kit/apiserver"
 	"go.opendefense.cloud/kit/apiserver/resource"
@@ -31,7 +35,10 @@ import (
 	"github.com/ectobase/ectobase/api/storage"
 	storageinstall "github.com/ectobase/ectobase/api/storage/install"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/client-go/clientset/versioned"
+	"github.com/ectobase/ectobase/client-go/informers/externalversions"
 	"github.com/ectobase/ectobase/client-go/openapi"
+	"github.com/ectobase/ectobase/internal/admission/networkclass"
 )
 
 const componentName = "ectobase"
@@ -78,7 +85,11 @@ func main() {
 			With(apiserver.Resource(&storage.VolumeClass{}, storagev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&storage.VolumePool{}, storagev1alpha1.SchemeGroupVersion)).
 			// Networking classes are central only, as storage.
-			With(apiserver.Resource(&networking.NetworkAttachmentClass{}, networkingv1alpha1.SchemeGroupVersion))
+			With(apiserver.Resource(&networking.NetworkAttachmentClass{}, networkingv1alpha1.SchemeGroupVersion)).
+			// A Machine interface must name an existing class (central only:
+			// pools serve no Machines).
+			WithAdmissionPlugin(networkclass.PluginName, networkclass.Register).
+			WithExtraAdmissionInitializers(networkClassInitializer)
 	case "runtime":
 		// A pool cluster serves only the runtime group.
 	default:
@@ -156,4 +167,26 @@ func runtimeResource[E resource.Object, T resource.ObjectWithDeepCopy[E]](obj T)
 		kind:    reflect.TypeOf(obj).Elem().Name(),
 		handler: apiserver.Resource(obj, runtimev1alpha1.SchemeGroupVersion),
 	}
+}
+
+// networkClassInitializer gives the NetworkAttachmentClassExists admission
+// plugin its lookup: a GET of the class through this apiserver's loopback
+// client, so a class created just before its Machine is always seen. The
+// informer factory returned has no informers; the builder starts it.
+func networkClassInitializer(c *genericapiserver.RecommendedConfig) (apiserver.SharedInformerFactory, []admission.PluginInitializer, error) {
+	cs, err := versioned.NewForConfig(c.LoopbackClientConfig)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the loopback client of the %s admission plugin: %w", networkclass.PluginName, err)
+	}
+	exists := func(ctx context.Context, name string) (bool, error) {
+		_, err := cs.NetworkingV1alpha1().NetworkAttachmentClasses().Get(ctx, name, metav1.GetOptions{})
+		switch {
+		case apierrors.IsNotFound(err):
+			return false, nil
+		case err != nil:
+			return false, err
+		}
+		return true, nil
+	}
+	return externalversions.NewSharedInformerFactory(cs, 0), []admission.PluginInitializer{networkclass.Initializer{Exists: exists}}, nil
 }

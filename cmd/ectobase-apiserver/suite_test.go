@@ -4,10 +4,12 @@
 package main_test
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -65,4 +67,10 @@ var _ = BeforeSuite(func() {
 	DeferCleanup(testEnv.Stop)
 
 	Expect(testEnv.WaitUntilReadyWithTimeout(apiServiceTimeout)).To(Succeed())
+
+	// The class the Machine specs name: admission rejects an interface whose
+	// class does not exist.
+	Expect(k8sClient.Create(context.Background(), &networkingv1alpha1.NetworkAttachmentClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "evpn"}, Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: "evpn", LiveMigration: true},
+	})).To(Succeed())
 })

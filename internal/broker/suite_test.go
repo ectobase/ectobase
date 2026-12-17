@@ -100,6 +100,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 func startCentral(scheme *runtime.Scheme) *rest.Config {
 	c, cfg := testenv.Start(scheme)
 	central = c
+	testenv.CreateNetworkClass(context.Background(), c, "evpn", "evpn")
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&instance.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())

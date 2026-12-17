@@ -42,6 +42,7 @@ var _ = BeforeSuite(func() {
 	scheme := testenv.Scheme()
 	c, cfg := testenv.Start(scheme)
 	k8sClient = c
+	testenv.CreateNetworkClass(context.Background(), k8sClient, "evpn", "evpn")
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:  scheme,

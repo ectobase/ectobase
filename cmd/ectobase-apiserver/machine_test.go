@@ -15,6 +15,7 @@ import (
 	"go.opendefense.cloud/kit/envtest"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -175,5 +176,36 @@ var _ = Describe("Machine", func() {
 
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), pool)).To(Succeed())
 		Expect(pool.Status.Classes).To(ConsistOf(computev1alpha1.MachinePoolClassStatus{Name: "small", Allocatable: 3, Allocated: 1}))
+	})
+
+	It("rejects an interface that names no NetworkAttachmentClass, on create and when it is added, and keeps an interface's class", func() {
+		class := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: "admitted"}, Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: "evpn"}}
+		Expect(k8sClient.Create(ctx, class)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, class))).To(Succeed()) })
+
+		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "nets"}, Spec: computev1alpha1.MachineSpec{
+			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "unheard-of"}}},
+		}}
+		err := k8sClient.Create(ctx, m)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+		Expect(err.Error()).To(ContainSubstring(`"unheard-of"`))
+
+		m.Spec.Interfaces[0].Attachment.ClassName = "admitted"
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+
+		m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{Name: "eth1", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "unheard-of"}})
+		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, m))).To(BeTrue(), "an added interface's class must exist")
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+		m.Spec.Interfaces[0].Attachment.ClassName = "other"
+		err = k8sClient.Update(ctx, m)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+		Expect(err.Error()).To(ContainSubstring("immutable"))
+
+		Expect(k8sClient.Delete(ctx, class)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+		m.Labels = map[string]string{"touched": "yes"}
+		Expect(k8sClient.Update(ctx, m)).To(Succeed(), "a Machine whose class was deleted keeps being updatable")
 	})
 })

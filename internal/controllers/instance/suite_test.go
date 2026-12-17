@@ -4,6 +4,7 @@
 package instance_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ var _ = BeforeSuite(func() {
 	scheme := testenv.Scheme()
 	var cfg *rest.Config
 	k8sClient, cfg = testenv.Start(scheme)
+	testenv.CreateNetworkClass(context.Background(), k8sClient, "evpn", "evpn")
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:  scheme,

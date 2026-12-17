@@ -86,6 +86,7 @@ var _ = BeforeSuite(func() {
 	scheme := testenv.Scheme()
 	c, cfg := testenv.Start(scheme)
 	k8sClient = c
+	testenv.CreateNetworkClass(ctx, k8sClient, "evpn", "evpn")
 	for _, name := range []string{runtimev1alpha1.DefaultPoolLeaseNamespace, frozenLeases} {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
 	}

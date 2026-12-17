@@ -143,6 +143,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	By("starting central with the instance controller, the scheduler and the lifecycle controllers")
 	central, centralCfg = testenv.Start(scheme)
+	testenv.CreateNetworkClass(ctx, central, "evpn", "evpn")
 	Expect(central.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultPoolLeaseNamespace}})).To(Succeed())
 	centralMgr, err := ctrl.NewManager(centralCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())

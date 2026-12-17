@@ -39,6 +39,7 @@ func TestStale(t *testing.T) {
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	k8sClient, _ = testenv.Start(testenv.Scheme())
+	testenv.CreateNetworkClass(context.Background(), k8sClient, "evpn", "evpn")
 })
 
 // staleClient reads through to the apiserver, except that:
