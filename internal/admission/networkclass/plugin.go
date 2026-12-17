@@ -14,6 +14,7 @@ import (
 	"io"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apiserver/pkg/admission"
 
 	"github.com/ectobase/ectobase/api/compute"
@@ -71,10 +72,18 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	if a.GetOperation() == admission.Update {
 		old, _ = a.GetOldObject().(*compute.Machine)
 	}
-	if errs := compute.ValidateNetworkClasses(ctx, m, old, p.exists); len(errs) > 0 {
-		return apierrors.NewInvalid(compute.Kind("Machine"), a.GetName(), errs)
+	errs := compute.ValidateNetworkClasses(ctx, m, old, p.exists)
+	if len(errs) == 0 {
+		return nil
 	}
-	return nil
+	// A lookup that failed is the server's fault: 500, which a client
+	// retries, not 422, which says the Machine is wrong.
+	for _, e := range errs {
+		if e.Type == field.ErrorTypeInternal {
+			return apierrors.NewInternalError(errors.New(e.Error()))
+		}
+	}
+	return apierrors.NewInvalid(compute.Kind("Machine"), a.GetName(), errs)
 }
 
 // Initializer gives the plugin its lookup.

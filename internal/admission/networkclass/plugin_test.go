@@ -5,6 +5,7 @@ package networkclass
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -64,5 +65,21 @@ func TestPlugin(t *testing.T) {
 	}
 	if !p.Handles(admission.Create) || !p.Handles(admission.Update) || p.Handles(admission.Delete) {
 		t.Fatal("the plugin handles create and update only")
+	}
+}
+
+// A lookup that fails is the server's fault, not the Machine's: the request
+// fails with 500, not 422.
+func TestPluginLookupError(t *testing.T) {
+	p := New()
+	Initializer{Exists: func(_ context.Context, name string) (bool, error) {
+		if name == "evpn" {
+			return true, nil
+		}
+		return false, errors.New("the class cache is not synced")
+	}}.Initialize(p)
+	err := p.Validate(context.Background(), attrs(admission.Create, machine("evpn", "flaky"), nil, ""), nil)
+	if !apierrors.IsInternalError(err) || apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "not synced") {
+		t.Fatalf("create while the lookup fails = %v, want an internal error naming the cause", err)
 	}
 }
