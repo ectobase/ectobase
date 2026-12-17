@@ -126,4 +126,22 @@ const (
 	ReasonDrained = "Drained"
 	// ReasonDraining: instances are still bound to the host.
 	ReasonDraining = "Draining"
+
+	// ConditionNetworkPluginsReady reports, on a Host, whether every
+	// configured network plugin socket passed its check.
+	ConditionNetworkPluginsReady = "NetworkPluginsReady"
+	// ReasonNetworkPluginsReady: every socket passed.
+	ReasonNetworkPluginsReady = "NetworkPluginsReady"
+	// ReasonPluginUnavailable: on a Host, a socket failed its check and its
+	// plugin is left out; on an instance, a NIC's plugin is not on its host
+	// (or shares no device kind with it), and nothing falls back to another.
+	ReasonPluginUnavailable = "PluginUnavailable"
+	// ReasonDuplicatePlugin: two sockets report one plugin name; both are
+	// left out.
+	ReasonDuplicatePlugin = "DuplicatePlugin"
+	// ConditionProviderAvailable reports, on a Pending NetworkAttachment
+	// while it is False, that no networkpoollet serves its plugin.
+	ConditionProviderAvailable = "ProviderAvailable"
+	// ReasonNoProvider: no live provider Lease names the grant's plugin.
+	ReasonNoProvider = "NoProvider"
 )

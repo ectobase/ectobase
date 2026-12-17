@@ -6,20 +6,75 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"slices"
 
+	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	"github.com/ectobase/ectobase/eri/capability"
 )
 
 // Validate implements apiserver-kit's Validater (create).
 func (o *NetworkAttachment) Validate(_ context.Context) field.ErrorList {
-	return o.validateStatus()
+	return o.validate()
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
-// status update).
-func (o *NetworkAttachment) ValidateUpdate(_ context.Context, _ kruntime.Object) field.ErrorList {
-	return o.validateStatus()
+// status update). The pinned plugin, selectors, device kinds and
+// liveMigration are immutable.
+func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
+	errs := o.validate()
+	prev, ok := old.(*NetworkAttachment)
+	if !ok {
+		return errs
+	}
+	spec := field.NewPath("spec")
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Plugin, prev.Spec.Plugin, spec.Child("plugin"))...)
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Selectors, prev.Spec.Selectors, spec.Child("selectors"))...)
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.DeviceKinds, prev.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.LiveMigration, prev.Spec.LiveMigration, spec.Child("liveMigration"))...)
+	return errs
+}
+
+func (o *NetworkAttachment) validate() field.ErrorList {
+	return append(o.validateStatus(), o.validatePins()...)
+}
+
+// validatePins checks what the grant pinned of its class: a plugin name
+// (optional: a grant without one fits no host), selectors with a CEL
+// expression each, and known device kinds. The expressions compiled when
+// their class was written; they are not compiled again here.
+func (o *NetworkAttachment) validatePins() field.ErrorList {
+	var errs field.ErrorList
+	spec := field.NewPath("spec")
+	if o.Spec.Plugin != "" {
+		if err := capability.ValidName(o.Spec.Plugin); err != nil {
+			errs = append(errs, field.Invalid(spec.Child("plugin"), o.Spec.Plugin, err.Error()))
+		}
+	}
+	for i, s := range o.Spec.Selectors {
+		p := spec.Child("selectors").Index(i).Child("cel")
+		switch {
+		case s.CEL == nil:
+			errs = append(errs, field.Required(p, ""))
+		case s.CEL.Expression == "":
+			errs = append(errs, field.Required(p.Child("expression"), ""))
+		}
+	}
+	errs = append(errs, validateDeviceKinds(o.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
+	return errs
+}
+
+// validateDeviceKinds checks a list of device kinds: each a DeviceKind.
+func validateDeviceKinds(kinds []DeviceKind, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	for i, k := range kinds {
+		if !slices.Contains(DeviceKinds, k) {
+			errs = append(errs, field.NotSupported(p.Index(i), k, DeviceKinds))
+		}
+	}
+	return errs
 }
 
 // validateStatus checks the epochs the status names against the grant's:

@@ -26,6 +26,21 @@ type NetworkAttachmentSpecApplyConfiguration struct {
 	PoolRef    *LocalObjectReferenceApplyConfiguration `json:"poolRef,omitempty"`
 	Epoch      *int64                                  `json:"epoch,omitempty"`
 	Mode       *runtimev1alpha1.GrantMode              `json:"mode,omitempty"`
+	// Plugin is the network plugin that realizes the grant on a host,
+	// pinned from the interface's NetworkAttachmentClass at its first
+	// grant, and from its previous grant at later epochs. Immutable.
+	Plugin *string `json:"plugin,omitempty"`
+	// Selectors are the class's CEL selectors, pinned with Plugin: every
+	// one must be true for the host's plugin. Immutable.
+	Selectors []NetworkPluginSelectorApplyConfiguration `json:"selectors,omitempty"`
+	// DeviceKinds restrict the device kinds, pinned with Plugin; empty
+	// allows any kind the plugin and the host's MachineRuntime share.
+	// Immutable.
+	DeviceKinds []runtimev1alpha1.DeviceKind `json:"deviceKinds,omitempty"`
+	// LiveMigration is the class's policy, pinned with Plugin: the grant
+	// migrates live only if this and the provider's status.liveMigration
+	// are both true. Immutable.
+	LiveMigration *bool `json:"liveMigration,omitempty"`
 }
 
 // NetworkAttachmentSpecApplyConfiguration constructs a declarative configuration of the NetworkAttachmentSpec type for use with
@@ -95,5 +110,44 @@ func (b *NetworkAttachmentSpecApplyConfiguration) WithEpoch(value int64) *Networ
 // If called multiple times, the Mode field is set to the value of the last call.
 func (b *NetworkAttachmentSpecApplyConfiguration) WithMode(value runtimev1alpha1.GrantMode) *NetworkAttachmentSpecApplyConfiguration {
 	b.Mode = &value
+	return b
+}
+
+// WithPlugin sets the Plugin field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Plugin field is set to the value of the last call.
+func (b *NetworkAttachmentSpecApplyConfiguration) WithPlugin(value string) *NetworkAttachmentSpecApplyConfiguration {
+	b.Plugin = &value
+	return b
+}
+
+// WithSelectors adds the given value to the Selectors field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Selectors field.
+func (b *NetworkAttachmentSpecApplyConfiguration) WithSelectors(values ...*NetworkPluginSelectorApplyConfiguration) *NetworkAttachmentSpecApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithSelectors")
+		}
+		b.Selectors = append(b.Selectors, *values[i])
+	}
+	return b
+}
+
+// WithDeviceKinds adds the given value to the DeviceKinds field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the DeviceKinds field.
+func (b *NetworkAttachmentSpecApplyConfiguration) WithDeviceKinds(values ...runtimev1alpha1.DeviceKind) *NetworkAttachmentSpecApplyConfiguration {
+	for i := range values {
+		b.DeviceKinds = append(b.DeviceKinds, values[i])
+	}
+	return b
+}
+
+// WithLiveMigration sets the LiveMigration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the LiveMigration field is set to the value of the last call.
+func (b *NetworkAttachmentSpecApplyConfiguration) WithLiveMigration(value bool) *NetworkAttachmentSpecApplyConfiguration {
+	b.LiveMigration = &value
 	return b
 }

@@ -130,3 +130,40 @@ const (
 	InstanceStateStopped    InstanceState = "Stopped"
 	InstanceStateTerminated InstanceState = "Terminated"
 )
+
+// DeviceKind is a kind of network device: the ERI DeviceKind's name
+// without its DEVICE_KIND_ prefix.
+type DeviceKind string
+
+const (
+	DeviceKindTAP       DeviceKind = "TAP"
+	DeviceKindVhostUser DeviceKind = "VHOST_USER"
+	DeviceKindVF        DeviceKind = "VF"
+	DeviceKindVDPA      DeviceKind = "VDPA"
+	DeviceKindMACVTAP   DeviceKind = "MACVTAP"
+)
+
+// DeviceKinds are every DeviceKind, for validation.
+var DeviceKinds = []DeviceKind{DeviceKindTAP, DeviceKindVhostUser, DeviceKindVF, DeviceKindVDPA, DeviceKindMACVTAP}
+
+// NetworkPluginAttribute is one typed attribute of a network plugin:
+// exactly one field is set (as DRA's DeviceAttribute).
+type NetworkPluginAttribute struct {
+	String *string
+	Int    *int64
+	Bool   *bool
+	// Version is a semantic version (semver 2.0.0).
+	Version *string
+}
+
+// NetworkPluginSelector selects a host's network plugin.
+type NetworkPluginSelector struct {
+	// CEL is an expression over the variable plugin (plugin.name,
+	// plugin.attributes); it must be true for the plugin.
+	CEL *CELSelector
+}
+
+// CELSelector is a CEL expression that evaluates to bool.
+type CELSelector struct {
+	Expression string
+}

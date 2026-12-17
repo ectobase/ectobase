@@ -22,6 +22,10 @@ type HostStatus struct {
 	// Addresses are the host's storage-network addresses, each a plain IP,
 	// never a CIDR, written by its poollet.
 	Addresses []string
+	// NetworkPlugins are the network plugins the host has, written by its
+	// poollet: one per socket that passed its check, but none whose name
+	// two sockets report.
+	NetworkPlugins []NetworkPlugin
 	// LostAt is when the hostwatch last declared the host Lost. The host
 	// scheduler binds nothing to it until LostAt plus the lost-host
 	// quarantine.
@@ -51,4 +55,19 @@ type HostList struct {
 	metav1.ListMeta
 
 	Items []Host
+}
+
+// NetworkPlugin is a network plugin a host has, as its poollet found it
+// on one of its --network-plugin-endpoint sockets.
+type NetworkPlugin struct {
+	// Name is the plugin name, the socket's Identity provider.
+	Name string
+	// Attributes are the plugin's typed attributes, which classes select by.
+	Attributes map[string]NetworkPluginAttribute
+	// DeviceKinds are the kinds the host realizes through the plugin: those
+	// it advertises that the host's MachineRuntime consumes.
+	DeviceKinds []DeviceKind
+	// Capacity is how many NICs the plugin takes on the host; 0 is
+	// unlimited.
+	Capacity int64
 }

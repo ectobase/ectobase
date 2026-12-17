@@ -9,6 +9,11 @@
 package v1alpha1
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CELSelector) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.CELSelector"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in EmptyDiskSource) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.EmptyDiskSource"
 }
@@ -161,6 +166,21 @@ func (in NetworkAttachmentStatus) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in NetworkBinding) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.NetworkBinding"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkPlugin) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.NetworkPlugin"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkPluginAttribute) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.NetworkPluginAttribute"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkPluginSelector) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.NetworkPluginSelector"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

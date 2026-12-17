@@ -28,6 +28,13 @@ type HostStatus struct {
 	// +optional
 	// +listType=atomic
 	Addresses []string `json:"addresses,omitempty"`
+	// NetworkPlugins are the network plugins the host has, written by its
+	// poollet: one per socket that passed its check, but none whose name
+	// two sockets report.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	NetworkPlugins []NetworkPlugin `json:"networkPlugins,omitempty"`
 	// LostAt is when the hostwatch last declared the host Lost, by its clock.
 	// It outlives the Lost condition: the host scheduler binds nothing to the
 	// host until LostAt plus the lost-host quarantine (the broker's
@@ -64,4 +71,23 @@ type HostList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []Host `json:"items"`
+}
+
+// NetworkPlugin is a network plugin a host has, as its poollet found it
+// on one of its --network-plugin-endpoint sockets.
+type NetworkPlugin struct {
+	// Name is the plugin name, the socket's Identity provider.
+	Name string `json:"name"`
+	// Attributes are the plugin's typed attributes, which classes select by.
+	// +optional
+	Attributes map[string]NetworkPluginAttribute `json:"attributes,omitempty"`
+	// DeviceKinds are the kinds the host realizes through the plugin: those
+	// it advertises that the host's MachineRuntime consumes.
+	// +optional
+	// +listType=set
+	DeviceKinds []DeviceKind `json:"deviceKinds,omitempty"`
+	// Capacity is how many NICs the plugin takes on the host; 0 is
+	// unlimited.
+	// +optional
+	Capacity int64 `json:"capacity,omitempty"`
 }

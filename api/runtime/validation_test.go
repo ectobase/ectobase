@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 )
 
 // checkValidation runs validate's create and update forms and checks that
@@ -477,5 +478,82 @@ func TestValidateNetworkAttachmentBinding(t *testing.T) {
 			na.Status.CommittedEpoch = tt.committed
 			checkValidation(t, na.Validate(context.Background()), na.ValidateUpdate(context.Background(), valid()), tt.wantErr)
 		})
+	}
+}
+
+func TestValidateHostNetworkPlugins(t *testing.T) {
+	plugin := func() NetworkPlugin {
+		return NetworkPlugin{Name: "evpn.ectobase.dev", DeviceKinds: []DeviceKind{DeviceKindTAP}, Capacity: 4,
+			Attributes: map[string]NetworkPluginAttribute{"evpn.ectobase.dev/fabric": {String: ptr.To("default")}}}
+	}
+	tests := []struct {
+		name    string
+		mutate  func(h *Host)
+		wantErr string
+	}{
+		{name: "valid", mutate: func(h *Host) {}},
+		{name: "bad name", mutate: func(h *Host) { h.Status.NetworkPlugins[0].Name = "Evpn_X" }, wantErr: "status.networkPlugins[0].name: Invalid value"},
+		{name: "duplicate", mutate: func(h *Host) { h.Status.NetworkPlugins = append(h.Status.NetworkPlugins, plugin()) }, wantErr: "status.networkPlugins[1].name: Duplicate value"},
+		{name: "unknown kind", mutate: func(h *Host) { h.Status.NetworkPlugins[0].DeviceKinds = []DeviceKind{"DEVICE_KIND_TAP"} }, wantErr: "status.networkPlugins[0].deviceKinds[0]: Unsupported value"},
+		{name: "negative capacity", mutate: func(h *Host) { h.Status.NetworkPlugins[0].Capacity = -1 }, wantErr: "status.networkPlugins[0].capacity: Invalid value"},
+		{name: "bad key", mutate: func(h *Host) {
+			h.Status.NetworkPlugins[0].Attributes["bad key"] = NetworkPluginAttribute{Bool: ptr.To(true)}
+		}, wantErr: "status.networkPlugins[0].attributes[bad key]: Invalid value"},
+		{name: "two values", mutate: func(h *Host) {
+			h.Status.NetworkPlugins[0].Attributes["evpn.ectobase.dev/fabric"] = NetworkPluginAttribute{String: ptr.To("a"), Int: ptr.To(int64(1))}
+		}, wantErr: "exactly one of string, int, bool or version"},
+		{name: "bad version", mutate: func(h *Host) {
+			h.Status.NetworkPlugins[0].Attributes["v"] = NetworkPluginAttribute{Version: ptr.To("v1")}
+		}, wantErr: "status.networkPlugins[0].attributes[v].version: Invalid value"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := validHost()
+			h.Status.NetworkPlugins = []NetworkPlugin{plugin()}
+			tt.mutate(h)
+			checkValidation(t, h.Validate(context.Background()), h.ValidateUpdate(context.Background(), validHost()), tt.wantErr)
+		})
+	}
+}
+
+func TestValidateNetworkAttachmentPins(t *testing.T) {
+	grant := func() *NetworkAttachment {
+		return &NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Name: "web.e1.eth0", Namespace: "t"},
+			Spec: NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e1", Interface: "eth0", Epoch: 1, Mode: GrantModeActive,
+				Plugin: "evpn.ectobase.dev", Selectors: []NetworkPluginSelector{{CEL: &CELSelector{Expression: "plugin.name != ''"}}},
+				DeviceKinds: []DeviceKind{DeviceKindTAP}, LiveMigration: true},
+		}
+	}
+	for _, tt := range []struct {
+		name    string
+		mutate  func(na *NetworkAttachment)
+		wantErr string
+	}{
+		{name: "valid", mutate: func(*NetworkAttachment) {}},
+		{name: "no plugin is valid", mutate: func(na *NetworkAttachment) { na.Spec.Plugin = "" }},
+		{name: "bad plugin", mutate: func(na *NetworkAttachment) { na.Spec.Plugin = "Evpn" }, wantErr: "spec.plugin: Invalid value"},
+		{name: "selector without cel", mutate: func(na *NetworkAttachment) { na.Spec.Selectors[0].CEL = nil }, wantErr: "spec.selectors[0].cel: Required value"},
+		{name: "empty expression", mutate: func(na *NetworkAttachment) { na.Spec.Selectors[0].CEL.Expression = "" }, wantErr: "spec.selectors[0].cel.expression: Required value"},
+		{name: "unknown kind", mutate: func(na *NetworkAttachment) { na.Spec.DeviceKinds = []DeviceKind{"tap"} }, wantErr: "spec.deviceKinds[0]: Unsupported value"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			na := grant()
+			tt.mutate(na)
+			checkValidation(t, na.Validate(context.Background()), na.ValidateUpdate(context.Background(), na.DeepCopy()), tt.wantErr)
+		})
+	}
+	for field, mutate := range map[string]func(na *NetworkAttachment){
+		"spec.plugin":        func(na *NetworkAttachment) { na.Spec.Plugin = "routed.test" },
+		"spec.selectors":     func(na *NetworkAttachment) { na.Spec.Selectors = nil },
+		"spec.deviceKinds":   func(na *NetworkAttachment) { na.Spec.DeviceKinds = []DeviceKind{DeviceKindVF} },
+		"spec.liveMigration": func(na *NetworkAttachment) { na.Spec.LiveMigration = false },
+	} {
+		na := grant()
+		mutate(na)
+		errs := na.ValidateUpdate(context.Background(), grant())
+		if errs == nil || !strings.Contains(errs.ToAggregate().Error(), field+": Invalid value") || !strings.Contains(errs.ToAggregate().Error(), "immutable") {
+			t.Errorf("%s changed: %v, want it immutable", field, errs)
+		}
 	}
 }

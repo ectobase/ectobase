@@ -5,13 +5,17 @@ package runtime
 
 import (
 	"context"
+	"maps"
 	"net/netip"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	"github.com/ectobase/ectobase/eri/capability"
 )
 
 // hostResources are the resources a Host may offer.
@@ -37,7 +41,8 @@ func (o *Host) ValidateUpdate(_ context.Context, _ kruntime.Object) field.ErrorL
 
 // validateHost requires positive cpu and memory, and nothing else, in
 // spec.resources: the host scheduler fits instances by exactly those two. Its
-// status.addresses must be plain IPs (see validateHostAddresses).
+// status.addresses must be plain IPs (see validateHostAddresses), and its
+// status.networkPlugins valid (see validateNetworkPlugins).
 func validateHost(h *Host) field.ErrorList {
 	var errs field.ErrorList
 	p := field.NewPath("spec", "resources")
@@ -56,6 +61,7 @@ func validateHost(h *Host) field.ErrorList {
 		}
 	}
 	errs = append(errs, validateHostAddresses(h.Status.Addresses, field.NewPath("status", "addresses"))...)
+	errs = append(errs, validateNetworkPlugins(h.Status.NetworkPlugins, field.NewPath("status", "networkPlugins"))...)
 	return errs
 }
 
@@ -78,6 +84,63 @@ func validateHostAddresses(addrs []string, p *field.Path) field.ErrorList {
 			errs = append(errs, field.Duplicate(ip, a))
 		}
 		seen[a] = true
+	}
+	return errs
+}
+
+// validateNetworkPlugins checks a host's advertised plugins: valid unique
+// names, known device kinds, a non-negative capacity, and attributes with
+// qualified names and exactly one valid value each.
+func validateNetworkPlugins(plugins []NetworkPlugin, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	seen := map[string]bool{}
+	for i, np := range plugins {
+		pp := p.Index(i)
+		if err := capability.ValidName(np.Name); err != nil {
+			errs = append(errs, field.Invalid(pp.Child("name"), np.Name, err.Error()))
+		} else if seen[np.Name] {
+			errs = append(errs, field.Duplicate(pp.Child("name"), np.Name))
+		}
+		seen[np.Name] = true
+		errs = append(errs, validateDeviceKinds(np.DeviceKinds, pp.Child("deviceKinds"))...)
+		if np.Capacity < 0 {
+			errs = append(errs, field.Invalid(pp.Child("capacity"), np.Capacity, "must not be negative"))
+		}
+		if len(np.Attributes) > capability.MaxAttributes {
+			errs = append(errs, field.TooMany(pp.Child("attributes"), len(np.Attributes), capability.MaxAttributes))
+		}
+		errs = append(errs, validateAttributes(np.Attributes, pp.Child("attributes"))...)
+	}
+	return errs
+}
+
+// validateAttributes checks typed attributes: each key a qualified name,
+// exactly one value set, strings and versions at most 64 characters, a
+// version semver 2.0.0.
+func validateAttributes(attrs map[string]NetworkPluginAttribute, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	for _, key := range slices.Sorted(maps.Keys(attrs)) {
+		a, kp := attrs[key], p.Key(key)
+		if err := capability.ValidKey(key); err != nil {
+			errs = append(errs, field.Invalid(kp, key, err.Error()))
+		}
+		set := 0
+		for _, isSet := range []bool{a.String != nil, a.Int != nil, a.Bool != nil, a.Version != nil} {
+			if isSet {
+				set++
+			}
+		}
+		if set != 1 {
+			errs = append(errs, field.Invalid(kp, set, "exactly one of string, int, bool or version must be set"))
+		}
+		if a.String != nil && len(*a.String) > capability.MaxValueLength {
+			errs = append(errs, field.TooLong(kp.Child("string"), *a.String, capability.MaxValueLength))
+		}
+		if a.Version != nil {
+			if err := capability.ValidVersion(*a.Version); err != nil {
+				errs = append(errs, field.Invalid(kp.Child("version"), *a.Version, err.Error()))
+			}
+		}
 	}
 	return errs
 }

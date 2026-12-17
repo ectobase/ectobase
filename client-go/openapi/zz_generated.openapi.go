@@ -44,6 +44,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.MachineVolume{}.OpenAPIModelName():                  schema_ectobase_api_compute_v1alpha1_MachineVolume(ref),
 		v1alpha1.NetworkAttachmentSource{}.OpenAPIModelName():        schema_ectobase_api_compute_v1alpha1_NetworkAttachmentSource(ref),
 		v1alpha1.TypedObjectReference{}.OpenAPIModelName():           schema_ectobase_api_compute_v1alpha1_TypedObjectReference(ref),
+		runtimev1alpha1.CELSelector{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_CELSelector(ref),
 		runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref),
 		runtimev1alpha1.Fence{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_Fence(ref),
 		runtimev1alpha1.FenceEnforcerStatus{}.OpenAPIModelName():     schema_ectobase_api_runtime_v1alpha1_FenceEnforcerStatus(ref),
@@ -75,6 +76,9 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.NetworkAttachmentSpec{}.OpenAPIModelName():   schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref),
 		runtimev1alpha1.NetworkAttachmentStatus{}.OpenAPIModelName(): schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref),
 		runtimev1alpha1.NetworkBinding{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_NetworkBinding(ref),
+		runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_NetworkPlugin(ref),
+		runtimev1alpha1.NetworkPluginAttribute{}.OpenAPIModelName():  schema_ectobase_api_runtime_v1alpha1_NetworkPluginAttribute(ref),
+		runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName():   schema_ectobase_api_runtime_v1alpha1_NetworkPluginSelector(ref),
 		runtimev1alpha1.TypedObjectReference{}.OpenAPIModelName():    schema_ectobase_api_runtime_v1alpha1_TypedObjectReference(ref),
 		runtimev1alpha1.VolumeAttachment{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_VolumeAttachment(ref),
 		runtimev1alpha1.VolumeAttachmentList{}.OpenAPIModelName():    schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentList(ref),
@@ -1309,6 +1313,27 @@ func schema_ectobase_api_compute_v1alpha1_TypedObjectReference(ref common.Refere
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_CELSelector(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CELSelector is a CEL expression that evaluates to bool.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"expression": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"expression"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1923,6 +1948,27 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 							},
 						},
 					},
+					"networkPlugins": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "NetworkPlugins are the network plugins the host has, written by its poollet: one per socket that passed its check, but none whose name two sockets report.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 					"lostAt": {
 						SchemaProps: spec.SchemaProps{
 							Description: "LostAt is when the hostwatch last declared the host Lost, by its clock. It outlives the Lost condition: the host scheduler binds nothing to the host until LostAt plus the lost-host quarantine (the broker's --lost-host-quarantine), even once an operator cleared Lost and the host is Ready again. A storage backend may still blocklist the lost host's addresses until then, and fencing does not lift that.",
@@ -1953,7 +1999,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 			},
 		},
 		Dependencies: []string{
-			metav1.Condition{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
+			runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
 	}
 }
 
@@ -2723,12 +2769,63 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 							Format:  "",
 						},
 					},
+					"plugin": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Plugin is the network plugin that realizes the grant on a host, pinned from the interface's NetworkAttachmentClass at its first grant, and from its previous grant at later epochs. Immutable.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"selectors": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Selectors are the class's CEL selectors, pinned with Plugin: every one must be true for the host's plugin. Immutable.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"deviceKinds": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "DeviceKinds restrict the device kinds, pinned with Plugin; empty allows any kind the plugin and the host's MachineRuntime share. Immutable.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"liveMigration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LiveMigration is the class's policy, pinned with Plugin: the grant migrates live only if this and the provider's status.liveMigration are both true. Immutable.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
 				},
 				Required: []string{"className", "instanceName", "interface", "epoch", "mode"},
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.TypedObjectReference{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
+			runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName(), runtimev1alpha1.TypedObjectReference{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
 	}
 }
 
@@ -2862,6 +2959,129 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkBinding(ref common.ReferenceCal
 				Required: []string{"node", "mac", "epoch"},
 			},
 		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_NetworkPlugin(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkPlugin is a network plugin a host has, as its poollet found it on one of its --network-plugin-endpoint sockets.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is the plugin name, the socket's Identity provider.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"attributes": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Attributes are the plugin's typed attributes, which classes select by.",
+							Type:        []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.NetworkPluginAttribute{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"deviceKinds": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "DeviceKinds are the kinds the host realizes through the plugin: those it advertises that the host's MachineRuntime consumes.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"capacity": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Capacity is how many NICs the plugin takes on the host; 0 is unlimited.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+				},
+				Required: []string{"name"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.NetworkPluginAttribute{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_NetworkPluginAttribute(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkPluginAttribute is one typed attribute of a network plugin: exactly one field is set (as DRA's DeviceAttribute).",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"string": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+					"int": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"integer"},
+							Format: "int64",
+						},
+					},
+					"bool": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"boolean"},
+							Format: "",
+						},
+					},
+					"version": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Version is a semantic version (semver 2.0.0).",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_NetworkPluginSelector(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkPluginSelector selects a host's network plugin.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"cel": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CEL is an expression over the variable plugin (plugin.name, plugin.attributes); it must be true for the plugin.",
+							Ref:         ref(runtimev1alpha1.CELSelector{}.OpenAPIModelName()),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.CELSelector{}.OpenAPIModelName()},
 	}
 }
 

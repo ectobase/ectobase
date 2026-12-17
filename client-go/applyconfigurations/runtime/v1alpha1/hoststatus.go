@@ -21,6 +21,10 @@ type HostStatusApplyConfiguration struct {
 	// A lost host is fenced at them (Fence spec.hostAddresses), so a client
 	// of the shared backends on it that comes back is cut off as a whole.
 	Addresses []string `json:"addresses,omitempty"`
+	// NetworkPlugins are the network plugins the host has, written by its
+	// poollet: one per socket that passed its check, but none whose name
+	// two sockets report.
+	NetworkPlugins []NetworkPluginApplyConfiguration `json:"networkPlugins,omitempty"`
 	// LostAt is when the hostwatch last declared the host Lost, by its clock.
 	// It outlives the Lost condition: the host scheduler binds nothing to the
 	// host until LostAt plus the lost-host quarantine (the broker's
@@ -43,6 +47,19 @@ func HostStatus() *HostStatusApplyConfiguration {
 func (b *HostStatusApplyConfiguration) WithAddresses(values ...string) *HostStatusApplyConfiguration {
 	for i := range values {
 		b.Addresses = append(b.Addresses, values[i])
+	}
+	return b
+}
+
+// WithNetworkPlugins adds the given value to the NetworkPlugins field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the NetworkPlugins field.
+func (b *HostStatusApplyConfiguration) WithNetworkPlugins(values ...*NetworkPluginApplyConfiguration) *HostStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithNetworkPlugins")
+		}
+		b.NetworkPlugins = append(b.NetworkPlugins, *values[i])
 	}
 	return b
 }

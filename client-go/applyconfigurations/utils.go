@@ -59,6 +59,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.TypedObjectReferenceApplyConfiguration{}
 
 		// Group=runtime.ectobase.dev, Version=v1alpha1
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("CELSelector"):
+		return &applyconfigurationsruntimev1alpha1.CELSelectorApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("EmptyDiskSource"):
 		return &applyconfigurationsruntimev1alpha1.EmptyDiskSourceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("Fence"):
@@ -113,6 +115,12 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.NetworkAttachmentStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkBinding"):
 		return &applyconfigurationsruntimev1alpha1.NetworkBindingApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkPlugin"):
+		return &applyconfigurationsruntimev1alpha1.NetworkPluginApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkPluginAttribute"):
+		return &applyconfigurationsruntimev1alpha1.NetworkPluginAttributeApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkPluginSelector"):
+		return &applyconfigurationsruntimev1alpha1.NetworkPluginSelectorApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("TypedObjectReference"):
 		return &applyconfigurationsruntimev1alpha1.TypedObjectReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachment"):

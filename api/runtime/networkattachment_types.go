@@ -21,6 +21,21 @@ type NetworkAttachmentSpec struct {
 	PoolRef    *LocalObjectReference
 	Epoch      int64
 	Mode       GrantMode
+	// Plugin is the network plugin that realizes the grant on a host,
+	// pinned from the interface's NetworkAttachmentClass at its first
+	// grant, and from its previous grant at later epochs. Immutable.
+	Plugin string
+	// Selectors are the class's CEL selectors, pinned with Plugin: every
+	// one must be true for the host's plugin. Immutable.
+	Selectors []NetworkPluginSelector
+	// DeviceKinds restrict the device kinds, pinned with Plugin; empty
+	// allows any kind the plugin and the host's MachineRuntime share.
+	// Immutable.
+	DeviceKinds []DeviceKind
+	// LiveMigration is the class's policy, pinned with Plugin: the grant
+	// migrates live only if this and the provider's status.liveMigration
+	// are both true. Immutable.
+	LiveMigration bool
 }
 
 // NetworkBinding is where a host plumbed a network grant: the poollet writes

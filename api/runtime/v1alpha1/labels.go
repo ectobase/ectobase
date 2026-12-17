@@ -10,7 +10,8 @@ const (
 	LabelMachine = "runtime.ectobase.dev/machine"
 	// LabelEpoch carries the realization epoch.
 	LabelEpoch = "runtime.ectobase.dev/epoch"
-	// LabelProvider carries the provider responsible for a grant.
+	// LabelProvider carries the network plugin of a network grant (its
+	// spec.plugin); a networkpoollet selects its grants by it.
 	LabelProvider = "runtime.ectobase.dev/provider"
 	// LabelPool carries the pool an instance or grant is placed on; brokers select by it.
 	LabelPool = "runtime.ectobase.dev/pool"
@@ -72,3 +73,12 @@ const HostCapabilityLiveMigration = "live-migration"
 // released, and so tombstoned, the holders it had acquired there (the
 // interfaces it attached, the volumes it staged).
 const AnnotationRejectedHosts = "runtime.ectobase.dev/rejected-hosts"
+
+// DefaultProviderLeaseNamespace is the central namespace in which every
+// networkpoollet renews its provider Lease (ProviderLeaseName).
+const DefaultProviderLeaseNamespace = "ectobase-system"
+
+// ProviderLeaseName is the Lease a networkpoollet serving plugin renews
+// while it leads: "network-plugin.<plugin>". A Pending grant of a plugin
+// without a live one is NoProvider.
+func ProviderLeaseName(plugin string) string { return "network-plugin." + plugin }
