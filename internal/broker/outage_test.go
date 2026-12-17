@@ -77,7 +77,7 @@ var _ = Describe("a broker attaching central after its manager started", func() 
 		Expect(central.Create(ctx, p)).To(Succeed())
 		DeferCleanup(central.Delete, context.Background(), p)
 		status := computeac.MachinePool(attachedPool).WithStatus(computeac.MachinePoolStatus().WithClasses(
-			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(1000).WithAllocated(0)))
+			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(1000).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile()))
 		Expect(central.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())
 
 		By("starting a pool cluster and its manager, without central")

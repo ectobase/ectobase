@@ -21,6 +21,7 @@ import (
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/fakes"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -40,7 +41,7 @@ var _ = Describe("scheduler", func() {
 	// report sets the pool's capacity for class "small", as the pool would.
 	report := func(name string, allocatable, allocated int64) {
 		status := computeac.MachinePool(poolName(name)).WithStatus(computeac.MachinePoolStatus().WithClasses(
-			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(allocated)))
+			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(allocated)).WithNetworkProfiles(testenv.EvpnProfile()))
 		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())
 	}
 
@@ -167,6 +168,29 @@ var _ = Describe("scheduler", func() {
 		newMachine("web", "eth0")
 
 		Eventually(instancePool).WithArguments("web.e1").Should(Equal(poolName("tight")))
+	})
+
+	It("places an instance only on a pool one of whose network profiles realizes its interfaces", func() {
+		newPool("routed", nil, 10, 0)
+		routed := computeac.MachinePool(poolName("routed")).WithStatus(computeac.MachinePoolStatus().
+			WithClasses(computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(10).WithAllocated(0)).
+			WithNetworkProfiles(computeac.MachinePoolNetworkProfile().WithPlugins(
+				computeac.MachinePoolNetworkPlugin().WithName("routed.test").WithDeviceKinds("TAP"))))
+		Expect(k8sClient.Status().Apply(ctx, routed, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())
+		newMachine("web", "eth0")
+
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonUnschedulable))
+			g.Expect(c.Message).To(ContainSubstring("1 without a network profile that realizes every interface"))
+		}).Should(Succeed())
+
+		By("a pool with less room whose profile has the class's plugin")
+		newPool("evpn", nil, 1, 0)
+		Eventually(instancePool).WithArguments("web.e1").Should(Equal(poolName("evpn")))
 	})
 
 	It("does not overbook a pool and places once the pool reports room", func() {

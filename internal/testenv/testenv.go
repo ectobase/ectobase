@@ -33,6 +33,7 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 )
 
 // Scheme returns a scheme with the client-go, apiregistration, compute,
@@ -66,6 +67,13 @@ func CreateNetworkClass(ctx context.Context, c client.Client, name, plugin strin
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec:       networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: plugin, LiveMigration: true},
 	})).To(gomega.Succeed())
+}
+
+// EvpnProfile is the network profile a suite's hand-made pools report:
+// plugin evpn, the plugin of the class its Machines name, with device kind
+// TAP.
+func EvpnProfile() *computeac.MachinePoolNetworkProfileApplyConfiguration {
+	return computeac.MachinePoolNetworkProfile().WithPlugins(computeac.MachinePoolNetworkPlugin().WithName("evpn").WithDeviceKinds("TAP"))
 }
 
 // centralConfig is the config of the central apiserver Start booted last.

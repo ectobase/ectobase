@@ -14,6 +14,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/netclass"
 )
 
 // Request is what one instance needs from a pool.
@@ -25,6 +26,9 @@ type Request struct {
 	// Topologies holds, per grant, the selectors of which the pool must match
 	// at least one. An empty entry allows any pool.
 	Topologies [][]labels.Selector
+	// NICs are what the instance's network grants ask of a host's plugins:
+	// some profile of the pool must realize every one.
+	NICs []netclass.NIC
 	// PreviousPool is the pool the previous epoch's instance ran on; among
 	// the pools that fit, it is preferred.
 	PreviousPool string
@@ -79,12 +83,12 @@ type Candidate struct {
 
 // Rejections counts why pools were not feasible.
 type Rejections struct {
-	Lost, Selector, Topology, Class, Full int
+	Lost, Selector, Topology, Network, Class, Full int
 }
 
 func (r Rejections) String() string {
-	return fmt.Sprintf("no pool fits: %d lost, %d excluded by pool selector, %d outside grant topology, %d do not offer class, %d without capacity",
-		r.Lost, r.Selector, r.Topology, r.Class, r.Full)
+	return fmt.Sprintf("no pool fits: %d lost, %d excluded by pool selector, %d outside grant topology, %d without a network profile that realizes every interface, %d do not offer class, %d without capacity",
+		r.Lost, r.Selector, r.Topology, r.Network, r.Class, r.Full)
 }
 
 // Feasible returns the pools that can take req. placed maps a pool name to
@@ -110,6 +114,10 @@ func Feasible(req Request, pools []computev1alpha1.MachinePool, placed map[strin
 			rejections.Topology++
 			continue
 		}
+		if !ProfileFits(pool, req.NICs) {
+			rejections.Network++
+			continue
+		}
 		available, ok := Available(pool, req.Class, placed[pool.Name])
 		switch {
 		case !ok:
@@ -121,6 +129,25 @@ func Feasible(req Request, pools []computev1alpha1.MachinePool, placed map[strin
 		}
 	}
 	return candidates, rejections
+}
+
+// ProfileFits reports whether some network profile of pool realizes every
+// NIC (network-plugins spec §4.3: rules 1–3 of §4.2; capacity is the host
+// scheduler's). An instance without NICs fits any pool.
+func ProfileFits(pool *computev1alpha1.MachinePool, nics []netclass.NIC) bool {
+	if len(nics) == 0 {
+		return true
+	}
+	for _, prof := range pool.Status.NetworkProfiles {
+		plugins := make([]netclass.Plugin, 0, len(prof.Plugins))
+		for _, p := range prof.Plugins {
+			plugins = append(plugins, netclass.FromProfile(p))
+		}
+		if netclass.FitAll(nics, plugins) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // withinTopology reports whether the pool labels satisfy every grant: each

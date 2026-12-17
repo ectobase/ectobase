@@ -18,6 +18,7 @@ import (
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -44,7 +45,7 @@ var _ = Describe("scheduler under a stale cache", func() {
 		Expect(k8sClient.Create(ctx, p)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, p)
 		status := computeac.MachinePool(p.Name).WithStatus(computeac.MachinePoolStatus().WithClasses(
-			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(0)))
+			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile()))
 		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())
 	}
 
@@ -56,7 +57,7 @@ var _ = Describe("scheduler under a stale cache", func() {
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: grantName},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: name, Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				ClassName: "evpn", InstanceName: name, Interface: "eth0", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
 		if grantPool != "" {
@@ -178,7 +179,7 @@ var _ = Describe("scheduler under a stale cache", func() {
 
 		By("reconciling with a scheduler that has no assumption, a stale cache, and only pool b with room")
 		status := computeac.MachinePool(poolName("a")).WithStatus(computeac.MachinePoolStatus().WithClasses(
-			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(0).WithAllocated(1)))
+			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(0).WithAllocated(1)).WithNetworkProfiles(testenv.EvpnProfile()))
 		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())
 		newPool("b", 1)
 		r = &scheduler.Reconciler{Client: reader}

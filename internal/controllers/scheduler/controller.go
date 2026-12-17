@@ -28,6 +28,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/netclass"
 )
 
 // FieldManager is the server-side-apply field manager of the scheduler.
@@ -59,6 +60,7 @@ type grant struct {
 	uid      types.UID
 	rv       string
 	network  bool
+	nic      netclass.NIC // a network grant's ask of a host's plugins
 	poolRef  *runtimev1alpha1.LocalObjectReference
 	topology []metav1.LabelSelector
 }
@@ -104,6 +106,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	request, err := BuildRequest(inst, topologies)
 	if err != nil {
 		return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonUnschedulable, err.Error())
+	}
+	for _, g := range grants {
+		if g.network {
+			request.NICs = append(request.NICs, g.nic)
+		}
 	}
 
 	pools := &computev1alpha1.MachinePoolList{}
@@ -176,7 +183,7 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 		if !constrained(na.Status.Phase) {
 			return nil, false, nil
 		}
-		grants = append(grants, grant{name: na.Name, uid: na.UID, rv: na.ResourceVersion, network: true, poolRef: na.Spec.PoolRef, topology: na.Status.AllowedTopology})
+		grants = append(grants, grant{name: na.Name, uid: na.UID, rv: na.ResourceVersion, network: true, nic: netclass.FromGrant(na), poolRef: na.Spec.PoolRef, topology: na.Status.AllowedTopology})
 	}
 	for _, vol := range inst.Spec.Volumes {
 		if vol.AttachmentName == "" {

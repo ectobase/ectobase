@@ -12,6 +12,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/netclass"
 )
 
 func pool(name string, lbls map[string]string, classes ...computev1alpha1.MachinePoolClassStatus) computev1alpha1.MachinePool {
@@ -189,5 +190,68 @@ func TestPrefer(t *testing.T) {
 	}
 	if _, ok := Prefer(candidates, ""); ok {
 		t.Fatal("no previous pool was preferred")
+	}
+}
+
+func TestFeasibleNeedsANetworkProfile(t *testing.T) {
+	withProfiles := func(name string, profiles ...[]computev1alpha1.MachinePoolNetworkPlugin) computev1alpha1.MachinePool {
+		p := pool(name, nil, small(4, 0))
+		for _, plugins := range profiles {
+			p.Status.NetworkProfiles = append(p.Status.NetworkProfiles, computev1alpha1.MachinePoolNetworkProfile{Plugins: plugins})
+		}
+		return p
+	}
+	evpn := computev1alpha1.MachinePoolNetworkPlugin{Name: "evpn.test", DeviceKinds: []computev1alpha1.DeviceKind{"TAP"}}
+	routed := computev1alpha1.MachinePoolNetworkPlugin{Name: "routed.test", DeviceKinds: []computev1alpha1.DeviceKind{"TAP"}}
+	pools := []computev1alpha1.MachinePool{
+		withProfiles("split", []computev1alpha1.MachinePoolNetworkPlugin{evpn}, []computev1alpha1.MachinePoolNetworkPlugin{routed}),
+		withProfiles("dual", []computev1alpha1.MachinePoolNetworkPlugin{evpn, routed}),
+		withProfiles("none"),
+	}
+	req := Request{Class: "small", PoolSelector: labels.Everything(),
+		NICs: []netclass.NIC{{Interface: "eth0", Plugin: "evpn.test"}, {Interface: "eth1", Plugin: "routed.test"}}}
+	candidates, rejections := Feasible(req, pools, nil)
+	if len(candidates) != 1 || candidates[0].Pool != "dual" {
+		t.Fatalf("candidates %+v: only a pool one of whose profiles has both plugins", candidates)
+	}
+	if rejections != (Rejections{Network: 2}) || !strings.Contains(rejections.String(), "2 without a network profile that realizes every interface") {
+		t.Fatalf("rejections %+v: %s", rejections, rejections)
+	}
+	req.NICs = nil
+	if candidates, _ := Feasible(req, pools, nil); len(candidates) != 3 {
+		t.Fatalf("an instance without NICs needs no profile: %+v", candidates)
+	}
+}
+
+func TestProfileFits(t *testing.T) {
+	fabric := func(name string) computev1alpha1.MachinePoolNetworkPlugin {
+		return computev1alpha1.MachinePoolNetworkPlugin{Name: "evpn.test", DeviceKinds: []computev1alpha1.DeviceKind{"TAP"},
+			Attributes: map[string]computev1alpha1.NetworkPluginAttribute{"evpn.test/fabric": {String: &name}}}
+	}
+	p := pool("p", nil, small(4, 0))
+	p.Status.NetworkProfiles = []computev1alpha1.MachinePoolNetworkProfile{
+		{Plugins: []computev1alpha1.MachinePoolNetworkPlugin{fabric("blue")}},
+		{Plugins: []computev1alpha1.MachinePoolNetworkPlugin{fabric("default")}},
+	}
+	selector := `plugin.attributes["evpn.test/fabric"].string == "default"`
+	tests := []struct {
+		name string
+		nic  netclass.NIC
+		want bool
+	}{
+		{"a selector one profile satisfies", netclass.NIC{Interface: "eth0", Plugin: "evpn.test", Selectors: []string{selector}}, true},
+		{"a selector no profile satisfies", netclass.NIC{Interface: "eth0", Plugin: "evpn.test", Selectors: []string{`plugin.attributes["evpn.test/fabric"].string == "red"`}}, false},
+		{"a device kind the profiles share", netclass.NIC{Interface: "eth0", Plugin: "evpn.test", DeviceKinds: []string{"TAP", "VF"}}, true},
+		{"a device kind no profile offers", netclass.NIC{Interface: "eth0", Plugin: "evpn.test", DeviceKinds: []string{"VF"}}, false},
+		{"a grant that pins no plugin", netclass.NIC{Interface: "eth0"}, false},
+	}
+	for _, tt := range tests {
+		if got := ProfileFits(&p, []netclass.NIC{tt.nic}); got != tt.want {
+			t.Errorf("%s: ProfileFits = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	if ProfileFits(&p, []netclass.NIC{{Interface: "eth0", Plugin: "evpn.test", Selectors: []string{selector}},
+		{Interface: "eth1", Plugin: "evpn.test", Selectors: []string{`plugin.attributes["evpn.test/fabric"].string == "blue"`}}}) {
+		t.Error("two NICs that each fit a different profile: no single profile realizes both")
 	}
 }
