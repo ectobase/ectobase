@@ -23,8 +23,8 @@ poollet:
     cpu: "4"
     memory: 8Gi
     machine-runtime-endpoint: unix:///run/ectobase/eri/machine.sock
-    network-node-endpoint: unix:///run/ectobase/evpn-node.sock
-    volume-node-endpoint: unix:///run/ectobase/ceph-volume-node.sock
+    network-plugin-endpoint: unix:///run/ectobase/evpn-node.sock
+    volume-plugin-endpoint: unix:///run/ectobase/ceph-volume-plugin.sock
 brokers:
   - name: pool-a
     pools: [pool-a]

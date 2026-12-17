@@ -23,19 +23,19 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// stagingPool is the pool whose only host stages volumes on a fake VolumeNode.
+// stagingPool is the pool whose only host stages volumes on a fake VolumePlugin.
 const stagingPool = "pool-c"
 
-var _ = Describe("a host with a VolumeNode", func() {
+var _ = Describe("a host with a VolumePlugin", func() {
 	ctx := context.Background()
 
-	It("runs a Machine booting from a Volume imported from an OCI disk artifact, on the device its VolumeNode staged", func() {
+	It("runs a Machine booting from a Volume imported from an OCI disk artifact, on the device its VolumePlugin staged", func() {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "staging-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
 		key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 
-		By("starting a third pool cluster, pool-c, whose only host stages volumes on a fake VolumeNode")
-		host := startPool(ctx, stagingPool, "host-c1", withVolumeNode)
+		By("starting a third pool cluster, pool-c, whose only host stages volumes on a fake VolumePlugin")
+		host := startPool(ctx, stagingPool, "host-c1", withVolumePlugin)
 		poolC := func() []*fakeHost { return []*fakeHost{host} }
 
 		By("creating a Volume imported from an OCI disk artifact, whose import takes a while")
@@ -82,7 +82,7 @@ var _ = Describe("a host with a VolumeNode", func() {
 		By("checking that the machine got the staged device, not the native connection")
 		va := &runtimev1alpha1.VolumeAttachment{}
 		Expect(central.Get(ctx, key("booted.e1.data"), va)).To(Succeed())
-		Expect(host.volumeNode.AttachmentIDs()).To(Equal([]string{string(va.UID)}))
+		Expect(host.volumePlugin.AttachmentIDs()).To(Equal([]string{string(va.UID)}))
 		Eventually(func(g Gomega) {
 			resp, err := host.machines.ListMachines(ctx, &machinev1alpha1.ListMachinesRequest{})
 			g.Expect(err).NotTo(HaveOccurred())
@@ -106,7 +106,7 @@ var _ = Describe("a host with a VolumeNode", func() {
 
 		By("releasing the Machine: its volume is unstaged before its grant goes")
 		releaseMachine(m, 1, host.client, poolC())
-		Expect(host.volumeNode.AttachmentIDs()).To(BeEmpty())
+		Expect(host.volumePlugin.AttachmentIDs()).To(BeEmpty())
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})

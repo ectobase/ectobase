@@ -3,7 +3,7 @@
 
 // Package poollet is the per-host agent of a pool cluster, as the kubelet is
 // with CRI. It registers its Host, keeps the Host's Lease renewed, and drives
-// the host's ERI services (NetworkNode, MachineRuntime, and VolumeNode when
+// the host's ERI services (NetworkPlugin, MachineRuntime, and VolumePlugin when
 // the host has one) for the instances the host scheduler bound to it.
 // Providers embed it with their own ERI connections; cmd/ectobase-poollet
 // wires it to unix sockets.
@@ -42,7 +42,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
-	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 )
 
 // ErrInvalid marks a request the poollet cannot build from an instance and
@@ -121,12 +121,12 @@ func networkSubject(inst *runtimev1alpha1.MachineInstance, iface string) *corev1
 // AttachRequest plumbs inst's interface iface through its grant copy na, in
 // the instance's mode (see InstanceGrantMode) at the instance's epoch,
 // accepting the given device kinds.
-func AttachRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runtimev1alpha1.NetworkAttachment, kinds []corev1alpha1.DeviceKind) (*networknodev1alpha1.AttachRequest, error) {
+func AttachRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runtimev1alpha1.NetworkAttachment, kinds []corev1alpha1.DeviceKind) (*networkpluginv1alpha1.AttachRequest, error) {
 	id, err := attachmentID(na)
 	if err != nil {
 		return nil, err
 	}
-	return &networknodev1alpha1.AttachRequest{
+	return &networkpluginv1alpha1.AttachRequest{
 		AttachmentId:        id,
 		Subject:             networkSubject(inst, iface),
 		Epoch:               inst.Spec.Epoch,
@@ -141,10 +141,10 @@ func AttachRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runt
 // it, at epoch (network-provider spec §3). The broker reflects it onto the
 // central grant, whose network provider commits the grant with it. It is nil
 // when na shows exactly that binding, and when Attach reported no node (a
-// NetworkNode from before AttachResponse.node) or no mac: such a grant is
+// NetworkPlugin from before AttachResponse.node) or no mac: such a grant is
 // never committed. A binding at epoch that differs is never overwritten:
 // see Rebound.
-func BindingStatus(na *runtimev1alpha1.NetworkAttachment, attached *networknodev1alpha1.AttachResponse, epoch int64) *runtimeac.NetworkAttachmentApplyConfiguration {
+func BindingStatus(na *runtimev1alpha1.NetworkAttachment, attached *networkpluginv1alpha1.AttachResponse, epoch int64) *runtimeac.NetworkAttachmentApplyConfiguration {
 	if attached.GetNode() == "" || attached.GetMac() == "" {
 		return nil
 	}
@@ -161,12 +161,12 @@ func BindingStatus(na *runtimev1alpha1.NetworkAttachment, attached *networknodev
 }
 
 // DetachRequest releases what AttachRequest acquired: the same id, subject and epoch.
-func DetachRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runtimev1alpha1.NetworkAttachment) (*networknodev1alpha1.DetachRequest, error) {
+func DetachRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runtimev1alpha1.NetworkAttachment) (*networkpluginv1alpha1.DetachRequest, error) {
 	id, err := attachmentID(na)
 	if err != nil {
 		return nil, err
 	}
-	return &networknodev1alpha1.DetachRequest{AttachmentId: id, Subject: networkSubject(inst, iface), Epoch: inst.Spec.Epoch}, nil
+	return &networkpluginv1alpha1.DetachRequest{AttachmentId: id, Subject: networkSubject(inst, iface), Epoch: inst.Spec.Epoch}, nil
 }
 
 // DeleteMachineRequest releases inst's machine.
@@ -179,7 +179,7 @@ func DeleteMachineRequest(inst *runtimev1alpha1.MachineInstance) (*machinev1alph
 }
 
 // Interface is the machine interface named name, backed by an attached device.
-func Interface(name string, attached *networknodev1alpha1.AttachResponse) *machinev1alpha1.Interface {
+func Interface(name string, attached *networkpluginv1alpha1.AttachResponse) *machinev1alpha1.Interface {
 	return &machinev1alpha1.Interface{
 		Name:   name,
 		Model:  interfaceModel,
@@ -325,12 +325,12 @@ func DeviceKinds(capabilities map[string]string) []corev1alpha1.DeviceKind {
 // PromoteInterfaceRequest switches inst's interface iface, attached through
 // the grant copy na as a migration target, to active: the same id, subject
 // and epoch as its Attach.
-func PromoteInterfaceRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runtimev1alpha1.NetworkAttachment) (*networknodev1alpha1.PromoteRequest, error) {
+func PromoteInterfaceRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runtimev1alpha1.NetworkAttachment) (*networkpluginv1alpha1.PromoteRequest, error) {
 	id, err := attachmentID(na)
 	if err != nil {
 		return nil, err
 	}
-	return &networknodev1alpha1.PromoteRequest{AttachmentId: id, Subject: networkSubject(inst, iface), Epoch: inst.Spec.Epoch}, nil
+	return &networkpluginv1alpha1.PromoteRequest{AttachmentId: id, Subject: networkSubject(inst, iface), Epoch: inst.Spec.Epoch}, nil
 }
 
 // Rebound reports, for the network grant copy na of an instance at epoch,
@@ -339,7 +339,7 @@ func PromoteInterfaceRequest(inst *runtimev1alpha1.MachineInstance, iface string
 // node and mac). Node and mac are part of the attachment (ERI §7.6): the
 // backend keeps the binding it committed, so the instance must move on to
 // a new epoch (see RebindRequest).
-func Rebound(na *runtimev1alpha1.NetworkAttachment, attached *networknodev1alpha1.AttachResponse, epoch int64) string {
+func Rebound(na *runtimev1alpha1.NetworkAttachment, attached *networkpluginv1alpha1.AttachResponse, epoch int64) string {
 	b := na.Status.Binding
 	if b == nil || b.Epoch != epoch || attached.GetNode() == "" || attached.GetMac() == "" ||
 		(b.Node == attached.GetNode() && b.Mac == attached.GetMac()) {

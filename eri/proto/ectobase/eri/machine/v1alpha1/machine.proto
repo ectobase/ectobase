@@ -38,7 +38,7 @@ service MachineRuntime {
   // device asynchronously (a hot-unplug completes when the guest ejects
   // it): until it has, DetachInterface may answer UNAVAILABLE, and the
   // interface must stay in GetMachine. The caller retries, and must not
-  // release what backs the device (e.g. its NetworkNode attachment) before
+  // release what backs the device (e.g. its NetworkPlugin attachment) before
   // an OK (ERI spec §7).
   rpc DetachInterface(DetachInterfaceRequest) returns (DetachInterfaceResponse);
   // AttachVolume hot-plugs a volume. A host that cannot fit the device now
@@ -50,7 +50,7 @@ service MachineRuntime {
   // asynchronously (a hot-unplug completes when the guest ejects it):
   // until it has, DetachVolume may answer UNAVAILABLE, and the volume must
   // stay in GetMachine. The caller retries, and must not unstage the
-  // volume (VolumeNode) before an OK (ERI spec §7).
+  // volume (VolumePlugin) before an OK (ERI spec §7).
   rpc DetachVolume(DetachVolumeRequest) returns (DetachVolumeResponse);
   // PrepareMigration readies a MIGRATION_TARGET machine to receive and returns its endpoint.
   rpc PrepareMigration(PrepareMigrationRequest) returns (PrepareMigrationResponse);

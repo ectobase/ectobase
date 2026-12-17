@@ -17,8 +17,8 @@ func TestParseFlags(t *testing.T) {
 	c, err := parseFlags([]string{
 		"--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi",
 		"--host-labels=zone=a,rack=r1",
-		"--network-node-endpoint=unix:///run/ectobase/network-node.sock",
-		"--volume-node-endpoint=unix:///run/ectobase/volume-node.sock",
+		"--network-plugin-endpoint=unix:///run/ectobase/network-plugin.sock",
+		"--volume-plugin-endpoint=unix:///run/ectobase/volume-plugin.sock",
 		"--lease-duration=20s",
 		"--call-timeout=5s",
 		"--terminated-grace=45s",
@@ -57,11 +57,11 @@ func TestParseFlags(t *testing.T) {
 	if o.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace {
 		t.Errorf("lease namespace = %q", o.LeaseNamespace)
 	}
-	if c.machineRuntime != "unix:///run/ectobase/machine-runtime.sock" || c.networkNode != "unix:///run/ectobase/network-node.sock" {
-		t.Errorf("endpoints %q %q", c.machineRuntime, c.networkNode)
+	if c.machineRuntime != "unix:///run/ectobase/machine-runtime.sock" || c.networkPlugin != "unix:///run/ectobase/network-plugin.sock" {
+		t.Errorf("endpoints %q %q", c.machineRuntime, c.networkPlugin)
 	}
-	if c.volumeNode != "unix:///run/ectobase/volume-node.sock" {
-		t.Errorf("volume node endpoint %q", c.volumeNode)
+	if c.volumePlugin != "unix:///run/ectobase/volume-plugin.sock" {
+		t.Errorf("volume plugin endpoint %q", c.volumePlugin)
 	}
 }
 
@@ -83,13 +83,13 @@ func TestParseFlagsRejects(t *testing.T) {
 	}
 }
 
-func TestParseFlagsVolumeNodeIsOptional(t *testing.T) {
+func TestParseFlagsVolumePluginIsOptional(t *testing.T) {
 	c, err := parseFlags([]string{"--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.volumeNode != "" {
-		t.Errorf("volume node endpoint %q, want none by default", c.volumeNode)
+	if c.volumePlugin != "" {
+		t.Errorf("volume plugin endpoint %q, want none by default", c.volumePlugin)
 	}
 	if c.options.StorageAddresses != nil {
 		t.Errorf("storage addresses %v, want none by default (auto-detected)", c.options.StorageAddresses)

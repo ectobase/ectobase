@@ -5,9 +5,9 @@
 // versions:
 // 	protoc-gen-go v1.36.12
 // 	protoc        (unknown)
-// source: ectobase/eri/networknode/v1alpha1/networknode.proto
+// source: ectobase/eri/networkplugin/v1alpha1/networkplugin.proto
 
-package networknodev1alpha1
+package networkpluginv1alpha1
 
 import (
 	v1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
@@ -42,7 +42,7 @@ type AttachRequest struct {
 
 func (x *AttachRequest) Reset() {
 	*x = AttachRequest{}
-	mi := &file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes[0]
+	mi := &file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54,7 +54,7 @@ func (x *AttachRequest) String() string {
 func (*AttachRequest) ProtoMessage() {}
 
 func (x *AttachRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes[0]
+	mi := &file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -67,7 +67,7 @@ func (x *AttachRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttachRequest.ProtoReflect.Descriptor instead.
 func (*AttachRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDescGZIP(), []int{0}
+	return file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *AttachRequest) GetAttachmentId() string {
@@ -138,7 +138,7 @@ type AttachResponse struct {
 
 func (x *AttachResponse) Reset() {
 	*x = AttachResponse{}
-	mi := &file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes[1]
+	mi := &file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -150,7 +150,7 @@ func (x *AttachResponse) String() string {
 func (*AttachResponse) ProtoMessage() {}
 
 func (x *AttachResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes[1]
+	mi := &file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -163,7 +163,7 @@ func (x *AttachResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttachResponse.ProtoReflect.Descriptor instead.
 func (*AttachResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDescGZIP(), []int{1}
+	return file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *AttachResponse) GetDevice() *v1alpha1.NetworkDevice {
@@ -205,7 +205,7 @@ type PromoteRequest struct {
 
 func (x *PromoteRequest) Reset() {
 	*x = PromoteRequest{}
-	mi := &file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes[2]
+	mi := &file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -217,7 +217,7 @@ func (x *PromoteRequest) String() string {
 func (*PromoteRequest) ProtoMessage() {}
 
 func (x *PromoteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes[2]
+	mi := &file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -230,7 +230,7 @@ func (x *PromoteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PromoteRequest.ProtoReflect.Descriptor instead.
 func (*PromoteRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDescGZIP(), []int{2}
+	return file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *PromoteRequest) GetAttachmentId() string {
@@ -262,7 +262,7 @@ type PromoteResponse struct {
 
 func (x *PromoteResponse) Reset() {
 	*x = PromoteResponse{}
-	mi := &file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes[3]
+	mi := &file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -274,7 +274,7 @@ func (x *PromoteResponse) String() string {
 func (*PromoteResponse) ProtoMessage() {}
 
 func (x *PromoteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes[3]
+	mi := &file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -287,7 +287,7 @@ func (x *PromoteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PromoteResponse.ProtoReflect.Descriptor instead.
 func (*PromoteResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDescGZIP(), []int{3}
+	return file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDescGZIP(), []int{3}
 }
 
 type DetachRequest struct {
@@ -301,7 +301,7 @@ type DetachRequest struct {
 
 func (x *DetachRequest) Reset() {
 	*x = DetachRequest{}
-	mi := &file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes[4]
+	mi := &file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -313,7 +313,7 @@ func (x *DetachRequest) String() string {
 func (*DetachRequest) ProtoMessage() {}
 
 func (x *DetachRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes[4]
+	mi := &file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -326,7 +326,7 @@ func (x *DetachRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DetachRequest.ProtoReflect.Descriptor instead.
 func (*DetachRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDescGZIP(), []int{4}
+	return file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *DetachRequest) GetAttachmentId() string {
@@ -358,7 +358,7 @@ type DetachResponse struct {
 
 func (x *DetachResponse) Reset() {
 	*x = DetachResponse{}
-	mi := &file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes[5]
+	mi := &file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -370,7 +370,7 @@ func (x *DetachResponse) String() string {
 func (*DetachResponse) ProtoMessage() {}
 
 func (x *DetachResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes[5]
+	mi := &file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -383,14 +383,14 @@ func (x *DetachResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DetachResponse.ProtoReflect.Descriptor instead.
 func (*DetachResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDescGZIP(), []int{5}
+	return file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDescGZIP(), []int{5}
 }
 
-var File_ectobase_eri_networknode_v1alpha1_networknode_proto protoreflect.FileDescriptor
+var File_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto protoreflect.FileDescriptor
 
-const file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDesc = "" +
+const file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDesc = "" +
 	"\n" +
-	"3ectobase/eri/networknode/v1alpha1/networknode.proto\x12!ectobase.eri.networknode.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\xd3\x02\n" +
+	"7ectobase/eri/networkplugin/v1alpha1/networkplugin.proto\x12#ectobase.eri.networkplugin.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\xd3\x02\n" +
 	"\rAttachRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
 	"\asubject\x18\x02 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x14\n" +
@@ -413,51 +413,51 @@ const file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDesc = "" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
 	"\asubject\x18\x02 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x14\n" +
 	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x10\n" +
-	"\x0eDetachResponse2\xdd\x02\n" +
-	"\vNetworkNode\x12m\n" +
-	"\x06Attach\x120.ectobase.eri.networknode.v1alpha1.AttachRequest\x1a1.ectobase.eri.networknode.v1alpha1.AttachResponse\x12p\n" +
-	"\aPromote\x121.ectobase.eri.networknode.v1alpha1.PromoteRequest\x1a2.ectobase.eri.networknode.v1alpha1.PromoteResponse\x12m\n" +
-	"\x06Detach\x120.ectobase.eri.networknode.v1alpha1.DetachRequest\x1a1.ectobase.eri.networknode.v1alpha1.DetachResponseB\xbc\x02\n" +
-	"%com.ectobase.eri.networknode.v1alpha1B\x10NetworknodeProtoP\x01ZZgithub.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1;networknodev1alpha1\xa2\x02\x03EEN\xaa\x02!Ectobase.Eri.Networknode.V1alpha1\xca\x02!Ectobase\\Eri\\Networknode\\V1alpha1\xe2\x02-Ectobase\\Eri\\Networknode\\V1alpha1\\GPBMetadata\xea\x02$Ectobase::Eri::Networknode::V1alpha1b\x06proto3"
+	"\x0eDetachResponse2\xeb\x02\n" +
+	"\rNetworkPlugin\x12q\n" +
+	"\x06Attach\x122.ectobase.eri.networkplugin.v1alpha1.AttachRequest\x1a3.ectobase.eri.networkplugin.v1alpha1.AttachResponse\x12t\n" +
+	"\aPromote\x123.ectobase.eri.networkplugin.v1alpha1.PromoteRequest\x1a4.ectobase.eri.networkplugin.v1alpha1.PromoteResponse\x12q\n" +
+	"\x06Detach\x122.ectobase.eri.networkplugin.v1alpha1.DetachRequest\x1a3.ectobase.eri.networkplugin.v1alpha1.DetachResponseB\xcc\x02\n" +
+	"'com.ectobase.eri.networkplugin.v1alpha1B\x12NetworkpluginProtoP\x01Z^github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1;networkpluginv1alpha1\xa2\x02\x03EEN\xaa\x02#Ectobase.Eri.Networkplugin.V1alpha1\xca\x02#Ectobase\\Eri\\Networkplugin\\V1alpha1\xe2\x02/Ectobase\\Eri\\Networkplugin\\V1alpha1\\GPBMetadata\xea\x02&Ectobase::Eri::Networkplugin::V1alpha1b\x06proto3"
 
 var (
-	file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDescOnce sync.Once
-	file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDescData []byte
+	file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDescOnce sync.Once
+	file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDescData []byte
 )
 
-func file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDescGZIP() []byte {
-	file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDescOnce.Do(func() {
-		file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDesc), len(file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDesc)))
+func file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDescGZIP() []byte {
+	file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDescOnce.Do(func() {
+		file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDesc), len(file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDesc)))
 	})
-	return file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDescData
+	return file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDescData
 }
 
-var file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
-var file_ectobase_eri_networknode_v1alpha1_networknode_proto_goTypes = []any{
-	(*AttachRequest)(nil),           // 0: ectobase.eri.networknode.v1alpha1.AttachRequest
-	(*AttachResponse)(nil),          // 1: ectobase.eri.networknode.v1alpha1.AttachResponse
-	(*PromoteRequest)(nil),          // 2: ectobase.eri.networknode.v1alpha1.PromoteRequest
-	(*PromoteResponse)(nil),         // 3: ectobase.eri.networknode.v1alpha1.PromoteResponse
-	(*DetachRequest)(nil),           // 4: ectobase.eri.networknode.v1alpha1.DetachRequest
-	(*DetachResponse)(nil),          // 5: ectobase.eri.networknode.v1alpha1.DetachResponse
+var file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_goTypes = []any{
+	(*AttachRequest)(nil),           // 0: ectobase.eri.networkplugin.v1alpha1.AttachRequest
+	(*AttachResponse)(nil),          // 1: ectobase.eri.networkplugin.v1alpha1.AttachResponse
+	(*PromoteRequest)(nil),          // 2: ectobase.eri.networkplugin.v1alpha1.PromoteRequest
+	(*PromoteResponse)(nil),         // 3: ectobase.eri.networkplugin.v1alpha1.PromoteResponse
+	(*DetachRequest)(nil),           // 4: ectobase.eri.networkplugin.v1alpha1.DetachRequest
+	(*DetachResponse)(nil),          // 5: ectobase.eri.networkplugin.v1alpha1.DetachResponse
 	(*v1alpha1.NetworkSubject)(nil), // 6: ectobase.eri.core.v1alpha1.NetworkSubject
 	(v1alpha1.GrantMode)(0),         // 7: ectobase.eri.core.v1alpha1.GrantMode
 	(v1alpha1.DeviceKind)(0),        // 8: ectobase.eri.core.v1alpha1.DeviceKind
 	(*v1alpha1.NetworkDevice)(nil),  // 9: ectobase.eri.core.v1alpha1.NetworkDevice
 }
-var file_ectobase_eri_networknode_v1alpha1_networknode_proto_depIdxs = []int32{
-	6, // 0: ectobase.eri.networknode.v1alpha1.AttachRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	7, // 1: ectobase.eri.networknode.v1alpha1.AttachRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
-	8, // 2: ectobase.eri.networknode.v1alpha1.AttachRequest.accepted_device_kinds:type_name -> ectobase.eri.core.v1alpha1.DeviceKind
-	9, // 3: ectobase.eri.networknode.v1alpha1.AttachResponse.device:type_name -> ectobase.eri.core.v1alpha1.NetworkDevice
-	6, // 4: ectobase.eri.networknode.v1alpha1.PromoteRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	6, // 5: ectobase.eri.networknode.v1alpha1.DetachRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	0, // 6: ectobase.eri.networknode.v1alpha1.NetworkNode.Attach:input_type -> ectobase.eri.networknode.v1alpha1.AttachRequest
-	2, // 7: ectobase.eri.networknode.v1alpha1.NetworkNode.Promote:input_type -> ectobase.eri.networknode.v1alpha1.PromoteRequest
-	4, // 8: ectobase.eri.networknode.v1alpha1.NetworkNode.Detach:input_type -> ectobase.eri.networknode.v1alpha1.DetachRequest
-	1, // 9: ectobase.eri.networknode.v1alpha1.NetworkNode.Attach:output_type -> ectobase.eri.networknode.v1alpha1.AttachResponse
-	3, // 10: ectobase.eri.networknode.v1alpha1.NetworkNode.Promote:output_type -> ectobase.eri.networknode.v1alpha1.PromoteResponse
-	5, // 11: ectobase.eri.networknode.v1alpha1.NetworkNode.Detach:output_type -> ectobase.eri.networknode.v1alpha1.DetachResponse
+var file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_depIdxs = []int32{
+	6, // 0: ectobase.eri.networkplugin.v1alpha1.AttachRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	7, // 1: ectobase.eri.networkplugin.v1alpha1.AttachRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
+	8, // 2: ectobase.eri.networkplugin.v1alpha1.AttachRequest.accepted_device_kinds:type_name -> ectobase.eri.core.v1alpha1.DeviceKind
+	9, // 3: ectobase.eri.networkplugin.v1alpha1.AttachResponse.device:type_name -> ectobase.eri.core.v1alpha1.NetworkDevice
+	6, // 4: ectobase.eri.networkplugin.v1alpha1.PromoteRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	6, // 5: ectobase.eri.networkplugin.v1alpha1.DetachRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	0, // 6: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Attach:input_type -> ectobase.eri.networkplugin.v1alpha1.AttachRequest
+	2, // 7: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Promote:input_type -> ectobase.eri.networkplugin.v1alpha1.PromoteRequest
+	4, // 8: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Detach:input_type -> ectobase.eri.networkplugin.v1alpha1.DetachRequest
+	1, // 9: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Attach:output_type -> ectobase.eri.networkplugin.v1alpha1.AttachResponse
+	3, // 10: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Promote:output_type -> ectobase.eri.networkplugin.v1alpha1.PromoteResponse
+	5, // 11: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Detach:output_type -> ectobase.eri.networkplugin.v1alpha1.DetachResponse
 	9, // [9:12] is the sub-list for method output_type
 	6, // [6:9] is the sub-list for method input_type
 	6, // [6:6] is the sub-list for extension type_name
@@ -465,26 +465,26 @@ var file_ectobase_eri_networknode_v1alpha1_networknode_proto_depIdxs = []int32{
 	0, // [0:6] is the sub-list for field type_name
 }
 
-func init() { file_ectobase_eri_networknode_v1alpha1_networknode_proto_init() }
-func file_ectobase_eri_networknode_v1alpha1_networknode_proto_init() {
-	if File_ectobase_eri_networknode_v1alpha1_networknode_proto != nil {
+func init() { file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_init() }
+func file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_init() {
+	if File_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto != nil {
 		return
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
-			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDesc), len(file_ectobase_eri_networknode_v1alpha1_networknode_proto_rawDesc)),
+			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDesc), len(file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDesc)),
 			NumEnums:      0,
 			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
-		GoTypes:           file_ectobase_eri_networknode_v1alpha1_networknode_proto_goTypes,
-		DependencyIndexes: file_ectobase_eri_networknode_v1alpha1_networknode_proto_depIdxs,
-		MessageInfos:      file_ectobase_eri_networknode_v1alpha1_networknode_proto_msgTypes,
+		GoTypes:           file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_goTypes,
+		DependencyIndexes: file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_depIdxs,
+		MessageInfos:      file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes,
 	}.Build()
-	File_ectobase_eri_networknode_v1alpha1_networknode_proto = out.File
-	file_ectobase_eri_networknode_v1alpha1_networknode_proto_goTypes = nil
-	file_ectobase_eri_networknode_v1alpha1_networknode_proto_depIdxs = nil
+	File_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto = out.File
+	file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_goTypes = nil
+	file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_depIdxs = nil
 }

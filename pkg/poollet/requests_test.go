@@ -16,7 +16,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
-	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 )
 
 func testInstance() *runtimev1alpha1.MachineInstance {
@@ -99,7 +99,7 @@ func TestAttachAndDetachRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	subject := &corev1alpha1.NetworkSubject{MachineId: "m-uid", Interface: "eth0"}
-	expectProto(t, attach, &networknodev1alpha1.AttachRequest{
+	expectProto(t, attach, &networkpluginv1alpha1.AttachRequest{
 		AttachmentId:        "cn-uid",
 		Subject:             subject,
 		Epoch:               3,
@@ -116,7 +116,7 @@ func TestAttachAndDetachRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectProto(t, detach, &networknodev1alpha1.DetachRequest{AttachmentId: "cn-uid", Subject: subject, Epoch: 3})
+	expectProto(t, detach, &networkpluginv1alpha1.DetachRequest{AttachmentId: "cn-uid", Subject: subject, Epoch: 3})
 
 	unlabeled := testNetworkGrant()
 	unlabeled.Labels = nil
@@ -166,7 +166,7 @@ func TestVolumes(t *testing.T) {
 }
 
 func TestCreateMachineRequest(t *testing.T) {
-	ifaces := []*machinev1alpha1.Interface{Interface("eth0", &networknodev1alpha1.AttachResponse{
+	ifaces := []*machinev1alpha1.Interface{Interface("eth0", &networkpluginv1alpha1.AttachResponse{
 		Device: &corev1alpha1.NetworkDevice{Kind: &corev1alpha1.NetworkDevice_Tap{Tap: &corev1alpha1.TapDevice{Name: "tap0"}}},
 		Mac:    "02:00:00:00:00:01",
 		Mtu:    1500,
@@ -270,7 +270,7 @@ func TestBindingStatus(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.eth0", UID: "copy-uid"},
 		Spec:       runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e3", Interface: "eth0", Epoch: 3},
 	}
-	attached := &networknodev1alpha1.AttachResponse{Mac: "02:00:00:00:00:01", Node: "vtep-1"}
+	attached := &networkpluginv1alpha1.AttachResponse{Mac: "02:00:00:00:00:01", Node: "vtep-1"}
 
 	obj := BindingStatus(na, attached, 3)
 	if obj == nil || obj.Status == nil || obj.Status.Binding == nil {
@@ -328,7 +328,7 @@ func TestRebindRequest(t *testing.T) {
 			t.Errorf("%s: RebindRequest != nil is %v, want %v", name, got, tc.want)
 		}
 	}
-	if obj := BindingStatus(&runtimev1alpha1.NetworkAttachment{}, &networknodev1alpha1.AttachResponse{Node: "vtep-1"}, 1); obj != nil {
+	if obj := BindingStatus(&runtimev1alpha1.NetworkAttachment{}, &networkpluginv1alpha1.AttachResponse{Node: "vtep-1"}, 1); obj != nil {
 		t.Errorf("BindingStatus without a mac = %v, want nil", obj)
 	}
 }

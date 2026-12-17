@@ -13,9 +13,9 @@ package v1alpha1
 // it onto the central grant. The network provider commits the grant with it
 // (the ERI NetworkRuntime.Commit's node and mac).
 type NetworkBindingApplyConfiguration struct {
-	// Node is the host's fabric identity, NetworkNode.Attach's node.
+	// Node is the host's fabric identity, NetworkPlugin.Attach's node.
 	Node *string `json:"node,omitempty"`
-	// Mac is the interface's MAC address, NetworkNode.Attach's mac.
+	// Mac is the interface's MAC address, NetworkPlugin.Attach's mac.
 	Mac *string `json:"mac,omitempty"`
 	// Epoch is the epoch the grant was attached at: its spec.epoch.
 	Epoch *int64 `json:"epoch,omitempty"`

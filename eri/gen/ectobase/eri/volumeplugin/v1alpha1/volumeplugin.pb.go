@@ -5,9 +5,9 @@
 // versions:
 // 	protoc-gen-go v1.36.12
 // 	protoc        (unknown)
-// source: ectobase/eri/volumenode/v1alpha1/volumenode.proto
+// source: ectobase/eri/volumeplugin/v1alpha1/volumeplugin.proto
 
-package volumenodev1alpha1
+package volumepluginv1alpha1
 
 import (
 	v1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
@@ -46,7 +46,7 @@ type StageRequest struct {
 
 func (x *StageRequest) Reset() {
 	*x = StageRequest{}
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[0]
+	mi := &file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -58,7 +58,7 @@ func (x *StageRequest) String() string {
 func (*StageRequest) ProtoMessage() {}
 
 func (x *StageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[0]
+	mi := &file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -71,7 +71,7 @@ func (x *StageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StageRequest.ProtoReflect.Descriptor instead.
 func (*StageRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP(), []int{0}
+	return file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *StageRequest) GetAttachmentId() string {
@@ -134,7 +134,7 @@ type StageResponse struct {
 
 func (x *StageResponse) Reset() {
 	*x = StageResponse{}
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[1]
+	mi := &file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -146,7 +146,7 @@ func (x *StageResponse) String() string {
 func (*StageResponse) ProtoMessage() {}
 
 func (x *StageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[1]
+	mi := &file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -159,7 +159,7 @@ func (x *StageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StageResponse.ProtoReflect.Descriptor instead.
 func (*StageResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP(), []int{1}
+	return file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *StageResponse) GetDevice() *v1alpha1.VolumeDevice {
@@ -188,7 +188,7 @@ type PromoteRequest struct {
 
 func (x *PromoteRequest) Reset() {
 	*x = PromoteRequest{}
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[2]
+	mi := &file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -200,7 +200,7 @@ func (x *PromoteRequest) String() string {
 func (*PromoteRequest) ProtoMessage() {}
 
 func (x *PromoteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[2]
+	mi := &file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -213,7 +213,7 @@ func (x *PromoteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PromoteRequest.ProtoReflect.Descriptor instead.
 func (*PromoteRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP(), []int{2}
+	return file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *PromoteRequest) GetAttachmentId() string {
@@ -245,7 +245,7 @@ type PromoteResponse struct {
 
 func (x *PromoteResponse) Reset() {
 	*x = PromoteResponse{}
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[3]
+	mi := &file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -257,7 +257,7 @@ func (x *PromoteResponse) String() string {
 func (*PromoteResponse) ProtoMessage() {}
 
 func (x *PromoteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[3]
+	mi := &file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -270,7 +270,7 @@ func (x *PromoteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PromoteResponse.ProtoReflect.Descriptor instead.
 func (*PromoteResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP(), []int{3}
+	return file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDescGZIP(), []int{3}
 }
 
 type UnstageRequest struct {
@@ -285,7 +285,7 @@ type UnstageRequest struct {
 
 func (x *UnstageRequest) Reset() {
 	*x = UnstageRequest{}
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[4]
+	mi := &file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -297,7 +297,7 @@ func (x *UnstageRequest) String() string {
 func (*UnstageRequest) ProtoMessage() {}
 
 func (x *UnstageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[4]
+	mi := &file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -310,7 +310,7 @@ func (x *UnstageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnstageRequest.ProtoReflect.Descriptor instead.
 func (*UnstageRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP(), []int{4}
+	return file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *UnstageRequest) GetAttachmentId() string {
@@ -342,7 +342,7 @@ type UnstageResponse struct {
 
 func (x *UnstageResponse) Reset() {
 	*x = UnstageResponse{}
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[5]
+	mi := &file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -354,7 +354,7 @@ func (x *UnstageResponse) String() string {
 func (*UnstageResponse) ProtoMessage() {}
 
 func (x *UnstageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes[5]
+	mi := &file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -367,14 +367,14 @@ func (x *UnstageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnstageResponse.ProtoReflect.Descriptor instead.
 func (*UnstageResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP(), []int{5}
+	return file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDescGZIP(), []int{5}
 }
 
-var File_ectobase_eri_volumenode_v1alpha1_volumenode_proto protoreflect.FileDescriptor
+var File_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto protoreflect.FileDescriptor
 
-const file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDesc = "" +
+const file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDesc = "" +
 	"\n" +
-	"1ectobase/eri/volumenode/v1alpha1/volumenode.proto\x12 ectobase.eri.volumenode.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\xd3\x02\n" +
+	"5ectobase/eri/volumeplugin/v1alpha1/volumeplugin.proto\x12\"ectobase.eri.volumeplugin.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\xd3\x02\n" +
 	"\fStageRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12\x1b\n" +
 	"\tvolume_id\x18\x02 \x01(\tR\bvolumeId\x12\x14\n" +
@@ -399,50 +399,49 @@ const file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDesc = "" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12\x1b\n" +
 	"\tvolume_id\x18\x02 \x01(\tR\bvolumeId\x12\x14\n" +
 	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x11\n" +
-	"\x0fUnstageResponse2\xd6\x02\n" +
-	"\n" +
-	"VolumeNode\x12h\n" +
-	"\x05Stage\x12..ectobase.eri.volumenode.v1alpha1.StageRequest\x1a/.ectobase.eri.volumenode.v1alpha1.StageResponse\x12n\n" +
-	"\aPromote\x120.ectobase.eri.volumenode.v1alpha1.PromoteRequest\x1a1.ectobase.eri.volumenode.v1alpha1.PromoteResponse\x12n\n" +
-	"\aUnstage\x120.ectobase.eri.volumenode.v1alpha1.UnstageRequest\x1a1.ectobase.eri.volumenode.v1alpha1.UnstageResponseB\xb4\x02\n" +
-	"$com.ectobase.eri.volumenode.v1alpha1B\x0fVolumenodeProtoP\x01ZXgithub.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1;volumenodev1alpha1\xa2\x02\x03EEV\xaa\x02 Ectobase.Eri.Volumenode.V1alpha1\xca\x02 Ectobase\\Eri\\Volumenode\\V1alpha1\xe2\x02,Ectobase\\Eri\\Volumenode\\V1alpha1\\GPBMetadata\xea\x02#Ectobase::Eri::Volumenode::V1alpha1b\x06proto3"
+	"\x0fUnstageResponse2\xe4\x02\n" +
+	"\fVolumePlugin\x12l\n" +
+	"\x05Stage\x120.ectobase.eri.volumeplugin.v1alpha1.StageRequest\x1a1.ectobase.eri.volumeplugin.v1alpha1.StageResponse\x12r\n" +
+	"\aPromote\x122.ectobase.eri.volumeplugin.v1alpha1.PromoteRequest\x1a3.ectobase.eri.volumeplugin.v1alpha1.PromoteResponse\x12r\n" +
+	"\aUnstage\x122.ectobase.eri.volumeplugin.v1alpha1.UnstageRequest\x1a3.ectobase.eri.volumeplugin.v1alpha1.UnstageResponseB\xc4\x02\n" +
+	"&com.ectobase.eri.volumeplugin.v1alpha1B\x11VolumepluginProtoP\x01Z\\github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1;volumepluginv1alpha1\xa2\x02\x03EEV\xaa\x02\"Ectobase.Eri.Volumeplugin.V1alpha1\xca\x02\"Ectobase\\Eri\\Volumeplugin\\V1alpha1\xe2\x02.Ectobase\\Eri\\Volumeplugin\\V1alpha1\\GPBMetadata\xea\x02%Ectobase::Eri::Volumeplugin::V1alpha1b\x06proto3"
 
 var (
-	file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescOnce sync.Once
-	file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescData []byte
+	file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDescOnce sync.Once
+	file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDescData []byte
 )
 
-func file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescGZIP() []byte {
-	file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescOnce.Do(func() {
-		file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDesc), len(file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDesc)))
+func file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDescGZIP() []byte {
+	file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDescOnce.Do(func() {
+		file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDesc), len(file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDesc)))
 	})
-	return file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDescData
+	return file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDescData
 }
 
-var file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
-var file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_goTypes = []any{
-	(*StageRequest)(nil),              // 0: ectobase.eri.volumenode.v1alpha1.StageRequest
-	(*StageResponse)(nil),             // 1: ectobase.eri.volumenode.v1alpha1.StageResponse
-	(*PromoteRequest)(nil),            // 2: ectobase.eri.volumenode.v1alpha1.PromoteRequest
-	(*PromoteResponse)(nil),           // 3: ectobase.eri.volumenode.v1alpha1.PromoteResponse
-	(*UnstageRequest)(nil),            // 4: ectobase.eri.volumenode.v1alpha1.UnstageRequest
-	(*UnstageResponse)(nil),           // 5: ectobase.eri.volumenode.v1alpha1.UnstageResponse
+var file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_goTypes = []any{
+	(*StageRequest)(nil),              // 0: ectobase.eri.volumeplugin.v1alpha1.StageRequest
+	(*StageResponse)(nil),             // 1: ectobase.eri.volumeplugin.v1alpha1.StageResponse
+	(*PromoteRequest)(nil),            // 2: ectobase.eri.volumeplugin.v1alpha1.PromoteRequest
+	(*PromoteResponse)(nil),           // 3: ectobase.eri.volumeplugin.v1alpha1.PromoteResponse
+	(*UnstageRequest)(nil),            // 4: ectobase.eri.volumeplugin.v1alpha1.UnstageRequest
+	(*UnstageResponse)(nil),           // 5: ectobase.eri.volumeplugin.v1alpha1.UnstageResponse
 	(v1alpha1.GrantMode)(0),           // 6: ectobase.eri.core.v1alpha1.GrantMode
 	(*v1alpha1.VolumeConnection)(nil), // 7: ectobase.eri.core.v1alpha1.VolumeConnection
 	(*v1alpha1.AtRestKey)(nil),        // 8: ectobase.eri.core.v1alpha1.AtRestKey
 	(*v1alpha1.VolumeDevice)(nil),     // 9: ectobase.eri.core.v1alpha1.VolumeDevice
 }
-var file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_depIdxs = []int32{
-	6, // 0: ectobase.eri.volumenode.v1alpha1.StageRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
-	7, // 1: ectobase.eri.volumenode.v1alpha1.StageRequest.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
-	8, // 2: ectobase.eri.volumenode.v1alpha1.StageRequest.encryption:type_name -> ectobase.eri.core.v1alpha1.AtRestKey
-	9, // 3: ectobase.eri.volumenode.v1alpha1.StageResponse.device:type_name -> ectobase.eri.core.v1alpha1.VolumeDevice
-	0, // 4: ectobase.eri.volumenode.v1alpha1.VolumeNode.Stage:input_type -> ectobase.eri.volumenode.v1alpha1.StageRequest
-	2, // 5: ectobase.eri.volumenode.v1alpha1.VolumeNode.Promote:input_type -> ectobase.eri.volumenode.v1alpha1.PromoteRequest
-	4, // 6: ectobase.eri.volumenode.v1alpha1.VolumeNode.Unstage:input_type -> ectobase.eri.volumenode.v1alpha1.UnstageRequest
-	1, // 7: ectobase.eri.volumenode.v1alpha1.VolumeNode.Stage:output_type -> ectobase.eri.volumenode.v1alpha1.StageResponse
-	3, // 8: ectobase.eri.volumenode.v1alpha1.VolumeNode.Promote:output_type -> ectobase.eri.volumenode.v1alpha1.PromoteResponse
-	5, // 9: ectobase.eri.volumenode.v1alpha1.VolumeNode.Unstage:output_type -> ectobase.eri.volumenode.v1alpha1.UnstageResponse
+var file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_depIdxs = []int32{
+	6, // 0: ectobase.eri.volumeplugin.v1alpha1.StageRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
+	7, // 1: ectobase.eri.volumeplugin.v1alpha1.StageRequest.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
+	8, // 2: ectobase.eri.volumeplugin.v1alpha1.StageRequest.encryption:type_name -> ectobase.eri.core.v1alpha1.AtRestKey
+	9, // 3: ectobase.eri.volumeplugin.v1alpha1.StageResponse.device:type_name -> ectobase.eri.core.v1alpha1.VolumeDevice
+	0, // 4: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Stage:input_type -> ectobase.eri.volumeplugin.v1alpha1.StageRequest
+	2, // 5: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Promote:input_type -> ectobase.eri.volumeplugin.v1alpha1.PromoteRequest
+	4, // 6: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Unstage:input_type -> ectobase.eri.volumeplugin.v1alpha1.UnstageRequest
+	1, // 7: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Stage:output_type -> ectobase.eri.volumeplugin.v1alpha1.StageResponse
+	3, // 8: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Promote:output_type -> ectobase.eri.volumeplugin.v1alpha1.PromoteResponse
+	5, // 9: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Unstage:output_type -> ectobase.eri.volumeplugin.v1alpha1.UnstageResponse
 	7, // [7:10] is the sub-list for method output_type
 	4, // [4:7] is the sub-list for method input_type
 	4, // [4:4] is the sub-list for extension type_name
@@ -450,26 +449,26 @@ var file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_depIdxs = []int32{
 	0, // [0:4] is the sub-list for field type_name
 }
 
-func init() { file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_init() }
-func file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_init() {
-	if File_ectobase_eri_volumenode_v1alpha1_volumenode_proto != nil {
+func init() { file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_init() }
+func file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_init() {
+	if File_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto != nil {
 		return
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
-			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDesc), len(file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_rawDesc)),
+			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDesc), len(file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDesc)),
 			NumEnums:      0,
 			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
-		GoTypes:           file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_goTypes,
-		DependencyIndexes: file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_depIdxs,
-		MessageInfos:      file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_msgTypes,
+		GoTypes:           file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_goTypes,
+		DependencyIndexes: file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_depIdxs,
+		MessageInfos:      file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_msgTypes,
 	}.Build()
-	File_ectobase_eri_volumenode_v1alpha1_volumenode_proto = out.File
-	file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_goTypes = nil
-	file_ectobase_eri_volumenode_v1alpha1_volumenode_proto_depIdxs = nil
+	File_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto = out.File
+	file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_goTypes = nil
+	file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_depIdxs = nil
 }

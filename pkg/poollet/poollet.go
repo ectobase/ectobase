@@ -20,8 +20,8 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
-	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
-	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 )
 
 // FieldManager is the server-side-apply field manager of every poollet.
@@ -65,13 +65,13 @@ func New(opts Options) (*Poollet, error) {
 	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), opts: opts, eps: eps}); err != nil {
 		return nil, fmt.Errorf("adding the heartbeat: %w", err)
 	}
-	var network networknodev1alpha1.NetworkNodeClient
-	if opts.NetworkNode != nil {
-		network = networknodev1alpha1.NewNetworkNodeClient(opts.NetworkNode)
+	var network networkpluginv1alpha1.NetworkPluginClient
+	if opts.NetworkPlugin != nil {
+		network = networkpluginv1alpha1.NewNetworkPluginClient(opts.NetworkPlugin)
 	}
-	var volumeNode volumenodev1alpha1.VolumeNodeClient
-	if opts.VolumeNode != nil {
-		volumeNode = volumenodev1alpha1.NewVolumeNodeClient(opts.VolumeNode)
+	var volumePlugin volumepluginv1alpha1.VolumePluginClient
+	if opts.VolumePlugin != nil {
+		volumePlugin = volumepluginv1alpha1.NewVolumePluginClient(opts.VolumePlugin)
 	}
 	if err := (&instanceReconciler{
 		Client:          mgr.GetClient(),
@@ -83,7 +83,7 @@ func New(opts Options) (*Poollet, error) {
 		eps:             eps,
 		machines:        machinev1alpha1.NewMachineRuntimeClient(opts.MachineRuntime),
 		network:         network,
-		volumeNode:      volumeNode,
+		volumePlugin:    volumePlugin,
 		terminatedGrace: opts.TerminatedGrace,
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the instance reconciler: %w", err)

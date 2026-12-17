@@ -33,8 +33,8 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
-	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
-	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 )
 
 // These tests drive the reconciler directly, against a fake client whose
@@ -94,12 +94,12 @@ func boundGrant(mutate ...func(*runtimev1alpha1.NetworkAttachment)) *runtimev1al
 type harness struct {
 	r        *instanceReconciler
 	machines *fake.MachineRuntime
-	network  *fake.NetworkNode
+	network  *fake.NetworkPlugin
 	machineC machinev1alpha1.MachineRuntimeClient
-	networkC networknodev1alpha1.NetworkNodeClient
-	// volumeNode and volumeNodeC are set by withVolumeNode.
-	volumeNode  *fake.VolumeNode
-	volumeNodeC volumenodev1alpha1.VolumeNodeClient
+	networkC networkpluginv1alpha1.NetworkPluginClient
+	// volumePlugin and volumePluginC are set by withVolumePlugin.
+	volumePlugin  *fake.VolumePlugin
+	volumePluginC volumepluginv1alpha1.VolumePluginClient
 	// calls counts the reconciler's ERI calls.
 	calls *methodLog
 
@@ -114,7 +114,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{machines: fake.NewMachineRuntime(), network: fake.NewNetworkNode()}
+	h := &harness{machines: fake.NewMachineRuntime(), network: fake.NewNetworkPlugin()}
 	apply := func(obj runtime.ApplyConfiguration) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -155,7 +155,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP})
 	machines, network := fake.Serve(t, h.machines.Register), fake.Serve(t, h.network.Register)
 	h.machineC = machinev1alpha1.NewMachineRuntimeClient(machines)
-	h.networkC = networknodev1alpha1.NewNetworkNodeClient(network)
+	h.networkC = networkpluginv1alpha1.NewNetworkPluginClient(network)
 	h.calls = &methodLog{}
 	h.r = &instanceReconciler{
 		Client:        c,
@@ -166,25 +166,25 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		callTimeout:   DefaultCallTimeout,
 		eps:           eps,
 		machines:      machinev1alpha1.NewMachineRuntimeClient(&countingConn{ClientConnInterface: machines, log: h.calls}),
-		network:       networknodev1alpha1.NewNetworkNodeClient(&countingConn{ClientConnInterface: network, log: h.calls}),
+		network:       networkpluginv1alpha1.NewNetworkPluginClient(&countingConn{ClientConnInterface: network, log: h.calls}),
 	}
 	return h
 }
 
-// withVolumeNode gives the reconciler a fake VolumeNode, whose calls h.calls
-// counts; volumeNodeC reaches it uncounted.
-func (h *harness) withVolumeNode(t *testing.T) {
+// withVolumePlugin gives the reconciler a fake VolumePlugin, whose calls h.calls
+// counts; volumePluginC reaches it uncounted.
+func (h *harness) withVolumePlugin(t *testing.T) {
 	t.Helper()
-	h.volumeNode = fake.NewVolumeNode()
-	conn := fake.Serve(t, h.volumeNode.Register)
-	h.volumeNodeC = volumenodev1alpha1.NewVolumeNodeClient(conn)
-	h.r.volumeNode = volumenodev1alpha1.NewVolumeNodeClient(&countingConn{ClientConnInterface: conn, log: h.calls})
+	h.volumePlugin = fake.NewVolumePlugin()
+	conn := fake.Serve(t, h.volumePlugin.Register)
+	h.volumePluginC = volumepluginv1alpha1.NewVolumePluginClient(conn)
+	h.r.volumePlugin = volumepluginv1alpha1.NewVolumePluginClient(&countingConn{ClientConnInterface: conn, log: h.calls})
 }
 
 // methodLog counts the ERI calls the reconciler makes, by full method name,
 // keeps their order and each method's last request, and fails the methods
 // it has a fault for. The harness's own setup calls, through machineC,
-// networkC and volumeNodeC, are not counted.
+// networkC and volumePluginC, are not counted.
 type methodLog struct {
 	mu     sync.Mutex
 	counts map[string]int
@@ -457,7 +457,7 @@ func TestEveryERICallHasADeadline(t *testing.T) {
 	h := newHarness(t, boundInstance(), boundGrant())
 	conn := &hangingConn{ClientConnInterface: fake.Serve(t, h.network.Register)}
 	conn.hang.Store(true)
-	h.r.network = networknodev1alpha1.NewNetworkNodeClient(conn)
+	h.r.network = networkpluginv1alpha1.NewNetworkPluginClient(conn)
 	h.r.callTimeout = 100 * time.Millisecond
 
 	for i := range stalledAfter {

@@ -31,9 +31,9 @@ type NetworkAttachmentSpec struct {
 // it onto the central grant. The network provider commits the grant with it
 // (the ERI NetworkRuntime.Commit's node and mac).
 type NetworkBinding struct {
-	// Node is the host's fabric identity, NetworkNode.Attach's node.
+	// Node is the host's fabric identity, NetworkPlugin.Attach's node.
 	Node string `json:"node"`
-	// Mac is the interface's MAC address, NetworkNode.Attach's mac.
+	// Mac is the interface's MAC address, NetworkPlugin.Attach's mac.
 	Mac string `json:"mac"`
 	// Epoch is the epoch the grant was attached at: its spec.epoch.
 	Epoch int64 `json:"epoch"`

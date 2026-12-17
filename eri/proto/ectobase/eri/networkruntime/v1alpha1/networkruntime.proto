@@ -28,10 +28,10 @@ message CommitRequest {
   ectobase.eri.core.v1alpha1.GrantMode mode = 4;
   bytes context = 5;
   // node is the host the attachment is plumbed on, e.g. its VTEP identity.
-  // Commit follows the host-side NetworkNode.Attach, and the poollet reports
+  // Commit follows the host-side NetworkPlugin.Attach, and the poollet reports
   // the device's host here.
   string node = 6;
-  // mac is the MAC address NetworkNode.Attach reported for the device.
+  // mac is the MAC address NetworkPlugin.Attach reported for the device.
   string mac = 7;
 }
 message CommitResponse {}

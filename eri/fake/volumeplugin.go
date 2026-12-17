@@ -17,15 +17,15 @@ import (
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
-	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/eri/subject"
 )
 
-// VolumeNode is a fake VolumeNode on one host. Its subject is the volume_id
+// VolumePlugin is a fake VolumePlugin on one host. Its subject is the volume_id
 // and its holders are attachment ids. It stages every volume as a block
 // device.
-type VolumeNode struct {
-	volumenodev1alpha1.UnimplementedVolumeNodeServer
+type VolumePlugin struct {
+	volumepluginv1alpha1.UnimplementedVolumePluginServer
 	Identity
 
 	mu       sync.Mutex
@@ -35,30 +35,30 @@ type VolumeNode struct {
 }
 
 type volumeStage struct {
-	req  *volumenodev1alpha1.StageRequest
-	resp *volumenodev1alpha1.StageResponse
+	req  *volumepluginv1alpha1.StageRequest
+	resp *volumepluginv1alpha1.StageResponse
 }
 
-// NewVolumeNode returns an empty fake VolumeNode.
-func NewVolumeNode() *VolumeNode {
-	return &VolumeNode{
+// NewVolumePlugin returns an empty fake VolumePlugin.
+func NewVolumePlugin() *VolumePlugin {
+	return &VolumePlugin{
 		tracker:  subject.NewTracker(subject.NodeTier),
 		staged:   map[string]*volumeStage{},
 		released: map[string]released{},
 		Identity: Identity{
 			Provider: provider,
-			Services: []string{volumenodev1alpha1.VolumeNode_ServiceDesc.ServiceName},
+			Services: []string{volumepluginv1alpha1.VolumePlugin_ServiceDesc.ServiceName},
 		},
 	}
 }
 
 // Register installs the fake and its Identity on s.
-func (f *VolumeNode) Register(s *grpc.Server) {
+func (f *VolumePlugin) Register(s *grpc.Server) {
 	identityv1alpha1.RegisterIdentityServer(s, &f.Identity)
-	volumenodev1alpha1.RegisterVolumeNodeServer(s, f)
+	volumepluginv1alpha1.RegisterVolumePluginServer(s, f)
 }
 
-func (f *VolumeNode) Stage(_ context.Context, req *volumenodev1alpha1.StageRequest) (*volumenodev1alpha1.StageResponse, error) {
+func (f *VolumePlugin) Stage(_ context.Context, req *volumepluginv1alpha1.StageRequest) (*volumepluginv1alpha1.StageResponse, error) {
 	if req.GetAttachmentId() == "" || req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Stage needs an attachment_id and a volume_id")
 	}
@@ -83,7 +83,7 @@ func (f *VolumeNode) Stage(_ context.Context, req *volumenodev1alpha1.StageReque
 		return proto.CloneOf(stored.resp), nil
 	}
 
-	resp := &volumenodev1alpha1.StageResponse{
+	resp := &volumepluginv1alpha1.StageResponse{
 		Device:    &corev1alpha1.VolumeDevice{Kind: &corev1alpha1.VolumeDevice_BlockPath{BlockPath: "/dev/fake/" + req.GetAttachmentId()}},
 		Decrypted: req.GetEncryption() != nil,
 	}
@@ -92,7 +92,7 @@ func (f *VolumeNode) Stage(_ context.Context, req *volumenodev1alpha1.StageReque
 }
 
 // live returns the volume and epoch attachment id stages.
-func (f *VolumeNode) live(id string) (string, int64, bool) {
+func (f *VolumePlugin) live(id string) (string, int64, bool) {
 	s, ok := f.staged[id]
 	if !ok {
 		return "", 0, false
@@ -100,7 +100,7 @@ func (f *VolumeNode) live(id string) (string, int64, bool) {
 	return s.req.GetVolumeId(), s.req.GetEpoch(), true
 }
 
-func (f *VolumeNode) Promote(_ context.Context, req *volumenodev1alpha1.PromoteRequest) (*volumenodev1alpha1.PromoteResponse, error) {
+func (f *VolumePlugin) Promote(_ context.Context, req *volumepluginv1alpha1.PromoteRequest) (*volumepluginv1alpha1.PromoteResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	volumeID, epoch, err := holderOf(req.GetAttachmentId(), f.live, f.released)
@@ -113,11 +113,11 @@ func (f *VolumeNode) Promote(_ context.Context, req *volumenodev1alpha1.PromoteR
 	if err := f.tracker.Promote(volumeID, epoch); err != nil {
 		return nil, err
 	}
-	return &volumenodev1alpha1.PromoteResponse{}, nil
+	return &volumepluginv1alpha1.PromoteResponse{}, nil
 }
 
 // Unstage removes a staging. Like every cleanup verb it never fails.
-func (f *VolumeNode) Unstage(_ context.Context, req *volumenodev1alpha1.UnstageRequest) (*volumenodev1alpha1.UnstageResponse, error) {
+func (f *VolumePlugin) Unstage(_ context.Context, req *volumepluginv1alpha1.UnstageRequest) (*volumepluginv1alpha1.UnstageResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	volumeID := req.GetVolumeId()
@@ -129,12 +129,12 @@ func (f *VolumeNode) Unstage(_ context.Context, req *volumenodev1alpha1.UnstageR
 	if volumeID != "" {
 		f.tracker.Release(volumeID, req.GetAttachmentId())
 	}
-	return &volumenodev1alpha1.UnstageResponse{}, nil
+	return &volumepluginv1alpha1.UnstageResponse{}, nil
 }
 
 // AttachmentIDs returns the ids of the attachments the fake stages, sorted,
 // so tests can check what a host still has staged.
-func (f *VolumeNode) AttachmentIDs() []string {
+func (f *VolumePlugin) AttachmentIDs() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Sorted(maps.Keys(f.staged))

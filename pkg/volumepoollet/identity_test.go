@@ -27,7 +27,7 @@ func TestCheckEndpoint(t *testing.T) {
 		t.Fatalf("an endpoint without volume drivers: got %v", err)
 	}
 
-	if _, err := CheckEndpoint(t.Context(), fake.Serve(t, fake.NewNetworkNode().Register)); err == nil {
+	if _, err := CheckEndpoint(t.Context(), fake.Serve(t, fake.NewNetworkPlugin().Register)); err == nil {
 		t.Fatal("an endpoint that does not serve VolumeRuntime passed")
 	}
 }

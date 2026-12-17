@@ -28,8 +28,8 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
-	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
-	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/redact"
 )
@@ -52,11 +52,11 @@ type instanceReconciler struct {
 	callTimeout time.Duration
 	eps         *endpoints
 	machines    machinev1alpha1.MachineRuntimeClient
-	// network is nil when the host has no NetworkNode endpoint.
-	network networknodev1alpha1.NetworkNodeClient
-	// volumeNode is nil when the host has no VolumeNode endpoint: volumes
+	// network is nil when the host has no NetworkPlugin endpoint.
+	network networkpluginv1alpha1.NetworkPluginClient
+	// volumePlugin is nil when the host has no VolumePlugin endpoint: volumes
 	// are then consumed natively, and nothing is staged.
-	volumeNode volumenodev1alpha1.VolumeNodeClient
+	volumePlugin volumepluginv1alpha1.VolumePluginClient
 	// terminatedGrace is how long a machine must stay TERMINATED before its
 	// instance asks for recovery (see watchTerminated), timed in terminated
 	// by now (nil: time.Now).
@@ -270,7 +270,7 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 // realize runs the create sequence (spec §6). It builds everything it can
 // without calling the host first, so an invalid instance acquires nothing.
 // It then attaches every interface, stages every volume grant on the host's
-// VolumeNode when it has one, creates the machine, and corrects its power.
+// VolumePlugin when it has one, creates the machine, and corrects its power.
 // Every call is idempotent, so a reconcile after a partial failure simply
 // repeats the sequence. A MigrationTarget instance is acquired in
 // MIGRATION_TARGET mode (see InstanceGrantMode), and its power is not
@@ -291,7 +291,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		return nil, err
 	}
 	if len(inst.Spec.Interfaces) > 0 && r.network == nil {
-		return nil, fmt.Errorf("%w: the instance has interfaces, and this host has no NetworkNode endpoint", ErrInvalid)
+		return nil, fmt.Errorf("%w: the instance has interfaces, and this host has no NetworkPlugin endpoint", ErrInvalid)
 	}
 
 	// The machine's interfaces come from the attaches, so they are filled in
@@ -300,7 +300,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	if err != nil {
 		return nil, err
 	}
-	attaches := make([]*networknodev1alpha1.AttachRequest, 0, len(inst.Spec.Interfaces))
+	attaches := make([]*networkpluginv1alpha1.AttachRequest, 0, len(inst.Spec.Interfaces))
 	for _, iface := range inst.Spec.Interfaces {
 		req, err := AttachRequest(inst, iface.Name, nets[iface.AttachmentName], r.eps.DeviceKinds())
 		if err != nil {
@@ -331,9 +331,9 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		}
 	}
 
-	attachedBy := make(map[string]*networknodev1alpha1.AttachResponse, len(inst.Spec.Interfaces))
+	attachedBy := make(map[string]*networkpluginv1alpha1.AttachResponse, len(inst.Spec.Interfaces))
 	for i, iface := range inst.Spec.Interfaces {
-		attached, err := eriCall(ctx, r, endpointNetworkNode, r.network.Attach, attaches[i])
+		attached, err := eriCall(ctx, r, endpointNetworkPlugin, r.network.Attach, attaches[i])
 		if err != nil {
 			return nil, fmt.Errorf("attaching interface %s: %w", iface.Name, err)
 		}
@@ -383,13 +383,13 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 // Nothing here stops the instance's pass: a write that fails is logged,
 // and repeated on the next resync, while the instance's status, migration
 // and termination watch go on.
-func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, attached map[string]*networknodev1alpha1.AttachResponse) {
+func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, attached map[string]*networkpluginv1alpha1.AttachResponse) {
 	log := ctrl.LoggerFrom(ctx)
 	var rebound []string
 	for _, iface := range inst.Spec.Interfaces {
 		na, resp := nets[iface.AttachmentName], attached[iface.AttachmentName]
 		if resp.GetNode() == "" || resp.GetMac() == "" {
-			log.Info("reporting no binding: the NetworkNode reported no node or no mac", "interface", iface.Name)
+			log.Info("reporting no binding: the NetworkPlugin reported no node or no mac", "interface", iface.Name)
 			continue
 		}
 		if msg := Rebound(na, resp, inst.Spec.Epoch); msg != "" {
@@ -425,14 +425,14 @@ func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.Mac
 // volumeStage is the Stage of one instance volume.
 type volumeStage struct {
 	name string
-	req  *volumenodev1alpha1.StageRequest
+	req  *volumepluginv1alpha1.StageRequest
 }
 
 // stageRequests builds the Stage of every grant volume of inst, or none
-// when the host has no VolumeNode: its volumes are then consumed natively.
+// when the host has no VolumePlugin: its volumes are then consumed natively.
 // An emptyDisk is host-local scratch, and never staged.
 func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance, vols map[string]*runtimev1alpha1.VolumeAttachment) ([]volumeStage, error) {
-	if r.volumeNode == nil {
+	if r.volumePlugin == nil {
 		return nil, nil
 	}
 	var stages []volumeStage
@@ -459,7 +459,7 @@ func (r *instanceReconciler) stage(ctx context.Context, inst *runtimev1alpha1.Ma
 	}
 	staged := make(map[string]*corev1alpha1.VolumeDevice, len(stages))
 	for _, s := range stages {
-		resp, err := eriCall(ctx, r, endpointVolumeNode, r.volumeNode.Stage, s.req)
+		resp, err := eriCall(ctx, r, endpointVolumePlugin, r.volumePlugin.Stage, s.req)
 		if err != nil {
 			return nil, fmt.Errorf("staging volume %s: %w", s.name, err)
 		}
@@ -572,7 +572,7 @@ func (r *instanceReconciler) machineAbsent(ctx context.Context, inst *runtimev1a
 //     poollet's finalizer: an interface removed from the instance after it
 //     was attached, whose copy it no longer names (see removed)
 //  4. Unstage every volume grant copy of the instance that the poollet
-//     holds, on the host's VolumeNode when it has one (see unstage), and
+//     holds, on the host's VolumePlugin when it has one (see unstage), and
 //     drop its finalizer: with the machine gone, no disk is plugged any more
 //  5. drop the instance's own finalizer
 //
@@ -645,7 +645,7 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 // whose grant copy the poollet holds but that the instance no longer uses:
 // the copy is being deleted, or the instance no longer names it (see
 // removedVolume). The machine's DetachVolume runs first, then the
-// VolumeNode's Unstage (see unstage), and only once both succeeded (NotFound
+// VolumePlugin's Unstage (see unstage), and only once both succeeded (NotFound
 // counts as done) is the copy's finalizer dropped: until then the copy, and
 // through the broker the central grant and the Volume, stay held, so no
 // other machine can take the Volume while this one may still have the disk
@@ -826,11 +826,11 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 		return err
 	case r.network == nil:
 		if held {
-			return fmt.Errorf("interface %s was attached, but this host has no NetworkNode endpoint", iface)
+			return fmt.Errorf("interface %s was attached, but this host has no NetworkPlugin endpoint", iface)
 		}
-		// Without a NetworkNode endpoint nothing was attached.
+		// Without a NetworkPlugin endpoint nothing was attached.
 	default:
-		if _, err := eriCall(ctx, r, endpointNetworkNode, r.network.Detach, detach); ignoreERINotFound(err) != nil {
+		if _, err := eriCall(ctx, r, endpointNetworkPlugin, r.network.Detach, detach); ignoreERINotFound(err) != nil {
 			return fmt.Errorf("detaching interface %s: %w", iface, err)
 		}
 	}
@@ -838,12 +838,12 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 }
 
 // unstage releases the staging of the volume grant copy va on the host's
-// VolumeNode, once the machine no longer uses its disk. NotFound counts as
-// done. Without a VolumeNode nothing was staged; nor was anything under a
+// VolumePlugin, once the machine no longer uses its disk. NotFound counts as
+// done. Without a VolumePlugin nothing was staged; nor was anything under a
 // copy whose ids are missing (StageRequest refused it), which is logged and
 // skipped, as holding its finalizer would hold it forever.
 func (r *instanceReconciler) unstage(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) error {
-	if r.volumeNode == nil {
+	if r.volumePlugin == nil {
 		return nil
 	}
 	req, err := UnstageRequest(va)
@@ -854,7 +854,7 @@ func (r *instanceReconciler) unstage(ctx context.Context, va *runtimev1alpha1.Vo
 	case err != nil:
 		return err
 	}
-	if _, err := eriCall(ctx, r, endpointVolumeNode, r.volumeNode.Unstage, req); ignoreERINotFound(err) != nil {
+	if _, err := eriCall(ctx, r, endpointVolumePlugin, r.volumePlugin.Unstage, req); ignoreERINotFound(err) != nil {
 		return fmt.Errorf("unstaging volume %s: %w", va.Spec.Volume, err)
 	}
 	return nil

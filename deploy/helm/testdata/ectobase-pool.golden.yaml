@@ -365,12 +365,12 @@ spec:
             - "--memory=8Gi"
             - "--metrics-bind-address=0"
             - "--migration-poll-interval=500ms"
-            - "--network-node-endpoint=unix:///run/ectobase/evpn-node.sock"
+            - "--network-plugin-endpoint=unix:///run/ectobase/evpn-node.sock"
             - "--pool=pool-a"
             - "--resync-interval=10s"
             - "--storage-address=$(HOST_IP)"
             - "--terminated-grace=30s"
-            - "--volume-node-endpoint=unix:///run/ectobase/ceph-volume-node.sock"
+            - "--volume-plugin-endpoint=unix:///run/ectobase/ceph-volume-plugin.sock"
           resources:
             limits:
               memory: 256Mi

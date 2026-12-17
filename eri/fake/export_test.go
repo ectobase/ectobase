@@ -20,11 +20,11 @@ func Live(f any) int {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		return len(f.volumes) + len(f.publications)
-	case *VolumeNode:
+	case *VolumePlugin:
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		return len(f.staged)
-	case *NetworkNode:
+	case *NetworkPlugin:
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		return len(f.attachments)

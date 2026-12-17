@@ -5,9 +5,9 @@
 // versions:
 // - protoc-gen-go-grpc v1.6.2
 // - protoc             (unknown)
-// source: ectobase/eri/volumenode/v1alpha1/volumenode.proto
+// source: ectobase/eri/volumeplugin/v1alpha1/volumeplugin.proto
 
-package volumenodev1alpha1
+package volumepluginv1alpha1
 
 import (
 	context "context"
@@ -22,207 +22,207 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	VolumeNode_Stage_FullMethodName   = "/ectobase.eri.volumenode.v1alpha1.VolumeNode/Stage"
-	VolumeNode_Promote_FullMethodName = "/ectobase.eri.volumenode.v1alpha1.VolumeNode/Promote"
-	VolumeNode_Unstage_FullMethodName = "/ectobase.eri.volumenode.v1alpha1.VolumeNode/Unstage"
+	VolumePlugin_Stage_FullMethodName   = "/ectobase.eri.volumeplugin.v1alpha1.VolumePlugin/Stage"
+	VolumePlugin_Promote_FullMethodName = "/ectobase.eri.volumeplugin.v1alpha1.VolumePlugin/Promote"
+	VolumePlugin_Unstage_FullMethodName = "/ectobase.eri.volumeplugin.v1alpha1.VolumePlugin/Unstage"
 )
 
-// VolumeNodeClient is the client API for VolumeNode service.
+// VolumePluginClient is the client API for VolumePlugin service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// VolumeNode stages a published volume on a host. Node tier: it never fences.
+// VolumePlugin stages a published volume on a host. Node tier: it never fences.
 // Its subject is the volume_id, its epochs are volume epochs (a per-volume
 // monotonic counter allocated by central, ERI spec §7.2), and its holders are
 // attachment ids.
 //
 // Credentials. A StageRequest's connection.credential is secret (it is
-// debug_redact). A VolumeNode uses it to open the volume, and keeps it only
+// debug_redact). A VolumePlugin uses it to open the volume, and keeps it only
 // as long as, and where, the staging needs it: it never persists it beyond
 // that, never logs it, and never echoes it in an error or in a
 // StageResponse, other than in a connection device, which passes the
 // connection on as given. protobuf-go (v1.36) does not redact String()
 // itself, so Go code must not log a StageRequest as is.
-type VolumeNodeClient interface {
+type VolumePluginClient interface {
 	Stage(ctx context.Context, in *StageRequest, opts ...grpc.CallOption) (*StageResponse, error)
 	// Promote switches a MIGRATION_TARGET staging to active.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	Unstage(ctx context.Context, in *UnstageRequest, opts ...grpc.CallOption) (*UnstageResponse, error)
 }
 
-type volumeNodeClient struct {
+type volumePluginClient struct {
 	cc grpc.ClientConnInterface
 }
 
-func NewVolumeNodeClient(cc grpc.ClientConnInterface) VolumeNodeClient {
-	return &volumeNodeClient{cc}
+func NewVolumePluginClient(cc grpc.ClientConnInterface) VolumePluginClient {
+	return &volumePluginClient{cc}
 }
 
-func (c *volumeNodeClient) Stage(ctx context.Context, in *StageRequest, opts ...grpc.CallOption) (*StageResponse, error) {
+func (c *volumePluginClient) Stage(ctx context.Context, in *StageRequest, opts ...grpc.CallOption) (*StageResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(StageResponse)
-	err := c.cc.Invoke(ctx, VolumeNode_Stage_FullMethodName, in, out, cOpts...)
+	err := c.cc.Invoke(ctx, VolumePlugin_Stage_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *volumeNodeClient) Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error) {
+func (c *volumePluginClient) Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PromoteResponse)
-	err := c.cc.Invoke(ctx, VolumeNode_Promote_FullMethodName, in, out, cOpts...)
+	err := c.cc.Invoke(ctx, VolumePlugin_Promote_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *volumeNodeClient) Unstage(ctx context.Context, in *UnstageRequest, opts ...grpc.CallOption) (*UnstageResponse, error) {
+func (c *volumePluginClient) Unstage(ctx context.Context, in *UnstageRequest, opts ...grpc.CallOption) (*UnstageResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(UnstageResponse)
-	err := c.cc.Invoke(ctx, VolumeNode_Unstage_FullMethodName, in, out, cOpts...)
+	err := c.cc.Invoke(ctx, VolumePlugin_Unstage_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// VolumeNodeServer is the server API for VolumeNode service.
-// All implementations must embed UnimplementedVolumeNodeServer
+// VolumePluginServer is the server API for VolumePlugin service.
+// All implementations must embed UnimplementedVolumePluginServer
 // for forward compatibility.
 //
-// VolumeNode stages a published volume on a host. Node tier: it never fences.
+// VolumePlugin stages a published volume on a host. Node tier: it never fences.
 // Its subject is the volume_id, its epochs are volume epochs (a per-volume
 // monotonic counter allocated by central, ERI spec §7.2), and its holders are
 // attachment ids.
 //
 // Credentials. A StageRequest's connection.credential is secret (it is
-// debug_redact). A VolumeNode uses it to open the volume, and keeps it only
+// debug_redact). A VolumePlugin uses it to open the volume, and keeps it only
 // as long as, and where, the staging needs it: it never persists it beyond
 // that, never logs it, and never echoes it in an error or in a
 // StageResponse, other than in a connection device, which passes the
 // connection on as given. protobuf-go (v1.36) does not redact String()
 // itself, so Go code must not log a StageRequest as is.
-type VolumeNodeServer interface {
+type VolumePluginServer interface {
 	Stage(context.Context, *StageRequest) (*StageResponse, error)
 	// Promote switches a MIGRATION_TARGET staging to active.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	Unstage(context.Context, *UnstageRequest) (*UnstageResponse, error)
-	mustEmbedUnimplementedVolumeNodeServer()
+	mustEmbedUnimplementedVolumePluginServer()
 }
 
-// UnimplementedVolumeNodeServer must be embedded to have
+// UnimplementedVolumePluginServer must be embedded to have
 // forward compatible implementations.
 //
 // NOTE: this should be embedded by value instead of pointer to avoid a nil
 // pointer dereference when methods are called.
-type UnimplementedVolumeNodeServer struct{}
+type UnimplementedVolumePluginServer struct{}
 
-func (UnimplementedVolumeNodeServer) Stage(context.Context, *StageRequest) (*StageResponse, error) {
+func (UnimplementedVolumePluginServer) Stage(context.Context, *StageRequest) (*StageResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Stage not implemented")
 }
-func (UnimplementedVolumeNodeServer) Promote(context.Context, *PromoteRequest) (*PromoteResponse, error) {
+func (UnimplementedVolumePluginServer) Promote(context.Context, *PromoteRequest) (*PromoteResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Promote not implemented")
 }
-func (UnimplementedVolumeNodeServer) Unstage(context.Context, *UnstageRequest) (*UnstageResponse, error) {
+func (UnimplementedVolumePluginServer) Unstage(context.Context, *UnstageRequest) (*UnstageResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Unstage not implemented")
 }
-func (UnimplementedVolumeNodeServer) mustEmbedUnimplementedVolumeNodeServer() {}
-func (UnimplementedVolumeNodeServer) testEmbeddedByValue()                    {}
+func (UnimplementedVolumePluginServer) mustEmbedUnimplementedVolumePluginServer() {}
+func (UnimplementedVolumePluginServer) testEmbeddedByValue()                      {}
 
-// UnsafeVolumeNodeServer may be embedded to opt out of forward compatibility for this service.
-// Use of this interface is not recommended, as added methods to VolumeNodeServer will
+// UnsafeVolumePluginServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to VolumePluginServer will
 // result in compilation errors.
-type UnsafeVolumeNodeServer interface {
-	mustEmbedUnimplementedVolumeNodeServer()
+type UnsafeVolumePluginServer interface {
+	mustEmbedUnimplementedVolumePluginServer()
 }
 
-func RegisterVolumeNodeServer(s grpc.ServiceRegistrar, srv VolumeNodeServer) {
-	// If the following call panics, it indicates UnimplementedVolumeNodeServer was
+func RegisterVolumePluginServer(s grpc.ServiceRegistrar, srv VolumePluginServer) {
+	// If the following call panics, it indicates UnimplementedVolumePluginServer was
 	// embedded by pointer and is nil.  This will cause panics if an
 	// unimplemented method is ever invoked, so we test this at initialization
 	// time to prevent it from happening at runtime later due to I/O.
 	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
 		t.testEmbeddedByValue()
 	}
-	s.RegisterService(&VolumeNode_ServiceDesc, srv)
+	s.RegisterService(&VolumePlugin_ServiceDesc, srv)
 }
 
-func _VolumeNode_Stage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+func _VolumePlugin_Stage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(StageRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(VolumeNodeServer).Stage(ctx, in)
+		return srv.(VolumePluginServer).Stage(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: VolumeNode_Stage_FullMethodName,
+		FullMethod: VolumePlugin_Stage_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(VolumeNodeServer).Stage(ctx, req.(*StageRequest))
+		return srv.(VolumePluginServer).Stage(ctx, req.(*StageRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _VolumeNode_Promote_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+func _VolumePlugin_Promote_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PromoteRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(VolumeNodeServer).Promote(ctx, in)
+		return srv.(VolumePluginServer).Promote(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: VolumeNode_Promote_FullMethodName,
+		FullMethod: VolumePlugin_Promote_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(VolumeNodeServer).Promote(ctx, req.(*PromoteRequest))
+		return srv.(VolumePluginServer).Promote(ctx, req.(*PromoteRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _VolumeNode_Unstage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+func _VolumePlugin_Unstage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(UnstageRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(VolumeNodeServer).Unstage(ctx, in)
+		return srv.(VolumePluginServer).Unstage(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: VolumeNode_Unstage_FullMethodName,
+		FullMethod: VolumePlugin_Unstage_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(VolumeNodeServer).Unstage(ctx, req.(*UnstageRequest))
+		return srv.(VolumePluginServer).Unstage(ctx, req.(*UnstageRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-// VolumeNode_ServiceDesc is the grpc.ServiceDesc for VolumeNode service.
+// VolumePlugin_ServiceDesc is the grpc.ServiceDesc for VolumePlugin service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
-var VolumeNode_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "ectobase.eri.volumenode.v1alpha1.VolumeNode",
-	HandlerType: (*VolumeNodeServer)(nil),
+var VolumePlugin_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "ectobase.eri.volumeplugin.v1alpha1.VolumePlugin",
+	HandlerType: (*VolumePluginServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{
 			MethodName: "Stage",
-			Handler:    _VolumeNode_Stage_Handler,
+			Handler:    _VolumePlugin_Stage_Handler,
 		},
 		{
 			MethodName: "Promote",
-			Handler:    _VolumeNode_Promote_Handler,
+			Handler:    _VolumePlugin_Promote_Handler,
 		},
 		{
 			MethodName: "Unstage",
-			Handler:    _VolumeNode_Unstage_Handler,
+			Handler:    _VolumePlugin_Unstage_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
-	Metadata: "ectobase/eri/volumenode/v1alpha1/volumenode.proto",
+	Metadata: "ectobase/eri/volumeplugin/v1alpha1/volumeplugin.proto",
 }

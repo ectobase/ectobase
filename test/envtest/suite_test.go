@@ -45,7 +45,7 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
-	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
@@ -93,16 +93,16 @@ const (
 type fakeHost struct {
 	name, pool string
 	machines   machinev1alpha1.MachineRuntimeClient
-	network    *fake.NetworkNode
+	network    *fake.NetworkPlugin
 	// rt is the host's fake MachineRuntime: specs set its migration hook and
 	// group while it serves.
 	rt *fake.MachineRuntime
-	// volumeNode, when set by withVolumeNode, is the host's fake VolumeNode,
-	// which volumeNodeConn reaches: its poollet stages every volume on it.
+	// volumePlugin, when set by withVolumePlugin, is the host's fake VolumePlugin,
+	// which volumePluginConn reaches: its poollet stages every volume on it.
 	// stagings records which volume each attachment id was staged for.
-	volumeNode     *fake.VolumeNode
-	volumeNodeConn grpc.ClientConnInterface
-	stagings       *stagings
+	volumePlugin     *fake.VolumePlugin
+	volumePluginConn grpc.ClientConnInterface
+	stagings         *stagings
 
 	// storageAddresses are the host's storage-network addresses, unique to
 	// it, which its poollet reports on its Host: a lost host is fenced at them.
@@ -277,7 +277,7 @@ var hostSeq atomic.Int64
 // at cfg reaches; start runs its poollet.
 func newFakeHost(name, poolName string, c client.Client, cfg *rest.Config) *fakeHost {
 	n := hostSeq.Add(1)
-	machines, network := fake.NewMachineRuntime(), fake.NewNetworkNode()
+	machines, network := fake.NewMachineRuntime(), fake.NewNetworkPlugin()
 	h := &fakeHost{
 		name:             name,
 		storageAddresses: []string{fmt.Sprintf("10.0.%d.%d", n/250, n%250+1), fmt.Sprintf("fd00:10::%x", n)},
@@ -304,8 +304,8 @@ func (h *fakeHost) start() {
 		},
 		Config:           h.cfg,
 		MachineRuntime:   h.machineConn,
-		NetworkNode:      h.networkConn,
-		VolumeNode:       h.volumeNodeConn,
+		NetworkPlugin:    h.networkConn,
+		VolumePlugin:     h.volumePluginConn,
 		StorageAddresses: h.storageAddresses,
 		ResyncInterval:   time.Second,
 		LeaseDuration:    hostLease,
@@ -369,14 +369,14 @@ func returned() *metav1ac.ConditionApplyConfiguration {
 		WithReason("Returned").WithMessage("an operator put it back in service").WithLastTransitionTime(metav1.Now())
 }
 
-// withVolumeNode gives h a fake VolumeNode; call it before h's poollet starts.
-func withVolumeNode(h *fakeHost) {
-	h.volumeNode = fake.NewVolumeNode()
+// withVolumePlugin gives h a fake VolumePlugin; call it before h's poollet starts.
+func withVolumePlugin(h *fakeHost) {
+	h.volumePlugin = fake.NewVolumePlugin()
 	h.stagings = &stagings{volumes: map[string]string{}}
-	h.volumeNodeConn = &stagingRecorder{ClientConnInterface: fake.Serve(GinkgoT(), h.volumeNode.Register), s: h.stagings}
+	h.volumePluginConn = &stagingRecorder{ClientConnInterface: fake.Serve(GinkgoT(), h.volumePlugin.Register), s: h.stagings}
 }
 
-// stagings maps each attachment id a host's VolumeNode staged to the volume
+// stagings maps each attachment id a host's VolumePlugin staged to the volume
 // id it staged it for: a staged disk reaches the machine as a block device,
 // which names only the attachment.
 type stagings struct {
@@ -391,7 +391,7 @@ func (s *stagings) volume(attachment string) string {
 	return s.volumes[attachment]
 }
 
-// stagingRecorder is a VolumeNode connection that records every Stage that
+// stagingRecorder is a VolumePlugin connection that records every Stage that
 // succeeds on its stagings.
 type stagingRecorder struct {
 	grpc.ClientConnInterface
@@ -402,7 +402,7 @@ func (r *stagingRecorder) Invoke(ctx context.Context, method string, args, reply
 	if err := r.ClientConnInterface.Invoke(ctx, method, args, reply, opts...); err != nil {
 		return err
 	}
-	if req, ok := args.(*volumenodev1alpha1.StageRequest); ok {
+	if req, ok := args.(*volumepluginv1alpha1.StageRequest); ok {
 		r.s.mu.Lock()
 		r.s.volumes[req.GetAttachmentId()] = req.GetVolumeId()
 		r.s.mu.Unlock()
@@ -418,7 +418,7 @@ func routeOf(m *computev1alpha1.Machine) (fake.Route, bool) {
 
 // expectRoute waits until the network backend prefers, for each interface
 // of m, the central grant of epoch, committed on the node of the host m's
-// instance at epoch runs on (that host's NetworkNode's), with the mac it
+// instance at epoch runs on (that host's NetworkPlugin's), with the mac it
 // reported: one route per interface, at the Machine's epoch, where it runs.
 func expectRoute(m *computev1alpha1.Machine, epoch int64) {
 	Expect(m.Spec.Interfaces).NotTo(BeEmpty())

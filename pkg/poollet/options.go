@@ -52,15 +52,15 @@ type Options struct {
 	// MachineRuntime is the host's MachineRuntime endpoint, which also serves
 	// Identity. Required.
 	MachineRuntime grpc.ClientConnInterface
-	// NetworkNode is the host's NetworkNode endpoint, which also serves
+	// NetworkPlugin is the host's NetworkPlugin endpoint, which also serves
 	// Identity. Required once an instance has interfaces.
-	NetworkNode grpc.ClientConnInterface
-	// VolumeNode is the host's VolumeNode endpoint, which also serves
+	NetworkPlugin grpc.ClientConnInterface
+	// VolumePlugin is the host's VolumePlugin endpoint, which also serves
 	// Identity. Optional: when set, every volume grant is staged on it
 	// before the machine is created, and the machine gets the staged device
 	// instead of the native connection; it is unstaged once the machine no
 	// longer uses it. Without it, the machine consumes each volume natively.
-	VolumeNode grpc.ClientConnInterface
+	VolumePlugin grpc.ClientConnInterface
 	// ResyncInterval is how often a bound instance's machine is observed
 	// (the ERI has no watch). Default DefaultResyncInterval.
 	ResyncInterval time.Duration

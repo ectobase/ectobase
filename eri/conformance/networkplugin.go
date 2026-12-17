@@ -14,7 +14,7 @@ import (
 
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
-	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 )
 
 // allDeviceKinds are every concrete network device kind.
@@ -26,9 +26,9 @@ var allDeviceKinds = []corev1alpha1.DeviceKind{
 	corev1alpha1.DeviceKind_DEVICE_KIND_MACVTAP,
 }
 
-// NetworkNodeFixture is how the NetworkNode suite reaches a provider.
-type NetworkNodeFixture struct {
-	// Dial connects to the NetworkNode server on one host. Required.
+// NetworkPluginFixture is how the NetworkPlugin suite reaches a provider.
+type NetworkPluginFixture struct {
+	// Dial connects to the NetworkPlugin server on one host. Required.
 	Dial Dialer
 	// NewContext returns a valid opaque grant context for subject. It is
 	// called once per subject and gets no attachment id or epoch: every
@@ -43,29 +43,29 @@ type NetworkNodeFixture struct {
 	UnsupportedDeviceKind corev1alpha1.DeviceKind
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
-	// Restart, when set, restarts the provider's NetworkNode as a host
+	// Restart, when set, restarts the provider's NetworkPlugin as a host
 	// reboot or an agent restart would, and returns once it serves again.
 	// The node and mac an attachment was given must survive it (ERI §7.6).
 	// Optional: without it, the row checks a repeated Attach only.
 	Restart func(t *testing.T)
 }
 
-// NetworkNode checks a NetworkNode endpoint against ERI spec §3, as revised
+// NetworkPlugin checks a NetworkPlugin endpoint against ERI spec §3, as revised
 // by §7. It is node tier: Attach acquires, Detach cleans up, and there are no
 // fence verbs.
-func NetworkNode(t *testing.T, f NetworkNodeFixture) {
-	required(t, "NetworkNodeFixture", "Dial", f.Dial == nil)
-	required(t, "NetworkNodeFixture", "NewContext", f.NewContext == nil)
+func NetworkPlugin(t *testing.T, f NetworkPluginFixture) {
+	required(t, "NetworkPluginFixture", "Dial", f.Dial == nil)
+	required(t, "NetworkPluginFixture", "NewContext", f.NewContext == nil)
 	tm := newTiming(f.CallTimeout, 0, 0, 0)
 	accepted := f.AcceptedDeviceKinds
 	if len(accepted) == 0 {
 		accepted = allDeviceKinds
 	}
-	sd := networknodev1alpha1.File_ectobase_eri_networknode_v1alpha1_networknode_proto.Services().ByName("NetworkNode")
+	sd := networkpluginv1alpha1.File_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto.Services().ByName("NetworkPlugin")
 	identityRows(t, f.Dial, tm, string(sd.FullName()))
 
-	client := func(t *testing.T) networknodev1alpha1.NetworkNodeClient {
-		return networknodev1alpha1.NewNetworkNodeClient(connect(t, f.Dial, tm.call))
+	client := func(t *testing.T) networkpluginv1alpha1.NetworkPluginClient {
+		return networkpluginv1alpha1.NewNetworkPluginClient(connect(t, f.Dial, tm.call))
 	}
 	// network is a subject with the context its attachments use.
 	type network struct {
@@ -76,13 +76,13 @@ func NetworkNode(t *testing.T, f NetworkNodeFixture) {
 		s := newNetworkSubject()
 		return network{subject: s, context: f.NewContext(t, s)}
 	}
-	attachReq := func(n network, id string, epoch int64, mode corev1alpha1.GrantMode) *networknodev1alpha1.AttachRequest {
-		return &networknodev1alpha1.AttachRequest{
+	attachReq := func(n network, id string, epoch int64, mode corev1alpha1.GrantMode) *networkpluginv1alpha1.AttachRequest {
+		return &networkpluginv1alpha1.AttachRequest{
 			AttachmentId: id, Subject: n.subject, Epoch: epoch, Mode: mode,
 			Context: n.context, AcceptedDeviceKinds: accepted,
 		}
 	}
-	attach := func(t *testing.T, req *networknodev1alpha1.AttachRequest) (*networknodev1alpha1.AttachResponse, error) {
+	attach := func(t *testing.T, req *networkpluginv1alpha1.AttachRequest) (*networkpluginv1alpha1.AttachResponse, error) {
 		t.Helper()
 		c := client(t)
 		detachLater(t, tm, c, req)
@@ -198,11 +198,11 @@ func NetworkNode(t *testing.T, f NetworkNodeFixture) {
 			return err
 		},
 		release: func(t *testing.T, n network, id string, epoch int64) error {
-			_, err := client(t).Detach(t.Context(), &networknodev1alpha1.DetachRequest{AttachmentId: id, Subject: n.subject, Epoch: epoch})
+			_, err := client(t).Detach(t.Context(), &networkpluginv1alpha1.DetachRequest{AttachmentId: id, Subject: n.subject, Epoch: epoch})
 			return err
 		},
 		promote: func(t *testing.T, n network, id string, epoch int64) error {
-			_, err := client(t).Promote(t.Context(), &networknodev1alpha1.PromoteRequest{AttachmentId: id, Subject: n.subject, Epoch: epoch})
+			_, err := client(t).Promote(t.Context(), &networkpluginv1alpha1.PromoteRequest{AttachmentId: id, Subject: n.subject, Epoch: epoch})
 			return err
 		},
 	})
@@ -253,9 +253,9 @@ func kindsString(kinds []corev1alpha1.DeviceKind) string {
 }
 
 // detachLater registers the Detach of the attachment req asks for.
-func detachLater(t *testing.T, tm timing, c networknodev1alpha1.NetworkNodeClient, req *networknodev1alpha1.AttachRequest) {
+func detachLater(t *testing.T, tm timing, c networkpluginv1alpha1.NetworkPluginClient, req *networkpluginv1alpha1.AttachRequest) {
 	cleanup(t, tm, func(ctx context.Context) error {
-		_, err := c.Detach(ctx, &networknodev1alpha1.DetachRequest{AttachmentId: req.GetAttachmentId(), Subject: req.GetSubject(), Epoch: req.GetEpoch()})
+		_, err := c.Detach(ctx, &networkpluginv1alpha1.DetachRequest{AttachmentId: req.GetAttachmentId(), Subject: req.GetSubject(), Epoch: req.GetEpoch()})
 		return err
 	})
 }

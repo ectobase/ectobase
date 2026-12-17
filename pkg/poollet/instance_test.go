@@ -27,8 +27,8 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
-	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
-	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/pkg/poollet"
 
@@ -177,10 +177,10 @@ var _ = Describe("instance reconciler", func() {
 
 		calls := h.calls.all()
 		Expect(len(calls)).To(BeNumerically(">=", 2))
-		Expect(calls[0].Method).To(Equal(networknodev1alpha1.NetworkNode_Attach_FullMethodName))
+		Expect(calls[0].Method).To(Equal(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName))
 		Expect(calls[1].Method).To(Equal(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName))
 
-		attach := calls[0].Request.(*networknodev1alpha1.AttachRequest)
+		attach := calls[0].Request.(*networkpluginv1alpha1.AttachRequest)
 		Expect(attach.GetAttachmentId()).To(Equal("cn-web-eth0"))
 		Expect(attach.GetSubject().GetMachineId()).To(Equal("m-web"))
 		Expect(attach.GetSubject().GetInterface()).To(Equal("eth0"))
@@ -302,10 +302,10 @@ var _ = Describe("instance reconciler", func() {
 
 		methods := h.calls.methods()
 		deleted := slices.Index(methods, machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName)
-		detached := slices.Index(methods, networknodev1alpha1.NetworkNode_Detach_FullMethodName)
+		detached := slices.Index(methods, networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName)
 		Expect(deleted).To(BeNumerically(">=", 0))
 		Expect(detached).To(BeNumerically(">", deleted), "the machine goes before its devices")
-		detach := h.calls.last(networknodev1alpha1.NetworkNode_Detach_FullMethodName).(*networknodev1alpha1.DetachRequest)
+		detach := h.calls.last(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName).(*networkpluginv1alpha1.DetachRequest)
 		Expect(detach.GetAttachmentId()).To(Equal("cn-web-eth0"))
 		Expect(detach.GetSubject().GetMachineId()).To(Equal("m-web"))
 		Expect(detach.GetEpoch()).To(Equal(int64(1)))
@@ -403,7 +403,7 @@ var _ = Describe("instance reconciler", func() {
 		deleteGrantCopy()
 		expectGrantCopyGone()
 		Expect(h.network.AttachmentIDs()).To(BeEmpty())
-		detach := h.calls.last(networknodev1alpha1.NetworkNode_Detach_FullMethodName).(*networknodev1alpha1.DetachRequest)
+		detach := h.calls.last(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName).(*networkpluginv1alpha1.DetachRequest)
 		Expect(detach.GetAttachmentId()).To(Equal("cn-web-eth0"))
 		Expect(detach.GetSubject().GetMachineId()).To(Equal("m-web"))
 		Expect(detach.GetSubject().GetInterface()).To(Equal("eth0"))
@@ -439,7 +439,7 @@ var _ = Describe("instance reconciler", func() {
 		Expect(pool.Delete(ctx, inst)).To(Succeed())
 		Eventually(func() int { return h.calls.count(machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName) }).Should(BeNumerically(">=", 2))
 		expectHeld()
-		Expect(h.calls.methods()).NotTo(ContainElement(networknodev1alpha1.NetworkNode_Detach_FullMethodName))
+		Expect(h.calls.methods()).NotTo(ContainElement(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName))
 
 		h.calls.failWith(machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName, nil)
 		expectReleased()
@@ -449,13 +449,13 @@ var _ = Describe("instance reconciler", func() {
 
 	It("keeps every finalizer while Detach fails", func() {
 		h, inst := running()
-		h.calls.failWith(networknodev1alpha1.NetworkNode_Detach_FullMethodName, unavailable)
+		h.calls.failWith(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName, unavailable)
 
 		Expect(pool.Delete(ctx, inst)).To(Succeed())
-		Eventually(func() int { return h.calls.count(networknodev1alpha1.NetworkNode_Detach_FullMethodName) }).Should(BeNumerically(">=", 2))
+		Eventually(func() int { return h.calls.count(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName) }).Should(BeNumerically(">=", 2))
 		expectHeld()
 
-		h.calls.failWith(networknodev1alpha1.NetworkNode_Detach_FullMethodName, nil)
+		h.calls.failWith(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName, nil)
 		expectReleased()
 		Expect(h.network.AttachmentIDs()).To(BeEmpty())
 	})
@@ -545,7 +545,7 @@ var _ = Describe("instance reconciler", func() {
 			Expect(h.calls.count(method)).To(BeNumerically(">=", 1))
 		},
 		Entry("DeleteMachine", machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName),
-		Entry("Detach", networknodev1alpha1.NetworkNode_Detach_FullMethodName),
+		Entry("Detach", networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName),
 	)
 
 	It("retries a transient error with backoff, leaving the status as it is", func() {
@@ -633,7 +633,7 @@ var _ = Describe("instance reconciler", func() {
 		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 		// Its grant copy carries an attachment id, so release detaches it
 		// anyway: an extra Detach is safe, a missed one leaks.
-		Expect(h.calls.methods()).To(HaveEach(networknodev1alpha1.NetworkNode_Detach_FullMethodName))
+		Expect(h.calls.methods()).To(HaveEach(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName))
 		Expect(h.machineCount()).To(BeZero())
 		Expect(h.network.AttachmentIDs()).To(BeEmpty())
 	})
@@ -666,7 +666,7 @@ var _ = Describe("instance reconciler", func() {
 		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 		Expect(pool.Get(ctx, key(na.Name), na)).To(Succeed())
 		Expect(na.Finalizers).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
-		Expect(h.calls.methods()).NotTo(ContainElement(networknodev1alpha1.NetworkNode_Detach_FullMethodName))
+		Expect(h.calls.methods()).NotTo(ContainElement(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName))
 	})
 
 	// supersededHost is a fake host on which a newer epoch of the Machine
@@ -728,7 +728,7 @@ var _ = Describe("instance reconciler", func() {
 		del := h.calls.last(machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName)
 		Expect(del).NotTo(BeNil())
 		Expect(del.(*machinev1alpha1.DeleteMachineRequest).GetRef().GetId()).To(Equal("ci-web"))
-		Expect(h.calls.last(networknodev1alpha1.NetworkNode_Detach_FullMethodName)).NotTo(BeNil())
+		Expect(h.calls.last(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName)).NotTo(BeNil())
 		Expect(h.network.AttachmentIDs()).To(BeEmpty())
 		By("leaving the newer epoch's machine alone")
 		Expect(h.machineCount()).To(Equal(1))
@@ -825,7 +825,7 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(got.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet))
 		}).Should(Succeed())
 
-		attach := h.calls.last(networknodev1alpha1.NetworkNode_Attach_FullMethodName).(*networknodev1alpha1.AttachRequest)
+		attach := h.calls.last(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName).(*networkpluginv1alpha1.AttachRequest)
 		Expect(attach.GetMode()).To(Equal(corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET))
 		Expect(attach.GetEpoch()).To(Equal(int64(2)))
 		create := h.calls.last(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName).(*machinev1alpha1.CreateMachineRequest)
@@ -1171,11 +1171,11 @@ var _ = Describe("instance reconciler", func() {
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 
 		methods := h.calls.methods()
-		interfaces := slices.Index(methods, networknodev1alpha1.NetworkNode_Promote_FullMethodName)
+		interfaces := slices.Index(methods, networkpluginv1alpha1.NetworkPlugin_Promote_FullMethodName)
 		machine := slices.Index(methods, machinev1alpha1.MachineRuntime_Promote_FullMethodName)
 		Expect(interfaces).To(BeNumerically(">=", 0))
 		Expect(machine).To(BeNumerically(">", interfaces), "the interfaces go first: a pass stopped between finds the machine still a target")
-		promote := h.calls.last(networknodev1alpha1.NetworkNode_Promote_FullMethodName).(*networknodev1alpha1.PromoteRequest)
+		promote := h.calls.last(networkpluginv1alpha1.NetworkPlugin_Promote_FullMethodName).(*networkpluginv1alpha1.PromoteRequest)
 		Expect(promote.GetAttachmentId()).To(Equal("cn-web-eth0"))
 		Expect(promote.GetSubject().GetMachineId()).To(Equal("m-web"))
 		Expect(promote.GetEpoch()).To(Equal(int64(2)))
@@ -1188,10 +1188,10 @@ var _ = Describe("instance reconciler", func() {
 			WithTimeout(3*time.Second).Should(Equal(promoted), "a promoted instance is not promoted again")
 	})
 
-	stageMethod := volumenodev1alpha1.VolumeNode_Stage_FullMethodName
+	stageMethod := volumepluginv1alpha1.VolumePlugin_Stage_FullMethodName
 
-	It("stages every volume grant on its VolumeNode before it creates the machine, and gives the machine the staged device", func() {
-		h := newFakeHost(withVolumeNode)
+	It("stages every volume grant on its VolumePlugin before it creates the machine, and gives the machine the staged device", func() {
+		h := newFakeHost(withVolumePlugin)
 		h.start()
 		newGrants(newInstance("web", h.name), fakes.VolumeContext)
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
@@ -1203,10 +1203,10 @@ var _ = Describe("instance reconciler", func() {
 		Expect(created).To(BeNumerically(">", staged), "the volume is staged before the machine is created")
 		for _, c := range h.calls.all() {
 			if c.Method == stageMethod {
-				Expect(c.Request.(*volumenodev1alpha1.StageRequest).GetAttachmentId()).To(Equal("cv-web-root"), "only the grant volume is staged, never the emptyDisk")
+				Expect(c.Request.(*volumepluginv1alpha1.StageRequest).GetAttachmentId()).To(Equal("cv-web-root"), "only the grant volume is staged, never the emptyDisk")
 			}
 		}
-		stage := h.calls.last(stageMethod).(*volumenodev1alpha1.StageRequest)
+		stage := h.calls.last(stageMethod).(*volumepluginv1alpha1.StageRequest)
 		Expect(stage.GetVolumeId()).To(Equal("vu-web-root"))
 		Expect(stage.GetEpoch()).To(Equal(int64(1)))
 		Expect(stage.GetMode()).To(Equal(corev1alpha1.GrantMode_GRANT_MODE_ACTIVE))
@@ -1217,11 +1217,11 @@ var _ = Describe("instance reconciler", func() {
 		Expect(root.GetDevice().GetBlockPath()).To(Equal("/dev/fake/cv-web-root"))
 		Expect(root.GetBootOrder()).To(BeEquivalentTo(poollet.BootOrder))
 		Expect(scratch.GetDevice().GetEmptyDisk()).NotTo(BeNil())
-		Expect(h.volumeNode.AttachmentIDs()).To(Equal([]string{"cv-web-root"}))
+		Expect(h.volumePlugin.AttachmentIDs()).To(Equal([]string{"cv-web-root"}))
 	})
 
 	It("holds every grant copy while Stage fails, and creates the machine once it succeeds", func() {
-		h := newFakeHost(withVolumeNode)
+		h := newFakeHost(withVolumePlugin)
 		h.calls.failWith(stageMethod, unavailable)
 		h.start()
 		newGrants(newInstance("web", h.name), fakes.VolumeContext)
@@ -1234,10 +1234,10 @@ var _ = Describe("instance reconciler", func() {
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
 
-	unstageMethod := volumenodev1alpha1.VolumeNode_Unstage_FullMethodName
+	unstageMethod := volumepluginv1alpha1.VolumePlugin_Unstage_FullMethodName
 
 	It("unstages a volume only once its machine is deleted, and holds the grant copy until Unstage succeeds", func() {
-		h, inst := running(withVolumeNode)
+		h, inst := running(withVolumePlugin)
 		h.calls.failWith(unstageMethod, unavailable)
 
 		Expect(pool.Delete(ctx, inst)).To(Succeed())
@@ -1254,21 +1254,21 @@ var _ = Describe("instance reconciler", func() {
 		deleted := slices.Index(methods, machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName)
 		Expect(deleted).To(BeNumerically(">=", 0))
 		Expect(slices.Index(methods, unstageMethod)).To(BeNumerically(">", deleted), "Unstage waits for the machine to go")
-		unstage := h.calls.last(unstageMethod).(*volumenodev1alpha1.UnstageRequest)
+		unstage := h.calls.last(unstageMethod).(*volumepluginv1alpha1.UnstageRequest)
 		Expect(unstage.GetAttachmentId()).To(Equal("cv-web-root"))
 		Expect(unstage.GetVolumeId()).To(Equal("vu-web-root"))
-		Expect(h.volumeNode.AttachmentIDs()).To(BeEmpty())
+		Expect(h.volumePlugin.AttachmentIDs()).To(BeEmpty())
 	})
 
 	It("unstages a hot-unplugged volume after DetachVolume, then lets its grant copy go", func() {
-		h := newFakeHost(withVolumeNode)
+		h := newFakeHost(withVolumePlugin)
 		h.start()
 		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Volumes = append(i.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: "data", AttachmentName: "web.data"})
 		})
 		newGrants(inst, fakes.VolumeContext)
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
-		Expect(h.volumeNode.AttachmentIDs()).To(ConsistOf("cv-web-root", "cv-web-data"))
+		Expect(h.volumePlugin.AttachmentIDs()).To(ConsistOf("cv-web-root", "cv-web-data"))
 
 		Eventually(func(g Gomega) {
 			got := &runtimev1alpha1.MachineInstance{}
@@ -1283,13 +1283,13 @@ var _ = Describe("instance reconciler", func() {
 		detached := slices.Index(methods, machinev1alpha1.MachineRuntime_DetachVolume_FullMethodName)
 		Expect(detached).To(BeNumerically(">=", 0))
 		Expect(slices.Index(methods, unstageMethod)).To(BeNumerically(">", detached), "Unstage waits for the unplug")
-		Expect(h.calls.last(unstageMethod).(*volumenodev1alpha1.UnstageRequest).GetAttachmentId()).To(Equal("cv-web-data"))
-		Expect(h.volumeNode.AttachmentIDs()).To(Equal([]string{"cv-web-root"}))
+		Expect(h.calls.last(unstageMethod).(*volumepluginv1alpha1.UnstageRequest).GetAttachmentId()).To(Equal("cv-web-data"))
+		Expect(h.volumePlugin.AttachmentIDs()).To(Equal([]string{"cv-web-root"}))
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
 
 	It("stages a target's volumes as a migration target, and promotes them on the flip after its interfaces and before its machine", func() {
-		h := newFakeHost(withVolumeNode)
+		h := newFakeHost(withVolumePlugin)
 		h.start()
 		newGrants(newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget
@@ -1300,7 +1300,7 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(m).NotTo(BeNil())
 			g.Expect(m.Endpoint).NotTo(BeEmpty())
 		}).Should(Succeed())
-		stage := h.calls.last(stageMethod).(*volumenodev1alpha1.StageRequest)
+		stage := h.calls.last(stageMethod).(*volumepluginv1alpha1.StageRequest)
 		Expect(stage.GetMode()).To(Equal(corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET))
 		Expect(stage.GetEpoch()).To(Equal(int64(2)))
 
@@ -1314,13 +1314,13 @@ var _ = Describe("instance reconciler", func() {
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 
 		methods := h.calls.methods()
-		iface := slices.Index(methods, networknodev1alpha1.NetworkNode_Promote_FullMethodName)
-		volume := slices.Index(methods, volumenodev1alpha1.VolumeNode_Promote_FullMethodName)
+		iface := slices.Index(methods, networkpluginv1alpha1.NetworkPlugin_Promote_FullMethodName)
+		volume := slices.Index(methods, volumepluginv1alpha1.VolumePlugin_Promote_FullMethodName)
 		machine := slices.Index(methods, machinev1alpha1.MachineRuntime_Promote_FullMethodName)
 		Expect(iface).To(BeNumerically(">=", 0))
 		Expect(volume).To(BeNumerically(">", iface))
 		Expect(machine).To(BeNumerically(">", volume))
-		promote := h.calls.last(volumenodev1alpha1.VolumeNode_Promote_FullMethodName).(*volumenodev1alpha1.PromoteRequest)
+		promote := h.calls.last(volumepluginv1alpha1.VolumePlugin_Promote_FullMethodName).(*volumepluginv1alpha1.PromoteRequest)
 		Expect(promote.GetAttachmentId()).To(Equal("cv-web-root"))
 		Expect(promote.GetEpoch()).To(Equal(int64(2)))
 	})
@@ -1433,12 +1433,12 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(na).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
 			g.Expect(va).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
 		}).Should(Succeed())
-		Expect(h.calls.count(networknodev1alpha1.NetworkNode_Detach_FullMethodName)).To(BeNumerically(">=", 1), "the attached interface is detached")
+		Expect(h.calls.count(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName)).To(BeNumerically(">=", 1), "the attached interface is detached")
 		Expect(h.machineCount()).To(BeZero())
 		creates := h.calls.count(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName)
 		Consistently(func(g Gomega) {
 			g.Expect(h.calls.count(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName)).To(Equal(creates))
-			g.Expect(h.calls.count(networknodev1alpha1.NetworkNode_Attach_FullMethodName)).To(Equal(1))
+			g.Expect(h.calls.count(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName)).To(Equal(1))
 			c := ready(g, "web")
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
 			g.Expect(c.Message).To(ContainSubstring(h.name))
@@ -1471,7 +1471,7 @@ var _ = Describe("instance reconciler", func() {
 			inst, _, _ := finalizers(g)
 			g.Expect(inst).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
 		}).Should(Succeed())
-		attaches := h.calls.count(networknodev1alpha1.NetworkNode_Attach_FullMethodName)
+		attaches := h.calls.count(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName)
 
 		By("a power toggle bumping the copy's generation, and the host room again")
 		h.calls.failWith(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName, nil)
@@ -1480,7 +1480,7 @@ var _ = Describe("instance reconciler", func() {
 			inst, na, _ := finalizers(g)
 			g.Expect(inst).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
 			g.Expect(na).NotTo(ContainElement(runtimev1alpha1.FinalizerPoollet))
-			g.Expect(h.calls.count(networknodev1alpha1.NetworkNode_Attach_FullMethodName)).To(Equal(attaches),
+			g.Expect(h.calls.count(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName)).To(Equal(attaches),
 				"the host tombstoned the copy's ids: nothing is acquired there again")
 			g.Expect(h.machineCount()).To(BeZero())
 		}).WithTimeout(4 * time.Second).Should(Succeed())

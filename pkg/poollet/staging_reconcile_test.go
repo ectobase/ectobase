@@ -23,18 +23,18 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
-	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
-	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 )
 
 // These tests drive staging through the reconciler, against fake hosts with
-// a VolumeNode.
+// a VolumePlugin.
 
 var (
-	stageMethod   = volumenodev1alpha1.VolumeNode_Stage_FullMethodName
-	unstageMethod = volumenodev1alpha1.VolumeNode_Unstage_FullMethodName
-	promoteVolume = volumenodev1alpha1.VolumeNode_Promote_FullMethodName
-	attachMethod  = networknodev1alpha1.NetworkNode_Attach_FullMethodName
+	stageMethod   = volumepluginv1alpha1.VolumePlugin_Stage_FullMethodName
+	unstageMethod = volumepluginv1alpha1.VolumePlugin_Unstage_FullMethodName
+	promoteVolume = volumepluginv1alpha1.VolumePlugin_Promote_FullMethodName
+	attachMethod  = networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName
 )
 
 // withScratch adds the emptyDisk scratch to boundInstance's volumes.
@@ -46,7 +46,7 @@ func TestVolumesAreStagedBeforeTheMachineIsCreated(t *testing.T) {
 	inst := boundInstance(withVolumes("root"), withScratch)
 	root := volumeGrant("root", connected, withVolumeUID)
 	h := newHarness(t, inst, boundGrant(withFinalizer), root)
-	h.withVolumeNode(t)
+	h.withVolumePlugin(t)
 	h.reconcileOK(t)
 
 	methods := h.calls.methods()
@@ -71,12 +71,12 @@ func TestVolumesAreStagedBeforeTheMachineIsCreated(t *testing.T) {
 	if vols[1].GetDevice().GetEmptyDisk() == nil {
 		t.Fatalf("scratch is %v, want an emptyDisk", vols[1])
 	}
-	if ids := h.volumeNode.AttachmentIDs(); !slices.Equal(ids, []string{"cv-web-root"}) {
-		t.Fatalf("the VolumeNode stages %v, want cv-web-root", ids)
+	if ids := h.volumePlugin.AttachmentIDs(); !slices.Equal(ids, []string{"cv-web-root"}) {
+		t.Fatalf("the VolumePlugin stages %v, want cv-web-root", ids)
 	}
 }
 
-func TestWithoutAVolumeNodeAVolumeIsConsumedNatively(t *testing.T) {
+func TestWithoutAVolumePluginAVolumeIsConsumedNatively(t *testing.T) {
 	// A copy without the Volume UID label is enough: nothing is staged.
 	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
 	h.reconcileOK(t)
@@ -88,9 +88,9 @@ func TestWithoutAVolumeNodeAVolumeIsConsumedNatively(t *testing.T) {
 
 func TestATargetIsStagedAsAMigrationTarget(t *testing.T) {
 	h := newHarness(t, boundInstance(aTarget, withVolumes("root")), boundGrant(atEpoch2), volumeGrant("root", connected, withVolumeUID))
-	h.withVolumeNode(t)
+	h.withVolumePlugin(t)
 	h.reconcileOK(t)
-	stage, ok := h.calls.lastRequest(stageMethod).(*volumenodev1alpha1.StageRequest)
+	stage, ok := h.calls.lastRequest(stageMethod).(*volumepluginv1alpha1.StageRequest)
 	if !ok || stage.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
 		t.Fatalf("the target's Stage is %v, want MIGRATION_TARGET", stage)
 	}
@@ -107,7 +107,7 @@ func TestStageErrorsMapLikeOtherNodeCalls(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
-			h.withVolumeNode(t)
+			h.withVolumePlugin(t)
 			h.calls.failWith(stageMethod, tc.err)
 			h.reconcileOK(t)
 			if got := h.readyReason(); got != tc.reason {
@@ -122,7 +122,7 @@ func TestStageErrorsMapLikeOtherNodeCalls(t *testing.T) {
 
 func TestAFailingStageKeepsEverythingHeld(t *testing.T) {
 	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
-	h.withVolumeNode(t)
+	h.withVolumePlugin(t)
 	h.calls.failWith(stageMethod, status.Error(codes.Unavailable, "injected"))
 
 	if _, err := h.reconcile(t); status.Code(err) != codes.Unavailable {
@@ -141,7 +141,7 @@ func TestAFailingStageKeepsEverythingHeld(t *testing.T) {
 
 func TestNothingIsStagedForACopyThatIsGone(t *testing.T) {
 	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID, unheld))
-	h.withVolumeNode(t)
+	h.withVolumePlugin(t)
 	h.applyErr = goneOn("VolumeAttachment", apierrors.NewNotFound(schema.GroupResource{Group: runtimev1alpha1.GroupName, Resource: "volumeattachments"}, "web.root"))
 
 	res, err := h.reconcile(t)
@@ -156,10 +156,10 @@ func TestNothingIsStagedForACopyThatIsGone(t *testing.T) {
 
 func TestStageHasADeadline(t *testing.T) {
 	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
-	h.withVolumeNode(t)
-	conn := &hangingConn{ClientConnInterface: fake.Serve(t, h.volumeNode.Register)}
+	h.withVolumePlugin(t)
+	conn := &hangingConn{ClientConnInterface: fake.Serve(t, h.volumePlugin.Register)}
 	conn.hang.Store(true)
-	h.r.volumeNode = volumenodev1alpha1.NewVolumeNodeClient(conn)
+	h.r.volumePlugin = volumepluginv1alpha1.NewVolumePluginClient(conn)
 	h.r.callTimeout = 100 * time.Millisecond
 
 	for range stalledAfter {
@@ -177,8 +177,8 @@ func TestStageHasADeadline(t *testing.T) {
 			t.Fatal("a hanging Stage held the reconcile for more than 5s")
 		}
 	}
-	if err := h.r.eps.stalled(time.Now(), time.Hour); err == nil || !strings.Contains(err.Error(), "VolumeNode") {
-		t.Fatalf("stalled = %v, want the VolumeNode endpoint stalled", err)
+	if err := h.r.eps.stalled(time.Now(), time.Hour); err == nil || !strings.Contains(err.Error(), "VolumePlugin") {
+		t.Fatalf("stalled = %v, want the VolumePlugin endpoint stalled", err)
 	}
 }
 
@@ -198,7 +198,7 @@ func TestNothingIsStagedOnceTheMachineMigratedAway(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, boundInstance(withVolumes("root"), tc.source), boundGrant(withFinalizer),
 				volumeGrant("root", connected, withVolumeUID))
-			h.withVolumeNode(t)
+			h.withVolumePlugin(t)
 			h.running(t)
 			h.migrate(t, testEndpoint, tc.outcome)
 
@@ -211,12 +211,12 @@ func TestNothingIsStagedOnceTheMachineMigratedAway(t *testing.T) {
 }
 
 // promotableWithRoot is a promotable boundInstance with the volume root,
-// whose target the host and its VolumeNode hold in MIGRATION_TARGET mode.
+// whose target the host and its VolumePlugin hold in MIGRATION_TARGET mode.
 func promotableWithRoot(t *testing.T) *harness {
 	t.Helper()
 	root := volumeGrant("root", connected, withVolumeUID)
 	h := newHarness(t, boundInstance(promotable, withVolumes("root")), boundGrant(atEpoch2, withFinalizer), root)
-	h.withVolumeNode(t)
+	h.withVolumePlugin(t)
 	h.target(t, "root")
 	target := boundInstance(promotable, withVolumes("root"))
 	target.Spec.Role = runtimev1alpha1.RoleMigrationTarget
@@ -232,15 +232,15 @@ func TestPromoteGoesInterfacesThenVolumesThenMachine(t *testing.T) {
 	h.reconcileOK(t)
 
 	methods := h.calls.methods()
-	iface := slices.Index(methods, networknodev1alpha1.NetworkNode_Promote_FullMethodName)
+	iface := slices.Index(methods, networkpluginv1alpha1.NetworkPlugin_Promote_FullMethodName)
 	volume := slices.Index(methods, promoteVolume)
 	machine := slices.Index(methods, promoteMachine)
 	if iface < 0 || volume <= iface || machine <= volume {
 		t.Fatalf("calls %v, want the interface's Promote, then the volume's, then the machine's", methods)
 	}
-	promote := h.calls.lastRequest(promoteVolume).(*volumenodev1alpha1.PromoteRequest)
+	promote := h.calls.lastRequest(promoteVolume).(*volumepluginv1alpha1.PromoteRequest)
 	if promote.GetAttachmentId() != "cv-web-root" || promote.GetVolumeId() != "vu-root" || promote.GetEpoch() != 1 {
-		t.Fatalf("VolumeNode Promote %v, want cv-web-root, vu-root at the volume's epoch 1", promote)
+		t.Fatalf("VolumePlugin Promote %v, want cv-web-root, vu-root at the volume's epoch 1", promote)
 	}
 }
 
@@ -257,21 +257,21 @@ func TestSupersededVolumePromoteIsHeld(t *testing.T) {
 	}
 }
 
-// devicelessVolumeNode answers every Stage with no device.
-type devicelessVolumeNode struct {
-	volumenodev1alpha1.VolumeNodeClient
+// devicelessVolumePlugin answers every Stage with no device.
+type devicelessVolumePlugin struct {
+	volumepluginv1alpha1.VolumePluginClient
 }
 
-func (devicelessVolumeNode) Stage(context.Context, *volumenodev1alpha1.StageRequest, ...grpc.CallOption) (*volumenodev1alpha1.StageResponse, error) {
-	return &volumenodev1alpha1.StageResponse{}, nil
+func (devicelessVolumePlugin) Stage(context.Context, *volumepluginv1alpha1.StageRequest, ...grpc.CallOption) (*volumepluginv1alpha1.StageResponse, error) {
+	return &volumepluginv1alpha1.StageResponse{}, nil
 }
 
 // A Stage answer without a device leaves the machine nothing to reach the
 // volume through: it is refused as Invalid, and no machine is created.
 func TestAStageWithoutADeviceIsRefused(t *testing.T) {
 	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
-	h.withVolumeNode(t)
-	h.r.volumeNode = devicelessVolumeNode{VolumeNodeClient: h.r.volumeNode}
+	h.withVolumePlugin(t)
+	h.r.volumePlugin = devicelessVolumePlugin{VolumePluginClient: h.r.volumePlugin}
 
 	h.reconcileOK(t)
 	if got := h.readyReason(); got != runtimev1alpha1.ReasonInvalid {
@@ -292,7 +292,7 @@ func TestStagingReadsTheMachineOnlyForASourceMigration(t *testing.T) {
 	for name, newH := range map[string]func(*testing.T) *harness{
 		"a plain instance": func(t *testing.T) *harness {
 			h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
-			h.withVolumeNode(t)
+			h.withVolumePlugin(t)
 			return h
 		},
 		"a promoted target": promotableWithRoot,

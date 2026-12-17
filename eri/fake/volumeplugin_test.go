@@ -13,12 +13,12 @@ import (
 	"github.com/ectobase/ectobase/eri/conformance"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
-	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 )
 
-func TestVolumeNodeConformance(t *testing.T) {
-	f := fake.NewVolumeNode()
-	conformance.VolumeNode(t, conformance.VolumeNodeFixture{
+func TestVolumePluginConformance(t *testing.T) {
+	f := fake.NewVolumePlugin()
+	conformance.VolumePlugin(t, conformance.VolumePluginFixture{
 		Dial: dialer(fake.Serve(t, f.Register)),
 		NewConnection: func(_ *testing.T, volumeID, attachmentID string) *corev1alpha1.VolumeConnection {
 			// A credential of its own, not the attachment id the fake names
@@ -29,8 +29,8 @@ func TestVolumeNodeConformance(t *testing.T) {
 	expectClean(t, f)
 }
 
-func TestVolumeNodeFakeDevice(t *testing.T) {
-	c := volumenodev1alpha1.NewVolumeNodeClient(fake.Serve(t, fake.NewVolumeNode().Register))
+func TestVolumePluginFakeDevice(t *testing.T) {
+	c := volumepluginv1alpha1.NewVolumePluginClient(fake.Serve(t, fake.NewVolumePlugin().Register))
 	for _, tc := range []struct {
 		id         string
 		encryption *corev1alpha1.AtRestKey
@@ -38,7 +38,7 @@ func TestVolumeNodeFakeDevice(t *testing.T) {
 		{"plain", nil},
 		{"encrypted", &corev1alpha1.AtRestKey{KmsClass: "fake", KeyId: "k", WrappedKey: []byte("wrapped")}},
 	} {
-		resp, err := c.Stage(t.Context(), &volumenodev1alpha1.StageRequest{
+		resp, err := c.Stage(t.Context(), &volumepluginv1alpha1.StageRequest{
 			AttachmentId: tc.id, VolumeId: "vol-" + tc.id, Epoch: 1,
 			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Encryption: tc.encryption,
 		})
@@ -52,16 +52,16 @@ func TestVolumeNodeFakeDevice(t *testing.T) {
 			t.Fatalf("%s: decrypted = %v", tc.id, resp.GetDecrypted())
 		}
 	}
-	_, err := c.Stage(t.Context(), &volumenodev1alpha1.StageRequest{AttachmentId: "x", VolumeId: "vol-x", Epoch: 1})
+	_, err := c.Stage(t.Context(), &volumepluginv1alpha1.StageRequest{AttachmentId: "x", VolumeId: "vol-x", Epoch: 1})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("Stage with GRANT_MODE_UNSPECIFIED: got %v, want InvalidArgument", err)
 	}
 }
 
-func TestVolumeNodeAttachmentIDs(t *testing.T) {
-	f := fake.NewVolumeNode()
-	c := volumenodev1alpha1.NewVolumeNodeClient(fake.Serve(t, f.Register))
-	stage := &volumenodev1alpha1.StageRequest{
+func TestVolumePluginAttachmentIDs(t *testing.T) {
+	f := fake.NewVolumePlugin()
+	c := volumepluginv1alpha1.NewVolumePluginClient(fake.Serve(t, f.Register))
+	stage := &volumepluginv1alpha1.StageRequest{
 		AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
 		Connection: &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "vol"},
 	}
@@ -71,7 +71,7 @@ func TestVolumeNodeAttachmentIDs(t *testing.T) {
 	if got := f.AttachmentIDs(); !slices.Equal(got, []string{"att"}) {
 		t.Fatalf("AttachmentIDs = %v, want [att]", got)
 	}
-	if _, err := c.Unstage(t.Context(), &volumenodev1alpha1.UnstageRequest{AttachmentId: "att", VolumeId: "vol", Epoch: 1}); err != nil {
+	if _, err := c.Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: "att", VolumeId: "vol", Epoch: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.AttachmentIDs(); len(got) != 0 {

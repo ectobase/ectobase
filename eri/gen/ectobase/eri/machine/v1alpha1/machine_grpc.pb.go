@@ -73,7 +73,7 @@ type MachineRuntimeClient interface {
 	// device asynchronously (a hot-unplug completes when the guest ejects
 	// it): until it has, DetachInterface may answer UNAVAILABLE, and the
 	// interface must stay in GetMachine. The caller retries, and must not
-	// release what backs the device (e.g. its NetworkNode attachment) before
+	// release what backs the device (e.g. its NetworkPlugin attachment) before
 	// an OK (ERI spec §7).
 	DetachInterface(ctx context.Context, in *DetachInterfaceRequest, opts ...grpc.CallOption) (*DetachInterfaceResponse, error)
 	// AttachVolume hot-plugs a volume. A host that cannot fit the device now
@@ -85,7 +85,7 @@ type MachineRuntimeClient interface {
 	// asynchronously (a hot-unplug completes when the guest ejects it):
 	// until it has, DetachVolume may answer UNAVAILABLE, and the volume must
 	// stay in GetMachine. The caller retries, and must not unstage the
-	// volume (VolumeNode) before an OK (ERI spec §7).
+	// volume (VolumePlugin) before an OK (ERI spec §7).
 	DetachVolume(ctx context.Context, in *DetachVolumeRequest, opts ...grpc.CallOption) (*DetachVolumeResponse, error)
 	// PrepareMigration readies a MIGRATION_TARGET machine to receive and returns its endpoint.
 	PrepareMigration(ctx context.Context, in *PrepareMigrationRequest, opts ...grpc.CallOption) (*PrepareMigrationResponse, error)
@@ -294,7 +294,7 @@ type MachineRuntimeServer interface {
 	// device asynchronously (a hot-unplug completes when the guest ejects
 	// it): until it has, DetachInterface may answer UNAVAILABLE, and the
 	// interface must stay in GetMachine. The caller retries, and must not
-	// release what backs the device (e.g. its NetworkNode attachment) before
+	// release what backs the device (e.g. its NetworkPlugin attachment) before
 	// an OK (ERI spec §7).
 	DetachInterface(context.Context, *DetachInterfaceRequest) (*DetachInterfaceResponse, error)
 	// AttachVolume hot-plugs a volume. A host that cannot fit the device now
@@ -306,7 +306,7 @@ type MachineRuntimeServer interface {
 	// asynchronously (a hot-unplug completes when the guest ejects it):
 	// until it has, DetachVolume may answer UNAVAILABLE, and the volume must
 	// stay in GetMachine. The caller retries, and must not unstage the
-	// volume (VolumeNode) before an OK (ERI spec §7).
+	// volume (VolumePlugin) before an OK (ERI spec §7).
 	DetachVolume(context.Context, *DetachVolumeRequest) (*DetachVolumeResponse, error)
 	// PrepareMigration readies a MIGRATION_TARGET machine to receive and returns its endpoint.
 	PrepareMigration(context.Context, *PrepareMigrationRequest) (*PrepareMigrationResponse, error)

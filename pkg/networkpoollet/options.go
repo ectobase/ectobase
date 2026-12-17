@@ -48,7 +48,7 @@ type Hooks interface {
 	Constrain(ctx context.Context, grant *runtimev1alpha1.NetworkAttachment) (allowedTopology []metav1.LabelSelector, liveMigration bool, err error)
 	// Prepare allocates what the grant needs once it is placed (its poolRef
 	// is set), and returns its opaque status.context, which the poollet
-	// hands to NetworkNode.Attach and the library to NetworkRuntime.Commit.
+	// hands to NetworkPlugin.Attach and the library to NetworkRuntime.Commit.
 	// It must be idempotent per grant UID: a pass that could not record its
 	// answer calls it again.
 	Prepare(ctx context.Context, grant *runtimev1alpha1.NetworkAttachment) ([]byte, error)

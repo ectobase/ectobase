@@ -13,11 +13,11 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
-	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/redact"
 )
 
-// volumeGrantIDs returns a volume grant copy's ERI ids for the VolumeNode:
+// volumeGrantIDs returns a volume grant copy's ERI ids for the VolumePlugin:
 // the attachment_id is its central original's UID (label central-uid), the
 // volume_id the Volume's UID (label storage.ectobase.dev/volume-uid, which
 // the broker copies from the central grant), and the epoch the volume epoch
@@ -38,11 +38,11 @@ func volumeGrantIDs(va *runtimev1alpha1.VolumeAttachment) (attachment, volume st
 }
 
 // StageRequest stages the volume the grant copy va grants inst, on the
-// host's VolumeNode: at the volume epoch, in the instance's mode (see
+// host's VolumePlugin: at the volume epoch, in the instance's mode (see
 // InstanceGrantMode), with the connection va's context encodes. The
 // volumepoollet publishes read-write, so the volume is staged read-write,
 // and without an at-rest key: encryption is out of scope.
-func StageRequest(inst *runtimev1alpha1.MachineInstance, va *runtimev1alpha1.VolumeAttachment) (*volumenodev1alpha1.StageRequest, error) {
+func StageRequest(inst *runtimev1alpha1.MachineInstance, va *runtimev1alpha1.VolumeAttachment) (*volumepluginv1alpha1.StageRequest, error) {
 	attachment, volume, epoch, err := volumeGrantIDs(va)
 	if err != nil {
 		return nil, err
@@ -51,7 +51,7 @@ func StageRequest(inst *runtimev1alpha1.MachineInstance, va *runtimev1alpha1.Vol
 	if err != nil {
 		return nil, err
 	}
-	return &volumenodev1alpha1.StageRequest{
+	return &volumepluginv1alpha1.StageRequest{
 		AttachmentId: attachment,
 		VolumeId:     volume,
 		Epoch:        epoch,
@@ -62,27 +62,27 @@ func StageRequest(inst *runtimev1alpha1.MachineInstance, va *runtimev1alpha1.Vol
 
 // UnstageRequest releases what StageRequest staged: the same ids and epoch.
 // It needs no connection, so a copy whose context is gone is still released.
-func UnstageRequest(va *runtimev1alpha1.VolumeAttachment) (*volumenodev1alpha1.UnstageRequest, error) {
+func UnstageRequest(va *runtimev1alpha1.VolumeAttachment) (*volumepluginv1alpha1.UnstageRequest, error) {
 	attachment, volume, epoch, err := volumeGrantIDs(va)
 	if err != nil {
 		return nil, err
 	}
-	return &volumenodev1alpha1.UnstageRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch}, nil
+	return &volumepluginv1alpha1.UnstageRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch}, nil
 }
 
 // PromoteVolumeRequest switches the staging of va, made as a live
 // migration's target, to active: the same ids and epoch as its Stage.
-func PromoteVolumeRequest(va *runtimev1alpha1.VolumeAttachment) (*volumenodev1alpha1.PromoteRequest, error) {
+func PromoteVolumeRequest(va *runtimev1alpha1.VolumeAttachment) (*volumepluginv1alpha1.PromoteRequest, error) {
 	attachment, volume, epoch, err := volumeGrantIDs(va)
 	if err != nil {
 		return nil, err
 	}
-	return &volumenodev1alpha1.PromoteRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch}, nil
+	return &volumepluginv1alpha1.PromoteRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch}, nil
 }
 
 // StagedVolumes returns vols with the device of every volume staged holds,
 // by name, replaced by its staged device: the machine reaches a staged
-// volume through what the VolumeNode made of it (for provider-ceph, a
+// volume through what the VolumePlugin made of it (for provider-ceph, a
 // vhost-user-blk socket), not natively. Everything else, the boot order
 // included, is kept. vols is not changed.
 func StagedVolumes(vols []*machinev1alpha1.Volume, staged map[string]*corev1alpha1.VolumeDevice) []*machinev1alpha1.Volume {

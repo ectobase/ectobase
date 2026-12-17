@@ -15,15 +15,15 @@ import (
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
-	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 )
 
-// restarts counts the fixture's restarts of the fake NetworkNode.
+// restarts counts the fixture's restarts of the fake NetworkPlugin.
 var restarts int
 
-func TestNetworkNodeConformance(t *testing.T) {
-	f := fake.NewNetworkNode()
-	conformance.NetworkNode(t, conformance.NetworkNodeFixture{
+func TestNetworkPluginConformance(t *testing.T) {
+	f := fake.NewNetworkPlugin()
+	conformance.NetworkPlugin(t, conformance.NetworkPluginFixture{
 		// The fake keeps its attachments across a "restart" as a provider
 		// persists them: a restart changes nothing it reports.
 		Restart:               func(*testing.T) { restarts++ },
@@ -42,9 +42,9 @@ func fakeNetworkContext(_ *testing.T, s *corev1alpha1.NetworkSubject) []byte {
 	return []byte("fake-context/" + s.GetMachineId() + "/" + s.GetInterface())
 }
 
-func TestNetworkNodeFakeDevice(t *testing.T) {
-	c := networknodev1alpha1.NewNetworkNodeClient(fake.Serve(t, fake.NewNetworkNode().Register))
-	req := &networknodev1alpha1.AttachRequest{
+func TestNetworkPluginFakeDevice(t *testing.T) {
+	c := networkpluginv1alpha1.NewNetworkPluginClient(fake.Serve(t, fake.NewNetworkPlugin().Register))
+	req := &networkpluginv1alpha1.AttachRequest{
 		AttachmentId: "0123456789abcdef",
 		Subject:      &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"},
 		Epoch:        1,
@@ -94,17 +94,17 @@ func TestNetworkNodeFakeDevice(t *testing.T) {
 	}
 }
 
-// TestNetworkNodeReportsAStableNode: every Attach of one fake reports its
+// TestNetworkPluginReportsAStableNode: every Attach of one fake reports its
 // node, the same for every attachment; two fakes report different nodes.
-func TestNetworkNodeReportsAStableNode(t *testing.T) {
-	a, b := fake.NewNetworkNode(), fake.NewNetworkNode()
+func TestNetworkPluginReportsAStableNode(t *testing.T) {
+	a, b := fake.NewNetworkPlugin(), fake.NewNetworkPlugin()
 	if a.Node == "" || a.Node == b.Node {
 		t.Fatalf("nodes %q and %q: want non-empty and distinct", a.Node, b.Node)
 	}
-	c := networknodev1alpha1.NewNetworkNodeClient(fake.Serve(t, a.Register))
+	c := networkpluginv1alpha1.NewNetworkPluginClient(fake.Serve(t, a.Register))
 	var nodes []string
 	for _, id := range []string{"att-1", "att-1", "att-2"} {
-		resp, err := c.Attach(t.Context(), &networknodev1alpha1.AttachRequest{
+		resp, err := c.Attach(t.Context(), &networkpluginv1alpha1.AttachRequest{
 			AttachmentId: id, Subject: &corev1alpha1.NetworkSubject{MachineId: "m-" + id, Interface: "eth0"}, Epoch: 1,
 			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
 		})
@@ -120,15 +120,15 @@ func TestNetworkNodeReportsAStableNode(t *testing.T) {
 	}
 }
 
-// TestNetworkNodeRebind: the Rebind knob makes the fake report another node
+// TestNetworkPluginRebind: the Rebind knob makes the fake report another node
 // for one attachment, as a misbehaving host would (ERI §7.6 forbids it);
 // other attachments keep the host's node.
-func TestNetworkNodeRebind(t *testing.T) {
-	f := fake.NewNetworkNode()
-	c := networknodev1alpha1.NewNetworkNodeClient(fake.Serve(t, f.Register))
-	attach := func(id string) *networknodev1alpha1.AttachResponse {
+func TestNetworkPluginRebind(t *testing.T) {
+	f := fake.NewNetworkPlugin()
+	c := networkpluginv1alpha1.NewNetworkPluginClient(fake.Serve(t, f.Register))
+	attach := func(id string) *networkpluginv1alpha1.AttachResponse {
 		t.Helper()
-		resp, err := c.Attach(t.Context(), &networknodev1alpha1.AttachRequest{
+		resp, err := c.Attach(t.Context(), &networkpluginv1alpha1.AttachRequest{
 			AttachmentId: id, Subject: &corev1alpha1.NetworkSubject{MachineId: "m-" + id, Interface: "eth0"}, Epoch: 1,
 			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
 		})

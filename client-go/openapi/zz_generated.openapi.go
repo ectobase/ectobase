@@ -2836,7 +2836,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkBinding(ref common.ReferenceCal
 				Properties: map[string]spec.Schema{
 					"node": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Node is the host's fabric identity, NetworkNode.Attach's node.",
+							Description: "Node is the host's fabric identity, NetworkPlugin.Attach's node.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -2844,7 +2844,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkBinding(ref common.ReferenceCal
 					},
 					"mac": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Mac is the interface's MAC address, NetworkNode.Attach's mac.",
+							Description: "Mac is the interface's MAC address, NetworkPlugin.Attach's mac.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",

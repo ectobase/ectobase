@@ -24,7 +24,7 @@
 // devices the host accepts. Eventually and PollInterval bound the eventual
 // state assertions, and MigrationTimeout bounds a migration.
 //
-// [NetworkNodeFixture]: Dial and NewContext (required) reach the server and
+// [NetworkPluginFixture]: Dial and NewContext (required) reach the server and
 // build a valid opaque grant context for a subject. NewContext gets only the
 // subject: no attachment id or epoch, so the context must be valid for any
 // attachment of that subject at any epoch. AcceptedDeviceKinds narrows the
@@ -32,13 +32,13 @@
 // provider can't plumb.
 //
 // [NetworkRuntimeFixture]: Dial and NewContext (required), as for
-// NetworkNode (NewContext again gets no attachment id or epoch). SourceNode
+// NetworkPlugin (NewContext again gets no attachment id or epoch). SourceNode
 // and TargetNode are two hosts' node identities (e.g. VTEP addresses) for
 // Commit.
 //
-// [VolumeNodeFixture]: Dial and NewConnection (required) reach the server and
+// [VolumePluginFixture]: Dial and NewConnection (required) reach the server and
 // build a connection to a volume the host can stage. The suite chooses the
-// volume and attachment ids, and VolumeNode has no create verb, so
+// volume and attachment ids, and VolumePlugin has no create verb, so
 // NewConnection must lazily create whatever backing storage those ids need
 // (e.g. publish a fresh volume through the provider's VolumeRuntime), and
 // clean that up itself (e.g. with t.Cleanup). The connection's credential

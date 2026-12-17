@@ -98,8 +98,8 @@ var _ = Describe("host registration", func() {
 		}).WithTimeout(3 * time.Second).Should(BeTrue())
 	})
 
-	It("checks its VolumeNode with its other endpoints, and keeps its Host Ready=False while it fails its contract check", func() {
-		h := newFakeHost(withVolumeNode, func(h *fakeHost) { h.volumeNode.Services = nil })
+	It("checks its VolumePlugin with its other endpoints, and keeps its Host Ready=False while it fails its contract check", func() {
+		h := newFakeHost(withVolumePlugin, func(h *fakeHost) { h.volumePlugin.Services = nil })
 		h.start()
 
 		Eventually(func(g Gomega) {
@@ -109,15 +109,15 @@ var _ = Describe("host registration", func() {
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonEndpointsUnavailable))
-			g.Expect(c.Message).To(ContainSubstring("VolumeNode"))
+			g.Expect(c.Message).To(ContainSubstring("VolumePlugin"))
 		}).Should(Succeed())
 		Consistently(func() bool {
 			return apierrors.IsNotFound(pool.Get(ctx, leaseKey(h.name), &coordinationv1.Lease{}))
 		}).WithTimeout(3 * time.Second).Should(BeTrue())
 	})
 
-	It("registers its Host Ready with a VolumeNode that passes its check", func() {
-		h := newFakeHost(withVolumeNode)
+	It("registers its Host Ready with a VolumePlugin that passes its check", func() {
+		h := newFakeHost(withVolumePlugin)
 		h.start()
 		Eventually(func(g Gomega) {
 			host := &runtimev1alpha1.Host{}

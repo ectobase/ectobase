@@ -3,12 +3,12 @@
 
 syntax = "proto3";
 
-package ectobase.eri.networknode.v1alpha1;
+package ectobase.eri.networkplugin.v1alpha1;
 
 import "ectobase/eri/core/v1alpha1/core.proto";
 
-// NetworkNode plumbs a network grant into a host device. Node tier: it never fences.
-service NetworkNode {
+// NetworkPlugin plumbs a network grant into a host device. Node tier: it never fences.
+service NetworkPlugin {
   // Attach plumbs a device of one of the accepted kinds. If it can plumb
   // none of them, it fails with reason UNSUPPORTED (FailedPrecondition).
   rpc Attach(AttachRequest) returns (AttachResponse);

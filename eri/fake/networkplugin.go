@@ -20,18 +20,18 @@ import (
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
-	networknodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networknode/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	"github.com/ectobase/ectobase/eri/subject"
 )
 
-// NetworkNode is a fake NetworkNode. Its subject is machine_id/interface and
+// NetworkPlugin is a fake NetworkPlugin. Its subject is machine_id/interface and
 // its holders are attachment ids. It always plumbs a tap device.
-type NetworkNode struct {
-	networknodev1alpha1.UnimplementedNetworkNodeServer
+type NetworkPlugin struct {
+	networkpluginv1alpha1.UnimplementedNetworkPluginServer
 	Identity
 
 	// Node is the fake host's fabric identity, which every Attach reports
-	// (AttachResponse.node). NewNetworkNode gives each fake its own,
+	// (AttachResponse.node). NewNetworkPlugin gives each fake its own,
 	// fake-node-<n>; set it before the fake serves to choose another.
 	Node string
 
@@ -42,32 +42,32 @@ type NetworkNode struct {
 }
 
 type networkAttachment struct {
-	req  *networknodev1alpha1.AttachRequest
-	resp *networknodev1alpha1.AttachResponse
+	req  *networkpluginv1alpha1.AttachRequest
+	resp *networkpluginv1alpha1.AttachResponse
 }
 
-// nodeSeq numbers the fake NetworkNodes, so each reports a node of its own.
+// nodeSeq numbers the fake NetworkPlugins, so each reports a node of its own.
 var nodeSeq atomic.Int64
 
-// NewNetworkNode returns an empty fake NetworkNode, with a node of its own.
-func NewNetworkNode() *NetworkNode {
-	return &NetworkNode{
+// NewNetworkPlugin returns an empty fake NetworkPlugin, with a node of its own.
+func NewNetworkPlugin() *NetworkPlugin {
+	return &NetworkPlugin{
 		Node:        fmt.Sprintf("fake-node-%d", nodeSeq.Add(1)),
 		tracker:     subject.NewTracker(subject.NodeTier),
 		attachments: map[string]*networkAttachment{},
 		released:    map[string]released{},
 		Identity: Identity{
 			Provider:     provider,
-			Services:     []string{networknodev1alpha1.NetworkNode_ServiceDesc.ServiceName},
+			Services:     []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName},
 			Capabilities: map[string]string{"eri.ectobase.dev/device-kinds": corev1alpha1.DeviceKind_DEVICE_KIND_TAP.String()},
 		},
 	}
 }
 
 // Register installs the fake and its Identity on s.
-func (f *NetworkNode) Register(s *grpc.Server) {
+func (f *NetworkPlugin) Register(s *grpc.Server) {
 	identityv1alpha1.RegisterIdentityServer(s, &f.Identity)
-	networknodev1alpha1.RegisterNetworkNodeServer(s, f)
+	networkpluginv1alpha1.RegisterNetworkPluginServer(s, f)
 }
 
 // networkSubject is the tracker key of a NetworkSubject.
@@ -84,7 +84,7 @@ func fakeMAC(id string) string {
 	return fmt.Sprintf("02:%02x:%02x:%02x:%02x:%02x", h[0], h[1], h[2], h[3], h[4])
 }
 
-func (f *NetworkNode) Attach(_ context.Context, req *networknodev1alpha1.AttachRequest) (*networknodev1alpha1.AttachResponse, error) {
+func (f *NetworkPlugin) Attach(_ context.Context, req *networkpluginv1alpha1.AttachRequest) (*networkpluginv1alpha1.AttachResponse, error) {
 	if req.GetAttachmentId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Attach needs an attachment_id")
 	}
@@ -124,7 +124,7 @@ func (f *NetworkNode) Attach(_ context.Context, req *networknodev1alpha1.AttachR
 	if mac == "" {
 		mac = fakeMAC(req.GetAttachmentId())
 	}
-	resp := &networknodev1alpha1.AttachResponse{
+	resp := &networkpluginv1alpha1.AttachResponse{
 		Device: &corev1alpha1.NetworkDevice{Kind: &corev1alpha1.NetworkDevice_Tap{Tap: &corev1alpha1.TapDevice{Name: "tap-" + name}}},
 		Mac:    mac,
 		Mtu:    1500,
@@ -135,7 +135,7 @@ func (f *NetworkNode) Attach(_ context.Context, req *networknodev1alpha1.AttachR
 }
 
 // live returns the subject key and epoch attachment id holds.
-func (f *NetworkNode) live(id string) (string, int64, bool) {
+func (f *NetworkPlugin) live(id string) (string, int64, bool) {
 	a, ok := f.attachments[id]
 	if !ok {
 		return "", 0, false
@@ -144,7 +144,7 @@ func (f *NetworkNode) live(id string) (string, int64, bool) {
 	return subj, a.req.GetEpoch(), true
 }
 
-func (f *NetworkNode) Promote(_ context.Context, req *networknodev1alpha1.PromoteRequest) (*networknodev1alpha1.PromoteResponse, error) {
+func (f *NetworkPlugin) Promote(_ context.Context, req *networkpluginv1alpha1.PromoteRequest) (*networkpluginv1alpha1.PromoteResponse, error) {
 	want, err := networkSubject(req.GetSubject())
 	if err != nil {
 		return nil, err
@@ -161,11 +161,11 @@ func (f *NetworkNode) Promote(_ context.Context, req *networknodev1alpha1.Promot
 	if err := f.tracker.Promote(subj, epoch); err != nil {
 		return nil, err
 	}
-	return &networknodev1alpha1.PromoteResponse{}, nil
+	return &networkpluginv1alpha1.PromoteResponse{}, nil
 }
 
 // Detach removes an attachment. Like every cleanup verb it never fails.
-func (f *NetworkNode) Detach(_ context.Context, req *networknodev1alpha1.DetachRequest) (*networknodev1alpha1.DetachResponse, error) {
+func (f *NetworkPlugin) Detach(_ context.Context, req *networkpluginv1alpha1.DetachRequest) (*networkpluginv1alpha1.DetachResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if subj, epoch, ok := f.live(req.GetAttachmentId()); ok {
@@ -175,12 +175,12 @@ func (f *NetworkNode) Detach(_ context.Context, req *networknodev1alpha1.DetachR
 	} else if subj, err := networkSubject(req.GetSubject()); err == nil {
 		f.tracker.Release(subj, req.GetAttachmentId())
 	}
-	return &networknodev1alpha1.DetachResponse{}, nil
+	return &networkpluginv1alpha1.DetachResponse{}, nil
 }
 
 // AttachmentIDs returns the ids of the attachments the fake holds, sorted.
 // Tests use it to check that a host ends empty.
-func (f *NetworkNode) AttachmentIDs() []string {
+func (f *NetworkPlugin) AttachmentIDs() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Sorted(maps.Keys(f.attachments))
@@ -191,7 +191,7 @@ func (f *NetworkNode) AttachmentIDs() []string {
 // VTEP address that changed across a reboot). ERI §7.6 forbids it: core's
 // poollet answers it by asking central to recover the Machine. It reports
 // whether the fake holds the attachment.
-func (f *NetworkNode) Rebind(id, node string) bool {
+func (f *NetworkPlugin) Rebind(id, node string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	a, ok := f.attachments[id]

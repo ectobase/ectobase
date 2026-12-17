@@ -146,12 +146,12 @@ poollet:
     memory: ""
     metrics-bind-address: "0"
     migration-poll-interval: 500ms
-    network-node-endpoint: ""
+    network-plugin-endpoint: ""
     pool: ""
     resync-interval: 10s
     storage-address: []
     terminated-grace: 30s
-    volume-node-endpoint: ""
+    volume-plugin-endpoint: ""
   extraArgs: []
   resources:
     requests: {cpu: 50m, memory: 64Mi}

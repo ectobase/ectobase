@@ -12,17 +12,17 @@ import (
 
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
-	volumenodev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumenode/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 )
 
-// VolumeNodeFixture is how the VolumeNode suite reaches a provider.
-type VolumeNodeFixture struct {
-	// Dial connects to the VolumeNode server on one host. Required.
+// VolumePluginFixture is how the VolumePlugin suite reaches a provider.
+type VolumePluginFixture struct {
+	// Dial connects to the VolumePlugin server on one host. Required.
 	Dial Dialer
 	// NewConnection returns a connection the host can stage for attachment
 	// attachmentID of volume volumeID, as VolumeRuntime.Publish would return
 	// it. It is called once per attachment. The suite chooses both ids and
-	// VolumeNode has no create verb, so NewConnection must lazily create
+	// VolumePlugin has no create verb, so NewConnection must lazily create
 	// whatever backing storage the volume needs (and clean it up, e.g. with
 	// t.Cleanup). Its credential must be secret material, not a value the
 	// provider names anyway (such as the attachment or volume id): the
@@ -32,18 +32,18 @@ type VolumeNodeFixture struct {
 	CallTimeout time.Duration
 }
 
-// VolumeNode checks a VolumeNode endpoint against ERI spec §3, as revised by
+// VolumePlugin checks a VolumePlugin endpoint against ERI spec §3, as revised by
 // §7. It is node tier: Stage acquires, Unstage cleans up, and there are no
 // fence verbs.
-func VolumeNode(t *testing.T, f VolumeNodeFixture) {
-	required(t, "VolumeNodeFixture", "Dial", f.Dial == nil)
-	required(t, "VolumeNodeFixture", "NewConnection", f.NewConnection == nil)
+func VolumePlugin(t *testing.T, f VolumePluginFixture) {
+	required(t, "VolumePluginFixture", "Dial", f.Dial == nil)
+	required(t, "VolumePluginFixture", "NewConnection", f.NewConnection == nil)
 	tm := newTiming(f.CallTimeout, 0, 0, 0)
-	sd := volumenodev1alpha1.File_ectobase_eri_volumenode_v1alpha1_volumenode_proto.Services().ByName("VolumeNode")
+	sd := volumepluginv1alpha1.File_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto.Services().ByName("VolumePlugin")
 	identityRows(t, f.Dial, tm, string(sd.FullName()))
 
-	client := func(t *testing.T) volumenodev1alpha1.VolumeNodeClient {
-		return volumenodev1alpha1.NewVolumeNodeClient(connect(t, f.Dial, tm.call))
+	client := func(t *testing.T) volumepluginv1alpha1.VolumePluginClient {
+		return volumepluginv1alpha1.NewVolumePluginClient(connect(t, f.Dial, tm.call))
 	}
 	// volume is a subject with one connection per attachment, made on first use.
 	type volume struct {
@@ -53,19 +53,19 @@ func VolumeNode(t *testing.T, f VolumeNodeFixture) {
 	newVolume := func(*testing.T) *volume {
 		return &volume{id: unique("vol"), conns: map[string]*corev1alpha1.VolumeConnection{}}
 	}
-	stageReq := func(t *testing.T, v *volume, id string, epoch int64, mode corev1alpha1.GrantMode) *volumenodev1alpha1.StageRequest {
+	stageReq := func(t *testing.T, v *volume, id string, epoch int64, mode corev1alpha1.GrantMode) *volumepluginv1alpha1.StageRequest {
 		conn, ok := v.conns[id]
 		if !ok {
 			conn = f.NewConnection(t, v.id, id)
 			v.conns[id] = conn
 		}
-		return &volumenodev1alpha1.StageRequest{AttachmentId: id, VolumeId: v.id, Epoch: epoch, Mode: mode, Connection: conn}
+		return &volumepluginv1alpha1.StageRequest{AttachmentId: id, VolumeId: v.id, Epoch: epoch, Mode: mode, Connection: conn}
 	}
-	stage := func(t *testing.T, req *volumenodev1alpha1.StageRequest) (*volumenodev1alpha1.StageResponse, error) {
+	stage := func(t *testing.T, req *volumepluginv1alpha1.StageRequest) (*volumepluginv1alpha1.StageResponse, error) {
 		t.Helper()
 		c := client(t)
 		cleanup(t, tm, func(ctx context.Context) error {
-			_, err := c.Unstage(ctx, &volumenodev1alpha1.UnstageRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch()})
+			_, err := c.Unstage(ctx, &volumepluginv1alpha1.UnstageRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch()})
 			return err
 		})
 		resp, err := c.Stage(t.Context(), req)
@@ -128,11 +128,11 @@ func VolumeNode(t *testing.T, f VolumeNodeFixture) {
 			return err
 		},
 		release: func(t *testing.T, v *volume, id string, epoch int64) error {
-			_, err := client(t).Unstage(t.Context(), &volumenodev1alpha1.UnstageRequest{AttachmentId: id, VolumeId: v.id, Epoch: epoch})
+			_, err := client(t).Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: id, VolumeId: v.id, Epoch: epoch})
 			return err
 		},
 		promote: func(t *testing.T, v *volume, id string, epoch int64) error {
-			_, err := client(t).Promote(t.Context(), &volumenodev1alpha1.PromoteRequest{AttachmentId: id, VolumeId: v.id, Epoch: epoch})
+			_, err := client(t).Promote(t.Context(), &volumepluginv1alpha1.PromoteRequest{AttachmentId: id, VolumeId: v.id, Epoch: epoch})
 			return err
 		},
 	})

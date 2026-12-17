@@ -227,7 +227,7 @@ func TestCreateVolumeRequestKeepsTheCreationSizeWhileProvisioning(t *testing.T) 
 	}
 }
 
-// TestStageUsesThePublishedAttachmentID pins the VolumeNode contract that a
+// TestStageUsesThePublishedAttachmentID pins the VolumePlugin contract that a
 // Stage's attachment_id is the one its connection was published for: the
 // volumepoollet publishes under the central grant's UID, and the poollet
 // stages its copy under the central-uid label the broker copies it.

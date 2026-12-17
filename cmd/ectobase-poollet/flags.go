@@ -24,8 +24,8 @@ import (
 type config struct {
 	kubeconfig     string
 	machineRuntime string
-	networkNode    string
-	volumeNode     string
+	networkPlugin  string
+	volumePlugin   string
 	options        poollet.Options
 	zap            zap.Options
 }
@@ -52,8 +52,8 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.StringVar(&memory, "memory", "", "Memory the host offers to instances, e.g. 128Gi (required).")
 	fs.StringVar(&hostLabels, "host-labels", "", "Topology labels of the Host, as k=v,k2=v2.")
 	fs.StringVar(&c.machineRuntime, "machine-runtime-endpoint", "unix:///run/ectobase/machine-runtime.sock", "MachineRuntime ERI endpoint: unix:///abs/path or tcp://host:port.")
-	fs.StringVar(&c.networkNode, "network-node-endpoint", "", "NetworkNode ERI endpoint; required for instances with interfaces.")
-	fs.StringVar(&c.volumeNode, "volume-node-endpoint", "", "VolumeNode ERI endpoint; when set, every volume is staged on it before its machine is created, and the machine gets the staged device.")
+	fs.StringVar(&c.networkPlugin, "network-plugin-endpoint", "", "NetworkPlugin ERI endpoint; required for instances with interfaces.")
+	fs.StringVar(&c.volumePlugin, "volume-plugin-endpoint", "", "VolumePlugin ERI endpoint; when set, every volume is staged on it before its machine is created, and the machine gets the staged device.")
 	fs.DurationVar(&c.options.ResyncInterval, "resync-interval", poollet.DefaultResyncInterval, "How often a bound instance's machine is observed.")
 	fs.DurationVar(&c.options.MigrationPollInterval, "migration-poll-interval", poollet.DefaultMigrationPollInterval, "How often a source's machine is observed while its live migration runs, instead of every resync; the switch-over waits for it. Capped at --resync-interval.")
 	fs.DurationVar(&c.options.LeaseDuration, "lease-duration", poollet.DefaultLeaseDuration, "Duration of the Host's Lease; it is renewed every quarter of it.")

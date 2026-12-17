@@ -67,7 +67,7 @@ func TestAStageErrorEchoingTheCredentialIsRedacted(t *testing.T) {
 	for name, echo := range echoes {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", withCredential, withVolumeUID))
-			h.withVolumeNode(t)
+			h.withVolumePlugin(t)
 			h.calls.failWith(stageMethod, eristatus.Conflict("cannot connect with key %s", echo))
 			h.reconcileOK(t)
 			if reason, message := h.readyReason(), h.readyMessage(); reason != runtimev1alpha1.ReasonConflict || strings.Contains(message, echo) || !strings.Contains(message, "***") {
@@ -88,7 +88,7 @@ func TestACreateMachineErrorEchoingTheCredentialIsRedacted(t *testing.T) {
 
 func TestATransientErrorEchoingTheCredentialIsRedacted(t *testing.T) {
 	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", withCredential, withVolumeUID))
-	h.withVolumeNode(t)
+	h.withVolumePlugin(t)
 	h.calls.failWith(stageMethod, status.Error(codes.Unavailable, "cannot connect with key "+testCredential))
 	_, err := h.reconcile(t)
 	if status.Code(err) != codes.Unavailable || strings.Contains(err.Error(), testCredential) || !strings.Contains(err.Error(), "***") {
