@@ -29,7 +29,7 @@ func (noHooks) Release(context.Context, *runtimev1alpha1.NetworkAttachment) erro
 
 func TestOptionsComplete(t *testing.T) {
 	valid := func() Options {
-		return Options{Class: "evpn", Hooks: noHooks{}, Config: &rest.Config{}, NetworkRuntime: fake.Serve(t, fake.NewNetworkRuntime().Register)}
+		return Options{Plugin: "evpn", Hooks: noHooks{}, Config: &rest.Config{}, NetworkRuntime: fake.Serve(t, fake.NewNetworkRuntime().Register)}
 	}
 	o := valid()
 	if err := o.complete(); err != nil {
@@ -48,11 +48,11 @@ func TestOptionsComplete(t *testing.T) {
 		mutate func(*Options)
 		want   string
 	}{
-		"no class":          {func(o *Options) { o.Class = "" }, "Class"},
+		"no plugin":         {func(o *Options) { o.Plugin = "" }, "Plugin"},
 		"no hooks":          {func(o *Options) { o.Hooks = nil }, "Hooks"},
 		"no config":         {func(o *Options) { o.Config = nil }, "Config"},
 		"no runtime":        {func(o *Options) { o.NetworkRuntime = nil }, "NetworkRuntime"},
-		"class not a label": {func(o *Options) { o.Class = "not a label" }, "Class"},
+		"plugin not a name": {func(o *Options) { o.Plugin = "Evpn_Plugin" }, "Plugin"},
 		"negative timeout":  {func(o *Options) { o.CallTimeout = -time.Second }, "CallTimeout"},
 	} {
 		o := valid()

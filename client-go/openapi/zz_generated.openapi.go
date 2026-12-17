@@ -59,7 +59,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.FenceEnforcerStatus{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_FenceEnforcerStatus(ref),
 		runtimev1alpha1.FenceList{}.OpenAPIModelName():                     schema_ectobase_api_runtime_v1alpha1_FenceList(ref),
 		runtimev1alpha1.FenceNetwork{}.OpenAPIModelName():                  schema_ectobase_api_runtime_v1alpha1_FenceNetwork(ref),
-		runtimev1alpha1.FenceNetworkClass{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_FenceNetworkClass(ref),
+		runtimev1alpha1.FenceNetworkPlugin{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_FenceNetworkPlugin(ref),
 		runtimev1alpha1.FenceSpec{}.OpenAPIModelName():                     schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref),
 		runtimev1alpha1.FenceStatus{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_FenceStatus(ref),
 		runtimev1alpha1.FenceVolume{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_FenceVolume(ref),
@@ -1881,22 +1881,22 @@ func schema_ectobase_api_runtime_v1alpha1_FenceNetwork(ref common.ReferenceCallb
 							},
 						},
 					},
-					"classes": {
+					"plugins": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
 								"x-kubernetes-list-map-keys": []interface{}{
-									"class",
+									"plugin",
 								},
 								"x-kubernetes-list-type": "map",
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Classes says, per network provider class (an enforcer of the Fence), which of Interfaces its enforcer fences: each interface belongs to every class with a grant on it, at least one. Unset (a Fence from before it), every network enforcer fences every interface.",
+							Description: "Plugins says, per network plugin (an enforcer of the Fence: a network provider's enforcer is its plugin name), which of Interfaces its networkpoollet fences: each interface belongs to every plugin with a grant on it, at least one. Unset, every network enforcer fences every interface.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(runtimev1alpha1.FenceNetworkClass{}.OpenAPIModelName()),
+										Ref: ref(runtimev1alpha1.FenceNetworkPlugin{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1907,18 +1907,18 @@ func schema_ectobase_api_runtime_v1alpha1_FenceNetwork(ref common.ReferenceCallb
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.FenceNetworkClass{}.OpenAPIModelName()},
+			runtimev1alpha1.FenceNetworkPlugin{}.OpenAPIModelName()},
 	}
 }
 
-func schema_ectobase_api_runtime_v1alpha1_FenceNetworkClass(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_ectobase_api_runtime_v1alpha1_FenceNetworkPlugin(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "FenceNetworkClass is the interfaces of a Fence that one network provider class fences.",
+				Description: "FenceNetworkPlugin is the interfaces of a Fence one network plugin's networkpoollet fences.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"class": {
+					"plugin": {
 						SchemaProps: spec.SchemaProps{
 							Default: "",
 							Type:    []string{"string"},
@@ -1944,7 +1944,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceNetworkClass(ref common.Reference
 						},
 					},
 				},
-				Required: []string{"class", "interfaces"},
+				Required: []string{"plugin", "interfaces"},
 			},
 		},
 	}

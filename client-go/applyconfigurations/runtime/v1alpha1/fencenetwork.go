@@ -18,11 +18,12 @@ type FenceNetworkApplyConfiguration struct {
 	MachineUID *types.UID `json:"machineUID,omitempty"`
 	UpToEpoch  *int64     `json:"upToEpoch,omitempty"`
 	Interfaces []string   `json:"interfaces,omitempty"`
-	// Classes says, per network provider class (an enforcer of the Fence),
-	// which of Interfaces its enforcer fences: each interface belongs to
-	// every class with a grant on it, at least one. Unset (a Fence from
-	// before it), every network enforcer fences every interface.
-	Classes []FenceNetworkClassApplyConfiguration `json:"classes,omitempty"`
+	// Plugins says, per network plugin (an enforcer of the Fence: a network
+	// provider's enforcer is its plugin name), which of Interfaces its
+	// networkpoollet fences: each interface belongs to every plugin with a
+	// grant on it, at least one. Unset, every network enforcer fences every
+	// interface.
+	Plugins []FenceNetworkPluginApplyConfiguration `json:"plugins,omitempty"`
 }
 
 // FenceNetworkApplyConfiguration constructs a declarative configuration of the FenceNetwork type for use with
@@ -57,15 +58,15 @@ func (b *FenceNetworkApplyConfiguration) WithInterfaces(values ...string) *Fence
 	return b
 }
 
-// WithClasses adds the given value to the Classes field in the declarative configuration
+// WithPlugins adds the given value to the Plugins field in the declarative configuration
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, values provided by each call will be appended to the Classes field.
-func (b *FenceNetworkApplyConfiguration) WithClasses(values ...*FenceNetworkClassApplyConfiguration) *FenceNetworkApplyConfiguration {
+// If called multiple times, values provided by each call will be appended to the Plugins field.
+func (b *FenceNetworkApplyConfiguration) WithPlugins(values ...*FenceNetworkPluginApplyConfiguration) *FenceNetworkApplyConfiguration {
 	for i := range values {
 		if values[i] == nil {
-			panic("nil value passed to WithClasses")
+			panic("nil value passed to WithPlugins")
 		}
-		b.Classes = append(b.Classes, *values[i])
+		b.Plugins = append(b.Plugins, *values[i])
 	}
 	return b
 }

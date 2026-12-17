@@ -21,10 +21,12 @@ func testMachine() *computev1alpha1.Machine {
 	return &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web", UID: "m-uid"}}
 }
 
-func network(iface, provider, class string) runtimev1alpha1.NetworkAttachment {
+// network is a grant of iface pinning plugin, of class "class-<plugin>",
+// labelled with provider unless it is empty.
+func network(iface, provider, plugin string) runtimev1alpha1.NetworkAttachment {
 	na := runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Name: "web.e2." + iface, Labels: map[string]string{}},
-		Spec:       runtimev1alpha1.NetworkAttachmentSpec{ClassName: class, Interface: iface, Epoch: 2},
+		Spec:       runtimev1alpha1.NetworkAttachmentSpec{ClassName: "class-" + plugin, Plugin: plugin, Interface: iface, Epoch: 2},
 	}
 	if provider != "" {
 		na.Labels[runtimev1alpha1.LabelProvider] = provider
@@ -82,7 +84,7 @@ func TestFenceFor(t *testing.T) {
 		Epoch:      2,
 		Reason:     runtimev1alpha1.FenceReasonHostLost,
 		Network: &runtimev1alpha1.FenceNetwork{MachineUID: "m-uid", UpToEpoch: 2, Interfaces: []string{"eth0", "eth1", "eth2"},
-			Classes: []runtimev1alpha1.FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0", "eth1"}}, {Class: "sriov", Interfaces: []string{"eth0", "eth2"}}}},
+			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0", "eth1"}}, {Plugin: "sriov", Interfaces: []string{"eth0", "eth2"}}}},
 		Volumes: []runtimev1alpha1.FenceVolume{
 			{VolumeUID: "v-data", UpToEpoch: 3, Pool: "vpool-a"},
 			{VolumeUID: "v-root", UpToEpoch: 7, Pool: "vpool-b"},

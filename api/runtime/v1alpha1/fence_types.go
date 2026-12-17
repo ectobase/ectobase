@@ -94,20 +94,21 @@ type FenceNetwork struct {
 	// +optional
 	// +listType=set
 	Interfaces []string `json:"interfaces,omitempty"`
-	// Classes says, per network provider class (an enforcer of the Fence),
-	// which of Interfaces its enforcer fences: each interface belongs to
-	// every class with a grant on it, at least one. Unset (a Fence from
-	// before it), every network enforcer fences every interface.
+	// Plugins says, per network plugin (an enforcer of the Fence: a network
+	// provider's enforcer is its plugin name), which of Interfaces its
+	// networkpoollet fences: each interface belongs to every plugin with a
+	// grant on it, at least one. Unset, every network enforcer fences every
+	// interface.
 	// +optional
 	// +listType=map
-	// +listMapKey=class
-	Classes []FenceNetworkClass `json:"classes,omitempty"`
+	// +listMapKey=plugin
+	Plugins []FenceNetworkPlugin `json:"plugins,omitempty"`
 }
 
-// FenceNetworkClass is the interfaces of a Fence that one network
-// provider class fences.
-type FenceNetworkClass struct {
-	Class string `json:"class"`
+// FenceNetworkPlugin is the interfaces of a Fence one network plugin's
+// networkpoollet fences.
+type FenceNetworkPlugin struct {
+	Plugin string `json:"plugin"`
 	// +listType=set
 	Interfaces []string `json:"interfaces"`
 }

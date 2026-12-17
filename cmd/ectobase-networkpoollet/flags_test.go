@@ -17,7 +17,7 @@ import (
 
 func TestParseFlags(t *testing.T) {
 	c, err := parseFlags([]string{
-		"--class=evpn",
+		"--plugin=evpn.ectobase.dev",
 		"--network-runtime-endpoint=unix:///run/ectobase/evpn.sock",
 		"--call-timeout=5s",
 	})
@@ -25,8 +25,8 @@ func TestParseFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := c.options
-	if o.Class != "evpn" || c.networkRuntime != "unix:///run/ectobase/evpn.sock" {
-		t.Errorf("class %q endpoint %q", o.Class, c.networkRuntime)
+	if o.Plugin != "evpn.ectobase.dev" || c.networkRuntime != "unix:///run/ectobase/evpn.sock" {
+		t.Errorf("plugin %q endpoint %q", o.Plugin, c.networkRuntime)
 	}
 	if o.CallTimeout != 5*time.Second || o.ResyncInterval != networkpoollet.DefaultResyncInterval {
 		t.Errorf("call timeout %v, resync %v", o.CallTimeout, o.ResyncInterval)
@@ -35,7 +35,7 @@ func TestParseFlags(t *testing.T) {
 		t.Errorf("leader election disabled %v, namespace %q; want on by default", o.DisableLeaderElection, o.LeaderElectionNamespace)
 	}
 
-	c, err = parseFlags([]string{"--class=evpn", "--leader-elect=false"})
+	c, err = parseFlags([]string{"--plugin=evpn.ectobase.dev", "--leader-elect=false"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,8 +46,7 @@ func TestParseFlags(t *testing.T) {
 
 func TestParseFlagsRejects(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no class":     {},
-		"unknown flag": {"--class=evpn", "--bogus"},
+		"unknown flag": {"--plugin=evpn.ectobase.dev", "--bogus"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := parseFlags(args); err == nil || strings.TrimSpace(err.Error()) == "" {
@@ -55,12 +54,15 @@ func TestParseFlagsRejects(t *testing.T) {
 			}
 		})
 	}
+	if _, err := parseFlags(nil); err == nil || err.Error() != "--plugin is required" {
+		t.Fatalf("no plugin: %v, want --plugin is required", err)
+	}
 }
 
 // TestAnyPool: the binary's hooks allow every pool and a live migration,
-// prepare a context naming the class and the grant, and release nothing.
+// prepare a context naming the plugin and the grant, and release nothing.
 func TestAnyPool(t *testing.T) {
-	h := anyPool{class: "evpn"}
+	h := anyPool{plugin: "evpn"}
 	na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{UID: "na-uid"}}
 	topology, live, err := h.Constrain(context.Background(), na)
 	if err != nil || len(topology) != 0 || !live {

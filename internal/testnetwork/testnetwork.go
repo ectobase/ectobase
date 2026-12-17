@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package testnetwork runs a network provider for controller test suites: a
-// networkpoollet serving one provider class on a fake NetworkRuntime, with
+// networkpoollet serving one network plugin on a fake NetworkRuntime, with
 // test hooks and knobs. Call Start from a Ginkgo BeforeSuite.
 package testnetwork
 
@@ -32,8 +32,8 @@ import (
 
 // Network is the network provider Start runs.
 type Network struct {
-	// Class is the provider class the networkpoollet serves.
-	Class string
+	// Plugin is the network plugin the networkpoollet serves.
+	Plugin string
 	// Backend is the fake NetworkRuntime it drives.
 	Backend *fake.NetworkRuntime
 
@@ -49,18 +49,18 @@ type Network struct {
 }
 
 // Start runs, against central at cfg until the suite ends, a networkpoollet
-// serving class on a fake NetworkRuntime: no leader election, a 1s resync.
+// serving plugin on a fake NetworkRuntime: no leader election, a 1s resync.
 // Its hooks allow every grant on any pool, held from two hosts unless
 // DenyLiveMigration says otherwise, and prepare the context
-// "<class>/<grant UID>". c reads the Machines HoldFence names.
+// "<plugin>/<grant UID>". c reads the Machines HoldFence names.
 //
 // The networkpoollet's finalizer holds every placed NetworkAttachment until
 // it withdrew it, so a suite that deletes placed grants needs it running.
-func Start(c client.Client, cfg *rest.Config, class string) *Network {
-	n := &Network{Class: class, Backend: fake.NewNetworkRuntime(), c: c, hooks: &hooks{class: class}, held: map[client.ObjectKey]chan struct{}{}}
+func Start(c client.Client, cfg *rest.Config, plugin string) *Network {
+	n := &Network{Plugin: plugin, Backend: fake.NewNetworkRuntime(), c: c, hooks: &hooks{plugin: plugin}, held: map[client.ObjectKey]chan struct{}{}}
 	conn := &holdingConn{ClientConnInterface: fake.Serve(ginkgo.GinkgoT(), n.Backend.Register), n: n}
 	p, err := networkpoollet.New(networkpoollet.Options{
-		Class:                 class,
+		Plugin:                plugin,
 		Hooks:                 n.hooks,
 		Config:                cfg,
 		NetworkRuntime:        conn,
@@ -189,7 +189,7 @@ func (h *holdingConn) Invoke(ctx context.Context, method string, args, reply any
 
 // hooks are the test provider's: any pool, live migration unless denied.
 type hooks struct {
-	class  string
+	plugin string
 	mu     sync.Mutex
 	denied sets.Set[client.ObjectKey]
 }
@@ -210,7 +210,7 @@ func (h *hooks) Constrain(_ context.Context, na *runtimev1alpha1.NetworkAttachme
 }
 
 func (h *hooks) Prepare(_ context.Context, na *runtimev1alpha1.NetworkAttachment) ([]byte, error) {
-	return []byte(h.class + "/" + string(na.UID)), nil
+	return []byte(h.plugin + "/" + string(na.UID)), nil
 }
 
 func (h *hooks) Release(context.Context, *runtimev1alpha1.NetworkAttachment) error { return nil }

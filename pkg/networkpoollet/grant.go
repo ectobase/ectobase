@@ -29,14 +29,14 @@ import (
 	"github.com/ectobase/ectobase/pkg/poollet"
 )
 
-// grantReconciler drives the NetworkAttachments of one provider class
+// grantReconciler drives the NetworkAttachments of one network plugin
 // through their lifecycle (network-provider spec §4).
 type grantReconciler struct {
 	client.Client
 	// reader reads past the cache: dropping the finalizer re-reads a grant
 	// the patch found changed.
 	reader      client.Reader
-	class       string
+	plugin      string
 	resync      time.Duration
 	callTimeout time.Duration
 	eps         *endpoint
@@ -44,7 +44,7 @@ type grantReconciler struct {
 	network     networkruntimev1alpha1.NetworkRuntimeClient
 }
 
-// Reconcile drives one NetworkAttachment of the class:
+// Reconcile drives one NetworkAttachment of the plugin:
 //   - unplaced: Constrain, then phase Constrained with the topology and
 //     liveMigration it gave (a grant placed before it was constrained is
 //     constrained first)
@@ -66,7 +66,7 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.Get(ctx, req.NamespacedName, na); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if na.Labels[runtimev1alpha1.LabelProvider] != r.class {
+	if na.Labels[runtimev1alpha1.LabelProvider] != r.plugin {
 		return ctrl.Result{}, nil
 	}
 	if !r.eps.Ready() {

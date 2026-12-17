@@ -39,8 +39,8 @@ func (in FenceNetwork) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in FenceNetworkClass) OpenAPIModelName() string {
-	return "dev.ectobase.runtime.v1alpha1.FenceNetworkClass"
+func (in FenceNetworkPlugin) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.FenceNetworkPlugin"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

@@ -150,24 +150,24 @@ func TestFenceAndUnfenceRequests(t *testing.T) {
 	}
 }
 
-// TestFenceRequestsOfAClass: a Fence that names each class's interfaces has
-// a class fence its own only; one from before has it fence them all.
-func TestFenceRequestsOfAClass(t *testing.T) {
+// TestFenceRequestsOfAPlugin: a Fence that names each plugin's interfaces has
+// a plugin fence its own only; one without them has it fence them all.
+func TestFenceRequestsOfAPlugin(t *testing.T) {
 	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{
 		Reason: runtimev1alpha1.FenceReasonManual,
 		Network: &runtimev1alpha1.FenceNetwork{
 			MachineUID: "m-web", UpToEpoch: 3, Interfaces: []string{"eth0", "eth1"},
-			Classes: []runtimev1alpha1.FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0"}}, {Class: "sriov", Interfaces: []string{"eth1"}}},
+			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}, {Plugin: "sriov", Interfaces: []string{"eth1"}}},
 		},
 	}}
-	interfaces := func(class string) []string {
+	interfaces := func(plugin string) []string {
 		var got []string
-		for _, r := range FenceRequests(f, class) {
+		for _, r := range FenceRequests(f, plugin) {
 			got = append(got, r.GetSubject().GetInterface())
 		}
-		for i, r := range UnfenceRequests(f, class) {
+		for i, r := range UnfenceRequests(f, plugin) {
 			if r.GetSubject().GetInterface() != got[i] {
-				t.Errorf("class %s unfences %v, fences %v", class, r.GetSubject(), got)
+				t.Errorf("plugin %s unfences %v, fences %v", plugin, r.GetSubject(), got)
 			}
 		}
 		return got
@@ -179,6 +179,6 @@ func TestFenceRequestsOfAClass(t *testing.T) {
 		t.Errorf("sriov fences %v, want eth1", got)
 	}
 	if got := interfaces("other"); len(got) != 0 {
-		t.Errorf("a class the Fence does not name fences %v", got)
+		t.Errorf("a plugin the Fence does not name fences %v", got)
 	}
 }

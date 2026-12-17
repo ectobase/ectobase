@@ -62,17 +62,18 @@ type FenceNetwork struct {
 	MachineUID types.UID
 	UpToEpoch  int64
 	Interfaces []string
-	// Classes says, per network provider class, which of Interfaces its
-	// enforcer fences: each interface belongs to every class with a grant
-	// on it, at least one. Unset (a Fence from before it), every network
-	// enforcer fences every interface.
-	Classes []FenceNetworkClass
+	// Plugins says, per network plugin (an enforcer of the Fence: a network
+	// provider's enforcer is its plugin name), which of Interfaces its
+	// networkpoollet fences: each interface belongs to every plugin with a
+	// grant on it, at least one. Unset, every network enforcer fences every
+	// interface.
+	Plugins []FenceNetworkPlugin
 }
 
-// FenceNetworkClass is the interfaces of a Fence that one network
-// provider class fences.
-type FenceNetworkClass struct {
-	Class      string
+// FenceNetworkPlugin is the interfaces of a Fence one network plugin's
+// networkpoollet fences.
+type FenceNetworkPlugin struct {
+	Plugin     string
 	Interfaces []string
 }
 

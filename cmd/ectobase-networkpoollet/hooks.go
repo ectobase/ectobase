@@ -12,10 +12,10 @@ import (
 )
 
 // anyPool are the binary's trivial hooks: every grant may live on any pool
-// and be held from two hosts at once, its context names the class and the
+// and be held from two hosts at once, its context names the plugin and the
 // grant, and nothing is allocated, so nothing is released.
 type anyPool struct {
-	class string
+	plugin string
 }
 
 func (anyPool) Constrain(context.Context, *runtimev1alpha1.NetworkAttachment) ([]metav1.LabelSelector, bool, error) {
@@ -23,7 +23,7 @@ func (anyPool) Constrain(context.Context, *runtimev1alpha1.NetworkAttachment) ([
 }
 
 func (h anyPool) Prepare(_ context.Context, na *runtimev1alpha1.NetworkAttachment) ([]byte, error) {
-	return []byte(h.class + "/" + string(na.UID)), nil
+	return []byte(h.plugin + "/" + string(na.UID)), nil
 }
 
 func (anyPool) Release(context.Context, *runtimev1alpha1.NetworkAttachment) error { return nil }

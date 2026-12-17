@@ -26,8 +26,8 @@ var _ = Describe("provider Lease", func() {
 
 		Eventually(func(g Gomega) {
 			lease := &coordinationv1.Lease{}
-			g.Expect(central.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: runtimev1alpha1.ProviderLeaseName(b.class)}, lease)).To(Succeed())
-			g.Expect(lease.Spec.HolderIdentity).To(HaveValue(Equal(b.class)))
+			g.Expect(central.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: runtimev1alpha1.ProviderLeaseName(b.plugin)}, lease)).To(Succeed())
+			g.Expect(lease.Spec.HolderIdentity).To(HaveValue(Equal(b.plugin)))
 			g.Expect(lease.Spec.LeaseDurationSeconds).To(HaveValue(BeEquivalentTo(networkpoollet.ProviderLeaseDuration.Seconds())))
 			g.Expect(lease.Spec.RenewTime).NotTo(BeNil())
 		}).Should(Succeed())

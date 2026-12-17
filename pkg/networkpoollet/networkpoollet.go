@@ -18,18 +18,18 @@ import (
 )
 
 // FieldManager is the server-side-apply field manager of every
-// networkpoollet's grant status and finalizer. Two classes never serve one
-// grant. Its Fence entries have a manager per class
+// networkpoollet's grant status and finalizer. Two plugins never serve one
+// grant. Its Fence entries have a manager per plugin
 // (runtimev1alpha1.FenceEnforcerFieldManager).
 const FieldManager = "ectobase-networkpoollet"
 
-// NetworkPoollet is the agent of one network provider class. Create it with
+// NetworkPoollet is the agent of one network plugin. Create it with
 // New and run it with Start, or both with Run.
 type NetworkPoollet struct {
 	mgr manager.Manager
 }
 
-// New returns a networkpoollet for the class opts describes.
+// New returns a networkpoollet for the plugin opts describes.
 func New(opts Options) (*NetworkPoollet, error) {
 	if err := opts.complete(); err != nil {
 		return nil, err
@@ -52,7 +52,7 @@ func New(opts Options) (*NetworkPoollet, error) {
 	if err := (&grantReconciler{
 		Client:      mgr.GetClient(),
 		reader:      mgr.GetAPIReader(),
-		class:       opts.Class,
+		plugin:      opts.Plugin,
 		resync:      opts.ResyncInterval,
 		callTimeout: opts.CallTimeout,
 		eps:         eps,
@@ -64,7 +64,7 @@ func New(opts Options) (*NetworkPoollet, error) {
 	if err := (&fenceReconciler{
 		Client:      mgr.GetClient(),
 		reader:      mgr.GetAPIReader(),
-		class:       opts.Class,
+		plugin:      opts.Plugin,
 		resync:      opts.ResyncInterval,
 		callTimeout: opts.CallTimeout,
 		eps:         eps,
@@ -72,8 +72,7 @@ func New(opts Options) (*NetworkPoollet, error) {
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the fence reconciler: %w", err)
 	}
-	// opts.Class is the plugin name the grants' provider label carries.
-	if err := mgr.Add(&providerLease{client: mgr.GetClient(), plugin: opts.Class, namespace: opts.ProviderLeaseNamespace}); err != nil {
+	if err := mgr.Add(&providerLease{client: mgr.GetClient(), plugin: opts.Plugin, namespace: opts.ProviderLeaseNamespace}); err != nil {
 		return nil, fmt.Errorf("adding the provider Lease: %w", err)
 	}
 	return &NetworkPoollet{mgr: mgr}, nil

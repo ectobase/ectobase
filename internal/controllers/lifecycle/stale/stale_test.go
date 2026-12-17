@@ -302,7 +302,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		f := &runtimev1alpha1.Fence{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
 		Expect(f.Spec.Network).To(Equal(&runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: 1, Interfaces: []string{"eth0"},
-			Classes: []runtimev1alpha1.FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0"}}}}))
+			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}}))
 		Expect(f.Spec.Volumes).To(Equal([]runtimev1alpha1.FenceVolume{{VolumeUID: "v-data", UpToEpoch: 3, Pool: "vpool-a"}}))
 		Expect(f.Spec.Enforcers).To(Equal([]string{"evpn", "volumepool/vpool-a"}), "grants the cache does not show yet are fenced all the same")
 		Expect(lifecycle.Complete(f)).To(BeFalse())

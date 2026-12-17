@@ -88,9 +88,9 @@ var _ = Describe("deleted fences", func() {
 		Expect(central.Create(ctx, m)).To(Succeed())
 
 		By("deleting, while the Machine lives, a held Fence and a Fence that is not let go")
-		first := fenceOf(ns, "web", m.UID, 3, b.class, "eth0", "eth1")
+		first := fenceOf(ns, "web", m.UID, 3, b.plugin, "eth0", "eth1")
 		hold(first)
-		second := fenceOf(ns, "web", m.UID, 4, b.class, "eth0")
+		second := fenceOf(ns, "web", m.UID, 4, b.plugin, "eth0")
 		hold(second)
 		deleteHeld(first)
 		deleteHeld(second)
@@ -108,8 +108,8 @@ var _ = Describe("deleted fences", func() {
 		ns := newNamespace()
 		b.start()
 		const gone = types.UID("m-gone") // no Machine has it: its Machine is deleted
-		first := fenceOf(ns, "gone", gone, 3, b.class, "eth0", "eth1")
-		second := fenceOf(ns, "gone", gone, 4, b.class, "eth0")
+		first := fenceOf(ns, "gone", gone, 3, b.plugin, "eth0", "eth1")
+		second := fenceOf(ns, "gone", gone, 4, b.plugin, "eth0")
 
 		Expect(central.Delete(ctx, first)).To(Succeed())
 		Eventually(func() bool { return fencedAt(b, gone, "eth1", 3) }).Should(BeFalse(), "no standing Fence covers eth1")

@@ -36,7 +36,7 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
 			g.Expect(f.Spec.Epoch).To(Equal(int64(1)))
 			g.Expect(f.Spec.Network).To(Equal(&runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: 1, Interfaces: []string{"eth0"},
-				Classes: []runtimev1alpha1.FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0"}}}}))
+				Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}}))
 			g.Expect(f.Spec.Enforcers).To(Equal([]string{"evpn"}))
 			g.Expect(f.Spec.HostAddresses).To(Equal([]string{hostAddress}), "a lost host is fenced at the addresses its instance reflects")
 			g.Expect(f.OwnerReferences).To(HaveLen(1))

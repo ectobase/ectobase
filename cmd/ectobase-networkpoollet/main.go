@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command ectobase-networkpoollet runs the networkpoollet of one network
-// provider class, wired to its backend's NetworkRuntime over an ERI endpoint,
+// plugin, wired to its backend's NetworkRuntime over an ERI endpoint,
 // with trivial hooks (any pool, no allocation). It is the test and e2e
 // binary; network providers embed pkg/networkpoollet with their own hooks.
 package main
@@ -25,7 +25,7 @@ import (
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-networkpoollet --class=CLASS [--network-runtime-endpoint=unix:///...] [--leader-elect=false]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-networkpoollet --plugin=PLUGIN [--network-runtime-endpoint=unix:///...] [--leader-elect=false]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -47,7 +47,7 @@ func main() {
 		os.Exit(1)
 	}
 	opts.NetworkRuntime = conn
-	opts.Hooks = anyPool{class: opts.Class}
+	opts.Hooks = anyPool{plugin: opts.Plugin}
 
 	if err := networkpoollet.Run(ctrl.SetupSignalHandler(), opts); err != nil {
 		log.Error(err, "running the networkpoollet")

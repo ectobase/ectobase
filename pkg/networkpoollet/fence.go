@@ -37,8 +37,8 @@ import (
 // another Machine's recovery.
 const fenceWorkers = 4
 
-// fenceReconciler enforces the Fences that name its class (network-provider
-// spec §5): it fences each interface subject the Fence gives the class at
+// fenceReconciler enforces the Fences that name its plugin (network-provider
+// spec §5): it fences each interface subject the Fence gives the plugin at
 // the backend, up to its epoch, then applies its own entry of the Fence's
 // status under its own field manager. Once the lifecycle controller let a
 // Fence go, or the Fence is deleted, it unfences its subjects.
@@ -52,7 +52,7 @@ type fenceReconciler struct {
 	// reader reads past the cache: an Unfence decides on the Machine's
 	// Fences as the apiserver shows them.
 	reader      client.Reader
-	class       string
+	plugin      string
 	resync      time.Duration
 	callTimeout time.Duration
 	eps         *endpoint
@@ -79,7 +79,7 @@ func (l *machineLocks) lock(uid types.UID) func() {
 	return mu.(*sync.Mutex).Unlock
 }
 
-// Reconcile enforces one Fence naming the class, or unfences it once it is
+// Reconcile enforces one Fence naming the plugin, or unfences it once it is
 // let go (see LetGo) or deleted. Its entry only moves forward: once it is
 // Enforced, the Fence is only looked at to unfence it. Every call is bounded
 // by the call timeout; NotFound counts as done. A transient error retries
@@ -100,13 +100,13 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if retry {
 		res.RequeueAfter = r.resync
 	}
-	if !found || !slices.Contains(f.Spec.Enforcers, r.class) {
+	if !found || !slices.Contains(f.Spec.Enforcers, r.plugin) {
 		return res, nil
 	}
 	if !r.eps.Ready() {
 		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
 	}
-	if e := runtimev1alpha1.EnforcerStatus(f, r.class); e != nil && e.Phase == runtimev1alpha1.FenceEnforcerEnforced {
+	if e := runtimev1alpha1.EnforcerStatus(f, r.plugin); e != nil && e.Phase == runtimev1alpha1.FenceEnforcerEnforced {
 		if !LetGo(f) {
 			return res, nil
 		}
@@ -126,10 +126,10 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		fmt.Sprintf("fenced %d interface(s) of machine %s", n, f.Spec.MachineRef.Name))
 }
 
-// fence makes the class's Fence calls of f, and returns how many it made.
+// fence makes the plugin's Fence calls of f, and returns how many it made.
 // Call it under f's Machine's lock.
 func (r *fenceReconciler) fence(ctx context.Context, f *runtimev1alpha1.Fence) (int, error) {
-	reqs := FenceRequests(f, r.class)
+	reqs := FenceRequests(f, r.plugin)
 	for _, fr := range reqs {
 		_, err := eriCall(ctx, r.callTimeout, r.network.Fence, fr)
 		if err = ignoreERINotFound(err); err != nil {
@@ -147,10 +147,10 @@ func LetGo(f *runtimev1alpha1.Fence) bool {
 	return lifecycle.Complete(f) && !controllerutil.ContainsFinalizer(f, lifecycle.FinalizerRelease) && f.DeletionTimestamp.IsZero()
 }
 
-// standing reports whether f is a Fence of the class's that still stands:
-// it names the class and a network part, and is not let go.
+// standing reports whether f is a Fence of the plugin's that still stands:
+// it names the plugin and a network part, and is not let go.
 func (r *fenceReconciler) standing(f *runtimev1alpha1.Fence) bool {
-	return f.Spec.Network != nil && slices.Contains(f.Spec.Enforcers, r.class) && !LetGo(f)
+	return f.Spec.Network != nil && slices.Contains(f.Spec.Enforcers, r.plugin) && !LetGo(f)
 }
 
 // liftGone lifts the Fences deleted under name (see gone), other than the
@@ -211,7 +211,7 @@ func (r *fenceReconciler) liftable(ctx context.Context, f *runtimev1alpha1.Fence
 	return m.UID != f.Spec.MachineRef.UID || !m.DeletionTimestamp.IsZero(), nil
 }
 
-// lift lifts f's fence on each of the class's subjects of it that no other
+// lift lifts f's fence on each of the plugin's subjects of it that no other
 // Fence of the same Machine that stands covers, as the apiserver shows
 // them: a subject has one watermark, and lifting it for an earlier epoch's
 // Fence would lift a later one too. It returns how many of f's interfaces
@@ -226,7 +226,7 @@ func (r *fenceReconciler) liftable(ctx context.Context, f *runtimev1alpha1.Fence
 // error retries with backoff; any other refusal of an Unfence is logged,
 // as the fence then simply stays.
 func (r *fenceReconciler) lift(ctx context.Context, f *runtimev1alpha1.Fence) (int, error) {
-	if f.Spec.Network == nil || !slices.Contains(f.Spec.Enforcers, r.class) {
+	if f.Spec.Network == nil || !slices.Contains(f.Spec.Enforcers, r.plugin) {
 		return 0, nil
 	}
 	defer r.locks.lock(f.Spec.MachineRef.UID)()
@@ -237,13 +237,13 @@ func (r *fenceReconciler) lift(ctx context.Context, f *runtimev1alpha1.Fence) (i
 	covered := map[string]bool{}
 	for i := range others {
 		if r.standing(&others[i]) {
-			for _, iface := range Interfaces(&others[i], r.class) {
+			for _, iface := range Interfaces(&others[i], r.plugin) {
 				covered[iface] = true
 			}
 		}
 	}
 	blocked := 0
-	for _, req := range UnfenceRequests(f, r.class) {
+	for _, req := range UnfenceRequests(f, r.plugin) {
 		if covered[req.GetSubject().GetInterface()] {
 			blocked++
 			continue
@@ -286,20 +286,20 @@ func (r *fenceReconciler) siblings(ctx context.Context, f *runtimev1alpha1.Fence
 	return others, nil
 }
 
-// report applies the class's own entry of f's status, guarded by f's UID,
-// under the class's enforcer field manager. It writes nothing when f
+// report applies the plugin's own entry of f's status, guarded by f's UID,
+// under the plugin's enforcer field manager. It writes nothing when f
 // already shows the entry; a Fence gone is done.
 func (r *fenceReconciler) report(ctx context.Context, f *runtimev1alpha1.Fence, phase runtimev1alpha1.FenceEnforcerPhase, message string) error {
-	if e := runtimev1alpha1.EnforcerStatus(f, r.class); e != nil && e.Phase == phase && e.Message == message {
+	if e := runtimev1alpha1.EnforcerStatus(f, r.plugin); e != nil && e.Phase == phase && e.Message == message {
 		return nil
 	}
 	obj := runtimeac.Fence(f.Name, f.Namespace).
 		WithUID(f.UID).
 		WithStatus(runtimeac.FenceStatus().WithEnforcers(runtimeac.FenceEnforcerStatus().
-			WithName(r.class).
+			WithName(r.plugin).
 			WithPhase(phase).
 			WithMessage(message)))
-	if err := r.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(r.class)), client.ForceOwnership); err != nil {
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(r.plugin)), client.ForceOwnership); err != nil {
 		if err := applyutil.IgnoreGone(err); err != nil {
 			return fmt.Errorf("reporting the fence %s: %w", f.Name, err)
 		}
@@ -309,7 +309,7 @@ func (r *fenceReconciler) report(ctx context.Context, f *runtimev1alpha1.Fence, 
 
 // SetupWithManager registers the reconciler. Fences are few and live in
 // central only; the cache holds them all, and Fences that do not name the
-// class are left alone. A Fence's update (its completion, its hold going)
+// plugin are left alone. A Fence's update (its completion, its hold going)
 // enqueues it, and so do the other Fences of its Machine: one let go may
 // free another's unfence.
 func (r *fenceReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -317,7 +317,7 @@ func (r *fenceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named("networkpoollet-fence").
 		For(&runtimev1alpha1.Fence{}, builder.WithPredicates(predicate.Funcs{DeleteFunc: func(e event.DeleteEvent) bool {
 			// The deleted Fence's spec, which its reconcile unfences.
-			if f, ok := e.Object.(*runtimev1alpha1.Fence); ok && slices.Contains(f.Spec.Enforcers, r.class) {
+			if f, ok := e.Object.(*runtimev1alpha1.Fence); ok && slices.Contains(f.Spec.Enforcers, r.plugin) {
 				r.gone.Store(f.UID, f.DeepCopy())
 			}
 			return true

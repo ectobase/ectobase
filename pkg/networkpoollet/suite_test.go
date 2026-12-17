@@ -57,11 +57,11 @@ var _ = BeforeSuite(func() {
 })
 
 // backend is one spec's network backend: a fake NetworkRuntime behind a
-// recording connection, the provider class a networkpoollet serves it as,
-// and that class's hooks. Classes are fresh per backend, so a networkpoollet
+// recording connection, the network plugin a networkpoollet serves it as,
+// and that plugin's hooks. Plugins are fresh per backend, so a networkpoollet
 // never sees another spec's grants.
 type backend struct {
-	class   string
+	plugin  string
 	network *fake.NetworkRuntime
 	calls   *recorder
 	// raw reaches the fake without recording.
@@ -71,7 +71,7 @@ type backend struct {
 
 func newBackend() *backend {
 	b := &backend{
-		class:   fmt.Sprintf("net-%d", seq.Add(1)),
+		plugin:  fmt.Sprintf("net-%d", seq.Add(1)),
 		network: fake.NewNetworkRuntime(),
 		hooks:   &testHooks{live: true, topology: []metav1.LabelSelector{{MatchLabels: map[string]string{"zone": "a"}}}},
 	}
@@ -85,7 +85,7 @@ func newBackend() *backend {
 // 1s resync, no leader election. mutate adjusts its options.
 func (b *backend) start(mutate ...func(*networkpoollet.Options)) {
 	opts := networkpoollet.Options{
-		Class:                 b.class,
+		Plugin:                b.plugin,
 		Hooks:                 b.hooks,
 		Config:                centralCfg,
 		NetworkRuntime:        b.calls,
@@ -114,18 +114,18 @@ func subject(machine string) *corev1alpha1.NetworkSubject {
 }
 
 // newGrant creates, as the instance controller would, the NetworkAttachment
-// <machine>.e<epoch>.eth0 of b's class for Machine m-<machine> in ns, in mode;
+// <machine>.e<epoch>.eth0 of b's plugin for Machine m-<machine> in ns, in mode;
 // placed sets its poolRef, as the machine scheduler would.
 func (b *backend) newGrant(ns, machine string, epoch int64, mode runtimev1alpha1.GrantMode, placed bool) *runtimev1alpha1.NetworkAttachment {
 	na := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("%s.e%d.eth0", machine, epoch), Labels: map[string]string{
-			runtimev1alpha1.LabelProvider:   b.class,
+			runtimev1alpha1.LabelProvider:   b.plugin,
 			runtimev1alpha1.LabelMachine:    machine,
 			runtimev1alpha1.LabelMachineUID: "m-" + machine,
 			runtimev1alpha1.LabelEpoch:      fmt.Sprint(epoch),
 		}},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
-			ClassName: b.class, InstanceName: fmt.Sprintf("%s.e%d", machine, epoch), Interface: "eth0",
+			ClassName: b.plugin, Plugin: b.plugin, InstanceName: fmt.Sprintf("%s.e%d", machine, epoch), Interface: "eth0",
 			Epoch: epoch, Mode: mode,
 		},
 	}

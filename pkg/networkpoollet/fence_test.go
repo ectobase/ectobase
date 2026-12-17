@@ -98,12 +98,12 @@ var _ = Describe("fences", func() {
 		b := newBackend()
 		ns := newNamespace()
 		b.start()
-		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, []string{"10.0.0.1", "fd00:10::1"}, b.class, "volumepool/vpool-a")
+		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, []string{"10.0.0.1", "fd00:10::1"}, b.plugin, "volumepool/vpool-a")
 
-		enforced(f, b.class)
+		enforced(f, b.plugin)
 		Expect(f.Status.Enforcers).To(HaveLen(1), "it reports its own entry only")
 		Expect(f.ManagedFields).To(ContainElement(SatisfyAll(
-			HaveField("Manager", runtimev1alpha1.FenceEnforcerFieldManager(b.class)), HaveField("Subresource", "status"))))
+			HaveField("Manager", runtimev1alpha1.FenceEnforcerFieldManager(b.plugin)), HaveField("Subresource", "status"))))
 		for _, iface := range []string{"eth0", "eth1"} {
 			Expect(eristatus.Reason(commitAt(b, "zombie-"+iface, iface, 3))).To(Equal(eristatus.ReasonFenced), "a commit at the fenced epoch on %s", iface)
 			Expect(commitAt(b, "next-"+iface, iface, 4)).To(Succeed(), "the next epoch is above the fence")
@@ -119,7 +119,7 @@ var _ = Describe("fences", func() {
 		b.start()
 		f := newFence(ns, 1, runtimev1alpha1.FenceReasonManual, nil, "other-class")
 		Consistently(func(g Gomega) {
-			g.Expect(entryOf(g, f, b.class)).To(BeNil())
+			g.Expect(entryOf(g, f, b.plugin)).To(BeNil())
 			g.Expect(b.calls.count(fenceCall)).To(BeZero())
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 	})
@@ -129,28 +129,28 @@ var _ = Describe("fences", func() {
 		ns := newNamespace()
 		b.calls.failWith(fenceCall, status.Error(codes.InvalidArgument, "fence refused"))
 		b.start()
-		f := newFence(ns, 1, runtimev1alpha1.FenceReasonManual, nil, b.class)
+		f := newFence(ns, 1, runtimev1alpha1.FenceReasonManual, nil, b.plugin)
 		Eventually(func(g Gomega) {
-			e := entryOf(g, f, b.class)
+			e := entryOf(g, f, b.plugin)
 			g.Expect(e).NotTo(BeNil())
 			g.Expect(e.Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
 			g.Expect(e.Message).To(ContainSubstring("fence refused"))
 		}).Should(Succeed())
 		b.calls.failWith(fenceCall, nil)
-		enforced(f, b.class)
+		enforced(f, b.plugin)
 	})
 
 	It("unfences each interface once the lifecycle controller let the Fence go, and not while another Fence of the Machine stands", func() {
 		b := newBackend()
 		ns := newNamespace()
 		b.start()
-		first := newFence(ns, 3, runtimev1alpha1.FenceReasonManual, nil, b.class)
-		enforced(first, b.class)
+		first := newFence(ns, 3, runtimev1alpha1.FenceReasonManual, nil, b.plugin)
+		enforced(first, b.plugin)
 		complete(first)
 		Consistently(func() int { return b.calls.count(unfenceCall) }).WithTimeout(2*time.Second).Should(BeZero(), "a held Fence stays")
 
-		second := newFence(ns, 4, runtimev1alpha1.FenceReasonManual, nil, b.class)
-		enforced(second, b.class)
+		second := newFence(ns, 4, runtimev1alpha1.FenceReasonManual, nil, b.plugin)
+		enforced(second, b.plugin)
 		letGo(first)
 		Consistently(func() int { return b.calls.count(unfenceCall) }).WithTimeout(2*time.Second).Should(BeZero(),
 			"the Machine's later Fence still stands: the subject's watermark is its")
@@ -168,8 +168,8 @@ var _ = Describe("fences", func() {
 		b := newBackend()
 		ns := newNamespace()
 		b.start()
-		first := newFence(ns, 3, runtimev1alpha1.FenceReasonManual, nil, b.class)
-		enforced(first, b.class)
+		first := newFence(ns, 3, runtimev1alpha1.FenceReasonManual, nil, b.plugin)
+		enforced(first, b.plugin)
 		complete(first)
 
 		By("letting the first Fence go while the backend holds its Unfence")
@@ -179,11 +179,11 @@ var _ = Describe("fences", func() {
 		Eventually(func() int { return b.calls.count(unfenceCall) }).Should(BeNumerically(">=", 1))
 
 		By("a second Fence of the Machine arriving meanwhile")
-		second := newFence(ns, 4, runtimev1alpha1.FenceReasonManual, nil, b.class)
-		Consistently(func(g Gomega) { g.Expect(entryOf(g, second, b.class)).To(BeNil()) }).WithTimeout(2*time.Second).Should(Succeed(),
+		second := newFence(ns, 4, runtimev1alpha1.FenceReasonManual, nil, b.plugin)
+		Consistently(func(g Gomega) { g.Expect(entryOf(g, second, b.plugin)).To(BeNil()) }).WithTimeout(2*time.Second).Should(Succeed(),
 			"the second Fence waits for the Unfence of its Machine")
 		b.calls.unhang(unfenceCall)
-		enforced(second, b.class)
+		enforced(second, b.plugin)
 		for _, iface := range []string{"eth0", "eth1"} {
 			Expect(eristatus.Reason(commitAt(b, "zombie-"+iface, iface, 4))).To(Equal(eristatus.ReasonFenced), "the second Fence stands on %s", iface)
 		}
@@ -193,10 +193,10 @@ var _ = Describe("fences", func() {
 		b := newBackend()
 		ns := newNamespace()
 		b.start()
-		first := newFence(ns, 3, runtimev1alpha1.FenceReasonManual, nil, b.class)
-		enforced(first, b.class)
-		second := newFence(ns, 4, runtimev1alpha1.FenceReasonManual, nil, b.class)
-		enforced(second, b.class)
+		first := newFence(ns, 3, runtimev1alpha1.FenceReasonManual, nil, b.plugin)
+		enforced(first, b.plugin)
+		second := newFence(ns, 4, runtimev1alpha1.FenceReasonManual, nil, b.plugin)
+		enforced(second, b.plugin)
 
 		Expect(central.Delete(ctx, first)).To(Succeed())
 		Consistently(func() int { return b.calls.count(unfenceCall) }).WithTimeout(2*time.Second).Should(BeZero(),

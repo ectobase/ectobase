@@ -40,10 +40,11 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 //     published (a grant labelled with its Volume's UID and pool), up to the
 //     highest volume epoch of the grants of that volume in that pool: a
 //     volume whose grants name two pools is fenced in both
-//   - enforcers: each network grant's provider label (its class when it has
-//     none), and volumepool/<pool> for every volume's pool
-//   - network.classes: each network enforcer's interfaces, those it has a
-//     grant on, so a class fences only its own; an interface whose class
+//   - enforcers: each network grant's provider label, its plugin
+//     (spec.plugin when it has none), and volumepool/<pool> for every
+//     volume's pool
+//   - network.plugins: each network enforcer's interfaces, those it has a
+//     grant on, so a plugin fences only its own; an interface whose plugin
 //     changed between epochs belongs to both
 //   - hostAddresses: hostAddresses, the storage-network addresses its
 //     central instance reflects of the host the epoch ran on, but only for
@@ -60,31 +61,31 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 	var network *runtimev1alpha1.FenceNetwork
 	if len(nets) > 0 {
 		interfaces := sets.New[string]()
-		byClass := map[string]sets.Set[string]{}
+		byPlugin := map[string]sets.Set[string]{}
 		for i := range nets {
 			interfaces.Insert(nets[i].Spec.Interface)
 			provider := nets[i].Labels[runtimev1alpha1.LabelProvider]
 			if provider == "" {
-				provider = nets[i].Spec.ClassName
+				provider = nets[i].Spec.Plugin
 			}
 			enforcers.Insert(provider)
-			if byClass[provider] == nil {
-				byClass[provider] = sets.New[string]()
+			if byPlugin[provider] == nil {
+				byPlugin[provider] = sets.New[string]()
 			}
-			byClass[provider].Insert(nets[i].Spec.Interface)
+			byPlugin[provider].Insert(nets[i].Spec.Interface)
 		}
-		// An interface belongs to every class with a grant on it: one whose
-		// class changed between epochs (a burned target's grant in one, the
-		// epoch's in another) is fenced at both backends.
-		var classes []runtimev1alpha1.FenceNetworkClass
-		for _, class := range slices.Sorted(maps.Keys(byClass)) {
-			classes = append(classes, runtimev1alpha1.FenceNetworkClass{Class: class, Interfaces: sets.List(byClass[class])})
+		// An interface belongs to every plugin with a grant on it: one whose
+		// plugin changed between epochs (a burned target's grant of one, the
+		// epoch's of another) is fenced at both backends.
+		var plugins []runtimev1alpha1.FenceNetworkPlugin
+		for _, plugin := range slices.Sorted(maps.Keys(byPlugin)) {
+			plugins = append(plugins, runtimev1alpha1.FenceNetworkPlugin{Plugin: plugin, Interfaces: sets.List(byPlugin[plugin])})
 		}
 		upTo := epoch
 		for i := range nets {
 			upTo = max(upTo, nets[i].Spec.Epoch)
 		}
-		network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: upTo, Interfaces: sets.List(interfaces), Classes: classes}
+		network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: upTo, Interfaces: sets.List(interfaces), Plugins: plugins}
 	}
 
 	// One entry per volume and pool: every pool that may hold a publication

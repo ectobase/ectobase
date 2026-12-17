@@ -124,7 +124,7 @@ func validateFence(f *Fence) field.ErrorList {
 			}
 			interfaces.Insert(iface)
 		}
-		errs = append(errs, validateNetworkClasses(n, interfaces, enforcers, p.Child("classes"))...)
+		errs = append(errs, validateFenceNetworkPlugins(n, interfaces, enforcers, p.Child("plugins"))...)
 	}
 	// A Volume appears once per pool: a Fence derived while it moved
 	// between pools lists it in each pool that holds an attachment of it.
@@ -190,25 +190,26 @@ func validateFence(f *Fence) field.ErrorList {
 	return errs
 }
 
-// validateNetworkClasses checks a Fence's network classes, when set: each
-// class is one of the Fence's enforcers and lists an interface once, and
-// each of the Fence's interfaces belongs to at least one class: to every
-// class with a grant on it (a class change between epochs gives it two).
-func validateNetworkClasses(n *FenceNetwork, interfaces, enforcers sets.Set[string], p *field.Path) field.ErrorList {
-	if len(n.Classes) == 0 {
+// validateFenceNetworkPlugins checks a Fence's network plugins, when set: each
+// plugin is one of the Fence's enforcers and lists an interface once, and
+// each of the Fence's interfaces belongs to at least one plugin: to every
+// plugin with a grant on it (a class change between epochs can give it
+// two).
+func validateFenceNetworkPlugins(n *FenceNetwork, interfaces, enforcers sets.Set[string], p *field.Path) field.ErrorList {
+	if len(n.Plugins) == 0 {
 		return nil
 	}
 	var errs field.ErrorList
-	classes, classed := sets.New[string](), sets.New[string]()
-	for i, c := range n.Classes {
+	plugins, covered := sets.New[string](), sets.New[string]()
+	for i, c := range n.Plugins {
 		cp := p.Index(i)
 		switch {
-		case !enforcers.Has(c.Class):
-			errs = append(errs, field.Invalid(cp.Child("class"), c.Class, "must be an enforcer of the Fence"))
-		case classes.Has(c.Class):
-			errs = append(errs, field.Duplicate(cp.Child("class"), c.Class))
+		case !enforcers.Has(c.Plugin):
+			errs = append(errs, field.Invalid(cp.Child("plugin"), c.Plugin, "must be an enforcer of the Fence"))
+		case plugins.Has(c.Plugin):
+			errs = append(errs, field.Duplicate(cp.Child("plugin"), c.Plugin))
 		}
-		classes.Insert(c.Class)
+		plugins.Insert(c.Plugin)
 		seen := sets.New[string]()
 		for j, iface := range c.Interfaces {
 			ip := cp.Child("interfaces").Index(j)
@@ -219,11 +220,11 @@ func validateNetworkClasses(n *FenceNetwork, interfaces, enforcers sets.Set[stri
 				errs = append(errs, field.Duplicate(ip, iface))
 			}
 			seen.Insert(iface)
-			classed.Insert(iface)
+			covered.Insert(iface)
 		}
 	}
-	if missing := interfaces.Difference(classed); missing.Len() > 0 {
-		errs = append(errs, field.Invalid(p, sets.List(missing), "every interface belongs to a class"))
+	if missing := interfaces.Difference(covered); missing.Len() > 0 {
+		errs = append(errs, field.Invalid(p, sets.List(missing), "every interface belongs to a plugin"))
 	}
 	return errs
 }

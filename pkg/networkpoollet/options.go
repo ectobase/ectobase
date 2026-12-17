@@ -14,7 +14,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -24,6 +23,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
 )
 
 const (
@@ -66,12 +66,12 @@ type Hooks interface {
 // (Ready=False/Invalid) until its generation changes; any other is retried
 // with backoff.
 
-// Options configure one networkpoollet, the agent of one provider class.
+// Options configure one networkpoollet, the agent of one network plugin.
 type Options struct {
-	// Class is the provider class served: the runtime.ectobase.dev/provider
-	// label of its NetworkAttachments (their spec.className), and its Fence
-	// enforcer name. A label value. Required.
-	Class string
+	// Plugin is the network plugin served: the runtime.ectobase.dev/provider
+	// label (spec.plugin) of its NetworkAttachments, its Fence enforcer
+	// name, and its provider Lease. Required.
+	Plugin string
 	// Hooks are the provider's. Required.
 	Hooks Hooks
 	// Config reaches central. Required.
@@ -84,7 +84,7 @@ type Options struct {
 	// CallTimeout bounds every ERI call. Default DefaultCallTimeout.
 	CallTimeout time.Duration
 	// DisableLeaderElection turns off leader election, which is on by
-	// default: one networkpoollet is active per class.
+	// default: one networkpoollet is active per plugin.
 	DisableLeaderElection bool
 	// LeaderElectionNamespace holds the leader-election Lease. Default
 	// DefaultLeaderElectionNamespace.
@@ -104,8 +104,8 @@ type Options struct {
 // complete validates o and fills in its defaults.
 func (o *Options) complete() error {
 	var missing []string
-	if o.Class == "" {
-		missing = append(missing, "Class")
+	if o.Plugin == "" {
+		missing = append(missing, "Plugin")
 	}
 	if o.Hooks == nil {
 		missing = append(missing, "Hooks")
@@ -119,8 +119,8 @@ func (o *Options) complete() error {
 	if len(missing) > 0 {
 		return fmt.Errorf("networkpoollet options: %s required", strings.Join(missing, ", "))
 	}
-	if msgs := validation.IsValidLabelValue(o.Class); len(msgs) > 0 {
-		return fmt.Errorf("networkpoollet options: Class %q: %s", o.Class, strings.Join(msgs, "; "))
+	if err := capability.ValidName(o.Plugin); err != nil {
+		return fmt.Errorf("networkpoollet options: Plugin: %w", err)
 	}
 	if o.CallTimeout < 0 {
 		return errors.New("networkpoollet options: CallTimeout must not be negative")
@@ -144,22 +144,22 @@ func (o *Options) complete() error {
 }
 
 // managerOptions are the options of the networkpoollet's manager. Its cache
-// holds the NetworkAttachments of its class, and every Fence: Fences are few,
+// holds the NetworkAttachments of its plugin, and every Fence: Fences are few,
 // and live in central only.
 func (o *Options) managerOptions(scheme *runtime.Scheme) ctrl.Options {
-	ofClass := labels.SelectorFromSet(labels.Set{runtimev1alpha1.LabelProvider: o.Class})
+	ofPlugin := labels.SelectorFromSet(labels.Set{runtimev1alpha1.LabelProvider: o.Plugin})
 	return ctrl.Options{
 		Scheme:  scheme,
 		Metrics: metricsserver.Options{BindAddress: o.MetricsBindAddress},
 		// Several networkpoollets may run in one process: tests, and
-		// providers that serve more than one class.
+		// providers that serve more than one plugin.
 		Controller:                    config.Controller{SkipNameValidation: ptr.To(true)},
 		LeaderElection:                !o.DisableLeaderElection,
-		LeaderElectionID:              "networkpoollet-" + o.Class + ".runtime.ectobase.dev",
+		LeaderElectionID:              "networkpoollet-" + o.Plugin + ".runtime.ectobase.dev",
 		LeaderElectionNamespace:       o.LeaderElectionNamespace,
 		LeaderElectionReleaseOnCancel: true,
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&runtimev1alpha1.NetworkAttachment{}: {Label: ofClass},
+			&runtimev1alpha1.NetworkAttachment{}: {Label: ofPlugin},
 		}},
 	}
 }

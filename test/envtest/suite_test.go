@@ -3,7 +3,7 @@
 
 // Package envtest_test runs the whole of core against fake ERI hosts:
 //   - central runs the instance controller, the scheduler, the lifecycle
-//     controllers (migration included), a networkpoollet of the class evpn on
+//     controllers (migration included), a networkpoollet of the plugin evpn on
 //     a fake NetworkRuntime, the volume scheduler and a volumepoollet on a
 //     fake VolumeRuntime whose class allows live migration
 //   - the pool cluster runs the broker, with the host scheduler, the capacity
@@ -122,7 +122,7 @@ var (
 	scheme              *runtime.Scheme
 	hosts               []*fakeHost
 	storage             *teststorage.Storage
-	// network is central's network provider: a networkpoollet of the class
+	// network is central's network provider: a networkpoollet of the plugin
 	// evpn on a fake NetworkRuntime, whose routes the specs check.
 	network *testnetwork.Network
 	// stopGoldenBroker stops the golden pool's broker; startGoldenBroker
@@ -167,7 +167,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	}).SetupWithManager(centralMgr)).To(Succeed())
 	testenv.RunManager(centralMgr)
 
-	By("starting central's network provider: a networkpoollet of the class evpn on a fake NetworkRuntime")
+	By("starting central's network provider: a networkpoollet of the plugin evpn on a fake NetworkRuntime")
 	network = testnetwork.Start(central, centralCfg, "evpn")
 
 	By("starting central's storage: the volume scheduler and a volumepoollet on a fake VolumeRuntime")

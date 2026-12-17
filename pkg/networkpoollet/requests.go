@@ -80,32 +80,32 @@ func PromoteRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alp
 	return &networkruntimev1alpha1.PromoteRequest{AttachmentId: string(na.UID), Subject: subject, Epoch: na.Spec.Epoch}, nil
 }
 
-// Interfaces are the interfaces of f's network part that class fences:
-// those network.classes gives it, or, on a Fence that names no classes (one
+// Interfaces are the interfaces of f's network part that plugin fences:
+// those network.plugins gives it, or, on a Fence that names no plugins (one
 // from before they were), every one.
-func Interfaces(f *runtimev1alpha1.Fence, class string) []string {
+func Interfaces(f *runtimev1alpha1.Fence, plugin string) []string {
 	n := f.Spec.Network
 	if n == nil {
 		return nil
 	}
-	if len(n.Classes) == 0 {
+	if len(n.Plugins) == 0 {
 		return n.Interfaces
 	}
-	for _, c := range n.Classes {
-		if c.Class == class {
+	for _, c := range n.Plugins {
+		if c.Plugin == plugin {
 			return c.Interfaces
 		}
 	}
 	return nil
 }
 
-// FenceRequests are class's Fence calls of f's network part, one per
+// FenceRequests are plugin's Fence calls of f's network part, one per
 // interface it fences (see Interfaces): the subject {machineUID, interface}
 // up to its upToEpoch, with f's reason and host addresses. A Fence without
 // a network part has none.
-func FenceRequests(f *runtimev1alpha1.Fence, class string) []*networkruntimev1alpha1.FenceRequest {
+func FenceRequests(f *runtimev1alpha1.Fence, plugin string) []*networkruntimev1alpha1.FenceRequest {
 	n := f.Spec.Network
-	ifaces := Interfaces(f, class)
+	ifaces := Interfaces(f, plugin)
 	reqs := make([]*networkruntimev1alpha1.FenceRequest, 0, len(ifaces))
 	for _, iface := range ifaces {
 		reqs = append(reqs, &networkruntimev1alpha1.FenceRequest{
@@ -118,10 +118,10 @@ func FenceRequests(f *runtimev1alpha1.Fence, class string) []*networkruntimev1al
 	return reqs
 }
 
-// UnfenceRequests lift what FenceRequests fenced for class, per subject.
-func UnfenceRequests(f *runtimev1alpha1.Fence, class string) []*networkruntimev1alpha1.UnfenceRequest {
+// UnfenceRequests lift what FenceRequests fenced for plugin, per subject.
+func UnfenceRequests(f *runtimev1alpha1.Fence, plugin string) []*networkruntimev1alpha1.UnfenceRequest {
 	n := f.Spec.Network
-	ifaces := Interfaces(f, class)
+	ifaces := Interfaces(f, plugin)
 	reqs := make([]*networkruntimev1alpha1.UnfenceRequest, 0, len(ifaces))
 	for _, iface := range ifaces {
 		reqs = append(reqs, &networkruntimev1alpha1.UnfenceRequest{

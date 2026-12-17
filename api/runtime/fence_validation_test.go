@@ -47,45 +47,45 @@ func TestValidateFence(t *testing.T) {
 			wantErr: "spec.hostAddresses: Forbidden",
 		},
 		{
-			name: "interfaces by class",
+			name: "interfaces by plugin",
 			mutate: func(f *Fence) {
-				f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0"}}}
+				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}
 			},
 		},
 		{
-			name: "a class fencing an interface the Fence does not list",
+			name: "a plugin fencing an interface the Fence does not list",
 			mutate: func(f *Fence) {
-				f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0", "eth9"}}}
+				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0", "eth9"}}}
 			},
-			wantErr: "spec.network.classes[0].interfaces[1]: Invalid value",
+			wantErr: "spec.network.plugins[0].interfaces[1]: Invalid value",
 		},
 		{
-			// A class change between epochs: a burned target's grant in one
-			// class, the epoch's in another. Each fences it.
-			name: "an interface of two classes",
+			// A class change between epochs: a burned target's grant of one
+			// plugin, the epoch's of another. Each fences it.
+			name: "an interface of two plugins",
 			mutate: func(f *Fence) {
 				f.Spec.Enforcers = append(f.Spec.Enforcers, "sriov")
-				f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0"}}, {Class: "sriov", Interfaces: []string{"eth0"}}}
+				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}, {Plugin: "sriov", Interfaces: []string{"eth0"}}}
 			},
 		},
 		{
-			name: "an interface twice in one class",
+			name: "an interface twice in one plugin",
 			mutate: func(f *Fence) {
-				f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn", Interfaces: []string{"eth0", "eth0"}}}
+				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0", "eth0"}}}
 			},
-			wantErr: "spec.network.classes[0].interfaces[1]: Duplicate value",
+			wantErr: "spec.network.plugins[0].interfaces[1]: Duplicate value",
 		},
 		{
-			name:    "an interface of no class",
-			mutate:  func(f *Fence) { f.Spec.Network.Classes = []FenceNetworkClass{{Class: "evpn"}} },
-			wantErr: "spec.network.classes: Invalid value",
+			name:    "an interface of no plugin",
+			mutate:  func(f *Fence) { f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "evpn"}} },
+			wantErr: "spec.network.plugins: Invalid value",
 		},
 		{
-			name: "a class that is no enforcer",
+			name: "a plugin that is no enforcer",
 			mutate: func(f *Fence) {
-				f.Spec.Network.Classes = []FenceNetworkClass{{Class: "sriov", Interfaces: []string{"eth0"}}}
+				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "sriov", Interfaces: []string{"eth0"}}}
 			},
-			wantErr: "spec.network.classes[0].class: Invalid value",
+			wantErr: "spec.network.plugins[0].plugin: Invalid value",
 		},
 		{
 			name:    "no machine name",
