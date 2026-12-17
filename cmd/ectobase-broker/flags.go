@@ -6,11 +6,13 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -66,14 +68,20 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	c.zap.BindFlags(fs)
 	return fs, func() (*config, error) {
 
+		if c.centralKubeconfig == "" || strings.TrimSpace(pools) == "" {
+			return nil, errors.New("--central-kubeconfig and --pools are required")
+		}
+		// A pool is a MachinePool, whose name is a DNS-1123 label, and is
+		// selected by a label value. A name central can never serve would
+		// keep the broker retrying to attach central while its Lease says
+		// the pool is healthy.
 		c.pools = sets.New[string]()
 		for _, p := range strings.Split(pools, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				c.pools.Insert(p)
+			p = strings.TrimSpace(p)
+			if errs := validation.IsDNS1123Label(p); len(errs) > 0 {
+				return nil, fmt.Errorf("--pools: %q is not a pool name: %s", p, strings.Join(errs, "; "))
 			}
-		}
-		if c.centralKubeconfig == "" || c.pools.Len() == 0 {
-			return nil, errors.New("--central-kubeconfig and --pools are required")
+			c.pools.Insert(p)
 		}
 		switch {
 		case c.hostGrace <= 0:

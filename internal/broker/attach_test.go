@@ -120,3 +120,18 @@ func TestCentralAttacherNeverAttachesWithACancelledContext(t *testing.T) {
 		t.Fatalf("Start = %v, want nil: a broker shutting down before its first attempt is not an error", err)
 	}
 }
+
+func TestCentralAttacherAddsNothingWhenShutDownDuringAnAttempt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &CentralAttacher{
+		// The broker shuts down while an attempt runs, which then succeeds:
+		// the manager's runnable groups are stopping, and Add would fail.
+		Attach: func() (cluster.Cluster, error) { cancel(); return &fakeCluster{}, nil },
+		Add:    func(manager.Runnable) error { t.Error("Add was called after ctx ended"); return nil },
+		Setup:  func(cluster.Cluster) error { t.Error("Setup was called after ctx ended"); return nil },
+	}
+	if err := a.Start(ctx); err != nil {
+		t.Fatalf("Start = %v, want nil: a broker shutting down is not an error", err)
+	}
+}

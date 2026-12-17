@@ -4,6 +4,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 )
 
 func TestParseFlags(t *testing.T) {
-	c, err := parseFlags([]string{"--central-kubeconfig=/etc/central", "--pools=pool-a, pool-b,"})
+	c, err := parseFlags([]string{"--central-kubeconfig=/etc/central", "--pools=pool-a, pool-b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +50,12 @@ func TestParseFlagsRejects(t *testing.T) {
 		"no lost-host quarantine": {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--lost-host-quarantine=0s"},
 		"a sub-second pool lease": {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--pool-lease-duration=500ms"},
 		"no pool lease namespace": {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--pool-lease-namespace="},
+		// A pool name is a MachinePool name and a label value: a DNS-1123
+		// label. Central would never serve a pool named otherwise, and the
+		// broker would retry attaching central forever.
+		"a 64-character pool":       {"--central-kubeconfig=/etc/central", "--pools=" + strings.Repeat("p", 64)},
+		"an uppercase pool":         {"--central-kubeconfig=/etc/central", "--pools=Pool_A"},
+		"an empty pool in the list": {"--central-kubeconfig=/etc/central", "--pools=pool-a,,pool-b"},
 	} {
 		if _, err := parseFlags(args); err == nil {
 			t.Errorf("%s: parseFlags accepted %v", name, args)

@@ -48,7 +48,8 @@ type CentralAttacher struct {
 
 // Start tries Attach every Interval until it succeeds or ctx ends, then
 // adds the cluster and sets up its controllers. It returns nil at once if
-// ctx is already done, and nil if ctx ends while waiting between attempts;
+// ctx is already done, and nil if ctx ends during an attempt or while
+// waiting between attempts, without adding anything;
 // a broker shutting down is not an error. It returns the error of Add or
 // Setup, which stops the broker.
 func (a *CentralAttacher) Start(ctx context.Context) error {
@@ -62,6 +63,11 @@ func (a *CentralAttacher) Start(ctx context.Context) error {
 	for {
 		c, err := a.Attach()
 		if err == nil {
+			// A broker shut down during the attempt: the manager is
+			// stopping its runnables and would refuse the cluster.
+			if ctx.Err() != nil {
+				return nil
+			}
 			if err := a.Add(c); err != nil {
 				return fmt.Errorf("adding central to the manager: %w", err)
 			}
