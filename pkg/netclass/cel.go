@@ -11,6 +11,7 @@ import (
 	"github.com/blang/semver/v4"
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/checker"
+	"github.com/google/cel-go/common/types"
 	"k8s.io/apimachinery/pkg/util/version"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	apiservercel "k8s.io/apiserver/pkg/cel"
@@ -36,9 +37,10 @@ var (
 	envOnce sync.Once
 	env     *cel.Env
 	envErr  error
-	// compiled caches selectors by expression: the schedulers evaluate a
-	// grant's pinned selectors on every pass.
-	compiled sync.Map
+	// compiled caches selectors, and compile failures, by expression: the
+	// schedulers evaluate a grant's pinned selectors on every pass. It is
+	// not evicted: it is bounded in practice by the operator-authored classes.
+	compiled sync.Map // string -> *entry
 )
 
 // celEnv is the selectors' environment: Kubernetes' base CEL environment
@@ -66,13 +68,18 @@ func celEnv() (*cel.Env, error) {
 			envErr = fmt.Errorf("the selectors' CEL environment: %w", err)
 			return
 		}
+		// One environment both validates (on write) and evaluates (in the
+		// schedulers): StoredExpressionsEnv. That is safe while the env set
+		// is pinned to 1.37, where both environments are the same. If the
+		// version is ever bumped, validate with NewExpressionsEnv so a new
+		// selector cannot use what an older evaluator lacks.
 		env = set.StoredExpressionsEnv()
 	})
 	return env, envErr
 }
 
-// sizes bounds what the cost estimate cannot know: the attribute map and
-// the strings in a plugin.
+// sizes bounds what the cost estimate cannot know: the attribute map, its
+// keys, and the other strings in a plugin.
 type sizes struct{}
 
 func (sizes) EstimateSize(n checker.AstNode) *checker.SizeEstimate {
@@ -80,6 +87,8 @@ func (sizes) EstimateSize(n checker.AstNode) *checker.SizeEstimate {
 	switch {
 	case len(path) == 2 && path[0] == pluginVar && path[1] == "attributes":
 		return &checker.SizeEstimate{Min: 0, Max: capability.MaxAttributes}
+	case len(path) == 3 && path[0] == pluginVar && path[1] == "attributes" && path[2] == "@keys":
+		return &checker.SizeEstimate{Min: 0, Max: capability.MaxKeyLength}
 	case len(path) > 0 && path[0] == pluginVar:
 		return &checker.SizeEstimate{Min: 0, Max: capability.MaxValueLength}
 	}
@@ -92,15 +101,29 @@ func (sizes) EstimateCallCost(string, string, *checker.AstNode, []checker.AstNod
 
 // Compile compiles a selector: it must parse, type-check to bool, and stay
 // within CostLimit by its estimated cost. Compiled selectors are cached by
-// expression.
+// expression, and so are failures: a bad pinned selector is not compiled
+// again on every pass.
 func Compile(expression string) (*Selector, error) {
-	if s, ok := compiled.Load(expression); ok {
-		return s.(*Selector), nil
+	if c, ok := compiled.Load(expression); ok {
+		return c.(*entry).selector, c.(*entry).err
 	}
 	e, err := celEnv()
 	if err != nil {
+		// Not cached: it is not the expression's failure.
 		return nil, err
 	}
+	s, err := compile(e, expression)
+	c, _ := compiled.LoadOrStore(expression, &entry{selector: s, err: err})
+	return c.(*entry).selector, c.(*entry).err
+}
+
+// entry is a cached compilation: a selector, or why it does not compile.
+type entry struct {
+	selector *Selector
+	err      error
+}
+
+func compile(e *cel.Env, expression string) (*Selector, error) {
 	ast, iss := e.Compile(expression)
 	if iss.Err() != nil {
 		return nil, iss.Err()
@@ -115,17 +138,25 @@ func Compile(expression string) (*Selector, error) {
 	if est.Max > CostLimit {
 		return nil, fmt.Errorf("its estimated cost %d exceeds the cost limit %d", est.Max, CostLimit)
 	}
-	prg, err := e.Program(ast, cel.CostLimit(CostLimit), cel.InterruptCheckFrequency(100))
+	// CostTracking charges the Kubernetes library functions their real
+	// cost at runtime, as the estimate did.
+	prg, err := e.Program(ast, cel.CostLimit(CostLimit), cel.CostTracking(&library.CostEstimator{}))
 	if err != nil {
 		return nil, err
 	}
-	s, _ := compiled.LoadOrStore(expression, &Selector{program: prg})
-	return s.(*Selector), nil
+	return &Selector{program: prg}, nil
 }
 
 // Matches evaluates the selector for p. An error (a missing key, a field
-// of another type, the cost limit) is no match; its message says why.
+// of another type, a version that does not parse, the cost limit) is no
+// match; its message says why.
 func (s *Selector) Matches(p Plugin) (bool, error) {
+	return s.matches(activation(p))
+}
+
+// activation is p as a selector sees it. A version that does not parse is
+// an error value, so only the selectors that read it fail.
+func activation(p Plugin) map[string]any {
 	attrs := make(map[string]any, len(p.Attributes))
 	for k, a := range p.Attributes {
 		v := map[string]any{}
@@ -137,15 +168,19 @@ func (s *Selector) Matches(p Plugin) (bool, error) {
 		case a.Bool != nil:
 			v["bool"] = *a.Bool
 		case a.Version != nil:
-			sv, err := semver.Parse(*a.Version)
-			if err != nil {
-				return false, fmt.Errorf("attribute %s: %w", k, err)
+			if sv, err := semver.Parse(*a.Version); err != nil {
+				v["version"] = types.NewErr("attribute %s: %v", k, err)
+			} else {
+				v["version"] = apiservercel.Semver{Version: sv}
 			}
-			v["version"] = apiservercel.Semver{Version: sv}
 		}
 		attrs[k] = v
 	}
-	out, _, err := s.program.Eval(map[string]any{pluginVar: map[string]any{"name": p.Name, "attributes": attrs}})
+	return map[string]any{pluginVar: map[string]any{"name": p.Name, "attributes": attrs}}
+}
+
+func (s *Selector) matches(act map[string]any) (bool, error) {
+	out, _, err := s.program.Eval(act)
 	if err != nil {
 		return false, err
 	}

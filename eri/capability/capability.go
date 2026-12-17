@@ -35,6 +35,9 @@ const (
 	MaxValueLength = 64
 	// MaxNameLength bounds a plugin name: it is also a label value.
 	MaxNameLength = 63
+	// MaxKeyLength bounds an attribute key, as ValidKey checks it: a
+	// 253-character prefix, a slash and a 63-character name.
+	MaxKeyLength = 253 + 1 + 63
 )
 
 // Value is one typed attribute: exactly one field is set.
@@ -46,6 +49,8 @@ type Value struct {
 }
 
 // Typed is the value with its type, e.g. "int:9000" or "string:default".
+// It is for display: a string does not round-trip through ParseValue
+// ("string:default" parses as the string "string:default").
 func (v Value) Typed() string {
 	switch {
 	case v.Int != nil:
@@ -78,6 +83,8 @@ var (
 	attrName  = regexp.MustCompile(`^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`)
 	// semver is semver.org's regular expression for version 2.0.0.
 	semver = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$`)
+	// decimal is an int value: decimal digits with an optional '-', no '+'.
+	decimal = regexp.MustCompile(`^-?[0-9]+$`)
 )
 
 // ValidName checks a plugin name: a DNS-1123 subdomain of at most 63
@@ -120,7 +127,7 @@ func ParseValue(raw string) (Value, error) {
 	if kind, rest, typed := strings.Cut(raw, ":"); typed {
 		switch kind {
 		case "int":
-			n, err := strconv.ParseInt(rest, 10, 64)
+			n, err := parseInt(rest)
 			if err != nil {
 				return Value{}, fmt.Errorf("%q is not an int", rest)
 			}
@@ -142,6 +149,14 @@ func ParseValue(raw string) (Value, error) {
 		return Value{}, fmt.Errorf("a string longer than %d characters", MaxValueLength)
 	}
 	return Value{String: &raw}, nil
+}
+
+// parseInt parses an int value: decimal digits with an optional '-'.
+func parseInt(s string) (int64, error) {
+	if !decimal.MatchString(s) {
+		return 0, fmt.Errorf("%q is not a decimal int", s)
+	}
+	return strconv.ParseInt(s, 10, 64)
 }
 
 // ParseDeviceKinds parses a device-kinds capability: the known, concrete
@@ -171,7 +186,7 @@ func ParsePlugin(info *identityv1alpha1.GetInfoResponse) (Plugin, error) {
 		return Plugin{}, errors.New("it advertises no known device kind (" + DeviceKinds + ")")
 	}
 	if raw, ok := caps[Capacity]; ok {
-		n, err := strconv.ParseInt(strings.TrimPrefix(raw, "int:"), 10, 64)
+		n, err := parseInt(strings.TrimPrefix(raw, "int:"))
 		if err != nil || n < 0 {
 			return Plugin{}, fmt.Errorf("%s %q is not a non-negative int", Capacity, raw)
 		}

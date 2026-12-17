@@ -77,12 +77,16 @@ func Fit(nic NIC, plugins []Plugin) (Plugin, error) {
 		return Plugin{}, misfit("plugin %s is not offered", nic.Plugin)
 	}
 	p := plugins[i]
+	var act map[string]any // built once, for the first selector
 	for _, expr := range nic.Selectors {
 		s, err := Compile(expr)
 		if err != nil {
 			return Plugin{}, misfit("selector %s does not compile: %v", expr, err)
 		}
-		ok, err := s.Matches(p)
+		if act == nil {
+			act = activation(p)
+		}
+		ok, err := s.matches(act)
 		if err != nil {
 			return Plugin{}, misfit("selector %s failed on plugin %s: %v", expr, p.Name, err)
 		}

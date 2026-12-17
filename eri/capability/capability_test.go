@@ -4,6 +4,8 @@
 package capability
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +28,10 @@ func TestParseValue(t *testing.T) {
 		{raw: "zone:a", want: "string:zone:a"},
 		{raw: "", want: "string:"},
 		{raw: "int:9k", err: "is not an int"},
+		{raw: "int:+5", err: "is not an int"},
+		{raw: "int:", err: "is not an int"},
+		{raw: "int:1_000", err: "is not an int"},
+		{raw: "version:1.2.3-" + strings.Repeat("a", MaxValueLength-5), err: "is not a semantic version"},
 		{raw: "bool:yes", err: "is not a bool"},
 		{raw: "version:v1.2", err: "is not a semantic version"},
 		{raw: strings.Repeat("x", MaxValueLength+1), err: "longer than 64"},
@@ -72,16 +78,32 @@ func TestParsePlugin(t *testing.T) {
 		t.Errorf("a plain capacity and no attributes: %+v, %v", plain, err)
 	}
 
+	if p, err := ParsePlugin(info(strings.Repeat("a", MaxNameLength), map[string]string{DeviceKinds: "DEVICE_KIND_TAP"})); err != nil || len(p.Name) != MaxNameLength {
+		t.Errorf("a name of exactly %d characters: %+v, %v", MaxNameLength, p, err)
+	}
+	atMost := map[string]string{DeviceKinds: "DEVICE_KIND_TAP"}
+	for i := range MaxAttributes {
+		atMost[fmt.Sprintf("evpn/a%d", i)] = "x"
+	}
+	if p, err := ParsePlugin(info("evpn", atMost)); err != nil || len(p.Attributes) != MaxAttributes {
+		t.Errorf("exactly %d attributes: %d, %v", MaxAttributes, len(p.Attributes), err)
+	}
+	tooMany := maps.Clone(atMost)
+	tooMany["evpn/one-more"] = "x"
+
 	for name, bad := range map[string]*identityv1alpha1.GetInfoResponse{
-		"no name":              info("", map[string]string{DeviceKinds: "DEVICE_KIND_TAP"}),
-		"name not a subdomain": info("Evpn_Plugin", map[string]string{DeviceKinds: "DEVICE_KIND_TAP"}),
-		"name too long":        info(strings.Repeat("a", 64), map[string]string{DeviceKinds: "DEVICE_KIND_TAP"}),
-		"no device kinds":      info("evpn", map[string]string{"evpn/fabric": "default"}),
-		"only unknown kinds":   info("evpn", map[string]string{DeviceKinds: "bogus"}),
-		"negative capacity":    info("evpn", map[string]string{DeviceKinds: "DEVICE_KIND_TAP", Capacity: "-1"}),
-		"capacity not an int":  info("evpn", map[string]string{DeviceKinds: "DEVICE_KIND_TAP", Capacity: "lots"}),
-		"bad key":              info("evpn", map[string]string{DeviceKinds: "DEVICE_KIND_TAP", "evpn/fab ric": "x"}),
-		"bad value":            info("evpn", map[string]string{DeviceKinds: "DEVICE_KIND_TAP", "evpn/mtu": "int:x"}),
+		"no name":                 info("", map[string]string{DeviceKinds: "DEVICE_KIND_TAP"}),
+		"name not a subdomain":    info("Evpn_Plugin", map[string]string{DeviceKinds: "DEVICE_KIND_TAP"}),
+		"name too long":           info(strings.Repeat("a", 64), map[string]string{DeviceKinds: "DEVICE_KIND_TAP"}),
+		"too many attributes":     info("evpn", tooMany),
+		"typed negative capacity": info("evpn", map[string]string{DeviceKinds: "DEVICE_KIND_TAP", Capacity: "int:-1"}),
+		"capacity with a plus":    info("evpn", map[string]string{DeviceKinds: "DEVICE_KIND_TAP", Capacity: "+3"}),
+		"no device kinds":         info("evpn", map[string]string{"evpn/fabric": "default"}),
+		"only unknown kinds":      info("evpn", map[string]string{DeviceKinds: "bogus"}),
+		"negative capacity":       info("evpn", map[string]string{DeviceKinds: "DEVICE_KIND_TAP", Capacity: "-1"}),
+		"capacity not an int":     info("evpn", map[string]string{DeviceKinds: "DEVICE_KIND_TAP", Capacity: "lots"}),
+		"bad key":                 info("evpn", map[string]string{DeviceKinds: "DEVICE_KIND_TAP", "evpn/fab ric": "x"}),
+		"bad value":               info("evpn", map[string]string{DeviceKinds: "DEVICE_KIND_TAP", "evpn/mtu": "int:x"}),
 	} {
 		if p, err := ParsePlugin(bad); err == nil {
 			t.Errorf("%s: ParsePlugin = %+v, want an error", name, p)
@@ -95,9 +117,16 @@ func TestValidKey(t *testing.T) {
 			t.Errorf("ValidKey(%q) = %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "/x", "Evpn/x", "evpn/", "evpn/-x", "a/b/c", strings.Repeat("a", 64)} {
+	for _, bad := range []string{"", "/x", "Evpn/x", "evpn/", "evpn/-x", "a/b/c", strings.Repeat("a", 64), strings.Repeat("a", 254) + "/b", "a/" + strings.Repeat("b", 64)} {
 		if ValidKey(bad) == nil {
 			t.Errorf("ValidKey(%q) = nil, want an error", bad)
 		}
+	}
+}
+
+func TestMaxKeyLength(t *testing.T) {
+	longest := strings.Repeat("a", 253) + "/" + strings.Repeat("b", 63)
+	if len(longest) != MaxKeyLength || ValidKey(longest) != nil {
+		t.Errorf("the longest valid key has %d characters (%v), MaxKeyLength is %d", len(longest), ValidKey(longest), MaxKeyLength)
 	}
 }
