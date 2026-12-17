@@ -217,6 +217,13 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 		}
 	}
 
+	// What the network grants pin is resolved before any volume epoch is
+	// taken, for the same reason: a missing class fails the pass.
+	networks, err := r.networks(ctx, m, epoch)
+	if err != nil {
+		return machineVolumes{}, nil, err
+	}
+
 	volumes, err := r.volumeGrants(ctx, m, epoch)
 	if errors.Is(err, errEpochRace) {
 		return machineVolumes{}, &ctrl.Result{RequeueAfter: epochRetry}, nil
@@ -230,7 +237,7 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 		mode = runtimev1alpha1.GrantModeMigrationTarget
 	}
 	// Apply decodes the server response into inst, so its UID is now known.
-	nets, vols := ExpandGrantsWith(m, epoch, *inst.UID, volumes.grants, mode)
+	nets, vols := ExpandGrantsWith(m, epoch, *inst.UID, volumes.grants, networks, mode)
 	keepNets, keepVols := sets.New[string](), sets.New[string]()
 	for _, na := range nets {
 		if err := r.Apply(ctx, na, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {

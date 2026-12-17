@@ -153,7 +153,7 @@ func TestExpandInstanceWithOptions(t *testing.T) {
 }
 
 func TestExpandGrantsWithMode(t *testing.T) {
-	nets, vols := ExpandGrantsWith(testMachine(), 3, "i-uid", testVolumes(), runtimev1alpha1.GrantModeMigrationTarget)
+	nets, vols := ExpandGrantsWith(testMachine(), 3, "i-uid", testVolumes(), testNetworks(), runtimev1alpha1.GrantModeMigrationTarget)
 	for _, na := range nets {
 		if *na.Spec.Mode != runtimev1alpha1.GrantModeMigrationTarget {
 			t.Errorf("%s: %s", *na.Name, *na.Spec.Mode)

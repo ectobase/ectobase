@@ -135,8 +135,8 @@ func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1
 }
 
 // ExpandGrants is ExpandGrantsWith for an Active instance.
-func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
-	return ExpandGrantsWith(m, epoch, instanceUID, volumes, runtimev1alpha1.GrantModeActive)
+func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant, networks map[string]NetworkResolution) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
+	return ExpandGrantsWith(m, epoch, instanceUID, volumes, networks, runtimev1alpha1.GrantModeActive)
 }
 
 // ExpandGrantsWith returns the NetworkAttachments and VolumeAttachments the
@@ -152,18 +152,40 @@ func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID
 // It also carries the Volume's UID and, once the Volume is placed, its
 // VolumePool, by which the pool's volumepoollet selects it. An entry with a
 // UID keeps an existing attachment, and its apply is guarded by that UID.
-func ExpandGrantsWith(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant, mode runtimev1alpha1.GrantMode) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
+//
+// networks holds, by interface name, what each interface's grant pins (see
+// ResolveNetworks); an interface without an entry gets no NetworkAttachment
+// this time. The grant's runtime.ectobase.dev/provider label is its plugin.
+func ExpandGrantsWith(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant, networks map[string]NetworkResolution, mode runtimev1alpha1.GrantMode) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
 	instance := InstanceName(m, epoch)
 	owner := controllerRef(runtimev1alpha1.SchemeGroupVersion.String(), "MachineInstance", instance, instanceUID)
 
 	var nets []*runtimeac.NetworkAttachmentApplyConfiguration
 	for _, iface := range m.Spec.Interfaces {
+		res, ok := networks[iface.Name]
+		if !ok {
+			continue
+		}
 		spec := runtimeac.NetworkAttachmentSpec().
 			WithClassName(iface.Attachment.ClassName).
 			WithInstanceName(instance).
 			WithInterface(iface.Name).
 			WithEpoch(epoch).
-			WithMode(mode)
+			WithMode(mode).
+			WithPlugin(res.Plugin).
+			WithDeviceKinds(res.DeviceKinds...)
+		for _, s := range res.Selectors {
+			sel := runtimeac.NetworkPluginSelector()
+			if s.CEL != nil {
+				sel.WithCEL(runtimeac.CELSelector().WithExpression(s.CEL.Expression))
+			}
+			spec.WithSelectors(sel)
+		}
+		// false is left out (omitempty), so a re-applied grant's spec equals
+		// its stored one.
+		if res.LiveMigration {
+			spec.WithLiveMigration(true)
+		}
 		if ref := iface.Attachment.Ref; ref != nil {
 			spec.WithBackendRef(runtimeac.TypedObjectReference().
 				WithAPIGroup(ref.APIGroup).
@@ -175,7 +197,7 @@ func ExpandGrantsWith(m *computev1alpha1.Machine, epoch int64, instanceUID types
 		}
 
 		labels := Labels(m, epoch)
-		labels[runtimev1alpha1.LabelProvider] = iface.Attachment.ClassName
+		labels[runtimev1alpha1.LabelProvider] = res.Plugin
 		nets = append(nets, runtimeac.NetworkAttachment(GrantName(m, epoch, iface.Name), m.Namespace).
 			WithLabels(labels).
 			WithOwnerReferences(owner).

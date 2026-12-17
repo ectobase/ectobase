@@ -133,8 +133,16 @@ func testVolumes() map[string]VolumeGrant {
 	return map[string]VolumeGrant{"root": {Epoch: 7, VolumeUID: "v-uid", Pool: "vpool-a"}}
 }
 
+// testNetworks is what testMachine's interfaces pin: plugin
+// evpn.ectobase.dev, its fabric selector, live migration.
+func testNetworks() map[string]NetworkResolution {
+	res := NetworkResolution{Plugin: "evpn.ectobase.dev", LiveMigration: true,
+		Selectors: []runtimev1alpha1.NetworkPluginSelector{{CEL: &runtimev1alpha1.CELSelector{Expression: `plugin.attributes["evpn.ectobase.dev/fabric"].string == "default"`}}}}
+	return map[string]NetworkResolution{"eth0": res, "eth1": res}
+}
+
 func TestExpandGrants(t *testing.T) {
-	nets, vols := ExpandGrants(testMachine(), 2, "i-uid", testVolumes())
+	nets, vols := ExpandGrants(testMachine(), 2, "i-uid", testVolumes(), testNetworks())
 	if len(nets) != 2 || len(vols) != 1 {
 		t.Fatalf("got %d network and %d volume grants, want 2 and 1 (emptyDisk has no grant)", len(nets), len(vols))
 	}
@@ -158,7 +166,7 @@ func TestExpandGrants(t *testing.T) {
 				"runtime.ectobase.dev/machine-uid": "m-uid",
 				"runtime.ectobase.dev/machine": "web-0",
 				"runtime.ectobase.dev/epoch": "2",
-				"runtime.ectobase.dev/provider": "evpn"
+				"runtime.ectobase.dev/provider": "evpn.ectobase.dev"
 			},
 			"ownerReferences": `+owner+`
 		},
@@ -168,7 +176,10 @@ func TestExpandGrants(t *testing.T) {
 			"interface": "eth0",
 			"backendRef": {"apiGroup": "evpn.ectobase.dev", "kind": "FabricNIC", "name": "web-0-eth0"},
 			"epoch": 2,
-			"mode": "Active"
+			"mode": "Active",
+			"plugin": "evpn.ectobase.dev",
+			"selectors": [{"cel": {"expression": "plugin.attributes[\"evpn.ectobase.dev/fabric\"].string == \"default\""}}],
+			"liveMigration": true
 		}
 	}`)
 
@@ -178,7 +189,10 @@ func TestExpandGrants(t *testing.T) {
 		"interface": "eth1",
 		"parameters": {"vni": 42},
 		"epoch": 2,
-		"mode": "Active"
+		"mode": "Active",
+		"plugin": "evpn.ectobase.dev",
+		"selectors": [{"cel": {"expression": "plugin.attributes[\"evpn.ectobase.dev/fabric\"].string == \"default\""}}],
+		"liveMigration": true
 	}`)
 
 	assertJSON(t, vols[0], `{
@@ -207,15 +221,18 @@ func TestExpandGrants(t *testing.T) {
 }
 
 func TestExpandGrantsVolumes(t *testing.T) {
-	if _, vols := ExpandGrants(testMachine(), 2, "i-uid", nil); len(vols) != 0 {
+	if _, vols := ExpandGrants(testMachine(), 2, "i-uid", nil, testNetworks()); len(vols) != 0 {
 		t.Fatalf("a volume without a grant got an attachment: %+v", vols)
 	}
-	_, vols := ExpandGrants(testMachine(), 2, "i-uid", map[string]VolumeGrant{"root": {Epoch: 1, VolumeUID: "v-uid"}})
+	_, vols := ExpandGrants(testMachine(), 2, "i-uid", map[string]VolumeGrant{"root": {Epoch: 1, VolumeUID: "v-uid"}}, testNetworks())
 	if len(vols) != 1 {
 		t.Fatalf("got %d volume grants, want 1", len(vols))
 	}
 	if _, ok := vols[0].Labels[storagev1alpha1.LabelVolumePool]; ok {
 		t.Fatalf("an unplaced Volume's attachment got a pool label: %v", vols[0].Labels)
+	}
+	if nets, _ := ExpandGrants(testMachine(), 2, "i-uid", nil, map[string]NetworkResolution{"eth1": testNetworks()["eth1"]}); len(nets) != 1 || *nets[0].Spec.Interface != "eth1" {
+		t.Fatalf("an interface without a resolution got a grant: %+v", nets)
 	}
 }
 
@@ -225,8 +242,8 @@ func TestExpandIsDeterministic(t *testing.T) {
 	if string(a) != string(b) {
 		t.Fatalf("ExpandInstance is not deterministic:\n%s\n%s", a, b)
 	}
-	n1, v1 := ExpandGrants(testMachine(), 1, "i", testVolumes())
-	n2, v2 := ExpandGrants(testMachine(), 1, "i", testVolumes())
+	n1, v1 := ExpandGrants(testMachine(), 1, "i", testVolumes(), testNetworks())
+	n2, v2 := ExpandGrants(testMachine(), 1, "i", testVolumes(), testNetworks())
 	ga, _ := json.Marshal([]any{n1, v1})
 	gb, _ := json.Marshal([]any{n2, v2})
 	if string(ga) != string(gb) {
