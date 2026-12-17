@@ -24,7 +24,7 @@ import (
 type config struct {
 	kubeconfig     string
 	machineRuntime string
-	networkPlugin  string
+	networkPlugins []string
 	volumePlugin   string
 	options        poollet.Options
 	zap            zap.Options
@@ -52,7 +52,13 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.StringVar(&memory, "memory", "", "Memory the host offers to instances, e.g. 128Gi (required).")
 	fs.StringVar(&hostLabels, "host-labels", "", "Topology labels of the Host, as k=v,k2=v2.")
 	fs.StringVar(&c.machineRuntime, "machine-runtime-endpoint", "unix:///run/ectobase/machine-runtime.sock", "MachineRuntime ERI endpoint: unix:///abs/path or tcp://host:port.")
-	fs.StringVar(&c.networkPlugin, "network-plugin-endpoint", "", "NetworkPlugin ERI endpoint; required for instances with interfaces.")
+	fs.Func("network-plugin-endpoint", "A NetworkPlugin ERI endpoint, unix:///abs/path or tcp://host:port; repeat it for each network plugin of the host. Each interface is attached through the endpoint of its grant's plugin; required for instances with interfaces.", func(s string) error {
+		if s == "" {
+			return errors.New("an empty endpoint")
+		}
+		c.networkPlugins = append(c.networkPlugins, s)
+		return nil
+	})
 	fs.StringVar(&c.volumePlugin, "volume-plugin-endpoint", "", "VolumePlugin ERI endpoint; when set, every volume is staged on it before its machine is created, and the machine gets the staged device.")
 	fs.DurationVar(&c.options.ResyncInterval, "resync-interval", poollet.DefaultResyncInterval, "How often a bound instance's machine is observed.")
 	fs.DurationVar(&c.options.MigrationPollInterval, "migration-poll-interval", poollet.DefaultMigrationPollInterval, "How often a source's machine is observed while its live migration runs, instead of every resync; the switch-over waits for it. Capped at --resync-interval.")

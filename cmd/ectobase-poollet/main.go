@@ -24,7 +24,7 @@ import (
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-poollet --host-name=NAME --pool=POOL --cpu=CPU --memory=MEMORY [--machine-runtime-endpoint=unix:///...] [--network-plugin-endpoint=unix:///...] [--volume-plugin-endpoint=unix:///...]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-poollet --host-name=NAME --pool=POOL --cpu=CPU --memory=MEMORY [--machine-runtime-endpoint=unix:///...] [--network-plugin-endpoint=unix:///... ...] [--volume-plugin-endpoint=unix:///...]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -46,13 +46,13 @@ func main() {
 		os.Exit(1)
 	}
 	opts.MachineRuntime = machineConn
-	if c.networkPlugin != "" {
-		networkConn, err := socket.Dial(c.networkPlugin)
+	for _, endpoint := range c.networkPlugins {
+		conn, err := socket.Dial(endpoint)
 		if err != nil {
-			log.Error(err, "dialing the NetworkPlugin endpoint", "endpoint", c.networkPlugin)
+			log.Error(err, "dialing a NetworkPlugin endpoint", "endpoint", endpoint)
 			os.Exit(1)
 		}
-		opts.NetworkPlugins = []poollet.NetworkPluginEndpoint{{Endpoint: c.networkPlugin, Conn: networkConn}}
+		opts.NetworkPlugins = append(opts.NetworkPlugins, poollet.NetworkPluginEndpoint{Endpoint: endpoint, Conn: conn})
 	}
 	if c.volumePlugin != "" {
 		volumeConn, err := socket.Dial(c.volumePlugin)

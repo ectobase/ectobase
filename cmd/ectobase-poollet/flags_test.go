@@ -17,7 +17,8 @@ func TestParseFlags(t *testing.T) {
 	c, err := parseFlags([]string{
 		"--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi",
 		"--host-labels=zone=a,rack=r1",
-		"--network-plugin-endpoint=unix:///run/ectobase/network-plugin.sock",
+		"--network-plugin-endpoint=unix:///run/ectobase/evpn.sock",
+		"--network-plugin-endpoint=unix:///run/ectobase/routed.sock",
 		"--volume-plugin-endpoint=unix:///run/ectobase/volume-plugin.sock",
 		"--lease-duration=20s",
 		"--call-timeout=5s",
@@ -57,8 +58,8 @@ func TestParseFlags(t *testing.T) {
 	if o.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace {
 		t.Errorf("lease namespace = %q", o.LeaseNamespace)
 	}
-	if c.machineRuntime != "unix:///run/ectobase/machine-runtime.sock" || c.networkPlugin != "unix:///run/ectobase/network-plugin.sock" {
-		t.Errorf("endpoints %q %q", c.machineRuntime, c.networkPlugin)
+	if c.machineRuntime != "unix:///run/ectobase/machine-runtime.sock" || !slices.Equal(c.networkPlugins, []string{"unix:///run/ectobase/evpn.sock", "unix:///run/ectobase/routed.sock"}) {
+		t.Errorf("endpoints %q %q, want each --network-plugin-endpoint", c.machineRuntime, c.networkPlugins)
 	}
 	if c.volumePlugin != "unix:///run/ectobase/volume-plugin.sock" {
 		t.Errorf("volume plugin endpoint %q", c.volumePlugin)
@@ -68,11 +69,12 @@ func TestParseFlags(t *testing.T) {
 func TestParseFlagsRejects(t *testing.T) {
 	base := []string{"--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi"}
 	tests := map[string][]string{
-		"no host name":   {"--pool=pool-a", "--cpu=32", "--memory=128Gi"},
-		"no memory":      {"--host-name=host-1", "--pool=pool-a", "--cpu=32"},
-		"bad cpu":        append(base, "--cpu=lots"),
-		"bad host label": append(base, "--host-labels=zone"),
-		"unknown flag":   append(base, "--bogus"),
+		"no host name":          {"--pool=pool-a", "--cpu=32", "--memory=128Gi"},
+		"no memory":             {"--host-name=host-1", "--pool=pool-a", "--cpu=32"},
+		"bad cpu":               append(base, "--cpu=lots"),
+		"bad host label":        append(base, "--host-labels=zone"),
+		"unknown flag":          append(base, "--bogus"),
+		"empty plugin endpoint": append(base, "--network-plugin-endpoint="),
 	}
 	for name, args := range tests {
 		t.Run(name, func(t *testing.T) {
