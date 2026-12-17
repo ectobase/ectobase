@@ -5,6 +5,7 @@ package compute
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -491,5 +492,42 @@ func TestValidateMachineUpdateStartsAnAttemptPastBurnedEpochs(t *testing.T) {
 			old.Status.Migration, m.Status.Migration = tt.old, tt.new
 			expectErr(t, m.ValidateUpdate(context.Background(), old), tt.wantErr)
 		})
+	}
+}
+
+func TestValidateMachineUpdateKeepsEachInterfacesClass(t *testing.T) {
+	old := validMachine()
+	m := validMachine()
+	m.Spec.Interfaces[0].Attachment.ClassName = "routed"
+	errs := m.ValidateUpdate(context.Background(), old).ToAggregate()
+	if errs == nil || !strings.Contains(errs.Error(), "spec.interfaces[0].attachment.className: Invalid value") || !strings.Contains(errs.Error(), "immutable") {
+		t.Fatalf("changing eth0's class: %v", errs)
+	}
+
+	added := validMachine()
+	added.Spec.Interfaces = []MachineInterface{{Name: "eth1", Attachment: NetworkAttachmentSource{ClassName: "routed"}}}
+	if errs := added.ValidateUpdate(context.Background(), old); len(errs) != 0 {
+		t.Fatalf("removing eth0 and adding eth1 of another class: %v", errs)
+	}
+}
+
+func TestValidateNetworkClasses(t *testing.T) {
+	known := func(_ context.Context, name string) (bool, error) { return name == "evpn", nil }
+	m := validMachine()
+	m.Spec.Interfaces = append(m.Spec.Interfaces, MachineInterface{Name: "eth1", Attachment: NetworkAttachmentSource{ClassName: "nope"}})
+	errs := ValidateNetworkClasses(context.Background(), m, nil, known).ToAggregate()
+	if errs == nil || !strings.Contains(errs.Error(), `spec.interfaces[1].attachment.className: Not found: "nope"`) {
+		t.Fatalf("create with an unknown class: %v", errs)
+	}
+
+	old := validMachine()
+	old.Spec.Interfaces = append(old.Spec.Interfaces, MachineInterface{Name: "eth1", Attachment: NetworkAttachmentSource{ClassName: "nope"}})
+	if errs := ValidateNetworkClasses(context.Background(), m, old, known); len(errs) != 0 {
+		t.Fatalf("an update whose interfaces are not new looks nothing up (a deleted class keeps its Machines): %v", errs)
+	}
+
+	failing := func(context.Context, string) (bool, error) { return false, errors.New("apiserver down") }
+	if errs := ValidateNetworkClasses(context.Background(), validMachine(), nil, failing).ToAggregate(); errs == nil || !strings.Contains(errs.Error(), "Internal error") {
+		t.Fatalf("a failed lookup: %v", errs)
 	}
 }

@@ -22,4 +22,7 @@ const (
 	// ReasonBindingConflict: the network backend refused a grant's binding:
 	// its attachment is committed with another node or mac.
 	ReasonBindingConflict = "BindingConflict"
+	// ReasonNoProvider: a network grant of the Machine's current epoch has
+	// no networkpoollet serving its plugin.
+	ReasonNoProvider = "NoProvider"
 )

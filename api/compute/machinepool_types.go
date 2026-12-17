@@ -14,6 +14,11 @@ type MachinePoolSpec struct{}
 type MachinePoolStatus struct {
 	// Classes reports the pool's capacity per machine class.
 	Classes []MachinePoolClassStatus
+	// NetworkProfiles are the combinations of network plugins the pool's
+	// live hosts have, deduplicated, written by its broker's capacity
+	// reporter: the central scheduler places a Machine only on a pool one
+	// of whose profiles realizes every NIC. Capacity is left out.
+	NetworkProfiles []MachinePoolNetworkProfile
 	// Conditions holds Lost, written by the lifecycle controller.
 	Conditions []metav1.Condition
 }
@@ -51,4 +56,28 @@ type MachinePoolList struct {
 	metav1.ListMeta
 
 	Items []MachinePool
+}
+
+// MachinePoolNetworkProfile is the network plugins some live host of a
+// pool has.
+type MachinePoolNetworkProfile struct {
+	Plugins []MachinePoolNetworkPlugin
+}
+
+// MachinePoolNetworkPlugin is one network plugin of a profile: a host's
+// NetworkPlugin without its capacity.
+type MachinePoolNetworkPlugin struct {
+	Name       string
+	Attributes map[string]NetworkPluginAttribute
+	// DeviceKinds are API device kind names (TAP, VHOST_USER, VF, VDPA,
+	// MACVTAP).
+	DeviceKinds []string
+}
+
+// NetworkPluginAttribute is one typed attribute: exactly one field is set.
+type NetworkPluginAttribute struct {
+	String  *string
+	Int     *int64
+	Bool    *bool
+	Version *string
 }

@@ -17,6 +17,13 @@ type MachinePoolStatus struct {
 	// +listType=map
 	// +listMapKey=name
 	Classes []MachinePoolClassStatus `json:"classes,omitempty"`
+	// NetworkProfiles are the combinations of network plugins the pool's
+	// live hosts have, deduplicated, written by its broker's capacity
+	// reporter: the central scheduler places a Machine only on a pool one
+	// of whose profiles realizes every NIC. Capacity is left out.
+	// +optional
+	// +listType=atomic
+	NetworkProfiles []MachinePoolNetworkProfile `json:"networkProfiles,omitempty"`
 	// Conditions holds Lost, written by the lifecycle controller. Only an
 	// operator clears it.
 	// +optional
@@ -58,4 +65,37 @@ type MachinePoolList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []MachinePool `json:"items"`
+}
+
+// MachinePoolNetworkProfile is the network plugins some live host of a
+// pool has.
+type MachinePoolNetworkProfile struct {
+	// +listType=map
+	// +listMapKey=name
+	Plugins []MachinePoolNetworkPlugin `json:"plugins"`
+}
+
+// MachinePoolNetworkPlugin is one network plugin of a profile: a host's
+// NetworkPlugin without its capacity.
+type MachinePoolNetworkPlugin struct {
+	Name string `json:"name"`
+	// +optional
+	Attributes map[string]NetworkPluginAttribute `json:"attributes,omitempty"`
+	// DeviceKinds are API device kind names (TAP, VHOST_USER, VF, VDPA,
+	// MACVTAP).
+	// +optional
+	// +listType=set
+	DeviceKinds []string `json:"deviceKinds,omitempty"`
+}
+
+// NetworkPluginAttribute is one typed attribute: exactly one field is set.
+type NetworkPluginAttribute struct {
+	// +optional
+	String *string `json:"string,omitempty"`
+	// +optional
+	Int *int64 `json:"int,omitempty"`
+	// +optional
+	Bool *bool `json:"bool,omitempty"`
+	// +optional
+	Version *string `json:"version,omitempty"`
 }

@@ -37,12 +37,15 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.MachinePool{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_MachinePool(ref),
 		v1alpha1.MachinePoolClassStatus{}.OpenAPIModelName():         schema_ectobase_api_compute_v1alpha1_MachinePoolClassStatus(ref),
 		v1alpha1.MachinePoolList{}.OpenAPIModelName():                schema_ectobase_api_compute_v1alpha1_MachinePoolList(ref),
+		v1alpha1.MachinePoolNetworkPlugin{}.OpenAPIModelName():       schema_ectobase_api_compute_v1alpha1_MachinePoolNetworkPlugin(ref),
+		v1alpha1.MachinePoolNetworkProfile{}.OpenAPIModelName():      schema_ectobase_api_compute_v1alpha1_MachinePoolNetworkProfile(ref),
 		v1alpha1.MachinePoolSpec{}.OpenAPIModelName():                schema_ectobase_api_compute_v1alpha1_MachinePoolSpec(ref),
 		v1alpha1.MachinePoolStatus{}.OpenAPIModelName():              schema_ectobase_api_compute_v1alpha1_MachinePoolStatus(ref),
 		v1alpha1.MachineSpec{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_MachineSpec(ref),
 		v1alpha1.MachineStatus{}.OpenAPIModelName():                  schema_ectobase_api_compute_v1alpha1_MachineStatus(ref),
 		v1alpha1.MachineVolume{}.OpenAPIModelName():                  schema_ectobase_api_compute_v1alpha1_MachineVolume(ref),
 		v1alpha1.NetworkAttachmentSource{}.OpenAPIModelName():        schema_ectobase_api_compute_v1alpha1_NetworkAttachmentSource(ref),
+		v1alpha1.NetworkPluginAttribute{}.OpenAPIModelName():         schema_ectobase_api_compute_v1alpha1_NetworkPluginAttribute(ref),
 		v1alpha1.TypedObjectReference{}.OpenAPIModelName():           schema_ectobase_api_compute_v1alpha1_TypedObjectReference(ref),
 		runtimev1alpha1.CELSelector{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_CELSelector(ref),
 		runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref),
@@ -1005,6 +1008,97 @@ func schema_ectobase_api_compute_v1alpha1_MachinePoolList(ref common.ReferenceCa
 	}
 }
 
+func schema_ectobase_api_compute_v1alpha1_MachinePoolNetworkPlugin(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "MachinePoolNetworkPlugin is one network plugin of a profile: a host's NetworkPlugin without its capacity.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"attributes": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.NetworkPluginAttribute{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"deviceKinds": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "DeviceKinds are API device kind names (TAP, VHOST_USER, VF, VDPA, MACVTAP).",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"name"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.NetworkPluginAttribute{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_MachinePoolNetworkProfile(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "MachinePoolNetworkProfile is the network plugins some live host of a pool has.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"plugins": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.MachinePoolNetworkPlugin{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"plugins"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.MachinePoolNetworkPlugin{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_compute_v1alpha1_MachinePoolSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1044,6 +1138,24 @@ func schema_ectobase_api_compute_v1alpha1_MachinePoolStatus(ref common.Reference
 							},
 						},
 					},
+					"networkProfiles": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "NetworkProfiles are the combinations of network plugins the pool's live hosts have, deduplicated, written by its broker's capacity reporter: the central scheduler places a Machine only on a pool one of whose profiles realizes every NIC. Capacity is left out.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.MachinePoolNetworkProfile{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1069,7 +1181,7 @@ func schema_ectobase_api_compute_v1alpha1_MachinePoolStatus(ref common.Reference
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.MachinePoolClassStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			v1alpha1.MachinePoolClassStatus{}.OpenAPIModelName(), v1alpha1.MachinePoolNetworkProfile{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -1276,6 +1388,43 @@ func schema_ectobase_api_compute_v1alpha1_NetworkAttachmentSource(ref common.Ref
 		},
 		Dependencies: []string{
 			v1alpha1.TypedObjectReference{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_NetworkPluginAttribute(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkPluginAttribute is one typed attribute: exactly one field is set.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"string": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+					"int": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"integer"},
+							Format: "int64",
+						},
+					},
+					"bool": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"boolean"},
+							Format: "",
+						},
+					},
+					"version": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+				},
+			},
+		},
 	}
 }
 

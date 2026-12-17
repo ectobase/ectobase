@@ -45,6 +45,10 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.MachinePoolApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachinePoolClassStatus"):
 		return &computev1alpha1.MachinePoolClassStatusApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachinePoolNetworkPlugin"):
+		return &computev1alpha1.MachinePoolNetworkPluginApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachinePoolNetworkProfile"):
+		return &computev1alpha1.MachinePoolNetworkProfileApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachinePoolStatus"):
 		return &computev1alpha1.MachinePoolStatusApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineSpec"):
@@ -55,6 +59,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.MachineVolumeApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("NetworkAttachmentSource"):
 		return &computev1alpha1.NetworkAttachmentSourceApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("NetworkPluginAttribute"):
+		return &computev1alpha1.NetworkPluginAttributeApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("TypedObjectReference"):
 		return &computev1alpha1.TypedObjectReferenceApplyConfiguration{}
 

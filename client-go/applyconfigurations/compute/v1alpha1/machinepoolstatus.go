@@ -16,6 +16,11 @@ import (
 type MachinePoolStatusApplyConfiguration struct {
 	// Classes reports the pool's capacity per machine class.
 	Classes []MachinePoolClassStatusApplyConfiguration `json:"classes,omitempty"`
+	// NetworkProfiles are the combinations of network plugins the pool's
+	// live hosts have, deduplicated, written by its broker's capacity
+	// reporter: the central scheduler places a Machine only on a pool one
+	// of whose profiles realizes every NIC. Capacity is left out.
+	NetworkProfiles []MachinePoolNetworkProfileApplyConfiguration `json:"networkProfiles,omitempty"`
 	// Conditions holds Lost, written by the lifecycle controller. Only an
 	// operator clears it.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
@@ -36,6 +41,19 @@ func (b *MachinePoolStatusApplyConfiguration) WithClasses(values ...*MachinePool
 			panic("nil value passed to WithClasses")
 		}
 		b.Classes = append(b.Classes, *values[i])
+	}
+	return b
+}
+
+// WithNetworkProfiles adds the given value to the NetworkProfiles field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the NetworkProfiles field.
+func (b *MachinePoolStatusApplyConfiguration) WithNetworkProfiles(values ...*MachinePoolNetworkProfileApplyConfiguration) *MachinePoolStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithNetworkProfiles")
+		}
+		b.NetworkProfiles = append(b.NetworkProfiles, *values[i])
 	}
 	return b
 }

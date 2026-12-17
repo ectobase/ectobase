@@ -38,6 +38,7 @@ func (o *Machine) ValidateUpdate(_ context.Context, old runtime.Object) field.Er
 		errs = append(errs, validateEpochUpdate(o, prev)...)
 		errs = append(errs, validateLastAttemptUpdate(o, prev)...)
 		errs = append(errs, validateAttemptStart(o, prev)...)
+		errs = append(errs, validateInterfaceUpdate(o, prev)...)
 	}
 	return errs
 }
@@ -249,4 +250,47 @@ func validateAttemptStart(m, old *Machine) field.ErrorList {
 // phase is set.
 func migrationInProgress(st *MachineMigrationStatus) bool {
 	return st != nil && st.Phase != ""
+}
+
+// validateInterfaceUpdate keeps each interface's class (spec §3.2): an
+// interface of the same name keeps its className. Changing an interface's
+// network means removing it and adding a new one.
+func validateInterfaceUpdate(m, old *Machine) field.ErrorList {
+	var errs field.ErrorList
+	for i, iface := range m.Spec.Interfaces {
+		for _, prev := range old.Spec.Interfaces {
+			if prev.Name == iface.Name {
+				errs = append(errs, apimachineryvalidation.ValidateImmutableField(iface.Attachment.ClassName, prev.Attachment.ClassName,
+					field.NewPath("spec", "interfaces").Index(i).Child("attachment", "className"))...)
+			}
+		}
+	}
+	return errs
+}
+
+// ValidateNetworkClasses checks that every interface m adds names an
+// existing NetworkAttachmentClass (spec §3.2): on create (old nil) every
+// interface, on update only those whose name old does not have, so a
+// Machine whose class was deleted later keeps running. exists looks a
+// class up; its error is an internal error. The apiserver's
+// NetworkAttachmentClassExists admission plugin calls it.
+func ValidateNetworkClasses(ctx context.Context, m, old *Machine, exists func(ctx context.Context, name string) (bool, error)) field.ErrorList {
+	var errs field.ErrorList
+	for i, iface := range m.Spec.Interfaces {
+		if old != nil && slices.ContainsFunc(old.Spec.Interfaces, func(o MachineInterface) bool { return o.Name == iface.Name }) {
+			continue
+		}
+		if iface.Attachment.ClassName == "" {
+			continue // validateMachine reports it
+		}
+		p := field.NewPath("spec", "interfaces").Index(i).Child("attachment", "className")
+		ok, err := exists(ctx, iface.Attachment.ClassName)
+		switch {
+		case err != nil:
+			errs = append(errs, field.InternalError(p, fmt.Errorf("looking up NetworkAttachmentClass %q: %w", iface.Attachment.ClassName, err)))
+		case !ok:
+			errs = append(errs, field.NotFound(p, iface.Attachment.ClassName))
+		}
+	}
+	return errs
 }

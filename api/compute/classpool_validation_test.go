@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 )
 
 func expectErr(t *testing.T, errs field.ErrorList, want string) {
@@ -143,6 +144,36 @@ func TestValidateMachinePool(t *testing.T) {
 			tt.mutate(p)
 			expectErr(t, p.Validate(context.Background()), tt.wantErr)
 			expectErr(t, p.ValidateUpdate(context.Background(), valid()), tt.wantErr)
+		})
+	}
+}
+
+func TestValidateMachinePoolNetworkProfiles(t *testing.T) {
+	tap := "TAP"
+	profile := func() MachinePoolNetworkProfile {
+		return MachinePoolNetworkProfile{Plugins: []MachinePoolNetworkPlugin{{Name: "evpn.ectobase.dev", DeviceKinds: []string{tap},
+			Attributes: map[string]NetworkPluginAttribute{"evpn.ectobase.dev/fabric": {String: ptr.To("default")}}}}}
+	}
+	for name, tc := range map[string]struct {
+		mutate  func(p *MachinePoolNetworkProfile)
+		wantErr string
+	}{
+		"valid":     {mutate: func(*MachinePoolNetworkProfile) {}},
+		"duplicate": {mutate: func(p *MachinePoolNetworkProfile) { p.Plugins = append(p.Plugins, p.Plugins[0]) }, wantErr: "status.networkProfiles[0].plugins[1].name: Duplicate value"},
+		"bad name":  {mutate: func(p *MachinePoolNetworkProfile) { p.Plugins[0].Name = "Evpn" }, wantErr: "status.networkProfiles[0].plugins[0].name: Invalid value"},
+		"no value": {mutate: func(p *MachinePoolNetworkProfile) {
+			p.Plugins[0].Attributes["evpn.ectobase.dev/fabric"] = NetworkPluginAttribute{}
+		}, wantErr: "exactly one of string, int, bool or version"},
+		"unknown kind": {mutate: func(p *MachinePoolNetworkProfile) { p.Plugins[0].DeviceKinds = []string{"tap"} }, wantErr: "status.networkProfiles[0].plugins[0].deviceKinds[0]: Unsupported value"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := profile()
+			tc.mutate(&p)
+			mp := &MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "pool-a"}, Status: MachinePoolStatus{NetworkProfiles: []MachinePoolNetworkProfile{p}}}
+			errs := mp.Validate(context.Background()).ToAggregate()
+			if tc.wantErr == "" && errs != nil || tc.wantErr != "" && (errs == nil || !strings.Contains(errs.Error(), tc.wantErr)) {
+				t.Fatalf("%v, want %q", errs, tc.wantErr)
+			}
 		})
 	}
 }

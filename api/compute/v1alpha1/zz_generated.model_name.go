@@ -79,6 +79,16 @@ func (in MachinePoolList) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachinePoolNetworkPlugin) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachinePoolNetworkPlugin"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachinePoolNetworkProfile) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachinePoolNetworkProfile"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in MachinePoolSpec) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.MachinePoolSpec"
 }
@@ -106,6 +116,11 @@ func (in MachineVolume) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in NetworkAttachmentSource) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.NetworkAttachmentSource"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkPluginAttribute) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.NetworkPluginAttribute"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
