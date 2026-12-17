@@ -4,6 +4,7 @@
 package instance
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -14,10 +15,10 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
-// TestNetworkConflict: a current-epoch network grant whose provider reports
+// TestNetworkReady: a current-epoch network grant whose provider reports
 // BindingConflict makes NetworkReady False, naming its interface; any other
 // grant state gives no condition.
-func TestNetworkConflict(t *testing.T) {
+func TestNetworkReady(t *testing.T) {
 	grant := func(iface, reason string) runtimev1alpha1.NetworkAttachment {
 		na := runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: iface}}
 		if reason != "" {
@@ -25,13 +26,20 @@ func TestNetworkConflict(t *testing.T) {
 		}
 		return na
 	}
-	if c := NetworkConflict([]runtimev1alpha1.NetworkAttachment{grant("eth0", ""), grant("eth1", runtimev1alpha1.ReasonSuperseded)}); c != nil {
-		t.Errorf("NetworkConflict without a conflict = %+v, want nil", c)
+	if c := NetworkReady([]runtimev1alpha1.NetworkAttachment{grant("eth0", ""), grant("eth1", runtimev1alpha1.ReasonSuperseded)}); c != nil {
+		t.Errorf("NetworkReady without a conflict = %+v, want nil", c)
 	}
-	c := NetworkConflict([]runtimev1alpha1.NetworkAttachment{grant("eth1", runtimev1alpha1.ReasonBindingConflict), grant("eth0", "")})
+	c := NetworkReady([]runtimev1alpha1.NetworkAttachment{grant("eth1", runtimev1alpha1.ReasonBindingConflict), grant("eth0", "")})
 	if c == nil || c.Type != computev1alpha1.ConditionNetworkReady || c.Status != metav1.ConditionFalse ||
 		c.Reason != computev1alpha1.ReasonBindingConflict || c.Message != "interface eth1: eth1 refused" {
-		t.Errorf("NetworkConflict = %+v", c)
+		t.Errorf("NetworkReady = %+v", c)
+	}
+	noProvider := runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth2", Plugin: "ghost.test"},
+		Status: runtimev1alpha1.NetworkAttachmentStatus{Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderAvailable,
+			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoProvider, Message: "no networkpoollet serves plugin ghost.test"}}}}
+	c = NetworkReady([]runtimev1alpha1.NetworkAttachment{grant("eth1", runtimev1alpha1.ReasonBindingConflict), noProvider})
+	if c == nil || c.Reason != computev1alpha1.ReasonNoProvider || !strings.Contains(c.Message, "interface eth2: no networkpoollet serves plugin ghost.test") {
+		t.Errorf("NoProvider wins over BindingConflict: %+v", c)
 	}
 }
 

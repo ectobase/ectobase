@@ -3264,7 +3264,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions holds Ready: whether the provider prepared the grant, and committed it once it was bound.",
+							Description: "Conditions holds Ready: whether the provider prepared the grant, and committed it once it was bound. Central adds ProviderAvailable=False (NoProvider) while the grant is Pending and no networkpoollet serves its plugin.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

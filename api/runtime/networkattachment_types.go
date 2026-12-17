@@ -77,7 +77,9 @@ type NetworkAttachmentStatus struct {
 	// grant with its binding.
 	CommittedEpoch int64
 	// Conditions holds Ready: whether the provider prepared the grant, and
-	// committed it once it was bound.
+	// committed it once it was bound. Central adds ProviderAvailable=False
+	// (NoProvider) while the grant is Pending and no networkpoollet serves
+	// its plugin.
 	Conditions []metav1.Condition
 }
 

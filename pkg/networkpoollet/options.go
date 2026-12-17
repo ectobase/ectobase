@@ -89,6 +89,13 @@ type Options struct {
 	// LeaderElectionNamespace holds the leader-election Lease. Default
 	// DefaultLeaderElectionNamespace.
 	LeaderElectionNamespace string
+	// ProviderLeaseNamespace holds the provider Lease
+	// (runtimev1alpha1.ProviderLeaseName of the plugin served), renewed while
+	// this networkpoollet leads: central reports grants of a plugin without a
+	// live one NoProvider. Default
+	// runtimev1alpha1.DefaultProviderLeaseNamespace. RBAC: get, create, patch
+	// of Leases there.
+	ProviderLeaseNamespace string
 	// MetricsBindAddress is where the networkpoollet serves metrics; "0" or
 	// empty disables them.
 	MetricsBindAddress string
@@ -126,6 +133,9 @@ func (o *Options) complete() error {
 	}
 	if o.LeaderElectionNamespace == "" {
 		o.LeaderElectionNamespace = DefaultLeaderElectionNamespace
+	}
+	if o.ProviderLeaseNamespace == "" {
+		o.ProviderLeaseNamespace = runtimev1alpha1.DefaultProviderLeaseNamespace
 	}
 	if o.MetricsBindAddress == "" {
 		o.MetricsBindAddress = "0"

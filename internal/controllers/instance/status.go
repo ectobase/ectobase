@@ -34,7 +34,7 @@ func ProjectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 }
 
 // ProjectStatusWith is ProjectStatus with network, the NetworkReady
-// condition (see NetworkConflict and ClassNotFound): written, stamped as
+// condition (see NetworkReady and ClassNotFound): written, stamped as
 // volumesReady, while it is not nil, and left out, which removes it, once
 // it is.
 func ProjectStatusWith(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady metav1.Condition, network *metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
@@ -135,32 +135,46 @@ func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 		WithLastTransitionTime(c.LastTransitionTime)
 }
 
-// NetworkConflict returns the Machine's NetworkReady condition from its
-// current epoch's network grants nets: False/BindingConflict while a
-// grant's provider reports that the backend refused its binding (the
-// interfaces named, sorted as given), and nil otherwise, which leaves the
-// condition out. The poollet asks for the Machine's recovery when its host
-// rebinds an interface (RecoveryRequested=NetworkRebind); this shows a
-// conflict whatever caused it.
-func NetworkConflict(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition {
-	var msgs []string
+// NetworkReady returns the Machine's NetworkReady condition from its
+// current epoch's network grants nets, or nil, which leaves it out. The
+// reasons, the first that holds wins (ClassNotFound, see ClassNotFound,
+// comes before both, on the path where the pass created no grant):
+//   - False/NoProvider while a grant's plugin has no networkpoollet
+//     (ProviderAvailable=False/NoProvider on the grant)
+//   - False/BindingConflict while a grant's provider reports that the
+//     backend refused its binding
+//
+// The interfaces are named, in the order given. The poollet asks for the
+// Machine's recovery when its host rebinds an interface
+// (RecoveryRequested=NetworkRebind); this shows a conflict whatever caused
+// it.
+func NetworkReady(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition {
+	var conflicts, unserved []string
 	for i := range nets {
+		if c := meta.FindStatusCondition(nets[i].Status.Conditions, runtimev1alpha1.ConditionProviderAvailable); c != nil &&
+			c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonNoProvider {
+			unserved = append(unserved, fmt.Sprintf("interface %s: %s", nets[i].Spec.Interface, c.Message))
+		}
 		if c := meta.FindStatusCondition(nets[i].Status.Conditions, runtimev1alpha1.ConditionReady); c != nil &&
 			c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonBindingConflict {
-			msgs = append(msgs, fmt.Sprintf("interface %s: %s", nets[i].Spec.Interface, c.Message))
+			conflicts = append(conflicts, fmt.Sprintf("interface %s: %s", nets[i].Spec.Interface, c.Message))
 		}
 	}
-	if len(msgs) == 0 {
-		return nil
+	switch {
+	case len(unserved) > 0:
+		return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
+			Reason: computev1alpha1.ReasonNoProvider, Message: strings.Join(unserved, "; ")}
+	case len(conflicts) > 0:
+		return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
+			Reason: computev1alpha1.ReasonBindingConflict, Message: strings.Join(conflicts, "; ")}
 	}
-	return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
-		Reason: computev1alpha1.ReasonBindingConflict, Message: strings.Join(msgs, "; ")}
+	return nil
 }
 
 // ClassNotFound returns the Machine's NetworkReady condition while err names
 // interfaces that have no grant to copy and no NetworkAttachmentClass:
 // False/ClassNotFound, naming each interface and its class. It goes before
-// what the grants report (see NetworkConflict): the pass created none.
+// what the grants report (see NetworkReady): the pass created none.
 func ClassNotFound(err *ClassNotFoundError) *metav1.Condition {
 	msgs := make([]string, 0, len(err.Missing))
 	for _, mc := range err.Missing {

@@ -58,7 +58,8 @@ func main() {
 		LeaderElection:          c.leaderElect,
 		LeaderElectionID:        "ectobase-controller-manager.ectobase.dev",
 		LeaderElectionNamespace: c.leaderElectionNamespace,
-		// The lifecycle controller reads the pools' Leases only.
+		// The lifecycle controller reads the pools' Leases, and the provider
+		// watch the networkpoollets' provider Leases, both in one namespace.
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
 			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{c.poolLeaseNamespace: {}}},
 		}},
@@ -74,6 +75,12 @@ func main() {
 	}
 	if err := (&scheduler.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up scheduler")
+		os.Exit(1)
+	}
+	// The provider Leases share the pool Leases' namespace, the only one
+	// whose Leases the manager caches.
+	if err := (&scheduler.ProviderReconciler{Client: mgr.GetClient(), LeaseNamespace: c.poolLeaseNamespace}).SetupWithManager(mgr); err != nil {
+		log.Error(err, "setting up the network provider watch")
 		os.Exit(1)
 	}
 	if err := (&volumescheduler.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {

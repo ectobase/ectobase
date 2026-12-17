@@ -184,7 +184,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}); err != nil {
 		return ctrl.Result{}, fmt.Errorf("listing the epoch's network grants: %w", err)
 	}
-	if res, err := r.applyStatus(ctx, ProjectStatusWith(m, current, VolumesReady(volumes.issues), NetworkConflict(nets.Items), metav1.Now())); err != nil || res.RequeueAfter > 0 {
+	if res, err := r.applyStatus(ctx, ProjectStatusWith(m, current, VolumesReady(volumes.issues), NetworkReady(nets.Items), metav1.Now())); err != nil || res.RequeueAfter > 0 {
 		return res, err
 	}
 	if targetErr != nil || targetStop != nil {

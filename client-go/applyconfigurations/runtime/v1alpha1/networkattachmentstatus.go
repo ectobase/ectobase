@@ -39,7 +39,9 @@ type NetworkAttachmentStatusApplyConfiguration struct {
 	// grant with its binding.
 	CommittedEpoch *int64 `json:"committedEpoch,omitempty"`
 	// Conditions holds Ready: whether the provider prepared the grant, and
-	// committed it once it was bound.
+	// committed it once it was bound. Central adds ProviderAvailable=False
+	// (NoProvider) while the grant is Pending and no networkpoollet serves
+	// its plugin.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 

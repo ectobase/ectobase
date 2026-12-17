@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -399,5 +400,42 @@ var _ = Describe("scheduler", func() {
 
 		By("placing the waiting instance on the room the terminating one no longer takes, without any pool change")
 		Eventually(instancePool).WithArguments("two.e1").Should(Equal(poolName("a")))
+	})
+
+	It("marks a Pending grant whose plugin no networkpoollet serves NoProvider, on the grant and on the Machine, and clears it once one does", func() {
+		testenv.CreateNetworkClass(ctx, k8sClient, "ghost-"+ns.Name, "ghost.test")
+		provider.Hold(key("ghosted.e1.eth0"))
+		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "ghosted"}, Spec: computev1alpha1.MachineSpec{
+			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "ghost-" + ns.Name}}},
+		}}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("ghosted.e1.eth0"), na)).To(Succeed())
+			c := meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionProviderAvailable)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoProvider))
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			nr := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionNetworkReady)
+			g.Expect(nr).NotTo(BeNil())
+			g.Expect(nr.Reason).To(Equal(computev1alpha1.ReasonNoProvider))
+			g.Expect(nr.Message).To(ContainSubstring(`plugin "ghost.test"`))
+		}).Should(Succeed())
+
+		By("a networkpoollet of the plugin renewing its Lease")
+		lease := coordinationv1ac.Lease(runtimev1alpha1.ProviderLeaseName("ghost.test"), runtimev1alpha1.DefaultProviderLeaseNamespace).
+			WithSpec(coordinationv1ac.LeaseSpec().WithHolderIdentity("ghost.test").WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
+		Expect(k8sClient.Apply(ctx, lease, client.FieldOwner("test-networkpoollet"), client.ForceOwnership)).To(Succeed())
+		Eventually(func(g Gomega) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("ghosted.e1.eth0"), na)).To(Succeed())
+			g.Expect(meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionProviderAvailable)).To(BeNil())
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionNetworkReady)).To(BeNil())
+		}).Should(Succeed())
 	})
 })

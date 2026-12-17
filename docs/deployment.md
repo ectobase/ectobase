@@ -216,8 +216,16 @@ The poollet advertises the network plugins of its
 plugin sets as `MachinePool.status.networkProfiles`. Central places an
 instance only on a pool with a profile that realizes every interface, and
 the host scheduler binds it only to a host whose plugins realize every
-interface within their capacity (`eri.ectobase.dev/capacity`). Known
-limitations:
+interface within their capacity (`eri.ectobase.dev/capacity`).
+
+Every networkpoollet, while it leads, renews a Lease
+`network-plugin.<plugin>` in central's `--pool-lease-namespace`
+(`ectobase-system`); it needs get, create and patch of Leases there. A
+grant still Pending whose plugin has no live Lease gets
+`ProviderAvailable=False/NoProvider`, and its Machine
+`NetworkReady=False/NoProvider`.
+
+Known limitations:
 
 - Plugin capacity can be double-booked for a short time after the host
   scheduler's leader changes, the same as CPU and memory: the new leader

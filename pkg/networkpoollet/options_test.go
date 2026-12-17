@@ -36,7 +36,8 @@ func TestOptionsComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	if o.ResyncInterval != DefaultResyncInterval || o.CallTimeout != DefaultCallTimeout ||
-		o.LeaderElectionNamespace != DefaultLeaderElectionNamespace || o.MetricsBindAddress != "0" {
+		o.LeaderElectionNamespace != DefaultLeaderElectionNamespace || o.MetricsBindAddress != "0" ||
+		o.ProviderLeaseNamespace != runtimev1alpha1.DefaultProviderLeaseNamespace {
 		t.Errorf("defaults: %+v", o)
 	}
 	if DefaultResyncInterval != 10*time.Second || DefaultCallTimeout != 30*time.Second {

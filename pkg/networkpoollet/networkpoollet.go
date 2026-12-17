@@ -72,6 +72,10 @@ func New(opts Options) (*NetworkPoollet, error) {
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the fence reconciler: %w", err)
 	}
+	// opts.Class is the plugin name the grants' provider label carries.
+	if err := mgr.Add(&providerLease{client: mgr.GetClient(), plugin: opts.Class, namespace: opts.ProviderLeaseNamespace}); err != nil {
+		return nil, fmt.Errorf("adding the provider Lease: %w", err)
+	}
 	return &NetworkPoollet{mgr: mgr}, nil
 }
 
