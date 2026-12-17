@@ -5,6 +5,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -13,6 +14,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
+
+	"github.com/ectobase/ectobase/api/internal/netplugin"
+	"github.com/ectobase/ectobase/eri/capability"
 )
 
 // checkValidation runs validate's create and update forms and checks that
@@ -505,6 +509,15 @@ func TestValidateHostNetworkPlugins(t *testing.T) {
 		{name: "bad version", mutate: func(h *Host) {
 			h.Status.NetworkPlugins[0].Attributes["v"] = NetworkPluginAttribute{Version: ptr.To("v1")}
 		}, wantErr: "status.networkPlugins[0].attributes[v].version: Invalid value"},
+		{name: "duplicate kind", mutate: func(h *Host) { h.Status.NetworkPlugins[0].DeviceKinds = []DeviceKind{DeviceKindTAP, DeviceKindTAP} }, wantErr: "status.networkPlugins[0].deviceKinds[1]: Duplicate value"},
+		{name: "33 attributes", mutate: func(h *Host) {
+			for i := range capability.MaxAttributes {
+				h.Status.NetworkPlugins[0].Attributes[fmt.Sprintf("a%d", i)] = NetworkPluginAttribute{Bool: ptr.To(true)}
+			}
+		}, wantErr: "status.networkPlugins[0].attributes: Too many: 33: must have at most 32 items"},
+		{name: "65-character string", mutate: func(h *Host) {
+			h.Status.NetworkPlugins[0].Attributes["evpn.ectobase.dev/fabric"] = NetworkPluginAttribute{String: ptr.To(strings.Repeat("x", capability.MaxValueLength+1))}
+		}, wantErr: "status.networkPlugins[0].attributes[evpn.ectobase.dev/fabric].string: Too long"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -536,6 +549,15 @@ func TestValidateNetworkAttachmentPins(t *testing.T) {
 		{name: "selector without cel", mutate: func(na *NetworkAttachment) { na.Spec.Selectors[0].CEL = nil }, wantErr: "spec.selectors[0].cel: Required value"},
 		{name: "empty expression", mutate: func(na *NetworkAttachment) { na.Spec.Selectors[0].CEL.Expression = "" }, wantErr: "spec.selectors[0].cel.expression: Required value"},
 		{name: "unknown kind", mutate: func(na *NetworkAttachment) { na.Spec.DeviceKinds = []DeviceKind{"tap"} }, wantErr: "spec.deviceKinds[0]: Unsupported value"},
+		{name: "duplicate kind", mutate: func(na *NetworkAttachment) { na.Spec.DeviceKinds = []DeviceKind{DeviceKindTAP, DeviceKindTAP} }, wantErr: "spec.deviceKinds[1]: Duplicate value"},
+		{name: "too many selectors", mutate: func(na *NetworkAttachment) {
+			for range netplugin.MaxSelectors {
+				na.Spec.Selectors = append(na.Spec.Selectors, na.Spec.Selectors[0])
+			}
+		}, wantErr: "spec.selectors: Too many: 9: must have at most 8 items"},
+		{name: "expression too long", mutate: func(na *NetworkAttachment) {
+			na.Spec.Selectors[0].CEL.Expression = strings.Repeat(" ", netplugin.MaxExpressionLength) + "true"
+		}, wantErr: "spec.selectors[0].cel.expression: Too long"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			na := grant()
@@ -554,6 +576,16 @@ func TestValidateNetworkAttachmentPins(t *testing.T) {
 		errs := na.ValidateUpdate(context.Background(), grant())
 		if errs == nil || !strings.Contains(errs.ToAggregate().Error(), field+": Invalid value") || !strings.Contains(errs.ToAggregate().Error(), "immutable") {
 			t.Errorf("%s changed: %v, want it immutable", field, errs)
+		}
+	}
+	// A grant without pins (created before classes pinned them) can never
+	// receive them: the pins are immutable from empty to set, too.
+	unpinned := grant()
+	unpinned.Spec.Plugin, unpinned.Spec.Selectors, unpinned.Spec.DeviceKinds, unpinned.Spec.LiveMigration = "", nil, nil, false
+	errs := grant().ValidateUpdate(context.Background(), unpinned)
+	for _, field := range []string{"spec.plugin", "spec.selectors", "spec.deviceKinds", "spec.liveMigration"} {
+		if errs == nil || !strings.Contains(errs.ToAggregate().Error(), field+": Invalid value") {
+			t.Errorf("pinning %s on an unpinned grant: %v, want it rejected as immutable", field, errs)
 		}
 	}
 }

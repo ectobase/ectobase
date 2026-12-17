@@ -5,6 +5,10 @@
 
 package v1alpha1
 
+import (
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+)
+
 // MachinePoolNetworkPluginApplyConfiguration represents a declarative configuration of the MachinePoolNetworkPlugin type for use
 // with apply.
 //
@@ -13,9 +17,8 @@ package v1alpha1
 type MachinePoolNetworkPluginApplyConfiguration struct {
 	Name       *string                                             `json:"name,omitempty"`
 	Attributes map[string]NetworkPluginAttributeApplyConfiguration `json:"attributes,omitempty"`
-	// DeviceKinds are API device kind names (TAP, VHOST_USER, VF, VDPA,
-	// MACVTAP).
-	DeviceKinds []string `json:"deviceKinds,omitempty"`
+	// DeviceKinds are the kinds the hosts realize through the plugin.
+	DeviceKinds []computev1alpha1.DeviceKind `json:"deviceKinds,omitempty"`
 }
 
 // MachinePoolNetworkPluginApplyConfiguration constructs a declarative configuration of the MachinePoolNetworkPlugin type for use with
@@ -49,7 +52,7 @@ func (b *MachinePoolNetworkPluginApplyConfiguration) WithAttributes(entries map[
 // WithDeviceKinds adds the given value to the DeviceKinds field in the declarative configuration
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
 // If called multiple times, values provided by each call will be appended to the DeviceKinds field.
-func (b *MachinePoolNetworkPluginApplyConfiguration) WithDeviceKinds(values ...string) *MachinePoolNetworkPluginApplyConfiguration {
+func (b *MachinePoolNetworkPluginApplyConfiguration) WithDeviceKinds(values ...computev1alpha1.DeviceKind) *MachinePoolNetworkPluginApplyConfiguration {
 	for i := range values {
 		b.DeviceKinds = append(b.DeviceKinds, values[i])
 	}

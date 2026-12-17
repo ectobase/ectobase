@@ -115,7 +115,7 @@ metadata:
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
 rules:
-  - apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "networking.ectobase.dev", "runtime.ectobase.dev"]
+  - apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "runtime.ectobase.dev"]
     resources: ["*"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["coordination.k8s.io"]
@@ -144,7 +144,7 @@ metadata:
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
 rules:
-  - apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "networking.ectobase.dev", "runtime.ectobase.dev"]
+  - apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "runtime.ectobase.dev"]
     resources: ["*"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["coordination.k8s.io"]

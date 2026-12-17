@@ -165,11 +165,9 @@ const (
 	DeviceKindMACVTAP   DeviceKind = "MACVTAP"
 )
 
-// DeviceKinds are every DeviceKind, for validation.
-var DeviceKinds = []DeviceKind{DeviceKindTAP, DeviceKindVhostUser, DeviceKindVF, DeviceKindVDPA, DeviceKindMACVTAP}
-
 // NetworkPluginAttribute is one typed attribute of a network plugin:
 // exactly one field is set (as DRA's DeviceAttribute).
+// +structType=atomic
 type NetworkPluginAttribute struct {
 	// +optional
 	String *string `json:"string,omitempty"`

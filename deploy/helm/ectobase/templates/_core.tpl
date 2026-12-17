@@ -9,11 +9,24 @@ runtime
 {{- end -}}
 {{- end -}}
 
-{{/* The rules of core's controllers (controller manager, brokers,
-poollet): the ectobase API groups, leases, events and reading namespaces.
-No core binary reads Secrets. */}}
+{{/* The API groups core's controllers (controller manager, brokers,
+poollet) are granted in this cluster, space-separated: all four in central;
+a pool cluster (apiserver.groups runtime) leaves out networking, whose
+NetworkAttachmentClasses only central serves. */}}
+{{- define "ectobase.controllerGroups" -}}
+{{- if eq .Values.apiserver.groups "runtime" -}}
+compute storage runtime
+{{- else -}}
+compute storage networking runtime
+{{- end -}}
+{{- end -}}
+
+{{/* The rules of core's controllers, given the ectobase API groups (a list
+of names without .ectobase.dev, see ectobase.controllerGroups): those
+groups, leases, events and reading namespaces. No core binary reads
+Secrets. */}}
 {{- define "ectobase.controllerRules" -}}
-- apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "networking.ectobase.dev", "runtime.ectobase.dev"]
+- apiGroups: [{{ range $i, $g := . }}{{ if $i }}, {{ end }}"{{ $g }}.ectobase.dev"{{ end }}]
   resources: ["*"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 - apiGroups: ["coordination.k8s.io"]

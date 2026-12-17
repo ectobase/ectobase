@@ -130,3 +130,10 @@ func TestMaxKeyLength(t *testing.T) {
 		t.Errorf("the longest valid key has %d characters (%v), MaxKeyLength is %d", len(longest), ValidKey(longest), MaxKeyLength)
 	}
 }
+
+func TestDeviceKindNames(t *testing.T) {
+	want := []string{"TAP", "VHOST_USER", "VF", "VDPA", "MACVTAP"}
+	if !slices.Equal(DeviceKindNames, want) {
+		t.Fatalf("DeviceKindNames = %v, want %v", DeviceKindNames, want)
+	}
+}

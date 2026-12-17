@@ -69,10 +69,13 @@ type MachinePoolNetworkProfile struct {
 type MachinePoolNetworkPlugin struct {
 	Name       string
 	Attributes map[string]NetworkPluginAttribute
-	// DeviceKinds are API device kind names (TAP, VHOST_USER, VF, VDPA,
-	// MACVTAP).
-	DeviceKinds []string
+	// DeviceKinds are the kinds the hosts realize through the plugin.
+	DeviceKinds []DeviceKind
 }
+
+// DeviceKind is a kind of network device: TAP, VHOST_USER, VF, VDPA or
+// MACVTAP (one of capability.DeviceKindNames).
+type DeviceKind string
 
 // NetworkPluginAttribute is one typed attribute: exactly one field is set.
 type NetworkPluginAttribute struct {

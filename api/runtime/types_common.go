@@ -132,7 +132,8 @@ const (
 )
 
 // DeviceKind is a kind of network device: the ERI DeviceKind's name
-// without its DEVICE_KIND_ prefix.
+// without its DEVICE_KIND_ prefix (one of capability.DeviceKindNames,
+// which validation checks against).
 type DeviceKind string
 
 const (
@@ -142,9 +143,6 @@ const (
 	DeviceKindVDPA      DeviceKind = "VDPA"
 	DeviceKindMACVTAP   DeviceKind = "MACVTAP"
 )
-
-// DeviceKinds are every DeviceKind, for validation.
-var DeviceKinds = []DeviceKind{DeviceKindTAP, DeviceKindVhostUser, DeviceKindVF, DeviceKindVDPA, DeviceKindMACVTAP}
 
 // NetworkPluginAttribute is one typed attribute of a network plugin:
 // exactly one field is set (as DRA's DeviceAttribute).

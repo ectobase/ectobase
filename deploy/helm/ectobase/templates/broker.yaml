@@ -17,7 +17,7 @@ metadata:
   labels:
     {{- include "ectobase.labels" (list . "broker") | nindent 4 }}
 rules:
-  {{- include "ectobase.controllerRules" . | nindent 2 }}
+  {{- include "ectobase.controllerRules" (include "ectobase.controllerGroups" . | splitList " ") | nindent 2 }}
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["create"]

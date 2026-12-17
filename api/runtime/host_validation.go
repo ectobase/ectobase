@@ -5,9 +5,7 @@ package runtime
 
 import (
 	"context"
-	"maps"
 	"net/netip"
-	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
@@ -15,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
+	"github.com/ectobase/ectobase/api/internal/netplugin"
 	"github.com/ectobase/ectobase/eri/capability"
 )
 
@@ -89,8 +88,8 @@ func validateHostAddresses(addrs []string, p *field.Path) field.ErrorList {
 }
 
 // validateNetworkPlugins checks a host's advertised plugins: valid unique
-// names, known device kinds, a non-negative capacity, and attributes with
-// qualified names and exactly one valid value each.
+// names, known device kinds without duplicates, a non-negative capacity, and
+// valid attributes (see netplugin.ValidateAttributes).
 func validateNetworkPlugins(plugins []NetworkPlugin, p *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	seen := map[string]bool{}
@@ -102,45 +101,11 @@ func validateNetworkPlugins(plugins []NetworkPlugin, p *field.Path) field.ErrorL
 			errs = append(errs, field.Duplicate(pp.Child("name"), np.Name))
 		}
 		seen[np.Name] = true
-		errs = append(errs, validateDeviceKinds(np.DeviceKinds, pp.Child("deviceKinds"))...)
+		errs = append(errs, netplugin.ValidateDeviceKinds(np.DeviceKinds, pp.Child("deviceKinds"))...)
 		if np.Capacity < 0 {
 			errs = append(errs, field.Invalid(pp.Child("capacity"), np.Capacity, "must not be negative"))
 		}
-		if len(np.Attributes) > capability.MaxAttributes {
-			errs = append(errs, field.TooMany(pp.Child("attributes"), len(np.Attributes), capability.MaxAttributes))
-		}
-		errs = append(errs, validateAttributes(np.Attributes, pp.Child("attributes"))...)
-	}
-	return errs
-}
-
-// validateAttributes checks typed attributes: each key a qualified name,
-// exactly one value set, strings and versions at most 64 characters, a
-// version semver 2.0.0.
-func validateAttributes(attrs map[string]NetworkPluginAttribute, p *field.Path) field.ErrorList {
-	var errs field.ErrorList
-	for _, key := range slices.Sorted(maps.Keys(attrs)) {
-		a, kp := attrs[key], p.Key(key)
-		if err := capability.ValidKey(key); err != nil {
-			errs = append(errs, field.Invalid(kp, key, err.Error()))
-		}
-		set := 0
-		for _, isSet := range []bool{a.String != nil, a.Int != nil, a.Bool != nil, a.Version != nil} {
-			if isSet {
-				set++
-			}
-		}
-		if set != 1 {
-			errs = append(errs, field.Invalid(kp, set, "exactly one of string, int, bool or version must be set"))
-		}
-		if a.String != nil && len(*a.String) > capability.MaxValueLength {
-			errs = append(errs, field.TooLong(kp.Child("string"), *a.String, capability.MaxValueLength))
-		}
-		if a.Version != nil {
-			if err := capability.ValidVersion(*a.Version); err != nil {
-				errs = append(errs, field.Invalid(kp.Child("version"), *a.Version, err.Error()))
-			}
-		}
+		errs = append(errs, netplugin.ValidateAttributes(np.Attributes, pp.Child("attributes"))...)
 	}
 	return errs
 }

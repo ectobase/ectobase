@@ -1048,7 +1048,7 @@ func schema_ectobase_api_compute_v1alpha1_MachinePoolNetworkPlugin(ref common.Re
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "DeviceKinds are API device kind names (TAP, VHOST_USER, VF, VDPA, MACVTAP).",
+							Description: "DeviceKinds are the kinds the hosts realize through the plugin.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1428,6 +1428,11 @@ func schema_ectobase_api_compute_v1alpha1_NetworkPluginAttribute(ref common.Refe
 							Format: "",
 						},
 					},
+				},
+			},
+			VendorExtensible: spec.VendorExtensible{
+				Extensions: spec.Extensions{
+					"x-kubernetes-map-type": "atomic",
 				},
 			},
 		},
@@ -3412,6 +3417,11 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkPluginAttribute(ref common.Refe
 							Format:      "",
 						},
 					},
+				},
+			},
+			VendorExtensible: spec.VendorExtensible{
+				Extensions: spec.Extensions{
+					"x-kubernetes-map-type": "atomic",
 				},
 			},
 		},

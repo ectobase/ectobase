@@ -172,6 +172,21 @@ func ParseDeviceKinds(raw string) []corev1alpha1.DeviceKind {
 	return slices.Compact(kinds)
 }
 
+// DeviceKindNames are the API names of every concrete DeviceKind, in enum
+// order: the enum name without its DEVICE_KIND_ prefix (TAP, VHOST_USER,
+// VF, VDPA, MACVTAP). The Kubernetes API spells device kinds this way.
+var DeviceKindNames = deviceKindNames()
+
+func deviceKindNames() []string {
+	var names []string
+	for _, v := range slices.Sorted(maps.Values(corev1alpha1.DeviceKind_value)) {
+		if v != 0 {
+			names = append(names, strings.TrimPrefix(corev1alpha1.DeviceKind(v).String(), "DEVICE_KIND_"))
+		}
+	}
+	return names
+}
+
 // ParsePlugin parses a network plugin's GetInfo answer. It fails, and the
 // plugin then fails its contract check, when the name is not a valid
 // plugin name, no known device kind is advertised, the capacity is not a

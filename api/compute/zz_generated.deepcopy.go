@@ -372,7 +372,7 @@ func (in *MachinePoolNetworkPlugin) DeepCopyInto(out *MachinePoolNetworkPlugin) 
 	}
 	if in.DeviceKinds != nil {
 		in, out := &in.DeviceKinds, &out.DeviceKinds
-		*out = make([]string, len(*in))
+		*out = make([]DeviceKind, len(*in))
 		copy(*out, *in)
 	}
 	return

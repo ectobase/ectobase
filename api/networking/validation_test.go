@@ -67,6 +67,11 @@ func TestNetworkAttachmentClassPluginIsImmutable(t *testing.T) {
 	if errs := edited.ValidateUpdate(context.Background(), validClass()); len(errs) != 0 {
 		t.Fatalf("selectors, liveMigration and deviceKinds may change: %v", errs)
 	}
+	broken := validClass()
+	broken.Spec.Selectors[0].CEL.Expression = "plugin.nope == 1"
+	if errs := broken.ValidateUpdate(context.Background(), validClass()).ToAggregate(); errs == nil || !strings.Contains(errs.Error(), "spec.selectors[0].cel.expression: Invalid value") {
+		t.Fatalf("same plugin, a selector that does not compile: %v, want it rejected", errs)
+	}
 	if msgs := c.ValidateName("evpn.x", false); len(msgs) == 0 {
 		t.Fatal("a class name is a Machine's className: a DNS label")
 	}

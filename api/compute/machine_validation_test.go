@@ -509,6 +509,18 @@ func TestValidateMachineUpdateKeepsEachInterfacesClass(t *testing.T) {
 	if errs := added.ValidateUpdate(context.Background(), old); len(errs) != 0 {
 		t.Fatalf("removing eth0 and adding eth1 of another class: %v", errs)
 	}
+
+	// Removing eth0 and adding it back with another class in one update is
+	// a class change: the name is what keeps the class.
+	readded := validMachine()
+	readded.Spec.Interfaces = []MachineInterface{
+		{Name: "eth1", Attachment: NetworkAttachmentSource{ClassName: "evpn"}},
+		{Name: "eth0", Attachment: NetworkAttachmentSource{ClassName: "routed"}},
+	}
+	errs = readded.ValidateUpdate(context.Background(), old).ToAggregate()
+	if errs == nil || !strings.Contains(errs.Error(), "spec.interfaces[1].attachment.className: Invalid value") || !strings.Contains(errs.Error(), "immutable") {
+		t.Fatalf("removing eth0 and re-adding it with another class in one update: %v", errs)
+	}
 }
 
 func TestValidateNetworkClasses(t *testing.T) {

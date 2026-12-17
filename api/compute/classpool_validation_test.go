@@ -5,6 +5,7 @@ package compute
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -13,6 +14,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
+
+	"github.com/ectobase/ectobase/eri/capability"
 )
 
 func expectErr(t *testing.T, errs field.ErrorList, want string) {
@@ -149,9 +152,8 @@ func TestValidateMachinePool(t *testing.T) {
 }
 
 func TestValidateMachinePoolNetworkProfiles(t *testing.T) {
-	tap := "TAP"
 	profile := func() MachinePoolNetworkProfile {
-		return MachinePoolNetworkProfile{Plugins: []MachinePoolNetworkPlugin{{Name: "evpn.ectobase.dev", DeviceKinds: []string{tap},
+		return MachinePoolNetworkProfile{Plugins: []MachinePoolNetworkPlugin{{Name: "evpn.ectobase.dev", DeviceKinds: []DeviceKind{"TAP"},
 			Attributes: map[string]NetworkPluginAttribute{"evpn.ectobase.dev/fabric": {String: ptr.To("default")}}}}}
 	}
 	for name, tc := range map[string]struct {
@@ -164,7 +166,16 @@ func TestValidateMachinePoolNetworkProfiles(t *testing.T) {
 		"no value": {mutate: func(p *MachinePoolNetworkProfile) {
 			p.Plugins[0].Attributes["evpn.ectobase.dev/fabric"] = NetworkPluginAttribute{}
 		}, wantErr: "exactly one of string, int, bool or version"},
-		"unknown kind": {mutate: func(p *MachinePoolNetworkProfile) { p.Plugins[0].DeviceKinds = []string{"tap"} }, wantErr: "status.networkProfiles[0].plugins[0].deviceKinds[0]: Unsupported value"},
+		"unknown kind":   {mutate: func(p *MachinePoolNetworkProfile) { p.Plugins[0].DeviceKinds = []DeviceKind{"tap"} }, wantErr: "status.networkProfiles[0].plugins[0].deviceKinds[0]: Unsupported value"},
+		"duplicate kind": {mutate: func(p *MachinePoolNetworkProfile) { p.Plugins[0].DeviceKinds = []DeviceKind{"TAP", "TAP"} }, wantErr: "status.networkProfiles[0].plugins[0].deviceKinds[1]: Duplicate value"},
+		"too many attributes": {mutate: func(p *MachinePoolNetworkProfile) {
+			for i := range capability.MaxAttributes {
+				p.Plugins[0].Attributes[fmt.Sprintf("a%d", i)] = NetworkPluginAttribute{Bool: ptr.To(true)}
+			}
+		}, wantErr: "status.networkProfiles[0].plugins[0].attributes: Too many: 33: must have at most 32 items"},
+		"string too long": {mutate: func(p *MachinePoolNetworkProfile) {
+			p.Plugins[0].Attributes["evpn.ectobase.dev/fabric"] = NetworkPluginAttribute{String: ptr.To(strings.Repeat("x", capability.MaxValueLength+1))}
+		}, wantErr: "status.networkProfiles[0].plugins[0].attributes[evpn.ectobase.dev/fabric].string: Too long"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := profile()

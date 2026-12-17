@@ -5,25 +5,22 @@ package networking
 
 import (
 	"context"
-	"slices"
 
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
+	"github.com/ectobase/ectobase/api/internal/netplugin"
 	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/pkg/netclass"
 )
 
 const (
-	// MaxSelectors bounds a class's selectors.
-	MaxSelectors = 8
+	// MaxSelectors bounds a class's selectors (and its grants').
+	MaxSelectors = netplugin.MaxSelectors
 	// MaxExpressionLength bounds one CEL expression.
-	MaxExpressionLength = 10 * 1024
+	MaxExpressionLength = netplugin.MaxExpressionLength
 )
-
-// deviceKinds are every DeviceKind.
-var deviceKinds = []DeviceKind{"TAP", "VHOST_USER", "VF", "VDPA", "MACVTAP"}
 
 // ValidateName implements apiserver-kit's NameValidator: a class name is a
 // Machine interface's className, a DNS-1123 label.
@@ -73,16 +70,6 @@ func validateClass(c *NetworkAttachmentClass) field.ErrorList {
 			}
 		}
 	}
-	seen := map[DeviceKind]bool{}
-	for i, k := range c.Spec.DeviceKinds {
-		p := spec.Child("deviceKinds").Index(i)
-		switch {
-		case !slices.Contains(deviceKinds, k):
-			errs = append(errs, field.NotSupported(p, k, deviceKinds))
-		case seen[k]:
-			errs = append(errs, field.Duplicate(p, k))
-		}
-		seen[k] = true
-	}
+	errs = append(errs, netplugin.ValidateDeviceKinds(c.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
 	return errs
 }

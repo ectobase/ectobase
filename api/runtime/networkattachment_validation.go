@@ -6,12 +6,12 @@ package runtime
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
+	"github.com/ectobase/ectobase/api/internal/netplugin"
 	"github.com/ectobase/ectobase/eri/capability"
 )
 
@@ -42,9 +42,11 @@ func (o *NetworkAttachment) validate() field.ErrorList {
 }
 
 // validatePins checks what the grant pinned of its class: a plugin name
-// (optional: a grant without one fits no host), selectors with a CEL
-// expression each, and known device kinds. The expressions compiled when
-// their class was written; they are not compiled again here.
+// (optional: a grant without one fits no host), at most
+// netplugin.MaxSelectors selectors with a CEL expression each of at most
+// netplugin.MaxExpressionLength, and known device kinds without
+// duplicates: the class's bounds. The expressions compiled when their
+// class was written; they are not compiled again here.
 func (o *NetworkAttachment) validatePins() field.ErrorList {
 	var errs field.ErrorList
 	spec := field.NewPath("spec")
@@ -53,6 +55,9 @@ func (o *NetworkAttachment) validatePins() field.ErrorList {
 			errs = append(errs, field.Invalid(spec.Child("plugin"), o.Spec.Plugin, err.Error()))
 		}
 	}
+	if len(o.Spec.Selectors) > netplugin.MaxSelectors {
+		errs = append(errs, field.TooMany(spec.Child("selectors"), len(o.Spec.Selectors), netplugin.MaxSelectors))
+	}
 	for i, s := range o.Spec.Selectors {
 		p := spec.Child("selectors").Index(i).Child("cel")
 		switch {
@@ -60,20 +65,11 @@ func (o *NetworkAttachment) validatePins() field.ErrorList {
 			errs = append(errs, field.Required(p, ""))
 		case s.CEL.Expression == "":
 			errs = append(errs, field.Required(p.Child("expression"), ""))
+		case len(s.CEL.Expression) > netplugin.MaxExpressionLength:
+			errs = append(errs, field.TooLong(p.Child("expression"), "", netplugin.MaxExpressionLength))
 		}
 	}
-	errs = append(errs, validateDeviceKinds(o.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
-	return errs
-}
-
-// validateDeviceKinds checks a list of device kinds: each a DeviceKind.
-func validateDeviceKinds(kinds []DeviceKind, p *field.Path) field.ErrorList {
-	var errs field.ErrorList
-	for i, k := range kinds {
-		if !slices.Contains(DeviceKinds, k) {
-			errs = append(errs, field.NotSupported(p.Index(i), k, DeviceKinds))
-		}
-	}
+	errs = append(errs, netplugin.ValidateDeviceKinds(o.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
 	return errs
 }
 

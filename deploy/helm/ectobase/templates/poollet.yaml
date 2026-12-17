@@ -22,7 +22,7 @@ metadata:
   labels:
     {{- include "ectobase.labels" (list . "poollet") | nindent 4 }}
 rules:
-  {{- include "ectobase.controllerRules" . | nindent 2 }}
+  {{- include "ectobase.controllerRules" (include "ectobase.controllerGroups" . | splitList " ") | nindent 2 }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

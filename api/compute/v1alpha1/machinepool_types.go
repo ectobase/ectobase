@@ -81,14 +81,18 @@ type MachinePoolNetworkPlugin struct {
 	Name string `json:"name"`
 	// +optional
 	Attributes map[string]NetworkPluginAttribute `json:"attributes,omitempty"`
-	// DeviceKinds are API device kind names (TAP, VHOST_USER, VF, VDPA,
-	// MACVTAP).
+	// DeviceKinds are the kinds the hosts realize through the plugin.
 	// +optional
 	// +listType=set
-	DeviceKinds []string `json:"deviceKinds,omitempty"`
+	DeviceKinds []DeviceKind `json:"deviceKinds,omitempty"`
 }
 
+// DeviceKind is a kind of network device: TAP, VHOST_USER, VF, VDPA or
+// MACVTAP.
+type DeviceKind string
+
 // NetworkPluginAttribute is one typed attribute: exactly one field is set.
+// +structType=atomic
 type NetworkPluginAttribute struct {
 	// +optional
 	String *string `json:"string,omitempty"`
