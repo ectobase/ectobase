@@ -21,6 +21,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/netclass"
 )
 
 // HostInfo is a live host as the host scheduler sees it.
@@ -32,6 +33,8 @@ type HostInfo struct {
 	Used corev1.ResourceList
 	// Labels are the Host's labels: its migration capability and group.
 	Labels map[string]string
+	// NetworkPlugins are the Host's status.networkPlugins.
+	NetworkPlugins []netclass.Plugin
 }
 
 // Free returns the host's capacity minus its usage, for cpu and memory. It
@@ -144,7 +147,11 @@ func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv
 		if h.Labels[runtimev1alpha1.LabelPool] != pool || HostLost(h) || Quarantined(h, now, quarantine) || h.Spec.Drain || !ok || !live(lease) {
 			continue
 		}
-		infos = append(infos, HostInfo{Name: h.Name, Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels})
+		info := HostInfo{Name: h.Name, Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels}
+		for _, p := range h.Status.NetworkPlugins {
+			info.NetworkPlugins = append(info.NetworkPlugins, netclass.FromHost(p))
+		}
+		infos = append(infos, info)
 	}
 	return infos
 }

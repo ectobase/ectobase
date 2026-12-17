@@ -105,7 +105,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	host, ok := Place(hosts, inst, SiblingHosts(inst, instances))
+	// Every NIC must fit a plugin of the host, within its capacity
+	// (network-plugins spec §4.2), migration targets included. Only the
+	// hosts the instance may go to otherwise are checked, so a misfit
+	// message names none it could never take. This decides a new binding
+	// only: a bound instance stays where it is whatever its host's plugins
+	// do later, as its poollet keeps its interfaces.
+	used, err := r.pluginUsage(ctx, instances)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	siblings := SiblingHosts(inst, instances)
+	fit, misfits := NetworkFit(Eligible(hosts, inst, siblings), NICs(inst, nets), used)
+	host, ok := Place(fit, inst, siblings)
 	if !ok {
 		// Host changes, a Lease going live, and instance deletions on the pool
 		// re-enqueue its bindable unbound instances. A quarantine ending makes
@@ -116,7 +128,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			// operator is told (see NoFitMessage), and central shows it.
 			reason = runtimev1alpha1.ReasonRejected
 		}
-		return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, NoFitMessage(inst, pool))
+		// When no host realizes the NICs, the message names each host's
+		// failing NIC and why.
+		msg := NoFitMessage(inst, pool)
+		if len(misfits) > 0 {
+			msg = NetworkMisfitMessage(pool, misfits)
+		}
+		return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, msg)
 	}
 	if err := r.bind(ctx, inst, host); err != nil {
 		return ctrl.Result{}, ignoreGone(err)
@@ -185,6 +203,21 @@ func (r *Reconciler) liveHosts(ctx context.Context, pool string) ([]HostInfo, []
 	quarantine := r.lostHostQuarantine()
 	return LiveHosts(pool, hosts.Items, leases.Items, used, live, now, quarantine), instances.Items,
 		NextQuarantineEnd(hosts.Items, now, quarantine), nil
+}
+
+// pluginUsage is PluginUsage over the pool cluster's network grant copies,
+// for instances as liveHosts returned them (bindings the cache does not
+// show yet folded in).
+func (r *Reconciler) pluginUsage(ctx context.Context, instances []runtimev1alpha1.MachineInstance) (map[string]map[string]int64, error) {
+	list := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.List(ctx, list); err != nil {
+		return nil, fmt.Errorf("listing network attachment copies: %w", err)
+	}
+	nets := make(map[types.NamespacedName]*runtimev1alpha1.NetworkAttachment, len(list.Items))
+	for i := range list.Items {
+		nets[client.ObjectKeyFromObject(&list.Items[i])] = &list.Items[i]
+	}
+	return PluginUsage(instances, nets), nil
 }
 
 // usage is Usage plus the assumed bindings the cache does not show yet. An

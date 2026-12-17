@@ -42,6 +42,23 @@ var _ = Describe("host scheduler", func() {
 		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(mem)}
 	}
 
+	// evpnPlugin is what every host of a spec advertises by default; the
+	// spec's grants pin it.
+	evpnPlugin := runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}}
+	// advertise sets the host's network plugins, as its poollet would.
+	advertise := func(host string, plugins ...runtimev1alpha1.NetworkPlugin) {
+		status := runtimeac.HostStatus()
+		for _, p := range plugins {
+			np := runtimeac.NetworkPlugin().WithName(p.Name).WithDeviceKinds(p.DeviceKinds...)
+			if p.Capacity > 0 {
+				np.WithCapacity(p.Capacity)
+			}
+			status.WithNetworkPlugins(np)
+		}
+		Expect(pool.Status().Apply(ctx, runtimeac.Host(host).WithStatus(status), client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+	}
+
+	// newHost creates a host of this spec's pool that advertises evpnPlugin.
 	newHost := func(suffix, cpu, mem string) string {
 		h := &runtimev1alpha1.Host{
 			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{runtimev1alpha1.LabelPool: poolName()}},
@@ -49,6 +66,7 @@ var _ = Describe("host scheduler", func() {
 		}
 		Expect(pool.Create(ctx, h)).To(Succeed())
 		DeferCleanup(pool.Delete, ctx, h)
+		advertise(h.Name, evpnPlugin)
 		return h.Name
 	}
 
@@ -91,7 +109,7 @@ var _ = Describe("host scheduler", func() {
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth0"},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: inst.Name, Interface: "eth0",
+				ClassName: "evpn", InstanceName: inst.Name, Interface: "eth0", Plugin: "evpn",
 				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: poolName()},
 				Epoch:   epoch, Mode: runtimev1alpha1.GrantModeActive,
 			},
@@ -162,6 +180,109 @@ var _ = Describe("host scheduler", func() {
 		Expect(pool.Get(ctx, key(na.Name), na)).To(Succeed())
 		na.Spec.Epoch = 1
 		Expect(pool.Update(ctx, na)).To(Succeed())
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+	})
+
+	It("binds an instance only to a host whose plugins realize every NIC, and names the NIC otherwise", func() {
+		other := newHost("other", "2", "2Gi")
+		advertise(other, runtimev1alpha1.NetworkPlugin{Name: "routed.test", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}})
+		renew(other)
+		inst := newInstance("web", "1", "1Gi")
+		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady) // pins evpn, which "other" lacks
+
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
+			g.Expect(c.Message).To(ContainSubstring("host " + other + ": interface eth0: plugin evpn is not offered"))
+		}).Should(Succeed())
+
+		By("a host that advertises the plugin takes it")
+		h := newHost("a", "2", "2Gi")
+		renew(h)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+	})
+
+	It("binds no more NICs of a plugin to a host than its capacity", func() {
+		h := newHost("a", "4", "4Gi")
+		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Capacity: 1})
+		renew(h)
+		newGrant(newInstance("first", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("first").Should(Equal(h))
+
+		newGrant(newInstance("second", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("second"), got)).To(Succeed())
+			c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
+			g.Expect(c.Message).To(ContainSubstring("host " + h + ": interface eth0: plugin evpn takes 1 NIC(s), 1 are bound"))
+		}).Should(Succeed())
+		Consistently(hostOf).WithArguments("second").WithTimeout(2 * time.Second).Should(BeEmpty())
+	})
+
+	It("keeps a bound instance on a host that stops advertising its plugin, and binds nothing new there", func() {
+		h := newHost("a", "4", "4Gi")
+		renew(h)
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+
+		By("the host dropping every plugin")
+		advertise(h)
+		newGrant(newInstance("late", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostScheduledReason).WithArguments("late").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(Equal(h), "a binding is never taken back for its plugins")
+		Expect(hostOf("late")).To(BeEmpty())
+	})
+
+	It("binds a migration target only to a host of its group whose plugins realize its NICs", func() {
+		group := func(host string) {
+			h := &runtimev1alpha1.Host{}
+			Expect(pool.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
+			h.Labels[runtimev1alpha1.LabelLiveMigration] = "true"
+			h.Labels[runtimev1alpha1.LabelMigrationGroup] = "g1"
+			Expect(pool.Update(ctx, h)).To(Succeed())
+		}
+		plain := newHost("plain", "2", "2Gi") // has evpn, but takes no live migration
+		renew(plain)
+		routed := newHost("routed", "2", "2Gi")
+		group(routed)
+		advertise(routed, runtimev1alpha1.NetworkPlugin{Name: "routed.test", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}})
+		renew(routed)
+
+		target := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web", Labels: map[string]string{runtimev1alpha1.LabelPool: poolName()}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef:     runtimev1alpha1.MachineReference{Name: "web", UID: types.UID("m-web")},
+				Epoch:          1,
+				Role:           runtimev1alpha1.RoleMigrationTarget,
+				MigrationGroup: "g1",
+				Power:          runtimev1alpha1.PowerOn,
+				Class:          runtimev1alpha1.InstanceClass{Name: "c-1", Resources: resources("1", "1Gi")},
+				PoolRef:        &runtimev1alpha1.LocalObjectReference{Name: poolName()},
+				Interfaces:     []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.eth0"}},
+			},
+		}
+		Expect(pool.Create(ctx, target)).To(Succeed())
+		newGrant(target, 1, runtimev1alpha1.GrantPhaseReady)
+
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
+			g.Expect(c.Message).To(ContainSubstring("host " + routed + ": interface eth0: plugin evpn is not offered"))
+			g.Expect(c.Message).NotTo(ContainSubstring(plain), "a host the target could never take is not named")
+		}).Should(Succeed())
+
+		By("a host of its group with the plugin takes it")
+		h := newHost("evpn", "2", "2Gi")
+		group(h)
+		renew(h)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 	})
 
