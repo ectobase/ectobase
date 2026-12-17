@@ -175,7 +175,8 @@ APIServices) does not stop the broker, nor keep a restarted one from
 starting: the pool Leases are Leases of central's kube-apiserver, and the
 broker renews them from the start, as it runs its host scheduler and
 hostwatch. It delivers and reflects instances and reports capacity once
-central serves `runtime.ectobase.dev` again; until then it logs `central's
+central serves the groups it needs (`runtime.ectobase.dev` and
+`compute.ectobase.dev`) again; until then it logs `central's
 ectobase API is not available yet; the pool Leases are still renewed`
 every few seconds, then `attached to central's ectobase API`.
 

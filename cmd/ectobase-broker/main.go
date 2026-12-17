@@ -12,12 +12,9 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
-	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -87,22 +84,7 @@ func main() {
 	}
 	if err := mgr.Add(&broker.CentralAttacher{
 		Attach: func() (cluster.Cluster, error) {
-			// cluster.New takes no context and can hang on a partitioned
-			// connection; a short discovery probe bounds the common case
-			// without a Timeout on centralCfg, which would cut its watches.
-			probe := rest.CopyConfig(centralCfg)
-			probe.Timeout = 10 * time.Second
-			dc, err := discovery.NewDiscoveryClientForConfig(probe)
-			if err != nil {
-				return nil, err
-			}
-			// The central cluster's cache and controllers watch both groups.
-			for _, gv := range []schema.GroupVersion{runtimev1alpha1.SchemeGroupVersion, computev1alpha1.SchemeGroupVersion} {
-				if _, err := dc.ServerResourcesForGroupVersion(gv.String()); err != nil {
-					return nil, fmt.Errorf("central does not serve %s yet: %w", gv, err)
-				}
-			}
-			return broker.NewCentralCluster(centralCfg, scheme, sets.List(served))
+			return broker.AttachCentral(centralCfg, scheme, sets.List(served), 10*time.Second)
 		},
 		Add: mgr.Add,
 		Setup: func(central cluster.Cluster) error {

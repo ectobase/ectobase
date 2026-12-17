@@ -11,10 +11,18 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -34,6 +42,11 @@ var _ = Describe("a broker whose central serves no ectobase API", func() {
 		_, err = broker.NewCentralCluster(cfg, scheme, []string{servedPool})
 		Expect(err).To(HaveOccurred(), "the central cluster's cache needs runtime.ectobase.dev; this is why the broker attaches it in the background")
 
+		start := time.Now()
+		_, err = broker.AttachCentral(cfg, scheme, []string{servedPool}, 10*time.Second)
+		Expect(err).To(MatchError(ContainSubstring("central does not serve " + runtimev1alpha1.SchemeGroupVersion.String())))
+		Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second), "a central that answers without the group is told apart at once")
+
 		leases, err := client.New(cfg, client.Options{Scheme: scheme})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(leases.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ectobase-system"}})).To(Succeed())
@@ -48,5 +61,69 @@ var _ = Describe("a broker whose central serves no ectobase API", func() {
 			g.Expect(leases.Get(ctx, client.ObjectKey{Namespace: "ectobase-system", Name: "pool-" + servedPool}, &l)).To(Succeed())
 			g.Expect(l.Spec.RenewTime).NotTo(BeNil())
 		}).Should(Succeed())
+	})
+})
+
+// The broker's main adds the central cluster and the controllers that need
+// it to a manager that has started already (CentralAttacher). This runs that
+// path against the suite's central, with a pool cluster and a pool of its
+// own, so that the suite's broker plays no part.
+var _ = Describe("a broker attaching central after its manager started", func() {
+	const attachedPool = "pool-attached"
+
+	It("delivers an instance placed on its pool", func(ctx SpecContext) {
+		By("creating the pool in central")
+		p := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: attachedPool, Labels: map[string]string{"broker-test": attachedPool}}}
+		Expect(central.Create(ctx, p)).To(Succeed())
+		DeferCleanup(central.Delete, context.Background(), p)
+		status := computeac.MachinePool(attachedPool).WithStatus(computeac.MachinePoolStatus().WithClasses(
+			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(1000).WithAllocated(0)))
+		Expect(central.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())
+
+		By("starting a pool cluster and its manager, without central")
+		attachedPoolClient, poolCfg := testenv.StartPool(scheme)
+		mgr, err := ctrl.NewManager(poolCfg, ctrl.Options{
+			Scheme:  scheme,
+			Metrics: metricsserver.Options{BindAddress: "0"},
+			// The suite's broker registered the controllers' names already.
+			Controller: config.Controller{SkipNameValidation: new(true)},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		testenv.RunManager(mgr)
+		Eventually(func() bool { return mgr.GetCache().WaitForCacheSync(ctx) }).Should(BeTrue())
+
+		By("attaching central to the started manager")
+		Expect(mgr.Add(&broker.CentralAttacher{
+			Attach: func() (cluster.Cluster, error) {
+				return broker.AttachCentral(centralCfg, scheme, []string{attachedPool}, 10*time.Second)
+			},
+			Add: mgr.Add,
+			Setup: func(c cluster.Cluster) error {
+				return (&broker.Reconciler{
+					Central:       c.GetClient(),
+					CentralReader: c.GetAPIReader(),
+					Pool:          mgr.GetClient(),
+					Pools:         sets.New(attachedPool),
+				}).SetupWithManager(mgr, c)
+			},
+			Interval: 100 * time.Millisecond,
+		})).To(Succeed())
+
+		By("placing an instance on the pool")
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "broker-attach-"}}
+		Expect(central.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(central.Delete, context.Background(), ns)
+		m := &computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "late"},
+			Spec: computev1alpha1.MachineSpec{
+				MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "small"},
+				MachinePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"broker-test": attachedPool}},
+			},
+		}
+		Expect(central.Create(ctx, m)).To(Succeed())
+
+		replica := &runtimev1alpha1.MachineInstance{}
+		Eventually(attachedPoolClient.Get).WithArguments(ctx, client.ObjectKey{Namespace: ns.Name, Name: "late.e1"}, replica).Should(Succeed())
+		Expect(replica.Spec.PoolRef.Name).To(Equal(attachedPool))
 	})
 })
