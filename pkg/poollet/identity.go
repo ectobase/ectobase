@@ -29,9 +29,9 @@ func CheckInfo(info *identityv1alpha1.GetInfoResponse, service string) error {
 	return nil
 }
 
-// CheckEndpoint probes conn's Identity, then checks its GetInfo answer with
-// CheckInfo, and returns the endpoint's capabilities.
-func CheckEndpoint(ctx context.Context, conn grpc.ClientConnInterface, service string) (map[string]string, error) {
+// CheckEndpointInfo probes conn's Identity, then checks its GetInfo answer
+// with CheckInfo, and returns the answer.
+func CheckEndpointInfo(ctx context.Context, conn grpc.ClientConnInterface, service string) (*identityv1alpha1.GetInfoResponse, error) {
 	id := identityv1alpha1.NewIdentityClient(conn)
 	probe, err := id.Probe(ctx, &identityv1alpha1.ProbeRequest{})
 	if err != nil {
@@ -45,6 +45,15 @@ func CheckEndpoint(ctx context.Context, conn grpc.ClientConnInterface, service s
 		return nil, fmt.Errorf("getting info: %w", err)
 	}
 	if err := CheckInfo(info, service); err != nil {
+		return nil, err
+	}
+	return info, nil
+}
+
+// CheckEndpoint is CheckEndpointInfo returning the endpoint's capabilities.
+func CheckEndpoint(ctx context.Context, conn grpc.ClientConnInterface, service string) (map[string]string, error) {
+	info, err := CheckEndpointInfo(ctx, conn, service)
+	if err != nil {
 		return nil, err
 	}
 	return info.GetCapabilities(), nil
