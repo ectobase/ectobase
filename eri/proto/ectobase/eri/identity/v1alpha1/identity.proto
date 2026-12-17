@@ -31,6 +31,9 @@ message GetInfoResponse {
   //   eri.ectobase.dev/device-kinds: a comma-separated list of the
   //     ectobase.eri.core.v1alpha1.DeviceKind names the endpoint plumbs or
   //     consumes, e.g. "DEVICE_KIND_TAP,DEVICE_KIND_VHOST_USER".
+  //   eri.ectobase.dev/capacity: on a NetworkPlugin, how many NICs it
+  //     takes on its host, a non-negative integer ("int:" optional);
+  //     absent or 0 means unlimited.
   //   eri.ectobase.dev/volume-drivers: a comma-separated list of the
   //     VolumeConnection drivers the endpoint publishes or consumes, e.g.
   //     "ceph-rbd,nvme-of".
@@ -39,6 +42,14 @@ message GetInfoResponse {
   //     disk artifact (core's docs/oci-disk-artifact.md), named by
   //     VolumeSource.oci. A source of a kind not listed is refused with
   //     reason UNSUPPORTED; a VolumeRuntime without the key imports none.
+  //
+  // On a NetworkPlugin, every other key is an attribute that network
+  // classes select by (CEL, plugin.attributes[key]): a qualified name
+  // ([domain/]name). Its value may carry a type prefix: "int:9000",
+  // "bool:true", "version:1.2.3" (semver 2.0.0); anything else is a string
+  // (at most 64 characters). A NetworkPlugin's provider is its plugin name,
+  // a DNS-1123 subdomain of at most 63 characters, and it must advertise
+  // eri.ectobase.dev/device-kinds.
   map<string, string> capabilities = 4;
   // contract_version is the ERI contract version the endpoint implements:
   // "v1alpha1".

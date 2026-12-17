@@ -12,8 +12,10 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 )
 
@@ -63,6 +65,13 @@ func NetworkPlugin(t *testing.T, f NetworkPluginFixture) {
 	}
 	sd := networkpluginv1alpha1.File_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto.Services().ByName("NetworkPlugin")
 	identityRows(t, f.Dial, tm, string(sd.FullName()))
+	t.Run("Identity names the plugin, advertises its device kinds, and its attributes are typed", func(t *testing.T) {
+		info, err := identityv1alpha1.NewIdentityClient(connect(t, f.Dial, tm.call)).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+		expectOK(t, err, "GetInfo")
+		if _, err := capability.ParsePlugin(info); err != nil {
+			t.Fatalf("a NetworkPlugin's Identity names its plugin (provider: a DNS-1123 subdomain of at most 63 characters), advertises %s, and types every other capability (identity.proto): %v", capability.DeviceKinds, err)
+		}
+	})
 
 	client := func(t *testing.T) networkpluginv1alpha1.NetworkPluginClient {
 		return networkpluginv1alpha1.NewNetworkPluginClient(connect(t, f.Dial, tm.call))
