@@ -100,12 +100,22 @@ func (e *endpoints) stalled(now time.Time, ttl time.Duration) error {
 // set records a beat's outcome, all under one lock, so the instance
 // reconciler never sees the host ready without its plugins: ready, the
 // device kinds the MachineRuntime consumes, and the network plugins the host
-// serves, by name.
+// serves, by name. A beat that is not ready sets only that, and keeps the
+// kinds and plugins the last ready one found: a pass that read the host
+// ready just before still finds them, and does not take every plugin for
+// gone over a beat that failed to reach the apiserver.
 func (e *endpoints) set(ready bool, kinds []corev1alpha1.DeviceKind, plugins map[string]pluginConn) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.ready, e.deviceKinds, e.plugins = ready, kinds, plugins
+	e.ready = ready
+	if ready {
+		e.deviceKinds, e.plugins = kinds, plugins
+	}
 }
+
+// notReady records a beat that failed before it learned the host's kinds
+// and plugins (see set).
+func (e *endpoints) notReady() { e.set(false, nil, nil) }
 
 // Ready reports whether the last check passed and the Host was registered.
 func (e *endpoints) Ready() bool {
@@ -220,7 +230,7 @@ func (h *heartbeat) beat(ctx context.Context) {
 	}
 	migration, err := h.migrationLabels(ctx, caps, checkErr)
 	if err != nil {
-		h.eps.set(false, nil, nil)
+		h.eps.notReady()
 		log.Error(err, "reading the host's migration labels")
 		return
 	}
@@ -230,7 +240,7 @@ func (h *heartbeat) beat(ctx context.Context) {
 	}
 	plugins, pluginsReady := h.networkPlugins(ctx, caps, checkErr)
 	if err := h.applyHost(ctx, HostReady(usableErr), migration, addresses, plugins, pluginsReady); err != nil {
-		h.eps.set(false, nil, nil)
+		h.eps.notReady()
 		log.Error(err, "registering the host")
 		return
 	}

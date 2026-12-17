@@ -77,6 +77,8 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if errors.Is(err, errPluginGone) {
 		// The instance shows it (see setPlugins); look again after the
 		// resync interval, as the plugin coming back enqueues nothing.
+		ctrl.LoggerFrom(ctx).Info("holding interfaces whose network plugin is gone; looking again after the resync interval",
+			"reason", problem(err, errPluginGone), "after", r.resync)
 		return ctrl.Result{RequeueAfter: r.resync}, nil
 	}
 	secrets, listErr := r.secrets(ctx, req.Namespace, req.Name)
@@ -182,13 +184,17 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	if held != nil {
 		// A removed volume the machine may still have plugged keeps its grant
 		// copy, and with it the Volume. Look again after the resync interval.
+		// realize does not run, so the condition names only gone.
+		if err := r.setPlugins(ctx, inst, gone); err != nil {
+			return ctrl.Result{}, err
+		}
 		if Held(inst) {
 			return ctrl.Result{RequeueAfter: r.resync}, nil
 		}
 		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, inst.Status.State, *held)
 	}
 	if Held(inst) {
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.setPlugins(ctx, inst, gone)
 	}
 	if err := r.setFinalizer(ctx, inst, true); err != nil {
 		return ctrl.Result{}, ignoreErrGone(err)
@@ -199,6 +205,9 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 	if !ready {
+		if err := r.setPlugins(ctx, inst, gone); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, r.waitForGrants(ctx, inst)
 	}
 
@@ -294,9 +303,10 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 // A plugin dropped while in use (spec §4.1): an interface of an Active
 // instance whose plugin the host no longer serves (see pluginFor), but that
 // was realized here already, is kept: its grant copy carries the poollet's
-// finalizer and the host's machine has the interface. Nothing is attached
-// or detached for it; the machine is read instead of created, and its power
-// is still corrected, so the machine is observed as before. realize returns
+// finalizer and the host's machine is the instance's and has the interface
+// (see keeps). Nothing is attached or detached for it; the machine is read
+// instead of created, and its power is still corrected, so the machine is
+// observed as before. realize returns
 // one message per such interface (see PluginsStatus). Any other interface
 // whose plugin is missing (a new instance or interface, a migration target)
 // fails the pass with errPluginUnavailable.
@@ -336,7 +346,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 				}
 				read = true
 			}
-			if hasInterface(existing, iface.Name) {
+			if keeps(existing, ref, iface.Name, na) {
 				kept = append(kept, fmt.Sprintf("%s: the running machine keeps it, and nothing is attached or detached for it until the plugin is back",
 					problem(err, errPluginUnavailable)))
 				continue
@@ -431,9 +441,26 @@ func (r *instanceReconciler) existingMachine(ctx context.Context, ref *machinev1
 	return got.GetMachine(), nil
 }
 
-// hasInterface reports whether machine (nil: none) has the interface name.
-func hasInterface(machine *machinev1alpha1.Machine, name string) bool {
-	return slices.ContainsFunc(machine.GetInterfaces(), func(i *machinev1alpha1.Interface) bool { return i.GetName() == name })
+// keeps reports whether machine (nil: none) is the host's record that the
+// interface name, attached through the grant copy na, was realized for the
+// machine of ref:
+//   - machine is ref's machine at ref's epoch, as CreateMachine would check
+//     (another machine, or another epoch's, vouches for nothing), and
+//   - it has an interface name, whose mac is the one na's binding reported
+//     at ref's epoch, when one was. An interface of that name with another
+//     mac is another attachment's: one whose Attach failed after the name
+//     was reused, say. Without a binding the name is all there is.
+func keeps(machine *machinev1alpha1.Machine, ref *machinev1alpha1.MachineRef, name string, na *runtimev1alpha1.NetworkAttachment) bool {
+	if machine == nil || machine.GetRef().GetMachineId() != ref.GetMachineId() || machine.GetRef().GetEpoch() != ref.GetEpoch() {
+		return false
+	}
+	b := na.Status.Binding
+	return slices.ContainsFunc(machine.GetInterfaces(), func(i *machinev1alpha1.Interface) bool {
+		if i.GetName() != name {
+			return false
+		}
+		return b == nil || b.Epoch != ref.GetEpoch() || b.Mac == "" || strings.EqualFold(i.GetMac(), b.Mac)
+	})
 }
 
 // errPluginUnavailable marks an interface whose grant's plugin this host
@@ -757,7 +784,7 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 		return err
 	}
 	if len(gone) > 0 {
-		return fmt.Errorf("%w: %s", errPluginGone, strings.Join(gone, "; "))
+		return fmt.Errorf("%w: %s", errPluginGone, pluginsMessage(gone))
 	}
 	r.terminated.forget(inst.UID)
 	return r.setFinalizer(ctx, inst, false)
@@ -1178,7 +1205,7 @@ func (r *instanceReconciler) setPlugins(ctx context.Context, inst *runtimev1alph
 		return nil
 	}
 	meta.SetStatusCondition(&inst.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionNetworkPluginsReady,
-		Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonPluginUnavailable, Message: strings.Join(problems, "; "),
+		Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonPluginUnavailable, Message: pluginsMessage(problems),
 		ObservedGeneration: inst.Generation, LastTransitionTime: now})
 	return nil
 }

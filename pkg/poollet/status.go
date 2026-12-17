@@ -5,6 +5,7 @@ package poollet
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -120,7 +121,10 @@ const PluginsFieldManager = "ectobase-poollet-plugins"
 // (problems joined as its message), and no condition otherwise. The
 // condition never flips Ready: a running machine keeps its interfaces (spec
 // §4.1). It keeps its lastTransitionTime while inst shows it False, and
-// PluginsStatus returns nil when inst already shows exactly that.
+// PluginsStatus returns nil when inst already shows exactly that. The
+// message does not depend on the order of problems (see pluginsMessage), so
+// a pass that finds the same problems in another order applies nothing, and
+// its own apply does not enqueue the instance again at once.
 func PluginsStatus(inst *runtimev1alpha1.MachineInstance, problems []string, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
 	prev := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionNetworkPluginsReady)
 	status := runtimeac.MachineInstanceStatus()
@@ -130,7 +134,7 @@ func PluginsStatus(inst *runtimev1alpha1.MachineInstance, problems []string, now
 		}
 	} else {
 		c := metav1.Condition{Type: runtimev1alpha1.ConditionNetworkPluginsReady, Status: metav1.ConditionFalse,
-			Reason: runtimev1alpha1.ReasonPluginUnavailable, Message: strings.Join(problems, "; "),
+			Reason: runtimev1alpha1.ReasonPluginUnavailable, Message: pluginsMessage(problems),
 			ObservedGeneration: inst.Generation, LastTransitionTime: now}
 		if prev != nil && prev.Status == c.Status {
 			c.LastTransitionTime = prev.LastTransitionTime
@@ -147,4 +151,10 @@ func PluginsStatus(inst *runtimev1alpha1.MachineInstance, problems []string, now
 			WithLastTransitionTime(c.LastTransitionTime))
 	}
 	return runtimeac.MachineInstance(inst.Name, inst.Namespace).WithUID(inst.UID).WithStatus(status)
+}
+
+// pluginsMessage is NetworkPluginsReady's message for problems: each once,
+// sorted, joined by "; ".
+func pluginsMessage(problems []string) string {
+	return strings.Join(slices.Compact(slices.Sorted(slices.Values(problems))), "; ")
 }
