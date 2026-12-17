@@ -156,8 +156,9 @@ func TestModeAllowed(t *testing.T) {
 }
 
 func TestLiveRefusal(t *testing.T) {
-	net := func(live bool) []runtimev1alpha1.NetworkAttachment {
-		return []runtimev1alpha1.NetworkAttachment{{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.eth0"}, Status: runtimev1alpha1.NetworkAttachmentStatus{LiveMigration: live}}}
+	net := func(class, provider bool) []runtimev1alpha1.NetworkAttachment {
+		return []runtimev1alpha1.NetworkAttachment{{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.eth0"},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{LiveMigration: class}, Status: runtimev1alpha1.NetworkAttachmentStatus{LiveMigration: provider}}}
 	}
 	vol := func(live bool) []runtimev1alpha1.VolumeAttachment {
 		return []runtimev1alpha1.VolumeAttachment{{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.data"}, Status: runtimev1alpha1.VolumeAttachmentStatus{LiveMigration: live}}}
@@ -180,14 +181,15 @@ func TestLiveRefusal(t *testing.T) {
 		vols []runtimev1alpha1.VolumeAttachment
 		want string
 	}{
-		{name: "possible", inst: sourceInstance(nil), nets: net(true), vols: vol(true)},
-		{name: "the class", inst: sourceInstance([]runtimev1alpha1.MigrationMode{runtimev1alpha1.MigrationModeOffline}), nets: net(true), want: "class small"},
-		{name: "a network grant", inst: sourceInstance(nil), nets: net(false), vols: vol(true), want: "web.e2.eth0"},
-		{name: "a volume grant", inst: sourceInstance(nil), nets: net(true), vols: vol(false), want: "web.e2.data"},
+		{name: "possible", inst: sourceInstance(nil), nets: net(true, true), vols: vol(true)},
+		{name: "the class", inst: sourceInstance([]runtimev1alpha1.MigrationMode{runtimev1alpha1.MigrationModeOffline}), nets: net(true, true), want: "class small"},
+		{name: "a network grant", inst: sourceInstance(nil), nets: net(true, false), vols: vol(true), want: "web.e2.eth0 cannot be held from two hosts"},
+		{name: "a network grant's class", inst: sourceInstance(nil), nets: net(false, true), vols: vol(true), want: "network attachment web.e2.eth0: its class does not allow live migration"},
+		{name: "a volume grant", inst: sourceInstance(nil), nets: net(true, true), vols: vol(false), want: "web.e2.data"},
 		{name: "the host's capability", inst: noCapability, want: "host host-1 does not support live migration"},
 		{name: "the host's group", inst: noGroup, want: "host host-1 reports no migration group"},
-		{name: "an empty disk", inst: emptyDisk, nets: net(true), vols: vol(true), want: "volume scratch is an EmptyDisk, local to host host-1"},
-		{name: "an empty disk of the Machine only", m: hotPlugged, inst: sourceInstance(nil), nets: net(true), vols: vol(true), want: "volume fresh is an EmptyDisk, local to host host-1"},
+		{name: "an empty disk", inst: emptyDisk, nets: net(true, true), vols: vol(true), want: "volume scratch is an EmptyDisk, local to host host-1"},
+		{name: "an empty disk of the Machine only", m: hotPlugged, inst: sourceInstance(nil), nets: net(true, true), vols: vol(true), want: "volume fresh is an EmptyDisk, local to host host-1"},
 	} {
 		m := tt.m
 		if m == nil {
