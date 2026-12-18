@@ -1,0 +1,33 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package centralcell_test
+
+import (
+	"net/http"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/ectobase/ectobase/internal/testenv"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("the user UID", func() {
+	It("is published for aggregated servers, and a replica authenticates a user with it", func(ctx SpecContext) {
+		cs := kubernetes.NewForConfigOrDie(centralCfg)
+		cm, err := cs.CoreV1().ConfigMaps("kube-system").Get(ctx, "extension-apiserver-authentication", metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cm.Data["requestheader-uid-headers"]).To(ContainSubstring("X-Remote-Uid"))
+
+		sa, err := cs.CoreV1().ServiceAccounts("ectobase-cells").Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "uid-probe"}}, metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		replica := testenv.CentralReplica()
+		status, err := testenv.HTTPStatus(replica.Config("system:serviceaccount:ectobase-cells:uid-probe", string(sa.UID), "system:authenticated"), http.MethodGet, "/apis")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status).To(Equal(http.StatusOK))
+	})
+})

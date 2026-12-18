@@ -280,19 +280,33 @@ func HTTPStatus(cfg *rest.Config, method, path string) (int, error) {
 // HTTPDo does one request with cfg's TLS identity and returns its status and
 // body.
 func HTTPDo(cfg *rest.Config, method, path string) (int, string, error) {
-	t, err := transportFor(cfg)
-	if err != nil {
-		return 0, "", err
+	var rt http.RoundTripper
+	if cfg.WrapTransport != nil {
+		// A config with request headers (a central replica's
+		// Replica.Config: the front-proxy certificate and X-Remote-*) goes
+		// through client-go's transport, built per request.
+		c, err := rest.HTTPClientFor(cfg)
+		if err != nil {
+			return 0, "", err
+		}
+		defer c.CloseIdleConnections()
+		rt = c.Transport
+	} else {
+		t, err := transportFor(cfg)
+		if err != nil {
+			return 0, "", err
+		}
+		// No connection outlives the request: a connection keeps the client
+		// certificate it was opened with, or none if the server did not ask for
+		// its CA then, and a stopped server leaves it dead.
+		defer t.CloseIdleConnections()
+		rt = t
 	}
-	// No connection outlives the request: a connection keeps the client
-	// certificate it was opened with, or none if the server did not ask for
-	// its CA then, and a stopped server leaves it dead.
-	defer t.CloseIdleConnections()
 	req, err := http.NewRequest(method, cfg.Host+path, nil)
 	if err != nil {
 		return 0, "", err
 	}
-	resp, err := (&http.Client{Transport: t, Timeout: 10 * time.Second}).Do(req)
+	resp, err := (&http.Client{Transport: rt, Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
 		return 0, "", err
 	}

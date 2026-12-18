@@ -50,7 +50,8 @@ func Scheme() *runtime.Scheme {
 // Start boots central's aggregated apiserver (all API groups), waits until its
 // API groups are served, and registers its shutdown with Ginkgo.
 func Start(scheme *runtime.Scheme) (client.Client, *rest.Config) {
-	c, cfg := start(scheme, filepath.Join(repoRoot(), "config", "apiservice"), envtest.ProcessArgs{"mode": {"central"}})
+	env, c, cfg := start(scheme, filepath.Join(repoRoot(), "config", "apiservice"), envtest.ProcessArgs{"mode": {"central"}})
+	centralEnv = env
 	centralConfig = cfg
 	return c, cfg
 }
@@ -73,8 +74,24 @@ func EvpnProfile() *computeac.MachinePoolNetworkProfileApplyConfiguration {
 	return computeac.MachinePoolNetworkProfile().WithPlugins(computeac.MachinePoolNetworkPlugin().WithName("evpn").WithDeviceKinds("TAP"))
 }
 
-// centralConfig is the config of the central apiserver Start booted last.
-var centralConfig *rest.Config
+// centralConfig is the config of the central apiserver Start booted last,
+// centralEnv its environment.
+var (
+	centralConfig *rest.Config
+	centralEnv    *envtest.Environment
+)
+
+// CentralReplica starts another process of the central apiserver Start
+// booted, on the same etcd, with env (KEY=value) added to its environment,
+// and stops it when the spec or suite ends. It is reached directly, as
+// kube-apiserver's aggregator reaches it (Replica.Config).
+func CentralReplica(env ...string) *envtest.Replica {
+	gomega.Expect(centralEnv).NotTo(gomega.BeNil(), "testenv.Start has not run")
+	r, err := centralEnv.StartReplica(env...)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	ginkgo.DeferCleanup(r.Stop)
+	return r
+}
 
 // CentralConfig returns the config of the central apiserver Start booted,
 // for specs that run managers of their own.
@@ -83,7 +100,7 @@ func CentralConfig() *rest.Config {
 	return rest.CopyConfig(centralConfig)
 }
 
-func start(scheme *runtime.Scheme, apiServiceDir string, args envtest.ProcessArgs) (client.Client, *rest.Config) {
+func start(scheme *runtime.Scheme, apiServiceDir string, args envtest.ProcessArgs) (*envtest.Environment, client.Client, *rest.Config) {
 	env, err := envtest.NewEnvironment(
 		"github.com/ectobase/ectobase/cmd/ectobase-apiserver",
 		[]string{},
@@ -95,7 +112,7 @@ func start(scheme *runtime.Scheme, apiServiceDir string, args envtest.ProcessArg
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	ginkgo.DeferCleanup(env.Stop)
 	gomega.Expect(env.WaitUntilReadyWithTimeout(5 * time.Minute)).To(gomega.Succeed())
-	return c, env.GetRESTConfig()
+	return env, c, env.GetRESTConfig()
 }
 
 // RunManager starts mgr in the background and stops it when the suite ends.
