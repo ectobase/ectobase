@@ -304,6 +304,35 @@ var _ = Describe("instance controller under a stale cache", func() {
 		Expect(va.Spec.Epoch).To(Equal(int64(1)))
 	})
 
+	It("waits, without an error, while the grants name an earlier instance of the same Machine", func() {
+		newVolume("data")
+		newMachine("web", "data", "eth0")
+		settle("web")
+		old := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), old)).To(Succeed())
+
+		By("deleting the instance while its grants stay (no garbage collector runs here)")
+		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		r := &instance.Reconciler{Client: k8sClient, APIReader: k8sClient}
+		for range 2 {
+			res, err := reconcile(r, "web")
+			Expect(err).NotTo(HaveOccurred(), "a grant's instanceUID is immutable: applying the new UID would be refused")
+			Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+		}
+		recreated := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), recreated)).To(Succeed())
+		Expect(recreated.UID).NotTo(Equal(old.UID))
+
+		By("applying the grants of the new instance once the old ones are gone")
+		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.eth0"}})).To(Succeed())
+		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.root"}})).To(Succeed())
+		settle("web")
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
+		Expect(na.Spec.InstanceUID).To(Equal(recreated.UID))
+	})
+
 	It("keeps a live target that a Machine read from before its attempt does not show", func() {
 		newVolume("data")
 		m := newMachine("web", "data", "eth0")

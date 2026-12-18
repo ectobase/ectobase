@@ -252,10 +252,10 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 	// attachment would be a gap, one per retry.
 	for _, iface := range m.Spec.Interfaces {
 		name := GrantName(m, epoch, iface.Name)
-		if foreign, err := r.belongsToOther(ctx, &runtimev1alpha1.NetworkAttachment{}, client.ObjectKey{Namespace: m.Namespace, Name: name}, m.UID); err != nil {
+		if foreign, err := r.heldByOther(ctx, &runtimev1alpha1.NetworkAttachment{}, client.ObjectKey{Namespace: m.Namespace, Name: name}, m.UID, *inst.UID); err != nil {
 			return machineVolumes{}, nil, err
 		} else if foreign {
-			ctrl.LoggerFrom(ctx).Info("grant belongs to an earlier incarnation of this Machine; waiting for its removal", "grant", name)
+			ctrl.LoggerFrom(ctx).Info("grant belongs to an earlier incarnation of this Machine or of its instance; waiting for its removal", "grant", name)
 			return machineVolumes{}, &ctrl.Result{RequeueAfter: foreignRetry}, nil
 		}
 	}
@@ -290,10 +290,10 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 		keepNets.Insert(*na.Name)
 	}
 	for _, va := range vols {
-		if foreign, err := r.belongsToOther(ctx, &runtimev1alpha1.VolumeAttachment{}, client.ObjectKey{Namespace: m.Namespace, Name: *va.Name}, m.UID); err != nil {
+		if foreign, err := r.heldByOther(ctx, &runtimev1alpha1.VolumeAttachment{}, client.ObjectKey{Namespace: m.Namespace, Name: *va.Name}, m.UID, *inst.UID); err != nil {
 			return machineVolumes{}, nil, err
 		} else if foreign {
-			ctrl.LoggerFrom(ctx).Info("grant belongs to an earlier incarnation of this Machine; waiting for its removal", "grant", *va.Name)
+			ctrl.LoggerFrom(ctx).Info("grant belongs to an earlier incarnation of this Machine or of its instance; waiting for its removal", "grant", *va.Name)
 			return machineVolumes{}, &ctrl.Result{RequeueAfter: foreignRetry}, nil
 		}
 		if err := r.Apply(ctx, va, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
@@ -457,13 +457,26 @@ func ownedBy(obj client.Object, uid types.UID) bool {
 	return obj.GetLabels()[runtimev1alpha1.LabelMachineUID] == string(uid)
 }
 
-// belongsToOther reports whether an object named key exists and belongs to
-// a different Machine UID — an earlier incarnation of this Machine that
-// garbage collection has not removed yet. Such objects must not be
-// force-applied, which would silently adopt them.
-func (r *Reconciler) belongsToOther(ctx context.Context, obj client.Object, key client.ObjectKey, uid types.UID) (bool, error) {
-	found, err := r.lookup(ctx, obj, key)
-	return found && !ownedBy(obj, uid), err
+// heldByOther reports whether the grant named key exists and belongs to a
+// different Machine UID — an earlier incarnation of this Machine that
+// garbage collection has not removed yet, which must not be force-applied
+// (that would silently adopt it) — or names an earlier instance of it: an
+// instance deleted and applied again under the same name has a new UID, and
+// a grant's spec.instanceUID is immutable, so its apply would be refused
+// until garbage collection removed the old grant.
+func (r *Reconciler) heldByOther(ctx context.Context, grant client.Object, key client.ObjectKey, machineUID, instanceUID types.UID) (bool, error) {
+	found, err := r.lookup(ctx, grant, key)
+	if err != nil || !found {
+		return false, err
+	}
+	var named types.UID
+	switch g := grant.(type) {
+	case *runtimev1alpha1.NetworkAttachment:
+		named = g.Spec.InstanceUID
+	case *runtimev1alpha1.VolumeAttachment:
+		named = g.Spec.InstanceUID
+	}
+	return !ownedBy(grant, machineUID) || (named != "" && named != instanceUID), nil
 }
 
 // resolveClass returns the class the instance is realized with, its recovery
