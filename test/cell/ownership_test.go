@@ -64,7 +64,7 @@ var _ = Describe("field ownership on a cell", func() {
 		Expect(err).NotTo(HaveOccurred())
 		mine.ManagedFields = append(mine.ManagedFields, metav1.ManagedFieldsEntry{Manager: "ectobase-computelet",
 			Operation: metav1.ManagedFieldsOperationApply, APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), FieldsType: "FieldsV1",
-			FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:labels":{"f:runtime.ectobase.dev/host":{}}},"f:spec":{"f:hostRef":{"f:name":{}}}}`)}})
+			FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:runtime.ectobase.dev/host":{}}},"f:spec":{"f:hostRef":{"f:name":{}}}}`)})
 		raw, err := json.Marshal(map[string]any{"metadata": map[string]any{"managedFields": mine.ManagedFields}})
 		Expect(err).NotTo(HaveOccurred())
 		_, err = instances.Patch(ctx, inst.Name, types.MergePatchType, raw, metav1.PatchOptions{})

@@ -105,7 +105,7 @@ func (p *Computelet) Start(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		defer lock.Release()
+		defer func() { _ = lock.Release() }()
 	}
 	return p.mgr.Start(ctx)
 }

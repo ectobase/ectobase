@@ -25,14 +25,14 @@ func TestHostLockIsExclusive(t *testing.T) {
 	go func() {
 		l, err := LockHost(context.Background(), path)
 		if err == nil {
-			defer l.Release()
+			defer func() { _ = l.Release() }()
 		}
 		got <- err
 	}()
 	time.Sleep(300 * time.Millisecond)
 	select {
-	case <-got:
-		t.Fatal("the waiting computelet took the lock before its predecessor released it")
+	case err := <-got:
+		t.Fatalf("the waiting computelet took the lock before its predecessor released it (%v)", err)
 	default:
 	}
 	if err := first.Release(); err != nil {

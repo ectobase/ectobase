@@ -79,7 +79,7 @@ func entries(mf []metav1.ManagedFieldsEntry, strict bool) (map[string]entry, err
 		k := e.Manager + "\x00" + string(e.Operation) + "\x00" + e.Subresource
 		set := &fieldpath.Set{}
 		if e.FieldsV1 != nil {
-			if err := set.FromJSON(bytes.NewReader(e.FieldsV1.Raw)); err != nil {
+			if err := set.FromJSON(bytes.NewReader(e.FieldsV1.GetRawBytes())); err != nil {
 				return nil, fmt.Errorf("managed fields of %s: %w", e.Manager, err)
 			}
 		}
