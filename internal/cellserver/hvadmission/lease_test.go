@@ -38,6 +38,11 @@ func TestLease(t *testing.T) {
 		admit    bool
 	}{
 		{"create own", admission.Create, own, nil, true},
+		{"create own, the type set (the internal Lease is v1)", admission.Create, func() runtime.Object {
+			l := own.DeepCopy()
+			l.APIVersion, l.Kind = "coordination.k8s.io/v1", "Lease"
+			return l
+		}(), nil, true},
 		{"renew own", admission.Update, renewed(own), own, true},
 		{"another host's name", admission.Create, lease("ectobase-system", "b", "a", 40), nil, false},
 		{"the election namespace", admission.Create, lease("ectobase-election", "a", "a", 40), nil, false},

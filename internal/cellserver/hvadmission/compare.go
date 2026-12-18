@@ -11,16 +11,21 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
 // scrub returns a copy of obj without what the server sets on every write
-// (resourceVersion, generation, managed fields), with its conditions in type
-// order: two objects then compare by what a client asked for.
+// (resourceVersion, generation, managed fields) and without its type meta,
+// with its conditions in type order: two objects then compare by what a
+// client asked for.
 func scrub(obj runtime.Object) runtime.Object {
 	obj = obj.DeepCopyObject()
+	// The type is no field of the object: a Lease, whose internal type is
+	// its v1 type, may carry it on one side only.
+	obj.GetObjectKind().SetGroupVersionKind(schema.GroupVersionKind{})
 	if m, err := meta.Accessor(obj); err == nil {
 		m.SetResourceVersion("")
 		m.SetGeneration(0)
