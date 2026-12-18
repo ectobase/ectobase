@@ -76,6 +76,11 @@ func StartCell() *Cell {
 		"--tls-cert-file=" + filepath.Join(dir, "serving.crt"),
 		"--tls-private-key-file=" + filepath.Join(dir, "serving.key"),
 		"--client-ca-file=" + filepath.Join(dir, "client-ca.crt"),
+		// The cell suites' computelets renew 4–8 s Leases and set zone.
+		"--pool=pool-a",
+		"--host-label-keys=zone",
+		"--host-lease-duration-min=1s",
+		"--host-lease-duration-max=1m",
 	}}
 	ginkgo.DeferCleanup(c.stop)
 	// The server binds the port itself, so a free port is only free when it

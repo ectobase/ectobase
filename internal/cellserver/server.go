@@ -3,16 +3,21 @@
 
 // Package cellserver makes ectobase-apiserver a cell-apiserver (--mode=cell):
 // the runtime group and coordination.k8s.io/v1 Leases served standalone, with
-// the cell's own authentication and authorization (cell-apiserver spec §3).
+// the cell's own authentication, authorization, resource boundary and
+// hypervisor admission (cell-apiserver spec §3, §4).
 package cellserver
 
 import (
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/spf13/pflag"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapiserver "k8s.io/apiserver/pkg/server"
@@ -22,6 +27,8 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/authn"
+	"github.com/ectobase/ectobase/internal/cellserver/boundary"
+	"github.com/ectobase/ectobase/internal/cellserver/hvadmission"
 	"github.com/ectobase/ectobase/internal/cellserver/lease"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
@@ -32,22 +39,66 @@ type Options struct {
 	// against it. The file is watched: a rotated bundle applies without a
 	// restart.
 	ClientCAFile string
+	// Pool is the cell's pool: a Host's pool label must name it.
+	Pool string
+	// HostLabelKeys are the labels, besides the pool and migration labels,
+	// a host may set on its Host.
+	HostLabelKeys []string
+	// HostLeaseNamespace holds the hosts' Leases.
+	HostLeaseNamespace string
+	// HostLeaseDurationMin and HostLeaseDurationMax bound a host Lease's duration.
+	HostLeaseDurationMin, HostLeaseDurationMax time.Duration
+	// Hooks inject test faults; only the cellfaults build sets them.
+	Hooks boundary.Hooks
+
+	boundary *boundary.Boundary
 }
 
 // AddFlags adds o's flags.
 func (o *Options) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.ClientCAFile, "client-ca-file", "", "The cell CA's certificate bundle (PEM): every client certificate is verified against it (required in cell mode).")
+	fs.StringVar(&o.Pool, "pool", "", "The cell's pool (required in cell mode): a host may register its Host only with this runtime.ectobase.dev/pool label.")
+	fs.StringSliceVar(&o.HostLabelKeys, "host-label-keys", nil, "Label keys a host may set on its Host, besides the pool and the migration labels.")
+	fs.StringVar(&o.HostLeaseNamespace, "host-lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the hosts' Leases; a host renews only its own Lease there.")
+	fs.DurationVar(&o.HostLeaseDurationMin, "host-lease-duration-min", 20*time.Second, "Shortest duration a host may give its Lease.")
+	fs.DurationVar(&o.HostLeaseDurationMax, "host-lease-duration-max", 60*time.Second, "Longest duration a host may give its Lease: liveness derives the host's expiry from it.")
 }
 
-// Configure makes b a cell-apiserver: it registers Leases in scheme, installs
-// them next to the runtime group the caller adds, and runs b standalone with
-// o's authentication and the cell's group policy.
+// validate checks o once flags are parsed.
+func (o *Options) validate() error {
+	var errs []error
+	if o.ClientCAFile == "" {
+		errs = append(errs, errors.New("--client-ca-file is required in cell mode"))
+	}
+	if msgs := validation.IsDNS1123Label(o.Pool); len(msgs) > 0 {
+		errs = append(errs, fmt.Errorf("--pool %q: %s", o.Pool, strings.Join(msgs, "; ")))
+	}
+	for _, k := range o.HostLabelKeys {
+		if msgs := validation.IsQualifiedName(k); len(msgs) > 0 {
+			errs = append(errs, fmt.Errorf("--host-label-keys %q: %s", k, strings.Join(msgs, "; ")))
+		}
+	}
+	if o.HostLeaseNamespace == "" || o.HostLeaseNamespace == runtimev1alpha1.DefaultElectionNamespace {
+		errs = append(errs, fmt.Errorf("--host-lease-namespace must be set and must not be %s", runtimev1alpha1.DefaultElectionNamespace))
+	}
+	if o.HostLeaseDurationMin < time.Second || o.HostLeaseDurationMax < o.HostLeaseDurationMin {
+		errs = append(errs, errors.New("--host-lease-duration-min must be at least 1s and at most --host-lease-duration-max"))
+	}
+	return errors.Join(errs...)
+}
+
+// Configure makes b a cell-apiserver: it registers Leases in scheme,
+// installs them next to the runtime group the caller adds, wraps the
+// runtime storage in the resource boundary, and runs b standalone with the
+// cell's authentication, authorization and admission.
 func Configure(b *apiserver.Builder, scheme *runtime.Scheme, o *Options) (*apiserver.Builder, error) {
 	if err := lease.AddToScheme(scheme); err != nil {
 		return nil, fmt.Errorf("registering Leases: %w", err)
 	}
+	o.boundary = boundary.New(o.Hooks)
 	return b.
 		WithAPIGroupFn(lease.APIGroup).
+		WithStorageDecorator(o.boundary.Decorate).
 		WithGroupVersions(coordinationv1.SchemeGroupVersion).
 		WithStandalone(o.standalone()).
 		WithFlags(o.AddFlags), nil
@@ -56,8 +107,8 @@ func Configure(b *apiserver.Builder, scheme *runtime.Scheme, o *Options) (*apise
 func (o *Options) standalone() apiserver.Standalone {
 	return apiserver.Standalone{
 		Authentication: func(c *genericapiserver.RecommendedConfig) (authenticator.Request, error) {
-			if o.ClientCAFile == "" {
-				return nil, errors.New("--client-ca-file is required in cell mode")
+			if err := o.validate(); err != nil {
+				return nil, err
 			}
 			// The secure server runs the provider's file watch (it is a
 			// ControllerRunner); the authenticator reads its current bundle.
@@ -71,9 +122,20 @@ func (o *Options) standalone() apiserver.Standalone {
 			}
 			return authn.New(ca), nil
 		},
-		Authorization: func(*genericapiserver.RecommendedConfig) (authorizer.Authorizer, authorizer.RuleResolver, error) {
-			return policy.Authorizer(policy.Options{HostLeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}), nil, nil
+		Authorization: func(c *genericapiserver.RecommendedConfig) (authorizer.Authorizer, authorizer.RuleResolver, error) {
+			// /readyz waits for the revoking instance informer (spec §3.5).
+			c.AddReadyzChecks(o.boundary.ReadyzCheck())
+			if err := c.AddPostStartHook("cell-revocations", o.boundary.StartRevoker); err != nil {
+				return nil, nil, err
+			}
+			return policy.Authorizer(policy.Options{HostLeaseNamespace: o.HostLeaseNamespace}), nil, nil
 		},
-		// No admission in plan A: the hypervisor admission is plan B step 5.
+		Admission: func(*genericapiserver.RecommendedConfig) (admission.Interface, error) {
+			return admission.NewChainHandler(hvadmission.New(hvadmission.Options{
+				Pool: o.Pool, HostLabelKeys: o.HostLabelKeys, HostLeaseNamespace: o.HostLeaseNamespace,
+				LeaseDurationMin: o.HostLeaseDurationMin, LeaseDurationMax: o.HostLeaseDurationMax,
+				Owner: o.boundary.Owner,
+			})), nil
+		},
 	}
 }
