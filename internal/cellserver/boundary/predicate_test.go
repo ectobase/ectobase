@@ -80,3 +80,26 @@ func TestGrantVisible(t *testing.T) {
 		})
 	}
 }
+
+// TestInstanceVisibleOnItsOwnBinding: an instance a list returns, a page of
+// a historical continue token included, is shown only if that very object is
+// bound to the host, not only its current stored one (M3).
+func TestInstanceVisibleOnItsOwnBinding(t *testing.T) {
+	s := &Store{kind: KindMachineInstance}
+	stored := instance("web", "u1", "a")
+	for _, tt := range []struct {
+		name string
+		obj  *runtimeapi.MachineInstance
+		want bool
+	}{
+		{"the current object", instance("web", "u1", "a"), true},
+		{"an earlier version bound to another host", instance("web", "u1", "b"), false},
+		{"an earlier version unbound", instance("web", "u1", ""), false},
+		{"another incarnation", instance("web", "u0", "a"), false},
+	} {
+		got, err := s.visible(context.Background(), "a", tt.obj, lookupOf(stored))
+		if err != nil || got != tt.want {
+			t.Errorf("%s: %v %v, want %v", tt.name, got, err, tt.want)
+		}
+	}
+}

@@ -47,7 +47,9 @@ func (s *Store) visible(ctx context.Context, host string, obj runtime.Object, lo
 		if err != nil || cur == nil {
 			return false, err
 		}
-		return cur.UID == i.UID && InstanceVisible(cur, host), nil
+		// Both the object returned (from a continue token's snapshot, it may
+		// be an earlier version) and the stored one are bound to host.
+		return cur.UID == i.UID && InstanceVisible(cur, host) && InstanceVisible(i, host), nil
 	default:
 		m, err := meta.Accessor(obj)
 		if err != nil {

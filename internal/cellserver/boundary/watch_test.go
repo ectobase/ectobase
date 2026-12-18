@@ -153,3 +153,18 @@ func TestWatchEndsOnARevocation(t *testing.T) {
 		t.Fatal("the underlying watch was not stopped")
 	}
 }
+
+// TestSendAfterStopSendsNothing: once a watch is stopped, send never
+// delivers, even to a reader that is ready (M5): select would otherwise
+// pick between the two ready cases at random.
+func TestSendAfterStopSendsNothing(t *testing.T) {
+	reg := NewWatches()
+	w := &boundedWatch{host: "a", out: make(chan watch.Event, 1), done: make(chan struct{}), reg: reg}
+	reg.add("a", w)
+	close(w.done)
+	for range 100 {
+		if w.send(watch.Event{Type: watch.Bookmark}) {
+			t.Fatal("a stopped watch sent an event")
+		}
+	}
+}

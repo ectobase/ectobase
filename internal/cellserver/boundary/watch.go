@@ -88,6 +88,13 @@ func (w *boundedWatch) send(ev watch.Event) bool {
 	if !w.reg.registered(w.host, w) {
 		return false
 	}
+	// A stopped watch sends nothing, even to a ready reader: select picks
+	// at random among ready cases.
+	select {
+	case <-w.done:
+		return false
+	default:
+	}
 	select {
 	case w.out <- ev:
 		return true
