@@ -6,6 +6,7 @@ package cell_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -186,12 +187,17 @@ var _ = Describe("the resource boundary", func() {
 			}
 		}
 
-		By("a resume from the current resourceVersion: every resume is refused (§10a.2)")
+		By("a resume from after the rebind: no revocation since, so it resumes (§10a.2)")
 		list, err = hostClient("b").RuntimeV1alpha1().NetworkAttachments(ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "b"})
 		Expect(err).NotTo(HaveOccurred())
-		_, err = hostClient("b").RuntimeV1alpha1().NetworkAttachments(ns).Watch(ctx,
+		w, err := hostClient("b").RuntimeV1alpha1().NetworkAttachments(ns).Watch(ctx,
 			metav1.ListOptions{LabelSelector: hostSel + "b", ResourceVersion: list.ResourceVersion})
-		Expect(apierrors.IsResourceExpired(err) || apierrors.IsGone(err)).To(BeTrue(), "%v", err)
+		Expect(err).NotTo(HaveOccurred())
+		w.Stop()
+		w, err = hostClient("a").RuntimeV1alpha1().NetworkAttachments(ns).Watch(ctx,
+			metav1.ListOptions{LabelSelector: hostSel + "a", ResourceVersion: list.ResourceVersion})
+		Expect(err).NotTo(HaveOccurred(), "a resume of a from after its revocation is allowed too: its relist dropped the grant")
+		w.Stop()
 	})
 
 	It("closes the previous host's watch when the owner is rebound with the grant unchanged; its relist drops the grant (§8.2)", func(ctx SpecContext) {
@@ -240,6 +246,54 @@ var _ = Describe("the resource boundary", func() {
 		}
 		_, err = a.Watch(ctx, metav1.ListOptions{LabelSelector: hostSel + "a", ResourceVersion: list.ResourceVersion})
 		Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "%v", err)
+	})
+
+	It("forwards the genuine deletion of a host's instance and grant copy, and keeps its watches open (§10a.2)", func(ctx SpecContext) {
+		inst := bindInstance(ctx, ns, "web.e1", "a")
+		g := grantFor(ctx, inst, "a", "eth0")
+		a := hostClient("a").RuntimeV1alpha1()
+		wi, err := a.MachineInstances(ns).Watch(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
+		Expect(err).NotTo(HaveOccurred())
+		defer wi.Stop()
+		wg, err := a.NetworkAttachments(ns).Watch(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
+		Expect(err).NotTo(HaveOccurred())
+		defer wg.Stop()
+
+		Expect(admin.Delete(ctx, inst)).To(Succeed())
+		Expect(admin.Delete(ctx, g)).To(Succeed()) // its owner is gone: still the host's to see go
+		for _, w := range []watch.Interface{wi, wg} {
+			var ev watch.Event
+			Eventually(func() watch.EventType {
+				Eventually(w.ResultChan()).WithTimeout(10 * time.Second).Should(Receive(&ev))
+				return ev.Type
+			}).WithTimeout(20*time.Second).Should(Equal(watch.Deleted), "the initial events, then the deletion")
+			Expect(ev.Object.(client.Object).GetName()).To(HavePrefix("web.e1"))
+			Consistently(w.ResultChan(), time.Second).ShouldNot(BeClosed(), "a deletion is no revocation")
+		}
+	})
+
+	It("lets a host's informer see a new binding promptly after deletions: no backoff (§10a.2)", func(ctx SpecContext) {
+		f := externalversions.NewSharedInformerFactoryWithOptions(hostClient("lag"), 0, externalversions.WithNamespace(ns),
+			externalversions.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = hostSel + "lag" }))
+		inf := f.Runtime().V1alpha1().MachineInstances().Informer()
+		ictx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		f.Start(ictx.Done())
+		Eventually(inf.HasSynced).Should(BeTrue())
+		// Before the fix (never resume, §10a.2 as first decided), the lag
+		// grew with every close: 0.03, 1.3, 2.0, 5.2, 8.1, 18, 36, 38 s.
+		for i := range 8 {
+			name := fmt.Sprintf("i%d", i)
+			start := time.Now()
+			inst := bindInstance(ctx, ns, name, "lag")
+			Eventually(func() bool { _, ok, _ := inf.GetStore().GetByKey(ns + "/" + name); return ok }).
+				WithTimeout(time.Minute).WithPolling(20 * time.Millisecond).Should(BeTrue())
+			lag := time.Since(start)
+			GinkgoWriter.Printf("binding %d seen after %v\n", i, lag)
+			Expect(lag).To(BeNumerically("<", 2*time.Second), "binding %d", i)
+			Expect(admin.Delete(ctx, inst)).To(Succeed())
+			Eventually(func() bool { _, ok, _ := inf.GetStore().GetByKey(ns + "/" + name); return ok }).Should(BeFalse())
+		}
 	})
 
 	It("refuses a host's writes outside its binding", func(ctx SpecContext) {

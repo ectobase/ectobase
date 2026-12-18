@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -39,6 +40,7 @@ type Cell struct {
 	Host string
 
 	dir     string
+	base    []string // the flags every replica of the cell shares
 	args    []string // without --secure-port
 	port    int
 	session *gexec.Session
@@ -106,7 +108,7 @@ func StartCell(opts ...CellOption) *Cell {
 		gomega.Expect(os.WriteFile(filepath.Join(dir, name), data, 0o600)).To(gomega.Succeed())
 	}
 
-	c := &Cell{CA: ca, dir: dir, args: []string{
+	c := &Cell{CA: ca, dir: dir, base: []string{
 		"--mode=cell",
 		"--etcd-servers=" + etcd.URL.String(),
 		"--bind-address=127.0.0.1",
@@ -119,7 +121,28 @@ func StartCell(opts ...CellOption) *Cell {
 		"--host-lease-duration-min=1s",
 		"--host-lease-duration-max=1m",
 	}, cfg: cfg}
-	c.args = append(c.args, cfg.args...)
+	c.args = append(slices.Clone(c.base), cfg.args...)
+	c.launch()
+	return c
+}
+
+// StartReplica starts another cell-apiserver of c: the same etcd, CA and
+// serving certificate, on a port of its own, with opts (its own flags and
+// faults). It registers its shutdown with Ginkgo.
+func (c *Cell) StartReplica(opts ...CellOption) *Cell {
+	cfg := cellConfig{waitReady: true}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	dir, err := os.MkdirTemp(c.dir, "replica-")
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	r := &Cell{CA: c.CA, dir: dir, base: c.base, args: append(slices.Clone(c.base), cfg.args...), cfg: cfg}
+	r.launch()
+	return r
+}
+
+// launch starts c on a free port and registers its shutdown.
+func (c *Cell) launch() {
 	ginkgo.DeferCleanup(c.stop)
 	// The server binds the port itself, so a free port is only free when it
 	// is chosen: a cell that exits before it is ready gets a new one.
@@ -127,11 +150,10 @@ func StartCell(opts ...CellOption) *Cell {
 		c.port = freePort()
 		c.Host = fmt.Sprintf("https://127.0.0.1:%d", c.port)
 		if c.start() {
-			return c
+			return
 		}
 	}
 	ginkgo.Fail(fmt.Sprintf("the cell-apiserver exited before it was ready, %d times", startAttempts))
-	return nil
 }
 
 // CleanupCellBinaries removes the apiserver binary StartCell built.

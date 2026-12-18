@@ -123,7 +123,9 @@ func (o *Options) standalone() apiserver.Standalone {
 			return authn.New(ca), nil
 		},
 		Authorization: func(c *genericapiserver.RecommendedConfig) (authorizer.Authorizer, authorizer.RuleResolver, error) {
-			// /readyz waits for the revoking instance informer (spec §3.5).
+			// /readyz waits for the revocation watch (spec §3.5), which
+			// reads etcd with the server's storage configuration.
+			o.boundary.SetRESTOptionsGetter(c.RESTOptionsGetter)
 			c.AddReadyzChecks(o.boundary.ReadyzCheck())
 			if err := c.AddPostStartHook("cell-revocations", o.boundary.StartRevoker); err != nil {
 				return nil, nil, err

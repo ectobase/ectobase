@@ -40,3 +40,28 @@ func GrantVisible(ctx context.Context, grant metav1.Object, host string, lookup 
 	}
 	return inst.UID == owner.UID && InstanceVisible(inst, host), nil
 }
+
+// GrantDeletionVisible decides on a grant copy's deletion by its final
+// state (cell-apiserver spec §10a.2): host's label and a controller owner
+// reference to an instance that is still bound to host, or that is gone
+// (no instance of that UID is stored). Such content was host's: the binding
+// controller labels a copy only while its owner is bound to host and
+// removes the label before any rebind. A lookup error is returned: callers
+// fail closed.
+func GrantDeletionVisible(ctx context.Context, grant metav1.Object, host string, lookup OwnerLookup) (bool, error) {
+	if grant.GetLabels()[runtimev1alpha1.LabelHost] != host {
+		return false, nil
+	}
+	owner := metav1.GetControllerOfNoCopy(grant)
+	if owner == nil || owner.Kind != "MachineInstance" || owner.APIVersion != runtimev1alpha1.SchemeGroupVersion.String() {
+		return false, nil
+	}
+	inst, err := lookup(ctx, grant.GetNamespace(), owner.Name)
+	switch {
+	case err != nil:
+		return false, err
+	case inst == nil || inst.UID != owner.UID:
+		return true, nil
+	}
+	return InstanceVisible(inst, host), nil
+}

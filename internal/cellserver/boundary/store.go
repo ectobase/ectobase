@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/registry/rest"
 	"k8s.io/apiserver/pkg/storage"
@@ -148,11 +150,19 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 	return list, meta.SetList(list, kept)
 }
 
-// Watch: a hypervisor's watch must select exactly its own objects, the
-// boundary must be synced, and it never resumes (spec §10a.2): a watch from
-// a resourceVersion gets 410 Gone, so the client lists afresh. A watch-list
-// (sendInitialEvents) and a watch from "" or "0" are not resumes: they start
-// from current state, every initial event through the predicate.
+// resumeTimeout bounds how long a resume waits for the revocation watch to
+// reach etcd's current revision; a replica that cannot catch up answers
+// 410 (fail closed).
+const resumeTimeout = 5 * time.Second
+
+// Watch: a hypervisor's watch must select exactly its own objects and the
+// boundary must be synced (spec §4.5, §10a.2). A resume from resourceVersion
+// r (not a watch-list, not "" or "0") is allowed unless the host has a
+// revocation after r; before deciding, the replica reads etcd's current
+// revision and waits until its revocation watch has reached it, so it
+// answers as any caught-up replica would. A watch-list and a watch from ""
+// or "0" start from current state: every initial event goes through the
+// predicate, against the current stored owners.
 func (s *Store) Watch(ctx context.Context, opts *metainternalversion.ListOptions) (watch.Interface, error) {
 	host, ok := HostFrom(ctx)
 	if !ok {
@@ -162,19 +172,77 @@ func (s *Store) Watch(ctx context.Context, opts *metainternalversion.ListOptions
 		return nil, err
 	}
 	if !s.b.Watches.Synced() {
-		return nil, apierrors.NewServiceUnavailable("the cell's revocation informer has not synced")
+		return nil, apierrors.NewServiceUnavailable("the cell's revocation watch has not synced")
 	}
+	current, err := s.Storage.Storage.GetCurrentResourceVersion(ctx)
+	if err != nil {
+		return nil, apierrors.NewInternalError(fmt.Errorf("reading the current revision: %w", err))
+	}
+	start := current
 	initial := opts.SendInitialEvents != nil && *opts.SendInitialEvents
 	if rv := opts.ResourceVersion; rv != "" && rv != "0" && !initial {
-		return nil, apierrors.NewResourceExpired("hypervisor watches never resume: list afresh")
+		r, err := storage.APIObjectVersioner{}.ParseResourceVersion(rv)
+		if err != nil {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("resourceVersion %q: %v", rv, err))
+		}
+		if err := s.b.Watches.WaitProgress(ctx, current, resumeTimeout); err != nil {
+			return nil, apierrors.NewResourceExpired("the cell's revocation watch is behind: list afresh")
+		}
+		if s.b.Watches.RevokedSince(host, r) {
+			return nil, apierrors.NewResourceExpired("the host lost authority since this resourceVersion: list afresh")
+		}
+		start = r
 	}
 	in, err := s.Store.Watch(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
-	return newBoundedWatch(ctx, host, in, s.b.Watches, func(ctx context.Context, o runtime.Object) (bool, error) {
-		return s.visible(ctx, host, o, s.b.Owner)
-	}), nil
+	return newBoundedWatch(ctx, host, start, in, s.b.Watches,
+		func(ctx context.Context, o runtime.Object) (bool, error) { return s.visible(ctx, host, o, s.b.Owner) },
+		func(ctx context.Context, o runtime.Object) (bool, error) {
+			return s.deletionVisible(ctx, host, o, s.b.Owner)
+		}), nil
+}
+
+// deletionVisible decides on a DELETED event for host: it is forwarded only
+// if it is a genuine deletion (no object of that UID is stored under its
+// name: the cacher's selector exit leaves the object stored) whose final
+// state passes the predicate (spec §10a.2). A read error is returned:
+// callers fail closed.
+func (s *Store) deletionVisible(ctx context.Context, host string, obj runtime.Object, lookup OwnerLookup) (bool, error) {
+	if c, ok := obj.(runtime.CacheableObject); ok {
+		obj = c.GetObject()
+	}
+	m, err := meta.Accessor(obj)
+	if err != nil {
+		return false, err
+	}
+	nctx := ctx
+	if ns := m.GetNamespace(); ns != "" {
+		nctx = genericapirequest.WithNamespace(ctx, ns)
+	}
+	stored, err := s.Store.Get(nctx, m.GetName(), &metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return false, err
+	default:
+		sm, err := meta.Accessor(stored)
+		if err != nil {
+			return false, err
+		}
+		if sm.GetUID() == m.GetUID() {
+			return false, nil // still stored: the cacher's selector exit
+		}
+	}
+	switch s.kind {
+	case KindHost:
+		return m.GetName() == host, nil
+	case KindMachineInstance:
+		return InstanceVisible(obj.(*runtimeapi.MachineInstance), host), nil
+	default:
+		return GrantDeletionVisible(ctx, m, host, lookup)
+	}
 }
 
 func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObjectInfo, createValidation rest.ValidateObjectFunc,

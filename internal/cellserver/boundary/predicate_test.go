@@ -139,3 +139,33 @@ func TestVisibleUnwrapsCachedObjects(t *testing.T) {
 		}
 	}
 }
+
+// A grant copy's deletion is the host's by its final state: its label, and
+// an owner still bound to it or gone (spec §10a.2).
+func TestGrantDeletionVisible(t *testing.T) {
+	owner := instance("web", "u1", "a")
+	for _, tt := range []struct {
+		name   string
+		grant  *runtimeapi.NetworkAttachment
+		stored []*runtimeapi.MachineInstance
+		want   bool
+	}{
+		{"owner still bound to a", grant("a", owner), []*runtimeapi.MachineInstance{owner}, true},
+		{"owner gone", grant("a", owner), nil, true},
+		{"owner replaced by another incarnation", grant("a", owner), []*runtimeapi.MachineInstance{instance("web", "u2", "b")}, true},
+		{"owner rebound to b", grant("a", owner), []*runtimeapi.MachineInstance{instance("web", "u1", "b")}, false},
+		{"another host's label", grant("b", owner), nil, false},
+		{"no owner", grant("a", nil), nil, false},
+	} {
+		got, err := GrantDeletionVisible(context.Background(), tt.grant, "a", lookupOf(tt.stored...))
+		if err != nil || got != tt.want {
+			t.Errorf("%s: %v %v, want %v", tt.name, got, err, tt.want)
+		}
+	}
+	failing := func(context.Context, string, string) (*runtimeapi.MachineInstance, error) {
+		return nil, errors.New("etcd")
+	}
+	if got, err := GrantDeletionVisible(context.Background(), grant("a", owner), "a", failing); got || err == nil {
+		t.Errorf("a failing owner read: %v %v, want false and the error", got, err)
+	}
+}
