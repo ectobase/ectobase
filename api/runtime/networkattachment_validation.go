@@ -22,7 +22,7 @@ func (o *NetworkAttachment) Validate(_ context.Context) field.ErrorList {
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
 // status update). The pinned plugin, selectors, device kinds and
-// liveMigration are immutable.
+// liveMigration are immutable, and spec.poolRef is set once.
 func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := o.validate()
 	prev, ok := old.(*NetworkAttachment)
@@ -34,6 +34,7 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Selectors, prev.Spec.Selectors, spec.Child("selectors"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.DeviceKinds, prev.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.LiveMigration, prev.Spec.LiveMigration, spec.Child("liveMigration"))...)
+	errs = append(errs, validatePoolRefSetOnce(o.Spec.PoolRef, prev.Spec.PoolRef, spec.Child("poolRef"))...)
 	return errs
 }
 

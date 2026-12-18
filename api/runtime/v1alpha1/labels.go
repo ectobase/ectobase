@@ -3,6 +3,8 @@
 
 package v1alpha1
 
+import runtimeapi "github.com/ectobase/ectobase/api/runtime"
+
 const (
 	// LabelMachineUID carries the UID of the Machine a runtime object realizes.
 	LabelMachineUID = "runtime.ectobase.dev/machine-uid"
@@ -94,3 +96,10 @@ func ProviderLeaseName(plugin string) string { return "network-plugin." + plugin
 // scheduler's. It names a writer, it does not authenticate one: the cell's
 // controllers share one identity.
 const FieldManagerHostScheduler = "ectobase-hostscheduler"
+
+// AnnotationPlacedAt is when central's scheduler committed an instance to
+// its pool (RFC 3339, the controller manager's clock), written in the same
+// apply as spec.poolRef and never changed: the lifecycle controller's
+// PlacedBeforeLost compares it with the pool's Lost time (cell-controllers
+// spec §3.4, plan A D-A9).
+const AnnotationPlacedAt = runtimeapi.AnnotationPlacedAt

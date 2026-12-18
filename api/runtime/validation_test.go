@@ -603,3 +603,58 @@ func TestValidateHostNameIsTheOne(t *testing.T) {
 		}
 	}
 }
+
+func TestPoolRefIsSetOnce(t *testing.T) {
+	ref := func(n string) *LocalObjectReference { return &LocalObjectReference{Name: n} }
+	for _, tc := range []struct {
+		name     string
+		old, cur *LocalObjectReference
+		ok       bool
+	}{
+		{"unset to set", nil, ref("a"), true},
+		{"unchanged", ref("a"), ref("a"), true},
+		{"moved", ref("a"), ref("b"), false},
+		{"cleared", ref("a"), nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			na := &NetworkAttachment{Spec: NetworkAttachmentSpec{PoolRef: tc.cur, Epoch: 1}}
+			oldNA := &NetworkAttachment{Spec: NetworkAttachmentSpec{PoolRef: tc.old, Epoch: 1}}
+			if errs := na.ValidateUpdate(context.Background(), oldNA); (len(errs) == 0) != tc.ok {
+				t.Errorf("NetworkAttachment: %v", errs)
+			}
+			va := &VolumeAttachment{Spec: VolumeAttachmentSpec{PoolRef: tc.cur, Epoch: 1}}
+			oldVA := &VolumeAttachment{Spec: VolumeAttachmentSpec{PoolRef: tc.old, Epoch: 1}}
+			if errs := va.ValidateUpdate(context.Background(), oldVA); (len(errs) == 0) != tc.ok {
+				t.Errorf("VolumeAttachment: %v", errs)
+			}
+			inst := validMachineInstance()
+			inst.Spec.PoolRef = tc.cur
+			oldInst := validMachineInstance()
+			oldInst.Spec.PoolRef = tc.old
+			if errs := inst.ValidateUpdate(context.Background(), oldInst); (len(errs) == 0) != tc.ok {
+				t.Errorf("MachineInstance: %v", errs)
+			}
+		})
+	}
+}
+
+func TestPlacedAtIsSetOnce(t *testing.T) {
+	old, cur := validMachineInstance(), validMachineInstance()
+	old.Annotations = map[string]string{AnnotationPlacedAt: "2026-12-18T10:00:00Z"}
+	cur.Annotations = map[string]string{AnnotationPlacedAt: "2026-12-18T10:00:01Z"}
+	if errs := cur.ValidateUpdate(context.Background(), old); len(errs) == 0 {
+		t.Fatal("a changed placed-at must be refused")
+	}
+	delete(cur.Annotations, AnnotationPlacedAt)
+	if errs := cur.ValidateUpdate(context.Background(), old); len(errs) == 0 {
+		t.Fatal("a removed placed-at must be refused")
+	}
+	cur.Annotations[AnnotationPlacedAt] = "2026-12-18T10:00:00Z"
+	if errs := cur.ValidateUpdate(context.Background(), old); len(errs) > 0 {
+		t.Fatalf("an unchanged placed-at: %v", errs)
+	}
+	cur.Annotations[AnnotationPlacedAt] = "not a time"
+	if errs := cur.Validate(context.Background()); len(errs) == 0 {
+		t.Fatal("a placed-at that is no RFC 3339 time must be refused")
+	}
+}

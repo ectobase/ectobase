@@ -7,6 +7,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
 // Role is the role a MachineInstance plays for its Machine.
@@ -164,4 +165,24 @@ type NetworkPluginSelector struct {
 // CELSelector is a CEL expression that evaluates to bool.
 type CELSelector struct {
 	Expression string
+}
+
+// AnnotationPlacedAt is when central's scheduler committed an instance to
+// its pool (RFC 3339, the controller manager's clock), written in the same
+// apply as spec.poolRef and never changed: the lifecycle controller's
+// PlacedBeforeLost compares it with the pool's Lost time (cell-controllers
+// spec §3.4, plan A D-A9).
+const AnnotationPlacedAt = "runtime.ectobase.dev/placed-at"
+
+// validatePoolRefSetOnce: a pool assignment, once set, never changes or
+// goes (cell-controllers spec §3.4: grants and instances move between
+// pools only as new objects of a new epoch).
+func validatePoolRefSetOnce(cur, old *LocalObjectReference, p *field.Path) field.ErrorList {
+	if old == nil {
+		return nil
+	}
+	if cur == nil || cur.Name != old.Name {
+		return field.ErrorList{field.Forbidden(p, "is set once and never changes")}
+	}
+	return nil
 }

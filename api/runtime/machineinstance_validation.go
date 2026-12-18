@@ -6,6 +6,7 @@ package runtime
 import (
 	"context"
 	"slices"
+	"time"
 
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -17,14 +18,30 @@ func (o *MachineInstance) Validate(_ context.Context) field.ErrorList {
 	return validateMachineInstance(o)
 }
 
-// ValidateUpdate implements apiserver-kit's ValidateUpdater (update and status update).
-func (o *MachineInstance) ValidateUpdate(_ context.Context, _ kruntime.Object) field.ErrorList {
-	return validateMachineInstance(o)
+// ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
+// status update). spec.poolRef and the placed-at annotation are set once:
+// the commit of central's scheduler (cell-controllers spec §3.4).
+func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
+	errs := validateMachineInstance(o)
+	prev, ok := old.(*MachineInstance)
+	if !ok {
+		return errs
+	}
+	errs = append(errs, validatePoolRefSetOnce(o.Spec.PoolRef, prev.Spec.PoolRef, field.NewPath("spec", "poolRef"))...)
+	if was, ok := prev.Annotations[AnnotationPlacedAt]; ok && o.Annotations[AnnotationPlacedAt] != was {
+		errs = append(errs, field.Forbidden(field.NewPath("metadata", "annotations").Key(AnnotationPlacedAt), "is set once and never changes"))
+	}
+	return errs
 }
 
 func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 	var errs field.ErrorList
 	spec, status := field.NewPath("spec"), field.NewPath("status")
+	if v, ok := inst.Annotations[AnnotationPlacedAt]; ok {
+		if _, err := time.Parse(time.RFC3339, v); err != nil {
+			errs = append(errs, field.Invalid(field.NewPath("metadata", "annotations").Key(AnnotationPlacedAt), v, "must be an RFC 3339 time"))
+		}
+	}
 
 	switch inst.Spec.Power {
 	case "", PowerOn, PowerOff:
