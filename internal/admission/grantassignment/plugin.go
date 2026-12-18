@@ -18,6 +18,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
 
@@ -66,8 +67,8 @@ func (p *Plugin) ValidateInitialization() error {
 	return nil
 }
 
-// Validate checks a grant's create, and an update (not of its status) that
-// assigns its pool.
+// Validate checks a grant's controller on every write (not of its status),
+// its create, and an update that assigns its pool.
 func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
 	if a.GetSubresource() != "" {
 		return nil
@@ -95,10 +96,14 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	}
 	create := a.GetOperation() == admission.Create
 	assigns := cur != nil && (old == nil || old.Name != cur.Name)
-	if create {
-		if owner := metav1.GetControllerOf(g); owner != nil && (owner.Kind != "MachineInstance" || owner.Name != name || owner.UID != uid) {
-			return admission.NewForbidden(a, fmt.Errorf("the controller ownerReference names %s %s (%s), the grant's instance is %s (%s)",
-				owner.Kind, owner.Name, owner.UID, name, uid))
+	// The controller, on create and on every update, is the grant's own
+	// instance: its group, name and UID are spec.instanceName's and
+	// spec.instanceUID's.
+	if owner := metav1.GetControllerOf(g); owner != nil {
+		gv, err := schema.ParseGroupVersion(owner.APIVersion)
+		if err != nil || gv.Group != runtimeapi.GroupName || owner.Kind != "MachineInstance" || owner.Name != name || owner.UID != uid {
+			return admission.NewForbidden(a, fmt.Errorf("the controller ownerReference names %s %s %s (%s), the grant's instance is %s (%s)",
+				owner.APIVersion, owner.Kind, owner.Name, owner.UID, name, uid))
 		}
 	}
 	if !create && !assigns {

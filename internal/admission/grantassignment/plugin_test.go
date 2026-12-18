@@ -99,6 +99,21 @@ func TestGrantAssignment(t *testing.T) {
 	if err := p.Validate(context.Background(), attrs(owned, nil, "NetworkAttachment", "networkattachments", "instance-controller"), nil); err != nil {
 		t.Fatalf("a controller ownerReference naming the grant's instance: %v", err)
 	}
+	foreignGroup := owned.DeepCopy()
+	foreignGroup.OwnerReferences[0].APIVersion = "other.example/v1"
+	if err := p.Validate(context.Background(), attrs(foreignGroup, nil, "NetworkAttachment", "networkattachments", "instance-controller"), nil); err == nil {
+		t.Fatal("a controller ownerReference to a MachineInstance of another group must be refused")
+	}
+	// An update is checked too: a grant's controller cannot be moved to
+	// another instance later.
+	moved := owned.DeepCopy()
+	moved.OwnerReferences[0].UID = "i0"
+	if err := p.Validate(context.Background(), attrs(moved, owned, "NetworkAttachment", "networkattachments", "someone"), nil); err == nil {
+		t.Fatal("an update naming another controller instance must be refused")
+	}
+	if err := p.Validate(context.Background(), attrs(owned.DeepCopy(), owned, "NetworkAttachment", "networkattachments", "someone"), nil); err != nil {
+		t.Fatalf("an update keeping the controller: %v", err)
+	}
 
 	status := attrs(na("web", "i0", "pool-b"), na("web", "i0", ""), "NetworkAttachment", "networkattachments", "provider")
 	status = admission.NewAttributesRecord(status.GetObject(), status.GetOldObject(), status.GetKind(), "ns", "g", status.GetResource(), "status",
