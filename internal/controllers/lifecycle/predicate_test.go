@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
 func TestOnlyALostChangeOfAPoolEnqueuesItsMachines(t *testing.T) {
@@ -54,5 +55,24 @@ func TestOnlyALostChangeOfAPoolEnqueuesItsMachines(t *testing.T) {
 	}
 	if p.Generic(event.GenericEvent{Object: pool(metav1.ConditionTrue, at, 1)}) {
 		t.Error("a generic event enqueues Machines")
+	}
+}
+
+func TestPlacedBeforeLostUsesTheCommit(t *testing.T) {
+	lost := metav1.NewTime(time.Date(2026, 12, 18, 10, 0, 30, 0, time.UTC))
+	pool := &computev1alpha1.MachinePool{Status: computev1alpha1.MachinePoolStatus{Conditions: []metav1.Condition{
+		{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue, LastTransitionTime: lost},
+	}}}
+	inst := &runtimev1alpha1.MachineInstance{}
+	inst.Annotations = map[string]string{runtimev1alpha1.AnnotationPlacedAt: "2026-12-18T10:00:10Z"}
+	// Committed at :10, Scheduled=True only at :40, after the loss at :30.
+	inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionScheduled, Status: metav1.ConditionTrue,
+		LastTransitionTime: metav1.NewTime(time.Date(2026, 12, 18, 10, 0, 40, 0, time.UTC))}}
+	if !PlacedBeforeLost(inst, pool) {
+		t.Fatal("an instance committed before the loss is a victim, whenever Scheduled turned True")
+	}
+	inst.Annotations[runtimev1alpha1.AnnotationPlacedAt] = "2026-12-18T10:00:31Z"
+	if PlacedBeforeLost(inst, pool) {
+		t.Fatal("an instance committed after the loss is no victim")
 	}
 }

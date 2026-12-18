@@ -452,17 +452,21 @@ func (r *Reconciler) poolLost(ctx context.Context, inst *runtimev1alpha1.Machine
 }
 
 // PlacedBeforeLost reports whether pool is Lost and inst may have been placed
-// on it before it was: inst was placed (PlacedAt) no later than the Lost
-// condition's lastTransitionTime (both have a resolution of a second). Both
-// times come from one clock, the controller-manager's, where the scheduler
-// and the pool reconciler run; only an instance without a Scheduled
-// condition is compared by its creation, the apiserver's clock. One placed
-// later was placed on a pool already Lost: it is no victim of the loss and
-// has nothing there to recover. Placement is sticky, so it waits there for
-// the pool's return or the operator (see PlacedOnLostPool). Without this, an
-// epoch placed on a Lost pool (by a scheduler whose cache had not seen Lost
-// yet) would be fenced and advanced at once, and its successor too, without
-// end.
+// on it before it was: inst was committed to it (PlacedAt) no later than
+// the Lost condition's lastTransitionTime (both have a resolution of a
+// second). The comparison needs (1) the placement time on the clock of the
+// Lost time: both are the controller-manager's (the scheduler's commit; the
+// pool's loss, declared there too); (2) the time of the commit
+// (spec.poolRef), not of Scheduled=True, which may come later (an instance
+// committed while it showed an earlier Unschedulable); (3) a lower bound for
+// instances committed before the commit carried its time: the Scheduled
+// condition, else the creation, the apiserver's clock (cell-controllers
+// spec §3.4, plan A A1.4). One placed later was placed on a pool already
+// Lost: it is no victim of the loss and has nothing there to recover.
+// Placement is sticky, so it waits there for the pool's return or the
+// operator (see PlacedOnLostPool). Without this, an epoch placed on a Lost
+// pool (by a scheduler whose cache had not seen Lost yet) would be fenced
+// and advanced at once, and its successor too, without end.
 func PlacedBeforeLost(inst *runtimev1alpha1.MachineInstance, pool *computev1alpha1.MachinePool) bool {
 	lost := meta.FindStatusCondition(pool.Status.Conditions, computev1alpha1.ConditionLost)
 	if lost == nil || lost.Status != metav1.ConditionTrue {
@@ -471,11 +475,19 @@ func PlacedBeforeLost(inst *runtimev1alpha1.MachineInstance, pool *computev1alph
 	return !PlacedAt(inst).After(lost.LastTransitionTime.Time)
 }
 
-// PlacedAt is when inst was placed, as far as the lifecycle controller can
-// tell: the lastTransitionTime of its Scheduled condition, which the
-// scheduler sets by the controller-manager's clock, and its creation, a
-// lower bound of its placement, while it has none.
+// PlacedAt is when inst was committed to its pool (cell-controllers spec
+// §3.4): the AnnotationPlacedAt central's scheduler writes with
+// spec.poolRef, on the controller manager's clock, which is also the clock
+// of the pool's Lost condition. An instance committed before the
+// annotation existed falls back to its Scheduled condition's
+// lastTransitionTime, and one without that to its creation (a lower bound
+// of its placement, the apiserver's clock).
 func PlacedAt(inst *runtimev1alpha1.MachineInstance) time.Time {
+	if v, ok := inst.Annotations[runtimev1alpha1.AnnotationPlacedAt]; ok {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			return t
+		}
+	}
 	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled); c != nil {
 		return c.LastTransitionTime.Time
 	}
