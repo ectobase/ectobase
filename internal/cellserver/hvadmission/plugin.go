@@ -8,7 +8,9 @@
 // fields the host may change. Every rule is an allowlist: a write is
 // admitted iff the stored object, with the allowed fields taken from the new
 // one, equals the new one (see sameAfter). A field no rule names is
-// protected, including fields added to the API later.
+// protected, including fields added to the API later. The managed fields
+// follow the same allowlist: a write changes the ownership of no field
+// outside the rule's paths, in any manager's entry (see ownership).
 package hvadmission
 
 import (

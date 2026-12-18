@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/admission"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -76,7 +77,7 @@ func (p *Plugin) networkAttachment(ctx context.Context, host string, a admission
 		if !sameAfter(want, cur) {
 			return errors.New("a host writes only status.binding of a network grant")
 		}
-		return nil
+		return ownership(old, cur, []fieldpath.Path{path("status", "binding")})
 	}
 	return fmt.Errorf("hosts write no networkattachments/%s", a.GetSubresource())
 }

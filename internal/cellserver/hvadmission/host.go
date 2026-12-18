@@ -9,6 +9,7 @@ import (
 	"maps"
 
 	"k8s.io/apiserver/pkg/admission"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -41,6 +42,7 @@ func (p *Plugin) host(host string, a admission.Attributes, cur *runtimeapi.Host)
 		if !sameAfter(want, cur) {
 			return errors.New("a host changes only spec.resources and the labels it may set on its Host")
 		}
+		return ownership(old, cur, p.hostMainPaths())
 	case "status":
 		want.Status.Addresses = cur.Status.Addresses
 		want.Status.NetworkPlugins = cur.Status.NetworkPlugins
@@ -49,10 +51,25 @@ func (p *Plugin) host(host string, a admission.Attributes, cur *runtimeapi.Host)
 		if !sameAfter(want, cur) {
 			return errors.New("a host reports only its Ready and NetworkPluginsReady conditions, addresses and network plugins")
 		}
+		return ownership(old, cur, append(conditionPaths(runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady),
+			path("status", "addresses"), path("status", "networkPlugins")))
 	default:
 		return fmt.Errorf("hosts write no hosts/%s", a.GetSubresource())
 	}
-	return nil
+}
+
+// hostLabelKeys are the labels a host may set on its Host.
+func (p *Plugin) hostLabelKeys() []string {
+	return append([]string{runtimev1alpha1.LabelPool, runtimev1alpha1.LabelLiveMigration, runtimev1alpha1.LabelMigrationGroup}, p.o.HostLabelKeys...)
+}
+
+// hostMainPaths are the fields a host may own on its Host's main resource.
+func (p *Plugin) hostMainPaths() []fieldpath.Path {
+	out := []fieldpath.Path{path("spec", "resources")}
+	for _, k := range p.hostLabelKeys() {
+		out = append(out, path("metadata", "labels", k))
+	}
+	return out
 }
 
 // hostLabels is old with every label a host may set taken from cur.
@@ -61,8 +78,7 @@ func (p *Plugin) hostLabels(old, cur map[string]string) map[string]string {
 	if out == nil {
 		out = map[string]string{}
 	}
-	allowed := append([]string{runtimev1alpha1.LabelPool, runtimev1alpha1.LabelLiveMigration, runtimev1alpha1.LabelMigrationGroup}, p.o.HostLabelKeys...)
-	for _, k := range allowed {
+	for _, k := range p.hostLabelKeys() {
 		if v, ok := cur[k]; ok {
 			out[k] = v
 		} else {

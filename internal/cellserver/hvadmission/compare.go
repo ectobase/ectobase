@@ -18,9 +18,9 @@ import (
 )
 
 // scrub returns a copy of obj without what the server sets on every write
-// (resourceVersion, generation, managed fields) and without its type meta,
-// with its conditions in type order: two objects then compare by what a
-// client asked for.
+// (resourceVersion, generation, managed fields, which ownership judges) and
+// without its type meta, with its conditions in type order: two objects
+// then compare by what a client asked for.
 func scrub(obj runtime.Object) runtime.Object {
 	obj = obj.DeepCopyObject()
 	// The type is no field of the object: a Lease, whose internal type is

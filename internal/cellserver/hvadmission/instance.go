@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/admission"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -61,7 +62,7 @@ func finalizersOnly(old, cur metav1.Object, bound bool, want func() runtime.Obje
 	case !sameAfter(want(), cur.(runtime.Object)):
 		return fmt.Errorf("a host changes only the finalizer %s", runtimev1alpha1.FinalizerComputelet)
 	}
-	return nil
+	return ownership(old, cur, []fieldpath.Path{finalizerPath})
 }
 
 func (p *Plugin) instanceStatus(host string, old, cur *runtimeapi.MachineInstance) error {
@@ -89,7 +90,9 @@ func (p *Plugin) instanceStatus(host string, old, cur *runtimeapi.MachineInstanc
 	if !sameAfter(want, cur) {
 		return errors.New("a host reports only status.host, state and migration, and the conditions Ready, NetworkPluginsReady, Promoted and its own RecoveryRequested")
 	}
-	return nil
+	return ownership(old, cur, append(conditionPaths(runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady,
+		runtimev1alpha1.ConditionPromoted, runtimev1alpha1.ConditionRecoveryRequested),
+		path("status", "host"), path("status", "state"), path("status", "migration")))
 }
 
 // recoveryRequest: a host sets RecoveryRequested only with its own reasons,

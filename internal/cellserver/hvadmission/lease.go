@@ -10,6 +10,7 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apiserver/pkg/admission"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 )
 
 // lease admits a host's write to its own Lease (spec §4.6): named after it,
@@ -42,5 +43,6 @@ func (p *Plugin) lease(host string, a admission.Attributes, cur *coordinationv1.
 	if !sameAfter(want, cur) {
 		return errors.New("a host changes only its Lease's holder, duration, renew and acquire times")
 	}
-	return nil
+	return ownership(old, cur, []fieldpath.Path{path("spec", "holderIdentity"), path("spec", "leaseDurationSeconds"),
+		path("spec", "renewTime"), path("spec", "acquireTime")})
 }
