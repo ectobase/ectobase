@@ -47,6 +47,8 @@ func NewCA(name string, lifetime time.Duration) (*CA, error) {
 		SerialNumber: sn, Subject: pkix.Name{CommonName: name},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(lifetime),
 		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, BasicConstraintsValid: true, IsCA: true,
+		// It signs leaves only, never another CA.
+		MaxPathLen: 0, MaxPathLenZero: true,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -103,9 +105,14 @@ func (ca *CA) issue(subject pkix.Name, usage x509.ExtKeyUsage, dns []string, ips
 		return nil, nil, err
 	}
 	now := time.Now()
+	// No certificate outlives its CA.
+	notAfter := now.Add(ca.lifetime)
+	if notAfter.After(ca.cert.NotAfter) {
+		notAfter = ca.cert.NotAfter
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber: sn, Subject: subject,
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(ca.lifetime),
+		NotBefore: now.Add(-time.Hour), NotAfter: notAfter,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{usage}, DNSNames: dns, IPAddresses: ips,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)

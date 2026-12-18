@@ -108,3 +108,23 @@ func TestHypervisorStorageAddresses(t *testing.T) {
 		t.Errorf("IP SANs %v, want the host's storage addresses %v", c.IPAddresses, ips)
 	}
 }
+
+// TestCALimits: the CA signs no intermediate CA, and no certificate outlives
+// it (M7).
+func TestCALimits(t *testing.T) {
+	ca, err := NewCA("cell-a", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := parse(t, ca.PEM); c.MaxPathLen != 0 || !c.MaxPathLenZero {
+		t.Errorf("path length %d (zero %v), want 0", c.MaxPathLen, c.MaxPathLenZero)
+	}
+	ca.cert.NotAfter = time.Now().Add(time.Minute).Truncate(time.Second)
+	crt, _, err := ca.Hypervisor("host-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := parse(t, crt); c.NotAfter.After(ca.cert.NotAfter) {
+		t.Errorf("a certificate until %v outlives its CA (until %v)", c.NotAfter, ca.cert.NotAfter)
+	}
+}
