@@ -6,6 +6,7 @@ package main_test
 import (
 	"testing"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/managedfields"
@@ -33,6 +34,7 @@ func TestTypeConverterResolvesServedKinds(t *testing.T) {
 	utilruntime.Must(runtimev1alpha1.AddToScheme(scheme))
 	utilruntime.Must(storagev1alpha1.AddToScheme(scheme))
 	utilruntime.Must(networkingv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(coordinationv1.AddToScheme(scheme))
 
 	served := []struct {
 		gvk       schema.GroupVersionKind
@@ -50,6 +52,7 @@ func TestTypeConverterResolvesServedKinds(t *testing.T) {
 		{storagev1alpha1.SchemeGroupVersion.WithKind("VolumeClass"), &storagev1alpha1.VolumeClass{}, &storagev1alpha1.VolumeClassList{}},
 		{storagev1alpha1.SchemeGroupVersion.WithKind("VolumePool"), &storagev1alpha1.VolumePool{}, &storagev1alpha1.VolumePoolList{}},
 		{networkingv1alpha1.SchemeGroupVersion.WithKind("NetworkAttachmentClass"), &networkingv1alpha1.NetworkAttachmentClass{}, &networkingv1alpha1.NetworkAttachmentClassList{}},
+		{coordinationv1.SchemeGroupVersion.WithKind("Lease"), &coordinationv1.Lease{}, &coordinationv1.LeaseList{}},
 	}
 
 	var names []string
