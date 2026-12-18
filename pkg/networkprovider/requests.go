@@ -11,15 +11,15 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // Subject returns the ERI subject of na: its Machine's UID (the machine-uid
-// label) and its interface, as the poollet's Attach names it.
+// label) and its interface, as the computelet's Attach names it.
 func Subject(na *runtimev1alpha1.NetworkAttachment) (*corev1alpha1.NetworkSubject, error) {
 	machine := na.Labels[runtimev1alpha1.LabelMachineUID]
 	if machine == "" || na.Spec.Interface == "" {
-		return nil, fmt.Errorf("%w: grant %s has no %s label or no interface", poollet.ErrInvalid, na.Name, runtimev1alpha1.LabelMachineUID)
+		return nil, fmt.Errorf("%w: grant %s has no %s label or no interface", computelet.ErrInvalid, na.Name, runtimev1alpha1.LabelMachineUID)
 	}
 	return &corev1alpha1.NetworkSubject{MachineId: machine, Interface: na.Spec.Interface}, nil
 }
@@ -43,7 +43,7 @@ func Bound(na *runtimev1alpha1.NetworkAttachment) bool {
 // subject, epoch and mode, its context, and its binding's node and mac.
 func CommitRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alpha1.CommitRequest, error) {
 	if !Bound(na) {
-		return nil, fmt.Errorf("%w: grant %s is not bound at its epoch %d", poollet.ErrInvalid, na.Name, na.Spec.Epoch)
+		return nil, fmt.Errorf("%w: grant %s is not bound at its epoch %d", computelet.ErrInvalid, na.Name, na.Spec.Epoch)
 	}
 	subject, err := Subject(na)
 	if err != nil {

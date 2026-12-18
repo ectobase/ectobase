@@ -1,4 +1,4 @@
-# A pool cluster: the runtime group, the poollet on every host, and the
+# A pool cluster: the runtime group, the computelet on every host, and the
 # pool's broker reaching central through a kubeconfig Secret. The
 # certificates are supplied (deterministic output; hack/kind-smoke.sh
 # clears them to have the chart generate them).
@@ -14,7 +14,7 @@ etcd:
     existingSecret: ectobase-etcd-server-tls
 controllerManager:
   enabled: false
-poollet:
+computelet:
   enabled: true
   nodeSelector:
     ectobase.dev/host: "true"

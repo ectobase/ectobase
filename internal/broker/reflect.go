@@ -17,7 +17,7 @@ import (
 )
 
 // reflectedConditions are the pool copy's conditions the broker reflects to
-// central: its host scheduler's and poollet's (Ready, Promoted), and the
+// central: its host scheduler's and computelet's (Ready, Promoted), and the
 // hostwatch's requests to recover the instance from a lost host and to
 // migrate it away from a draining one.
 var reflectedConditions = []string{

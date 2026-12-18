@@ -152,7 +152,7 @@ func TestEpochStatus(t *testing.T) {
 
 // TestSourceCannotAnswer pins when a rollback waiting for its source's
 // answer tells the operator to recover the Machine: the source instance is
-// gone, or its poollet holds it (Superseded, or Invalid at its generation)
+// gone, or its computelet holds it (Superseded, or Invalid at its generation)
 // and so reports nothing more.
 func TestSourceCannotAnswer(t *testing.T) {
 	ready := func(status metav1.ConditionStatus, reason string, observed int64) *runtimev1alpha1.MachineInstance {

@@ -45,7 +45,7 @@ var _ = Describe("host scheduler", func() {
 	// evpnPlugin is what every host of a spec advertises by default; the
 	// spec's grants pin it.
 	evpnPlugin := runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}}
-	// advertise sets the host's network plugins, as its poollet would.
+	// advertise sets the host's network plugins, as its computelet would.
 	advertise := func(host string, plugins ...runtimev1alpha1.NetworkPlugin) {
 		status := runtimeac.HostStatus()
 		for _, p := range plugins {
@@ -55,7 +55,7 @@ var _ = Describe("host scheduler", func() {
 			}
 			status.WithNetworkPlugins(np)
 		}
-		Expect(pool.Status().Apply(ctx, runtimeac.Host(host).WithStatus(status), client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		Expect(pool.Status().Apply(ctx, runtimeac.Host(host).WithStatus(status), client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 	}
 
 	// newHost creates a host of this spec's pool that advertises evpnPlugin.
@@ -70,15 +70,15 @@ var _ = Describe("host scheduler", func() {
 		return h.Name
 	}
 
-	// renewIn writes the host's Lease in namespace as its poollet would,
-	// for seconds, at renewTime by the poollet's clock.
+	// renewIn writes the host's Lease in namespace as its computelet would,
+	// for seconds, at renewTime by the computelet's clock.
 	renewIn := func(namespace, host string, renewTime time.Time, seconds int32) {
 		lease := coordinationv1ac.Lease(host, namespace).
 			WithSpec(coordinationv1ac.LeaseSpec().
 				WithHolderIdentity(host).
 				WithLeaseDurationSeconds(seconds).
 				WithRenewTime(metav1.NewMicroTime(renewTime)))
-		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 	}
 	// renew renews the host's Lease now for 40 seconds.
 	renew := func(host string) {
@@ -350,7 +350,7 @@ var _ = Describe("host scheduler", func() {
 		Eventually(hostOf).WithArguments("web").WithTimeout(lostHostQuarantine + 5*time.Second).Should(Equal(h))
 	})
 
-	It("binds to a host whose poollet's clock lags far behind, as long as it renews", func() {
+	It("binds to a host whose computelet's clock lags far behind, as long as it renews", func() {
 		h := newHost("a", "2", "2Gi")
 		// Renewed every 200ms for a second each, by a clock three hours
 		// behind: every renewTime is long past by the local clock.
@@ -512,7 +512,7 @@ var _ = Describe("host scheduler", func() {
 		Expect(hostscheduler.UnboundIn(r, ctx, "other-pool")).To(BeEmpty())
 	})
 
-	// rejectAs reports, as host's poollet would after its release, that host
+	// rejectAs reports, as host's computelet would after its release, that host
 	// cannot fit the instance name: status.host and Ready=False/NoFit at the
 	// copy's current generation.
 	rejectAs := func(host, name string) {
@@ -527,7 +527,7 @@ var _ = Describe("host scheduler", func() {
 					WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionFalse).
 					WithReason(runtimev1alpha1.ReasonNoFit).WithMessage("host " + host + " cannot fit the machine").
 					WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())))
-			g.Expect(pool.Status().Apply(ctx, obj, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+			g.Expect(pool.Status().Apply(ctx, obj, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		}).Should(Succeed())
 	}
 
@@ -538,7 +538,7 @@ var _ = Describe("host scheduler", func() {
 		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(a), "ties go to the smallest name")
 
-		By("its poollet rejecting it, having released everything")
+		By("its computelet rejecting it, having released everything")
 		rejectAs(a, "web")
 		Eventually(hostOf).WithArguments("web").Should(Equal(b))
 		inst := &runtimev1alpha1.MachineInstance{}
@@ -555,7 +555,7 @@ var _ = Describe("host scheduler", func() {
 		Expect(inst.Labels).NotTo(HaveKey(runtimev1alpha1.LabelHost))
 	})
 
-	It("takes back a rejected copy whose spec changed before its poollet let go of it", func() {
+	It("takes back a rejected copy whose spec changed before its computelet let go of it", func() {
 		a, b := newHost("a", "4", "4Gi"), newHost("b", "4", "4Gi")
 		renew(a)
 		renew(b)
@@ -563,11 +563,11 @@ var _ = Describe("host scheduler", func() {
 		Eventually(hostOf).WithArguments("web").Should(Equal(a))
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
-		held := runtimeac.MachineInstance("web", ns.Name).WithUID(inst.UID).WithFinalizers(runtimev1alpha1.FinalizerPoollet)
-		Expect(pool.Apply(ctx, held, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		held := runtimeac.MachineInstance("web", ns.Name).WithUID(inst.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
+		Expect(pool.Apply(ctx, held, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		rejectAs(a, "web")
 
-		By("the spec changing, a new generation, while the poollet still releases")
+		By("the spec changing, a new generation, while the computelet still releases")
 		Eventually(func(g Gomega) {
 			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
 			inst.Spec.Power = runtimev1alpha1.PowerOff
@@ -575,7 +575,7 @@ var _ = Describe("host scheduler", func() {
 		}).Should(Succeed())
 		Consistently(hostOf).WithArguments("web").WithTimeout(time.Second).Should(Equal(a))
 
-		By("the poollet letting go")
+		By("the computelet letting go")
 		Eventually(func(g Gomega) {
 			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
 			inst.Finalizers = nil
@@ -584,7 +584,7 @@ var _ = Describe("host scheduler", func() {
 		Eventually(hostOf).WithArguments("web").Should(Equal(b))
 	})
 
-	It("keeps a rejected copy bound while its poollet still holds it", func() {
+	It("keeps a rejected copy bound while its computelet still holds it", func() {
 		a, b := newHost("a", "4", "4Gi"), newHost("b", "4", "4Gi")
 		renew(a)
 		renew(b)
@@ -592,8 +592,8 @@ var _ = Describe("host scheduler", func() {
 		Eventually(hostOf).WithArguments("web").Should(Equal(a))
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
-		held := runtimeac.MachineInstance("web", ns.Name).WithUID(inst.UID).WithFinalizers(runtimev1alpha1.FinalizerPoollet)
-		Expect(pool.Apply(ctx, held, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		held := runtimeac.MachineInstance("web", ns.Name).WithUID(inst.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
+		Expect(pool.Apply(ctx, held, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		DeferCleanup(func() {
 			Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
 			inst.Finalizers = nil
@@ -601,7 +601,7 @@ var _ = Describe("host scheduler", func() {
 		})
 
 		rejectAs(a, "web")
-		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(Equal(a), "the poollet is still releasing it there")
+		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(Equal(a), "the computelet is still releasing it there")
 	})
 })
 

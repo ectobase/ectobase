@@ -12,7 +12,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // endpointsRetry is how soon a grant or Fence is reconciled again while the
@@ -37,7 +37,7 @@ func (e *endpoint) Start(ctx context.Context) error {
 	log := ctrl.Log.WithName("networkprovider-endpoint")
 	for {
 		cctx, cancel := context.WithTimeout(ctx, e.timeout)
-		_, err := poollet.CheckEndpoint(cctx, e.conn, networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName)
+		_, err := computelet.CheckEndpoint(cctx, e.conn, networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName)
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			log.Info("the NetworkRuntime endpoint failed its check", "error", err.Error())

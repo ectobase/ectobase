@@ -31,7 +31,7 @@ import (
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/testnetwork"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -118,17 +118,17 @@ func newSliceHost(cfg *rest.Config, name string, plugins ...string) *sliceHost {
 	return h
 }
 
-// start runs a poollet for h with the sockets of plugins (every one of
+// start runs a computelet for h with the sockets of plugins (every one of
 // h's when none is named) until stop.
 func (h *sliceHost) start(plugins ...string) {
 	if len(plugins) == 0 {
 		plugins = slices.Sorted(maps.Keys(h.plugins))
 	}
-	var eps []poollet.NetworkPluginEndpoint
+	var eps []computelet.NetworkPluginEndpoint
 	for _, p := range plugins {
-		eps = append(eps, poollet.NetworkPluginEndpoint{Endpoint: "unix:///run/ectobase/" + p + ".sock", Conn: h.sockets[p]})
+		eps = append(eps, computelet.NetworkPluginEndpoint{Endpoint: "unix:///run/ectobase/" + p + ".sock", Conn: h.sockets[p]})
 	}
-	pl, err := poollet.New(poollet.Options{
+	pl, err := computelet.New(computelet.Options{
 		HostName: h.name, Pool: slicePool,
 		Resources:        corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")},
 		Config:           h.cfg,
@@ -277,7 +277,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 			g.Expect(dual.machines()).To(HaveLen(machines))
 			na := &runtimev1alpha1.NetworkAttachment{}
 			g.Expect(slice.Get(ctx, key("two.e1.eth1"), na)).To(Succeed())
-			g.Expect(na.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerPoollet), "the attachment is still held")
+			g.Expect(na.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet), "the attachment is still held")
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 	}
 
@@ -395,7 +395,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		}).Should(Succeed())
 		expectKept()
 
-		By("restarting the dual host's poollet without its routed socket")
+		By("restarting the dual host's computelet without its routed socket")
 		dual.stop()
 		dual.serves("routed.test", true)
 		dual.start("evpn.test")

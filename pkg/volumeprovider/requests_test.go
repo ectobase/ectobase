@@ -17,7 +17,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/fakes"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 const gi = int64(1) << 30
@@ -60,7 +60,7 @@ func TestCreateVolumeRequest(t *testing.T) {
 
 	noUID := testVolume()
 	noUID.UID = ""
-	if _, err := CreateVolumeRequest(noUID, class); !errors.Is(err, poollet.ErrInvalid) {
+	if _, err := CreateVolumeRequest(noUID, class); !errors.Is(err, computelet.ErrInvalid) {
 		t.Fatalf("a Volume without a UID: got %v, want ErrInvalid", err)
 	}
 }
@@ -76,7 +76,7 @@ func TestVolumeRequests(t *testing.T) {
 	}
 	zero := testVolume()
 	zero.Spec.Size = resource.MustParse("0")
-	if _, err := ExpandVolumeRequest(zero); !errors.Is(err, poollet.ErrInvalid) {
+	if _, err := ExpandVolumeRequest(zero); !errors.Is(err, computelet.ErrInvalid) {
 		t.Fatalf("a zero size: got %v, want ErrInvalid", err)
 	}
 }
@@ -105,7 +105,7 @@ func TestPublishRequest(t *testing.T) {
 	} {
 		va := testGrant()
 		mutate(va)
-		if _, err := PublishRequest(va); !errors.Is(err, poollet.ErrInvalid) {
+		if _, err := PublishRequest(va); !errors.Is(err, computelet.ErrInvalid) {
 			t.Errorf("%s: got %v, want ErrInvalid", name, err)
 		}
 	}
@@ -121,7 +121,7 @@ func TestUnpublishRequest(t *testing.T) {
 	}
 	va := testGrant()
 	delete(va.Labels, storagev1alpha1.LabelVolumeUID)
-	if _, err := UnpublishRequest(va); !errors.Is(err, poollet.ErrInvalid) {
+	if _, err := UnpublishRequest(va); !errors.Is(err, computelet.ErrInvalid) {
 		t.Fatalf("got %v, want ErrInvalid", err)
 	}
 }
@@ -134,17 +134,17 @@ func TestGrantContext(t *testing.T) {
 	}
 	va := testGrant()
 	va.Status.Context = raw
-	decoded, err := poollet.VolumeConnection(va)
+	decoded, err := computelet.VolumeConnection(va)
 	if err != nil {
-		t.Fatalf("the poollet cannot decode the context: %v", err)
+		t.Fatalf("the computelet cannot decode the context: %v", err)
 	}
 	if decoded.GetHandle() != "v-uid" || string(decoded.GetCredential()) != "va-uid" {
 		t.Fatalf("decoded %v", decoded)
 	}
-	if _, err := GrantContext(nil); !errors.Is(err, poollet.ErrInvalid) {
+	if _, err := GrantContext(nil); !errors.Is(err, computelet.ErrInvalid) {
 		t.Fatalf("no connection: got %v, want ErrInvalid", err)
 	}
-	if _, err := GrantContext(&corev1alpha1.VolumeConnection{Handle: "h"}); !errors.Is(err, poollet.ErrInvalid) {
+	if _, err := GrantContext(&corev1alpha1.VolumeConnection{Handle: "h"}); !errors.Is(err, computelet.ErrInvalid) {
 		t.Fatalf("no driver: got %v, want ErrInvalid", err)
 	}
 }
@@ -229,7 +229,7 @@ func TestCreateVolumeRequestKeepsTheCreationSizeWhileProvisioning(t *testing.T) 
 
 // TestStageUsesThePublishedAttachmentID pins the VolumePlugin contract that a
 // Stage's attachment_id is the one its connection was published for: the
-// volumeprovider publishes under the central grant's UID, and the poollet
+// volumeprovider publishes under the central grant's UID, and the computelet
 // stages its copy under the central-uid label the broker copies it.
 func TestStageUsesThePublishedAttachmentID(t *testing.T) {
 	central := testGrant()
@@ -243,7 +243,7 @@ func TestStageUsesThePublishedAttachmentID(t *testing.T) {
 		t.Fatal(err)
 	}
 	inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Role: runtimev1alpha1.RoleActive}}
-	stage, err := poollet.StageRequest(inst, copied)
+	stage, err := computelet.StageRequest(inst, copied)
 	if err != nil {
 		t.Fatal(err)
 	}

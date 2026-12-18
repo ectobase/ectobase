@@ -39,7 +39,7 @@ func startOtherPool(ctx context.Context) *fakeHost {
 // startPool boots a pool cluster serving the pool name, labelled
 // golden=<name> in central, with its own broker and one fake host,
 // hostName, until the spec ends, and returns that host once the pool
-// reports room. mutate adjusts the host before its poollet starts.
+// reports room. mutate adjusts the host before its computelet starts.
 func startPool(ctx context.Context, name, hostName string, mutate ...func(*fakeHost)) *fakeHost {
 	c, cfg := testenv.StartPool(scheme)
 	Expect(c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultHostLeaseNamespace}})).To(Succeed())
@@ -93,7 +93,7 @@ var _ = Describe("pool loss", func() {
 		allHosts := func() []*fakeHost { return append(slices.Clone(hosts), hostB) }
 		violation := atMostOneHolder(vol, allHosts)
 
-		By("stopping pool-a's broker; its poollets, and the Machine's machine, run on")
+		By("stopping pool-a's broker; its computelets, and the Machine's machine, run on")
 		stopGoldenBroker()
 		back := false
 		DeferCleanup(func() {

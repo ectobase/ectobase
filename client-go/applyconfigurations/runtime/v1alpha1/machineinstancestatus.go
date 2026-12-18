@@ -15,11 +15,11 @@ import (
 //
 // MachineInstanceStatus reports the instance's progress.
 type MachineInstanceStatusApplyConfiguration struct {
-	// Host is the host the instance runs on, written by its poollet.
+	// Host is the host the instance runs on, written by its computelet.
 	Host *string `json:"host,omitempty"`
-	// State is the observed machine state, written by its poollet.
+	// State is the observed machine state, written by its computelet.
 	State *runtimev1alpha1.InstanceState `json:"state,omitempty"`
-	// Migration is the migration its poollet reports: on a target, its
+	// Migration is the migration its computelet reports: on a target, its
 	// endpoint; on a source, the phase of its migration to targetEndpoint.
 	Migration *InstanceMigrationStatusApplyConfiguration `json:"migration,omitempty"`
 	// HostCapabilities, HostMigrationGroup and HostDraining are, on a central

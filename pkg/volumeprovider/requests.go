@@ -14,13 +14,13 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // volumeID is vol's ERI volume_id: its central UID.
 func volumeID(vol *storagev1alpha1.Volume) (string, error) {
 	if vol.UID == "" {
-		return "", fmt.Errorf("%w: volume %s has no UID", poollet.ErrInvalid, vol.Name)
+		return "", fmt.Errorf("%w: volume %s has no UID", computelet.ErrInvalid, vol.Name)
 	}
 	return string(vol.UID), nil
 }
@@ -29,7 +29,7 @@ func volumeID(vol *storagev1alpha1.Volume) (string, error) {
 func sizeBytes(vol *storagev1alpha1.Volume) (int64, error) {
 	size := vol.Spec.Size.Value()
 	if size <= 0 {
-		return 0, fmt.Errorf("%w: volume %s has no positive size", poollet.ErrInvalid, vol.Name)
+		return 0, fmt.Errorf("%w: volume %s has no positive size", computelet.ErrInvalid, vol.Name)
 	}
 	return size, nil
 }
@@ -111,7 +111,7 @@ func GrantMode(mode runtimev1alpha1.GrantMode) (corev1alpha1.GrantMode, error) {
 	case runtimev1alpha1.GrantModeMigrationTarget:
 		return corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET, nil
 	default:
-		return corev1alpha1.GrantMode_GRANT_MODE_UNSPECIFIED, fmt.Errorf("%w: grant mode %q", poollet.ErrInvalid, mode)
+		return corev1alpha1.GrantMode_GRANT_MODE_UNSPECIFIED, fmt.Errorf("%w: grant mode %q", computelet.ErrInvalid, mode)
 	}
 }
 
@@ -122,11 +122,11 @@ func grantIDs(va *runtimev1alpha1.VolumeAttachment) (attachment, volume string, 
 	attachment, volume, epoch = string(va.UID), va.Labels[storagev1alpha1.LabelVolumeUID], va.Spec.Epoch
 	switch {
 	case attachment == "":
-		return "", "", 0, fmt.Errorf("%w: volume attachment %s has no UID", poollet.ErrInvalid, va.Name)
+		return "", "", 0, fmt.Errorf("%w: volume attachment %s has no UID", computelet.ErrInvalid, va.Name)
 	case volume == "":
-		return "", "", 0, fmt.Errorf("%w: volume attachment %s has no %s label", poollet.ErrInvalid, va.Name, storagev1alpha1.LabelVolumeUID)
+		return "", "", 0, fmt.Errorf("%w: volume attachment %s has no %s label", computelet.ErrInvalid, va.Name, storagev1alpha1.LabelVolumeUID)
 	case epoch < 1:
-		return "", "", 0, fmt.Errorf("%w: volume attachment %s has no epoch", poollet.ErrInvalid, va.Name)
+		return "", "", 0, fmt.Errorf("%w: volume attachment %s has no epoch", computelet.ErrInvalid, va.Name)
 	}
 	return attachment, volume, epoch, nil
 }
@@ -154,15 +154,15 @@ func UnpublishRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alp
 }
 
 // GrantContext encodes a published connection as a VolumeAttachment's
-// context, following the volume grant context contract (poollet spec §3): a
-// protobuf-encoded ERI VolumeConnection, which poollet.VolumeConnection decodes.
+// context, following the volume grant context contract (computelet spec §3): a
+// protobuf-encoded ERI VolumeConnection, which computelet.VolumeConnection decodes.
 func GrantContext(conn *corev1alpha1.VolumeConnection) ([]byte, error) {
 	if conn == nil || conn.GetDriver() == "" {
-		return nil, fmt.Errorf("%w: the backend published no connection with a driver", poollet.ErrInvalid)
+		return nil, fmt.Errorf("%w: the backend published no connection with a driver", computelet.ErrInvalid)
 	}
 	raw, err := proto.Marshal(conn)
 	if err != nil {
-		return nil, fmt.Errorf("%w: encoding the connection: %v", poollet.ErrInvalid, err)
+		return nil, fmt.Errorf("%w: encoding the connection: %v", computelet.ErrInvalid, err)
 	}
 	return raw, nil
 }

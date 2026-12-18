@@ -16,7 +16,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // fenceReconciler enforces the Fences that name its pool's enforcer
@@ -61,7 +61,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if err = ignoreERINotFound(err); err == nil {
 			continue
 		}
-		if poollet.Classify(err) == poollet.Transient {
+		if computelet.Classify(err) == computelet.Transient {
 			return ctrl.Result{}, fmt.Errorf("fencing volume %s: %w", fr.GetVolumeId(), err)
 		}
 		msg := fmt.Sprintf("fencing volume %s up to epoch %d: %v", fr.GetVolumeId(), fr.GetUpToEpoch(), err)

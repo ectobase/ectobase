@@ -13,7 +13,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // testGrant is the central grant web.e3.eth0 of Machine m-web at epoch 3,
@@ -44,7 +44,7 @@ func TestSubject(t *testing.T) {
 	}
 	na := testGrant()
 	delete(na.Labels, runtimev1alpha1.LabelMachineUID)
-	if _, err := Subject(na); !errors.Is(err, poollet.ErrInvalid) {
+	if _, err := Subject(na); !errors.Is(err, computelet.ErrInvalid) {
 		t.Errorf("Subject without the machine-uid label: %v, want ErrInvalid", err)
 	}
 }
@@ -92,7 +92,7 @@ func TestCommitRequest(t *testing.T) {
 	}
 	unbound := testGrant()
 	unbound.Status.Binding.Epoch = 2
-	if _, err := CommitRequest(unbound); !errors.Is(err, poollet.ErrInvalid) {
+	if _, err := CommitRequest(unbound); !errors.Is(err, computelet.ErrInvalid) {
 		t.Errorf("CommitRequest of a grant not bound at its epoch: %v, want ErrInvalid", err)
 	}
 }

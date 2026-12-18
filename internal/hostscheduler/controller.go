@@ -110,7 +110,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// hosts the instance may go to otherwise are checked, so a misfit
 	// message names none it could never take. This decides a new binding
 	// only: a bound instance stays where it is whatever its host's plugins
-	// do later, as its poollet keeps its interfaces.
+	// do later, as its computelet keeps its interfaces.
 	used, err := r.pluginUsage(ctx, instances)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -306,7 +306,7 @@ const RejectedFieldManager = "ectobase-hostscheduler-rejected"
 // Then an apply of FieldManager that leaves out spec.hostRef and the host
 // label removes both, and any binding assumed for inst is forgotten. This is
 // the one exception to sticky bindings: the rejecting host never created the
-// machine, and its poollet released what it acquired before it let go of
+// machine, and its computelet released what it acquired before it let go of
 // the copy.
 func (r *Reconciler) unbind(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
 	host := inst.Spec.HostRef.Name

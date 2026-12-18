@@ -66,7 +66,7 @@ service MachineRuntime {
   rpc CancelMigration(CancelMigrationRequest) returns (CancelMigrationResponse);
   // Promote finalizes a completed migration on the target. It is the target
   // host's local finalization: the source host is never told, and the
-  // poollet retires the source machine with DeleteMachine.
+  // computelet retires the source machine with DeleteMachine.
   rpc Promote(PromoteRequest) returns (PromoteResponse);
   // Exec attaches to the machine's serial console. It is epoch-checked like
   // any other use of the machine.

@@ -59,15 +59,15 @@ metadata:
     app.kubernetes.io/managed-by: Helm
 
 ---
-# Source: ectobase/templates/poollet.yaml
+# Source: ectobase/templates/computelet.yaml
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: ectobase-poollet
+  name: ectobase-computelet
   namespace: ectobase-system
   labels:
     app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: poollet
+    app.kubernetes.io/component: computelet
     app.kubernetes.io/name: ectobase
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
@@ -132,14 +132,14 @@ rules:
     verbs: ["create"]
 
 ---
-# Source: ectobase/templates/poollet.yaml
+# Source: ectobase/templates/computelet.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: ectobase-poollet
+  name: ectobase-computelet
   labels:
     app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: poollet
+    app.kubernetes.io/component: computelet
     app.kubernetes.io/name: ectobase
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
@@ -221,24 +221,24 @@ subjects:
     namespace: ectobase-system
 
 ---
-# Source: ectobase/templates/poollet.yaml
+# Source: ectobase/templates/computelet.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: ectobase-poollet
+  name: ectobase-computelet
   labels:
     app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: poollet
+    app.kubernetes.io/component: computelet
     app.kubernetes.io/name: ectobase
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: ectobase-poollet
+  name: ectobase-computelet
 subjects:
   - kind: ServiceAccount
-    name: ectobase-poollet
+    name: ectobase-computelet
     namespace: ectobase-system
 
 ---
@@ -310,15 +310,15 @@ spec:
       port: 2379
 
 ---
-# Source: ectobase/templates/poollet.yaml
+# Source: ectobase/templates/computelet.yaml
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: ectobase-poollet
+  name: ectobase-computelet
   namespace: ectobase-system
   labels:
     app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: poollet
+    app.kubernetes.io/component: computelet
     app.kubernetes.io/name: ectobase
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
@@ -326,7 +326,7 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/instance: ectobase
-      app.kubernetes.io/component: poollet
+      app.kubernetes.io/component: computelet
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:
@@ -336,14 +336,14 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/instance: ectobase
-        app.kubernetes.io/component: poollet
+        app.kubernetes.io/component: computelet
         app.kubernetes.io/name: ectobase
         app.kubernetes.io/version: "dev"
         app.kubernetes.io/managed-by: Helm
     spec:
-      serviceAccountName: ectobase-poollet
+      serviceAccountName: ectobase-computelet
       # The Host's storage address defaults to the node IP ($(HOST_IP),
-      # poollet.flags.storage-address); set it to the storage network's address.
+      # computelet.flags.storage-address); set it to the storage network's address.
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
       securityContext:
@@ -352,8 +352,8 @@ spec:
       nodeSelector:
         ectobase.dev/host: "true"
       containers:
-        - name: poollet
-          image: ghcr.io/ectobase/ectobase-poollet:dev
+        - name: computelet
+          image: ghcr.io/ectobase/ectobase-computelet:dev
           imagePullPolicy: IfNotPresent
           args:
             - "--call-timeout=30s"

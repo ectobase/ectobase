@@ -100,7 +100,7 @@ const (
 	InstanceMigrationCancelled InstanceMigrationPhase = "Cancelled"
 )
 
-// NotStartedMessage is the message of the Cancelled report a source's poollet
+// NotStartedMessage is the message of the Cancelled report a source's computelet
 // writes for a withdrawn target endpoint its machine has no migration to: a
 // definitive answer that the Machine was not handed over, which it writes
 // only once it has seen the endpoint withdrawn, and after which it never

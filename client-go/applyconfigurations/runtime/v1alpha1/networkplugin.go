@@ -12,7 +12,7 @@ import (
 // NetworkPluginApplyConfiguration represents a declarative configuration of the NetworkPlugin type for use
 // with apply.
 //
-// NetworkPlugin is a network plugin a host has, as its poollet found it
+// NetworkPlugin is a network plugin a host has, as its computelet found it
 // on one of its --network-plugin-endpoint sockets.
 type NetworkPluginApplyConfiguration struct {
 	// Name is the plugin name, the socket's Identity provider.

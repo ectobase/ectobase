@@ -45,9 +45,9 @@ func MigrationProgress(st *computev1alpha1.MachineMigrationStatus) metav1.Condit
 // SourceCannotAnswer returns why the source of a rollback waiting for its
 // answer, source (nil if gone) at epoch, can give none, naming the recover
 // annotation that moves the Machine on, or "" while it can. A gone source
-// instance reports nothing. Nor does one its poollet holds (Ready=False
-// Superseded, or Invalid at its generation, as poollet.Held decides): the
-// poollet calls its host no more, so no answer for the withdrawn endpoint
+// instance reports nothing. Nor does one its computelet holds (Ready=False
+// Superseded, or Invalid at its generation, as computelet.Held decides): the
+// computelet calls its host no more, so no answer for the withdrawn endpoint
 // comes. Neither shows a recovery trigger of its own.
 func SourceCannotAnswer(source *runtimev1alpha1.MachineInstance, epoch int64) string {
 	var why string
@@ -58,7 +58,7 @@ func SourceCannotAnswer(source *runtimev1alpha1.MachineInstance, epoch int64) st
 		return ""
 	case c.Reason == runtimev1alpha1.ReasonSuperseded,
 		c.Reason == runtimev1alpha1.ReasonInvalid && c.ObservedGeneration == source.Generation:
-		why = fmt.Sprintf("the source instance is held (%s), so its poollet reports no more", c.Reason)
+		why = fmt.Sprintf("the source instance is held (%s), so its computelet reports no more", c.Reason)
 	default:
 		return ""
 	}

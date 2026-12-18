@@ -73,13 +73,13 @@ type InstanceVolume struct {
 
 // MachineInstanceStatus reports the instance's progress.
 type MachineInstanceStatus struct {
-	// Host is the host the instance runs on, written by its poollet.
+	// Host is the host the instance runs on, written by its computelet.
 	// +optional
 	Host string `json:"host,omitempty"`
-	// State is the observed machine state, written by its poollet.
+	// State is the observed machine state, written by its computelet.
 	// +optional
 	State InstanceState `json:"state,omitempty"`
-	// Migration is the migration its poollet reports: on a target, its
+	// Migration is the migration its computelet reports: on a target, its
 	// endpoint; on a source, the phase of its migration to targetEndpoint.
 	// +optional
 	Migration *InstanceMigrationStatus `json:"migration,omitempty"`
@@ -148,7 +148,7 @@ type InstanceMigration struct {
 	Withdrawn bool `json:"withdrawn,omitempty"`
 }
 
-// InstanceMigrationStatus is a migration as an instance's poollet reports it.
+// InstanceMigrationStatus is a migration as an instance's computelet reports it.
 type InstanceMigrationStatus struct {
 	// Endpoint is, on a target, the endpoint PrepareMigration returned.
 	// +optional

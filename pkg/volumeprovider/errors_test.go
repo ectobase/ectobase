@@ -12,7 +12,7 @@ import (
 
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 func TestInUse(t *testing.T) {
@@ -25,11 +25,11 @@ func TestInUse(t *testing.T) {
 }
 
 func TestVolumeReason(t *testing.T) {
-	for outcome, want := range map[poollet.Outcome]string{
-		poollet.Transient:  "",
-		poollet.Superseded: "", // a volume has no epoch: treated as transient
-		poollet.Conflict:   storagev1alpha1.ReasonConflict,
-		poollet.Invalid:    storagev1alpha1.ReasonInvalid,
+	for outcome, want := range map[computelet.Outcome]string{
+		computelet.Transient:  "",
+		computelet.Superseded: "", // a volume has no epoch: treated as transient
+		computelet.Conflict:   storagev1alpha1.ReasonConflict,
+		computelet.Invalid:    storagev1alpha1.ReasonInvalid,
 	} {
 		if got := VolumeReason(outcome); got != want {
 			t.Errorf("VolumeReason(%s) = %q, want %q", outcome, got, want)

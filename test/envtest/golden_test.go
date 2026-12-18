@@ -20,7 +20,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/internal/teststorage"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -130,7 +130,7 @@ var _ = Describe("golden path", Ordered, func() {
 			va := &runtimev1alpha1.VolumeAttachment{}
 			g.Expect(central.Get(ctx, key(grant), va)).To(Succeed())
 			g.Expect(va.Spec.Epoch).To(Equal(epoch))
-			published, err := poollet.VolumeConnection(va)
+			published, err := computelet.VolumeConnection(va)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(published.GetDriver()).To(Equal("fake"))
 			g.Expect(published.GetHandle()).To(Equal(string(vol.UID)), "volume_id is the Volume's UID")

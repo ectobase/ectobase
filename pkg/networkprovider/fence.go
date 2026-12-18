@@ -29,7 +29,7 @@ import (
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // fenceWorkers is how many Fences are enforced at once: Fences are
@@ -117,7 +117,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	n, err := r.fence(ctx, f)
 	unlock()
 	if err != nil {
-		if poollet.Classify(err) == poollet.Transient {
+		if computelet.Classify(err) == computelet.Transient {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, err.Error())
@@ -252,7 +252,7 @@ func (r *fenceReconciler) lift(ctx context.Context, f *runtimev1alpha1.Fence) (i
 		if err = ignoreERINotFound(err); err == nil {
 			continue
 		}
-		if poollet.Classify(err) == poollet.Transient {
+		if computelet.Classify(err) == computelet.Transient {
 			return 0, fmt.Errorf("unfencing interface %s: %w", req.GetSubject().GetInterface(), err)
 		}
 		ctrl.LoggerFrom(ctx).Info("the backend refused to unfence", "interface", req.GetSubject().GetInterface(), "error", err.Error())

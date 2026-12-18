@@ -45,7 +45,7 @@ var _ = Describe("host scheduler and migration", func() {
 		DeferCleanup(pool.Delete, ctx, h)
 		lease := coordinationv1ac.Lease(h.Name, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
 			WithHolderIdentity(h.Name).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
-		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		return h.Name
 	}
 	group := func(g string) map[string]string {

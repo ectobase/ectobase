@@ -345,7 +345,7 @@ func migrationHolds(vol *storagev1alpha1.Volume, m *computev1alpha1.Machine, hs 
 
 // migrationHoldsAmid is migrationHolds, counting the copies that run only on
 // the hosts live returns: a lost host's zombie keeps running, fenced, until
-// its poollet returns, and nothing can stop it meanwhile.
+// its computelet returns, and nothing can stop it meanwhile.
 func migrationHoldsAmid(vol *storagev1alpha1.Volume, m *computev1alpha1.Machine, hs, live func() []*fakeHost) func() error {
 	var (
 		mu    sync.Mutex

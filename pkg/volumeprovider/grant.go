@@ -22,7 +22,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // grantReconciler constrains, publishes and unpublishes the VolumeAttachments
@@ -73,7 +73,7 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		if foreignFinalizers(va) {
 			// Another holder (the broker, until its pool copy is gone, which
-			// the poollet keeps until its machine no longer uses the disk)
+			// the computelet keeps until its machine no longer uses the disk)
 			// still has the grant: it stays published. Dropping that
 			// finalizer enqueues the grant again.
 			return ctrl.Result{RequeueAfter: r.resync}, nil
@@ -165,7 +165,7 @@ func (r *grantReconciler) promote(ctx context.Context, va *runtimev1alpha1.Volum
 		return nil, err
 	}
 	if _, err := eriCall(ctx, r.callTimeout, r.volumes.Promote, req); err != nil {
-		if o := poollet.Classify(err); (o == poollet.Superseded || o == poollet.Transient) && !VolumeLost(err) {
+		if o := computelet.Classify(err); (o == computelet.Superseded || o == computelet.Transient) && !VolumeLost(err) {
 			return nil, fmt.Errorf("promoting: %w", err)
 		}
 		return nil, conflict
@@ -213,8 +213,8 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 	if VolumeLost(err) {
 		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, phase, va.Status.Context, notReady(ReasonVolumeLost, err.Error()), facts)
 	}
-	outcome := poollet.Classify(err)
-	if outcome == poollet.Transient {
+	outcome := computelet.Classify(err)
+	if outcome == computelet.Transient {
 		if ready := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady); ready != nil && facts != factsOf(va) {
 			if serr := r.setStatus(ctx, va, phase, va.Status.Context, *ready, facts); serr != nil {
 				return ctrl.Result{}, errors.Join(err, serr)
@@ -223,7 +223,7 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 		return ctrl.Result{}, err
 	}
 	var result ctrl.Result
-	if outcome == poollet.Conflict {
+	if outcome == computelet.Conflict {
 		result.RequeueAfter = r.resync
 	}
 	return result, r.setStatus(ctx, va, phase, va.Status.Context, notReady(outcome.Reason(), err.Error()), facts)
@@ -237,7 +237,7 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) error {
 	unpub, err := UnpublishRequest(va)
 	switch {
-	case errors.Is(err, poollet.ErrInvalid):
+	case errors.Is(err, computelet.ErrInvalid):
 		ctrl.LoggerFrom(ctx).Info("releasing no publication: the attachment has no ids", "reason", err.Error())
 	case err != nil:
 		return err
@@ -326,7 +326,7 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // foreignFinalizers reports whether a finalizer other than the
 // volumeprovider's holds va. A grant is unpublished only once none does: the
 // broker's finalizer stays until the grant's pool copy is gone, and the
-// poollet keeps that copy until its machine no longer uses the disk, so the
+// computelet keeps that copy until its machine no longer uses the disk, so the
 // Volume is unpublished, and handed to its next holder, only after the host
 // let it go.
 func foreignFinalizers(va *runtimev1alpha1.VolumeAttachment) bool {

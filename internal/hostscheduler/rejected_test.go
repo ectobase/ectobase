@@ -14,7 +14,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
-// rejectedBy is web.e1, bound to host, which its poollet rejected for want
+// rejectedBy is web.e1, bound to host, which its computelet rejected for want
 // of room at its generation, and has let go of.
 func rejectedBy(host string) runtimev1alpha1.MachineInstance {
 	inst := instance("web.e1", "small", res("1", "1Gi"), host)
@@ -26,7 +26,7 @@ func rejectedBy(host string) runtimev1alpha1.MachineInstance {
 	return inst
 }
 
-// TestRejected: a copy is given back once its poollet rejected it, at its
+// TestRejected: a copy is given back once its computelet rejected it, at its
 // generation, from the host it is bound to, and let go of it.
 func TestRejected(t *testing.T) {
 	for _, tt := range []struct {
@@ -35,7 +35,7 @@ func TestRejected(t *testing.T) {
 		want   bool
 	}{
 		{"rejected and released", func(*runtimev1alpha1.MachineInstance) {}, true},
-		{"still held by its poollet", func(i *runtimev1alpha1.MachineInstance) { i.Finalizers = []string{runtimev1alpha1.FinalizerPoollet} }, false},
+		{"still held by its computelet", func(i *runtimev1alpha1.MachineInstance) { i.Finalizers = []string{runtimev1alpha1.FinalizerComputelet} }, false},
 		{"rejected at an older generation: the spec changed before the unbind", func(i *runtimev1alpha1.MachineInstance) { i.Generation = 3 }, true},
 		{"reported by another host", func(i *runtimev1alpha1.MachineInstance) { i.Status.Host = "h-b" }, false},
 		{"unbound", func(i *runtimev1alpha1.MachineInstance) { i.Spec.HostRef = nil }, false},

@@ -219,7 +219,7 @@ var _ = Describe("broker", func() {
 			oldUID := copied.GetLabels()[runtimev1alpha1.LabelCentralUID]
 			Expect(oldUID).NotTo(BeEmpty())
 
-			By("holding the copy with a finalizer, as the poollet does")
+			By("holding the copy with a finalizer, as the computelet does")
 			const hold = "broker-test/hold"
 			Eventually(func(g Gomega) {
 				g.Expect(pool.Get(ctx, key(name), copied)).To(Succeed())
@@ -289,7 +289,7 @@ var _ = Describe("broker", func() {
 				g.Expect(original.GetFinalizers()).To(ContainElement(runtimev1alpha1.FinalizerBroker))
 			}).Should(Succeed())
 
-			By("holding the copy with a finalizer, as the poollet does while its machine uses it")
+			By("holding the copy with a finalizer, as the computelet does while its machine uses it")
 			const hold = "broker-test/hold"
 			copied := newObj()
 			Eventually(func(g Gomega) {
@@ -511,7 +511,7 @@ var _ = Describe("broker", func() {
 		replica := &runtimev1alpha1.MachineInstance{}
 		Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
 
-		By("reporting on the pool copy, as the host scheduler and the poollet would")
+		By("reporting on the pool copy, as the host scheduler and the computelet would")
 		condition := func(t, reason string) *metav1ac.ConditionApplyConfiguration {
 			return metav1ac.Condition().WithType(t).WithStatus(metav1.ConditionTrue).WithReason(reason).WithMessage(reason).
 				WithObservedGeneration(replica.Generation).WithLastTransitionTime(metav1.Now())
@@ -524,7 +524,7 @@ var _ = Describe("broker", func() {
 				WithConditions(
 					condition(runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonHostScheduled),
 					condition(runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonReady)))
-		Expect(pool.Status().Apply(ctx, report, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		Expect(pool.Status().Apply(ctx, report, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 
 		centralInst := &runtimev1alpha1.MachineInstance{}
 		Eventually(func(g Gomega) {
@@ -574,7 +574,7 @@ var _ = Describe("broker", func() {
 			obj := runtimeac.NetworkAttachment(copied.Name, copied.Namespace).WithUID(copied.UID).
 				WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().
 					WithNode(node).WithMac("02:00:00:00:00:01").WithEpoch(1)))
-			Expect(pool.Status().Apply(ctx, obj, client.FieldOwner("ectobase-poollet"), client.ForceOwnership)).To(Succeed())
+			Expect(pool.Status().Apply(ctx, obj, client.FieldOwner("ectobase-computelet"), client.ForceOwnership)).To(Succeed())
 		}
 		reflected := func(node string) {
 			Eventually(func(g Gomega) {

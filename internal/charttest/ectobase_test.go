@@ -19,8 +19,8 @@ const chart = "../../deploy/helm/ectobase"
 var everything = []string{
 	"--set-json", `brokers=[{"name":"pool-a","pools":["pool-a"]}]`,
 	"--set-json", `brokerAccess=["pool-b"]`,
-	"--set", "poollet.enabled=true",
-	"--set", "poollet.flags.pool=pool-a,poollet.flags.cpu=4,poollet.flags.memory=8Gi",
+	"--set", "computelet.enabled=true",
+	"--set", "computelet.flags.pool=pool-a,computelet.flags.cpu=4,computelet.flags.memory=8Gi",
 }
 
 // renders are the chart's renders the tests check: its defaults, every

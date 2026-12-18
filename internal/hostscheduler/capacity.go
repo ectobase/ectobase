@@ -98,7 +98,7 @@ func Choose(hosts []HostInfo, class corev1.ResourceList) (string, bool) {
 }
 
 // Usage sums spec.class.resources per host over the instances bound to one.
-// Terminating instances count: they hold their host until their poollet has
+// Terminating instances count: they hold their host until their computelet has
 // released them.
 func Usage(instances []runtimev1alpha1.MachineInstance) map[string]corev1.ResourceList {
 	used := map[string]corev1.ResourceList{}
@@ -386,15 +386,15 @@ func RejectedHint(inst *runtimev1alpha1.MachineInstance, pool string) string {
 		strings.Join(sets.List(rejected), ", "), inst.Spec.Epoch, pool, computev1alpha1.AnnotationRecover, inst.Spec.Epoch)
 }
 
-// Rejected reports whether inst's poollet rejected it for want of room on
+// Rejected reports whether inst's computelet rejected it for want of room on
 // its host, and let go of everything it acquired there
 // (terminated-recovery spec §3): bound, its Ready False with reason NoFit
 // reported by the host it is bound to (status.host), at whatever generation
 // (its spec may change before the binding is taken back), and no longer held
-// by the poollet's finalizer. The host scheduler then takes the binding back
+// by the computelet's finalizer. The host scheduler then takes the binding back
 // and binds it to another host (see Reconciler.unbind).
 func Rejected(inst *runtimev1alpha1.MachineInstance) bool {
-	if inst.Spec.HostRef == nil || inst.Status.Host != inst.Spec.HostRef.Name || controllerutil.ContainsFinalizer(inst, runtimev1alpha1.FinalizerPoollet) {
+	if inst.Spec.HostRef == nil || inst.Status.Host != inst.Spec.HostRef.Name || controllerutil.ContainsFinalizer(inst, runtimev1alpha1.FinalizerComputelet) {
 		return false
 	}
 	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)

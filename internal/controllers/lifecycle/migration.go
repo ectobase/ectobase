@@ -540,10 +540,10 @@ func (o Outcome) String() string {
 // source's answer for the endpoint handedOff, the source being source (nil
 // once it is gone; migration spec §3.8). Only a definitive answer counts:
 //   - the source reports the migration to handedOff Succeeded: Succeeded
-//   - it reports it Failed or Cancelled: None. Its poollet reports Cancelled
+//   - it reports it Failed or Cancelled: None. Its computelet reports Cancelled
 //     with NotStartedMessage when its machine has no migration to the
 //     endpoint, once it has seen the endpoint withdrawn
-//   - anything else is Unknown: a Running migration, which its poollet
+//   - anything else is Unknown: a Running migration, which its computelet
 //     cancels, no report for the endpoint yet, however long, or a source gone,
 //     whose report could have told
 func HandOffOutcome(handedOff string, source *runtimev1alpha1.MachineInstance) Outcome {

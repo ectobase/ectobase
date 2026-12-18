@@ -23,7 +23,7 @@ import (
 )
 
 // A host that cannot fit a machine answers CreateMachine INSUFFICIENT_CAPACITY
-// (terminated-recovery spec §3): its poollet gives the copy back, and the
+// (terminated-recovery spec §3): its computelet gives the copy back, and the
 // host scheduler binds it to another host of the pool, at the same epoch.
 var _ = Describe("a host without room", func() {
 	ctx := context.Background()

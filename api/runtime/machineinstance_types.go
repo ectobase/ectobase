@@ -56,11 +56,11 @@ type InstanceVolume struct {
 
 // MachineInstanceStatus reports the instance's progress.
 type MachineInstanceStatus struct {
-	// Host is the host the instance runs on, written by its poollet.
+	// Host is the host the instance runs on, written by its computelet.
 	Host string
-	// State is the observed machine state, written by its poollet.
+	// State is the observed machine state, written by its computelet.
 	State InstanceState
-	// Migration is the migration its poollet reports: on a target, its
+	// Migration is the migration its computelet reports: on a target, its
 	// endpoint; on a source, the phase of its migration to TargetEndpoint.
 	Migration *InstanceMigrationStatus
 	// HostCapabilities, HostMigrationGroup and HostDraining are, on a central
@@ -98,7 +98,7 @@ type InstanceMigration struct {
 	Withdrawn bool
 }
 
-// InstanceMigrationStatus is a migration as an instance's poollet reports it.
+// InstanceMigrationStatus is a migration as an instance's computelet reports it.
 type InstanceMigrationStatus struct {
 	// Endpoint is, on a target, the endpoint PrepareMigration returned.
 	Endpoint string

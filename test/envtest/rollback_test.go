@@ -126,7 +126,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 		annotateMigrate(m, 1, live)
 		waitReason(m, computev1alpha1.ReasonMigrating, "")
 
-		By("stopping the target host's poollet: the host goes Lost")
+		By("stopping the target host's computelet: the host goes Lost")
 		target.stop()
 		back := false
 		DeferCleanup(func() {
@@ -171,7 +171,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 		m = waitRunning(m, 1)
 		Expect(m.Status.Host).To(Equal(source.name))
 
-		By("the target host returning, whose poollet cleans up the target")
+		By("the target host returning, whose computelet cleans up the target")
 		target.returnToService()
 		back = true
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, target, m)).To(BeFalse()) }).Should(Succeed())
@@ -194,8 +194,8 @@ var _ = Describe("migration rollback after the hand-off", func() {
 			mu   sync.Mutex
 			gone bool
 		)
-		// liveHosts leaves the source out once its poollet is stopped: its
-		// zombie keeps running, fenced, until the poollet returns.
+		// liveHosts leaves the source out once its computelet is stopped: its
+		// zombie keeps running, fenced, until the computelet returns.
 		liveHosts := func() []*fakeHost {
 			mu.Lock()
 			defer mu.Unlock()
@@ -215,7 +215,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 			g.Expect(inst.Status.Migration.Phase).To(Equal(runtimev1alpha1.InstanceMigrationRunning))
 		}).Should(Succeed(), "central sees the source's transfer running")
 
-		By("stopping the source host's poollet, then cancelling: the rollback waits for an outcome the source cannot report")
+		By("stopping the source host's computelet, then cancelling: the rollback waits for an outcome the source cannot report")
 		mu.Lock()
 		gone = true
 		mu.Unlock()
@@ -237,7 +237,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 		Expect(m.Status.Migration.LastAttemptEpoch).To(Equal(int64(2)))
 		Eventually(central.Get).WithArguments(ctx, key("rec.e2"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 
-		By("the source host returning, whose poollet cleans up its zombie")
+		By("the source host returning, whose computelet cleans up its zombie")
 		source.returnToService()
 		back = true
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, source, m)).To(BeFalse()) }).Should(Succeed())
@@ -283,7 +283,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 		targetGrant := &runtimev1alpha1.VolumeAttachment{}
 		Expect(central.Get(ctx, key("burn.e2.data"), targetGrant)).To(Succeed())
 
-		By("stopping the source host's poollet, then cancelling: the rollback waits for an outcome the source cannot report")
+		By("stopping the source host's computelet, then cancelling: the rollback waits for an outcome the source cannot report")
 		mu.Lock()
 		gone = true
 		mu.Unlock()
@@ -326,7 +326,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 		expectRoute(m, 3)
 		Expect(fencedRoute()).To(Succeed(), "neither the source's nor the burned target's route stays preferred")
 
-		By("the source host returning, whose poollet cleans up its zombie")
+		By("the source host returning, whose computelet cleans up its zombie")
 		source.returnToService()
 		back = true
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, source, m)).To(BeFalse()) }).Should(Succeed())

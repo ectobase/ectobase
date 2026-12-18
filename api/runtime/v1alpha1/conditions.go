@@ -23,7 +23,7 @@ const (
 	// ReasonHostScheduled: the instance is bound to a host.
 	ReasonHostScheduled = "HostScheduled"
 	// ReasonNoFit: no live host of the instance's pool has room for its class.
-	// On Ready, the poollet's: its host cannot fit the machine, and it released
+	// On Ready, the computelet's: its host cannot fit the machine, and it released
 	// everything it acquired for it; the host scheduler binds it elsewhere.
 	ReasonNoFit = "NoFit"
 	// ReasonRejected (HostScheduled False): no live host of the pool takes
@@ -60,9 +60,9 @@ const (
 	// the host cannot create is rejected instead (NoFit).
 	ReasonInsufficientCapacity = "InsufficientCapacity"
 	// ReasonInvalid: the host rejected a request as invalid or unsupported, or
-	// the poollet could not build one (e.g. a volume context that does not decode).
+	// the computelet could not build one (e.g. a volume context that does not decode).
 	ReasonInvalid = "Invalid"
-	// ReasonUnsupported: the poollet does not act on instances of this role.
+	// ReasonUnsupported: the computelet does not act on instances of this role.
 	ReasonUnsupported = "Unsupported"
 	// ReasonEndpointsUnavailable: one of a host's ERI endpoints failed its
 	// probe or contract check.
@@ -85,18 +85,18 @@ const (
 
 	// ConditionRecoveryRequested reports, on an instance, that its pool asks
 	// central to recover it away from its epoch. The hostwatch sets it on a
-	// pool copy whose host is lost, its poollet on one whose machine
+	// pool copy whose host is lost, its computelet on one whose machine
 	// terminated; the broker reflects it to central.
 	ConditionRecoveryRequested = "RecoveryRequested"
 	// ReasonHostLost: the host the instance is bound to is lost.
 	ReasonHostLost = "HostLost"
 	// ReasonTerminated: the instance's machine terminated (its VM died) while
-	// it should run, on a host that is alive. Its poollet sets it.
+	// it should run, on a host that is alive. Its computelet sets it.
 	ReasonTerminated = "Terminated"
 	// ReasonNetworkRebind: the host that runs the instance reported another
 	// node or mac for one of its interfaces than the binding it wrote at the
 	// epoch; the network backend keeps the first, so the Machine moves to a
-	// new epoch with new grants. Its poollet sets it.
+	// new epoch with new grants. Its computelet sets it.
 	ReasonNetworkRebind = "NetworkRebind"
 
 	// ReasonAwaitingMigration: a migration target's machine waits to receive
@@ -114,7 +114,7 @@ const (
 	ReasonDrain = "Drain"
 
 	// ConditionPromoted reports, on a migration target turned Active, that its
-	// poollet promoted its machine and interfaces.
+	// computelet promoted its machine and interfaces.
 	ConditionPromoted = "Promoted"
 	// ReasonPromoted: every promote succeeded.
 	ReasonPromoted = "Promoted"

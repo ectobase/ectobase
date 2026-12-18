@@ -14,7 +14,7 @@ import (
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
 
-// A poollet hands NetworkPlugin the device kinds its MachineRuntime consumes,
+// A computelet hands NetworkPlugin the device kinds its MachineRuntime consumes,
 // and the fake NetworkPlugin plumbs only tap devices.
 func TestMachineRuntimeAdvertisesHostCapabilities(t *testing.T) {
 	c := identityv1alpha1.NewIdentityClient(fake.Serve(t, fake.NewMachineRuntime().Register))

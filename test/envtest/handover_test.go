@@ -270,7 +270,7 @@ var _ = Describe("Volume handover", func() {
 			return nil
 		})
 
-		By("stopping the first Machine's poollet, then deleting the Machine")
+		By("stopping the first Machine's computelet, then deleting the Machine")
 		hostA.stop()
 		restarted := false
 		DeferCleanup(func() {
@@ -294,7 +294,7 @@ var _ = Describe("Volume handover", func() {
 		}).WithTimeout(10 * time.Second).Should(Succeed())
 		Expect(storage.Backend.AttachmentIDs()).To(HaveLen(1), "only a's attachment is published")
 
-		By("starting the first Machine's poollet again")
+		By("starting the first Machine's computelet again")
 		hostA.returnToService()
 		restarted = true
 

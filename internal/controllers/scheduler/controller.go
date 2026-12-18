@@ -238,7 +238,7 @@ func (r *Reconciler) place(ctx context.Context, namespace string, grants []grant
 // those the cache shows with a poolRef, plus assumed placements the cache has
 // not caught up with yet. A terminating instance does not count, as the
 // pool's allocated count leaves its terminating copies out: the room it
-// still holds on a host until its poollet released it is out of the pool's
+// still holds on a host until its computelet released it is out of the pool's
 // allocatable already (hostscheduler.Capacity).
 func (r *Reconciler) placed(ctx context.Context, class string) (map[string]int64, error) {
 	instances := &runtimev1alpha1.MachineInstanceList{}

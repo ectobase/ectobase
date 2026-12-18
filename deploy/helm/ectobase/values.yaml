@@ -121,16 +121,16 @@ broker:
 # (docs/deployment.md).
 brokerAccess: []
 
-# The poollet, one per host (DaemonSet), in a pool cluster.
-poollet:
+# The computelet, one per host (DaemonSet), in a pool cluster.
+computelet:
   enabled: false
-  image: ectobase-poollet
+  image: ectobase-computelet
   nodeSelector: {}
   tolerations: []
   # E.g. system-node-critical, so that the host's agent is not evicted
   # before the workloads it runs.
   priorityClassName: ""
-  # The flags of ectobase-poollet, by name, with its defaults. host-name ""
+  # The flags of ectobase-computelet, by name, with its defaults. host-name ""
   # is the node's name, storage-address [] the node's IP ($(HOST_IP));
   # set it to the host's storage-network addresses in production. --pool,
   # --cpu and --memory are required.

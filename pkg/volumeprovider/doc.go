@@ -23,7 +23,7 @@
 // A published VolumeAttachment's status.context is the encoded
 // VolumeConnection, its per-attachment credential included. It is persisted
 // in etcd by design, in central and in the pool copy, as that is how the
-// poollet gets the connection, so read access to VolumeAttachment status
+// computelet gets the connection, so read access to VolumeAttachment status
 // must be granted only to the managers that need it (the volumeprovider, the
-// broker and the poollet), never to a generic read-only role.
+// broker and the computelet), never to a generic read-only role.
 package volumeprovider

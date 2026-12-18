@@ -251,7 +251,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	})
 
 	t.Run("GetMachine reports the observed power, interfaces and volumes", func(t *testing.T) {
-		// ERI spec §7.6: a restarted poollet diffs the observed state.
+		// ERI spec §7.6: a restarted computelet diffs the observed state.
 		c := s.source(t)
 		req := s.createReq(t, unique("m"), unique("machine"), 1, active)
 		_, err := s.create(t, c, req)
@@ -323,7 +323,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	t.Run("cross-host migration: prepare on the target, migrate from the source, promote on the target", func(t *testing.T) {
 		// ERI spec §7.3: the target is admitted with no local holder, Promote
 		// is the target host's local finalization, and the source host never
-		// learns about it: the poollet retires the source with DeleteMachine.
+		// learns about it: the computelet retires the source with DeleteMachine.
 		m := s.migrated(t)
 		_, err := m.target.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: m.dst.GetRef()})
 		expectOK(t, err, "repeated Promote (no-op)")
@@ -396,7 +396,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 			t.Skipf("the migration reached %v before CancelMigration; no terminal phase to migrate after", st.GetPhase())
 		}
 		// The cancelled transfer may have torn down the target's receiver, so
-		// the poollet prepares the target again.
+		// the computelet prepares the target again.
 		prep, err := m.target.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: m.dst.GetRef()})
 		expectOK(t, err, "PrepareMigration again after CancelMigration")
 		m.endpoint = prep.GetEndpoint()

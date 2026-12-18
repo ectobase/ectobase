@@ -101,7 +101,7 @@ type MachineRuntimeClient interface {
 	CancelMigration(ctx context.Context, in *CancelMigrationRequest, opts ...grpc.CallOption) (*CancelMigrationResponse, error)
 	// Promote finalizes a completed migration on the target. It is the target
 	// host's local finalization: the source host is never told, and the
-	// poollet retires the source machine with DeleteMachine.
+	// computelet retires the source machine with DeleteMachine.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	// Exec attaches to the machine's serial console. It is epoch-checked like
 	// any other use of the machine.
@@ -322,7 +322,7 @@ type MachineRuntimeServer interface {
 	CancelMigration(context.Context, *CancelMigrationRequest) (*CancelMigrationResponse, error)
 	// Promote finalizes a completed migration on the target. It is the target
 	// host's local finalization: the source host is never told, and the
-	// poollet retires the source machine with DeleteMachine.
+	// computelet retires the source machine with DeleteMachine.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	// Exec attaches to the machine's serial console. It is epoch-checked like
 	// any other use of the machine.

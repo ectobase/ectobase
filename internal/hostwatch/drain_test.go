@@ -17,7 +17,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/hostwatch"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -78,8 +78,8 @@ var _ = Describe("drain", func() {
 		web := newCopy("web.e1", h, runtimev1alpha1.RoleActive)
 		target := newCopy("db.e2", h, runtimev1alpha1.RoleMigrationTarget)
 		leaving := newCopy("old.e1", h, runtimev1alpha1.RoleActive)
-		Expect(pool.Apply(ctx, runtimeac.MachineInstance(leaving.Name, ns.Name).WithUID(leaving.UID).WithFinalizers(runtimev1alpha1.FinalizerPoollet),
-			client.FieldOwner(poollet.FieldManager), client.ForceOwnership)).To(Succeed())
+		Expect(pool.Apply(ctx, runtimeac.MachineInstance(leaving.Name, ns.Name).WithUID(leaving.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet),
+			client.FieldOwner(computelet.FieldManager), client.ForceOwnership)).To(Succeed())
 		Expect(pool.Delete(ctx, leaving)).To(Succeed())
 
 		Eventually(func(g Gomega) {
@@ -105,9 +105,9 @@ var _ = Describe("drain", func() {
 		Expect(pool.Delete(ctx, web)).To(Succeed())
 		Expect(pool.Delete(ctx, target)).To(Succeed())
 		// DropFinalizer patches the entry at the index the object it is given
-		// shows: read the copy, which the poollet's apply gave its finalizer.
+		// shows: read the copy, which the computelet's apply gave its finalizer.
 		Expect(pool.Get(ctx, key(leaving.Name), leaving)).To(Succeed())
-		Expect(applyutil.DropFinalizer(ctx, pool, pool, leaving, runtimev1alpha1.FinalizerPoollet)).To(Succeed())
+		Expect(applyutil.DropFinalizer(ctx, pool, pool, leaving, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
 		Eventually(func(g Gomega) {
 			d := drained(g, h)
 			g.Expect(d).NotTo(BeNil())

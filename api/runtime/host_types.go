@@ -10,20 +10,20 @@ import (
 
 // HostSpec is what a host offers to instances.
 type HostSpec struct {
-	// Resources are the cpu and memory the host offers, configured on its poollet.
+	// Resources are the cpu and memory the host offers, configured on its computelet.
 	Resources corev1.ResourceList
 	// Drain, set by the operator, binds nothing new to the host and asks the
 	// instances bound to it to migrate away.
 	Drain bool
 }
 
-// HostStatus is reported by the host's poollet.
+// HostStatus is reported by the host's computelet.
 type HostStatus struct {
 	// Addresses are the host's storage-network addresses, each a plain IP,
-	// never a CIDR, written by its poollet.
+	// never a CIDR, written by its computelet.
 	Addresses []string
 	// NetworkPlugins are the network plugins the host has, written by its
-	// poollet: one per socket that passed its check, but none whose name
+	// computelet: one per socket that passed its check, but none whose name
 	// two sockets report.
 	NetworkPlugins []NetworkPlugin
 	// LostAt is when the hostwatch last declared the host Lost. The host
@@ -37,7 +37,7 @@ type HostStatus struct {
 // +genclient:nonNamespaced
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// Host is one host of a pool, registered by its poollet. Its
+// Host is one host of a pool, registered by its computelet. Its
 // runtime.ectobase.dev/pool label names the pool; its other labels are topology.
 type Host struct {
 	metav1.TypeMeta
@@ -57,7 +57,7 @@ type HostList struct {
 	Items []Host
 }
 
-// NetworkPlugin is a network plugin a host has, as its poollet found it
+// NetworkPlugin is a network plugin a host has, as its computelet found it
 // on one of its --network-plugin-endpoint sockets.
 type NetworkPlugin struct {
 	// Name is the plugin name, the socket's Identity provider.

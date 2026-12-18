@@ -1,6 +1,6 @@
 apiVersion: v2
 name: ectobase
-description: The ectobase control plane - aggregated apiserver, controller manager, brokers and the per-host poollet.
+description: The ectobase control plane - aggregated apiserver, controller manager, brokers and the per-host computelet.
 type: application
 version: 0.1.0
 # The images' default tag; set image.tag to the revision make images builds.

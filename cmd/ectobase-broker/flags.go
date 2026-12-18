@@ -54,7 +54,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	var pools string
 	fs.StringVar(&c.centralKubeconfig, "central-kubeconfig", "", "Kubeconfig for the central cluster.")
 	fs.StringVar(&pools, "pools", "", "Comma-separated pools this broker serves.")
-	fs.StringVar(&c.leaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the hosts' Leases, which poollets renew.")
+	fs.StringVar(&c.leaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the hosts' Leases, which computelets renew.")
 	fs.StringVar(&c.metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
 	fs.StringVar(&c.probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
 	// On by default: the host scheduler's assumed bindings live in one

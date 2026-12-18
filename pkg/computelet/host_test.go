@@ -1,0 +1,193 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package computelet_test
+
+import (
+	"context"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/computelet"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("host registration", func() {
+	ctx := context.Background()
+
+	leaseKey := func(host string) client.ObjectKey {
+		return client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}
+	}
+
+	It("registers its Host Ready with the pool label and its resources, and keeps renewing its Lease", func() {
+		h := newFakeHost()
+		h.start()
+
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(host.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, testPool))
+			g.Expect(host.Labels).To(HaveKeyWithValue("zone", "a"))
+			g.Expect(host.Spec.Resources.Cpu().String()).To(Equal("4"))
+			g.Expect(host.Spec.Resources.Memory().String()).To(Equal("8Gi"))
+			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.ObservedGeneration).To(Equal(host.Generation))
+		}).Should(Succeed())
+
+		lease := &coordinationv1.Lease{}
+		Eventually(pool.Get).WithArguments(ctx, leaseKey(h.name), lease).Should(Succeed())
+		Expect(*lease.Spec.LeaseDurationSeconds).To(Equal(int32(4)))
+		Expect(*lease.Spec.HolderIdentity).To(Equal(h.name))
+		first := lease.Spec.RenewTime.Time
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, leaseKey(h.name), lease)).To(Succeed())
+			g.Expect(lease.Spec.RenewTime.After(first)).To(BeTrue())
+		}).Should(Succeed())
+	})
+
+	It("reports its configured storage addresses on its Host, beside Ready, and follows a change", func() {
+		h := newFakeHost()
+		stop := h.start(func(o *computelet.Options) { o.StorageAddresses = []string{"10.0.0.1", "fd00:10::1"} })
+
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(host.Status.Addresses).To(Equal([]string{"10.0.0.1", "fd00:10::1"}))
+			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+		}).Should(Succeed())
+
+		By("restarting the computelet with another storage address")
+		stop()
+		h.start(func(o *computelet.Options) { o.StorageAddresses = []string{"10.0.0.2"} })
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(host.Status.Addresses).To(Equal([]string{"10.0.0.2"}))
+			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+		}).Should(Succeed())
+	})
+
+	It("keeps its Host Ready=False and renews no Lease while an endpoint fails its contract check", func() {
+		h := newFakeHost(func(h *fakeHost) { h.machines.Services = nil })
+		h.start()
+
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonEndpointsUnavailable))
+			g.Expect(c.Message).To(ContainSubstring("MachineRuntime"))
+		}).Should(Succeed())
+		Consistently(func() bool {
+			return apierrors.IsNotFound(pool.Get(ctx, leaseKey(h.name), &coordinationv1.Lease{}))
+		}).WithTimeout(3 * time.Second).Should(BeTrue())
+	})
+
+	It("checks its VolumePlugin with its other endpoints, and keeps its Host Ready=False while it fails its contract check", func() {
+		h := newFakeHost(withVolumePlugin, func(h *fakeHost) { h.volumePlugin.Services = nil })
+		h.start()
+
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonEndpointsUnavailable))
+			g.Expect(c.Message).To(ContainSubstring("VolumePlugin"))
+		}).Should(Succeed())
+		Consistently(func() bool {
+			return apierrors.IsNotFound(pool.Get(ctx, leaseKey(h.name), &coordinationv1.Lease{}))
+		}).WithTimeout(3 * time.Second).Should(BeTrue())
+	})
+
+	It("registers its Host Ready with a VolumePlugin that passes its check", func() {
+		h := newFakeHost(withVolumePlugin)
+		h.start()
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+		}).Should(Succeed())
+	})
+
+	It("labels its Host with its MachineRuntime's live migration and group, and follows a change at the next beat", func() {
+		h := newFakeHost()
+		h.start()
+		labels := func(g Gomega) map[string]string {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			return host.Labels
+		}
+		Eventually(func(g Gomega) {
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelLiveMigration, "true"))
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelMigrationGroup, "fake"))
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, testPool))
+		}).Should(Succeed())
+
+		h.machines.SetMigrationGroup("rack-b")
+		Eventually(func(g Gomega) {
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelMigrationGroup, "rack-b"))
+		}).Should(Succeed())
+		h.machines.SetMigrationGroup("")
+		Eventually(func(g Gomega) { g.Expect(labels(g)).NotTo(HaveKey(runtimev1alpha1.LabelMigrationGroup)) }).Should(Succeed())
+		Expect(labels(Default)).To(HaveKeyWithValue(runtimev1alpha1.LabelLiveMigration, "true"))
+
+		h.machines.SetCapability(computelet.CapabilityLiveMigration, "")
+		Eventually(func(g Gomega) { g.Expect(labels(g)).NotTo(HaveKey(runtimev1alpha1.LabelLiveMigration)) }).Should(Succeed())
+		Expect(labels(Default)).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, testPool))
+	})
+
+	It("keeps its Host's migration labels while a check fails, and follows the runtime again once one passes", func() {
+		h := newFakeHost()
+		h.start()
+		labels := func(g Gomega) map[string]string {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			return host.Labels
+		}
+		readyStatus := func(g Gomega) metav1.ConditionStatus {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(c).NotTo(BeNil())
+			return c.Status
+		}
+		Eventually(func(g Gomega) {
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelLiveMigration, "true"))
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelMigrationGroup, "fake"))
+			g.Expect(readyStatus(g)).To(Equal(metav1.ConditionTrue))
+		}).Should(Succeed())
+
+		By("failing the MachineRuntime's probe")
+		h.calls.failWith(identityv1alpha1.Identity_Probe_FullMethodName, status.Error(codes.Unavailable, "injected"))
+		Eventually(readyStatus).Should(Equal(metav1.ConditionFalse))
+		Consistently(func(g Gomega) {
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelLiveMigration, "true"))
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelMigrationGroup, "fake"))
+		}).WithTimeout(3*time.Second).Should(Succeed(), "a failed check says nothing of the capability: the last known labels stay")
+
+		By("passing again, with a changed group")
+		h.machines.SetMigrationGroup("rack-b")
+		h.calls.failWith(identityv1alpha1.Identity_Probe_FullMethodName, nil)
+		Eventually(func(g Gomega) {
+			g.Expect(readyStatus(g)).To(Equal(metav1.ConditionTrue))
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelMigrationGroup, "rack-b"))
+		}).Should(Succeed())
+	})
+})

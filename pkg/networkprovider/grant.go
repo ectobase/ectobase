@@ -26,7 +26,7 @@ import (
 	"github.com/ectobase/ectobase/eri/eristatus"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // grantReconciler drives the NetworkAttachments of one network plugin
@@ -179,8 +179,8 @@ func (r *grantReconciler) fail(ctx context.Context, na *runtimev1alpha1.NetworkA
 	if phase == "" {
 		phase = runtimev1alpha1.GrantPhaseConstrained
 	}
-	outcome := poollet.Classify(err)
-	if outcome == poollet.Transient {
+	outcome := computelet.Classify(err)
+	if outcome == computelet.Transient {
 		if ready := meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionReady); ready != nil && facts != factsOf(na) {
 			if serr := r.setStatus(ctx, na, phase, na.Status.AllowedTopology, na.Status.Context, *ready, facts); serr != nil {
 				return ctrl.Result{}, errors.Join(err, serr)
@@ -191,20 +191,20 @@ func (r *grantReconciler) fail(ctx context.Context, na *runtimev1alpha1.NetworkA
 	reason := outcome.Reason()
 	var result ctrl.Result
 	switch {
-	case outcome == poollet.Conflict && eristatus.Reason(err) == eristatus.ReasonConflict:
+	case outcome == computelet.Conflict && eristatus.Reason(err) == eristatus.ReasonConflict:
 		reason, result.RequeueAfter = runtimev1alpha1.ReasonBindingConflict, r.resync
-	case outcome == poollet.Conflict, outcome == poollet.NoFit:
+	case outcome == computelet.Conflict, outcome == computelet.NoFit:
 		result.RequeueAfter = r.resync
 	}
 	return result, r.setStatus(ctx, na, phase, na.Status.AllowedTopology, na.Status.Context, notReady(reason, err.Error()), facts)
 }
 
-// hookFailed reacts to a failed hook: one wrapping poollet.ErrInvalid holds
+// hookFailed reacts to a failed hook: one wrapping computelet.ErrInvalid holds
 // the grant (Ready=False/Invalid) until its generation changes; any other is
 // retried with backoff.
 func (r *grantReconciler) hookFailed(ctx context.Context, na *runtimev1alpha1.NetworkAttachment, what string, err error, facts grantFacts) (ctrl.Result, error) {
 	err = fmt.Errorf("%s the grant: %w", what, err)
-	if !errors.Is(err, poollet.ErrInvalid) {
+	if !errors.Is(err, computelet.ErrInvalid) {
 		return ctrl.Result{}, err
 	}
 	return r.fail(ctx, na, err, facts)
@@ -277,7 +277,7 @@ var errPromoteStale = errors.New("the promote is stale")
 // conflict (see promote).
 func PromoteOnConflict(na *runtimev1alpha1.NetworkAttachment, commitErr error) bool {
 	return commitErr != nil && na.Spec.Mode == runtimev1alpha1.GrantModeActive && na.Status.PromotedEpoch < na.Spec.Epoch &&
-		poollet.Classify(commitErr) == poollet.Conflict
+		computelet.Classify(commitErr) == computelet.Conflict
 }
 
 // promote answers the conflict an ACTIVE Commit of na got (see
@@ -296,11 +296,11 @@ func (r *grantReconciler) promote(ctx context.Context, na *runtimev1alpha1.Netwo
 		return err
 	}
 	if _, err := eriCall(ctx, r.callTimeout, r.network.Promote, req); err != nil {
-		switch o := poollet.Classify(err); {
+		switch o := computelet.Classify(err); {
 		case eristatus.Reason(err) == eristatus.ReasonStaleEpoch:
 			ctrl.LoggerFrom(ctx).Info("the grant was superseded before its promote; writing nothing", "error", err.Error())
 			return errPromoteStale
-		case o == poollet.Superseded || (o == poollet.Transient && status.Code(err) != codes.NotFound):
+		case o == computelet.Superseded || (o == computelet.Transient && status.Code(err) != codes.NotFound):
 			return fmt.Errorf("promoting: %w", err)
 		default:
 			return conflict
@@ -324,7 +324,7 @@ func (r *grantReconciler) promote(ctx context.Context, na *runtimev1alpha1.Netwo
 
 // finish releases na, which is being deleted, once it may (Decision 9 of
 // the plan): no finalizer but the library's holds it (the broker's stays
-// until the pool copy is gone, which the poollet keeps until it detached
+// until the pool copy is gone, which the computelet keeps until it detached
 // the interface), or a Complete Fence covers it (its backend fenced it
 // already). Meanwhile it is looked at again after the resync interval.
 func (r *grantReconciler) finish(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) (ctrl.Result, error) {
@@ -370,7 +370,7 @@ func (r *grantReconciler) fenced(ctx context.Context, na *runtimev1alpha1.Networ
 func (r *grantReconciler) release(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) error {
 	req, err := WithdrawRequest(na)
 	switch {
-	case errors.Is(err, poollet.ErrInvalid):
+	case errors.Is(err, computelet.ErrInvalid):
 		ctrl.LoggerFrom(ctx).Info("withdrawing nothing: the grant has no subject", "reason", err.Error())
 	case err != nil:
 		return err

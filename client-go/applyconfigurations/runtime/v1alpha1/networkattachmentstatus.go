@@ -16,7 +16,7 @@ import (
 // NetworkAttachmentStatus is written by the grant's network provider: its phase,
 // topology and context, whether it can be held from two hosts at once, the
 // epochs it committed and promoted the grant at, and Ready. Its binding is
-// written by the poollet on the pool copy, and by the broker on the central
+// written by the computelet on the pool copy, and by the broker on the central
 // grant.
 type NetworkAttachmentStatusApplyConfiguration struct {
 	// Phase is the grant's progress; empty means Pending.

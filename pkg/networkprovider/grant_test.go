@@ -138,7 +138,7 @@ var _ = Describe("grants", func() {
 		}).Should(Succeed())
 		Expect(routeOf(b, "web")()).To(HaveField("Node", "vtep-1"))
 		Expect(na.Status.PromotedEpoch).To(BeZero(), "an active holder's no-op Promote is no promotion")
-		Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady), "the poollet goes by the phase: the VM keeps running")
+		Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady), "the computelet goes by the phase: the VM keeps running")
 	})
 
 	It("holds a grant whose Commit is STALE_EPOCH: Superseded, and no more commits", func() {

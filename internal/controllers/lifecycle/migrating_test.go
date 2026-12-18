@@ -165,7 +165,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		Expect(st.SourceHost).To(Equal("host-1"))
 		Expect(targetOf(m, 2).Spec.MigrationGroup).To(Equal("g1"))
 
-		By("reporting the target prepared, as its poollet does through the broker")
+		By("reporting the target prepared, as its computelet does through the broker")
 		prepared("web.e2", "fake://web.e2", runtimev1alpha1.InstanceStatePending)
 		expectMigration(m, computev1alpha1.ReasonMigrating, "migrating live to epoch 2")
 		src := &runtimev1alpha1.MachineInstance{}
@@ -246,7 +246,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		Expect(st.LiveAttempts).To(BeZero())
 		src := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), src)).To(Succeed())
-		Expect(src.Spec.Migration == nil || src.Spec.Migration.TargetEndpoint == "").To(BeTrue(), "the source's poollet cancels a migration in flight")
+		Expect(src.Spec.Migration == nil || src.Spec.Migration.TargetEndpoint == "").To(BeTrue(), "the source's computelet cancels a migration in flight")
 		Expect(k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound))
 		Expect(k8sClient.Get(ctx, key("web.e2.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
 		Expect(epochOf(Default, m)).To(Equal(int64(1)))

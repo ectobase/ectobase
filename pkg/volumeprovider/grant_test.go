@@ -19,7 +19,7 @@ import (
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -96,8 +96,8 @@ var _ = Describe("grant reconciler", func() {
 			g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
 		}).Should(Succeed())
 		Expect(va.Finalizers).To(ContainElement(storagev1alpha1.FinalizerVolumeProvider))
-		conn, err := poollet.VolumeConnection(va)
-		Expect(err).NotTo(HaveOccurred(), "the poollet decodes the context")
+		conn, err := computelet.VolumeConnection(va)
+		Expect(err).NotTo(HaveOccurred(), "the computelet decodes the context")
 		Expect(conn.GetDriver()).To(Equal("fake"))
 		Expect(conn.GetHandle()).To(Equal(string(vol.UID)), "volume_id is the Volume's UID")
 		Expect(string(conn.GetCredential())).To(Equal(string(va.UID)), "attachment_id is the VolumeAttachment's UID")
@@ -272,7 +272,7 @@ var _ = Describe("grant reconciler", func() {
 		c := readyOf(Default, va)
 		Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonSuperseded))
 		Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady), "a status write from the stale cache would regress the phase")
-		conn, err := poollet.VolumeConnection(va)
+		conn, err := computelet.VolumeConnection(va)
 		Expect(err).NotTo(HaveOccurred(), "a status write from the stale cache would drop the context")
 		Expect(conn.GetDriver()).To(Equal("fake"))
 	})

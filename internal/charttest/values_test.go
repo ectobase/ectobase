@@ -49,14 +49,14 @@ func TestBrokerNamesAreUnique(t *testing.T) {
 	}
 }
 
-// The poollet's --storage-address defaults to the node's IP.
-func TestPoolletStorageAddressDefaultsToTheHostIP(t *testing.T) {
-	poollet := []string{"--set", "poollet.enabled=true", "--set", "poollet.flags.pool=p,poollet.flags.cpu=1,poollet.flags.memory=1Gi"}
-	args := charttest.ContainerArgs(t, charttest.Find(t, charttest.Render(t, chart, poollet...), "DaemonSet", charttest.Release+"-poollet"), "poollet")
+// The computelet's --storage-address defaults to the node's IP.
+func TestComputeletStorageAddressDefaultsToTheHostIP(t *testing.T) {
+	computelet := []string{"--set", "computelet.enabled=true", "--set", "computelet.flags.pool=p,computelet.flags.cpu=1,computelet.flags.memory=1Gi"}
+	args := charttest.ContainerArgs(t, charttest.Find(t, charttest.Render(t, chart, computelet...), "DaemonSet", charttest.Release+"-computelet"), "computelet")
 	if !slices.Contains(args, "--storage-address=$(HOST_IP)") {
 		t.Errorf("args %q lack --storage-address=$(HOST_IP)", args)
 	}
-	args = charttest.ContainerArgs(t, charttest.Find(t, charttest.Render(t, chart, append(poollet, "--set", "poollet.flags.storage-address={10.0.0.1,10.0.0.2}")...), "DaemonSet", charttest.Release+"-poollet"), "poollet")
+	args = charttest.ContainerArgs(t, charttest.Find(t, charttest.Render(t, chart, append(computelet, "--set", "computelet.flags.storage-address={10.0.0.1,10.0.0.2}")...), "DaemonSet", charttest.Release+"-computelet"), "computelet")
 	var got []string
 	for _, a := range args {
 		if strings.HasPrefix(a, "--storage-address=") {
@@ -85,7 +85,7 @@ func workloads(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
 func TestEveryPodHasSeccompAndResources(t *testing.T) {
 	ws := workloads(charttest.Render(t, chart, everything...))
 	if len(ws) != 5 {
-		t.Errorf("%d workloads, want etcd, apiserver, controller manager, broker, poollet", len(ws))
+		t.Errorf("%d workloads, want etcd, apiserver, controller manager, broker, computelet", len(ws))
 	}
 	for _, w := range ws {
 		if p, _, _ := unstructured.NestedString(w.Object, "spec", "template", "spec", "securityContext", "seccompProfile", "type"); p != "RuntimeDefault" {
@@ -131,10 +131,10 @@ func TestControllersHaveProbes(t *testing.T) {
 	}
 }
 
-// The poollet's priority class is a value.
-func TestPoolletPriorityClassName(t *testing.T) {
-	objs := charttest.Render(t, chart, append(everything, "--set", "poollet.priorityClassName=system-node-critical")...)
-	ds := charttest.Find(t, objs, "DaemonSet", charttest.Release+"-poollet")
+// The computelet's priority class is a value.
+func TestComputeletPriorityClassName(t *testing.T) {
+	objs := charttest.Render(t, chart, append(everything, "--set", "computelet.priorityClassName=system-node-critical")...)
+	ds := charttest.Find(t, objs, "DaemonSet", charttest.Release+"-computelet")
 	if p, _, _ := unstructured.NestedString(ds.Object, "spec", "template", "spec", "priorityClassName"); p != "system-node-critical" {
 		t.Errorf("priorityClassName %q", p)
 	}

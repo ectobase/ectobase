@@ -7,7 +7,7 @@
 //     a fake NetworkRuntime, the volume scheduler and a volumeprovider on a
 //     fake VolumeRuntime whose class allows live migration
 //   - the pool cluster runs the broker, with the host scheduler, the capacity
-//     reporter, the hostwatch and the pool Lease renewer, and two poollets on
+//     reporter, the hostwatch and the pool Lease renewer, and two computelets on
 //     fake hosts
 //
 // The pool loss spec starts a second pool cluster of its own. The
@@ -58,7 +58,7 @@ import (
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/testnetwork"
 	"github.com/ectobase/ectobase/internal/teststorage"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -77,7 +77,7 @@ const (
 	poolGrace          = 4 * time.Second
 	lostHostQuarantine = 5 * time.Second
 	// terminatedGrace is how long a machine stays TERMINATED before its
-	// poollet asks central to recover it.
+	// computelet asks central to recover it.
 	terminatedGrace = 2 * time.Second
 )
 
@@ -92,7 +92,7 @@ const (
 	retryDelay         = 3 * time.Second
 )
 
-// fakeHost is one fake ERI host and the poollet that runs it.
+// fakeHost is one fake ERI host and the computelet that runs it.
 type fakeHost struct {
 	name, pool string
 	machines   machinev1alpha1.MachineRuntimeClient
@@ -101,21 +101,21 @@ type fakeHost struct {
 	// group while it serves.
 	rt *fake.MachineRuntime
 	// volumePlugin, when set by withVolumePlugin, is the host's fake VolumePlugin,
-	// which volumePluginConn reaches: its poollet stages every volume on it.
+	// which volumePluginConn reaches: its computelet stages every volume on it.
 	// stagings records which volume each attachment id was staged for.
 	volumePlugin     *fake.VolumePlugin
 	volumePluginConn grpc.ClientConnInterface
 	stagings         *stagings
 
 	// storageAddresses are the host's storage-network addresses, unique to
-	// it, which its poollet reports on its Host: a lost host is fenced at them.
+	// it, which its computelet reports on its Host: a lost host is fenced at them.
 	storageAddresses []string
 
 	machineConn, networkConn grpc.ClientConnInterface
 	// client and cfg reach the host's pool cluster.
 	client client.Client
 	cfg    *rest.Config
-	// stop stops the host's poollet; start runs a new one.
+	// stop stops the host's computelet; start runs a new one.
 	stop func()
 }
 
@@ -194,7 +194,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	startGoldenBroker()
 	DeferCleanup(func() { stopGoldenBroker() })
 
-	By("starting two poollets on fake hosts of 2 cpu and 2Gi each")
+	By("starting two computelets on fake hosts of 2 cpu and 2Gi each")
 	for _, name := range []string{"host-1", "host-2"} {
 		h := newFakeHost(name, goldenPool, pool, poolCfg)
 		h.start()
@@ -279,7 +279,7 @@ func startBroker(cfg *rest.Config, name string) func() {
 var hostSeq atomic.Int64
 
 // newFakeHost serves a fake host named name of pool, whose pool cluster c
-// at cfg reaches; start runs its poollet.
+// at cfg reaches; start runs its computelet.
 func newFakeHost(name, poolName string, c client.Client, cfg *rest.Config) *fakeHost {
 	n := hostSeq.Add(1)
 	machines, network := fake.NewMachineRuntime(), fake.NewNetworkPlugin()
@@ -299,9 +299,9 @@ func newFakeHost(name, poolName string, c client.Client, cfg *rest.Config) *fake
 	return h
 }
 
-// start runs a poollet for h until stop is called.
+// start runs a computelet for h until stop is called.
 func (h *fakeHost) start() {
-	pl, err := poollet.New(poollet.Options{
+	pl, err := computelet.New(computelet.Options{
 		HostName: h.name,
 		Pool:     h.pool,
 		Resources: corev1.ResourceList{
@@ -310,7 +310,7 @@ func (h *fakeHost) start() {
 		},
 		Config:           h.cfg,
 		MachineRuntime:   h.machineConn,
-		NetworkPlugins:   []poollet.NetworkPluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}},
+		NetworkPlugins:   []computelet.NetworkPluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}},
 		VolumePlugin:     h.volumePluginConn,
 		StorageAddresses: h.storageAddresses,
 		ResyncInterval:   time.Second,
@@ -331,9 +331,9 @@ func (h *fakeHost) start() {
 	}
 }
 
-// returnToService runs h's poollet again and, as an operator would, puts its
+// returnToService runs h's computelet again and, as an operator would, puts its
 // Host back in service: once its Lease is live, a Lost condition the
-// hostwatch set while the poollet was away is cleared. A hostwatch pass that
+// hostwatch set while the computelet was away is cleared. A hostwatch pass that
 // saw the expired Lease may still land after the first clear, so the host
 // must stay in service for a whole grace period. A host that was Lost keeps
 // when (status.lostAt), and binds nothing until its quarantine ended: this
@@ -375,7 +375,7 @@ func returned() *metav1ac.ConditionApplyConfiguration {
 		WithReason("Returned").WithMessage("an operator put it back in service").WithLastTransitionTime(metav1.Now())
 }
 
-// withVolumePlugin gives h a fake VolumePlugin; call it before h's poollet starts.
+// withVolumePlugin gives h a fake VolumePlugin; call it before h's computelet starts.
 func withVolumePlugin(h *fakeHost) {
 	h.volumePlugin = fake.NewVolumePlugin()
 	h.stagings = &stagings{volumes: map[string]string{}}

@@ -10,7 +10,7 @@ runtime
 {{- end -}}
 
 {{/* The API groups core's controllers (controller manager, brokers,
-poollet) are granted in this cluster, space-separated: all four in central;
+computelet) are granted in this cluster, space-separated: all four in central;
 a pool cluster (apiserver.groups runtime) leaves out networking, whose
 NetworkAttachmentClasses only central serves. */}}
 {{- define "ectobase.controllerGroups" -}}

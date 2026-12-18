@@ -14,7 +14,7 @@ import (
 //
 // HostSpec is what a host offers to instances.
 type HostSpecApplyConfiguration struct {
-	// Resources are the cpu and memory the host offers, configured on its poollet.
+	// Resources are the cpu and memory the host offers, configured on its computelet.
 	Resources *v1.ResourceList `json:"resources,omitempty"`
 	// Drain, set by the operator, binds nothing new to the host and asks the
 	// instances bound to it to migrate away.

@@ -9,14 +9,14 @@ import (
 
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
-// The volumeprovider maps ERI errors as the poollet does (poollet.Classify):
+// The volumeprovider maps ERI errors as the computelet does (computelet.Classify):
 //   - transient errors requeue with backoff
 //   - STALE_EPOCH and FENCED supersede a grant
 //   - CONFLICT and MODE_CONFLICT are retried after the resync interval
-//   - InvalidArgument, UNSUPPORTED and unbuildable requests (poollet.ErrInvalid)
+//   - InvalidArgument, UNSUPPORTED and unbuildable requests (computelet.ErrInvalid)
 //     are held until the object's generation changes, but a sourced
 //     CreateVolume's UNSUPPORTED is the volume scheduler's backstop
 //     (SourceInvalid, retried; see provision)
@@ -33,11 +33,11 @@ func InUse(err error) bool {
 // sets, or "" when the call is retried with backoff and conditions stay as
 // they are. A volume call is never superseded: Volumes have no epoch, only
 // their publications do, so a Superseded outcome counts as transient.
-func VolumeReason(o poollet.Outcome) string {
+func VolumeReason(o computelet.Outcome) string {
 	switch o {
-	case poollet.Conflict:
+	case computelet.Conflict:
 		return storagev1alpha1.ReasonConflict
-	case poollet.Invalid:
+	case computelet.Invalid:
 		return storagev1alpha1.ReasonInvalid
 	default:
 		return ""
@@ -74,5 +74,5 @@ func FailureReason(err error) string {
 	if eristatus.Reason(err) == eristatus.ReasonSourceTooLarge {
 		return storagev1alpha1.ReasonSourceTooLarge
 	}
-	return VolumeReason(poollet.Classify(err))
+	return VolumeReason(computelet.Classify(err))
 }

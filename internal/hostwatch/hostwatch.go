@@ -12,8 +12,8 @@
 //     scheduler keeps it in quarantine until a while after that, cleared or
 //     not (see hostscheduler.Quarantined).
 //   - deleting a Host is the operator's "this host is gone": every instance
-//     copy bound to it asks for recovery as if it were Lost, then the poollet
-//     finalizers of the copies are released, since their poollet can never
+//     copy bound to it asks for recovery as if it were Lost, then the computelet
+//     finalizers of the copies are released, since their computelet can never
 //     release them
 //   - a draining Host (spec.drain) asks central to migrate every Active
 //     instance copy bound to it (MigrationRequested=True/Drain), and reports
@@ -207,11 +207,11 @@ func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, 
 	return nil
 }
 
-// releaseCopies drops the poollet's finalizer from every instance copy bound
+// releaseCopies drops the computelet's finalizer from every instance copy bound
 // to host, a Host that is gone, and from the network and volume grant copies
-// those instances name, grants first. Their poollet can never release them.
+// those instances name, grants first. Their computelet can never release them.
 //
-// Everything is read past the cache: the poollet may have put its finalizer
+// Everything is read past the cache: the computelet may have put its finalizer
 // on a copy after the cache last saw it, and nothing enqueues the Host again
 // for a grant copy's change, so a hold the cache does not show yet would
 // never be released.
@@ -228,7 +228,7 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
 		}
 		for j := range nets.Items {
 			if na := &nets.Items[j]; na.Spec.InstanceName == inst.Name {
-				if err := r.dropPoolletHold(ctx, na); err != nil {
+				if err := r.dropComputeletHold(ctx, na); err != nil {
 					return err
 				}
 			}
@@ -239,29 +239,29 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
 		}
 		for j := range vols.Items {
 			if va := &vols.Items[j]; va.Spec.InstanceName == inst.Name {
-				if err := r.dropPoolletHold(ctx, va); err != nil {
+				if err := r.dropComputeletHold(ctx, va); err != nil {
 					return err
 				}
 			}
 		}
-		if err := r.dropPoolletHold(ctx, inst); err != nil {
+		if err := r.dropComputeletHold(ctx, inst); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// dropPoolletHold drops the poollet's finalizer from obj, standing in for
-// the poollet (see applyutil.DropFinalizer): only that entry goes, whichever
+// dropComputeletHold drops the computelet's finalizer from obj, standing in for
+// the computelet (see applyutil.DropFinalizer): only that entry goes, whichever
 // field manager put it there, so another party's finalizer, and the
 // foregroundDeletion or orphan finalizer of the copy's deletion, stay. An
 // object gone is done.
-func (r *Reconciler) dropPoolletHold(ctx context.Context, obj client.Object) error {
-	if !controllerutil.ContainsFinalizer(obj, runtimev1alpha1.FinalizerPoollet) {
+func (r *Reconciler) dropComputeletHold(ctx context.Context, obj client.Object) error {
+	if !controllerutil.ContainsFinalizer(obj, runtimev1alpha1.FinalizerComputelet) {
 		return nil
 	}
-	if err := applyutil.DropFinalizer(ctx, r.Client, r.reader(), obj, runtimev1alpha1.FinalizerPoollet); err != nil {
-		return fmt.Errorf("releasing the poollet's hold on %s: %w", obj.GetName(), err)
+	if err := applyutil.DropFinalizer(ctx, r.Client, r.reader(), obj, runtimev1alpha1.FinalizerComputelet); err != nil {
+		return fmt.Errorf("releasing the computelet's hold on %s: %w", obj.GetName(), err)
 	}
 	return nil
 }

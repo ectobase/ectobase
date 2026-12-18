@@ -27,7 +27,7 @@ the namespace of the hosts' and pools' Leases.
 - **Pool cluster** (`ci/pool-values.yaml`, which also supplies certificate
   Secrets for the golden file: leave those out to have them generated):
   `apiserver.groups: runtime`, `controllerManager.enabled: false`,
-  `poollet.enabled: true` with the pool's `--pool`, `--cpu`, `--memory` and
+  `computelet.enabled: true` with the pool's `--pool`, `--cpu`, `--memory` and
   the providers' endpoints, and the pool's broker.
 
 ```
@@ -187,18 +187,18 @@ that audience instead. A non-expiring legacy token Secret
 (`kubernetes.io/service-account-token`) works but is not made by the chart:
 anyone who can read it has the broker's permissions until it is deleted.
 
-## The poollet
+## The computelet
 
-A DaemonSet on the hosts (`poollet.nodeSelector`), root, host network,
+A DaemonSet on the hosts (`computelet.nodeSelector`), root, host network,
 sharing `/run/ectobase` with the providers' per-host agents. `--host-name`
 defaults to the node's name and `--storage-address` to the node's IP
-(`$(HOST_IP)`); set `poollet.flags.storage-address` to the host's
+(`$(HOST_IP)`); set `computelet.flags.storage-address` to the host's
 storage-network addresses in production (a lost host is fenced at them).
-`poollet.priorityClassName` (empty by default) can keep the host's agent
+`computelet.priorityClassName` (empty by default) can keep the host's agent
 from being evicted before the workloads it runs, e.g.
 `system-node-critical`.
 
-The ERI has no watch: the poollet observes each machine every
+The ERI has no watch: the computelet observes each machine every
 `--resync-interval` (10s), and a live migration's source every
 `--migration-poll-interval` (500ms, at most the resync interval) while its
 migration runs. The switch-over, and with it the target's route promotion,
@@ -210,7 +210,7 @@ one pass of the idempotent create sequence (`Attach`, `Stage`,
 
 ### Network plugins and placement
 
-The poollet advertises the network plugins of its
+The computelet advertises the network plugins of its
 `--network-plugin-endpoint` sockets on its Host
 (`status.networkPlugins`), and the broker reports each pool's distinct
 plugin sets as `MachinePool.status.networkProfiles`. Central places an
@@ -245,13 +245,13 @@ Known limitations:
   `MachinePool.status.networkProfiles` grows with the pool.
 - An interface added to an instance that is already placed and bound is
   not checked against its host's plugins in the current epoch. Placement
-  is sticky and the poollet does not hot-plug NICs, so the machine gets the
+  is sticky and the computelet does not hot-plug NICs, so the machine gets the
   interface at its next epoch, whose placement checks every interface.
   Hot-plug of interfaces, like that of volumes, is a follow-up.
 
 ## RBAC
 
-The controller manager, brokers and poollet get the three ectobase API
+The controller manager, brokers and computelet get the three ectobase API
 groups (all verbs), Leases, events (create, patch) and namespaces (get,
 list, watch); only the broker also creates namespaces (in the pool
 cluster, for the instances it copies there). None reads Secrets: the
@@ -269,7 +269,7 @@ follow-up.
 - `make test` includes the chart's Go tests (`internal/charttest`,
   `cmd/*/chart_test.go`): they render the chart with `helm template`.
 - `make kind-smoke`: central and a pool cluster in kind (etcd's TLS and
-  NetworkPolicy, the broker through a requested token, the poollet
+  NetworkPolicy, the broker through a requested token, the computelet
   scheduled, certificates kept by `helm upgrade`).
 - `make test-nix-eri`: the Nix build compiles the working tree's `eri/`
   (the vendor directory holds no copy of it, so editing `eri/` does not

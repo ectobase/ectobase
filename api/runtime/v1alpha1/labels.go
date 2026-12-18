@@ -18,7 +18,7 @@ const (
 	// LabelCentralUID, on a pool-cluster copy, carries the UID of its central original.
 	LabelCentralUID = "runtime.ectobase.dev/central-uid"
 	// LabelHost, on a pool-cluster instance copy, carries the host the host
-	// scheduler bound it to; poollets select their instances by it.
+	// scheduler bound it to; computelets select their instances by it.
 	LabelHost = "runtime.ectobase.dev/host"
 )
 
@@ -27,18 +27,18 @@ const (
 // to another holder while the pool may still use it.
 const FinalizerBroker = "runtime.ectobase.dev/broker"
 
-// FinalizerPoollet holds an instance copy, the network grant copies its
-// poollet attached, and the volume grant copies its machine uses, until the
-// poollet has released them on its host: detached the interface, and deleted
+// FinalizerComputelet holds an instance copy, the network grant copies its
+// computelet attached, and the volume grant copies its machine uses, until the
+// computelet has released them on its host: detached the interface, and deleted
 // the machine or hot-unplugged the disk.
-const FinalizerPoollet = "runtime.ectobase.dev/poollet"
+const FinalizerComputelet = "runtime.ectobase.dev/computelet"
 
 // FinalizerNetworkProvider holds a central NetworkAttachment its network
 // provider (pkg/networkprovider) prepared, until it withdrew the grant from
 // its backend and released what it prepared.
 const FinalizerNetworkProvider = "runtime.ectobase.dev/networkprovider"
 
-// DefaultHostLeaseNamespace is the pool-cluster namespace in which poollets
+// DefaultHostLeaseNamespace is the pool-cluster namespace in which computelets
 // renew their hosts' Leases, one per Host and named after it, unless
 // configured otherwise.
 const DefaultHostLeaseNamespace = "ectobase-system"
@@ -54,11 +54,11 @@ const PoolLeasePrefix = "pool-"
 func PoolLeaseName(pool string) string { return PoolLeasePrefix + pool }
 
 // LabelLiveMigration, on a Host, is "true" when its MachineRuntime supports
-// live migration; the poollet sets it from GetInfo.
+// live migration; the computelet sets it from GetInfo.
 const LabelLiveMigration = "runtime.ectobase.dev/live-migration"
 
 // LabelMigrationGroup, on a Host, carries its MachineRuntime's migration
-// group: live migration works between hosts of one group. The poollet sets
+// group: live migration works between hosts of one group. The computelet sets
 // it from GetInfo.
 const LabelMigrationGroup = "runtime.ectobase.dev/migration-group"
 
@@ -67,7 +67,7 @@ const LabelMigrationGroup = "runtime.ectobase.dev/migration-group"
 const HostCapabilityLiveMigration = "live-migration"
 
 // AnnotationRejectedHosts, on a pool instance copy, lists the hosts whose
-// poollet rejected it for want of room (comma-separated, sorted). The host
+// computelet rejected it for want of room (comma-separated, sorted). The host
 // scheduler writes it, under a field manager of its own, before it takes
 // the binding back, and never binds the copy to one of them again: each
 // released, and so tombstoned, the holders it had acquired there (the

@@ -57,15 +57,15 @@ var _ = Describe("capacity reporter", func() {
 		return h.Name
 	}
 
-	// renewFor writes the host's Lease as its poollet would, for seconds,
-	// renewed ago before now by the poollet's clock.
+	// renewFor writes the host's Lease as its computelet would, for seconds,
+	// renewed ago before now by the computelet's clock.
 	renewFor := func(host string, ago time.Duration, seconds int32) {
 		lease := coordinationv1ac.Lease(host, runtimev1alpha1.DefaultHostLeaseNamespace).
 			WithSpec(coordinationv1ac.LeaseSpec().
 				WithHolderIdentity(host).
 				WithLeaseDurationSeconds(seconds).
 				WithRenewTime(metav1.NewMicroTime(time.Now().Add(-ago))))
-		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 	}
 	// renew renews the host's Lease now for 40 seconds.
 	renew := func(host string) { renewFor(host, 0, 40) }
@@ -142,7 +142,7 @@ var _ = Describe("capacity reporter", func() {
 		DeferCleanup(pool.Delete, ctx, other)
 		advertise := func(host string, plugins ...*runtimeac.NetworkPluginApplyConfiguration) {
 			status := runtimeac.HostStatus().WithNetworkPlugins(plugins...)
-			Expect(pool.Status().Apply(ctx, runtimeac.Host(host).WithStatus(status), client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+			Expect(pool.Status().Apply(ctx, runtimeac.Host(host).WithStatus(status), client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		}
 		poolStatus := func(g Gomega) *computev1alpha1.MachinePool {
 			mp := &computev1alpha1.MachinePool{}
@@ -237,7 +237,7 @@ var _ = Describe("capacity reporter", func() {
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 1, 1)))
 	})
 
-	It("counts a host whose poollet's clock lags far behind, as long as it renews", func() {
+	It("counts a host whose computelet's clock lags far behind, as long as it renews", func() {
 		h := newHost("2", "2Gi")
 		// Renewed every 200ms for two seconds each, by a clock three hours
 		// behind: every renewTime is long past by the local clock.

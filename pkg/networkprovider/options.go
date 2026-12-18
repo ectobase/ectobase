@@ -47,7 +47,7 @@ type Hooks interface {
 	// on every pass while the grant is not placed.
 	Constrain(ctx context.Context, grant *runtimev1alpha1.NetworkAttachment) (allowedTopology []metav1.LabelSelector, liveMigration bool, err error)
 	// Prepare allocates what the grant needs once it is placed (its poolRef
-	// is set), and returns its opaque status.context, which the poollet
+	// is set), and returns its opaque status.context, which the computelet
 	// hands to NetworkPlugin.Attach and the library to NetworkRuntime.Commit.
 	// It must be idempotent per grant UID: a pass that could not record its
 	// answer calls it again.
@@ -62,7 +62,7 @@ type Hooks interface {
 	Release(ctx context.Context, grant *runtimev1alpha1.NetworkAttachment) error
 }
 
-// A hook error wrapping poollet.ErrInvalid holds the grant
+// A hook error wrapping computelet.ErrInvalid holds the grant
 // (Ready=False/Invalid) until its generation changes; any other is retried
 // with backoff.
 

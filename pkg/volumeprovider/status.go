@@ -19,7 +19,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // available is a Volume's Ready condition once it is Available.
@@ -69,7 +69,7 @@ func factsOf(va *runtimev1alpha1.VolumeAttachment) grantFacts {
 // the next ACTIVE Publish succeeds, and promotedEpoch stays unset.
 func PromoteOnConflict(va *runtimev1alpha1.VolumeAttachment, publishErr error) bool {
 	return publishErr != nil && va.Spec.Mode == runtimev1alpha1.GrantModeActive && va.Status.PromotedEpoch < va.Spec.Epoch &&
-		poollet.Classify(publishErr) == poollet.Conflict
+		computelet.Classify(publishErr) == computelet.Conflict
 }
 
 // pendingPlacement is a constrained VolumeAttachment's Ready condition while

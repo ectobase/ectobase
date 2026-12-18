@@ -32,7 +32,7 @@ func NICs(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha
 
 // PluginUsage counts, per host and plugin, the NICs of the instances bound
 // to each host (terminating ones included: they hold their NICs until
-// their poollet released them), by their grant copies' plugin. nets are
+// their computelet released them), by their grant copies' plugin. nets are
 // the pool's network grant copies. A copy counts only for the instance
 // that owns it (see grantOf), so a lingering copy of an earlier
 // incarnation of a Machine re-created under its name is not counted.

@@ -26,7 +26,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // volumeReconciler provisions, expands and deletes the Volumes placed on its
@@ -323,7 +323,7 @@ func (r *volumeReconciler) expand(ctx context.Context, vol *storagev1alpha1.Volu
 // was grown, stays Failed with its source reason, held, and says it must be
 // re-created (see MustBeRecreated).
 func (r *volumeReconciler) fail(ctx context.Context, vol *storagev1alpha1.Volume, err error) (ctrl.Result, error) {
-	outcome := poollet.Classify(err)
+	outcome := computelet.Classify(err)
 	reason := FailureReason(err)
 	if reason == "" {
 		return ctrl.Result{}, err
@@ -334,7 +334,7 @@ func (r *volumeReconciler) fail(ctx context.Context, vol *storagev1alpha1.Volume
 	}
 	phase := CurrentPhase(vol)
 	var result ctrl.Result
-	if outcome == poollet.Invalid {
+	if outcome == computelet.Invalid {
 		phase = FailedPhase(phase)
 	} else {
 		result.RequeueAfter = r.resync

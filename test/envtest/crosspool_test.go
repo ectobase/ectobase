@@ -26,7 +26,7 @@ import (
 )
 
 // setMigrationGroup makes h's MachineRuntime report group, and waits until
-// the poollet labelled h's Host with it.
+// the computelet labelled h's Host with it.
 func setMigrationGroup(h *fakeHost, group string) {
 	h.rt.SetMigrationGroup(group)
 	Eventually(func(g Gomega) {

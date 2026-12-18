@@ -273,7 +273,7 @@ var _ = Describe("recovery", func() {
 		fencedRoute := fencedRouteMonitor(m, 1)
 		DeferCleanup(func() { _ = fencedRoute() })
 
-		By("stopping the poollet of the Machine's host")
+		By("stopping the computelet of the Machine's host")
 		lostHost.stop()
 		back := false
 		DeferCleanup(func() {
@@ -314,8 +314,8 @@ var _ = Describe("recovery", func() {
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRecovered))
 		}).Should(Succeed())
 
-		By("starting the lost host's poollet again, which cleans up its epoch-1 machine")
-		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeTrue()) }).Should(Succeed(), "the zombie still runs while its poollet is away")
+		By("starting the lost host's computelet again, which cleans up its epoch-1 machine")
+		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeTrue()) }).Should(Succeed(), "the zombie still runs while its computelet is away")
 		lostHost.returnToService()
 		back = true
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).Should(Succeed())
@@ -342,7 +342,7 @@ var _ = Describe("recovery", func() {
 		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
 		lostHost := hostNamed(hosts, m.Status.Host)
 
-		By("stopping the poollet of the Machine's host")
+		By("stopping the computelet of the Machine's host")
 		lostHost.stop()
 		back := false
 		DeferCleanup(func() {

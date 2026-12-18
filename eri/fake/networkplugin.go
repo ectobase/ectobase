@@ -189,7 +189,7 @@ func (f *NetworkPlugin) AttachmentIDs() []string {
 // Rebind makes the fake report node for the attachment id from now on, as
 // a host whose fabric identity changed under a live attachment would (a
 // VTEP address that changed across a reboot). ERI §7.6 forbids it: core's
-// poollet answers it by asking central to recover the Machine. It reports
+// computelet answers it by asking central to recover the Machine. It reports
 // whether the fake holds the attachment.
 func (f *NetworkPlugin) Rebind(id, node string) bool {
 	f.mu.Lock()

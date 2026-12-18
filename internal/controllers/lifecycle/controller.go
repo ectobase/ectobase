@@ -54,7 +54,7 @@ const (
 // same finalizer holds each Complete Fence (see Reconciler.releaseFence), so
 // a Fence deleted before the grants it covers still stands in for that
 // release. Both are the lifecycle controller's, named by its group as the
-// broker's, poollet's and volumeprovider's finalizers are named by theirs.
+// broker's, computelet's and volumeprovider's finalizers are named by theirs.
 const FinalizerRelease = "compute.ectobase.dev/fence-release"
 
 // errForeignFence ends a pass that found the Fence name taken by a Fence that

@@ -10,7 +10,7 @@ import (
 
 // HostSpec is what a host offers to instances.
 type HostSpec struct {
-	// Resources are the cpu and memory the host offers, configured on its poollet.
+	// Resources are the cpu and memory the host offers, configured on its computelet.
 	Resources corev1.ResourceList `json:"resources"`
 	// Drain, set by the operator, binds nothing new to the host and asks the
 	// instances bound to it to migrate away.
@@ -18,10 +18,10 @@ type HostSpec struct {
 	Drain bool `json:"drain,omitempty"`
 }
 
-// HostStatus is reported by the host's poollet (Ready, addresses) and the hostwatch (Lost, Drained).
+// HostStatus is reported by the host's computelet (Ready, addresses) and the hostwatch (Lost, Drained).
 type HostStatus struct {
 	// Addresses are the host's storage-network (underlay) addresses, each a
-	// plain IP, never a CIDR, written by its poollet on every heartbeat: its
+	// plain IP, never a CIDR, written by its computelet on every heartbeat: its
 	// configured storage addresses, or else its global unicast addresses.
 	// A lost host is fenced at them (Fence spec.hostAddresses), so a client
 	// of the shared backends on it that comes back is cut off as a whole.
@@ -29,7 +29,7 @@ type HostStatus struct {
 	// +listType=atomic
 	Addresses []string `json:"addresses,omitempty"`
 	// NetworkPlugins are the network plugins the host has, written by its
-	// poollet: one per socket that passed its check, but none whose name
+	// computelet: one per socket that passed its check, but none whose name
 	// two sockets report.
 	// +optional
 	// +listType=map
@@ -53,7 +53,7 @@ type HostStatus struct {
 // +genclient:nonNamespaced
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// Host is one host of a pool, registered by its poollet. Its
+// Host is one host of a pool, registered by its computelet. Its
 // runtime.ectobase.dev/pool label names the pool; its other labels are topology.
 type Host struct {
 	metav1.TypeMeta   `json:",inline"`
@@ -73,7 +73,7 @@ type HostList struct {
 	Items []Host `json:"items"`
 }
 
-// NetworkPlugin is a network plugin a host has, as its poollet found it
+// NetworkPlugin is a network plugin a host has, as its computelet found it
 // on one of its --network-plugin-endpoint sockets.
 type NetworkPlugin struct {
 	// Name is the plugin name, the socket's Identity provider.

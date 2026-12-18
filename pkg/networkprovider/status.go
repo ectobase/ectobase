@@ -82,7 +82,7 @@ func stamp(ready *metav1.Condition, prev *metav1.Condition, generation int64, no
 //   - its Ready condition, stamped with na's generation (see stamp)
 //   - and facts (see grantFacts)
 //
-// The binding is left out: it is the poollet's on the pool copy and the
+// The binding is left out: it is the computelet's on the pool copy and the
 // broker's in central. A false or zero fact, and an empty context, are left
 // out too, which removes them. Every caller passes values na shows unless a
 // call just changed them; the resourceVersion makes sure those are the

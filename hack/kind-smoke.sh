@@ -12,9 +12,9 @@
 #   and admits only the apiserver's pods (NetworkPolicy), and that a helm
 #   upgrade keeps every generated certificate;
 # - a pool cluster (ci/pool-values.yaml's profile: the runtime group, the
-#   poollet, pool-a's broker reaching central with a requested token):
+#   computelet, pool-a's broker reaching central with a requested token):
 #   waits for its APIService and the broker, sees the broker renew pool-a's
-#   Lease in central, and the poollet scheduled on the labelled node (it
+#   Lease in central, and the computelet scheduled on the labelled node (it
 #   has no providers to reach, so it may crash-loop).
 #
 # KIND_CLUSTER (the central cluster's name; the pool cluster's ends in
@@ -46,7 +46,7 @@ kind create cluster --name "$pool" --image "$node_image" --kubeconfig "$pool_kc"
 for image in ectobase-etcd ectobase-apiserver ectobase-controller-manager; do
   kind load docker-image --name "$central" "ghcr.io/ectobase/$image:$tag"
 done
-for image in ectobase-etcd ectobase-apiserver ectobase-broker ectobase-poollet; do
+for image in ectobase-etcd ectobase-apiserver ectobase-broker ectobase-computelet; do
   kind load docker-image --name "$pool" "ghcr.io/ectobase/$image:$tag"
 done
 
@@ -125,7 +125,7 @@ pk --namespace "$ns" create secret generic central-kubeconfig \
   --from-file="$tmp/kubeconfig" --from-file="$tmp/token" --from-file="$tmp/ca.crt"
 pk label node "$pool-control-plane" ectobase.dev/host=true
 # The pool profile with generated certificates (ci/pool-values.yaml
-# supplies some for the golden file), without waiting: the poollet has no
+# supplies some for the golden file), without waiting: the computelet has no
 # providers to reach.
 helm install ectobase "$chart" --kubeconfig "$pool_kc" --namespace "$ns" \
   -f "$chart/ci/pool-values.yaml" --set image.tag="$tag" \
@@ -140,8 +140,8 @@ for _ in $(seq 60); do
 done
 [ -n "${holder:-}" ] || fail "pool-a's broker does not renew pool-a's Lease in central"
 echo "pool-a's Lease in central renewed at $holder"
-node=$(pk --namespace "$ns" get pods -l app.kubernetes.io/component=poollet -o jsonpath='{.items[*].spec.nodeName}')
-[ "$node" = "$pool-control-plane" ] || fail "the poollet is scheduled on '$node', want $pool-control-plane"
+node=$(pk --namespace "$ns" get pods -l app.kubernetes.io/component=computelet -o jsonpath='{.items[*].spec.nodeName}')
+[ "$node" = "$pool-control-plane" ] || fail "the computelet is scheduled on '$node', want $pool-control-plane"
 
 # A helm upgrade keeps the generated certificates.
 secrets=(ectobase-apiserver-tls ectobase-etcd-tls ectobase-etcd-client-tls)

@@ -185,7 +185,7 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 			return fmt.Errorf("delivering network attachment %s: %w", na.Name, err)
 		}
 		// The copy as read before this delivery: its binding is the
-		// poollet's, which a delivery never changes.
+		// computelet's, which a delivery never changes.
 		if obj := NetworkBindingStatus(na, copiedNA); obj != nil {
 			if err := r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); ignoreGone(err) != nil {
 				return fmt.Errorf("reflecting the binding of network attachment %s: %w", na.Name, err)
@@ -326,7 +326,7 @@ func (r *Reconciler) releaseCentralGrants(ctx context.Context, namespace, instan
 // Its copy, as an uncached read of the pool cluster shows it, is deleted
 // (UID precondition) once a live read of central confirms the grant is
 // being deleted, gone or replaced (see grantReleased). The copy may be held
-// by the poollet's finalizer until the host no longer uses it; its deletion
+// by the computelet's finalizer until the host no longer uses it; its deletion
 // re-enqueues the instance. Only once the uncached read shows no copy of
 // this grant (NotFound, or a copy of another incarnation, which is never
 // adopted) is the broker's finalizer dropped, which lets central release
@@ -369,7 +369,7 @@ func (r *Reconciler) releaseCentralGrant(ctx context.Context, original, copied, 
 // copied, and reports whether it is the copy of an earlier incarnation: its
 // central-uid label is not the original's UID. Such a copy is never adopted,
 // as an instance's copy is not: applying onto it would relabel a copy the
-// poollet may still hold by its finalizer, attached under the old id. It is
+// computelet may still hold by its finalizer, attached under the old id. It is
 // deleted instead (guarded by its UID), and nothing is applied while it
 // exists. Its deletion, once its finalizers are gone, re-enqueues the
 // instance, and the next sync delivers the new incarnation.

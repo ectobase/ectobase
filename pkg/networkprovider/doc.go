@@ -7,7 +7,7 @@
 //   - it constrains and prepares the NetworkAttachments of its plugin (label
 //     runtime.ectobase.dev/provider) through the provider's Hooks
 //   - it commits each Ready grant once the host that attached it reported
-//     its binding (status.binding, written by the poollet and reflected by
+//     its binding (status.binding, written by the computelet and reflected by
 //     the broker), every resync, and promotes a migration target that turned
 //     Active
 //   - it withdraws a grant, and has the provider release it, as it goes
@@ -36,12 +36,12 @@
 // the cache, to decide whether a deleted Fence may be lifted). It never
 // writes a Fence's spec or metadata.
 // The broker needs patch on central NetworkAttachments' status to reflect
-// the binding, and the poollet patch on the pool copies' status to write it.
+// the binding, and the computelet patch on the pool copies' status to write it.
 //
-// The binding is trusted as the poollet wrote it: the library does not
+// The binding is trusted as the computelet wrote it: the library does not
 // check its node against the node of the host the instance is bound to,
 // as no record maps a host to its fabric node apart from the binding
-// itself (a Host field would be written by the same poollet). Restricting
-// who may patch the pool copies' status (the poollets of the pool, and the
+// itself (a Host field would be written by the same computelet). Restricting
+// who may patch the pool copies' status (the computelets of the pool, and the
 // broker) is what guards it.
 package networkprovider

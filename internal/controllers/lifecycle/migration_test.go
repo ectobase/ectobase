@@ -559,7 +559,7 @@ func TestPendingDrains(t *testing.T) {
 // TestHandOffOutcome pins what a rollback after the hand-off knows of the
 // source's outcome for the endpoint it handed off: only a definitive answer
 // counts. Succeeded rolls the attempt forward; Failed or Cancelled (the
-// poollet's not-started answer among them) lets the target go; silence,
+// computelet's not-started answer among them) lets the target go; silence,
 // a running migration, a source gone or an earlier attempt's report keep it,
 // however long they last.
 func TestHandOffOutcome(t *testing.T) {

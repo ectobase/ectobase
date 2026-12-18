@@ -8,7 +8,7 @@ package v1alpha1
 // NetworkBindingApplyConfiguration represents a declarative configuration of the NetworkBinding type for use
 // with apply.
 //
-// NetworkBinding is where a host plumbed a network grant: the poollet writes
+// NetworkBinding is where a host plumbed a network grant: the computelet writes
 // it on the pool copy once its machine is created, and the broker reflects
 // it onto the central grant. The network provider commits the grant with it
 // (the ERI NetworkRuntime.Commit's node and mac).

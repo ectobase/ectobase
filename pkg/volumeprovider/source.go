@@ -13,8 +13,8 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/computelet"
 	"github.com/ectobase/ectobase/pkg/ociref"
-	"github.com/ectobase/ectobase/pkg/poollet"
 )
 
 // SourceRequest is the ERI source of src, nil for none: its OCI reference,
@@ -48,11 +48,11 @@ func SourceRegistry(src *storagev1alpha1.VolumeSource) (string, error) {
 // does not parse here is invalid.
 func parseSource(src *storagev1alpha1.VolumeSource) (reference.Named, error) {
 	if src.Image == nil {
-		return nil, fmt.Errorf("%w: the volume's source names no image", poollet.ErrInvalid)
+		return nil, fmt.Errorf("%w: the volume's source names no image", computelet.ErrInvalid)
 	}
 	ref, err := ociref.Parse(src.Image.Reference)
 	if err != nil {
-		return nil, fmt.Errorf("%w: source image %q: %v", poollet.ErrInvalid, src.Image.Reference, err)
+		return nil, fmt.Errorf("%w: source image %q: %v", computelet.ErrInvalid, src.Image.Reference, err)
 	}
 	return ref, nil
 }

@@ -1,0 +1,125 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package computelet
+
+import (
+	"errors"
+	"testing"
+
+	"google.golang.org/protobuf/proto"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+)
+
+// withVolumeUID gives a volume grant copy the Volume UID label the broker
+// copies from its central grant: vu-<volume>.
+func withVolumeUID(va *runtimev1alpha1.VolumeAttachment) {
+	va.Labels[storagev1alpha1.LabelVolumeUID] = "vu-" + va.Spec.Volume
+}
+
+func TestStageRequest(t *testing.T) {
+	va := volumeGrant("root", connected, withVolumeUID)
+	req, err := StageRequest(boundInstance(), va)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.GetAttachmentId() != "cv-web-root" || req.GetVolumeId() != "vu-root" || req.GetEpoch() != 1 ||
+		req.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_ACTIVE || req.GetReadOnly() || req.GetEncryption() != nil {
+		t.Fatalf("StageRequest = %v, want cv-web-root, vu-root, epoch 1, ACTIVE, read-write, no encryption", req)
+	}
+	if conn := req.GetConnection(); conn.GetDriver() != "fake" || conn.GetHandle() != "web-root" {
+		t.Fatalf("connection %v, want the one the copy's context encodes", conn)
+	}
+
+	target, err := StageRequest(boundInstance(aTarget), va)
+	if err != nil || target.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET || target.GetEpoch() != 1 {
+		t.Fatalf("a target's StageRequest = %v, %v; want MIGRATION_TARGET at the volume's epoch 1", target, err)
+	}
+
+	for name, bad := range map[string]*runtimev1alpha1.VolumeAttachment{
+		"no volume UID":  volumeGrant("root", connected),
+		"no central UID": volumeGrant("root", connected, withVolumeUID, func(va *runtimev1alpha1.VolumeAttachment) { delete(va.Labels, runtimev1alpha1.LabelCentralUID) }),
+		"no epoch":       volumeGrant("root", connected, withVolumeUID, func(va *runtimev1alpha1.VolumeAttachment) { va.Spec.Epoch = 0 }),
+		"no connection":  volumeGrant("root", withVolumeUID),
+	} {
+		if _, err := StageRequest(boundInstance(), bad); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: got %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+func TestUnstageAndPromoteVolumeRequests(t *testing.T) {
+	va := volumeGrant("data", connected, withVolumeUID, func(va *runtimev1alpha1.VolumeAttachment) { va.Spec.Epoch = 3 })
+	unstage, err := UnstageRequest(va)
+	if err != nil || unstage.GetAttachmentId() != "cv-web-data" || unstage.GetVolumeId() != "vu-data" || unstage.GetEpoch() != 3 {
+		t.Fatalf("UnstageRequest = %v, %v; want cv-web-data, vu-data, epoch 3", unstage, err)
+	}
+	promote, err := PromoteVolumeRequest(va)
+	if err != nil || promote.GetAttachmentId() != "cv-web-data" || promote.GetVolumeId() != "vu-data" || promote.GetEpoch() != 3 {
+		t.Fatalf("PromoteVolumeRequest = %v, %v; want cv-web-data, vu-data, epoch 3", promote, err)
+	}
+	// A copy's context is not needed to release it.
+	if _, err := UnstageRequest(volumeGrant("data", withVolumeUID)); err != nil {
+		t.Fatalf("UnstageRequest of a copy without a context: %v", err)
+	}
+	if _, err := UnstageRequest(volumeGrant("data")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("UnstageRequest without a volume UID: %v, want ErrInvalid", err)
+	}
+	if _, err := PromoteVolumeRequest(volumeGrant("data")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("PromoteVolumeRequest without a volume UID: %v, want ErrInvalid", err)
+	}
+}
+
+func TestStagedVolumes(t *testing.T) {
+	root := &machinev1alpha1.Volume{Name: "root", BootOrder: BootOrder, Device: &corev1alpha1.VolumeDevice{
+		Kind: &corev1alpha1.VolumeDevice_Connection{Connection: &corev1alpha1.VolumeConnection{Driver: "ceph-rbd", Handle: "pool/v/disk"}},
+	}}
+	scratch := &machinev1alpha1.Volume{Name: "scratch", Device: &corev1alpha1.VolumeDevice{
+		Kind: &corev1alpha1.VolumeDevice_EmptyDisk{EmptyDisk: &corev1alpha1.EmptyDisk{SizeBytes: 1 << 30}},
+	}}
+	socket := &corev1alpha1.VolumeDevice{Kind: &corev1alpha1.VolumeDevice_VhostUserBlkSocket{VhostUserBlkSocket: "/run/qsd/att/vhost.sock"}}
+
+	got := StagedVolumes([]*machinev1alpha1.Volume{root, scratch}, map[string]*corev1alpha1.VolumeDevice{"root": socket})
+	if len(got) != 2 || got[0].GetName() != "root" || got[0].GetBootOrder() != BootOrder ||
+		got[0].GetDevice().GetVhostUserBlkSocket() != "/run/qsd/att/vhost.sock" {
+		t.Fatalf("StagedVolumes = %v, want root on the staged socket, still the boot volume", got)
+	}
+	if !proto.Equal(got[1], scratch) {
+		t.Fatalf("an emptyDisk changed: %v", got[1])
+	}
+	if root.GetDevice().GetConnection() == nil {
+		t.Fatal("StagedVolumes changed its input")
+	}
+	if unstaged := StagedVolumes([]*machinev1alpha1.Volume{root}, nil); !proto.Equal(unstaged[0], root) {
+		t.Fatalf("without stagings the volumes changed: %v", unstaged)
+	}
+}
+
+func TestMigratedAway(t *testing.T) {
+	machine := func(phase machinev1alpha1.MigrationPhase) *machinev1alpha1.Machine {
+		return &machinev1alpha1.Machine{Migration: &machinev1alpha1.MigrationStatus{Phase: phase, TargetEndpoint: testEndpoint}}
+	}
+	report := func(phase runtimev1alpha1.InstanceMigrationPhase) func(*runtimev1alpha1.MachineInstance) {
+		return reporting(runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: testEndpoint, Phase: phase})
+	}
+	for _, tc := range []struct {
+		name    string
+		inst    *runtimev1alpha1.MachineInstance
+		machine *machinev1alpha1.Machine
+		want    bool
+	}{
+		{"no migration", boundInstance(), nil, false},
+		{"a migration that runs", boundInstance(migratingTo(testEndpoint)), machine(machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING), false},
+		{"the machine reports it succeeded", boundInstance(migratingTo(testEndpoint)), machine(machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED), true},
+		{"the report says it succeeded, the machine is gone", boundInstance(report(runtimev1alpha1.InstanceMigrationSucceeded)), nil, true},
+		{"a migration that failed", boundInstance(report(runtimev1alpha1.InstanceMigrationFailed)), machine(machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED), false},
+	} {
+		if got := MigratedAway(tc.inst, tc.machine); got != tc.want {
+			t.Errorf("MigratedAway, %s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

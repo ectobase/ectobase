@@ -144,7 +144,7 @@ func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 //   - False/BindingConflict while a grant's provider reports that the
 //     backend refused its binding
 //
-// The interfaces are named, in the order given. The poollet asks for the
+// The interfaces are named, in the order given. The computelet asks for the
 // Machine's recovery when its host rebinds an interface
 // (RecoveryRequested=NetworkRebind); this shows a conflict whatever caused
 // it.

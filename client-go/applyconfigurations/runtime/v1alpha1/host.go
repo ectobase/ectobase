@@ -14,7 +14,7 @@ import (
 // HostApplyConfiguration represents a declarative configuration of the Host type for use
 // with apply.
 //
-// Host is one host of a pool, registered by its poollet. Its
+// Host is one host of a pool, registered by its computelet. Its
 // runtime.ectobase.dev/pool label names the pool; its other labels are topology.
 type HostApplyConfiguration struct {
 	v1.TypeMetaApplyConfiguration    `json:""`

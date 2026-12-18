@@ -13,7 +13,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 var testDigest = "sha256:" + strings.Repeat("a", 64)
@@ -49,7 +49,7 @@ func TestCreateVolumeRequestCarriesTheSource(t *testing.T) {
 
 	for _, bad := range []*storagev1alpha1.VolumeSource{imageSource("registry.example.com/disks/ubuntu"), {}} {
 		vol.Spec.Source = bad
-		if _, err := CreateVolumeRequest(vol, class); !errors.Is(err, poollet.ErrInvalid) {
+		if _, err := CreateVolumeRequest(vol, class); !errors.Is(err, computelet.ErrInvalid) {
 			t.Fatalf("source %+v: got %v, want ErrInvalid", bad, err)
 		}
 	}

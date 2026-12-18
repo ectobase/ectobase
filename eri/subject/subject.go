@@ -24,7 +24,7 @@
 // so a reordered acquire on a subject with no earlier history still succeeds.
 // This residual gap is accepted: the resurrected holder is an orphan that any
 // newer epoch supersedes, and the caller must reconcile it away (e.g. a
-// poollet diffing the host's observed state against its grants).
+// computelet diffing the host's observed state against its grants).
 package subject
 
 import (

@@ -209,7 +209,7 @@ func requestRecoveryOn(name, host string, addrs ...string) {
 // requestRecoveryFor puts RecoveryRequested=True with reason on the central
 // instance name, bound to host with the addresses addrs, as the broker
 // reflects its pool's request: the hostwatch's for a lost host (HostLost),
-// the poollet's for a machine that terminated (Terminated).
+// the computelet's for a machine that terminated (Terminated).
 func requestRecoveryFor(name, host, reason string, addrs ...string) {
 	msg := "host " + host + " is lost"
 	if reason == runtimev1alpha1.ReasonTerminated {

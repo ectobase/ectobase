@@ -21,7 +21,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hostwatch"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -47,36 +47,36 @@ var _ = Describe("hostwatch", func() {
 		return h.Name
 	}
 
-	// renew writes host's Lease in namespace as its poollet would: renewed
+	// renew writes host's Lease in namespace as its computelet would: renewed
 	// ago before now, for seconds.
 	renewIn := func(namespace, host string, ago time.Duration, seconds int32) {
 		lease := coordinationv1ac.Lease(host, namespace).WithSpec(coordinationv1ac.LeaseSpec().
 			WithHolderIdentity(host).
 			WithLeaseDurationSeconds(seconds).
 			WithRenewTime(metav1.NewMicroTime(time.Now().Add(-ago))))
-		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 	}
 	renew := func(host string, ago time.Duration, seconds int32) {
 		renewIn(runtimev1alpha1.DefaultHostLeaseNamespace, host, ago, seconds)
 	}
 
-	// hold puts the poollet's finalizer on obj, by apply under the poollet's
-	// field manager, as the poollet does.
+	// hold puts the computelet's finalizer on obj, by apply under the computelet's
+	// field manager, as the computelet does.
 	hold := func(obj client.Object) {
 		var apply runtime.ApplyConfiguration
 		switch o := obj.(type) {
 		case *runtimev1alpha1.MachineInstance:
-			apply = runtimeac.MachineInstance(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerPoollet)
+			apply = runtimeac.MachineInstance(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
 		case *runtimev1alpha1.NetworkAttachment:
-			apply = runtimeac.NetworkAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerPoollet)
+			apply = runtimeac.NetworkAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
 		case *runtimev1alpha1.VolumeAttachment:
-			apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerPoollet)
+			apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
 		}
-		Expect(pool.Apply(ctx, apply, client.FieldOwner(poollet.FieldManager), client.ForceOwnership)).To(Succeed())
+		Expect(pool.Apply(ctx, apply, client.FieldOwner(computelet.FieldManager), client.ForceOwnership)).To(Succeed())
 	}
 
 	// newCopy creates an instance copy named name bound to host, held by the
-	// poollet's finalizer.
+	// computelet's finalizer.
 	newCopy := func(name, host string) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelHost: host}},
@@ -94,7 +94,7 @@ var _ = Describe("hostwatch", func() {
 	}
 
 	// newGrantCopies creates inst's network and volume grant copies, held by
-	// the poollet's finalizer.
+	// the computelet's finalizer.
 	newGrantCopies := func(inst *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.NetworkAttachment, *runtimev1alpha1.VolumeAttachment) {
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth0"},
@@ -205,7 +205,7 @@ var _ = Describe("hostwatch", func() {
 		}).WithTimeout(2 * grace).Should(Succeed())
 	})
 
-	It("releases the poollet's hold on every copy bound to a deleted Host", func() {
+	It("releases the computelet's hold on every copy bound to a deleted Host", func() {
 		h := newHost("e")
 		renew(h, 0, 40)
 		inst := newCopy("web.e1", h)
@@ -260,7 +260,7 @@ var _ = Describe("hostwatch", func() {
 		Eventually(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).WithTimeout(4 * time.Second).Should(Succeed())
 	})
 
-	It("keeps a host live whose poollet's clock lags far behind, as long as it renews", func() {
+	It("keeps a host live whose computelet's clock lags far behind, as long as it renews", func() {
 		h := newHost("h")
 		newCopy("web.e1", h)
 		// Renewed every 200ms for a second each, by a clock three hours
@@ -302,7 +302,7 @@ var _ = Describe("hostwatch", func() {
 		return live.GetFinalizers()
 	}
 
-	It("releases only the deleted Host's copies, and of them only the poollet's hold", func() {
+	It("releases only the deleted Host's copies, and of them only the computelet's hold", func() {
 		gone, kept := newHost("i"), newHost("j")
 		renew(gone, 0, 40)
 		renew(kept, 0, 40)
@@ -311,7 +311,7 @@ var _ = Describe("hostwatch", func() {
 		other := newCopy("db.e1", kept)
 		otherNA, otherVA := newGrantCopies(other)
 
-		By("putting another party's finalizer, a label and the poollet's Ready condition on the gone Host's copies")
+		By("putting another party's finalizer, a label and the computelet's Ready condition on the gone Host's copies")
 		const otherHold = "test.ectobase.dev/hold"
 		for _, obj := range []client.Object{inst, na, va} {
 			var apply runtime.ApplyConfiguration
@@ -337,18 +337,18 @@ var _ = Describe("hostwatch", func() {
 		ready := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
 			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionTrue).
 				WithReason("Running").WithMessage("running").WithLastTransitionTime(metav1.Now())))
-		Expect(pool.Status().Apply(ctx, ready, client.FieldOwner(poollet.FieldManager), client.ForceOwnership)).To(Succeed())
+		Expect(pool.Status().Apply(ctx, ready, client.FieldOwner(computelet.FieldManager), client.ForceOwnership)).To(Succeed())
 
 		By("deleting the Host")
 		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: gone}})).To(Succeed())
 		for _, obj := range []client.Object{inst, na, va} {
-			Eventually(finalizersOf).WithArguments(obj).Should(ConsistOf(otherHold), "%s: only the poollet's hold is released", obj.GetName())
+			Eventually(finalizersOf).WithArguments(obj).Should(ConsistOf(otherHold), "%s: only the computelet's hold is released", obj.GetName())
 		}
 		got := &runtimev1alpha1.MachineInstance{}
 		Expect(pool.Get(ctx, key(inst.Name), got)).To(Succeed())
 		Expect(got.Labels).To(HaveKeyWithValue("test", "kept"))
 		Expect(got.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, gone))
-		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue(), "the poollet's status stays")
+		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue(), "the computelet's status stays")
 		for _, obj := range []client.Object{na, va} {
 			live := obj.DeepCopyObject().(client.Object)
 			Expect(pool.Get(ctx, client.ObjectKeyFromObject(obj), live)).To(Succeed())
@@ -358,7 +358,7 @@ var _ = Describe("hostwatch", func() {
 		By("leaving the copies of the instance on the other host, its grants included, alone")
 		Consistently(func(g Gomega) {
 			for _, obj := range []client.Object{other, otherNA, otherVA} {
-				g.Expect(finalizersOf(g, obj)).To(ConsistOf(runtimev1alpha1.FinalizerPoollet), obj.GetName())
+				g.Expect(finalizersOf(g, obj)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet), obj.GetName())
 			}
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
@@ -377,7 +377,7 @@ var _ = Describe("hostwatch", func() {
 				Expect(client.IgnoreNotFound(pool.Patch(ctx, live, patch))).To(Succeed())
 			}
 		})
-		Expect(finalizersOf(Default, inst)).To(ConsistOf(runtimev1alpha1.FinalizerPoollet, metav1.FinalizerDeleteDependents))
+		Expect(finalizersOf(Default, inst)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet, metav1.FinalizerDeleteDependents))
 
 		By("deleting the Host")
 		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
@@ -415,7 +415,7 @@ var _ = Describe("hostwatch", func() {
 	It("does not ask for the recovery of a copy being deleted", func() {
 		h := newHost("l")
 		terminating := newCopy("old.e1", h)
-		Expect(pool.Delete(ctx, terminating)).To(Succeed()) // held by the poollet's finalizer
+		Expect(pool.Delete(ctx, terminating)).To(Succeed()) // held by the computelet's finalizer
 		live := newCopy("web.e1", h)
 		renew(h, 0, 1)
 		Eventually(func(g Gomega) {
@@ -435,7 +435,7 @@ var _ = Describe("hostwatch", func() {
 		renew(h, 10*time.Second, 5)
 		inst := newCopy("web.e1", h)
 		terminating := newCopy("old.e1", h)
-		Expect(pool.Delete(ctx, terminating)).To(Succeed()) // held by the poollet's finalizer
+		Expect(pool.Delete(ctx, terminating)).To(Succeed()) // held by the computelet's finalizer
 		Expect(isLost(Default, h)).To(BeFalse())
 
 		By("deleting the Host before it is Lost")
@@ -468,7 +468,7 @@ var _ = Describe("hostwatch", func() {
 		Expect(err).NotTo(HaveOccurred())
 		c, _ := recoveryOf(Default, inst.Name)
 		Expect(c).To(BeNil(), "a Host on the server is not gone, whatever the cache shows")
-		Expect(finalizersOf(Default, inst)).To(ConsistOf(runtimev1alpha1.FinalizerPoollet))
+		Expect(finalizersOf(Default, inst)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet))
 
 		By("deleting the Host on the server")
 		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
@@ -487,7 +487,7 @@ var _ = Describe("hostwatch", func() {
 		inst := newCopy("web.e1", h)
 		na, va := newGrantCopies(inst)
 		// A hostwatch whose cache shows the Host gone, and its copies
-		// without the poollet's hold, which the poollet has put on since.
+		// without the computelet's hold, which the computelet has put on since.
 		r := &hostwatch.Reconciler{
 			Client:         staleCache{Client: pool, goneHost: h},
 			APIReader:      pool,
@@ -498,7 +498,7 @@ var _ = Describe("hostwatch", func() {
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 		Expect(err).NotTo(HaveOccurred())
 		for _, obj := range []client.Object{inst, na, va} {
-			Expect(finalizersOf(Default, obj)).To(ConsistOf(runtimev1alpha1.FinalizerPoollet), "%s: held while its Host is there", obj.GetName())
+			Expect(finalizersOf(Default, obj)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet), "%s: held while its Host is there", obj.GetName())
 		}
 
 		By("deleting the Host on the server")
@@ -506,7 +506,7 @@ var _ = Describe("hostwatch", func() {
 		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 		Expect(err).NotTo(HaveOccurred())
 		for _, obj := range []client.Object{inst, na, va} {
-			Expect(finalizersOf(Default, obj)).To(BeEmpty(), "%s: the poollet's hold is released", obj.GetName())
+			Expect(finalizersOf(Default, obj)).To(BeEmpty(), "%s: the computelet's hold is released", obj.GetName())
 		}
 	})
 })

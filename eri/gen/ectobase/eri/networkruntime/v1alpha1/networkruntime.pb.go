@@ -33,7 +33,7 @@ type CommitRequest struct {
 	Mode         v1alpha1.GrantMode       `protobuf:"varint,4,opt,name=mode,proto3,enum=ectobase.eri.core.v1alpha1.GrantMode" json:"mode,omitempty"`
 	Context      []byte                   `protobuf:"bytes,5,opt,name=context,proto3" json:"context,omitempty"`
 	// node is the host the attachment is plumbed on, e.g. its VTEP identity.
-	// Commit follows the host-side NetworkPlugin.Attach, and the poollet reports
+	// Commit follows the host-side NetworkPlugin.Attach, and the computelet reports
 	// the device's host here.
 	Node string `protobuf:"bytes,6,opt,name=node,proto3" json:"node,omitempty"`
 	// mac is the MAC address NetworkPlugin.Attach reported for the device.

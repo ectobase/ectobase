@@ -91,8 +91,8 @@ func Trigger(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, 
 }
 
 // RequestedReason is the Fence reason inst's RecoveryRequested asks for:
-// Terminated when its poollet saw its machine terminate on a host that is
-// alive (ReasonTerminated); NetworkRebind when its poollet saw a host report
+// Terminated when its computelet saw its machine terminate on a host that is
+// alive (ReasonTerminated); NetworkRebind when its computelet saw a host report
 // another node or mac for an interface it had bound at the epoch
 // (ReasonNetworkRebind), handled as Terminated: a live host, fenced per
 // policy without its addresses; HostLost for the hostwatch's lost host and for

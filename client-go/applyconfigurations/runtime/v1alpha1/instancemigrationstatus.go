@@ -12,7 +12,7 @@ import (
 // InstanceMigrationStatusApplyConfiguration represents a declarative configuration of the InstanceMigrationStatus type for use
 // with apply.
 //
-// InstanceMigrationStatus is a migration as an instance's poollet reports it.
+// InstanceMigrationStatus is a migration as an instance's computelet reports it.
 type InstanceMigrationStatusApplyConfiguration struct {
 	// Endpoint is, on a target, the endpoint PrepareMigration returned.
 	Endpoint *string `json:"endpoint,omitempty"`

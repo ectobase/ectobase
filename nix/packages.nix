@@ -6,13 +6,13 @@ let
     "ectobase-apiserver"
     "ectobase-controller-manager"
     "ectobase-broker"
-    "ectobase-poollet"
+    "ectobase-computelet"
     "ectobase-volumeprovider"
     "ectobase-networkprovider"
   ];
-  # Components that run as root: the poollet dials the providers' sockets,
+  # Components that run as root: the computelet dials the providers' sockets,
   # which are root's (mode 0600).
-  root = [ "ectobase-poollet" ];
+  root = [ "ectobase-computelet" ];
   ectobase = pkgs.buildGoModule {
     pname = "ectobase";
     version = rev;

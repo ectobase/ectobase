@@ -13,7 +13,7 @@ import (
 
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
-	"github.com/ectobase/ectobase/pkg/poollet"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // CapabilityVolumeDrivers is the Identity capability listing, comma
@@ -61,7 +61,7 @@ type EndpointInfo struct {
 // contract version, the VolumeRuntime service, and a non-empty list of
 // volume drivers. It returns what the endpoint advertises.
 func CheckEndpoint(ctx context.Context, conn grpc.ClientConnInterface) (EndpointInfo, error) {
-	caps, err := poollet.CheckEndpoint(ctx, conn, volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName)
+	caps, err := computelet.CheckEndpoint(ctx, conn, volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName)
 	if err != nil {
 		return EndpointInfo{}, err
 	}

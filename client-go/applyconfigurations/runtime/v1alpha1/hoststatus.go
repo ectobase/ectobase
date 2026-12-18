@@ -13,16 +13,16 @@ import (
 // HostStatusApplyConfiguration represents a declarative configuration of the HostStatus type for use
 // with apply.
 //
-// HostStatus is reported by the host's poollet (Ready, addresses) and the hostwatch (Lost, Drained).
+// HostStatus is reported by the host's computelet (Ready, addresses) and the hostwatch (Lost, Drained).
 type HostStatusApplyConfiguration struct {
 	// Addresses are the host's storage-network (underlay) addresses, each a
-	// plain IP, never a CIDR, written by its poollet on every heartbeat: its
+	// plain IP, never a CIDR, written by its computelet on every heartbeat: its
 	// configured storage addresses, or else its global unicast addresses.
 	// A lost host is fenced at them (Fence spec.hostAddresses), so a client
 	// of the shared backends on it that comes back is cut off as a whole.
 	Addresses []string `json:"addresses,omitempty"`
 	// NetworkPlugins are the network plugins the host has, written by its
-	// poollet: one per socket that passed its check, but none whose name
+	// computelet: one per socket that passed its check, but none whose name
 	// two sockets report.
 	NetworkPlugins []NetworkPluginApplyConfiguration `json:"networkPlugins,omitempty"`
 	// LostAt is when the hostwatch last declared the host Lost, by its clock.

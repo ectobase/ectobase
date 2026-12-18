@@ -1,0 +1,160 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package computelet
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+)
+
+// ReadyFor is an instance's Ready condition for a machine observed in state:
+// True once the state matches the desired power (Running for On, Stopped for Off).
+func ReadyFor(power runtimev1alpha1.Power, state runtimev1alpha1.InstanceState) metav1.Condition {
+	want := runtimev1alpha1.InstanceStateRunning
+	if power == runtimev1alpha1.PowerOff {
+		want = runtimev1alpha1.InstanceStateStopped
+	}
+	if state == want {
+		return metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue,
+			Reason: runtimev1alpha1.ReasonReady, Message: fmt.Sprintf("machine is %s", state)}
+	}
+	return metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse,
+		Reason: runtimev1alpha1.ReasonPending, Message: fmt.Sprintf("machine is %s, want %s", state, want)}
+}
+
+// HostReady is a Host's Ready condition after an endpoint check that returned err.
+func HostReady(err error) metav1.Condition {
+	if err != nil {
+		return metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse,
+			Reason: runtimev1alpha1.ReasonEndpointsUnavailable, Message: err.Error()}
+	}
+	return metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue,
+		Reason: runtimev1alpha1.ReasonReady, Message: "every ERI endpoint passed its probe and contract check"}
+}
+
+// InstanceStatus returns the status the computelet owns on inst: its host, its
+// state, and its Ready condition, all in one apply. Every owned field is set
+// explicitly, empty ones included, so each apply states the whole status the
+// computelet owns.
+//
+// Ready is stamped with inst's generation. It keeps its lastTransitionTime
+// unless its status flips, in which case it becomes now. InstanceStatus
+// returns nil when inst already shows exactly that.
+func InstanceStatus(inst *runtimev1alpha1.MachineInstance, host string, state runtimev1alpha1.InstanceState, ready metav1.Condition, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
+	ready.Type = runtimev1alpha1.ConditionReady
+	ready.ObservedGeneration = inst.Generation
+	ready.LastTransitionTime = now
+	if prev := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady); prev != nil && prev.Status == ready.Status {
+		ready.LastTransitionTime = prev.LastTransitionTime
+		if prev.Reason == ready.Reason && prev.Message == ready.Message && prev.ObservedGeneration == ready.ObservedGeneration &&
+			inst.Status.Host == host && inst.Status.State == state {
+			return nil
+		}
+	}
+	status := runtimeac.MachineInstanceStatus().
+		WithHost(host).
+		WithState(state).
+		WithConditions(metav1ac.Condition().
+			WithType(ready.Type).
+			WithStatus(ready.Status).
+			WithReason(ready.Reason).
+			WithMessage(ready.Message).
+			WithObservedGeneration(ready.ObservedGeneration).
+			WithLastTransitionTime(ready.LastTransitionTime))
+	return runtimeac.MachineInstance(inst.Name, inst.Namespace).
+		WithUID(inst.UID).
+		WithStatus(status)
+}
+
+// Held reports whether an earlier outcome stops the computelet from calling ERI
+// for inst: it was superseded, or found invalid at its current generation.
+func Held(inst *runtimev1alpha1.MachineInstance) bool {
+	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
+	if c == nil || c.Status != metav1.ConditionFalse {
+		return false
+	}
+	switch c.Reason {
+	case runtimev1alpha1.ReasonSuperseded:
+		return true
+	case runtimev1alpha1.ReasonInvalid:
+		return c.ObservedGeneration == inst.Generation
+	default:
+		return false
+	}
+}
+
+// Rejected reports whether inst's computelet rejected it, its host unable to
+// fit its machine: Ready=False/NoFit as reported by the host it is bound to
+// (status.host is spec.hostRef's). The computelet then only finishes releasing
+// what it acquired for it, and its host scheduler binds it to another host.
+// It holds at whatever generation: the copy's spec may change (a power
+// toggle, the broker's re-apply) before the binding is taken back, and the
+// rejecting host tombstoned the holders it released, so it must never acquire
+// there again. Bound anew, the copy's status.host names the host that
+// rejected it until its new host reports, so it is not Rejected there.
+func Rejected(inst *runtimev1alpha1.MachineInstance) bool {
+	if inst.Spec.HostRef == nil || inst.Status.Host == "" || inst.Status.Host != inst.Spec.HostRef.Name {
+		return false
+	}
+	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonNoFit
+}
+
+// PluginsFieldManager is the field manager under which the computelet writes
+// an instance's NetworkPluginsReady condition. A manager of its own keeps
+// InstanceStatus's apply, which leaves it out, from removing it, and lets
+// the condition go by an apply of nothing.
+const PluginsFieldManager = "ectobase-computelet-plugins"
+
+// PluginsStatus returns the status PluginsFieldManager owns on inst, whole:
+// NetworkPluginsReady=False/PluginUnavailable while problems name an
+// interface the host holds through a network plugin it no longer serves
+// (problems joined as its message), and no condition otherwise. The
+// condition never flips Ready: a running machine keeps its interfaces (spec
+// §4.1). It keeps its lastTransitionTime while inst shows it False, and
+// PluginsStatus returns nil when inst already shows exactly that. The
+// message does not depend on the order of problems (see pluginsMessage), so
+// a pass that finds the same problems in another order applies nothing, and
+// its own apply does not enqueue the instance again at once.
+func PluginsStatus(inst *runtimev1alpha1.MachineInstance, problems []string, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
+	prev := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionNetworkPluginsReady)
+	status := runtimeac.MachineInstanceStatus()
+	if len(problems) == 0 {
+		if prev == nil {
+			return nil
+		}
+	} else {
+		c := metav1.Condition{Type: runtimev1alpha1.ConditionNetworkPluginsReady, Status: metav1.ConditionFalse,
+			Reason: runtimev1alpha1.ReasonPluginUnavailable, Message: pluginsMessage(problems),
+			ObservedGeneration: inst.Generation, LastTransitionTime: now}
+		if prev != nil && prev.Status == c.Status {
+			c.LastTransitionTime = prev.LastTransitionTime
+			if prev.Reason == c.Reason && prev.Message == c.Message && prev.ObservedGeneration == c.ObservedGeneration {
+				return nil
+			}
+		}
+		status.WithConditions(metav1ac.Condition().
+			WithType(c.Type).
+			WithStatus(c.Status).
+			WithReason(c.Reason).
+			WithMessage(c.Message).
+			WithObservedGeneration(c.ObservedGeneration).
+			WithLastTransitionTime(c.LastTransitionTime))
+	}
+	return runtimeac.MachineInstance(inst.Name, inst.Namespace).WithUID(inst.UID).WithStatus(status)
+}
+
+// pluginsMessage is NetworkPluginsReady's message for problems: each once,
+// sorted, joined by "; ".
+func pluginsMessage(problems []string) string {
+	return strings.Join(slices.Compact(slices.Sorted(slices.Values(problems))), "; ")
+}

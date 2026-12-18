@@ -61,7 +61,7 @@ var _ = Describe("migration reflection", func() {
 		By("reporting a source's migration and the hostwatch's drain request on the copy")
 		report := runtimeac.MachineInstance(copied.Name, ns.Name).WithUID(copied.UID).WithStatus(runtimeac.MachineInstanceStatus().
 			WithMigration(runtimeac.InstanceMigrationStatus().WithTargetEndpoint("fake://t").WithPhase(runtimev1alpha1.InstanceMigrationRunning)))
-		Expect(pool.Status().Apply(ctx, report, client.FieldOwner("test-poollet-migration"), client.ForceOwnership)).To(Succeed())
+		Expect(pool.Status().Apply(ctx, report, client.FieldOwner("test-computelet-migration"), client.ForceOwnership)).To(Succeed())
 		asked := runtimeac.MachineInstance(copied.Name, ns.Name).WithUID(copied.UID).WithStatus(runtimeac.MachineInstanceStatus().
 			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionMigrationRequested).WithStatus(metav1.ConditionTrue).
 				WithReason(runtimev1alpha1.ReasonDrain).WithMessage("draining").WithObservedGeneration(copied.Generation).WithLastTransitionTime(metav1.Now())))
@@ -146,9 +146,9 @@ var _ = Describe("host facts reflection", func() {
 			g.Expect(inst.Status.HostCapabilities).To(ConsistOf(runtimev1alpha1.HostCapabilityLiveMigration))
 		}).Should(Succeed())
 
-		By("reporting the Host's storage addresses, as its poollet does")
+		By("reporting the Host's storage addresses, as its computelet does")
 		addresses := runtimeac.Host(host.Name).WithStatus(runtimeac.HostStatus().WithAddresses("10.0.0.1", "fd00:10::1"))
-		Expect(pool.Status().Apply(ctx, addresses, client.FieldOwner("test-poollet"), client.ForceOwnership)).To(Succeed())
+		Expect(pool.Status().Apply(ctx, addresses, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(central.Get(ctx, key, inst)).To(Succeed())

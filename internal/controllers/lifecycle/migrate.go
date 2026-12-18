@@ -436,7 +436,7 @@ func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machi
 //  1. after the hand-off, while the source's outcome for the endpoint it was
 //     handed is not known, the target is kept (see awaitOutcome): the
 //     transfer may have succeeded, and the attempt then rolls forward
-//  2. it takes the target endpoint back from the source, so its poollet
+//  2. it takes the target endpoint back from the source, so its computelet
 //     cancels a migration in flight
 //  3. a recovery trigger of the source epoch ends the attempt at once: the
 //     recovery is not held back by the target's release, and its advance
@@ -485,7 +485,7 @@ func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Mach
 // answer for the endpoint it was handed (status.migration.handedOff) is not
 // known: the target is kept meanwhile (instance.KeptTarget). It withdraws the
 // endpoint, still naming it (spec.migration.withdrawn), so the source's
-// poollet cancels a migration to it that runs and answers for it, and it
+// computelet cancels a migration to it that runs and answers for it, and it
 // records a target it sees Lost while the target can still be read. Then, by
 // HandOffOutcome:
 //   - Succeeded: the attempt rolls forward, whatever its cause. A source that
@@ -605,7 +605,7 @@ func (r *Reconciler) fenceBeforeEnd(ctx context.Context, m *computev1alpha1.Mach
 // cut the Active source too (a Fence covers every epoch up to its own): the
 // target never received the Machine and was never promoted, the source is
 // Active, and the tombstone keeps the target's holder from ever coming back.
-// The copies on the Lost host keep their poollet's finalizer until the Host
+// The copies on the Lost host keep their computelet's finalizer until the Host
 // is deleted; the rollback does not wait for them.
 func (r *Reconciler) releaseLostTarget(ctx context.Context, m *computev1alpha1.Machine, epoch int64) error {
 	ofEpoch := client.MatchingLabels{

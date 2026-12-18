@@ -2153,7 +2153,7 @@ func schema_ectobase_api_runtime_v1alpha1_Host(ref common.ReferenceCallback) com
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Host is one host of a pool, registered by its poollet. Its runtime.ectobase.dev/pool label names the pool; its other labels are topology.",
+				Description: "Host is one host of a pool, registered by its computelet. Its runtime.ectobase.dev/pool label names the pool; its other labels are topology.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -2253,7 +2253,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostSpec(ref common.ReferenceCallback)
 				Properties: map[string]spec.Schema{
 					"resources": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Resources are the cpu and memory the host offers, configured on its poollet.",
+							Description: "Resources are the cpu and memory the host offers, configured on its computelet.",
 							Type:        []string{"object"},
 							AdditionalProperties: &spec.SchemaOrBool{
 								Allows: true,
@@ -2285,7 +2285,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "HostStatus is reported by the host's poollet (Ready, addresses) and the hostwatch (Lost, Drained).",
+				Description: "HostStatus is reported by the host's computelet (Ready, addresses) and the hostwatch (Lost, Drained).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"addresses": {
@@ -2295,7 +2295,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Addresses are the host's storage-network (underlay) addresses, each a plain IP, never a CIDR, written by its poollet on every heartbeat: its configured storage addresses, or else its global unicast addresses. A lost host is fenced at them (Fence spec.hostAddresses), so a client of the shared backends on it that comes back is cut off as a whole.",
+							Description: "Addresses are the host's storage-network (underlay) addresses, each a plain IP, never a CIDR, written by its computelet on every heartbeat: its configured storage addresses, or else its global unicast addresses. A lost host is fenced at them (Fence spec.hostAddresses), so a client of the shared backends on it that comes back is cut off as a whole.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2317,7 +2317,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "NetworkPlugins are the network plugins the host has, written by its poollet: one per socket that passed its check, but none whose name two sockets report.",
+							Description: "NetworkPlugins are the network plugins the host has, written by its computelet: one per socket that passed its check, but none whose name two sockets report.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2501,7 +2501,7 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceMigrationStatus(ref common.Ref
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "InstanceMigrationStatus is a migration as an instance's poollet reports it.",
+				Description: "InstanceMigrationStatus is a migration as an instance's computelet reports it.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"endpoint": {
@@ -2848,21 +2848,21 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 				Properties: map[string]spec.Schema{
 					"host": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Host is the host the instance runs on, written by its poollet.",
+							Description: "Host is the host the instance runs on, written by its computelet.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"state": {
 						SchemaProps: spec.SchemaProps{
-							Description: "State is the observed machine state, written by its poollet.",
+							Description: "State is the observed machine state, written by its computelet.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"migration": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Migration is the migration its poollet reports: on a target, its endpoint; on a source, the phase of its migration to targetEndpoint.",
+							Description: "Migration is the migration its computelet reports: on a target, its endpoint; on a source, the phase of its migration to targetEndpoint.",
 							Ref:         ref(runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName()),
 						},
 					},
@@ -3192,7 +3192,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "NetworkAttachmentStatus is written by the grant's network provider: its phase, topology and context, whether it can be held from two hosts at once, the epochs it committed and promoted the grant at, and Ready. Its binding is written by the poollet on the pool copy, and by the broker on the central grant.",
+				Description: "NetworkAttachmentStatus is written by the grant's network provider: its phase, topology and context, whether it can be held from two hosts at once, the epochs it committed and promoted the grant at, and Ready. Its binding is written by the computelet on the pool copy, and by the broker on the central grant.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"phase": {
@@ -3287,7 +3287,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkBinding(ref common.ReferenceCal
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "NetworkBinding is where a host plumbed a network grant: the poollet writes it on the pool copy once its machine is created, and the broker reflects it onto the central grant. The network provider commits the grant with it (the ERI NetworkRuntime.Commit's node and mac).",
+				Description: "NetworkBinding is where a host plumbed a network grant: the computelet writes it on the pool copy once its machine is created, and the broker reflects it onto the central grant. The network provider commits the grant with it (the ERI NetworkRuntime.Commit's node and mac).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"node": {
@@ -3325,7 +3325,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkPlugin(ref common.ReferenceCall
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "NetworkPlugin is a network plugin a host has, as its poollet found it on one of its --network-plugin-endpoint sockets.",
+				Description: "NetworkPlugin is a network plugin a host has, as its computelet found it on one of its --network-plugin-endpoint sockets.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"name": {

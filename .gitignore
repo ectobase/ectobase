@@ -5,7 +5,7 @@ result
 /ectobase-controller-manager
 apiserver.local.config/
 /ectobase-broker
-/ectobase-poollet
+/ectobase-computelet
 /ectobase-volumeprovider
 /ectobase-networkprovider
 # make dev-workspace writes ../go.work (outside the repository); never one here.
