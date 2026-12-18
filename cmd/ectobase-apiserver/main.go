@@ -40,6 +40,7 @@ import (
 	"github.com/ectobase/ectobase/client-go/informers/externalversions"
 	"github.com/ectobase/ectobase/client-go/openapi"
 	"github.com/ectobase/ectobase/internal/admission/centralinstance"
+	"github.com/ectobase/ectobase/internal/admission/grantassignment"
 	"github.com/ectobase/ectobase/internal/admission/networkclass"
 	"github.com/ectobase/ectobase/internal/cellserver"
 )
@@ -98,7 +99,10 @@ func main() {
 			// A central instance is never bound to a host: placement on a host
 			// is a cell's (cell-apiserver spec §4.4).
 			WithAdmissionPlugin(centralinstance.PluginName, centralinstance.Register).
-			WithExtraAdmissionInitializers(networkClassInitializer)
+			// A grant names its instance by UID and is assigned only to that
+			// instance's committed pool (cell-controllers spec §3.4, §12).
+			WithAdmissionPlugin(grantassignment.PluginName, grantassignment.Register).
+			WithExtraAdmissionInitializers(centralInitializers)
 	case modeCell:
 		// A cell's execution API: the runtime group without its central-only
 		// kinds, and Leases, standalone (cell-apiserver spec §3.1).
@@ -203,14 +207,16 @@ func runtimeResource[E resource.Object, T resource.ObjectWithDeepCopy[E]](obj T)
 	}
 }
 
-// networkClassInitializer gives the NetworkAttachmentClassExists admission
-// plugin its lookup: a GET of the class through this apiserver's loopback
-// client, so a class created just before its Machine is always seen. The
-// informer factory returned has no informers; the builder starts it.
-func networkClassInitializer(c *genericapiserver.RecommendedConfig) (apiserver.SharedInformerFactory, []admission.PluginInitializer, error) {
+// centralInitializers give central's admission plugins their lookups,
+// through this apiserver's loopback client (no resourceVersion: read from
+// etcd, never a cache): NetworkAttachmentClassExists a GET of the class, so
+// a class created just before its Machine is always seen; GrantAssignment a
+// GET of a grant's instance, its UID and committed pool. The informer
+// factory returned has no informers; the builder starts it.
+func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.SharedInformerFactory, []admission.PluginInitializer, error) {
 	cs, err := versioned.NewForConfig(c.LoopbackClientConfig)
 	if err != nil {
-		return nil, nil, fmt.Errorf("the loopback client of the %s admission plugin: %w", networkclass.PluginName, err)
+		return nil, nil, fmt.Errorf("the loopback client of central's admission plugins: %w", err)
 	}
 	exists := func(ctx context.Context, name string) (bool, error) {
 		_, err := cs.NetworkingV1alpha1().NetworkAttachmentClasses().Get(ctx, name, metav1.GetOptions{})
@@ -222,5 +228,22 @@ func networkClassInitializer(c *genericapiserver.RecommendedConfig) (apiserver.S
 		}
 		return true, nil
 	}
-	return externalversions.NewSharedInformerFactory(cs, 0), []admission.PluginInitializer{networkclass.Initializer{Exists: exists}}, nil
+	instance := func(ctx context.Context, namespace, name string) (grantassignment.Instance, bool, error) {
+		inst, err := cs.RuntimeV1alpha1().MachineInstances(namespace).Get(ctx, name, metav1.GetOptions{})
+		switch {
+		case apierrors.IsNotFound(err):
+			return grantassignment.Instance{}, false, nil
+		case err != nil:
+			return grantassignment.Instance{}, false, err
+		}
+		i := grantassignment.Instance{UID: inst.UID}
+		if inst.Spec.PoolRef != nil {
+			i.Pool = inst.Spec.PoolRef.Name
+		}
+		return i, true, nil
+	}
+	return externalversions.NewSharedInformerFactory(cs, 0), []admission.PluginInitializer{
+		networkclass.Initializer{Exists: exists},
+		grantassignment.Initializer{Instance: instance},
+	}, nil
 }
