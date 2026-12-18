@@ -24,6 +24,7 @@ import (
 // config is the parsed command line.
 type config struct {
 	centralKubeconfig       string
+	cellKubeconfig          string
 	pools                   sets.Set[string]
 	leaseNamespace          string
 	metricsAddr             string
@@ -53,13 +54,14 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	c := &config{}
 	var pools string
 	fs.StringVar(&c.centralKubeconfig, "central-kubeconfig", "", "Kubeconfig for the central cluster.")
+	fs.StringVar(&c.cellKubeconfig, "cell-kubeconfig", "", "Kubeconfig of the cell-apiserver, with the broker's certificate (required). The broker reaches no other API of its cell.")
 	fs.StringVar(&pools, "pools", "", "Comma-separated pools this broker serves.")
 	fs.StringVar(&c.leaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the hosts' Leases, which computelets renew.")
 	fs.StringVar(&c.metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
 	fs.StringVar(&c.probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
 	// On by default: the host scheduler's assumed bindings live in one
 	// process, so two running brokers could double-book a host.
-	fs.BoolVar(&c.leaderElect, "leader-elect", true, "Enable leader election in the pool cluster, so only one broker runs.")
+	fs.BoolVar(&c.leaderElect, "leader-elect", true, "Enable leader election in the cell, so only one broker runs.")
 	fs.StringVar(&c.leaderElectionNamespace, "leader-election-namespace", runtimev1alpha1.DefaultElectionNamespace, "Namespace of the leader-election Lease.")
 	fs.DurationVar(&c.hostGrace, "host-grace", hostwatch.DefaultGrace, "How long a host's Lease must stay expired before the host is Lost.")
 	fs.DurationVar(&c.lostHostQuarantine, "lost-host-quarantine", hostscheduler.DefaultLostHostQuarantine, "How long after it was declared Lost a host binds nothing, even once it is back in service; at least the storage backends' address-blocklist duration.")
@@ -67,9 +69,8 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.StringVar(&c.poolLeaseNamespace, "pool-lease-namespace", runtimev1alpha1.DefaultPoolLeaseNamespace, "Central namespace of the pools' Leases.")
 	c.zap.BindFlags(fs)
 	return fs, func() (*config, error) {
-
-		if c.centralKubeconfig == "" || strings.TrimSpace(pools) == "" {
-			return nil, errors.New("--central-kubeconfig and --pools are required")
+		if c.centralKubeconfig == "" || c.cellKubeconfig == "" || strings.TrimSpace(pools) == "" {
+			return nil, errors.New("--central-kubeconfig, --cell-kubeconfig and --pools are required")
 		}
 		// A pool is a MachinePool, whose name is a DNS-1123 label, and is
 		// selected by a label value. A name central can never serve would

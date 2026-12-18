@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"os"
 
-	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -24,7 +23,7 @@ import (
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-computelet --host-name=NAME --pool=POOL --cpu=CPU --memory=MEMORY [--machine-runtime-endpoint=unix:///...] [--network-plugin-endpoint=unix:///... ...] [--volume-plugin-endpoint=unix:///...]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-computelet --cell-kubeconfig=PATH --host-name=NAME --pool=POOL --cpu=CPU --memory=MEMORY [--machine-runtime-endpoint=unix:///...] [--network-plugin-endpoint=unix:///... ...] [--volume-plugin-endpoint=unix:///...]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -36,8 +35,9 @@ func main() {
 	log := ctrl.Log.WithName("setup")
 
 	opts := c.options
-	if opts.Config, err = restConfig(c.kubeconfig); err != nil {
-		log.Error(err, "loading the pool cluster's kubeconfig")
+	// A cell component never uses in-cluster credentials.
+	if opts.Config, err = clientcmd.BuildConfigFromFlags("", c.cellKubeconfig); err != nil {
+		log.Error(err, "loading the cell kubeconfig")
 		os.Exit(1)
 	}
 	machineConn, err := socket.Dial(c.machineRuntime)
@@ -72,13 +72,4 @@ func main() {
 		log.Error(err, "running the computelet")
 		os.Exit(1)
 	}
-}
-
-// restConfig loads kubeconfig, or controller-runtime's default config chain
-// when it is empty.
-func restConfig(kubeconfig string) (*rest.Config, error) {
-	if kubeconfig != "" {
-		return clientcmd.BuildConfigFromFlags("", kubeconfig)
-	}
-	return ctrl.GetConfig()
 }

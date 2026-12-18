@@ -37,7 +37,7 @@ import (
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --pools=POOL[,POOL...] [--leader-elect=false] [--leader-election-namespace=ectobase-election] [--host-grace=2m] [--pool-lease-duration=40s] [--pool-lease-namespace=NS]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --cell-kubeconfig=PATH --pools=POOL[,POOL...] [--leader-elect=false] [--leader-election-namespace=ectobase-election] [--host-grace=2m] [--pool-lease-duration=40s] [--pool-lease-namespace=NS]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -60,15 +60,22 @@ func main() {
 		os.Exit(1)
 	}
 
-	poolCfg := ctrl.GetConfigOrDie()
+	cellCfg, err := clientcmd.BuildConfigFromFlags("", c.cellKubeconfig)
+	if err != nil {
+		log.Error(err, "loading the cell kubeconfig")
+		os.Exit(1)
+	}
 	var lock resourcelock.Interface
 	if c.leaderElect {
-		if lock, err = broker.LeaderElectionLock(rest.CopyConfig(poolCfg), c.leaderElectionNamespace, broker.LeaderElectionID, broker.LeaderElectionRenewDeadline); err != nil {
+		if lock, err = broker.LeaderElectionLock(rest.CopyConfig(cellCfg), c.leaderElectionNamespace, broker.LeaderElectionID, broker.LeaderElectionRenewDeadline); err != nil {
 			log.Error(err, "creating the leader-election lock")
 			os.Exit(1)
 		}
 	}
-	mgr, err := ctrl.NewManager(poolCfg, ctrl.Options{
+	// The manager's recorder provider is lazy and nothing in the broker asks
+	// it for a recorder: the broker emits no Events (cell-apiserver spec
+	// §3.4; test/cell/election_test.go).
+	mgr, err := ctrl.NewManager(cellCfg, ctrl.Options{
 		Scheme:                              scheme,
 		Metrics:                             metricsserver.Options{BindAddress: c.metricsAddr},
 		HealthProbeBindAddress:              c.probeAddr,

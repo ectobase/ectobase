@@ -18,11 +18,11 @@ import (
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
-// config is the parsed command line. Its computelet options lack the pool
-// cluster's config and the ERI connections, which main builds from
-// kubeconfig and the endpoints.
+// config is the parsed command line. Its computelet options lack the cell's
+// config and the ERI connections, which main builds from cellKubeconfig and
+// the endpoints.
 type config struct {
-	kubeconfig     string
+	cellKubeconfig string
 	machineRuntime string
 	networkPlugins []string
 	volumePlugin   string
@@ -45,7 +45,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.SetOutput(io.Discard)
 	c := &config{}
 	var cpu, memory, hostLabels string
-	fs.StringVar(&c.kubeconfig, "kubeconfig", "", "Kubeconfig of the pool cluster; empty uses the in-cluster config or $KUBECONFIG.")
+	fs.StringVar(&c.cellKubeconfig, "cell-kubeconfig", "", "Kubeconfig of the cell-apiserver, with this host's certificate (required).")
 	fs.StringVar(&c.options.HostName, "host-name", "", "Name of this host's Host and Lease (required).")
 	fs.StringVar(&c.options.Pool, "pool", "", "Pool this host belongs to (required).")
 	fs.StringVar(&cpu, "cpu", "", "CPU the host offers to instances, e.g. 32 (required).")
@@ -66,6 +66,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.DurationVar(&c.options.CallTimeout, "call-timeout", computelet.DefaultCallTimeout, "How long one ERI call of the instance reconciler may take.")
 	fs.DurationVar(&c.options.TerminatedGrace, "terminated-grace", computelet.DefaultTerminatedGrace, "How long a machine must stay TERMINATED while it should run before the computelet asks central to recover it.")
 	fs.StringVar(&c.options.LeaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the Host's Lease.")
+	fs.StringVar(&c.options.HostLockFile, "host-lock-file", computelet.DefaultHostLockFile, "The host lock's file: one computelet per host reconciles at a time.")
 	fs.StringVar(&c.options.MetricsBindAddress, "metrics-bind-address", "0", "Address the metrics endpoint binds to; 0 disables it.")
 	fs.Func("storage-address", "A storage-network (underlay) address of this host, a plain IP, never a CIDR; repeat it for each. A lost host is fenced at them. Default: the host's global unicast addresses, detected; configure it in production.", func(s string) error {
 		c.options.StorageAddresses = append(c.options.StorageAddresses, s)
@@ -73,9 +74,8 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	})
 	c.zap.BindFlags(fs)
 	return fs, func() (*config, error) {
-
-		if c.options.HostName == "" || c.options.Pool == "" || cpu == "" || memory == "" {
-			return nil, errors.New("--host-name, --pool, --cpu and --memory are required")
+		if c.cellKubeconfig == "" || c.options.HostName == "" || c.options.Pool == "" || cpu == "" || memory == "" {
+			return nil, errors.New("--cell-kubeconfig, --host-name, --pool, --cpu and --memory are required")
 		}
 		cpuQ, err := resource.ParseQuantity(cpu)
 		if err != nil {

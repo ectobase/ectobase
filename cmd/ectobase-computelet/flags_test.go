@@ -15,6 +15,7 @@ import (
 
 func TestParseFlags(t *testing.T) {
 	c, err := parseFlags([]string{
+		"--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig",
 		"--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi",
 		"--host-labels=zone=a,rack=r1",
 		"--network-plugin-endpoint=unix:///run/ectobase/evpn.sock",
@@ -29,6 +30,9 @@ func TestParseFlags(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if c.cellKubeconfig != "/etc/ectobase/cell-kubeconfig/kubeconfig" {
+		t.Errorf("cell kubeconfig %q", c.cellKubeconfig)
 	}
 	o := c.options
 	if o.HostName != "host-1" || o.Pool != "pool-a" {
@@ -67,10 +71,13 @@ func TestParseFlags(t *testing.T) {
 }
 
 func TestParseFlagsRejects(t *testing.T) {
-	base := []string{"--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi"}
+	base := []string{"--cell-kubeconfig=/etc/cell", "--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi"}
 	tests := map[string][]string{
-		"no host name":          {"--pool=pool-a", "--cpu=32", "--memory=128Gi"},
-		"no memory":             {"--host-name=host-1", "--pool=pool-a", "--cpu=32"},
+		"no host name": {"--cell-kubeconfig=/etc/cell", "--pool=pool-a", "--cpu=32", "--memory=128Gi"},
+		"no memory":    {"--cell-kubeconfig=/etc/cell", "--host-name=host-1", "--pool=pool-a", "--cpu=32"},
+		// A cell component never uses in-cluster credentials.
+		"no cell kubeconfig":    {"--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi"},
+		"--kubeconfig":          append(base, "--kubeconfig=/etc/pool"),
 		"bad cpu":               append(base, "--cpu=lots"),
 		"bad host label":        append(base, "--host-labels=zone"),
 		"unknown flag":          append(base, "--bogus"),
@@ -86,7 +93,7 @@ func TestParseFlagsRejects(t *testing.T) {
 }
 
 func TestParseFlagsVolumePluginIsOptional(t *testing.T) {
-	c, err := parseFlags([]string{"--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi"})
+	c, err := parseFlags([]string{"--cell-kubeconfig=/etc/cell", "--host-name=host-1", "--pool=pool-a", "--cpu=32", "--memory=128Gi"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,5 +102,8 @@ func TestParseFlagsVolumePluginIsOptional(t *testing.T) {
 	}
 	if c.options.StorageAddresses != nil {
 		t.Errorf("storage addresses %v, want none by default (auto-detected)", c.options.StorageAddresses)
+	}
+	if c.options.HostLockFile != computelet.DefaultHostLockFile {
+		t.Errorf("host lock file %q, want %q by default", c.options.HostLockFile, computelet.DefaultHostLockFile)
 	}
 }
