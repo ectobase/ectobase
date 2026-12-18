@@ -38,6 +38,11 @@ func (s *Store) ShortNames() []string { return s.shortNames }
 
 // visible decides on obj for host; lookup is the owner read (memoized by List).
 func (s *Store) visible(ctx context.Context, host string, obj runtime.Object, lookup OwnerLookup) (bool, error) {
+	// The cacher sends an event to many watchers wrapped (a cachingObject):
+	// decide on the object inside.
+	if c, ok := obj.(runtime.CacheableObject); ok {
+		obj = c.GetObject()
+	}
 	switch s.kind {
 	case KindHost:
 		return obj.(*runtimeapi.Host).Name == host, nil

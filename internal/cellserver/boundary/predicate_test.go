@@ -6,9 +6,11 @@ package boundary
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
@@ -98,6 +100,40 @@ func TestInstanceVisibleOnItsOwnBinding(t *testing.T) {
 		{"another incarnation", instance("web", "u0", "a"), false},
 	} {
 		got, err := s.visible(context.Background(), "a", tt.obj, lookupOf(stored))
+		if err != nil || got != tt.want {
+			t.Errorf("%s: %v %v, want %v", tt.name, got, err, tt.want)
+		}
+	}
+}
+
+// cached is a watch event's object as the cacher sends it to several
+// watchers: wrapped in a runtime.CacheableObject.
+type cached struct{ runtime.Object }
+
+func (c cached) CacheEncode(_ runtime.Identifier, encode func(runtime.Object, io.Writer) error, w io.Writer) error {
+	return encode(c.DeepCopyObject(), w)
+}
+
+func (c cached) GetObject() runtime.Object { return c.DeepCopyObject() }
+
+// The cacher wraps an event's object for many watchers (a cachingObject):
+// the boundary decides on the object inside, and never fails on the wrapper.
+func TestVisibleUnwrapsCachedObjects(t *testing.T) {
+	stored := instance("web", "u1", "a")
+	for _, tt := range []struct {
+		name string
+		kind Kind
+		obj  runtime.Object
+		want bool
+	}{
+		{"a Host", KindHost, cached{&runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a"}}}, true},
+		{"another Host", KindHost, cached{&runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "b"}}}, false},
+		{"an instance", KindMachineInstance, cached{instance("web", "u1", "a")}, true},
+		{"another host's instance", KindMachineInstance, cached{instance("web", "u1", "b")}, false},
+		{"a grant", KindNetworkAttachment, cached{grant("a", stored)}, true},
+		{"another host's grant", KindNetworkAttachment, cached{grant("b", stored)}, false},
+	} {
+		got, err := (&Store{kind: tt.kind}).visible(context.Background(), "a", tt.obj, lookupOf(stored))
 		if err != nil || got != tt.want {
 			t.Errorf("%s: %v %v, want %v", tt.name, got, err, tt.want)
 		}
