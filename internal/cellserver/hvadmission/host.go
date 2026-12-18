@@ -50,6 +50,9 @@ func (p *Plugin) host(host string, a admission.Attributes, cur *runtimeapi.Host)
 		}
 		return ownership(old, cur, p.hostMainPaths())
 	case "status":
+		if err := uniqueConditions(cur.Status.Conditions); err != nil {
+			return err
+		}
 		if err := storageAddresses(a.GetUserInfo(), cur.Status.Addresses); err != nil {
 			return err
 		}

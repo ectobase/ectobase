@@ -51,6 +51,9 @@ func (p *Plugin) instance(host string, a admission.Attributes, cur *runtimeapi.M
 // finalizersOnly admits a change of the computelet's finalizer alone: added
 // only while bound (the binding is Bound), dropped in any state.
 func finalizersOnly(old, cur metav1.Object, bound bool, want func() runtime.Object) error {
+	if f, ok := twice(cur.GetFinalizers()); ok {
+		return fmt.Errorf("finalizer %s given twice", f)
+	}
 	added, ok := computeletFinalizer(old.GetFinalizers(), cur.GetFinalizers())
 	switch {
 	case !ok:
@@ -66,6 +69,9 @@ func finalizersOnly(old, cur metav1.Object, bound bool, want func() runtime.Obje
 }
 
 func (p *Plugin) instanceStatus(host string, old, cur *runtimeapi.MachineInstance) error {
+	if err := uniqueConditions(cur.Status.Conditions); err != nil {
+		return err
+	}
 	if cur.Status.Host != old.Status.Host && cur.Status.Host != host {
 		return fmt.Errorf("host %s reports itself in status.host", host)
 	}

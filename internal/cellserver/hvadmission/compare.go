@@ -4,6 +4,7 @@
 package hvadmission
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -84,4 +85,29 @@ func computeletFinalizer(old, cur []string) (added, ok bool) {
 		return false, false
 	}
 	return !slices.Contains(old, runtimev1alpha1.FinalizerComputelet) && slices.Contains(cur, runtimev1alpha1.FinalizerComputelet), true
+}
+
+// twice returns a value xs holds more than once.
+func twice(xs []string) (string, bool) {
+	seen := make(map[string]bool, len(xs))
+	for _, x := range xs {
+		if seen[x] {
+			return x, true
+		}
+		seen[x] = true
+	}
+	return "", false
+}
+
+// uniqueConditions refuses a condition type given twice: the comparisons
+// and readers take a type's first entry only.
+func uniqueConditions(cs []metav1.Condition) error {
+	types := make([]string, 0, len(cs))
+	for _, c := range cs {
+		types = append(types, c.Type)
+	}
+	if t, ok := twice(types); ok {
+		return fmt.Errorf("condition %s given twice", t)
+	}
+	return nil
 }

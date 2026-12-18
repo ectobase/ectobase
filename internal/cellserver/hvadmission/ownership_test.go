@@ -159,3 +159,36 @@ func TestOwnershipOfAHostAndALease(t *testing.T) {
 		t.Error("a host owned a Lease label")
 	}
 }
+
+// TestDuplicates: a host's write never carries a condition type or a
+// finalizer twice (M1, M2): the comparisons take a type's or a finalizer's
+// first entry.
+func TestDuplicates(t *testing.T) {
+	owner := boundInstance("a")
+	p := testPlugin(owner)
+	ready := condition(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, "Running")
+
+	cur := boundInstance("a")
+	cur.Status.Conditions = append(cur.Status.Conditions, ready, ready)
+	if err := validate(p, attrs(hypervisor("a"), admission.Update, "status", cur, boundInstance("a"))); err == nil {
+		t.Error("an instance's Ready condition twice")
+	}
+	host := storedHost()
+	h := host.DeepCopy()
+	h.Status.Conditions = append(h.Status.Conditions, h.Status.Conditions[0])
+	if err := validate(p, attrs(hypervisor("a"), admission.Update, "status", h, host)); err == nil {
+		t.Error("a Host's Ready condition twice")
+	}
+
+	cur = boundInstance("a")
+	cur.Finalizers = append(cur.Finalizers, fin, fin)
+	if err := validate(p, attrs(hypervisor("a"), admission.Update, "", cur, boundInstance("a"))); err == nil {
+		t.Error("the computelet's finalizer twice on an instance")
+	}
+	g := netGrant(owner)
+	gc := g.DeepCopy()
+	gc.Finalizers = append(gc.Finalizers, fin, fin)
+	if err := validate(p, attrs(hypervisor("a"), admission.Update, "", gc, g)); err == nil {
+		t.Error("the computelet's finalizer twice on a grant")
+	}
+}
