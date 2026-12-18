@@ -68,7 +68,7 @@ var _ = Describe("host scheduler", func() {
 			Spec:       runtimev1alpha1.HostSpec{Resources: resources(cpu, mem)},
 		}
 		Expect(pool.Create(ctx, h)).To(Succeed())
-		DeferCleanup(pool.Delete, ctx, h)
+		DeferCleanup(func(ctx context.Context) error { return client.IgnoreNotFound(pool.Delete(ctx, h)) }, ctx)
 		advertise(h.Name, evpnPlugin)
 		return h.Name
 	}
@@ -738,6 +738,21 @@ var _ = Describe("host scheduler", func() {
 		By("the host releasing it")
 		hold(na.Name, false)
 		Eventually(hostOf).WithArguments("web").ShouldNot(Equal(first))
+	})
+
+	It("never takes back a binding whose holds a forced release dropped (§4.4 forced release)", func() {
+		h := newHost("lost", "2", "2Gi")
+		renew(h)
+		na := newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+		Eventually(labelOf).WithArguments(na.Name).Should(Equal(h))
+		hold(na.Name, true)
+
+		By("the operator deleting the Host, and the hostwatch dropping the computelet's holds")
+		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
+		hold(na.Name, false)
+		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(Equal(h))
+		Expect(labelOf(na.Name)).To(Equal(h))
 	})
 })
 
