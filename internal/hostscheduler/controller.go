@@ -15,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -34,6 +35,12 @@ import (
 
 // FieldManager is the server-side-apply field manager of the host scheduler.
 const FieldManager = "ectobase-hostscheduler"
+
+// BindingFieldManager is the field manager of the binding controller
+// (cell-apiserver spec §4.4): it owns the host label of an instance's grant
+// copies. The host scheduler plays that role in 2b; it moves with the
+// scheduler in 2c.
+const BindingFieldManager = "ectobase-host-binding"
 
 // Reconciler binds the instances delivered to a pool cluster to live Hosts of
 // their pool. It runs a single worker, so two bindings never race for one
@@ -85,6 +92,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				return ctrl.Result{}, ignoreGone(err)
 			}
 		}
+		// The binding is persisted (bind succeeded, or the cache shows it):
+		// its grant copies follow it (spec §4.4 sequencing, step 3).
+		if err := r.labelGrants(ctx, inst, host); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, "bound to host "+host)
 	}
 	if inst.Spec.PoolRef == nil {
@@ -134,6 +146,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, ignoreGone(err)
 	}
 	r.assume(inst.UID, host, inst.Spec.Class.Resources)
+	if err := r.labelGrants(ctx, inst, host); err != nil {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, "bound to host "+host)
 }
 
@@ -287,6 +302,87 @@ func (r *Reconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInst
 	// the generation the apiserver actually assigned.
 	if binding.Generation != nil {
 		inst.Generation = *binding.Generation
+	}
+	return nil
+}
+
+// ownedGrants returns the grant copies inst controls (controller owner
+// reference to its UID), as reader lists them in inst's namespace.
+func ownedGrants(ctx context.Context, reader client.Reader, inst *runtimev1alpha1.MachineInstance) ([]client.Object, error) {
+	nets := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := reader.List(ctx, nets, client.InNamespace(inst.Namespace)); err != nil {
+		return nil, fmt.Errorf("listing network attachment copies: %w", err)
+	}
+	vols := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := reader.List(ctx, vols, client.InNamespace(inst.Namespace)); err != nil {
+		return nil, fmt.Errorf("listing volume attachment copies: %w", err)
+	}
+	var owned []client.Object
+	for i := range nets.Items {
+		if controlledBy(&nets.Items[i], inst.UID) {
+			owned = append(owned, &nets.Items[i])
+		}
+	}
+	for i := range vols.Items {
+		if controlledBy(&vols.Items[i], inst.UID) {
+			owned = append(owned, &vols.Items[i])
+		}
+	}
+	return owned, nil
+}
+
+// controlledBy: obj's controller is the MachineInstance with uid.
+func controlledBy(obj metav1.Object, uid types.UID) bool {
+	c := metav1.GetControllerOfNoCopy(obj)
+	return c != nil && c.Kind == "MachineInstance" && c.APIVersion == runtimev1alpha1.SchemeGroupVersion.String() && c.UID == uid
+}
+
+// hostLabel is the binding controller's apply on grant g: the host label set
+// to host, or, for host "", none (the apply then removes the label this
+// manager owns). It is guarded by g's UID and, when rv is set, by its
+// resourceVersion.
+func hostLabel(g client.Object, host, rv string) runtime.ApplyConfiguration {
+	var labels map[string]string
+	if host != "" {
+		labels = map[string]string{runtimev1alpha1.LabelHost: host}
+	}
+	switch g.(type) {
+	case *runtimev1alpha1.NetworkAttachment:
+		ac := runtimeac.NetworkAttachment(g.GetName(), g.GetNamespace()).WithUID(g.GetUID())
+		if labels != nil {
+			ac.WithLabels(labels)
+		}
+		if rv != "" {
+			ac.WithResourceVersion(rv)
+		}
+		return ac
+	default:
+		ac := runtimeac.VolumeAttachment(g.GetName(), g.GetNamespace()).WithUID(g.GetUID())
+		if labels != nil {
+			ac.WithLabels(labels)
+		}
+		if rv != "" {
+			ac.WithResourceVersion(rv)
+		}
+		return ac
+	}
+}
+
+// labelGrants labels every grant copy inst controls with host, its Bound
+// binding (spec §4.4 step 3), as the cache shows them; a copy the cache does
+// not show yet enqueues inst once it does (grantToInstance).
+func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string) error {
+	grants, err := ownedGrants(ctx, r.Client, inst)
+	if err != nil {
+		return err
+	}
+	for _, g := range grants {
+		if g.GetLabels()[runtimev1alpha1.LabelHost] == host {
+			continue
+		}
+		if err := r.Apply(ctx, hostLabel(g, host, ""), client.FieldOwner(BindingFieldManager), client.ForceOwnership); ignoreGone(err) != nil {
+			return fmt.Errorf("labelling grant copy %s with host %s: %w", g.GetName(), host, err)
+		}
 	}
 	return nil
 }

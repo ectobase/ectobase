@@ -5,6 +5,7 @@ package hostscheduler_test
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -110,7 +112,7 @@ var _ = Describe("host scheduler", func() {
 	newGrant := func(inst *runtimev1alpha1.MachineInstance, epoch int64, phase runtimev1alpha1.GrantPhase) *runtimev1alpha1.NetworkAttachment {
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth0", OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID,
+				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
 				ClassName: "evpn", InstanceName: inst.Name, Interface: "eth0", Plugin: "evpn",
@@ -609,6 +611,66 @@ var _ = Describe("host scheduler", func() {
 
 		rejectAs(a, "web")
 		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(Equal(a), "the computelet is still releasing it there")
+	})
+
+	labelOf := func(grant string) string {
+		na := &runtimev1alpha1.NetworkAttachment{}
+		if err := pool.Get(ctx, key(grant), na); err != nil {
+			return "<" + err.Error() + ">"
+		}
+		return na.Labels[runtimev1alpha1.LabelHost]
+	}
+
+	It("labels the grant copies the bound instance controls with its host, under its own field manager (§4.4)", func() {
+		h := newHost("a", "2", "2Gi")
+		renew(h)
+		inst := newInstance("web", "1", "1Gi")
+		na := newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+		Eventually(labelOf).WithArguments(na.Name).Should(Equal(h))
+
+		got := &runtimev1alpha1.NetworkAttachment{}
+		Expect(pool.Get(ctx, key(na.Name), got)).To(Succeed())
+		var managers []string
+		for _, f := range got.ManagedFields {
+			if f.FieldsV1 != nil && strings.Contains(f.FieldsV1.GetRawString(), runtimev1alpha1.LabelHost) {
+				managers = append(managers, f.Manager)
+			}
+		}
+		Expect(managers).To(ConsistOf(hostscheduler.BindingFieldManager))
+	})
+
+	It("labels a grant copy delivered after the binding, and none another instance controls (§4.4)", func() {
+		h := newHost("a", "2", "2Gi")
+		renew(h)
+		inst := newInstance("web", "1", "1Gi")
+		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+
+		By("a second grant copy, delivered later")
+		late := &runtimev1alpha1.VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.root", OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
+			}}},
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name,
+				Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+		}
+		Expect(pool.Create(ctx, late)).To(Succeed())
+		Eventually(func() string {
+			va := &runtimev1alpha1.VolumeAttachment{}
+			Expect(pool.Get(ctx, key(late.Name), va)).To(Succeed())
+			return va.Labels[runtimev1alpha1.LabelHost]
+		}).Should(Equal(h))
+
+		By("a copy that names the instance but is controlled by another UID")
+		stray := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth1", OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: "an-earlier-incarnation", Controller: ptr.To(true),
+			}}},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, Interface: "eth1", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+		}
+		Expect(pool.Create(ctx, stray)).To(Succeed())
+		Consistently(labelOf).WithArguments(stray.Name).WithTimeout(2 * time.Second).Should(BeEmpty())
 	})
 })
 
