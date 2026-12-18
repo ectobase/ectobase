@@ -749,8 +749,12 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 			gone = append(gone, problem(err, errPluginGone))
 		}
 	}
+	// The lists carry the host label, as the cache does (cell-apiserver spec
+	// §6): a copy this host holds always carries it, since the binding
+	// controller removes it only once no hold remains.
+	own := client.MatchingLabels{runtimev1alpha1.LabelHost: r.host}
 	list := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.reader.List(ctx, list, client.InNamespace(inst.Namespace)); err != nil {
+	if err := r.reader.List(ctx, list, client.InNamespace(inst.Namespace), own); err != nil {
 		return fmt.Errorf("listing grant copies: %w", err)
 	}
 	for i := range list.Items {
@@ -767,7 +771,7 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 	// one the computelet holds for the instance is let go, read past the cache
 	// as the network grant copies are.
 	vols := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.reader.List(ctx, vols, client.InNamespace(inst.Namespace)); err != nil {
+	if err := r.reader.List(ctx, vols, client.InNamespace(inst.Namespace), own); err != nil {
 		return fmt.Errorf("listing volume grant copies: %w", err)
 	}
 	for i := range vols.Items {

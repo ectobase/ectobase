@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -32,9 +33,10 @@ type Computelet struct {
 	mgr manager.Manager
 }
 
-// New returns a computelet for the host opts describes. It caches only the
-// instances bound to that host; grant copies are cached pool-wide, since they
-// carry no host label.
+// New returns a computelet for the host opts describes. Everything it reads
+// is its own (cell-apiserver spec §6): its cache holds only the instances and
+// grant copies labelled with its host, and it reads its Host and Lease
+// directly, by name. A cell refuses it anything else.
 func New(opts Options) (*Computelet, error) {
 	if err := opts.complete(); err != nil {
 		return nil, err
@@ -46,6 +48,7 @@ func New(opts Options) (*Computelet, error) {
 	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
 		return nil, err
 	}
+	own := labels.SelectorFromSet(labels.Set{runtimev1alpha1.LabelHost: opts.HostName})
 	mgr, err := ctrl.NewManager(opts.Config, ctrl.Options{
 		Scheme:  scheme,
 		Metrics: metricsserver.Options{BindAddress: opts.MetricsBindAddress},
@@ -53,10 +56,12 @@ func New(opts Options) (*Computelet, error) {
 		// that manage more than one host.
 		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&runtimev1alpha1.MachineInstance{}: {
-				Label: labels.SelectorFromSet(labels.Set{runtimev1alpha1.LabelHost: opts.HostName}),
-			},
+			&runtimev1alpha1.MachineInstance{}:   {Label: own},
+			&runtimev1alpha1.NetworkAttachment{}: {Label: own},
+			&runtimev1alpha1.VolumeAttachment{}:  {Label: own},
 		}},
+		// A host may neither list nor watch Hosts but its own, nor Leases.
+		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&runtimev1alpha1.Host{}, &coordinationv1.Lease{}}}},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("creating the computelet's manager: %w", err)

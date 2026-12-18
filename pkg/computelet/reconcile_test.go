@@ -69,11 +69,12 @@ func boundInstance(mutate ...func(*runtimev1alpha1.MachineInstance)) *runtimev1a
 	return inst
 }
 
-// boundGrant is web.eth0, Ready at epoch 1.
+// boundGrant is web.eth0, labelled for testHost, Ready at epoch 1.
 func boundGrant(mutate ...func(*runtimev1alpha1.NetworkAttachment)) *runtimev1alpha1.NetworkAttachment {
 	na := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.eth0", UID: "pool-web-eth0", Labels: map[string]string{
 			runtimev1alpha1.LabelCentralUID: "cn-web-eth0",
+			runtimev1alpha1.LabelHost:       testHost,
 		}},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
 			ClassName: "evpn", InstanceName: "web", Interface: "eth0", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
@@ -495,11 +496,11 @@ func TestEveryERICallHasADeadline(t *testing.T) {
 }
 
 // volumeGrant is the volume grant copy web.<volume>, Ready for boundInstance
-// and owned by it, held by the computelet's finalizer.
+// and owned by it, labelled for testHost, held by the computelet's finalizer.
 func volumeGrant(volume string, mutate ...func(*runtimev1alpha1.VolumeAttachment)) *runtimev1alpha1.VolumeAttachment {
 	va := &runtimev1alpha1.VolumeAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web." + volume, UID: types.UID("pool-web-" + volume),
-			Labels:          map[string]string{runtimev1alpha1.LabelCentralUID: "cv-web-" + volume},
+			Labels:          map[string]string{runtimev1alpha1.LabelCentralUID: "cv-web-" + volume, runtimev1alpha1.LabelHost: testHost},
 			OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: "pool-web"}},
 			Finalizers:      []string{runtimev1alpha1.FinalizerComputelet},
 		},
@@ -743,6 +744,28 @@ func TestReleaseLetsVolumeCopiesGoOnlyOnceTheMachineIsDeleted(t *testing.T) {
 		if applied, set := h.volumeFinalizerApplied(name); !applied || set {
 			t.Errorf("%s finalizer applied=%v set=%v, want it dropped", name, applied, set)
 		}
+	}
+}
+
+func TestReleaseListsOnlyItsHostsGrantCopies(t *testing.T) {
+	inst := boundInstance(deleting, func(inst *runtimev1alpha1.MachineInstance) { inst.Spec.Interfaces = nil })
+	elsewhere := map[string]string{runtimev1alpha1.LabelHost: "host-b"}
+	na := boundGrant(withFinalizer, func(na *runtimev1alpha1.NetworkAttachment) {
+		na.Name, na.UID, na.Spec.Interface, na.Labels = "web.eth1", "pool-web-eth1", "eth1", elsewhere
+	})
+	va := volumeGrant("data", func(va *runtimev1alpha1.VolumeAttachment) { va.Labels = elsewhere })
+	h := newHarness(t, inst)
+	h.apiserver(t, inst, na, va)
+	h.acquire(t)
+
+	if _, err := h.reconcile(t); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if applied, _ := h.finalizerApplied("web.eth1"); applied {
+		t.Error("released a network grant copy labelled for another host (cell-apiserver spec §6)")
+	}
+	if applied, _ := h.volumeFinalizerApplied("web.data"); applied {
+		t.Error("released a volume grant copy labelled for another host (cell-apiserver spec §6)")
 	}
 }
 

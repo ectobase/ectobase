@@ -79,7 +79,17 @@ var _ = Describe("instance reconciler", func() {
 		return inst
 	}
 
-	// newGrantsVia creates inst's grant copies, Ready at its epoch, each
+	// grantOwner is the controller reference the broker gives every grant
+	// copy: its instance copy.
+	grantOwner := func(inst *runtimev1alpha1.MachineInstance) []metav1.OwnerReference {
+		return []metav1.OwnerReference{{
+			APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
+			Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
+		}}
+	}
+
+	// newGrantsVia creates inst's grant copies as the broker and the binding
+	// controller leave them (labelled with inst's host), Ready at its epoch, each
 	// interface's pinned to its plugin from plugins ("evpn" when it names
 	// none), each volume grant's context given by volumeContext.
 	newGrantsVia := func(inst *runtimev1alpha1.MachineInstance, plugins map[string]string, volumeContext func(volume string) []byte) {
@@ -91,7 +101,8 @@ var _ = Describe("instance reconciler", func() {
 			na := &runtimev1alpha1.NetworkAttachment{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: iface.AttachmentName, Labels: map[string]string{
 					runtimev1alpha1.LabelCentralUID: "cn-" + inst.Name + "-" + iface.Name,
-				}},
+					runtimev1alpha1.LabelHost:       inst.Spec.HostRef.Name,
+				}, OwnerReferences: grantOwner(inst)},
 				Spec: runtimev1alpha1.NetworkAttachmentSpec{
 					ClassName: "evpn", InstanceName: inst.Name, Interface: iface.Name, Plugin: plugin,
 					PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool},
@@ -112,11 +123,9 @@ var _ = Describe("instance reconciler", func() {
 					runtimev1alpha1.LabelCentralUID: "cv-" + volume,
 					runtimev1alpha1.LabelMachineUID: string(inst.Spec.MachineRef.UID),
 					storagev1alpha1.LabelVolumeUID:  "vu-" + volume,
+					runtimev1alpha1.LabelHost:       inst.Spec.HostRef.Name,
 				},
-					// The broker owns every grant copy by its instance copy.
-					OwnerReferences: []metav1.OwnerReference{{
-						APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID,
-					}},
+					OwnerReferences: grantOwner(inst),
 				},
 				Spec: runtimev1alpha1.VolumeAttachmentSpec{
 					VolumeRef:    runtimev1alpha1.LocalObjectReference{Name: volume},
@@ -241,6 +250,21 @@ var _ = Describe("instance reconciler", func() {
 		By("starting the computelet only now, so it never sees the grant at the instance's epoch")
 		h.start()
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
+	})
+
+	It("never reads a grant copy labelled for another host, even one its instance names (§6)", func() {
+		h := newFakeHost()
+		inst := newInstance("web", h.name)
+		newGrants(inst, fakes.VolumeContext)
+		By("relabelling the network grant copy for another host, as a stale binding would")
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+		na.Labels[runtimev1alpha1.LabelHost] = "someone-else"
+		Expect(pool.Update(ctx, na)).To(Succeed())
+		By("starting the computelet only now, so it never saw the copy labelled for its host")
+		h.start()
+		expectReason("web", runtimev1alpha1.ReasonWaitingForGrants)
+		Consistently(h.calls.methods).WithTimeout(2 * time.Second).ShouldNot(ContainElement(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName))
 	})
 
 	It("waits for every grant copy to be Ready before calling the host", func() {
@@ -814,7 +838,7 @@ var _ = Describe("instance reconciler", func() {
 		h.start()
 		By("a grant copy the computelet holds, whose central-uid label is gone")
 		na := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth0"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth0", Labels: map[string]string{runtimev1alpha1.LabelHost: h.name}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
 				ClassName: "evpn", InstanceName: "web", Interface: "eth0", Plugin: "evpn",
 				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool},
@@ -831,6 +855,10 @@ var _ = Describe("instance reconciler", func() {
 		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Volumes = i.Spec.Volumes[1:] // scratch only
 		})
+		By("owning the grant copy by its instance copy, as the broker does")
+		owned := na.DeepCopy()
+		owned.OwnerReferences = grantOwner(inst)
+		Expect(pool.Patch(ctx, owned, client.MergeFrom(na))).To(Succeed())
 		expectReason("web", runtimev1alpha1.ReasonInvalid)
 
 		Expect(pool.Delete(ctx, inst)).To(Succeed())
