@@ -185,10 +185,13 @@ func (r *Reconciler) placeInstance(ctx context.Context, inst *runtimev1alpha1.Ma
 		WithLabels(map[string]string{runtimev1alpha1.LabelPool: pool}).
 		WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool)))
 	// The commit carries its time (plan A D-A9), written once: a first
-	// commit stamps it, a re-applied placement keeps it. An instance
-	// committed before the annotation existed gets none (its PlacedAt falls
-	// back to the Scheduled condition); omitting it removes nothing, since
-	// no apply of this field manager ever set it.
+	// commit stamps it, a re-applied placement keeps it. Validation admits
+	// it only in the update that sets the poolRef. It is stamped before the
+	// apply, so it is at or before the commit: conservative, a placement
+	// never reads as later than it was. An instance committed before the
+	// annotation existed gets none (its PlacedAt falls back to the Scheduled
+	// condition); omitting it removes nothing, since no apply of this field
+	// manager ever set it.
 	if at, ok := inst.Annotations[runtimev1alpha1.AnnotationPlacedAt]; ok {
 		placement.WithAnnotations(map[string]string{runtimev1alpha1.AnnotationPlacedAt: at})
 	} else if inst.Spec.PoolRef == nil {

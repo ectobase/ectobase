@@ -658,6 +658,27 @@ func TestPlacedAtIsSetOnce(t *testing.T) {
 	if errs := cur.Validate(context.Background()); len(errs) == 0 {
 		t.Fatal("a placed-at that is no RFC 3339 time must be refused")
 	}
+
+	// It is written only with the commit: in the update that sets the
+	// poolRef, never later (no backdating a commit).
+	pool := &LocalObjectReference{Name: "pool-a"}
+	unplaced, committing := validMachineInstance(), validMachineInstance()
+	committing.Spec.PoolRef = pool
+	committing.Annotations = map[string]string{AnnotationPlacedAt: "2026-12-18T10:00:00Z"}
+	if errs := committing.ValidateUpdate(context.Background(), unplaced); len(errs) > 0 {
+		t.Fatalf("placed-at with the commit: %v", errs)
+	}
+	committed, late := validMachineInstance(), validMachineInstance()
+	committed.Spec.PoolRef, late.Spec.PoolRef = pool, pool
+	late.Annotations = map[string]string{AnnotationPlacedAt: "2026-12-18T09:00:00Z"}
+	if errs := late.ValidateUpdate(context.Background(), committed); len(errs) == 0 {
+		t.Fatal("a placed-at added after the commit must be refused")
+	}
+	early := validMachineInstance()
+	early.Annotations = map[string]string{AnnotationPlacedAt: "2026-12-18T09:00:00Z"}
+	if errs := early.ValidateUpdate(context.Background(), validMachineInstance()); len(errs) == 0 {
+		t.Fatal("a placed-at without a commit must be refused")
+	}
 }
 
 func TestInstanceUIDIsSetOnce(t *testing.T) {

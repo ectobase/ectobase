@@ -28,8 +28,16 @@ func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object)
 		return errs
 	}
 	errs = append(errs, validatePoolRefSetOnce(o.Spec.PoolRef, prev.Spec.PoolRef, field.NewPath("spec", "poolRef"))...)
-	if was, ok := prev.Annotations[AnnotationPlacedAt]; ok && o.Annotations[AnnotationPlacedAt] != was {
-		errs = append(errs, field.Forbidden(field.NewPath("metadata", "annotations").Key(AnnotationPlacedAt), "is set once and never changes"))
+	placedAt := field.NewPath("metadata", "annotations").Key(AnnotationPlacedAt)
+	was, had := prev.Annotations[AnnotationPlacedAt]
+	_, has := o.Annotations[AnnotationPlacedAt]
+	switch {
+	case had && o.Annotations[AnnotationPlacedAt] != was:
+		errs = append(errs, field.Forbidden(placedAt, "is set once and never changes"))
+	case !had && has && (prev.Spec.PoolRef != nil || o.Spec.PoolRef == nil):
+		// Only the commit carries its time: a placed-at added later could
+		// backdate it.
+		errs = append(errs, field.Forbidden(placedAt, "is set only in the update that sets spec.poolRef"))
 	}
 	return errs
 }
