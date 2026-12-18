@@ -10,16 +10,19 @@ package cellserver
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/spf13/pflag"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
+	"k8s.io/apiserver/pkg/registry/generic"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/apiserver/pkg/server/dynamiccertificates"
 
@@ -125,8 +128,19 @@ func (o *Options) standalone() apiserver.Standalone {
 		Authorization: func(c *genericapiserver.RecommendedConfig) (authorizer.Authorizer, authorizer.RuleResolver, error) {
 			// /readyz waits for the revocation watch (spec §3.5), which
 			// reads etcd with the server's storage configuration.
+			// A cell runs no garbage collector: a foreground or orphan
+			// deletion's finalizer would never be removed, and the object
+			// would hang. Its stores add none (the broker deletes grant
+			// copies itself).
+			c.RESTOptionsGetter = noGarbageCollector{c.RESTOptionsGetter}
 			o.boundary.SetRESTOptionsGetter(c.RESTOptionsGetter)
 			c.AddReadyzChecks(o.boundary.ReadyzCheck())
+			// A degraded replica closes its hypervisor connections, inside
+			// authentication (it needs the user).
+			chain := c.BuildHandlerChainFunc
+			c.BuildHandlerChainFunc = func(h http.Handler, conf *genericapiserver.Config) http.Handler {
+				return chain(o.boundary.WithConnectionClose(h), conf)
+			}
 			if err := c.AddPostStartHook("cell-revocations", o.boundary.StartRevoker); err != nil {
 				return nil, nil, err
 			}
@@ -140,4 +154,16 @@ func (o *Options) standalone() apiserver.Standalone {
 			})), nil
 		},
 	}
+}
+
+// noGarbageCollector gives every store of the cell its storage options
+// without garbage collection: a deletion's propagation policy then adds no
+// foregroundDeletion or orphan finalizer, which only a garbage collector
+// removes, and a cell has none.
+type noGarbageCollector struct{ generic.RESTOptionsGetter }
+
+func (g noGarbageCollector) GetRESTOptions(resource schema.GroupResource, example runtime.Object) (generic.RESTOptions, error) {
+	o, err := g.RESTOptionsGetter.GetRESTOptions(resource, example)
+	o.EnableGarbageCollection = false
+	return o, err
 }

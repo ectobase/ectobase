@@ -10,8 +10,12 @@ import (
 	"time"
 )
 
-// stoppable is an open hypervisor watch.
-type stoppable interface{ stop() }
+// stoppable is an open hypervisor watch: stop ends it, counted under
+// reason; from is the revision its client's view starts from.
+type stoppable interface {
+	stop(reason string)
+	from() uint64
+}
 
 // progressPoll is how often a waiter asks again for a progress
 // notification while it waits: etcd answers a request only once its watch
@@ -20,24 +24,37 @@ const progressPoll = 50 * time.Millisecond
 
 // Default bounds of a replica (Limits).
 const (
-	defaultLagBound    = 10 * time.Second
-	defaultMaxWaiters  = 1000
-	defaultMaxRelists  = 64
-	defaultHealthCheck = time.Second
+	defaultLagBound          = 10 * time.Second
+	defaultMaxWaiters        = 1000
+	defaultMaxRelists        = 64
+	defaultMaxRelistsPerHost = 8
+	defaultMaxWatchesPerHost = 8
+	defaultHealthCheck       = time.Second
 )
 
-// Limits bound a replica's revocation fence and its hypervisor relists.
+// Limits bound a replica's revocation fence and its hypervisor requests. A
+// standalone cell runs without API priority and fairness, so these are its
+// only bounds on what one host, or all of them, can make it do.
 type Limits struct {
 	// LagBound: the revocation watch is unhealthy (and /readyz fails) once
 	// it has not reached etcd's linearizable revision within LagBound, or
-	// etcd has not answered for that long.
+	// etcd has not answered for that long. A replica unhealthy for longer
+	// than LagBound is degraded (SetDegraded).
 	LagBound time.Duration
-	// MaxWaiters bounds the resumes waiting for the revocation watch;
-	// beyond it a resume is refused with a retryable 429.
+	// MaxWaiters bounds the requests waiting for the revocation watch:
+	// resumes and the fence waits of open watches together. Beyond it a
+	// resume, and any new hypervisor watch, is refused with a retryable 429.
 	MaxWaiters int
-	// MaxRelists bounds the hypervisor relists (lists, and watch-lists until
-	// their initial events end) a replica serves at once; beyond it, 429.
+	// MaxRelists bounds the hypervisor relists a replica serves at once:
+	// lists, watch-lists until their initial events end, and watches from
+	// resourceVersion "" or "0" until their initial events are through.
+	// Beyond it, 429.
 	MaxRelists int
+	// MaxRelistsPerHost is one host's share of MaxRelists; beyond it, 429.
+	MaxRelistsPerHost int
+	// MaxWatchesPerHost bounds one host's open watches of one resource;
+	// beyond it, 429.
+	MaxWatchesPerHost int
 }
 
 func (l Limits) withDefaults() Limits {
@@ -50,11 +67,36 @@ func (l Limits) withDefaults() Limits {
 	if l.MaxRelists <= 0 {
 		l.MaxRelists = defaultMaxRelists
 	}
+	if l.MaxRelistsPerHost <= 0 {
+		l.MaxRelistsPerHost = min(defaultMaxRelistsPerHost, l.MaxRelists)
+	}
+	if l.MaxWatchesPerHost <= 0 {
+		l.MaxWatchesPerHost = defaultMaxWatchesPerHost
+	}
 	return l
 }
 
-// errQueueFull: too many resumes wait for the revocation watch already.
-var errQueueFull = errors.New("too many requests wait for the cell's revocation watch")
+// refusal is a bound's answer: a retryable 429, counted under reason.
+type refusal struct{ reason, msg string }
+
+func (r *refusal) Error() string { return r.msg }
+
+var (
+	// errQueueFull: MaxWaiters requests wait for the revocation watch.
+	errQueueFull = &refusal{refusedQueue, "too many requests wait for the cell's revocation watch"}
+	// errRelists: the replica serves MaxRelists relists.
+	errRelists = &refusal{refusedRelists, "too many hypervisor relists in flight"}
+	// errHostRelists: the host has its share of relists in flight.
+	errHostRelists = &refusal{refusedHostRelists, "too many relists in flight for this host"}
+	// errHostWatches: the host has MaxWatchesPerHost watches of the resource open.
+	errHostWatches = &refusal{refusedHostWatches, "too many open watches of this resource for this host"}
+)
+
+// hostKind keys a host's open watches of one resource.
+type hostKind struct {
+	host string
+	kind Kind
+}
 
 // Watches are this replica's open hypervisor watches and its revocation
 // table (cell-apiserver spec §10a.2, superseded block). The table is built
@@ -64,7 +106,8 @@ var errQueueFull = errors.New("too many requests wait for the cell's revocation 
 //     revocation at or before it is in the table;
 //   - revoked holds, per host, the revision of its last revocation;
 //   - floor: revocations at or before it are unknown (the revocation watch
-//     started, or restarted, there), so nothing resumes from before it.
+//     listed there: at its start, or after a compaction), so nothing
+//     resumes from before it.
 //
 // A watch delivers an event or bookmark at revision x only once progress is
 // at least x, and only while its host has no revocation after the watch's
@@ -74,22 +117,26 @@ var errQueueFull = errors.New("too many requests wait for the cell's revocation 
 type Watches struct {
 	limits Limits
 
-	mu       sync.Mutex
-	synced   bool
-	running  bool
-	health   error
-	progress uint64
-	floor    uint64
-	revoked  map[string]uint64
-	open     map[string]map[stoppable]struct{}
-	advanced chan struct{}      // closed and replaced on every advance of progress
-	waiting  map[*waiter]uint64 // the revision each waiter waits for
-	resumes  int                // resumes among the waiters
-	relists  chan struct{}      // a slot per relist in flight
-	kick     chan struct{}      // asks the revocation watch for a progress notification
+	mu          sync.Mutex
+	synced      bool
+	running     bool
+	health      error
+	degraded    bool
+	progress    uint64
+	floor       uint64
+	revoked     map[string]uint64
+	open        map[string]map[stoppable]struct{}
+	advanced    chan struct{}      // closed and replaced on every advance of progress
+	waiting     map[*waiter]uint64 // the revision each waiter waits for
+	relists     int                // relists in flight
+	hostRelists map[string]int     // relists in flight per host
+	hostWatches map[hostKind]int   // open watches per host and resource
+	kick        chan struct{}      // asks the revocation watch for a progress notification
 }
 
-type waiter struct{}
+// waiter keys one waiter in Watches.waiting. It is not zero-size: pointers to
+// distinct zero-size values may be equal, and two waiters would share a key.
+type waiter struct{ _ byte }
 
 // NewWatches returns an empty, unsynced registry with limits (zero values
 // take the defaults).
@@ -100,13 +147,14 @@ func NewWatches(limits ...Limits) *Watches {
 	}
 	l = l.withDefaults()
 	return &Watches{
-		limits:   l,
-		revoked:  map[string]uint64{},
-		open:     map[string]map[stoppable]struct{}{},
-		advanced: make(chan struct{}),
-		waiting:  map[*waiter]uint64{},
-		relists:  make(chan struct{}, l.MaxRelists),
-		kick:     make(chan struct{}, 1),
+		limits:      l,
+		revoked:     map[string]uint64{},
+		open:        map[string]map[stoppable]struct{}{},
+		advanced:    make(chan struct{}),
+		waiting:     map[*waiter]uint64{},
+		hostRelists: map[string]int{},
+		hostWatches: map[hostKind]int{},
+		kick:        make(chan struct{}, 1),
 	}
 }
 
@@ -117,7 +165,7 @@ func (w *Watches) SetSynced() { w.mu.Lock(); w.synced = true; w.mu.Unlock() }
 func (w *Watches) Synced() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.synced }
 
 // SetRunning records whether the revocation watch is running (between a
-// list and the end of its watch).
+// list or a re-watch and the end of its watch).
 func (w *Watches) SetRunning(running bool) { w.mu.Lock(); w.running = running; w.mu.Unlock() }
 
 // SetHealth records the revocation watch's health check: nil, or why it is
@@ -125,7 +173,8 @@ func (w *Watches) SetRunning(running bool) { w.mu.Lock(); w.running = running; w
 func (w *Watches) SetHealth(err error) { w.mu.Lock(); w.health = err; w.mu.Unlock() }
 
 // Healthy is nil while the revocation watch has synced and keeps up with
-// etcd: a replica serves hypervisor watches only then (fail closed).
+// etcd: a replica serves hypervisor watches and lists only then (fail
+// closed). The error is for the server's log, not for clients.
 func (w *Watches) Healthy() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -140,24 +189,84 @@ func (w *Watches) Healthy() error {
 	return nil
 }
 
+// SetDegraded records whether the replica has been unhealthy for longer
+// than its lag bound. On becoming degraded it ends every open hypervisor
+// watch; while it stays degraded every hypervisor response closes its
+// connection (Boundary.WithConnectionClose). So the hosts' clients
+// reconnect, through the Service, to a healthy replica instead of
+// retrying on this one.
+func (w *Watches) SetDegraded(degraded bool) {
+	w.mu.Lock()
+	was := w.degraded
+	w.degraded = degraded
+	w.mu.Unlock()
+	if degraded && !was {
+		w.endAll(closeUnready)
+	}
+}
+
+// Degraded reports whether the replica has been unhealthy for longer than
+// its lag bound (SetDegraded).
+func (w *Watches) Degraded() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.degraded }
+
 // Kicks are the requests for a progress notification (see WaitProgress);
 // the revocation watch serves them, one at a time: however many waiters
 // wait, a replica has at most one request pending.
 func (w *Watches) Kicks() <-chan struct{} { return w.kick }
 
-// AcquireRelist takes a relist slot, or returns false if MaxRelists relists
-// are in flight; ReleaseRelist gives it back.
-func (w *Watches) AcquireRelist() bool {
-	select {
-	case w.relists <- struct{}{}:
-		return true
-	default:
-		return false
+// AcquireRelist takes one of host's relist slots, or refuses: MaxRelists
+// relists are in flight, or host's share of them (MaxRelistsPerHost).
+// ReleaseRelist gives it back.
+func (w *Watches) AcquireRelist(host string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	switch {
+	case w.relists >= w.limits.MaxRelists:
+		return errRelists
+	case w.hostRelists[host] >= w.limits.MaxRelistsPerHost:
+		return errHostRelists
+	}
+	w.relists++
+	w.hostRelists[host]++
+	return nil
+}
+
+// ReleaseRelist gives back a slot AcquireRelist took for host.
+func (w *Watches) ReleaseRelist(host string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.relists--
+	if w.hostRelists[host]--; w.hostRelists[host] <= 0 {
+		delete(w.hostRelists, host)
 	}
 }
 
-// ReleaseRelist gives back a slot AcquireRelist took.
-func (w *Watches) ReleaseRelist() { <-w.relists }
+// AcquireWatch takes a slot for a new watch of host on resource k, or
+// refuses: MaxWaiters requests wait for the revocation watch (the fence
+// waits of open watches included: a new watch would only add to them), or
+// host has MaxWatchesPerHost watches of k open. ReleaseWatch gives it back.
+func (w *Watches) AcquireWatch(host string, k Kind) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	switch {
+	case len(w.waiting) >= w.limits.MaxWaiters:
+		return errQueueFull
+	case w.hostWatches[hostKind{host, k}] >= w.limits.MaxWatchesPerHost:
+		return errHostWatches
+	}
+	w.hostWatches[hostKind{host, k}]++
+	return nil
+}
+
+// ReleaseWatch gives back a slot AcquireWatch took.
+func (w *Watches) ReleaseWatch(host string, k Kind) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	key := hostKind{host, k}
+	if w.hostWatches[key]--; w.hostWatches[key] <= 0 {
+		delete(w.hostWatches, key)
+	}
+}
 
 func (w *Watches) add(host string, s stoppable) {
 	w.mu.Lock()
@@ -191,37 +300,54 @@ func (w *Watches) registered(host string, s stoppable) bool {
 }
 
 // Revoke records that host lost authority at revision rv and ends every
-// open watch of host. Its clients resume, and a resume from before rv is
-// answered 410: they relist, and the relist no longer contains what host
-// lost.
+// open watch of host whose view starts before rv. Its clients resume, and a
+// resume from before rv is answered 410: they relist, and the relist no
+// longer contains what host lost. A watch that starts at rv or later (a
+// watch-list a late replica opened after the change) already shows the
+// change: it stays open.
 func (w *Watches) Revoke(host string, rv uint64) {
 	w.mu.Lock()
 	if rv > w.revoked[host] {
 		w.revoked[host] = rv
 	}
-	ws := w.open[host]
-	delete(w.open, host)
-	openWatches.Add(-float64(len(ws)))
+	var ended []stoppable
+	for s := range w.open[host] {
+		if s.from() < rv {
+			ended = append(ended, s)
+			delete(w.open[host], s)
+		}
+	}
+	if len(w.open[host]) == 0 {
+		delete(w.open, host)
+	}
+	openWatches.Add(-float64(len(ended)))
 	w.mu.Unlock()
-	for s := range ws {
-		s.stop()
+	for _, s := range ended {
+		s.stop(closeRevocation)
 	}
 }
 
 // RevokeAll records that every revocation at or before rv is unknown (the
-// revocation watch (re)started there) and ends every open watch.
+// revocation watch listed there) and ends every open watch.
 func (w *Watches) RevokeAll(rv uint64) {
 	w.mu.Lock()
 	if rv > w.floor {
 		w.floor = rv
 	}
+	w.mu.Unlock()
+	w.endAll(closeRevocation)
+}
+
+// endAll ends every open watch, counted under reason.
+func (w *Watches) endAll(reason string) {
+	w.mu.Lock()
 	open := w.open
 	w.open = map[string]map[stoppable]struct{}{}
 	w.mu.Unlock()
 	for _, ws := range open {
 		openWatches.Add(-float64(len(ws)))
 		for s := range ws {
-			s.stop()
+			s.stop(reason)
 		}
 	}
 }
@@ -255,32 +381,31 @@ func (w *Watches) Progress() uint64 { w.mu.Lock(); defer w.mu.Unlock(); return w
 
 // WaitProgress waits until progress is at least rv, asking the revocation
 // watch for progress notifications meanwhile. It fails when ctx ends (a
-// request the client abandoned) or timeout passes.
+// request the client abandoned) or timeout passes. Every waiter counts
+// toward MaxWaiters; this one is never refused (an open watch's fence).
 func (w *Watches) WaitProgress(ctx context.Context, rv uint64, timeout time.Duration) error {
 	return w.wait(ctx, rv, timeout, false)
 }
 
 // WaitProgressBounded is WaitProgress for a resume: it fails at once with
-// errQueueFull while MaxWaiters resumes wait already.
+// errQueueFull while MaxWaiters requests wait already, the fence waits of
+// open watches included.
 func (w *Watches) WaitProgressBounded(ctx context.Context, rv uint64, timeout time.Duration) error {
 	return w.wait(ctx, rv, timeout, true)
 }
 
-func (w *Watches) wait(ctx context.Context, rv uint64, timeout time.Duration, resume bool) error {
+func (w *Watches) wait(ctx context.Context, rv uint64, timeout time.Duration, bounded bool) error {
 	w.mu.Lock()
 	if w.progress >= rv {
 		w.mu.Unlock()
 		return nil
 	}
-	if resume && w.resumes >= w.limits.MaxWaiters {
+	if bounded && len(w.waiting) >= w.limits.MaxWaiters {
 		w.mu.Unlock()
 		return errQueueFull
 	}
 	me := &waiter{}
 	w.waiting[me] = rv
-	if resume {
-		w.resumes++
-	}
 	w.mu.Unlock()
 	blockedWatchers.Inc()
 	start := time.Now()
@@ -289,9 +414,6 @@ func (w *Watches) wait(ctx context.Context, rv uint64, timeout time.Duration, re
 		blockedWatchers.Dec()
 		w.mu.Lock()
 		delete(w.waiting, me)
-		if resume {
-			w.resumes--
-		}
 		w.mu.Unlock()
 	}()
 

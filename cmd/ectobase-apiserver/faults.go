@@ -26,9 +26,11 @@ func init() {
 		InterruptRevocationsAfter: envDuration("ECTOBASE_CELL_INTERRUPT_REVOCATIONS_AFTER"),
 		InterruptFor:              envDuration("ECTOBASE_CELL_INTERRUPT_FOR"),
 		Limits: boundary.Limits{
-			LagBound:   envDuration("ECTOBASE_CELL_LAG_BOUND"),
-			MaxWaiters: envInt("ECTOBASE_CELL_MAX_WAITERS"),
-			MaxRelists: envInt("ECTOBASE_CELL_MAX_RELISTS"),
+			LagBound:          envDuration("ECTOBASE_CELL_LAG_BOUND"),
+			MaxWaiters:        envInt("ECTOBASE_CELL_MAX_WAITERS"),
+			MaxRelists:        envInt("ECTOBASE_CELL_MAX_RELISTS"),
+			MaxRelistsPerHost: envInt("ECTOBASE_CELL_MAX_RELISTS_PER_HOST"),
+			MaxWatchesPerHost: envInt("ECTOBASE_CELL_MAX_WATCHES_PER_HOST"),
 		},
 	}
 }

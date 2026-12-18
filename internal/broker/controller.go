@@ -498,8 +498,14 @@ func (r *Reconciler) originalGone(ctx context.Context, copied, original client.O
 // deleteReplica removes an instance's copy, whose central original a live
 // read has shown gone or replaced, and its grants' copies. The grant copies
 // are owned by the instance's copy, so they go with it whatever their central
-// originals look like: the pool cluster's garbage collector would remove them
-// too, and deleting them here does not depend on it.
+// originals look like. A cell runs no garbage collector: the owner
+// references remove nothing, and these deletions are the only ones. (A cell
+// adds no foregroundDeletion or orphan finalizer either, so no deletion
+// waits for a collector; see cellserver.noGarbageCollector.) A grant copy
+// whose instance copy is gone, or was re-created under another UID, is no
+// longer visible to the host that holds it: if that host still holds its
+// computelet finalizer, only hostwatch's forced release frees it (plan B,
+// M6).
 func (r *Reconciler) deleteReplica(ctx context.Context, replica *runtimev1alpha1.MachineInstance) error {
 	deleteCopy := func(ctx context.Context, copied, _ client.Object) error {
 		return deleteExact(ctx, r.Pool, copied)

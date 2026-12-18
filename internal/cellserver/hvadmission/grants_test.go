@@ -6,6 +6,7 @@ package hvadmission
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -208,5 +209,22 @@ func TestNonHypervisorsAndDeletes(t *testing.T) {
 	}
 	if err := validate(p, attrs(hypervisor("a"), admission.Create, "", old, nil)); err == nil {
 		t.Error("a host created a grant")
+	}
+}
+
+// A host learns nothing internal from a refusal whose owner read failed.
+func TestOwnerReadFailureDisclosesNothing(t *testing.T) {
+	failing := New(Options{Owner: func(context.Context, string, string) (*runtimeapi.MachineInstance, error) {
+		return nil, errors.New("etcd unavailable")
+	}})
+	owner := boundInstance("a")
+	for name, a := range map[string]admission.Attributes{
+		"network finalizer": grantFinalizer(netGrant(owner), true),
+		"volume finalizer":  grantFinalizer(volGrant(owner), true),
+	} {
+		err := validate(failing, a)
+		if err == nil || strings.Contains(err.Error(), "etcd") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

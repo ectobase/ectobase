@@ -6,6 +6,8 @@ package boundary
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,7 +68,7 @@ func synced(rv uint64) *Watches {
 func start(t *testing.T, reg *Watches, from uint64, j judge) (*watch.FakeWatcher, watch.Interface) {
 	t.Helper()
 	in := watch.NewFakeWithChanSize(10, false)
-	return in, newBoundedWatch(context.Background(), "a", from, in, reg, j, nil)
+	return in, newBoundedWatch(context.Background(), "a", from, in, reg, j, watchOpts{})
 }
 
 func TestWatchForwardsShownAndSkipsTheRest(t *testing.T) {
@@ -96,35 +98,129 @@ func TestWatchSkipsUnshownAdds(t *testing.T) {
 	w.Stop()
 }
 
+// errorEvent returns the status of evs' last event if it is an Error.
+func errorEvent(evs []watch.Event) *metav1.Status {
+	if len(evs) == 0 || evs[len(evs)-1].Type != watch.Error {
+		return nil
+	}
+	return evs[len(evs)-1].Object.(*metav1.Status)
+}
+
+// A withheld event or a failed decision ends the watch. After a revocation
+// of its host since its start it ends silently: the client's resume is
+// refused (410). Without one (an object that breaks the binding invariant,
+// an owner that cannot be read) a resume would replay the same event into
+// the same end, so the watch ends with an in-stream status the client does
+// not resume from: 410 for a withheld object (it relists; the list leaves
+// the object out), 500 for a failed decision (it backs off).
 func TestWatchWithholdsAndTerminates(t *testing.T) {
 	owner := instance("web.e1", "u1", "a")
 	for name, tc := range map[string]struct {
-		send func(*watch.FakeWatcher)
-		j    judge
+		send    func(*watch.FakeWatcher)
+		j       judge
+		revoked bool
+		code    int32 // of the in-stream status; 0: none
 	}{
-		"modified, owner rebound":         {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) }, at20(Withhold, nil)},
-		"deleted, not the host's payload": {func(in *watch.FakeWatcher) { in.Delete(at("20", grant("a", owner))) }, at20(Withhold, nil)},
-		"owner lookup fails":              {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) }, at20(Show, errors.New("etcd unavailable"))},
+		"modified, owner rebound":                   {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) }, at20(Withhold, nil), true, 0},
+		"modified, withheld without a revocation":   {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) }, at20(Withhold, nil), false, http.StatusGone},
+		"deleted, not the host's payload":           {func(in *watch.FakeWatcher) { in.Delete(at("20", grant("a", owner))) }, at20(Withhold, nil), false, http.StatusGone},
+		"owner lookup fails":                        {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) }, at20(Show, errors.New("etcd unavailable")), false, http.StatusInternalServerError},
+		"owner lookup fails after a revocation":     {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) }, at20(Show, errors.New("etcd unavailable")), true, 0},
+		"added, owner lookup fails (no revocation)": {func(in *watch.FakeWatcher) { in.Add(at("20", grant("a", owner))) }, at20(Show, errors.New("etcd unavailable")), false, http.StatusInternalServerError},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reg := synced(100)
 			in, w := start(t, reg, 1, tc.j)
 			in.Add(at("10", grant("a", owner)))
+			first, ok := <-w.ResultChan()
+			if !ok || rvOf(first.Object) != 10 {
+				t.Fatalf("first event %v", first)
+			}
+			if tc.revoked {
+				// A revocation after the watch's start, recorded without
+				// ending the watch here: the event at 20 meets it.
+				reg.mu.Lock()
+				reg.revoked["a"] = 15
+				reg.mu.Unlock()
+			}
 			tc.send(in)
-			events, closed := drain(t, w, 2*time.Second)
-			if !closed || len(events) != 1 || rvOf(events[0].Object) != 10 {
-				t.Fatalf("closed=%v events=%v", closed, events)
+			rest, closed := drain(t, w, 2*time.Second)
+			events := append([]watch.Event{first}, rest...)
+			if !closed {
+				t.Fatalf("still open: events=%v", events)
+			}
+			status := errorEvent(events)
+			switch {
+			case tc.code == 0 && (status != nil || len(events) != 1):
+				t.Fatalf("after a revocation the watch ends silently: %v", events)
+			case tc.code != 0 && (status == nil || status.Code != tc.code || len(events) != 2):
+				t.Fatalf("want an in-stream %d, got %v", tc.code, events)
+			case status != nil && strings.Contains(status.Message, "etcd"):
+				t.Fatalf("the status discloses the cause: %q", status.Message)
 			}
 			if !in.IsStopped() {
 				t.Fatal("the underlying watch was not stopped")
 			}
 			// Revocations come from the instance history only: a withheld
 			// event records none.
-			if reg.RevokedSince("a", 1) {
+			if !tc.revoked && reg.RevokedSince("a", 1) {
 				t.Fatal("a withheld event was recorded as a revocation")
 			}
 		})
 	}
+}
+
+// failClosed first waits for etcd's current revision: a decision that read
+// an owner unbound at a revision the fence has not reached yet ends
+// silently once the revocation is applied, not with an in-stream 410.
+func TestWatchFailClosedWaitsForTheCurrentRevision(t *testing.T) {
+	reg := synced(20)
+	in := watch.NewFakeWithChanSize(10, false)
+	w := newBoundedWatch(context.Background(), "a", 1, in, reg, at20(Withhold, nil), watchOpts{
+		current: func(context.Context) (uint64, error) { return 25, nil },
+	})
+	in.Modify(at("20", grant("a", instance("web.e1", "u1", "a"))))
+	time.Sleep(200 * time.Millisecond) // waiting for 25
+	reg.Revoke("b", 22)
+	reg.mu.Lock()
+	reg.revoked["a"] = 22 // as Revoke, without ending the watch here
+	reg.mu.Unlock()
+	reg.Advance(25)
+	events, closed := drain(t, w, 2*time.Second)
+	if !closed || errorEvent(events) != nil {
+		t.Fatalf("closed=%v events=%v", closed, events)
+	}
+}
+
+// An event without a resourceVersion has no fence: the watch fails closed,
+// never delivers it.
+func TestWatchFailsClosedWithoutARevision(t *testing.T) {
+	in, w := start(t, synced(100), 1, show)
+	in.Modify(at("", grant("a", instance("web.e1", "u1", "a"))))
+	events, closed := drain(t, w, 2*time.Second)
+	status := errorEvent(events)
+	if !closed || len(events) != 1 || status == nil || status.Code != http.StatusInternalServerError {
+		t.Fatalf("closed=%v events=%v", closed, events)
+	}
+}
+
+// A panic deciding on an event ends that watch with a 500; the process
+// lives on and other watches keep working.
+func TestWatchSurvivesAPanic(t *testing.T) {
+	reg := synced(100)
+	panics := func(context.Context, watch.EventType, runtime.Object) (Verdict, error) { panic("a bug") }
+	in, w := start(t, reg, 1, panics)
+	in.Modify(at("20", grant("a", instance("web.e1", "u1", "a"))))
+	events, closed := drain(t, w, 2*time.Second)
+	if status := errorEvent(events); !closed || len(events) != 1 || status == nil || status.Code != http.StatusInternalServerError {
+		t.Fatalf("closed=%v events=%v", closed, events)
+	}
+	in2, w2 := start(t, reg, 1, show)
+	in2.Modify(at("21", grant("a", instance("web.e1", "u1", "a"))))
+	if events, closed := drain(t, w2, 300*time.Millisecond); closed || len(events) != 1 {
+		t.Fatalf("another watch: closed=%v events=%v", closed, events)
+	}
+	w2.Stop()
 }
 
 // The fence (spec §10a.2 (i)): nothing at revision x, event or bookmark,
@@ -208,7 +304,7 @@ func TestWatchFenceTimesOut(t *testing.T) {
 func TestWatchEndsOnARevocation(t *testing.T) {
 	reg := synced(100)
 	in := watch.NewRaceFreeFake() // drops what is sent after its Stop
-	w := newBoundedWatch(context.Background(), "a", 1, in, reg, show, nil)
+	w := newBoundedWatch(context.Background(), "a", 1, in, reg, show, watchOpts{})
 	reg.Revoke("a", 50)
 	in.Add(at("10", grant("a", instance("web.e1", "u1", "a"))))
 	events, closed := drain(t, w, 2*time.Second)
@@ -226,12 +322,12 @@ func TestWatchListGivesBackItsRelistSlot(t *testing.T) {
 	reg := NewWatches(Limits{MaxRelists: 1})
 	reg.Advance(100)
 	reg.SetSynced()
-	if !reg.AcquireRelist() {
-		t.Fatal("no slot")
+	if err := reg.AcquireRelist("a"); err != nil {
+		t.Fatal(err)
 	}
 	in := watch.NewFakeWithChanSize(10, false)
-	w := newBoundedWatch(context.Background(), "a", 1, in, reg, show, reg.ReleaseRelist)
-	if reg.AcquireRelist() {
+	w := newBoundedWatch(context.Background(), "a", 1, in, reg, show, watchOpts{relist: func() { reg.ReleaseRelist("a") }})
+	if reg.AcquireRelist("a") == nil {
 		t.Fatal("a second relist got the only slot")
 	}
 	end := bookmark("50")
@@ -240,11 +336,48 @@ func TestWatchListGivesBackItsRelistSlot(t *testing.T) {
 	if events, _ := drain(t, w, 500*time.Millisecond); len(events) != 1 {
 		t.Fatalf("events %v", events)
 	}
-	if !reg.AcquireRelist() {
+	if err := reg.AcquireRelist("a"); err != nil {
 		t.Fatal("the slot was not given back after the initial events")
 	}
-	reg.ReleaseRelist()
+	reg.ReleaseRelist("a")
 	w.Stop()
+}
+
+// A watch from "" or "0" is a relist too, with no end marker: it gives back
+// its slot at its first event past its start, its first bookmark, or after
+// legacyRelistHold, whichever comes first.
+func TestLegacyWatchGivesBackItsRelistSlot(t *testing.T) {
+	restore := legacyRelistHold
+	legacyRelistHold = 500 * time.Millisecond
+	defer func() { legacyRelistHold = restore }()
+	for name, send := range map[string]func(*watch.FakeWatcher){
+		"an event past its start": func(in *watch.FakeWatcher) {
+			in.Add(at("40", grant("a", instance("web.e1", "u1", "a")))) // an initial event: keeps the slot
+			in.Modify(at("60", grant("a", instance("web.e1", "u1", "a"))))
+		},
+		"a bookmark":       func(in *watch.FakeWatcher) { in.Action(watch.Bookmark, bookmark("50")) },
+		"legacyRelistHold": func(*watch.FakeWatcher) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg := NewWatches(Limits{MaxRelists: 1})
+			reg.Advance(100)
+			reg.SetSynced()
+			if err := reg.AcquireRelist("a"); err != nil {
+				t.Fatal(err)
+			}
+			in := watch.NewFakeWithChanSize(10, false)
+			w := newBoundedWatch(context.Background(), "a", 50, in, reg, show, watchOpts{relist: func() { reg.ReleaseRelist("a") }, legacy: true})
+			defer w.Stop()
+			send(in)
+			deadline := time.Now().Add(legacyRelistHold + time.Second)
+			for reg.AcquireRelist("b") != nil {
+				if time.Now().After(deadline) {
+					t.Fatal("the slot was never given back")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
 }
 
 // TestSendAfterStopSendsNothing: once a watch is stopped, send never

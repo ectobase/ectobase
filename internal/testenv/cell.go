@@ -273,9 +273,16 @@ func transportFor(cfg *rest.Config) (*http.Transport, error) {
 
 // HTTPStatus does one request with cfg's TLS identity and returns its status.
 func HTTPStatus(cfg *rest.Config, method, path string) (int, error) {
+	code, _, err := HTTPDo(cfg, method, path)
+	return code, err
+}
+
+// HTTPDo does one request with cfg's TLS identity and returns its status and
+// body.
+func HTTPDo(cfg *rest.Config, method, path string) (int, string, error) {
 	t, err := transportFor(cfg)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	// No connection outlives the request: a connection keeps the client
 	// certificate it was opened with, or none if the server did not ask for
@@ -283,14 +290,15 @@ func HTTPStatus(cfg *rest.Config, method, path string) (int, error) {
 	defer t.CloseIdleConnections()
 	req, err := http.NewRequest(method, cfg.Host+path, nil)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	resp, err := (&http.Client{Transport: t, Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	_ = resp.Body.Close()
-	return resp.StatusCode, nil
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body), err
 }
 
 // CellScheme has the types a cell serves: client-go's (Leases) and runtime.

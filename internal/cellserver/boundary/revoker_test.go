@@ -4,10 +4,18 @@
 package boundary
 
 import (
+	"context"
+	"errors"
+	"strconv"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/apiserver/pkg/storage"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 )
@@ -87,5 +95,91 @@ func TestInstanceRevocationsFailOnAnErrorEvent(t *testing.T) {
 	r.reset(nil, 1)
 	if err := r.apply(watch.Event{Type: watch.Error, Object: &metav1.Status{Message: "compacted"}}); err == nil {
 		t.Fatal("an error event did not end the revocation watch")
+	}
+}
+
+// fakeRaw is the revocation watch's etcd: GetList answers a list at the
+// next list's revision, and every Watch hands the test a fake watch.
+type fakeRaw struct {
+	storage.Interface
+	listRV  atomic.Uint64
+	lists   atomic.Int32
+	watches chan *fakeWatch
+}
+
+type fakeWatch struct {
+	from string
+	*watch.FakeWatcher
+}
+
+func (f *fakeRaw) GetList(_ context.Context, _ string, _ storage.ListOptions, obj runtime.Object) error {
+	f.lists.Add(1)
+	l := obj.(*runtimeapi.MachineInstanceList)
+	l.ResourceVersion = strconv.FormatUint(f.listRV.Load(), 10)
+	l.Items = []runtimeapi.MachineInstance{*bound("a", "5")}
+	return nil
+}
+
+func (f *fakeRaw) Watch(_ context.Context, _ string, o storage.ListOptions) (watch.Interface, error) {
+	w := &fakeWatch{from: o.ResourceVersion, FakeWatcher: watch.NewFakeWithChanSize(10, false)}
+	f.watches <- w
+	return w, nil
+}
+
+func nextWatch(t *testing.T, f *fakeRaw) *fakeWatch {
+	t.Helper()
+	select {
+	case w := <-f.watches:
+		return w
+	case <-time.After(5 * time.Second):
+		t.Fatal("the revocation watch did not watch again")
+		return nil
+	}
+}
+
+// A failed revocation watch (an etcd leader change, a cancelled watch)
+// watches on from its progress: no list, no new floor, no open watch
+// ended, so no host has to relist. Only a compaction lists again.
+func TestRevocationWatchContinuesFromItsProgress(t *testing.T) {
+	restore := restartDelay
+	restartDelay = 10 * time.Millisecond
+	defer func() { restartDelay = restore }()
+	f := &fakeRaw{watches: make(chan *fakeWatch, 1)}
+	f.listRV.Store(10)
+	b := &Boundary{Watches: NewWatches()}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go b.runRevocations(ctx, f, "/instances")
+
+	w := nextWatch(t, f)
+	if w.from != "10" {
+		t.Fatalf("the first watch starts at %s, want the list's 10", w.from)
+	}
+	open := &stopper{}
+	b.Watches.add("a", open)
+	w.Modify(bound("a", "11"))
+	w.Action(watch.Bookmark, bound("", "12"))
+	waitFor(t, "progress 12", func() bool { return b.Watches.Progress() == 12 })
+	w.Error(&apierrors.NewInternalError(errors.New("etcdserver: no leader")).ErrStatus)
+
+	w = nextWatch(t, f)
+	if w.from != "12" || f.lists.Load() != 1 {
+		t.Fatalf("after a leader change: watching from %s after %d lists, want 12 after 1", w.from, f.lists.Load())
+	}
+	if open.stopped != 0 || b.Watches.Decide("a", 10) != Resume {
+		t.Fatalf("a leader change ended watches (%d) or moved the floor (%v)", open.stopped, b.Watches.Decide("a", 10))
+	}
+	w.Stop() // the watch channel closes (a cancelled watch)
+	w = nextWatch(t, f)
+	if w.from != "12" || f.lists.Load() != 1 || open.stopped != 0 {
+		t.Fatalf("after a cancelled watch: from %s, %d lists, %d stopped", w.from, f.lists.Load(), open.stopped)
+	}
+
+	// A compaction: the history to continue from is gone.
+	f.listRV.Store(30)
+	w.Error(&apierrors.NewResourceExpired("The resourceVersion for the provided watch is too old.").ErrStatus)
+	w = nextWatch(t, f)
+	if w.from != "30" || f.lists.Load() != 2 || open.stopped != 1 || b.Watches.Decide("a", 29) != BelowFloor {
+		t.Fatalf("after a compaction: from %s, %d lists, %d stopped, %v", w.from, f.lists.Load(), open.stopped, b.Watches.Decide("a", 29))
 	}
 }

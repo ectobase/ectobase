@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/registry/rest"
@@ -95,15 +96,28 @@ func (s *Store) Get(ctx context.Context, name string, opts *metav1.GetOptions) (
 	if err != nil {
 		return nil, err
 	}
-	switch vis, err := s.visible(ctx, host, obj, s.b.Owner); {
+	switch vis, err := s.visible(ctx, host, obj, s.b.owner); {
 	case err != nil:
-		return nil, apierrors.NewInternalError(fmt.Errorf("checking %s's binding: %w", name, err))
+		return nil, checkFailed(host, fmt.Errorf("checking %s's binding: %w", name, err))
 	case !vis:
 		return nil, apierrors.NewNotFound(s.DefaultQualifiedResource, name)
 	}
 	return obj, nil
 }
 
+// checkFailed is the answer to a hypervisor request whose boundary check
+// failed: a 500 that says nothing of the cause (an etcd error, a name),
+// which goes to the server's log.
+func checkFailed(host string, err error) error {
+	utilruntime.HandleError(fmt.Errorf("host %s: %w", host, err))
+	return apierrors.NewInternalError(errors.New("the cell could not check the binding: retry later"))
+}
+
+// List: a hypervisor's list must select exactly its own objects (403
+// otherwise), the replica's revocation watch must be healthy (a retryable
+// 503 otherwise: an unhealthy replica sends its hosts elsewhere), and it
+// takes one of the host's relist slots (429 when none is free). Every item
+// passes the boundary against its current stored owner.
 func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions) (runtime.Object, error) {
 	host, ok := HostFrom(ctx)
 	if !ok {
@@ -112,10 +126,13 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 	if err := s.requireSelector(host, opts); err != nil {
 		return nil, err
 	}
-	if !s.b.Watches.AcquireRelist() {
-		return nil, busy("too many hypervisor relists in flight")
+	if err := s.b.Watches.Healthy(); err != nil {
+		return nil, lagging(host, err)
 	}
-	defer s.b.Watches.ReleaseRelist()
+	if err := s.b.Watches.AcquireRelist(host); err != nil {
+		return nil, busy(err)
+	}
+	defer s.b.Watches.ReleaseRelist(host)
 	fresh := *opts
 	if fresh.Continue == "" {
 		fresh.ResourceVersion, fresh.ResourceVersionMatch = "", ""
@@ -134,7 +151,7 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 		if i, ok := memo[k]; ok {
 			return i, nil
 		}
-		i, err := s.b.Owner(ctx, ns, name)
+		i, err := s.b.owner(ctx, ns, name)
 		if err == nil {
 			memo[k] = i
 		}
@@ -144,7 +161,7 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 	for _, it := range items {
 		vis, err := s.visible(ctx, host, it, lookup)
 		if err != nil {
-			return nil, apierrors.NewInternalError(fmt.Errorf("checking a binding: %w", err))
+			return nil, checkFailed(host, fmt.Errorf("checking a binding: %w", err))
 		}
 		if vis {
 			kept = append(kept, it)
@@ -163,37 +180,47 @@ const retryAfter = 1
 
 // lagging is the retryable refusal of a replica whose revocation watch is
 // behind etcd or unhealthy: 503 with Retry-After, never 410, which would
-// make the client relist.
-func lagging(reason string) error {
+// make the client relist. The cause goes to the server's log, not to the
+// client.
+func lagging(host string, cause error) error {
 	watchRefusals.WithLabelValues(refusedLagging).Inc()
-	err := apierrors.NewServiceUnavailable(reason)
+	utilruntime.HandleError(fmt.Errorf("refusing host %s retryably: %w", host, cause))
+	err := apierrors.NewServiceUnavailable("the cell is catching up: retry later")
 	err.ErrStatus.Details = &metav1.StatusDetails{RetryAfterSeconds: retryAfter}
 	return err
 }
 
-// busy is the retryable refusal of a replica at its relist or wait bound:
-// 429 with Retry-After.
-func busy(reason string) error {
-	watchRefusals.WithLabelValues(refusedQueue).Inc()
-	return apierrors.NewTooManyRequests(reason, retryAfter)
+// busy is the retryable refusal of a replica at one of its bounds (a
+// refusal): 429 with Retry-After.
+func busy(err error) error {
+	r, ok := err.(*refusal)
+	if !ok {
+		r = errQueueFull
+	}
+	watchRefusals.WithLabelValues(r.reason).Inc()
+	return apierrors.NewTooManyRequests(r.msg, retryAfter)
 }
 
 // Watch: a hypervisor's watch must select exactly its own objects (403
-// otherwise) and the replica's revocation watch must be healthy (spec §4.5,
-// §10a.2). Answers:
+// otherwise), the replica's revocation watch must be healthy (spec §4.5,
+// §10a.2), and the host may have at most MaxWatchesPerHost watches of the
+// resource open, while the replica has fewer than MaxWaiters requests
+// waiting for its revocation watch (429 otherwise). Answers:
 //   - a resume from resourceVersion r (not a watch-list, not "" or "0"):
 //     the replica reads etcd's current revision linearizably (a quorum
 //     read, never a progress notification, which reflects only the member
 //     it is connected to) and waits until its revocation watch has reached
 //     it; then a revocation of the host after r is 410 Gone, and so is an r
-//     below the replica's floor (history it does not have: a restart, a
-//     relist, compaction); otherwise the watch resumes. A replica that
-//     cannot catch up in time answers a retryable 503, too many waiting
-//     resumes a retryable 429;
+//     below the replica's floor (history it does not have: a restart,
+//     compaction); otherwise the watch resumes. A replica that cannot
+//     catch up in time answers a retryable 503, too many waiting requests
+//     a retryable 429;
 //   - a watch-list and a watch from "" or "0" start from current state:
 //     every initial event goes through the boundary, against the current
-//     stored owners. A watch-list takes a relist slot until its initial
-//     events end (429 when none is free).
+//     stored owners. Each is a relist: it takes one of the host's relist
+//     slots (429 when none is free) until its initial events end (a
+//     watch-list's end bookmark; for "" and "0", which mark no end, the
+//     first bookmark or event past its start, or legacyRelistHold).
 func (s *Store) Watch(ctx context.Context, opts *metainternalversion.ListOptions) (watch.Interface, error) {
 	host, ok := HostFrom(ctx)
 	if !ok {
@@ -203,24 +230,43 @@ func (s *Store) Watch(ctx context.Context, opts *metainternalversion.ListOptions
 		return nil, err
 	}
 	if err := s.b.Watches.Healthy(); err != nil {
-		return nil, lagging(err.Error())
+		return nil, lagging(host, err)
 	}
+	if err := s.b.Watches.AcquireWatch(host, s.kind); err != nil {
+		return nil, busy(err)
+	}
+	o := watchOpts{watch: func() { s.b.Watches.ReleaseWatch(host, s.kind) }, current: s.Storage.Storage.GetCurrentResourceVersion}
+	w, err := s.watch(ctx, host, opts, &o)
+	if err != nil {
+		if o.relist != nil {
+			o.relist()
+		}
+		o.watch()
+		return nil, err
+	}
+	return w, nil
+}
+
+// watch is Watch once the watch's slot is taken; the caller gives back
+// what o holds if it fails.
+func (s *Store) watch(ctx context.Context, host string, opts *metainternalversion.ListOptions, o *watchOpts) (watch.Interface, error) {
 	current, err := s.Storage.Storage.GetCurrentResourceVersion(ctx)
 	if err != nil {
-		return nil, lagging(fmt.Sprintf("reading etcd's current revision: %v", err))
+		return nil, lagging(host, fmt.Errorf("reading etcd's current revision: %w", err))
 	}
 	start := current
 	initial := opts.SendInitialEvents != nil && *opts.SendInitialEvents
-	if rv := opts.ResourceVersion; rv != "" && rv != "0" && !initial {
+	rv := opts.ResourceVersion
+	if rv != "" && rv != "0" && !initial {
 		r, err := storage.APIObjectVersioner{}.ParseResourceVersion(rv)
 		if err != nil {
 			return nil, apierrors.NewBadRequest(fmt.Sprintf("resourceVersion %q: %v", rv, err))
 		}
 		switch err := s.b.Watches.WaitProgressBounded(ctx, current, resumeTimeout); {
 		case errors.Is(err, errQueueFull):
-			return nil, busy(err.Error())
+			return nil, busy(err)
 		case err != nil:
-			return nil, lagging("the cell's revocation watch is behind etcd")
+			return nil, lagging(host, fmt.Errorf("the revocation watch did not reach revision %d in time: %w", current, err))
 		}
 		switch s.b.Watches.Decide(host, r) {
 		case Revoked:
@@ -231,25 +277,25 @@ func (s *Store) Watch(ctx context.Context, opts *metainternalversion.ListOptions
 			return nil, apierrors.NewResourceExpired("this replica's revocation history starts after this resourceVersion: list afresh")
 		}
 		start = r
-	}
-	var relist func()
-	if initial {
-		if !s.b.Watches.AcquireRelist() {
-			return nil, busy("too many hypervisor relists in flight")
+	} else {
+		// A relist: a watch-list, or a watch from "" or "0" (which the
+		// server defaults to a watch-list). Only a watch-list that allows
+		// bookmarks gets the bookmark that ends its initial events; any
+		// other gives its slot back by legacyRelistHold at the latest.
+		if err := s.b.Watches.AcquireRelist(host); err != nil {
+			return nil, busy(err)
 		}
-		relist = s.b.Watches.ReleaseRelist
+		o.relist = func() { s.b.Watches.ReleaseRelist(host) }
+		o.legacy = !initial || !opts.AllowWatchBookmarks
 	}
 	in, err := s.Store.Watch(ctx, opts)
 	if err != nil {
-		if relist != nil {
-			relist()
-		}
 		return nil, err
 	}
 	return newBoundedWatch(ctx, host, start, in, s.b.Watches,
-		func(ctx context.Context, t watch.EventType, o runtime.Object) (Verdict, error) {
-			return s.judge(ctx, host, t, o, s.b.Owner)
-		}, relist), nil
+		func(ctx context.Context, t watch.EventType, obj runtime.Object) (Verdict, error) {
+			return s.judge(ctx, host, t, obj, s.b.ownerAfter(rvOf(obj)))
+		}, *o), nil
 }
 
 // judge decides on a watch event's object for host (spec §4.5, §10a.2):
@@ -353,16 +399,16 @@ func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObj
 			if !InstanceVisible(i, host) {
 				return apierrors.NewForbidden(s.DefaultQualifiedResource, name, fmt.Errorf("the change leaves host %s's scope", host))
 			}
-		} else if vis, err := s.visible(ctx, host, obj, s.b.Owner); err != nil || !vis {
+		} else if vis, err := s.visible(ctx, host, obj, s.b.owner); err != nil || !vis {
 			return apierrors.NewForbidden(s.DefaultQualifiedResource, name, fmt.Errorf("the change leaves host %s's scope", host))
 		}
 		return updateValidation(ctx, obj, old)
 	}
 	info := &guardedInfo{UpdatedObjectInfo: objInfo, key: name, check: func(ctx context.Context, old runtime.Object) error {
 		// old is the stored object inside GuaranteedUpdate: current, not cached.
-		switch vis, err := s.visible(ctx, host, old, s.b.Owner); {
+		switch vis, err := s.visible(ctx, host, old, s.b.owner); {
 		case err != nil:
-			return apierrors.NewInternalError(fmt.Errorf("checking %s's binding: %w", name, err))
+			return checkFailed(host, fmt.Errorf("checking %s's binding: %w", name, err))
 		case !vis:
 			return apierrors.NewNotFound(s.DefaultQualifiedResource, name)
 		}

@@ -10,9 +10,14 @@ import (
 	"time"
 )
 
-type stopper struct{ stopped int }
+type stopper struct {
+	stopped int
+	start   uint64
+}
 
-func (s *stopper) stop() { s.stopped++ }
+func (s *stopper) stop(string) { s.stopped++ }
+
+func (s *stopper) from() uint64 { return s.start }
 
 func TestWatches(t *testing.T) {
 	w := NewWatches()
@@ -149,41 +154,109 @@ func TestDecide(t *testing.T) {
 	}
 }
 
-// Resumes waiting for progress are bounded; deliveries are not counted.
+// waiters is the number of requests waiting for w's progress.
+func waiters(w *Watches) int { w.mu.Lock(); defer w.mu.Unlock(); return len(w.waiting) }
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The requests waiting for progress are bounded, the fence waits of open
+// watches included: they are never refused, but they count, so a resume or
+// a new watch beyond the bound is refused (429).
 func TestWaitProgressBoundedQueue(t *testing.T) {
 	w := NewWatches(Limits{MaxWaiters: 2})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	for range 2 {
-		go func() { _ = w.WaitProgressBounded(ctx, 10, time.Minute) }()
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		w.mu.Lock()
-		n := w.resumes
-		w.mu.Unlock()
-		if n == 2 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	go func() { _ = w.WaitProgress(ctx, 10, time.Minute) }()        // an open watch's fence
+	go func() { _ = w.WaitProgressBounded(ctx, 10, time.Minute) }() // a resume
+	waitFor(t, "two waiters", func() bool { return waiters(w) == 2 })
 	if err := w.WaitProgressBounded(ctx, 10, time.Minute); err != errQueueFull {
-		t.Fatalf("a third resume: %v, want errQueueFull", err)
+		t.Fatalf("a resume beyond the bound: %v, want errQueueFull", err)
 	}
-	go func() { _ = w.WaitProgress(ctx, 10, time.Minute) }() // a delivery: never refused
-	cancel()                                                 // abandoned requests leave the queue
-	deadline = time.Now().Add(2 * time.Second)
-	for {
-		w.mu.Lock()
-		n := len(w.waiting)
-		w.mu.Unlock()
-		if n == 0 {
-			break
+	if err := w.AcquireWatch("a", KindNetworkAttachment); err != errQueueFull {
+		t.Fatalf("a new watch beyond the bound: %v, want errQueueFull", err)
+	}
+	go func() { _ = w.WaitProgress(ctx, 10, time.Minute) }() // a fence: never refused
+	waitFor(t, "the fence to wait", func() bool { return waiters(w) == 3 })
+	cancel() // abandoned requests leave the queue
+	waitFor(t, "the queue to empty", func() bool { return waiters(w) == 0 })
+}
+
+// One host holds at most its share of the relist slots, and every host
+// together at most MaxRelists.
+func TestRelistSlots(t *testing.T) {
+	w := NewWatches(Limits{MaxRelists: 3, MaxRelistsPerHost: 2})
+	for range 2 {
+		if err := w.AcquireRelist("a"); err != nil {
+			t.Fatal(err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d waiters left after their requests were cancelled", n)
+	}
+	if err := w.AcquireRelist("a"); err != errHostRelists {
+		t.Fatalf("a's third relist: %v, want errHostRelists", err)
+	}
+	if err := w.AcquireRelist("b"); err != nil {
+		t.Fatalf("b's first relist: %v", err)
+	}
+	if err := w.AcquireRelist("c"); err != errRelists {
+		t.Fatalf("c's relist beyond MaxRelists: %v, want errRelists", err)
+	}
+	w.ReleaseRelist("a")
+	if err := w.AcquireRelist("c"); err != nil {
+		t.Fatalf("c's relist after a released one: %v", err)
+	}
+}
+
+// A host has at most MaxWatchesPerHost watches of one resource open; other
+// resources and other hosts have their own.
+func TestWatchSlotsPerHost(t *testing.T) {
+	w := NewWatches(Limits{MaxWatchesPerHost: 2})
+	for range 2 {
+		if err := w.AcquireWatch("a", KindNetworkAttachment); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(10 * time.Millisecond)
+	}
+	if err := w.AcquireWatch("a", KindNetworkAttachment); err != errHostWatches {
+		t.Fatalf("a third watch: %v, want errHostWatches", err)
+	}
+	if err := w.AcquireWatch("a", KindMachineInstance); err != nil {
+		t.Fatalf("another resource: %v", err)
+	}
+	if err := w.AcquireWatch("b", KindNetworkAttachment); err != nil {
+		t.Fatalf("another host: %v", err)
+	}
+	w.ReleaseWatch("a", KindNetworkAttachment)
+	if err := w.AcquireWatch("a", KindNetworkAttachment); err != nil {
+		t.Fatalf("after one ended: %v", err)
+	}
+}
+
+// A replica degraded ends every open watch (counted as unready), once.
+func TestSetDegradedEndsEveryWatch(t *testing.T) {
+	w := NewWatches()
+	a, b := &stopper{}, &stopper{}
+	w.add("a", a)
+	w.add("b", b)
+	w.SetDegraded(true)
+	if a.stopped != 1 || b.stopped != 1 || !w.Degraded() {
+		t.Fatalf("a=%d b=%d degraded=%v", a.stopped, b.stopped, w.Degraded())
+	}
+	c := &stopper{}
+	w.add("c", c)
+	w.SetDegraded(true) // still degraded: no new ending
+	if c.stopped != 0 {
+		t.Fatal("a watch opened while degraded was ended again")
+	}
+	w.SetDegraded(false)
+	if w.Degraded() {
+		t.Fatal("still degraded")
 	}
 }
 
@@ -207,5 +280,23 @@ func TestHealthy(t *testing.T) {
 	w.SetHealth(nil)
 	if err := w.Healthy(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A revocation at rv ends the watches whose view starts before rv only: a
+// watch that starts at rv or later (a watch-list a late replica opened
+// after the change) already shows it.
+func TestRevokeEndsOnlyWatchesStartedBefore(t *testing.T) {
+	w := NewWatches()
+	before, at, after := &stopper{start: 9}, &stopper{start: 10}, &stopper{start: 11}
+	for _, s := range []*stopper{before, at, after} {
+		w.add("a", s)
+	}
+	w.Revoke("a", 10)
+	if before.stopped != 1 || at.stopped != 0 || after.stopped != 0 {
+		t.Fatalf("before=%d at=%d after=%d", before.stopped, at.stopped, after.stopped)
+	}
+	if w.registered("a", before) || !w.registered("a", at) || !w.registered("a", after) {
+		t.Fatal("registrations do not match")
 	}
 }

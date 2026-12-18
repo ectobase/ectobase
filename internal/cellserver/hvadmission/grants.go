@@ -11,6 +11,7 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apiserver/pkg/admission"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
@@ -53,7 +54,7 @@ func (p *Plugin) networkAttachment(ctx context.Context, host string, a admission
 	case "":
 		bound, err := p.grantBound(ctx, host, old)
 		if err != nil {
-			return fmt.Errorf("reading the grant's owner: %w", err)
+			return ownerReadFailed(host, err)
 		}
 		return finalizersOnly(old, cur, bound, func() runtime.Object {
 			want := old.DeepCopy()
@@ -64,7 +65,7 @@ func (p *Plugin) networkAttachment(ctx context.Context, host string, a admission
 		owner, err := p.grantOwner(ctx, old)
 		switch {
 		case err != nil:
-			return fmt.Errorf("reading the grant's owner: %w", err)
+			return ownerReadFailed(host, err)
 		case owner == nil || owner.Spec.HostRef == nil || owner.Spec.HostRef.Name != host:
 			return fmt.Errorf("host %s binds only grants whose owner is bound to it", host)
 		}
@@ -92,11 +93,19 @@ func (p *Plugin) volumeAttachment(ctx context.Context, host string, a admission.
 	}
 	bound, err := p.grantBound(ctx, host, old)
 	if err != nil {
-		return fmt.Errorf("reading the grant's owner: %w", err)
+		return ownerReadFailed(host, err)
 	}
 	return finalizersOnly(old, cur, bound, func() runtime.Object {
 		want := old.DeepCopy()
 		want.Finalizers = cur.Finalizers
 		return want
 	})
+}
+
+// ownerReadFailed refuses a host's write whose grant owner could not be
+// read (fail closed). The cause goes to the server's log: a host learns
+// nothing internal from the answer.
+func ownerReadFailed(host string, err error) error {
+	utilruntime.HandleError(fmt.Errorf("host %s's write: reading the grant's owner: %w", host, err))
+	return errors.New("the cell could not read the grant's owner: retry later")
 }
