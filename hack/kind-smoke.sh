@@ -11,13 +11,16 @@
 #   certificate), checks that etcd refuses a client without a certificate
 #   and admits only the apiserver's pods (NetworkPolicy), and that a helm
 #   upgrade keeps every generated certificate;
-# - a pool cluster (ci/pool-values.yaml's profile: the runtime group, the
-#   computelet, pool-a's broker reaching central with a requested token):
-#   waits for its APIService and the broker, sees the broker renew pool-a's
-#   Lease in central, and the computelet scheduled on the labelled node (it
-#   has no providers to reach, so it may crash-loop).
+# - a cell (ci/pool-values.yaml's profile: certificates hack/cellpki issues,
+#   the standalone cell-apiserver on a NodePort, a computelet Deployment for
+#   the node, pool-a's broker reaching central with a requested token):
+#   waits until the cell-apiserver is ready, checks that its health paths
+#   answer anonymously and nothing else does, sees the broker renew pool-a's
+#   Lease in central and hold its election Lease in the cell, and the
+#   computelet scheduled on its node (it has no providers to reach, so it
+#   may crash-loop).
 #
-# KIND_CLUSTER (the central cluster's name; the pool cluster's ends in
+# KIND_CLUSTER (the central cluster's name; the cell's cluster's ends in
 # -pool) and KIND_NODE_IMAGE override the clusters' names and node image.
 set -euo pipefail
 
@@ -99,7 +102,7 @@ if etcd_probe etcd-probe-other other; then
   fail "a pod without the apiserver's labels reaches etcd"
 fi
 
-# Pool cluster: pool-a's broker reaches central with a requested token.
+# The cell: pool-a's broker reaches central with a requested token.
 central_server=$(kind get kubeconfig --internal --name "$central" | sed -n 's/^ *server: //p')
 ck --namespace "$ns" create token ectobase-broker-pool-a --duration=1h > "$tmp/token"
 ck config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$tmp/ca.crt"
@@ -124,14 +127,41 @@ pk create namespace "$ns"
 pk --namespace "$ns" create secret generic central-kubeconfig \
   --from-file="$tmp/kubeconfig" --from-file="$tmp/token" --from-file="$tmp/ca.crt"
 pk label node "$pool-control-plane" ectobase.dev/host=true
-# The pool profile with generated certificates (ci/pool-values.yaml
-# supplies some for the golden file), without waiting: the computelet has no
-# providers to reach.
+# The pool is a cell (cell-apiserver spec §5, §7): installer-issued
+# certificates, a standalone cell-apiserver on a NodePort, one computelet
+# Deployment for the one node, whose storage address (the node's IP) its
+# certificate names.
+node=$pool-control-plane
+cp_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")
+cell_server=https://$cp_ip:30443
+cell_dir=$tmp/cell
+go run ./hack/cellpki --out "$cell_dir" --server "$cell_server" --san "$cp_ip" \
+  --san "ectobase-apiserver.$ns.svc" --host "$node=$cp_ip"
+cell_secret() { # NAME CERT
+  pk --namespace "$ns" create secret generic "$1" \
+    --from-file=tls.crt="$cell_dir/$2.crt" --from-file=tls.key="$cell_dir/$2.key" --from-file=ca.crt="$cell_dir/ca.crt"
+}
+cell_secret ectobase-cell-tls serving
+cell_secret ectobase-cell-broker broker
+cell_secret "ectobase-hypervisor-$node" "hypervisor-$node"
+# The cell profile with generated etcd certificates (ci/pool-values.yaml
+# supplies them for the golden file), without waiting: the computelet has
+# no providers to reach.
 helm install ectobase "$chart" --kubeconfig "$pool_kc" --namespace "$ns" \
   -f "$chart/ci/pool-values.yaml" --set image.tag="$tag" \
-  --set apiserver.tls.existingSecret=,apiserver.tls.caBundle=,etcd.tls.existingSecret=,apiserver.etcdTLS.existingSecret=
-pk wait --for=condition=Available --timeout=180s apiservice/v1alpha1.runtime.ectobase.dev
-pk get machineinstances,hosts -A
+  --set etcd.tls.existingSecret=,apiserver.etcdTLS.existingSecret= \
+  --set cell.server="$cell_server" \
+  --set-json "cell.hosts=[{\"name\":\"$node\",\"node\":\"$node\",\"storageAddresses\":[\"$cp_ip\"]}]"
+cellk() { kubectl --kubeconfig "$cell_dir/admin.kubeconfig" "$@"; }
+for _ in $(seq 60); do cellk get --raw /readyz >/dev/null 2>&1 && break; sleep 5; done
+cellk get --raw /readyz || fail "the cell-apiserver is not ready"
+echo
+# The health paths answer anonymously; everything else needs a certificate.
+curl -fsS --cacert "$cell_dir/ca.crt" "$cell_server/livez" >/dev/null || fail "the cell's /livez refuses an anonymous probe"
+if curl -fsS --cacert "$cell_dir/ca.crt" "$cell_server/apis/runtime.ectobase.dev/v1alpha1/hosts" >/dev/null; then
+  fail "the cell serves its hosts to an anonymous client"
+fi
+cellk get machineinstances.runtime.ectobase.dev,hosts.runtime.ectobase.dev -A
 pk --namespace "$ns" rollout status deployment/ectobase-broker-pool-a --timeout=120s
 for _ in $(seq 60); do
   holder=$(ck --namespace "$ns" get lease pool-pool-a -o jsonpath='{.spec.renewTime}' 2>/dev/null || true)
@@ -140,8 +170,9 @@ for _ in $(seq 60); do
 done
 [ -n "${holder:-}" ] || fail "pool-a's broker does not renew pool-a's Lease in central"
 echo "pool-a's Lease in central renewed at $holder"
-node=$(pk --namespace "$ns" get pods -l app.kubernetes.io/component=computelet -o jsonpath='{.items[*].spec.nodeName}')
-[ "$node" = "$pool-control-plane" ] || fail "the computelet is scheduled on '$node', want $pool-control-plane"
+cellk --namespace ectobase-election get lease -o name | grep -q . || fail "the broker holds no election Lease in the cell"
+computelet_node=$(pk --namespace "$ns" get pods -l app.kubernetes.io/component=computelet -o jsonpath='{.items[*].spec.nodeName}')
+[ "$computelet_node" = "$node" ] || fail "the computelet is scheduled on '$computelet_node', want $node"
 
 # A helm upgrade keeps the generated certificates.
 secrets=(ectobase-apiserver-tls ectobase-etcd-tls ectobase-etcd-client-tls)
