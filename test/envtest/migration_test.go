@@ -21,11 +21,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/teststorage"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -454,6 +456,51 @@ func atMostOneMigrating(ms ...*computev1alpha1.Machine) func() error {
 	}
 }
 
+// attemptsOf records, every 20ms until the spec ends, the "<trigger>/<mode>"
+// of each attempt of m seen in progress, and returns a func that reports
+// them, sorted, each once. An attempt's trigger and mode go with its end.
+func attemptsOf(m *computev1alpha1.Machine) func() []string {
+	var (
+		mu   sync.Mutex
+		seen = map[string]bool{}
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer GinkgoRecover()
+		defer close(done)
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			got := &computev1alpha1.Machine{}
+			if err := central.Get(ctx, client.ObjectKeyFromObject(m), got); err == nil && computev1alpha1.MigrationActive(got.Status.Migration) {
+				mu.Lock()
+				seen[string(got.Status.Migration.Trigger)+"/"+string(got.Status.Migration.Mode)] = true
+				mu.Unlock()
+			}
+		}
+	}()
+	DeferCleanup(func() {
+		cancel()
+		<-done
+	})
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([]string, 0, len(seen))
+		for k := range seen {
+			out = append(out, k)
+		}
+		slices.Sort(out)
+		return out
+	}
+}
+
 var _ = Describe("migration", func() {
 	ctx := context.Background()
 	var ns *corev1.Namespace
@@ -675,6 +722,128 @@ var _ = Describe("migration", func() {
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(central.Get(ctx, key("stop.e2"), inst)).To(Succeed())
 		Expect(inst.Spec.Role).To(Equal(runtimev1alpha1.RoleActive), "no live target was ever made")
+	})
+
+	// drainsOffline drains the host running m, which runs at epoch 1 with
+	// the Volume vol, and expects the drain's Auto attempt to move m offline
+	// to the other host, with no live attempt, and the host to report
+	// Drained; then it takes the drain back.
+	drainsOffline := func(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume) {
+		source := hostNamed(hosts, m.Status.Host)
+		target := otherHost(source)
+		expectRoute(m, 1)
+		fencedRoute := fencedRouteMonitor(m, 1)
+		DeferCleanup(func() { _ = fencedRoute() })
+		violation := migrationHolds(vol, m, goldenHosts)
+		attempts := attemptsOf(m)
+
+		setDrain(source, true)
+		DeferCleanup(undrain, source)
+		Eventually(func(g Gomega) {
+			c, st := migrationCondition(g, m)
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue), c.Message)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonSucceeded), c.Message)
+			g.Expect(c.Message).To(HavePrefix("offline"))
+			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+			g.Expect(st.LiveAttempts).To(BeZero())
+			g.Expect(st.LastAttemptEpoch).To(Equal(int64(2)), "one attempt")
+		}).WithTimeout(migrationTimeout).Should(Succeed())
+		m = waitRunning(m, 2)
+		Expect(m.Status.Host).To(Equal(target.name))
+		Expect(attempts()).To(Equal([]string{"Drain/Offline"}), "the drain asked for one attempt, and Auto went Offline up front")
+		f := &runtimev1alpha1.Fence{}
+		Expect(central.Get(ctx, key(m.Name+".e1"), f)).To(Succeed())
+		Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration), "an offline migration fences its source")
+		expectRoute(m, 2)
+		Expect(fencedRoute()).To(Succeed())
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(central.Get(ctx, key(m.Name+".e2"), inst)).To(Succeed())
+		Expect(inst.Spec.Role).To(Equal(runtimev1alpha1.RoleActive), "no live target was ever made")
+		Eventually(func(g Gomega) {
+			d := drainedOf(g, source)
+			g.Expect(d).NotTo(BeNil())
+			g.Expect(d.Status).To(Equal(metav1.ConditionTrue), d.Message)
+		}).WithTimeout(migrationTimeout).Should(Succeed())
+		Expect(violation()).NotTo(HaveOccurred())
+
+		undrain(source)
+		releaseMachine(m, 2, pool, hosts)
+		deleteVolume(vol)
+		Expect(violation()).NotTo(HaveOccurred())
+	}
+
+	// liveRefusalAt is the lifecycle's LiveRefusal for m at epoch, read from
+	// the instance and the grants of that epoch: why Auto cannot go Live,
+	// which the attempt's status does not record.
+	liveRefusalAt := func(g Gomega, m *computev1alpha1.Machine, epoch int64) string {
+		got := &computev1alpha1.Machine{}
+		g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		inst := &runtimev1alpha1.MachineInstance{}
+		g.Expect(central.Get(ctx, key(fmt.Sprintf("%s.e%d", m.Name, epoch)), inst)).To(Succeed())
+		ofEpoch := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID), runtimev1alpha1.LabelEpoch: strconv.FormatInt(epoch, 10)}
+		nets := &runtimev1alpha1.NetworkAttachmentList{}
+		g.Expect(central.List(ctx, nets, client.InNamespace(m.Namespace), ofEpoch)).To(Succeed())
+		g.Expect(nets.Items).To(HaveLen(len(m.Spec.Interfaces)))
+		vols := &runtimev1alpha1.VolumeAttachmentList{}
+		g.Expect(central.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch)).To(Succeed())
+		return lifecycle.LiveRefusal(got, inst, nets.Items, vols.Items)
+	}
+
+	createClass := func(name string, modes ...computev1alpha1.MigrationMode) {
+		class := &computev1alpha1.MachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: computev1alpha1.MachineClassSpec{
+				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+				Migration: &computev1alpha1.MachineClassMigration{Modes: modes},
+			},
+		}
+		Expect(central.Create(ctx, class)).To(Succeed())
+		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
+	}
+
+	It("drains a host of a running Machine whose class allows only Offline by moving it offline, then reports it Drained", func() {
+		createClass("offline-only", computev1alpha1.MigrationModeOffline)
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		m := waitRunning(liveMachine(ns.Name, "cls", "offline-only", vol, goldenOnly), 1)
+		releaseAtEnd(m, vol, pool, goldenHosts)
+		Eventually(func(g Gomega) {
+			g.Expect(liveRefusalAt(g, m, 1)).To(Equal("class offline-only does not allow Live"))
+		}).Should(Succeed())
+
+		drainsOffline(m, vol)
+	})
+
+	It("drains a host of a running Machine whose network class refuses live migration by moving it offline, then reports it Drained", func() {
+		createClass("live-or-offline", computev1alpha1.MigrationModeLive, computev1alpha1.MigrationModeOffline)
+		netClass := &networkingv1alpha1.NetworkAttachmentClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "evpn-pinned"},
+			Spec:       networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: "evpn", LiveMigration: false},
+		}
+		Expect(central.Create(ctx, netClass)).To(Succeed())
+		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, netClass)) })
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		m := &computev1alpha1.Machine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "net"},
+			Spec: computev1alpha1.MachineSpec{
+				MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "live-or-offline"},
+				MachinePoolSelector: goldenOnly,
+				Interfaces:          []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: netClass.Name}}},
+				Volumes:             []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}},
+			},
+		}
+		Expect(central.Create(ctx, m)).To(Succeed())
+		m = waitRunning(m, 1)
+		releaseAtEnd(m, vol, pool, goldenHosts)
+		By("refusing Live for the network class alone: the Stage 1 AND rule")
+		Eventually(func(g Gomega) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(central.Get(ctx, key("net.e1.eth0"), na)).To(Succeed())
+			g.Expect(na.Spec.ClassName).To(Equal(netClass.Name))
+			g.Expect(na.Spec.LiveMigration).To(BeFalse(), "the grant pins its class's policy")
+			g.Expect(liveRefusalAt(g, m, 1)).To(Equal("network attachment net.e1.eth0 is of network class evpn-pinned, which does not allow live migration"))
+		}).Should(Succeed())
+
+		drainsOffline(m, vol)
 	})
 })
 
