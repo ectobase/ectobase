@@ -713,6 +713,28 @@ var _ = Describe("host scheduler", func() {
 			client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 	}
 
+	It("never labels a grant copy for a binding a stale cache still shows (the binding invariant)", func() {
+		h := newHost("a", "2", "2Gi")
+		renew(h)
+		na := newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(labelOf).WithArguments(na.Name).Should(Equal(h))
+		stale := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key("web"), stale)).To(Succeed())
+
+		By("the host rejecting it; the only host it had, so it stays unbound")
+		reject("web", h)
+		Eventually(hostOf).WithArguments("web").Should(BeEmpty())
+		Expect(labelOf(na.Name)).To(BeEmpty())
+
+		By("a reconcile whose cache still shows the old binding")
+		r := &hostscheduler.Reconciler{Client: staleInstanceClient{Client: pool, inst: stale}, APIReader: pool,
+			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+		Expect(err).NotTo(HaveOccurred())
+		Consistently(labelOf).WithArguments(na.Name).WithTimeout(time.Second).Should(BeEmpty(),
+			"a label is set only while its owner is bound to that host")
+	})
+
 	It("rebinds a rejected instance only once no hold remains on it or its grant copies (§4.4 Released)", func() {
 		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
 		renew(a)
@@ -940,4 +962,19 @@ func (c deletionHidingClient) Get(ctx context.Context, key client.ObjectKey, obj
 		inst.DeletionTimestamp = nil
 	}
 	return nil
+}
+
+// staleInstanceClient reads inst for its key, as a cache that has not
+// caught up with what happened to it since would.
+type staleInstanceClient struct {
+	client.Client
+	inst *runtimev1alpha1.MachineInstance
+}
+
+func (c staleInstanceClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if i, ok := obj.(*runtimev1alpha1.MachineInstance); ok && key == client.ObjectKeyFromObject(c.inst) {
+		c.inst.DeepCopyInto(i)
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
 }

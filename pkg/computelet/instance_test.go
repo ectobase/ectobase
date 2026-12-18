@@ -259,6 +259,9 @@ var _ = Describe("instance reconciler", func() {
 		By("relabelling the network grant copy for another host, as a stale binding would")
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+		// Two writes: the cell refuses a label moving between hosts in one.
+		delete(na.Labels, runtimev1alpha1.LabelHost)
+		Expect(pool.Update(ctx, na)).To(Succeed())
 		na.Labels[runtimev1alpha1.LabelHost] = "someone-else"
 		Expect(pool.Update(ctx, na)).To(Succeed())
 		By("starting the computelet only now, so it never saw the copy labelled for its host")
@@ -838,7 +841,8 @@ var _ = Describe("instance reconciler", func() {
 		h.start()
 		By("a grant copy the computelet holds, whose central-uid label is gone")
 		na := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth0", Labels: map[string]string{runtimev1alpha1.LabelHost: h.name}},
+			// Labelled with its owner, below: a labelled copy keeps its controller.
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth0"},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
 				ClassName: "evpn", InstanceName: "web", Interface: "eth0", Plugin: "evpn",
 				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool},
@@ -855,9 +859,10 @@ var _ = Describe("instance reconciler", func() {
 		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Volumes = i.Spec.Volumes[1:] // scratch only
 		})
-		By("owning the grant copy by its instance copy, as the broker does")
+		By("owning the grant copy by its instance copy, as the broker does, and labelling it for its host")
 		owned := na.DeepCopy()
 		owned.OwnerReferences = grantOwner(inst)
+		owned.Labels = map[string]string{runtimev1alpha1.LabelHost: h.name}
 		Expect(pool.Patch(ctx, owned, client.MergeFrom(na))).To(Succeed())
 		expectReason("web", runtimev1alpha1.ReasonInvalid)
 

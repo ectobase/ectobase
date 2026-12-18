@@ -431,6 +431,32 @@ var _ = Describe("broker", func() {
 		}).Should(Succeed())
 	})
 
+	It("replaces, never re-owns, a labelled grant copy when its instance copy is re-created (the binding invariant)", func() {
+		newMachine("web", servedPool)
+		replica := &runtimev1alpha1.MachineInstance{}
+		Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
+		label := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h1"})
+		Expect(pool.Apply(ctx, label, client.FieldOwner("ectobase-host-binding"), client.ForceOwnership)).To(Succeed())
+
+		By("the instance copy going, and the broker re-creating it under a new UID")
+		Expect(pool.Delete(ctx, replica)).To(Succeed())
+		fresh := &runtimev1alpha1.MachineInstance{}
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key("web.e1"), fresh)).To(Succeed())
+			g.Expect(fresh.UID).NotTo(Equal(replica.UID))
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			copied := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(pool.Get(ctx, key("web.e1.eth0"), copied)).To(Succeed())
+			g.Expect(copied.UID).NotTo(Equal(na.UID), "the labelled copy was re-owned, not replaced")
+			g.Expect(metav1.GetControllerOf(copied).UID).To(Equal(fresh.UID))
+			g.Expect(copied.Labels).NotTo(HaveKey(runtimev1alpha1.LabelHost))
+		}).Should(Succeed())
+	})
+
 	It("re-creates a copy deleted in the pool cluster", func() {
 		newMachine("web", servedPool)
 		replica := &runtimev1alpha1.MachineInstance{}

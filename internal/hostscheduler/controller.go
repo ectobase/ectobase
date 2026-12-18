@@ -296,11 +296,15 @@ func (r *Reconciler) assume(uid types.UID, host string, resources corev1.Resourc
 }
 
 // bind applies inst's binding to host: spec.hostRef and the host label,
-// guarded by inst's UID. The broker's spec apply never includes hostRef, so
+// guarded by inst's UID and the resourceVersion read, so a binding never
+// replaces another one a stale read did not show: spec.hostRef changes only
+// from unset to a host (bind) and from a host to unset (unbind), never from
+// one host to another (the binding invariant, plan B, Deviations, Phase 4). The broker's spec apply never includes hostRef, so
 // the two field managers never conflict.
 func (r *Reconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string) error {
 	binding := runtimeac.MachineInstance(inst.Name, inst.Namespace).
 		WithUID(inst.UID).
+		WithResourceVersion(inst.ResourceVersion).
 		WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
 		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(host)))
 	if err := r.Apply(ctx, binding, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
@@ -379,8 +383,20 @@ func removal(uid types.UID, rv string, instance bool) client.Patch {
 
 // labelGrants labels every grant copy inst controls with host, its Bound
 // binding (spec §4.4 step 3), as the cache shows them; a copy the cache does
-// not show yet enqueues inst once it does (grantToInstance).
+// not show yet enqueues inst once it does (grantToInstance). It labels only
+// while inst, read past the cache, is bound to host and neither rejected nor
+// being deleted: a label is set only while its owner is bound to that host
+// (the binding invariant, plan B, Deviations, Phase 4). The read cannot race
+// an unbind: only this reconciler unbinds, and never for the same instance
+// at once.
 func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string) error {
+	fresh := &runtimev1alpha1.MachineInstance{}
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(inst), fresh); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if fresh.UID != inst.UID || fresh.Spec.HostRef == nil || fresh.Spec.HostRef.Name != host || Rejected(fresh) || !fresh.DeletionTimestamp.IsZero() {
+		return nil
+	}
 	grants, err := ownedGrants(ctx, r.Client, inst)
 	if err != nil {
 		return err

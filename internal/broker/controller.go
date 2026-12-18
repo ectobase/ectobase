@@ -166,7 +166,7 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 	for _, na := range grants.Network {
 		keepNets.Insert(na.Name)
 		copiedNA := &runtimev1alpha1.NetworkAttachment{}
-		if deliver, err := r.deliverable(ctx, na, copiedNA); err != nil || !deliver {
+		if deliver, err := r.deliverable(ctx, na, copiedNA, replicaUID); err != nil || !deliver {
 			if err != nil {
 				return err
 			}
@@ -189,7 +189,7 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 	}
 	for _, va := range grants.Volume {
 		keepVols.Insert(va.Name)
-		if deliver, err := r.deliverable(ctx, va, &runtimev1alpha1.VolumeAttachment{}); err != nil || !deliver {
+		if deliver, err := r.deliverable(ctx, va, &runtimev1alpha1.VolumeAttachment{}, replicaUID); err != nil || !deliver {
 			if err != nil {
 				return err
 			}
@@ -217,11 +217,11 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 //     replaceStaleGrant)
 //   - the broker's finalizer goes onto the central grant before its copy is
 //     applied (see holdCentralGrant); a grant that is gone is not delivered
-func (r *Reconciler) deliverable(ctx context.Context, original, copied client.Object) (bool, error) {
+func (r *Reconciler) deliverable(ctx context.Context, original, copied client.Object, owner types.UID) (bool, error) {
 	if !original.GetDeletionTimestamp().IsZero() {
 		return false, nil
 	}
-	if stale, err := r.replaceStaleGrant(ctx, original, copied); err != nil || stale {
+	if stale, err := r.replaceStaleGrant(ctx, original, copied, owner); err != nil || stale {
 		return false, err
 	}
 	held, err := r.holdCentralGrant(ctx, original)
@@ -362,13 +362,17 @@ func (r *Reconciler) releaseCentralGrant(ctx context.Context, original, copied, 
 
 // replaceStaleGrant reads the pool copy of the central grant original into
 // copied, and reports whether it is the copy of an earlier incarnation: its
-// central-uid label is not the original's UID. Such a copy is never adopted,
-// as an instance's copy is not: applying onto it would relabel a copy the
+// central-uid label is not the original's UID, or it is controlled by
+// another instance copy than owner (an earlier incarnation of the instance
+// copy). Such a copy is never adopted, nor re-owned: a copy keeps its
+// controller while it may carry a host label, which the binding controller
+// set for that controller's binding (the binding invariant, plan B,
+// Deviations, Phase 4); applying onto it would also relabel a copy the
 // computelet may still hold by its finalizer, attached under the old id. It is
 // deleted instead (guarded by its UID), and nothing is applied while it
 // exists. Its deletion, once its finalizers are gone, re-enqueues the
 // instance, and the next sync delivers the new incarnation.
-func (r *Reconciler) replaceStaleGrant(ctx context.Context, original, copied client.Object) (bool, error) {
+func (r *Reconciler) replaceStaleGrant(ctx context.Context, original, copied client.Object, owner types.UID) (bool, error) {
 	if err := r.Pool.Get(ctx, client.ObjectKeyFromObject(original), copied); err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
@@ -376,7 +380,9 @@ func (r *Reconciler) replaceStaleGrant(ctx context.Context, original, copied cli
 		return false, fmt.Errorf("reading the copy of %s: %w", original.GetName(), err)
 	}
 	if copied.GetLabels()[runtimev1alpha1.LabelCentralUID] == string(original.GetUID()) {
-		return false, nil
+		if c := metav1.GetControllerOfNoCopy(copied); c == nil || c.UID == owner {
+			return false, nil
+		}
 	}
 	if copied.GetDeletionTimestamp().IsZero() {
 		if err := deleteExact(ctx, r.Pool, copied); err != nil {

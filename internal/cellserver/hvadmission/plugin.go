@@ -62,11 +62,15 @@ func New(o Options) *Plugin {
 	return &Plugin{Handler: admission.NewHandler(admission.Create, admission.Update, admission.Delete, admission.Connect), o: o}
 }
 
-// Validate admits every request of a non-hypervisor and, of a hypervisor,
-// exactly the writes the rules allow.
+// Validate admits, of a non-hypervisor, every request that keeps the binding
+// transitions (see bindingTransitions) and, of a hypervisor, exactly the
+// writes the rules allow.
 func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
 	host, ok := policy.Hypervisor(a.GetUserInfo())
 	if !ok {
+		if err := bindingTransitions(a); err != nil {
+			return admission.NewForbidden(a, err)
+		}
 		return nil
 	}
 	var err error
