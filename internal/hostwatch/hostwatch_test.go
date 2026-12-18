@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apiserver/pkg/storage/names"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -137,8 +138,8 @@ var _ = Describe("hostwatch", func() {
 	}
 
 	BeforeEach(func() {
-		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "hostwatch-"}}
-		Expect(pool.Create(ctx, ns)).To(Succeed())
+		// A cell has no Namespace objects (cell-apiserver spec §3.4): a namespace is a name.
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: names.SimpleNameGenerator.GenerateName("hostwatch-")}}
 	})
 
 	It("changes nothing while a Lease expires and is renewed within the grace period", func() {

@@ -29,24 +29,23 @@ import (
 // otherPool is the second pool the pool loss spec starts.
 const otherPool = "pool-b"
 
-// startOtherPool boots a second pool cluster serving otherPool, labelled
+// startOtherPool boots a second cell serving otherPool, labelled
 // golden=pool-b in central, with its own broker and one fake host, host-b1,
 // until the spec ends, and returns that host once the pool reports room.
 func startOtherPool(ctx context.Context) *fakeHost {
 	return startPool(ctx, otherPool, "host-b1")
 }
 
-// startPool boots a pool cluster serving the pool name, labelled
+// startPool boots a cell serving the pool name, labelled
 // golden=<name> in central, with its own broker and one fake host,
 // hostName, until the spec ends, and returns that host once the pool
 // reports room. mutate adjusts the host before its computelet starts.
 func startPool(ctx context.Context, name, hostName string, mutate ...func(*fakeHost)) *fakeHost {
-	c, cfg := testenv.StartPool(scheme)
-	Expect(c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultHostLeaseNamespace}})).To(Succeed())
+	c, cell := testenv.StartPool(scheme, name)
 	mp := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"golden": name}}}
 	Expect(central.Create(ctx, mp)).To(Succeed())
-	stopBroker := startBroker(cfg, name)
-	h := newFakeHost(hostName, name, c, cfg)
+	stopBroker := startBroker(cell, name)
+	h := newFakeHost(hostName, name, c, cell)
 	for _, m := range mutate {
 		m(h)
 	}

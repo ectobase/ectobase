@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/storage/names"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -69,8 +70,8 @@ var _ = Describe("drain", func() {
 	}
 
 	BeforeEach(func() {
-		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "drain-"}}
-		Expect(pool.Create(ctx, ns)).To(Succeed())
+		// A cell has no Namespace objects (cell-apiserver spec §3.4): a namespace is a name.
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: names.SimpleNameGenerator.GenerateName("drain-")}}
 	})
 
 	It("asks the Active copies of a draining host to migrate, counts what is still bound, and reports Drained once none is", func() {

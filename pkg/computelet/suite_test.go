@@ -6,6 +6,7 @@ package computelet_test
 import (
 	"context"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -18,13 +19,11 @@ import (
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/rest"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
@@ -37,9 +36,13 @@ import (
 
 const testPool = "pool-a"
 
+// defaultStorageAddress is the storage address of a computelet whose spec
+// configures none.
+const defaultStorageAddress = "10.0.0.1"
+
 var (
 	pool    client.Client
-	poolCfg *rest.Config
+	cell    *testenv.Cell
 	hostSeq atomic.Int32
 )
 
@@ -50,10 +53,11 @@ func TestComputelet(t *testing.T) {
 	RunSpecs(t, "computelet suite")
 }
 
-var _ = BeforeSuite(func(ctx SpecContext) {
+var _ = AfterSuite(testenv.CleanupCellBinaries)
+
+var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
-	pool, poolCfg = testenv.StartPool(testenv.Scheme())
-	Expect(pool.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultHostLeaseNamespace}})).To(Succeed())
+	pool, cell = testenv.StartPool(testenv.Scheme(), testPool)
 })
 
 func resources(cpu, mem string) corev1.ResourceList {
@@ -102,16 +106,15 @@ func newFakeHost(mutate ...func(*fakeHost)) *fakeHost {
 	return h
 }
 
-// start runs a computelet for h against the pool cluster until the spec ends.
-// The returned stop cancels it and waits for it to exit. mutate adjusts the
-// computelet's options.
+// start runs a computelet for h against the cell, with h's certificate,
+// until the spec ends. The returned stop cancels it and waits for it to
+// exit. mutate adjusts the computelet's options.
 func (h *fakeHost) start(mutate ...func(*computelet.Options)) (stop func()) {
 	opts := computelet.Options{
 		HostName:       h.name,
 		Pool:           testPool,
 		Resources:      resources("4", "8Gi"),
 		Labels:         map[string]string{"zone": "a"},
-		Config:         poolCfg,
 		MachineRuntime: h.machineConn,
 		NetworkPlugins: []computelet.NetworkPluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}},
 		ResyncInterval: time.Second,
@@ -123,6 +126,17 @@ func (h *fakeHost) start(mutate ...func(*computelet.Options)) (stop func()) {
 	for _, m := range mutate {
 		m(&opts)
 	}
+	// The cell admits only the storage addresses the host's certificate
+	// names (cell-apiserver spec §4.2): a computelet runs with the ones its
+	// certificate carries, as the chart's per-host Deployments do.
+	if len(opts.StorageAddresses) == 0 {
+		opts.StorageAddresses = []string{defaultStorageAddress}
+	}
+	var storage []net.IP
+	for _, a := range opts.StorageAddresses {
+		storage = append(storage, net.ParseIP(a))
+	}
+	opts.Config = cell.HostConfig(opts.HostName, storage...)
 	p, err := computelet.New(opts)
 	Expect(err).NotTo(HaveOccurred())
 	ctx, cancel := context.WithCancel(context.Background())

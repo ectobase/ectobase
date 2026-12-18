@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package capacitytest_test runs the broker's capacity reporter alone,
-// against a central and a pool cluster. Specs create Hosts, Leases and
-// instance copies directly in the pool cluster; no broker reconciler runs, so
+// against a central and a pool's cell. Specs create Hosts, Leases and
+// instance copies directly in the cell; no broker reconciler runs, so
 // nothing deletes copies that have no central original.
 package capacitytest_test
 
@@ -42,6 +42,8 @@ func TestCapacityReporter(t *testing.T) {
 	RunSpecs(t, "capacity reporter suite")
 }
 
+var _ = AfterSuite(testenv.CleanupCellBinaries)
+
 var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	scheme := testenv.Scheme()
@@ -57,11 +59,10 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	})).To(Succeed())
 	Expect(central.Create(ctx, &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: reportedPool}})).To(Succeed())
 
-	p, poolCfg := testenv.StartPool(scheme)
+	p, cell := testenv.StartPool(scheme, reportedPool)
 	pool = p
-	Expect(pool.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultHostLeaseNamespace}})).To(Succeed())
 
-	mgr, err := ctrl.NewManager(poolCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
+	mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	centralCluster, err := broker.NewCentralCluster(centralCfg, scheme, []string{reportedPool})
 	Expect(err).NotTo(HaveOccurred())

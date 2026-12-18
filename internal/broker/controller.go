@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -152,10 +151,6 @@ func (r *Reconciler) centralGrants(ctx context.Context, inst *runtimev1alpha1.Ma
 // plus what the pool copy reports. copied is the copy as read before this
 // sync, or nil on a first delivery.
 func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance, grants Grants) error {
-	if err := r.ensureNamespace(ctx, inst.Namespace); err != nil {
-		return err
-	}
-
 	replica, err := InstanceReplica(inst)
 	if err != nil {
 		return err
@@ -507,14 +502,6 @@ func (r *Reconciler) deleteReplica(ctx context.Context, replica *runtimev1alpha1
 		return err
 	}
 	return deleteExact(ctx, r.Pool, replica)
-}
-
-func (r *Reconciler) ensureNamespace(ctx context.Context, name string) error {
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	if err := r.Pool.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("creating namespace %s: %w", name, err)
-	}
-	return nil
 }
 
 // setStatus applies the status the broker owns on the central instance (see

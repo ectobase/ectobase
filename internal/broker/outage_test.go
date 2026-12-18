@@ -66,8 +66,8 @@ var _ = Describe("a broker whose central serves no ectobase API", func() {
 
 // The broker's main adds the central cluster and the controllers that need
 // it to a manager that has started already (CentralAttacher). This runs that
-// path against the suite's central, with a pool cluster and a pool of its
-// own, so that the suite's broker plays no part.
+// path against the suite's central, with a cell and a pool of its own, so
+// that the suite's broker plays no part.
 var _ = Describe("a broker attaching central after its manager started", func() {
 	const attachedPool = "pool-attached"
 
@@ -80,9 +80,9 @@ var _ = Describe("a broker attaching central after its manager started", func() 
 			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(1000).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile()))
 		Expect(central.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())
 
-		By("starting a pool cluster and its manager, without central")
-		attachedPoolClient, poolCfg := testenv.StartPool(scheme)
-		mgr, err := ctrl.NewManager(poolCfg, ctrl.Options{
+		By("starting the pool's cell and the broker's manager on it, without central")
+		attachedPoolClient, cell := testenv.StartPool(scheme, attachedPool)
+		mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{
 			Scheme:  scheme,
 			Metrics: metricsserver.Options{BindAddress: "0"},
 			// The suite's broker registered the controllers' names already.

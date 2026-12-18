@@ -1,18 +1,16 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package testenv runs the ectobase aggregated apiserver under envtest for
-// controller test suites. Call its functions from a Ginkgo BeforeSuite.
+// Package testenv runs the ectobase apiserver for controller test suites:
+// central aggregated under envtest (Start), and a pool's cell standalone on
+// an etcd of its own (StartPool, StartCell). Call its functions from a
+// Ginkgo BeforeSuite.
 package testenv
 
 import (
 	"context"
-	"os"
 	"path/filepath"
-	"reflect"
 	goruntime "runtime"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
@@ -30,7 +28,6 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
-	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
@@ -84,47 +81,6 @@ var centralConfig *rest.Config
 func CentralConfig() *rest.Config {
 	gomega.Expect(centralConfig).NotTo(gomega.BeNil(), "testenv.Start has not run")
 	return rest.CopyConfig(centralConfig)
-}
-
-// StartPool boots a pool cluster's apiserver: the same binary run with
-// --mode=pool, serving only runtime.ectobase.dev, without the
-// central-only kinds. The returned client uses scheme.
-func StartPool(scheme *runtime.Scheme) (client.Client, *rest.Config) {
-	dir := ginkgo.GinkgoT().TempDir()
-	const runtimeAPIService = "v1alpha1.runtime.ectobase.dev.yaml"
-	raw, err := os.ReadFile(filepath.Join(repoRoot(), "config", "apiservice", runtimeAPIService))
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Expect(os.WriteFile(filepath.Join(dir, runtimeAPIService), raw, 0o600)).To(gomega.Succeed())
-	_, cfg := start(poolScheme(), dir, envtest.ProcessArgs{"mode": {"pool"}})
-	c, err := client.New(cfg, client.Options{Scheme: scheme})
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	return c, cfg
-}
-
-// centralOnly reports whether a pool cluster does not serve the
-// runtime.ectobase.dev kind: one of runtimeapi.CentralOnlyKinds, or its list.
-func centralOnly(kind string) bool {
-	return slices.Contains(runtimeapi.CentralOnlyKinds, strings.TrimSuffix(kind, "List"))
-}
-
-// poolScheme is what a pool cluster serves, for waiting until it is ready:
-// apiserver-kit's envtest waits until every kind its client's scheme knows in
-// a served group version is discoverable, and a pool cluster never serves
-// the central-only ones.
-func poolScheme() *runtime.Scheme {
-	s := runtime.NewScheme()
-	utilruntime.Must(clientgoscheme.AddToScheme(s))
-	utilruntime.Must(apiregistrationv1.AddToScheme(s))
-	all := runtime.NewScheme()
-	utilruntime.Must(runtimev1alpha1.AddToScheme(all))
-	gv := runtimev1alpha1.SchemeGroupVersion
-	for kind, typ := range all.KnownTypes(gv) {
-		if !centralOnly(kind) {
-			s.AddKnownTypeWithName(gv.WithKind(kind), reflect.New(typ).Interface().(runtime.Object))
-		}
-	}
-	metav1.AddToGroupVersion(s, gv)
-	return s
 }
 
 func start(scheme *runtime.Scheme, apiServiceDir string, args envtest.ProcessArgs) (client.Client, *rest.Config) {

@@ -95,8 +95,6 @@ func main() {
 			// pools serve no Machines).
 			WithAdmissionPlugin(networkclass.PluginName, networkclass.Register).
 			WithExtraAdmissionInitializers(networkClassInitializer)
-	case modePool:
-		// TRANSITIONAL (plan B removes it): an aggregated pool cluster serving the runtime group only.
 	case modeCell:
 		// A cell's execution API: the runtime group without its central-only
 		// kinds, and Leases, standalone (cell-apiserver spec §3.1).
@@ -106,8 +104,8 @@ func main() {
 		}
 	}
 
-	// Every cluster serves the runtime group; a pool cluster leaves out its
-	// central-only kinds (runtimeapi.CentralOnlyKinds).
+	// Both modes serve the runtime group; a cell leaves out its central-only
+	// kinds (runtimeapi.CentralOnlyKinds).
 	for _, r := range runtimeResources() {
 		if m == modeCentral || !slices.Contains(runtimeapi.CentralOnlyKinds, r.kind) {
 			b = b.With(r.handler)
@@ -127,7 +125,7 @@ func main() {
 			if m != modeCell { // a cell has no Kubernetes admission options
 				_ = fs.Set("disable-admission-plugins", "MutatingAdmissionPolicy,ValidatingAdmissionPolicy")
 			}
-			fs.String("mode", "", `What this apiserver serves (required; parsed ahead of the other flags): "central" (compute, storage, networking and runtime, aggregated), "pool" (a pool cluster's runtime group, aggregated; transitional) or "cell" (a cell's runtime group and Leases, standalone).`)
+			fs.String("mode", "", `What this apiserver serves (required; parsed ahead of the other flags): "central" (compute, storage, networking and runtime, aggregated) or "cell"(a cell's runtime group and Leases, standalone).`)
 		}).
 		Execute()
 	os.Exit(code)
@@ -137,7 +135,6 @@ type mode string
 
 const (
 	modeCentral mode = "central"
-	modePool    mode = "pool"
 	modeCell    mode = "cell"
 )
 
@@ -145,15 +142,15 @@ const (
 // resources to install must be known when the builder is assembled. A
 // request for help counts as no --mode, so the builder gets to print its
 // help, and nothing after a "--" separator is a flag. --mode is required
-// (central, pool, which is transitional, or cell): a binary started without
-// it fails rather than serve central. --groups, which --mode replaced, is
-// rejected by name.
+// (central or cell): a binary started without it fails rather than serve
+// central. --groups, which --mode replaced, and --mode=pool, which a cell
+// replaced, are rejected by name.
 func parseMode(args []string) (mode, error) {
 	if i := slices.Index(args, "--"); i >= 0 {
 		args = args[:i]
 	}
 	if slices.ContainsFunc(args, func(a string) bool { return a == "--groups" || strings.HasPrefix(a, "--groups=") }) {
-		return "", errors.New(`--groups was replaced by --mode: "central" (was all), "pool" (was runtime) or "cell"`)
+		return "", errors.New(`--groups was replaced by --mode: "central" (was all) or "cell"`)
 	}
 	fs := pflag.NewFlagSet("mode", pflag.ContinueOnError)
 	fs.ParseErrorsAllowlist.UnknownFlags = true
@@ -166,13 +163,15 @@ func parseMode(args []string) (mode, error) {
 		return "", fmt.Errorf("parsing --mode: %w", err)
 	}
 	if !fs.Changed("mode") {
-		return "", errors.New(`--mode is required: "central", "pool" or "cell"`)
+		return "", errors.New(`--mode is required: "central" or "cell"`)
 	}
 	switch m := mode(*v); m {
-	case modeCentral, modePool, modeCell:
+	case modeCentral, modeCell:
 		return m, nil
+	case "pool":
+		return "", errors.New("--mode=pool was removed: a pool cluster runs a cell (--mode=cell)")
 	}
-	return "", fmt.Errorf(`invalid --mode %q: must be "central", "pool" or "cell"`, *v)
+	return "", fmt.Errorf(`invalid --mode %q: must be "central" or "cell"`, *v)
 }
 
 // kindResource is a resource of the runtime group with its kind.

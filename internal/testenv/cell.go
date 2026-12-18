@@ -22,6 +22,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -277,4 +278,16 @@ func (c *Cell) BrokerConfig() *rest.Config {
 func (c *Cell) HostConfig(host string, storage ...net.IP) *rest.Config {
 	crt, key := must2(c.CA.Hypervisor(host, storage...))
 	return &rest.Config{Host: c.Host, TLSClientConfig: rest.TLSClientConfig{CAData: c.CA.PEM, CertData: crt, KeyData: key}}
+}
+
+// StartPool starts the cell of pool (StartCell with --pool=pool) and returns
+// a cell-admin client with scheme, for a suite's fixtures and assertions,
+// and the cell: its BrokerConfig and HostConfig are the identities of the
+// broker and computelets the suite runs. Register CleanupCellBinaries in the
+// suite's AfterSuite.
+func StartPool(scheme *runtime.Scheme, pool string, opts ...CellOption) (client.Client, *Cell) {
+	c := StartCell(append([]CellOption{WithArgs("--pool=" + pool)}, opts...)...)
+	cl, err := client.New(c.AdminConfig(), client.Options{Scheme: scheme})
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	return cl, c
 }

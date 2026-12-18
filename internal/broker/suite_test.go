@@ -57,6 +57,8 @@ func TestBroker(t *testing.T) {
 	RunSpecs(t, "broker suite")
 }
 
+var _ = AfterSuite(testenv.CleanupCellBinaries)
+
 var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	scheme = testenv.Scheme()
@@ -81,7 +83,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		Expect(central.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())
 	}
 
-	By("starting a pool cluster running the broker")
+	By("starting the served pool's cell and the broker on it")
 	var poolCfg = startPool(scheme)
 	mgr, err := ctrl.NewManager(poolCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
@@ -112,8 +114,10 @@ func startCentral(scheme *runtime.Scheme) *rest.Config {
 	return cfg
 }
 
+// startPool starts the served pool's cell and returns the broker's
+// identity on it.
 func startPool(scheme *runtime.Scheme) *rest.Config {
-	c, cfg := testenv.StartPool(scheme)
+	c, cell := testenv.StartPool(scheme, servedPool)
 	pool = c
-	return cfg
+	return cell.BrokerConfig()
 }

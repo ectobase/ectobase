@@ -4,9 +4,8 @@
 package runtime
 
 // CentralOnlyKinds are the runtime.ectobase.dev kinds that only central
-// serves (--mode=central): a pool cluster (--mode=pool) serves the rest of
-// the group. A Fence is central only: the lifecycle controller and the
+// serves (--mode=central): a cell (--mode=cell) serves the rest of the
+// group. A Fence is central only: the lifecycle controller and the
 // enforcers work against central, and the broker never copies it. The
-// apiserver registers the runtime group from this list, and tests derive
-// what a pool cluster serves from it.
+// apiserver registers the runtime group from this list.
 var CentralOnlyKinds = []string{"Fence"}

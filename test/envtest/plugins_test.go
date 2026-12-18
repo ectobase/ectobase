@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
 	"sync"
 	"time"
@@ -20,7 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -91,16 +91,16 @@ type sliceHost struct {
 	plugins     map[string]*fake.NetworkPlugin
 	sockets     map[string]*pluginRecorder
 	address     string
-	cfg         *rest.Config
+	cell        *testenv.Cell
 	stop        func()
 }
 
 // newSliceHost serves a fake MachineRuntime and one fake NetworkPlugin per
 // plugin name, each reporting that name (evpn.test with fabric "default",
 // routed.test with mtu 9000).
-func newSliceHost(cfg *rest.Config, name string, plugins ...string) *sliceHost {
+func newSliceHost(cell *testenv.Cell, name string, plugins ...string) *sliceHost {
 	n := hostSeq.Add(1)
-	h := &sliceHost{name: name, cfg: cfg, plugins: map[string]*fake.NetworkPlugin{}, sockets: map[string]*pluginRecorder{},
+	h := &sliceHost{name: name, cell: cell, plugins: map[string]*fake.NetworkPlugin{}, sockets: map[string]*pluginRecorder{},
 		address: fmt.Sprintf("10.9.%d.%d", n/250, n%250+1)}
 	h.machineConn = fake.Serve(GinkgoT(), fake.NewMachineRuntime().Register)
 	for _, p := range plugins {
@@ -131,7 +131,7 @@ func (h *sliceHost) start(plugins ...string) {
 	pl, err := computelet.New(computelet.Options{
 		HostName: h.name, Pool: slicePool,
 		Resources:        corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")},
-		Config:           h.cfg,
+		Config:           h.cell.HostConfig(h.name, net.ParseIP(h.address)),
 		MachineRuntime:   h.machineConn,
 		NetworkPlugins:   eps,
 		StorageAddresses: []string{h.address},
@@ -293,11 +293,10 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		testnetwork.Start(central, centralCfg, "evpn.test")
 		testnetwork.Start(central, centralCfg, "routed.test")
 
-		By("the slice pool cluster, its broker, and three hosts: evpn only, routed only, both")
-		var cfg *rest.Config
-		slice, cfg = testenv.StartPool(scheme)
-		Expect(slice.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultHostLeaseNamespace}})).To(Succeed())
-		stopBroker := startBroker(cfg, slicePool)
+		By("the slice pool's cell, its broker, and three hosts: evpn only, routed only, both")
+		var cell *testenv.Cell
+		slice, cell = testenv.StartPool(scheme, slicePool)
+		stopBroker := startBroker(cell, slicePool)
 		DeferCleanup(func(ctx SpecContext) {
 			stopBroker()
 			// Nothing renews the pool's Lease any more: remove the pool and
@@ -307,9 +306,9 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 				Namespace: runtimev1alpha1.DefaultPoolLeaseNamespace, Name: runtimev1alpha1.PoolLeaseName(slicePool),
 			}}))).To(Succeed())
 		})
-		evpnHost = newSliceHost(cfg, "plugins-evpn", "evpn.test")
-		routedHst = newSliceHost(cfg, "plugins-routed", "routed.test")
-		dual = newSliceHost(cfg, "plugins-dual", "evpn.test", "routed.test")
+		evpnHost = newSliceHost(cell, "plugins-evpn", "evpn.test")
+		routedHst = newSliceHost(cell, "plugins-routed", "routed.test")
+		dual = newSliceHost(cell, "plugins-dual", "evpn.test", "routed.test")
 		for _, h := range []*sliceHost{evpnHost, routedHst, dual} {
 			h.start()
 			DeferCleanup(func() { h.stop() })

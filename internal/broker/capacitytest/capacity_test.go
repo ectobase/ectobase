@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/storage/names"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -92,9 +93,8 @@ var _ = Describe("capacity reporter", func() {
 	}
 
 	BeforeEach(func() {
-		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "capacity-"}}
-		Expect(pool.Create(ctx, ns)).To(Succeed())
-		DeferCleanup(pool.Delete, ctx, ns)
+		// A cell has no Namespace objects (cell-apiserver spec §3.4): a namespace is a name.
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: names.SimpleNameGenerator.GenerateName("capacity-")}}
 	})
 
 	It("reports what the live hosts offer per class, net of queued instances", func() {

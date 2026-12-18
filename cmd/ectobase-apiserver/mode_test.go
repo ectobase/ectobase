@@ -12,9 +12,8 @@ func TestParseMode(t *testing.T) {
 		want mode
 	}{
 		{name: "--mode=central", args: []string{"--mode=central"}, want: modeCentral},
-		{name: "--mode=pool", args: []string{"--mode=pool"}, want: modePool},
 		{name: "--mode=cell", args: []string{"--mode=cell"}, want: modeCell},
-		{name: "among the apiserver's own flags", args: []string{"--etcd-servers", "x", "--mode", "pool"}, want: modePool},
+		{name: "among the apiserver's own flags", args: []string{"--etcd-servers", "x", "--mode", "cell"}, want: modeCell},
 		// Help needs no --mode: the builder prints it.
 		{name: "--help", args: []string{"--help"}, want: modeCentral},
 		{name: "-h", args: []string{"-h"}, want: modeCentral},
@@ -36,6 +35,7 @@ func TestParseMode(t *testing.T) {
 		{"--mode="},             // set, but empty
 		{"--", "--mode=pool"},   // after a -- separator is no flag
 		{"--mode=all"}, {"--mode=runtime"}, {"--groups=runtime"},
+		{"--mode=pool"}, // removed: a pool cluster runs a cell
 	} {
 		if _, err := parseMode(bad); err == nil {
 			t.Errorf("parseMode(%q) accepted a mode it must reject", bad)

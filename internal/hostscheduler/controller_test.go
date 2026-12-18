@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/storage/names"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/utils/ptr"
@@ -148,9 +149,8 @@ var _ = Describe("host scheduler", func() {
 	}
 
 	BeforeEach(func() {
-		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "hostsched-"}}
-		Expect(pool.Create(ctx, ns)).To(Succeed())
-		DeferCleanup(pool.Delete, ctx, ns)
+		// A cell has no Namespace objects (cell-apiserver spec §3.4): a namespace is a name.
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: names.SimpleNameGenerator.GenerateName("hostsched-")}}
 	})
 
 	It("binds an instance to a live host that fits and reports HostScheduled", func() {
@@ -874,8 +874,10 @@ var _ = Describe("host scheduler", func() {
 				g.Expect(pool.Update(ctx, cur)).To(Succeed())
 			}).Should(Succeed())
 		})
-		reject("web", h)
+		// Deleted before it is rejected: a rejection first would let the
+		// suite's own scheduler take the binding back before the deletion.
 		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		reject("web", h)
 
 		r := &hostscheduler.Reconciler{Client: deletionHidingClient{pool}, APIReader: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})

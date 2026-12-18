@@ -6,19 +6,20 @@
 //     controllers (migration included), a networkprovider of the plugin evpn on
 //     a fake NetworkRuntime, the volume scheduler and a volumeprovider on a
 //     fake VolumeRuntime whose class allows live migration
-//   - the pool cluster runs the broker, with the host scheduler, the capacity
+//   - the pool's cell runs the broker, with the host scheduler, the capacity
 //     reporter, the hostwatch and the pool Lease renewer, and two computelets on
 //     fake hosts
 //
-// The pool loss spec starts a second pool cluster of its own. The
-// network-plugins spec runs its first slice on a pool cluster of its own,
-// pool-slice: three hosts with the fake plugins evpn.test and routed.test,
-// and a networkprovider per plugin.
+// The pool loss spec starts a second cell of its own. The network-plugins
+// spec runs its first slice on a cell of its own, pool-slice: three hosts
+// with the fake plugins evpn.test and routed.test, and a networkprovider per
+// plugin.
 package envtest_test
 
 import (
 	"context"
 	"fmt"
+	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -112,19 +113,22 @@ type fakeHost struct {
 	storageAddresses []string
 
 	machineConn, networkConn grpc.ClientConnInterface
-	// client and cfg reach the host's pool cluster.
+	// client is a cell admin's client of the host's cell, for the specs;
+	// the computelet runs with the host's own certificate of cell.
 	client client.Client
-	cfg    *rest.Config
+	cell   *testenv.Cell
 	// stop stops the host's computelet; start runs a new one.
 	stop func()
 }
 
 var (
-	central, pool       client.Client
-	centralCfg, poolCfg *rest.Config
-	scheme              *runtime.Scheme
-	hosts               []*fakeHost
-	storage             *teststorage.Storage
+	central, pool client.Client
+	centralCfg    *rest.Config
+	// poolCell is the golden pool's cell.
+	poolCell *testenv.Cell
+	scheme   *runtime.Scheme
+	hosts    []*fakeHost
+	storage  *teststorage.Storage
 	// network is central's network provider: a networkprovider of the plugin
 	// evpn on a fake NetworkRuntime, whose routes the specs check.
 	network *testnetwork.Network
@@ -139,6 +143,8 @@ func TestGoldenPath(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "golden path suite")
 }
+
+var _ = AfterSuite(testenv.CleanupCellBinaries)
 
 var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
@@ -188,15 +194,14 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		ObjectMeta: metav1.ObjectMeta{Name: goldenPool, Labels: map[string]string{"golden": goldenPool}},
 	})).To(Succeed())
 
-	By("starting the pool cluster with the broker, the host scheduler, the capacity reporter, the hostwatch and the pool Lease renewer")
-	pool, poolCfg = testenv.StartPool(scheme)
-	Expect(pool.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultHostLeaseNamespace}})).To(Succeed())
+	By("starting the golden pool's cell with the broker, the host scheduler, the capacity reporter, the hostwatch and the pool Lease renewer")
+	pool, poolCell = testenv.StartPool(scheme, goldenPool)
 	startGoldenBroker()
 	DeferCleanup(func() { stopGoldenBroker() })
 
 	By("starting two computelets on fake hosts of 2 cpu and 2Gi each")
 	for _, name := range []string{"host-1", "host-2"} {
-		h := newFakeHost(name, goldenPool, pool, poolCfg)
+		h := newFakeHost(name, goldenPool, pool, poolCell)
 		h.start()
 		DeferCleanup(func() { h.stop() })
 		hosts = append(hosts, h)
@@ -204,15 +209,15 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 })
 
 // startGoldenBroker runs a new broker for the golden pool.
-func startGoldenBroker() { stopGoldenBroker = startBroker(poolCfg, goldenPool) }
+func startGoldenBroker() { stopGoldenBroker = startBroker(poolCell, goldenPool) }
 
-// startBroker runs, against the pool cluster at cfg, what cmd/ectobase-broker
-// runs for pool name: the broker, the host scheduler, the capacity reporter,
+// startBroker runs, against cell with the broker's certificate, what
+// cmd/ectobase-broker runs for pool name: the broker, the host scheduler, the capacity reporter,
 // the hostwatch and the pool Lease renewer, until the returned func is
 // called. Every call builds a new manager, so a spec can stop a pool's
 // broker and start it again.
-func startBroker(cfg *rest.Config, name string) func() {
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+func startBroker(cell *testenv.Cell, name string) func() {
+	mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{
 		Scheme:  scheme,
 		Metrics: metricsserver.Options{BindAddress: "0"},
 		// Brokers run one after another, or side by side, in this process:
@@ -278,9 +283,9 @@ func startBroker(cfg *rest.Config, name string) func() {
 // hostSeq numbers the fake hosts, so each gets storage addresses of its own.
 var hostSeq atomic.Int64
 
-// newFakeHost serves a fake host named name of pool, whose pool cluster c
-// at cfg reaches; start runs its computelet.
-func newFakeHost(name, poolName string, c client.Client, cfg *rest.Config) *fakeHost {
+// newFakeHost serves a fake host named name of pool, in cell, which c (a
+// cell admin) reaches; start runs its computelet.
+func newFakeHost(name, poolName string, c client.Client, cell *testenv.Cell) *fakeHost {
 	n := hostSeq.Add(1)
 	machines, network := fake.NewMachineRuntime(), fake.NewNetworkPlugin()
 	network.Provider = "evpn"
@@ -293,14 +298,20 @@ func newFakeHost(name, poolName string, c client.Client, cfg *rest.Config) *fake
 		network:          network,
 		rt:               machines,
 		client:           c,
-		cfg:              cfg,
+		cell:             cell,
 	}
 	h.machines = machinev1alpha1.NewMachineRuntimeClient(h.machineConn)
 	return h
 }
 
-// start runs a computelet for h until stop is called.
+// start runs a computelet for h until stop is called, with h's certificate:
+// it names h's storage addresses, which the cell admits only so
+// (cell-apiserver spec §4.2).
 func (h *fakeHost) start() {
+	var storage []net.IP
+	for _, a := range h.storageAddresses {
+		storage = append(storage, net.ParseIP(a))
+	}
 	pl, err := computelet.New(computelet.Options{
 		HostName: h.name,
 		Pool:     h.pool,
@@ -308,7 +319,7 @@ func (h *fakeHost) start() {
 			corev1.ResourceCPU:    resource.MustParse("2"),
 			corev1.ResourceMemory: resource.MustParse("2Gi"),
 		},
-		Config:           h.cfg,
+		Config:           h.cell.HostConfig(h.name, storage...),
 		MachineRuntime:   h.machineConn,
 		NetworkPlugins:   []computelet.NetworkPluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}},
 		VolumePlugin:     h.volumePluginConn,
