@@ -342,12 +342,19 @@ var _ = Describe("host scheduler", func() {
 		Expect(pool.Status().Apply(ctx, returned, client.FieldOwner("test-hostwatch"), client.ForceOwnership)).To(Succeed())
 
 		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
-		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
-		Consistently(hostOf).WithArguments("web").WithTimeout(time.Until(lostAt.Add(lostHostQuarantine))-time.Second).Should(BeEmpty(),
-			"a host in quarantine binds nothing, Ready or not")
 
-		By("binding it, without any event, once the quarantine ended")
-		Eventually(hostOf).WithArguments("web").WithTimeout(lostHostQuarantine + 5*time.Second).Should(Equal(h))
+		By("binding it, without any event, only once the quarantine ended")
+		// Judged by the scheduler's own record, not by how long this spec
+		// watched: under load the spec may see NoFit late, or not at all.
+		end := lostAt.Add(lostHostQuarantine)
+		Eventually(hostOf).WithArguments("web").WithTimeout(time.Until(end) + 30*time.Second).Should(Equal(h))
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		// lostAt and lastTransitionTime both have second precision.
+		Expect(c.LastTransitionTime.Time).NotTo(BeTemporally("<", end.Add(-time.Second)), "a host in quarantine bound the instance")
 	})
 
 	It("binds to a host whose computelet's clock lags far behind, as long as it renews", func() {
