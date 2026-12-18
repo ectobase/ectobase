@@ -28,8 +28,8 @@ import (
 	"go.opendefense.cloud/kit/envtest"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
-	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
@@ -110,7 +110,8 @@ func start(scheme *runtime.Scheme, apiServiceDir string, args envtest.ProcessArg
 	)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	env.SetAPIServerExtraArgs(args) // --mode is required
-	env.SkipReadinessKinds(CellOnlyGVKs()...) // central serves no cell-only kinds
+	// Central serves no cell-only kinds.
+	env.SkipReadinessKinds(CellOnlyGVKs()...)
 	c, err := env.Start(scheme, ginkgo.GinkgoWriter)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	ginkgo.DeferCleanup(env.Stop)
