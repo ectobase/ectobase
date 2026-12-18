@@ -89,15 +89,15 @@ func NewMetrics(subsystem string) *Metrics {
 	m := &Metrics{
 		watchEnds: metrics.NewCounterVec(&metrics.CounterOpts{
 			Subsystem: subsystem, Name: "watch_ends_total", StabilityLevel: metrics.ALPHA,
-			Help: "Hypervisor watches ended, by reason: ordinary, revocation, withheld, judge_error, panic, unready, progress_timeout.",
+			Help: "Subject watches (a hypervisor's, a cell principal's) ended, by reason: ordinary, revocation, withheld, judge_error, panic, unready, progress_timeout.",
 		}, []string{"reason"}),
 		watchRefusals: metrics.NewCounterVec(&metrics.CounterOpts{
 			Subsystem: subsystem, Name: "watch_refusals_total", StabilityLevel: metrics.ALPHA,
-			Help: "Hypervisor watches or relists refused, by reason: revoked and floor (410), lagging (503), queue, relists, host_relists and host_watches (429).",
+			Help: "Subject watches or relists refused, by reason: revoked and floor (410), lagging (503), queue, relists, host_relists and host_watches (429; per subject).",
 		}, []string{"reason"}),
 		openWatches: metrics.NewGauge(&metrics.GaugeOpts{
 			Subsystem: subsystem, Name: "open_watches", StabilityLevel: metrics.ALPHA,
-			Help: "Open hypervisor watches (each runs two goroutines and buffers at most watchBuffer events).",
+			Help: "Open subject watches (each runs two goroutines and buffers at most watchBuffer events).",
 		}),
 		blockedWatchers: metrics.NewGauge(&metrics.GaugeOpts{
 			Subsystem: subsystem, Name: "progress_waiters", StabilityLevel: metrics.ALPHA,
@@ -127,7 +127,7 @@ func NewMetrics(subsystem string) *Metrics {
 		}),
 		ownerLookups: metrics.NewCounterVec(&metrics.CounterOpts{
 			Subsystem: subsystem, Name: "watch_owner_reads_total", StabilityLevel: metrics.ALPHA,
-			Help: "Owner instance lookups of hypervisor watch events, by result: read (from etcd) or shared (an in-flight read that started after the event's revision was applied).",
+			Help: "Owner lookups of subject watch events, by result: read (from etcd) or shared (an in-flight read that started after the event's revision was applied).",
 		}, []string{"result"}),
 	}
 	legacyregistry.MustRegister(m.watchEnds, m.watchRefusals, m.openWatches, m.blockedWatchers, m.progressRequests,

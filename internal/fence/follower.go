@@ -163,10 +163,10 @@ func (f *Follower) run(ctx context.Context, i int, raw storage.Interface, src So
 		}
 		if next == 0 {
 			delay = max(delay, restartDelay)
-			utilruntime.HandleError(fmt.Errorf("the boundary's revocation watch of %s (restarting from a new list): %w", src.GroupResource, err))
+			utilruntime.HandleError(fmt.Errorf("the revocation watch of %s (restarting from a new list): %w", src.GroupResource, err))
 		} else {
 			delay = max(delay, rewatchDelay)
-			utilruntime.HandleError(fmt.Errorf("the boundary's revocation watch of %s (watching again from revision %d): %w", src.GroupResource, next, err))
+			utilruntime.HandleError(fmt.Errorf("the revocation watch of %s (watching again from revision %d): %w", src.GroupResource, next, err))
 		}
 		from = next
 		select {
@@ -439,14 +439,14 @@ func (f *Follower) checkHealth(ctx context.Context, raw storage.Interface) {
 		case err == nil:
 			unhealthySince = time.Time{}
 			if reported != "" {
-				utilruntime.HandleError(errors.New("the cell's revocation watch is healthy again"))
+				utilruntime.HandleError(errors.New("the revocation watch is healthy again"))
 				reported = ""
 			}
 		case unhealthySince.IsZero():
 			unhealthySince = time.Now()
 		}
 		if err != nil && err.Error() != reported {
-			utilruntime.HandleError(fmt.Errorf("the cell's revocation watch is unhealthy: %w", err))
+			utilruntime.HandleError(fmt.Errorf("the revocation watch is unhealthy: %w", err))
 			reported = err.Error()
 		}
 		f.table.SetDegraded(err != nil && time.Since(unhealthySince) > bound)
@@ -466,7 +466,7 @@ func (f *Follower) checkOnce(ctx context.Context, raw storage.Interface, bound t
 	*lastAnswer = time.Now()
 	if err := f.table.WaitProgress(ctx, current, bound); err != nil {
 		if ctx.Err() == nil {
-			f.table.SetHealth(fmt.Errorf("the cell's revocation watch is behind etcd: at revision %d, etcd at %d for over %v",
+			f.table.SetHealth(fmt.Errorf("the revocation watch is behind etcd: at revision %d, etcd at %d for over %v",
 				f.table.Progress(), current, bound))
 		}
 		return

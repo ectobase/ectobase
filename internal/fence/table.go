@@ -84,13 +84,13 @@ func (r *Refusal) Error() string { return r.Msg }
 
 var (
 	// ErrQueueFull: MaxWaiters requests wait for the revocation watch.
-	ErrQueueFull = &Refusal{RefusedQueue, "too many requests wait for the cell's revocation watch"}
+	ErrQueueFull = &Refusal{RefusedQueue, "too many requests wait for the revocation watch"}
 	// errRelists: the replica serves MaxRelists relists.
-	errRelists = &Refusal{RefusedRelists, "too many hypervisor relists in flight"}
+	errRelists = &Refusal{RefusedRelists, "too many relists in flight"}
 	// errSubjectRelists: the subject has its share of relists in flight.
-	errSubjectRelists = &Refusal{RefusedSubjectRelists, "too many relists in flight for this host"}
+	errSubjectRelists = &Refusal{RefusedSubjectRelists, "too many relists in flight for this subject"}
 	// errSubjectWatches: the subject has MaxWatchesPerHost watches of the resource open.
-	errSubjectWatches = &Refusal{RefusedSubjectWatches, "too many open watches of this resource for this host"}
+	errSubjectWatches = &Refusal{RefusedSubjectWatches, "too many open watches of this resource for this subject"}
 )
 
 // subjectResource keys a subject's open watches of one resource.
@@ -184,9 +184,9 @@ func (t *Table) Healthy() error {
 	defer t.mu.Unlock()
 	switch {
 	case !t.synced:
-		return errors.New("the cell's revocation watch has not synced")
+		return errors.New("the revocation watch has not synced")
 	case !t.running:
-		return errors.New("the cell's revocation watch is restarting")
+		return errors.New("the revocation watch is restarting")
 	case t.health != nil:
 		return t.health
 	}
