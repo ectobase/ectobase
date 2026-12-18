@@ -17,6 +17,7 @@ import (
 	"github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -27,6 +28,7 @@ import (
 	"go.opendefense.cloud/kit/envtest"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
@@ -108,11 +110,22 @@ func start(scheme *runtime.Scheme, apiServiceDir string, args envtest.ProcessArg
 	)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	env.SetAPIServerExtraArgs(args) // --mode is required
+	env.SkipReadinessKinds(CellOnlyGVKs()...) // central serves no cell-only kinds
 	c, err := env.Start(scheme, ginkgo.GinkgoWriter)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	ginkgo.DeferCleanup(env.Stop)
 	gomega.Expect(env.WaitUntilReadyWithTimeout(5 * time.Minute)).To(gomega.Succeed())
 	return env, c, env.GetRESTConfig()
+}
+
+// CellOnlyGVKs are the runtime kinds only a cell serves
+// (runtimeapi.CellOnlyKinds): central's readiness leaves them out.
+func CellOnlyGVKs() []schema.GroupVersionKind {
+	var gvks []schema.GroupVersionKind
+	for _, k := range runtimeapi.CellOnlyKinds {
+		gvks = append(gvks, runtimev1alpha1.SchemeGroupVersion.WithKind(k))
+	}
+	return gvks
 }
 
 // RunManager starts mgr in the background and stops it when the suite ends.

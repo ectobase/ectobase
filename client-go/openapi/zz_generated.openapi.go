@@ -64,6 +64,12 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		networkingv1alpha1.NetworkAttachmentClassSpec{}.OpenAPIModelName(): schema_ectobase_api_networking_v1alpha1_NetworkAttachmentClassSpec(ref),
 		networkingv1alpha1.NetworkPluginSelector{}.OpenAPIModelName():      schema_ectobase_api_networking_v1alpha1_NetworkPluginSelector(ref),
 		runtimev1alpha1.CELSelector{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_CELSelector(ref),
+		runtimev1alpha1.CellIdentity{}.OpenAPIModelName():                  schema_ectobase_api_runtime_v1alpha1_CellIdentity(ref),
+		runtimev1alpha1.CellIdentityList{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_CellIdentityList(ref),
+		runtimev1alpha1.CellIdentitySpec{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_CellIdentitySpec(ref),
+		runtimev1alpha1.CellIdentityStatus{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_CellIdentityStatus(ref),
+		runtimev1alpha1.CellObjectReference{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_CellObjectReference(ref),
+		runtimev1alpha1.CentralEndpoint{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_CentralEndpoint(ref),
 		runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref),
 		runtimev1alpha1.Fence{}.OpenAPIModelName():                         schema_ectobase_api_runtime_v1alpha1_Fence(ref),
 		runtimev1alpha1.FenceEnforcerStatus{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_FenceEnforcerStatus(ref),
@@ -2088,6 +2094,238 @@ func schema_ectobase_api_runtime_v1alpha1_CELSelector(ref common.ReferenceCallba
 					},
 				},
 				Required: []string{"expression"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_CellIdentity(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellIdentity is a cell's identity (cell-controllers spec §3.5): the cluster-scoped singleton \"local\" of a cell-apiserver, created once by the broker. Central records its UID in ComputeCell.status.registration. Only a cell serves it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.CellIdentitySpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.CellIdentityStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.CellIdentitySpec{}.OpenAPIModelName(), runtimev1alpha1.CellIdentityStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_CellIdentityList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellIdentityList is a list of CellIdentity objects.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.CellIdentity{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.CellIdentity{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_CellIdentitySpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellIdentitySpec is set once, at creation.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"computeCellRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ComputeCellRef is the ComputeCell this cell is, by name and UID.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(runtimev1alpha1.CellObjectReference{}.OpenAPIModelName()),
+						},
+					},
+					"central": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Central is the central endpoint the cell belongs to, as configured when the identity was created.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(runtimev1alpha1.CentralEndpoint{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"computeCellRef", "central"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.CentralEndpoint{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_CellIdentityStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellIdentityStatus is the broker's.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"registration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Registration is Pending or Registered.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"confirmedAt": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ConfirmedAt is when the registration was confirmed: set iff Registered.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions: IdentityConflict (the broker stopped synchronizing).",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			metav1.Condition{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_CellObjectReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellObjectReference names a central object by name and UID.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"name", "uid"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_CentralEndpoint(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CentralEndpoint is the central kube-apiserver a cell belongs to.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"server": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Server is the central kube-apiserver URL.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"caSHA256": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CASHA256 is the SHA-256 (lower-case hex) of the CA bundle the broker verifies central with.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"server", "caSHA256"},
 			},
 		},
 	}

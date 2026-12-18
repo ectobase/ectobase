@@ -121,3 +121,19 @@ func (o *Fence) GetGroupResource() schema.GroupResource {
 func (o *Fence) CopyStatusTo(obj kruntime.Object) {
 	obj.(*Fence).Status = o.Status
 }
+
+var _ resource.ObjectWithStatusSubResource = &CellIdentity{}
+
+func (o *CellIdentity) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+func (o *CellIdentity) NamespaceScoped() bool             { return false }
+func (o *CellIdentity) New() kruntime.Object              { return &CellIdentity{} }
+func (o *CellIdentity) NewList() kruntime.Object          { return &CellIdentityList{} }
+func (o *CellIdentity) GetSingularName() string           { return "cellidentity" }
+func (o *CellIdentity) GetGroupResource() schema.GroupResource {
+	return SchemeGroupVersion.WithResource("cellidentities").GroupResource()
+}
+
+// CopyStatusTo preserves status across spec-only updates (enables /status).
+func (o *CellIdentity) CopyStatusTo(obj kruntime.Object) {
+	obj.(*CellIdentity).Status = o.Status
+}

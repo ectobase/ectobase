@@ -12,6 +12,7 @@ import (
 	"go.opendefense.cloud/kit/envtest"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -57,5 +58,13 @@ var _ = Describe("a ComputeCell", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(rl.APIResources).To(ContainElement(HaveField("Name", "computecells")))
 		Expect(rl.APIResources).To(ContainElement(HaveField("Name", "computecells/status")))
+	})
+
+	It("leaves a cell's CellIdentity out of central's runtime group", func() {
+		dc := discovery.NewDiscoveryClientForConfigOrDie(testEnv.GetRESTConfig())
+		rl, err := dc.ServerResourcesForGroupVersion(runtimev1alpha1.SchemeGroupVersion.String())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rl.APIResources).To(ContainElement(HaveField("Name", "fences")))
+		Expect(rl.APIResources).NotTo(ContainElement(HaveField("Name", "cellidentities")))
 	})
 })

@@ -95,8 +95,18 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsnetworkingv1alpha1.NetworkPluginSelectorApplyConfiguration{}
 
 		// Group=runtime.ectobase.dev, Version=v1alpha1
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellIdentity"):
+		return &applyconfigurationsruntimev1alpha1.CellIdentityApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellIdentitySpec"):
+		return &applyconfigurationsruntimev1alpha1.CellIdentitySpecApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellIdentityStatus"):
+		return &applyconfigurationsruntimev1alpha1.CellIdentityStatusApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellObjectReference"):
+		return &applyconfigurationsruntimev1alpha1.CellObjectReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CELSelector"):
 		return &applyconfigurationsruntimev1alpha1.CELSelectorApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("CentralEndpoint"):
+		return &applyconfigurationsruntimev1alpha1.CentralEndpointApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("EmptyDiskSource"):
 		return &applyconfigurationsruntimev1alpha1.EmptyDiskSourceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("Fence"):

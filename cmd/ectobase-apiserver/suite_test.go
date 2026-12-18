@@ -21,6 +21,7 @@ import (
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -62,6 +63,7 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(testEnv).NotTo(BeNil())
 	testEnv.SetAPIServerExtraArgs(envtest.ProcessArgs{"mode": {"central"}})
+	testEnv.SkipReadinessKinds(testenv.CellOnlyGVKs()...) // central serves no cell-only kinds
 
 	k8sClient, err = testEnv.Start(scheme.Scheme, GinkgoWriter)
 	Expect(err).NotTo(HaveOccurred())

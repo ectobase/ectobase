@@ -113,10 +113,10 @@ func main() {
 		}
 	}
 
-	// Both modes serve the runtime group; a cell leaves out its central-only
-	// kinds (runtimeapi.CentralOnlyKinds).
+	// Both modes serve the runtime group, each without the other's own
+	// kinds.
 	for _, r := range runtimeResources() {
-		if m == modeCentral || !slices.Contains(runtimeapi.CentralOnlyKinds, r.kind) {
+		if servesRuntimeKind(m, r.kind) {
 			b = b.With(r.handler)
 		}
 	}
@@ -197,7 +197,18 @@ func runtimeResources() []kindResource {
 		runtimeResource(&runtimeapi.VolumeAttachment{}),
 		runtimeResource(&runtimeapi.Host{}),
 		runtimeResource(&runtimeapi.Fence{}),
+		runtimeResource(&runtimeapi.CellIdentity{}),
 	}
+}
+
+// servesRuntimeKind: central leaves out the cell-only kinds
+// (runtimeapi.CellOnlyKinds), a cell the central-only ones
+// (runtimeapi.CentralOnlyKinds).
+func servesRuntimeKind(m mode, kind string) bool {
+	if m == modeCentral {
+		return !slices.Contains(runtimeapi.CellOnlyKinds, kind)
+	}
+	return !slices.Contains(runtimeapi.CentralOnlyKinds, kind)
 }
 
 // runtimeResource is obj's runtime group resource, its kind the name of its type.

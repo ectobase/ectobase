@@ -149,3 +149,8 @@ const (
 	// ReasonNoProvider: no live provider Lease names the grant's plugin.
 	ReasonNoProvider = "NoProvider"
 )
+
+// ConditionIdentityConflict reports, on a CellIdentity, that the broker
+// found central's record of the cell, or the central endpoint, disagreeing
+// with this identity and stopped synchronizing (cell-controllers spec §3.5).
+const ConditionIdentityConflict = "IdentityConflict"

@@ -15,6 +15,10 @@ type FakeRuntimeV1alpha1 struct {
 	*testing.Fake
 }
 
+func (c *FakeRuntimeV1alpha1) CellIdentities() v1alpha1.CellIdentityInterface {
+	return newFakeCellIdentities(c)
+}
+
 func (c *FakeRuntimeV1alpha1) Fences(namespace string) v1alpha1.FenceInterface {
 	return newFakeFences(c, namespace)
 }

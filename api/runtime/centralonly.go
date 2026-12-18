@@ -7,5 +7,9 @@ package runtime
 // serves (--mode=central): a cell (--mode=cell) serves the rest of the
 // group. A Fence is central only: the lifecycle controller and the
 // enforcers work against central, and the broker never copies it. The
-// apiserver registers the runtime group from this list.
+// apiserver registers the runtime group from this list and CellOnlyKinds.
 var CentralOnlyKinds = []string{"Fence"}
+
+// CellOnlyKinds are the runtime.ectobase.dev kinds that only a cell serves:
+// a CellIdentity is the cell's own (cell-controllers spec §3.5).
+var CellOnlyKinds = []string{"CellIdentity"}

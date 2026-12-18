@@ -1,0 +1,74 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package runtime
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+func validCellIdentity() *CellIdentity {
+	return &CellIdentity{
+		ObjectMeta: metav1.ObjectMeta{Name: CellIdentityName},
+		Spec: CellIdentitySpec{
+			ComputeCellRef: CellObjectReference{Name: "cell-a", UID: "c1"},
+			Central:        CentralEndpoint{Server: "https://central.example:6443", CASHA256: strings.Repeat("ab", 32)},
+		},
+		Status: CellIdentityStatus{Registration: CellRegistrationPending},
+	}
+}
+
+func TestCellIdentityValidation(t *testing.T) {
+	ctx := context.Background()
+	if errs := validCellIdentity().Validate(ctx); len(errs) > 0 {
+		t.Fatalf("valid identity: %v", errs)
+	}
+	confirmed := validCellIdentity()
+	now := metav1.Now()
+	confirmed.Status = CellIdentityStatus{Registration: CellRegistrationRegistered, ConfirmedAt: &now}
+	if errs := confirmed.Validate(ctx); len(errs) > 0 {
+		t.Fatalf("a confirmed identity: %v", errs)
+	}
+	for name, spoil := range map[string]func(*CellIdentity){
+		"another name":              func(c *CellIdentity) { c.Name = "other" },
+		"no cell name":              func(c *CellIdentity) { c.Spec.ComputeCellRef.Name = "" },
+		"no cell UID":               func(c *CellIdentity) { c.Spec.ComputeCellRef.UID = "" },
+		"http server":               func(c *CellIdentity) { c.Spec.Central.Server = "http://central.example:6443" },
+		"no server":                 func(c *CellIdentity) { c.Spec.Central.Server = "" },
+		"server without host":       func(c *CellIdentity) { c.Spec.Central.Server = "https://" },
+		"short hash":                func(c *CellIdentity) { c.Spec.Central.CASHA256 = "abcd" },
+		"upper-case hash":           func(c *CellIdentity) { c.Spec.Central.CASHA256 = strings.Repeat("AB", 32) },
+		"non-hex hash":              func(c *CellIdentity) { c.Spec.Central.CASHA256 = strings.Repeat("zz", 32) },
+		"no registration state":     func(c *CellIdentity) { c.Status.Registration = "" },
+		"unknown registration":      func(c *CellIdentity) { c.Status.Registration = "Maybe" },
+		"pending with confirmation": func(c *CellIdentity) { c.Status.ConfirmedAt = &now },
+		"registered without confirmation": func(c *CellIdentity) {
+			c.Status.Registration = CellRegistrationRegistered
+		},
+	} {
+		c := validCellIdentity()
+		spoil(c)
+		if errs := c.Validate(ctx); len(errs) == 0 {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// The whole spec is immutable; the status moves.
+	for name, change := range map[string]func(*CellIdentity){
+		"cell":    func(c *CellIdentity) { c.Spec.ComputeCellRef.UID = "c2" },
+		"server":  func(c *CellIdentity) { c.Spec.Central.Server = "https://other.example:6443" },
+		"CA hash": func(c *CellIdentity) { c.Spec.Central.CASHA256 = strings.Repeat("cd", 32) },
+	} {
+		cur := validCellIdentity()
+		change(cur)
+		if errs := cur.ValidateUpdate(ctx, validCellIdentity()); len(errs) == 0 {
+			t.Errorf("changing the %s: accepted", name)
+		}
+	}
+	if errs := confirmed.ValidateUpdate(ctx, validCellIdentity()); len(errs) > 0 {
+		t.Errorf("confirming: %v", errs)
+	}
+}

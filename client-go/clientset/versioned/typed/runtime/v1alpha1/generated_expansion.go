@@ -5,6 +5,8 @@
 
 package v1alpha1
 
+type CellIdentityExpansion interface{}
+
 type FenceExpansion interface{}
 
 type HostExpansion interface{}

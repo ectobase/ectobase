@@ -5,6 +5,10 @@
 
 package v1alpha1
 
+// CellIdentityListerExpansion allows custom methods to be added to
+// CellIdentityLister.
+type CellIdentityListerExpansion interface{}
+
 // FenceListerExpansion allows custom methods to be added to
 // FenceLister.
 type FenceListerExpansion interface{}

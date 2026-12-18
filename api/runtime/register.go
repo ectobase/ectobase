@@ -39,6 +39,8 @@ func addKnownTypes(scheme *kruntime.Scheme) error {
 		&HostList{},
 		&Fence{},
 		&FenceList{},
+		&CellIdentity{},
+		&CellIdentityList{},
 	)
 	return nil
 }

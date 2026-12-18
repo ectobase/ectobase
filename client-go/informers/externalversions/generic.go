@@ -57,6 +57,8 @@ func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Networking().V1alpha1().NetworkAttachmentClasses().Informer()}, nil
 
 		// Group=runtime.ectobase.dev, Version=v1alpha1
+	case runtimev1alpha1.SchemeGroupVersion.WithResource("cellidentities"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Runtime().V1alpha1().CellIdentities().Informer()}, nil
 	case runtimev1alpha1.SchemeGroupVersion.WithResource("fences"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Runtime().V1alpha1().Fences().Informer()}, nil
 	case runtimev1alpha1.SchemeGroupVersion.WithResource("hosts"):

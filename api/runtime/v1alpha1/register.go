@@ -37,6 +37,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&HostList{},
 		&Fence{},
 		&FenceList{},
+		&CellIdentity{},
+		&CellIdentityList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

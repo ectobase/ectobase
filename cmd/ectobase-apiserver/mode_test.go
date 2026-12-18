@@ -42,3 +42,19 @@ func TestParseMode(t *testing.T) {
 		}
 	}
 }
+
+func TestServesRuntimeKind(t *testing.T) {
+	for _, tc := range []struct {
+		m     mode
+		kind  string
+		serve bool
+	}{
+		{modeCentral, "MachineInstance", true}, {modeCell, "MachineInstance", true},
+		{modeCentral, "Fence", true}, {modeCell, "Fence", false},
+		{modeCentral, "CellIdentity", false}, {modeCell, "CellIdentity", true},
+	} {
+		if got := servesRuntimeKind(tc.m, tc.kind); got != tc.serve {
+			t.Errorf("%s serves %s: %v, want %v", tc.m, tc.kind, got, tc.serve)
+		}
+	}
+}
