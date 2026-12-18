@@ -17,6 +17,11 @@ import (
 // HypervisorPrefix starts a hypervisor's user name: system:hypervisor:<host>.
 const HypervisorPrefix = "system:hypervisor:"
 
+// ExtraIPSANs is the user's extra attribute that carries its client
+// certificate's IP SANs, each in canonical form. For a hypervisor they are
+// its storage addresses, the only ones it may report (spec §4.2).
+const ExtraIPSANs = "ectobase.dev/ip-sans"
+
 // Hypervisor returns the host of a hypervisor identity: user
 // system:hypervisor:<host> in GroupHypervisors. Authentication has already
 // rejected every malformed hypervisor identity (ValidateIdentity).

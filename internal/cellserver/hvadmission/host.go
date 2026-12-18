@@ -7,20 +7,26 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
+	"slices"
+	"strings"
 
 	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
 // host admits a host's write to its own Host (spec §4.6): on the main
 // resource spec.resources and its labels from the allowlist (the pool label
 // naming the cell's pool, the migration labels, Options.HostLabelKeys); in
 // status the Ready and NetworkPluginsReady conditions, the storage addresses
-// and the network plugins. spec.drain, Lost, Drained, lostAt and everything
-// else are protected, and the pool label can be neither changed nor removed.
+// its certificate names (see storageAddresses) and the network plugins.
+// spec.drain, Lost, Drained, lostAt and everything else are protected, and
+// the pool label can be neither changed nor removed.
 func (p *Plugin) host(host string, a admission.Attributes, cur *runtimeapi.Host) error {
 	if cur.Name != host {
 		return fmt.Errorf("host %s writes only its own Host", host)
@@ -44,6 +50,9 @@ func (p *Plugin) host(host string, a admission.Attributes, cur *runtimeapi.Host)
 		}
 		return ownership(old, cur, p.hostMainPaths())
 	case "status":
+		if err := storageAddresses(a.GetUserInfo(), cur.Status.Addresses); err != nil {
+			return err
+		}
 		want.Status.Addresses = cur.Status.Addresses
 		want.Status.NetworkPlugins = cur.Status.NetworkPlugins
 		want.Status.Conditions = withConditions(old.Status.Conditions, cur.Status.Conditions,
@@ -86,4 +95,19 @@ func (p *Plugin) hostLabels(old, cur map[string]string) map[string]string {
 		}
 	}
 	return out
+}
+
+// storageAddresses admits a host's storage addresses only if its client
+// certificate names each as an IP SAN (spec §4.2): a fence cuts off every
+// client at a lost host's addresses, so a host that reported another's
+// would get it fenced.
+func storageAddresses(u user.Info, addresses []string) error {
+	sans := u.GetExtra()[policy.ExtraIPSANs]
+	for _, s := range addresses {
+		addr, err := netip.ParseAddr(s)
+		if err != nil || !slices.Contains(sans, addr.Unmap().String()) {
+			return fmt.Errorf("a host reports only the storage addresses its certificate names (%s), not %s", strings.Join(sans, ", "), s)
+		}
+	}
+	return nil
 }

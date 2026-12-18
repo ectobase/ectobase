@@ -6,6 +6,7 @@ package cell_test
 import (
 	"context"
 	"fmt"
+	"net"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -23,6 +24,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/client-go/clientset/versioned"
 	runtimev1alpha1client "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/runtime/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -95,6 +97,25 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 		Expect(admin.Get(ctx, client.ObjectKeyFromObject(va), got)).To(Succeed())
 		Expect(string(got.Status.Context)).To(Equal("ceph key"))
 		Expect(got.Spec.Volume).To(Equal("root"))
+	})
+
+	It("lets a host report only the storage addresses its certificate names (§4.2)", func(ctx SpecContext) {
+		h := "h-" + uuidShort()
+		registerHost(ctx, h)
+		hosts := versioned.NewForConfigOrDie(cell.HostConfig(h, net.ParseIP("10.0.0.1"), net.ParseIP("fd00:10::1"))).RuntimeV1alpha1().Hosts()
+		report := func(addresses ...string) error {
+			_, err := hosts.ApplyStatus(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithAddresses(addresses...)), computeletApply)
+			return err
+		}
+		Expect(report("10.0.0.1", "fd00:10::1")).To(Succeed())
+		err := report("10.0.0.1", "10.0.0.2")
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "another host's address: %v", err)
+		_, err = hostClient(h).RuntimeV1alpha1().Hosts().ApplyStatus(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().
+			WithAddresses("10.0.0.1")), computeletApply)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a certificate that names no address: %v", err)
+		got := &runtimev1alpha1.Host{}
+		Expect(admin.Get(ctx, client.ObjectKey{Name: h}, got)).To(Succeed())
+		Expect(got.Status.Addresses).To(Equal([]string{"10.0.0.1", "fd00:10::1"}))
 	})
 
 	It("refuses a host that clears Lost or Drained, sets spec.drain or changes its pool label (§8.2)", func(ctx SpecContext) {

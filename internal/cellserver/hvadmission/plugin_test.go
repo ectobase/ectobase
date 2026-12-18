@@ -17,8 +17,11 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
+// hypervisor is host's identity, its certificate naming the storage
+// addresses 2001:db8::1 and 2001:db8::2.
 func hypervisor(host string) user.Info {
-	return &user.DefaultInfo{Name: policy.HypervisorPrefix + host, Groups: []string{policy.GroupHypervisors, user.AllAuthenticated}}
+	return &user.DefaultInfo{Name: policy.HypervisorPrefix + host, Groups: []string{policy.GroupHypervisors, user.AllAuthenticated},
+		Extra: map[string][]string{policy.ExtraIPSANs: {"2001:db8::1", "2001:db8::2"}}}
 }
 
 var broker = &user.DefaultInfo{Name: "ectobase:broker", Groups: []string{policy.GroupCellControllers, user.AllAuthenticated}}

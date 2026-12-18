@@ -92,3 +92,19 @@ func TestServing(t *testing.T) {
 		t.Errorf("ext key usage %v", c.ExtKeyUsage)
 	}
 }
+
+func TestHypervisorStorageAddresses(t *testing.T) {
+	ca, err := NewCA("cell-a", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ips := []net.IP{net.ParseIP("10.0.0.1"), net.ParseIP("fd00:10::1")}
+	crt, _, err := ca.Hypervisor("host-1", ips...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := parse(t, crt)
+	if len(c.IPAddresses) != 2 || !c.IPAddresses[0].Equal(ips[0]) || !c.IPAddresses[1].Equal(ips[1]) {
+		t.Errorf("IP SANs %v, want the host's storage addresses %v", c.IPAddresses, ips)
+	}
+}

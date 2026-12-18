@@ -271,7 +271,10 @@ func (c *Cell) BrokerConfig() *rest.Config {
 	return c.Config("ectobase:broker", "ectobase:cell-controllers")
 }
 
-// HostConfig is host's computelet identity: system:hypervisor:<host> in ectobase:hypervisors.
-func (c *Cell) HostConfig(host string) *rest.Config {
-	return c.Config("system:hypervisor:"+host, "ectobase:hypervisors")
+// HostConfig is host's computelet identity: system:hypervisor:<host> in
+// ectobase:hypervisors, its certificate naming the storage addresses the
+// host may report (cell-apiserver spec §4.2).
+func (c *Cell) HostConfig(host string, storage ...net.IP) *rest.Config {
+	crt, key := must2(c.CA.Hypervisor(host, storage...))
+	return &rest.Config{Host: c.Host, TLSClientConfig: rest.TLSClientConfig{CAData: c.CA.PEM, CertData: crt, KeyData: key}}
 }

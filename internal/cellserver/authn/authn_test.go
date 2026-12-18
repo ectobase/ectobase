@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"net"
 	"net/http"
 	"slices"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/server/dynamiccertificates"
 
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/testenv"
 )
 
@@ -136,5 +138,31 @@ func TestNewHealthPaths(t *testing.T) {
 		if ok != tc.anonymous || (ok && resp.User.GetName() != user.Anonymous) {
 			t.Fatalf("%s %s: authenticated %v (%+v), want %v", tc.method, tc.target, ok, resp, tc.anonymous)
 		}
+	}
+}
+
+// TestNewCarriesIPSANs: a certificate's IP SANs reach admission in the
+// user's extra attributes (spec §4.2, storage addresses), in canonical form.
+func TestNewCarriesIPSANs(t *testing.T) {
+	ca := testenv.NewCA("cell-a")
+	provider, err := dynamiccertificates.NewStaticCAContent("cell-a", ca.PEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(provider)
+	crt, _, err := ca.Hypervisor("host-1", net.ParseIP("10.0.0.1"), net.ParseIP("fd00:10:0:0::1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, ok, err := a.AuthenticateRequest(request(t, "/apis", crt))
+	if !ok || err != nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+	if got := resp.User.GetExtra()[policy.ExtraIPSANs]; !slices.Equal(got, []string{"10.0.0.1", "fd00:10::1"}) {
+		t.Errorf("IP SANs %v", got)
+	}
+	crt, _ = ca.ClientCert("ectobase:broker", "ectobase:cell-controllers")
+	if resp, _, _ := a.AuthenticateRequest(request(t, "/apis", crt)); len(resp.User.GetExtra()[policy.ExtraIPSANs]) != 0 {
+		t.Errorf("a certificate without IP SANs: %v", resp.User.GetExtra())
 	}
 }

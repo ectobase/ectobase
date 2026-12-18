@@ -117,6 +117,11 @@ func TestHost(t *testing.T) {
 			h.Status.Conditions = append(h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionDrained, Status: metav1.ConditionFalse})
 		}), false},
 		{"change lostAt", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) { h.Status.LostAt = nil }), false},
+		{"report an address its certificate does not name", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
+			h.Status.Addresses = []string{"2001:db8::1", "2001:db8::3"}
+		}), false},
+		{"report an address with a certificate that names none", &user.DefaultInfo{Name: "system:hypervisor:a", Groups: []string{"ectobase:hypervisors"}},
+			admission.Update, "status", update(func(h *runtimeapi.Host) { h.Status.Conditions[0].Status = metav1.ConditionFalse }), false},
 		{"status fields through the main resource", hypervisor("a"), admission.Update, "", update(func(h *runtimeapi.Host) {
 			h.Status.Addresses = []string{"2001:db8::9"}
 		}), false},

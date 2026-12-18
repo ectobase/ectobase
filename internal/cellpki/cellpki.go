@@ -72,12 +72,15 @@ func (ca *CA) Serving(dns []string, ips []net.IP) (certPEM, keyPEM []byte, err e
 }
 
 // Hypervisor issues host's certificate, CN system:hypervisor:<host> in
-// ectobase:hypervisors; host must pass runtime.ValidateHostName.
-func (ca *CA) Hypervisor(host string) (certPEM, keyPEM []byte, err error) {
+// ectobase:hypervisors; host must pass runtime.ValidateHostName. Its IP SANs
+// are storage, the host's storage addresses: the only addresses the cell
+// lets it report on its Host (cell-apiserver spec §4.2), where they decide
+// which clients a fence cuts off when the host is lost.
+func (ca *CA) Hypervisor(host string, storage ...net.IP) (certPEM, keyPEM []byte, err error) {
 	if errs := runtimeapi.ValidateHostName(host); len(errs) > 0 {
 		return nil, nil, fmt.Errorf("host %q: %s", host, strings.Join(errs, "; "))
 	}
-	return ca.Client(policy.HypervisorPrefix+host, policy.GroupHypervisors)
+	return ca.issue(pkix.Name{CommonName: policy.HypervisorPrefix + host, Organization: []string{policy.GroupHypervisors}}, x509.ExtKeyUsageClientAuth, nil, storage)
 }
 
 // Broker issues the broker's certificate: ectobase:broker in ectobase:cell-controllers.
