@@ -55,7 +55,7 @@ var _ = Describe("Leases", func() {
 		Expect(mf.Manager).To(Equal("ectobase-computelet"))
 		Expect(mf.Operation).To(Equal(metav1.ManagedFieldsOperationApply))
 		for _, f := range []string{`"f:holderIdentity"`, `"f:leaseDurationSeconds"`, `"f:renewTime"`} {
-			Expect(string(mf.FieldsV1.Raw)).To(ContainSubstring(f))
+			Expect(mf.FieldsV1.GetRawString()).To(ContainSubstring(f))
 		}
 	})
 
