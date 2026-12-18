@@ -417,7 +417,7 @@ spec:
           image: ghcr.io/ectobase/ectobase-apiserver:dev
           imagePullPolicy: IfNotPresent
           args:
-            - --groups=all
+            - --mode=central
             - --etcd-servers=https://ectobase-etcd-0.ectobase-etcd.ectobase-system.svc:2379
             - --secure-port=8443
             - --tls-cert-file=/etc/ectobase/tls/tls.crt

@@ -1,20 +1,30 @@
+{{/* The apiserver's mode (apiserver.mode), checked: central or pool. */}}
+{{- define "ectobase.mode" -}}
+{{- if hasKey .Values.apiserver "groups" -}}
+{{- fail "apiserver.groups was replaced by apiserver.mode (central or pool)" -}}
+{{- end -}}
+{{- $m := .Values.apiserver.mode -}}
+{{- if not (has $m (list "central" "pool")) -}}
+{{- fail "apiserver.mode must be \"central\" or \"pool\"" -}}
+{{- end -}}
+{{- $m -}}
+{{- end -}}
+
 {{/* The API groups the apiserver serves, space-separated. */}}
 {{- define "ectobase.apiGroups" -}}
-{{- if eq .Values.apiserver.groups "all" -}}
+{{- if eq (include "ectobase.mode" .) "central" -}}
 compute storage networking runtime
-{{- else if eq .Values.apiserver.groups "runtime" -}}
-runtime
 {{- else -}}
-{{- fail "apiserver.groups must be \"all\" or \"runtime\"" -}}
+runtime
 {{- end -}}
 {{- end -}}
 
 {{/* The API groups core's controllers (controller manager, brokers,
 computelet) are granted in this cluster, space-separated: all four in central;
-a pool cluster (apiserver.groups runtime) leaves out networking, whose
+a pool cluster (apiserver.mode pool) leaves out networking, whose
 NetworkAttachmentClasses only central serves. */}}
 {{- define "ectobase.controllerGroups" -}}
-{{- if eq .Values.apiserver.groups "runtime" -}}
+{{- if eq (include "ectobase.mode" .) "pool" -}}
 compute storage runtime
 {{- else -}}
 compute storage networking runtime

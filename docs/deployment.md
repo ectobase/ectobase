@@ -22,11 +22,11 @@ One chart serves both kinds of cluster; install it into `ectobase-system`,
 the namespace of the hosts' and pools' Leases.
 
 - **Central** (the defaults): etcd, the aggregated apiserver serving
-  `compute`, `storage` and `runtime` (`apiserver.groups: all`), the
+  `compute`, `storage` and `runtime` (`apiserver.mode: central`), the
   controller manager.
 - **Pool cluster** (`ci/pool-values.yaml`, which also supplies certificate
   Secrets for the golden file: leave those out to have them generated):
-  `apiserver.groups: runtime`, `controllerManager.enabled: false`,
+  `apiserver.mode: pool`, `controllerManager.enabled: false`,
   `computelet.enabled: true` with the pool's `--pool`, `--cpu`, `--memory` and
   the providers' endpoints, and the pool's broker.
 

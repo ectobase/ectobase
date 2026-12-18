@@ -3,7 +3,7 @@
 # certificates are supplied (deterministic output; hack/kind-smoke.sh
 # clears them to have the chart generate them).
 apiserver:
-  groups: runtime
+  mode: pool
   etcdTLS:
     existingSecret: ectobase-etcd-client-tls
   tls:

@@ -61,7 +61,7 @@ spec:
           image: {{ include "ectobase.image" (list . .Values.apiserver.image) }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
-            - --groups={{ .Values.apiserver.groups }}
+            - --mode={{ include "ectobase.mode" . }}
             - --etcd-servers={{ join "," $etcd }}
             - --secure-port={{ .Values.apiserver.securePort }}
             - --tls-cert-file=/etc/ectobase/tls/tls.crt

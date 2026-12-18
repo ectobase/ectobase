@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/spf13/pflag"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -64,7 +65,7 @@ func init() {
 }
 
 func main() {
-	groups, err := servedGroups(os.Args[1:])
+	m, err := parseMode(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -74,8 +75,8 @@ func main() {
 		WithComponentName(componentName).
 		WithOpenAPIDefinitions(componentName, "v0.1.0", openapi.GetOpenAPIDefinitions)
 
-	switch groups {
-	case "all":
+	switch m {
+	case modeCentral:
 		b = b.
 			With(apiserver.Resource(&compute.Machine{}, computev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&compute.MachineClass{}, computev1alpha1.SchemeGroupVersion)).
@@ -90,17 +91,14 @@ func main() {
 			// pools serve no Machines).
 			WithAdmissionPlugin(networkclass.PluginName, networkclass.Register).
 			WithExtraAdmissionInitializers(networkClassInitializer)
-	case "runtime":
-		// A pool cluster serves only the runtime group.
-	default:
-		fmt.Fprintf(os.Stderr, "invalid --groups %q: must be \"all\" or \"runtime\"\n", groups)
-		os.Exit(2)
+	case modePool:
+		// TRANSITIONAL (plan B removes it): an aggregated pool cluster serving the runtime group only.
 	}
 
 	// Every cluster serves the runtime group; a pool cluster leaves out its
 	// central-only kinds (runtimeapi.CentralOnlyKinds).
 	for _, r := range runtimeResources() {
-		if groups == "all" || !slices.Contains(runtimeapi.CentralOnlyKinds, r.kind) {
+		if m == modeCentral || !slices.Contains(runtimeapi.CentralOnlyKinds, r.kind) {
 			b = b.With(r.handler)
 		}
 	}
@@ -116,32 +114,46 @@ func main() {
 		// ready. Disable them explicitly.
 		WithFlags(func(fs *pflag.FlagSet) {
 			_ = fs.Set("disable-admission-plugins", "MutatingAdmissionPolicy,ValidatingAdmissionPolicy")
-			fs.String("groups", groups, `API groups to serve: "all" (central: compute, storage, networking and runtime) or "runtime" (pool cluster).`)
+			fs.String("mode", string(m), `What this apiserver serves: "central" (compute, storage, networking and runtime) or "pool" (the runtime group of a pool cluster, aggregated).`)
 		}).
 		Execute()
 	os.Exit(code)
 }
 
-// servedGroups reads --groups ahead of the apiserver's own flag parsing:
-// which resources to install must be known when the builder is assembled.
-// A request for help counts as no --groups, so the builder gets to print its
-// help, and nothing after a "--" separator is a flag.
-func servedGroups(args []string) (string, error) {
-	const defaultGroups = "all"
+type mode string
+
+const (
+	modeCentral mode = "central"
+	modePool    mode = "pool"
+)
+
+// parseMode reads --mode ahead of the apiserver's own flag parsing: which
+// resources to install must be known when the builder is assembled. A
+// request for help counts as no --mode, so the builder gets to print its
+// help, and nothing after a "--" separator is a flag. --groups, which --mode
+// replaced, is rejected by name.
+func parseMode(args []string) (mode, error) {
 	if i := slices.Index(args, "--"); i >= 0 {
 		args = args[:i]
 	}
-	fs := pflag.NewFlagSet("groups", pflag.ContinueOnError)
+	if slices.ContainsFunc(args, func(a string) bool { return a == "--groups" || strings.HasPrefix(a, "--groups=") }) {
+		return "", errors.New(`--groups was replaced by --mode: "central" (was all) or "pool" (was runtime)`)
+	}
+	fs := pflag.NewFlagSet("mode", pflag.ContinueOnError)
 	fs.ParseErrorsAllowlist.UnknownFlags = true
 	fs.SetOutput(io.Discard)
-	groups := fs.String("groups", defaultGroups, "")
+	v := fs.String("mode", string(modeCentral), "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
-			return defaultGroups, nil
+			return modeCentral, nil
 		}
-		return "", fmt.Errorf("parsing --groups: %w", err)
+		return "", fmt.Errorf("parsing --mode: %w", err)
 	}
-	return *groups, nil
+	switch m := mode(*v); m {
+	case modeCentral, modePool:
+		return m, nil
+	}
+	return "", fmt.Errorf(`invalid --mode %q: must be "central" or "pool"`, *v)
 }
 
 // kindResource is a resource of the runtime group with its kind.

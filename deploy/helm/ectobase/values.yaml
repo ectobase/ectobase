@@ -36,8 +36,8 @@ apiserver:
   enabled: true
   image: ectobase-apiserver
   replicas: 1
-  # "all": central (compute, storage, runtime); "runtime": a pool cluster.
-  groups: all
+  # "central": compute, storage, networking and runtime; "pool": a pool cluster's runtime group.
+  mode: central
   securePort: 8443
   # etcd URLs; empty: the chart's etcd.
   etcdServers: []

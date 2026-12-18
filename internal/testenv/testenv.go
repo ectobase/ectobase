@@ -87,7 +87,7 @@ func CentralConfig() *rest.Config {
 }
 
 // StartPool boots a pool cluster's apiserver: the same binary run with
-// --groups=runtime, serving only runtime.ectobase.dev, without the
+// --mode=pool, serving only runtime.ectobase.dev, without the
 // central-only kinds. The returned client uses scheme.
 func StartPool(scheme *runtime.Scheme) (client.Client, *rest.Config) {
 	dir := ginkgo.GinkgoT().TempDir()
@@ -95,7 +95,7 @@ func StartPool(scheme *runtime.Scheme) (client.Client, *rest.Config) {
 	raw, err := os.ReadFile(filepath.Join(repoRoot(), "config", "apiservice", runtimeAPIService))
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	gomega.Expect(os.WriteFile(filepath.Join(dir, runtimeAPIService), raw, 0o600)).To(gomega.Succeed())
-	_, cfg := start(poolScheme(), dir, envtest.ProcessArgs{"groups": {"runtime"}})
+	_, cfg := start(poolScheme(), dir, envtest.ProcessArgs{"mode": {"pool"}})
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	return c, cfg

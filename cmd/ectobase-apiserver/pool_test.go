@@ -18,7 +18,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var _ = Describe("--groups=runtime", Ordered, func() {
+var _ = Describe("--mode=pool", Ordered, func() {
 	// listOf returns an empty list of the runtime.ectobase.dev kind.
 	listOf := func(kind string) client.ObjectList {
 		obj, err := testenv.Scheme().New(runtimev1alpha1.SchemeGroupVersion.WithKind(kind + "List"))

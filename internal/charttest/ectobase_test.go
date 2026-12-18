@@ -6,6 +6,7 @@ package charttest_test
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -125,4 +126,26 @@ func TestBrokerAccessMakesNoLegacyToken(t *testing.T) {
 		}
 	}
 	charttest.Find(t, charttest.Render(t, chart, everything...), "ServiceAccount", charttest.Release+"-broker-pool-b")
+}
+
+// TestApiserverMode: apiserver.mode selects what the apiserver serves; the
+// removed apiserver.groups fails the render instead of being ignored (Helm
+// ignores unknown values, which would make a pool cluster central).
+func TestApiserverMode(t *testing.T) {
+	if msg := charttest.RenderError(t, chart, "--set", "apiserver.groups=runtime"); !strings.Contains(msg, "apiserver.groups was replaced by apiserver.mode") {
+		t.Errorf("apiserver.groups: got %q", msg)
+	}
+	if msg := charttest.RenderError(t, chart, "--set", "apiserver.mode=cell"); !strings.Contains(msg, `apiserver.mode must be "central" or "pool"`) {
+		t.Errorf("apiserver.mode=cell: got %q", msg)
+	}
+	for values, want := range map[string]string{"": "--mode=central", chart + "/ci/pool-values.yaml": "--mode=pool"} {
+		args := []string{}
+		if values != "" {
+			args = append(args, "-f", values)
+		}
+		got := charttest.ContainerArgs(t, charttest.Find(t, charttest.Render(t, chart, args...), "Deployment", charttest.Release+"-apiserver"), "apiserver")
+		if !slices.Contains(got, want) {
+			t.Errorf("%s: apiserver args %q lack %s", values, got, want)
+		}
+	}
 }
