@@ -5,11 +5,14 @@ package stale_test
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -196,18 +199,54 @@ var _ = Describe("scheduler under a stale cache", func() {
 		Expect(grantPool("web.eth0")).To(Equal(poolName("a")))
 	})
 
-	It("repairs a grant placed on a different pool than its instance", func() {
+	It("commits the instance before any grant, with its placement time", func() {
 		newPool("a", 2)
-		newPool("b", 2)
-		newInstance("web", "a", "b")
-
+		newInstance("web", "", "")
+		var order []string
+		at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+		r = &scheduler.Reconciler{Client: &orderRecorder{Client: k8sClient, order: &order}, Now: func() time.Time { return at }}
 		Expect(reconcile("web")).To(Succeed())
-		Expect(grantPool("web.eth0")).To(Equal(poolName("a")))
+		Expect(order).To(Equal([]string{"MachineInstance", "NetworkAttachment"}), "the instance's poolRef is the commit point and comes first")
+		Expect(instance("web").Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationPlacedAt, "2026-12-18T10:00:00Z"))
 		Expect(instancePool("web")).To(Equal(poolName("a")))
+		Expect(grantPool("web.eth0")).To(Equal(poolName("a")))
+
+		By("a re-applied placement keeps the commit's time")
+		r = &scheduler.Reconciler{Client: k8sClient, Now: func() time.Time { return at.Add(time.Hour) }}
+		Expect(reconcile("web")).To(Succeed())
+		Expect(instance("web").Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationPlacedAt, "2026-12-18T10:00:00Z"))
+	})
+
+	It("resumes an interrupted placement on the committed pool after a failover, counting it at the commit", func() {
+		newPool("a", 1)
+		newPool("b", 1)
+		newInstance("web", "", "")
+
+		By("a scheduler that commits the instance and dies before any grant is assigned")
+		r = &scheduler.Reconciler{Client: &failingGrantApplies{Client: k8sClient}}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+		Expect(err).To(HaveOccurred())
+		committed := instancePool("web")
+		Expect(committed).NotTo(BeEmpty(), "the instance is committed")
+		Expect(grantPool("web.eth0")).To(BeEmpty(), "no grant is assigned yet")
+
+		By("a new leader, without the old one's assumptions: the committed pool's only slot is taken")
+		other := poolName("a")
+		if committed == other {
+			other = poolName("b")
+		}
+		newInstance("db", "", "")
+		r = &scheduler.Reconciler{Client: k8sClient}
+		Expect(reconcile("db")).To(Succeed())
+		Expect(instancePool("db")).To(Equal(other), "capacity was counted at the commit, not at Scheduled")
+
+		By("the interrupted placement resumes on its committed pool")
+		Expect(reconcile("web")).To(Succeed())
+		Expect(instancePool("web")).To(Equal(committed))
+		Expect(grantPool("web.eth0")).To(Equal(committed), "the grant follows the commit; it never moves")
 		c := scheduled("web")
 		Expect(c).NotTo(BeNil())
 		Expect(c.Status).To(Equal(metav1.ConditionTrue))
-		Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonScheduled))
 	})
 
 	It("does not recreate an instance deleted while the cache still shows it", func() {
@@ -233,7 +272,7 @@ var _ = Describe("scheduler under a stale cache", func() {
 		Expect(reconcile("web")).To(Succeed())
 		err := k8sClient.Get(ctx, key("web.eth0"), &runtimev1alpha1.NetworkAttachment{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
-		Expect(instancePool("web")).To(BeEmpty(), "an instance whose grant is gone is not committed")
+		Expect(instancePool("web")).To(Equal(poolName("a")), "the instance is committed first; its grant is gone and no grant is recreated")
 	})
 
 	It("does not recreate an instance through its status when it was deleted", func() {
@@ -258,3 +297,33 @@ var _ = Describe("scheduler under a stale cache", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
 	})
 })
+
+// orderRecorder records the kind of each Apply.
+type orderRecorder struct {
+	client.Client
+	order *[]string
+}
+
+func (o *orderRecorder) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	switch obj.(type) {
+	case *runtimeac.MachineInstanceApplyConfiguration:
+		*o.order = append(*o.order, "MachineInstance")
+	case *runtimeac.NetworkAttachmentApplyConfiguration:
+		*o.order = append(*o.order, "NetworkAttachment")
+	case *runtimeac.VolumeAttachmentApplyConfiguration:
+		*o.order = append(*o.order, "VolumeAttachment")
+	}
+	return o.Client.Apply(ctx, obj, opts...)
+}
+
+// failingGrantApplies fails every grant apply: a scheduler that dies right
+// after its instance commit.
+type failingGrantApplies struct{ client.Client }
+
+func (f *failingGrantApplies) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	switch obj.(type) {
+	case *runtimeac.NetworkAttachmentApplyConfiguration, *runtimeac.VolumeAttachmentApplyConfiguration:
+		return errors.New("the scheduler died")
+	}
+	return f.Client.Apply(ctx, obj, opts...)
+}

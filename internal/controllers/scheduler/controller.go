@@ -40,13 +40,28 @@ func constrained(phase runtimev1alpha1.GrantPhase) bool {
 	return phase == runtimev1alpha1.GrantPhaseConstrained || phase == runtimev1alpha1.GrantPhaseReady
 }
 
+// ReasonGrantOnOtherPool: a grant of a committed instance is assigned to
+// another pool than the instance's. Grants never move between pools
+// (their poolRef is set once), so the instance stays Scheduled=False until
+// the grant is replaced.
+const ReasonGrantOnOtherPool = "GrantOnOtherPool"
+
 // Reconciler places MachineInstances on MachinePools. It runs a single
 // worker, so two placements never race for the same pool's last slot.
 type Reconciler struct {
 	client.Client
+	// Now is the clock of the commit's placed-at time; nil is time.Now.
+	Now func() time.Time
 
 	mu      sync.Mutex
 	assumed map[types.UID]assumption
+}
+
+func (r *Reconciler) now() time.Time {
+	if r.Now == nil {
+		return time.Now()
+	}
+	return r.Now()
 }
 
 // assumption is a placement the scheduler made that its cache may not show yet.
@@ -84,15 +99,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// is placed all the same; scheduling it again would count its own
 	// assumption against it and could move it.
 	if pool, ok := r.placement(inst); ok {
-		// Placement is sticky. Re-applying it to the instance and every grant
-		// makes grants added after placement, or left on another pool by an
-		// interrupted placement, follow the instance, and restores a pool
-		// label that was lost or predates the label. Applying an unchanged
-		// placement writes nothing.
-		if err := r.place(ctx, inst.Namespace, grants, pool); err != nil {
-			return retryStale(err)
+		// Placement is sticky. The instance's poolRef is the commit; grants
+		// follow it: re-applying the placement to the instance and every
+		// grant assigns grants added after placement, or left unassigned by
+		// an interrupted placement, to the committed pool, and restores a
+		// pool label that was lost or predates the label. Applying an
+		// unchanged placement writes nothing. A grant's poolRef is set once
+		// (validation): one that names another pool cannot follow, and is
+		// reported.
+		for _, g := range grants {
+			if g.poolRef != nil && g.poolRef.Name != pool {
+				return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionFalse, ReasonGrantOnOtherPool,
+					fmt.Sprintf("grant %s is assigned to pool %s, the instance to %s: grants never move between pools", g.name, g.poolRef.Name, pool))
+			}
 		}
 		if err := r.placeInstance(ctx, inst, pool); err != nil {
+			return retryStale(err)
+		}
+		if err := r.place(ctx, inst.Namespace, grants, pool); err != nil {
 			return retryStale(err)
 		}
 		return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
@@ -132,22 +156,27 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonUnschedulable, rejections.String())
 	}
 
-	// Grants first; the instance's poolRef is the commit point.
+	// Instance first (cell-controllers spec §3.4): the instance's poolRef is
+	// the durable decision, and it is counted at once, before any grant is
+	// assigned. A grant is then assigned to the committed pool only; its
+	// poolRef is immutable once set, so no grant ever moves between pools.
+	// An interruption leaves an unplaced instance (retried from the start)
+	// or a placed one with unassigned grants (placement(inst) resumes it).
 	// A grant or the instance that is gone ends the placement: its deletion,
 	// or the instance spec change that removed it, re-enqueues the instance.
-	if err := r.place(ctx, inst.Namespace, grants, choice.Pool); err != nil {
-		return retryStale(err)
-	}
 	if err := r.placeInstance(ctx, inst, choice.Pool); err != nil {
 		return retryStale(err)
 	}
 	r.assume(inst.UID, choice.Pool, request.Class)
-
+	if err := r.place(ctx, inst.Namespace, grants, choice.Pool); err != nil {
+		return retryStale(err)
+	}
 	return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
 		fmt.Sprintf("placed on pool %s", choice.Pool))
 }
 
-// placeInstance applies inst's placement on pool: its poolRef and pool label,
+// placeInstance applies inst's placement on pool: its poolRef, pool label and
+// placed-at annotation,
 // guarded by inst's UID and the resourceVersion it was read at (see place).
 func (r *Reconciler) placeInstance(ctx context.Context, inst *runtimev1alpha1.MachineInstance, pool string) error {
 	placement := runtimeac.MachineInstance(inst.Name, inst.Namespace).
@@ -155,6 +184,16 @@ func (r *Reconciler) placeInstance(ctx context.Context, inst *runtimev1alpha1.Ma
 		WithResourceVersion(inst.ResourceVersion).
 		WithLabels(map[string]string{runtimev1alpha1.LabelPool: pool}).
 		WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool)))
+	// The commit carries its time (plan A D-A9), written once: a first
+	// commit stamps it, a re-applied placement keeps it. An instance
+	// committed before the annotation existed gets none (its PlacedAt falls
+	// back to the Scheduled condition); omitting it removes nothing, since
+	// no apply of this field manager ever set it.
+	if at, ok := inst.Annotations[runtimev1alpha1.AnnotationPlacedAt]; ok {
+		placement.WithAnnotations(map[string]string{runtimev1alpha1.AnnotationPlacedAt: at})
+	} else if inst.Spec.PoolRef == nil {
+		placement.WithAnnotations(map[string]string{runtimev1alpha1.AnnotationPlacedAt: r.now().UTC().Format(time.RFC3339)})
+	}
 	if err := r.Apply(ctx, placement, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("placing instance: %w", err)
 	}
@@ -205,7 +244,9 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 }
 
 // place sets poolRef on the given grants, each apply guarded by the grant's
-// UID and the resourceVersion it was read at. Placement is sticky, and a
+// UID and the resourceVersion it was read at. Grants follow their committed
+// instance: pool is the instance's poolRef, written before. Placement is
+// sticky, and a
 // cache that has not seen a placement yet, with no assumption to cover it
 // (after a leader change), would otherwise move it: the guard turns that into
 // a conflict, which is retried once the cache shows the placement (see
