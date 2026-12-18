@@ -22,6 +22,7 @@ import (
 	"go.opendefense.cloud/kit/apiserver"
 
 	"github.com/ectobase/ectobase/internal/cellserver/authn"
+	"github.com/ectobase/ectobase/internal/cellserver/boundary"
 	"github.com/ectobase/ectobase/internal/cellserver/lease"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
@@ -31,6 +32,9 @@ type Options struct {
 	// ClientCAFile is the cell's CA bundle: client certificates are verified
 	// against it. Certificates are read at start; rotating means restarting.
 	ClientCAFile string
+
+	// boundary is the resource boundary for hypervisors (prototype).
+	boundary *boundary.Boundary
 }
 
 // AddFlags adds o's flags.
@@ -45,8 +49,11 @@ func Configure(b *apiserver.Builder, scheme *runtime.Scheme, o *Options) (*apise
 	if err := lease.AddToScheme(scheme); err != nil {
 		return nil, fmt.Errorf("registering Leases: %w", err)
 	}
+	o.boundary = boundary.New()
+
 	return b.
 		WithAPIGroupFn(lease.APIGroup).
+		WithStorageDecorator(o.boundary.Decorate).
 		WithGroupVersions(coordinationv1.SchemeGroupVersion).
 		WithStandalone(o.standalone()).
 		WithFlags(o.AddFlags), nil
@@ -72,7 +79,13 @@ func (o *Options) standalone() apiserver.Standalone {
 			}
 			return authn.New(ca), nil
 		},
-		Authorization: func(*genericapiserver.RecommendedConfig) (authorizer.Authorizer, authorizer.RuleResolver, error) {
+		Authorization: func(c *genericapiserver.RecommendedConfig) (authorizer.Authorizer, authorizer.RuleResolver, error) {
+			// The boundary's graph feeds from loopback informers; /readyz waits for it.
+			c.AddReadyzChecks(o.boundary.ReadyzCheck())
+			if err := c.AddPostStartHook("cell-boundary-graph", o.boundary.StartGraph); err != nil {
+				return nil, nil, err
+			}
+
 			return policy.Authorizer(), nil, nil
 		},
 		// No admission in plan A: the hypervisor admission is plan B step 5.

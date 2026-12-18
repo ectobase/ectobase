@@ -47,6 +47,13 @@ func authorize(_ context.Context, a authorizer.Attributes) (authorizer.Decision,
 	case !a.IsResourceRequest() && a.GetVerb() == "get" && slices.Contains(groups, user.AllAuthenticated) && discovery(a.GetPath()):
 		return authorizer.DecisionAllow, "", nil
 	case slices.Contains(groups, GroupHypervisors):
+		// TEMPORARY (prototype branch only; plan B step 5 replaces it with the
+		// Host authorizer): let hypervisor requests on the runtime group reach
+		// the resource boundary, which is the only gate here.
+		if a.IsResourceRequest() && a.GetAPIGroup() == runtimev1alpha1.SchemeGroupVersion.Group {
+			return authorizer.DecisionAllow, "", nil
+		}
+
 		return authorizer.DecisionNoOpinion, "", nil
 	case slices.Contains(groups, GroupCellAdmins):
 		return authorizer.DecisionAllow, "", nil
