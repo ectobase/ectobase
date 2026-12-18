@@ -5,6 +5,7 @@ package hostscheduler_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -674,17 +675,32 @@ var _ = Describe("host scheduler", func() {
 		Consistently(labelOf).WithArguments(stray.Name).WithTimeout(2 * time.Second).Should(BeEmpty())
 	})
 
-	// hold adds (on) or drops the computelet's finalizer on grant copy name,
-	// as the computelet does: an apply of its own, a JSON patch to drop it.
-	hold := func(name string, on bool) {
-		na := &runtimev1alpha1.NetworkAttachment{}
-		Expect(pool.Get(ctx, key(name), na)).To(Succeed())
-		if on {
-			ac := runtimeac.NetworkAttachment(name, ns.Name).WithUID(na.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
-			Expect(pool.Apply(ctx, ac, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
-			return
+	// holdOn adds (on) or drops the computelet's finalizer on obj (an
+	// instance or a grant copy, read again by its key), as the computelet
+	// does: an apply of its own, a JSON patch to drop it. It returns its
+	// failure, so a function late runs can use it.
+	holdOn := func(obj client.Object, on bool) error {
+		obj = obj.DeepCopyObject().(client.Object)
+		if err := pool.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			return err
 		}
-		Expect(applyutil.DropFinalizer(ctx, pool, pool, na, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
+		if !on {
+			return applyutil.DropFinalizer(ctx, pool, pool, obj, runtimev1alpha1.FinalizerComputelet)
+		}
+		var ac runtime.ApplyConfiguration
+		switch obj.(type) {
+		case *runtimev1alpha1.MachineInstance:
+			ac = runtimeac.MachineInstance(obj.GetName(), obj.GetNamespace()).WithUID(obj.GetUID()).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
+		case *runtimev1alpha1.NetworkAttachment:
+			ac = runtimeac.NetworkAttachment(obj.GetName(), obj.GetNamespace()).WithUID(obj.GetUID()).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
+		default:
+			ac = runtimeac.VolumeAttachment(obj.GetName(), obj.GetNamespace()).WithUID(obj.GetUID()).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
+		}
+		return pool.Apply(ctx, ac, client.FieldOwner("test-computelet"), client.ForceOwnership)
+	}
+	// hold is holdOn for grant copy name, asserting.
+	hold := func(name string, on bool) {
+		Expect(holdOn(&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name}}, on)).To(Succeed())
 	}
 	// reject reports, as host's computelet does, that it cannot fit name.
 	reject := func(name, host string) {
@@ -730,14 +746,115 @@ var _ = Describe("host scheduler", func() {
 		Eventually(labelOf).WithArguments(na.Name).Should(Equal(first))
 
 		By("a hold, admitted before Releasing, that commits after the takeback read the copies")
-		late.after(ns.Name, func() { hold(na.Name, true) })
+		late.after(afterGrants, ns.Name, func(*runtimev1alpha1.MachineInstance) (bool, error) { return true, holdOn(na, true) })
 		reject("web", first)
 		Consistently(hostOf).WithArguments("web").WithTimeout(3*time.Second).Should(Equal(first), "no rebind while the hold exists")
 		Expect(labelOf(na.Name)).To(Equal(first))
+		Expect(late.failures()).To(BeEmpty())
 
 		By("the host releasing it")
 		hold(na.Name, false)
 		Eventually(hostOf).WithArguments("web").ShouldNot(Equal(first))
+	})
+
+	It("does not rebind when a hold commits on a grant copy the binding never labelled (§4.4)", func() {
+		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
+		renew(a)
+		renew(b)
+		inst := newInstance("web", "1", "1Gi")
+		na := newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").ShouldNot(BeEmpty())
+		first := hostOf("web")
+		Eventually(labelOf).WithArguments(na.Name).Should(Equal(first))
+
+		By("the computelet holding the instance while it releases it")
+		Expect(holdOn(inst, true)).To(Succeed())
+		reject("web", first)
+
+		By("a grant copy delivered after the rejection: the binding is not Bound, so it is never labelled")
+		va := &runtimev1alpha1.VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.root", OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
+			}}},
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name,
+				Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+		}
+		Expect(pool.Create(ctx, va)).To(Succeed())
+		vaLabel := func() string {
+			got := &runtimev1alpha1.VolumeAttachment{}
+			Expect(pool.Get(ctx, key(va.Name), got)).To(Succeed())
+			return got.Labels[runtimev1alpha1.LabelHost]
+		}
+		Consistently(vaLabel).WithTimeout(time.Second).Should(BeEmpty())
+
+		By("a hold on it that commits after the takeback that finds nothing held read the copies")
+		late.after(afterGrants, ns.Name, func(read *runtimev1alpha1.MachineInstance) (bool, error) {
+			if read == nil || slices.Contains(read.Finalizers, runtimev1alpha1.FinalizerComputelet) {
+				return false, nil // that takeback sees the instance's hold: not yet
+			}
+			return true, holdOn(va, true)
+		})
+		Expect(holdOn(inst, false)).To(Succeed())
+		Consistently(hostOf).WithArguments("web").WithTimeout(3*time.Second).Should(Equal(first), "no rebind while the hold exists")
+		Expect(late.failures()).To(BeEmpty())
+
+		By("the host releasing it")
+		Expect(holdOn(va, false)).To(Succeed())
+		Eventually(hostOf).WithArguments("web").ShouldNot(Equal(first))
+	})
+
+	It("does not rebind when a hold on the instance commits between its read and the unbind (§4.4)", func() {
+		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
+		renew(a)
+		renew(b)
+		inst := newInstance("web", "1", "1Gi")
+		na := newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").ShouldNot(BeEmpty())
+		first := hostOf("web")
+		Eventually(labelOf).WithArguments(na.Name).Should(Equal(first))
+
+		By("a hold on the instance that commits right after the takeback read it")
+		late.after(afterInstance, ns.Name, func(read *runtimev1alpha1.MachineInstance) (bool, error) {
+			if read == nil || !hostscheduler.Rejected(read) {
+				return false, nil
+			}
+			return true, holdOn(read, true)
+		})
+		reject("web", first)
+		Consistently(hostOf).WithArguments("web").WithTimeout(3*time.Second).Should(Equal(first), "no rebind while the hold exists")
+		Expect(late.failures()).To(BeEmpty())
+
+		By("the host releasing it")
+		Expect(holdOn(inst, false)).To(Succeed())
+		Eventually(hostOf).WithArguments("web").ShouldNot(Equal(first))
+	})
+
+	It("never takes back the binding of an instance being deleted, even when its cache does not show it (§4.4)", func() {
+		h := newHost("a", "2", "2Gi")
+		renew(h)
+		inst := newInstance("web", "1", "1Gi")
+		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		inst.Finalizers = append(inst.Finalizers, "test.ectobase.dev/hold")
+		Expect(pool.Update(ctx, inst)).To(Succeed())
+		DeferCleanup(func() {
+			Eventually(func(g Gomega) {
+				cur := &runtimev1alpha1.MachineInstance{}
+				if err := pool.Get(ctx, key("web"), cur); err != nil {
+					return
+				}
+				cur.Finalizers = nil
+				g.Expect(pool.Update(ctx, cur)).To(Succeed())
+			}).Should(Succeed())
+		})
+		reject("web", h)
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+
+		r := &hostscheduler.Reconciler{Client: deletionHidingClient{pool}, APIReader: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(hostOf("web")).To(Equal(h), "a deleting instance is never unbound")
 	})
 
 	It("never takes back a binding whose holds a forced release dropped (§4.4 forced release)", func() {
@@ -781,4 +898,18 @@ type applyCountingClient struct {
 func (c *applyCountingClient) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 	c.n++
 	return c.Client.Apply(ctx, obj, opts...)
+}
+
+// deletionHidingClient reads instances as a cache that has not caught up
+// with their deletion would: without a deletion timestamp.
+type deletionHidingClient struct{ client.Client }
+
+func (c deletionHidingClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if inst, ok := obj.(*runtimev1alpha1.MachineInstance); ok {
+		inst.DeletionTimestamp = nil
+	}
+	return nil
 }

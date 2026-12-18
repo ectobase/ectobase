@@ -5,7 +5,6 @@ package hostscheduler
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -27,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -394,21 +394,24 @@ func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.Mach
 	return nil
 }
 
-// errHoldChanged: an object whose holds the takeback checked changed before
-// its write; the takeback runs again and re-observes.
-var errHoldChanged = errors.New("a checked object changed before the takeback's write")
-
 // takeBack moves a rejected instance's binding from Released to Unbound
 // (cell-apiserver spec §4.4). It reads the instance and the grant copies it
-// controls past the cache and does nothing while a computelet finalizer
-// remains on any of them: the release that drops the last one enqueues the
-// instance again (For, grantToInstance). Then it removes each copy's host
-// label with an apply that carries the copy's resourceVersion as read, and
-// only then records the rejecting host and unbinds, both guarded by the
-// instance's resourceVersion (see unbind). A hold committed after the read
-// changes its object's resourceVersion, so the write conflicts and nothing
-// is rebound while the hold exists: the takeback never relies on a read
-// alone. A copy whose label is gone is invisible to every host.
+// controls past the cache and does nothing unless the instance as read is
+// rejected by its host, not being deleted, and no computelet finalizer
+// remains on it or any of the copies: the release that drops the last one
+// enqueues the instance again (For, grantToInstance). Then it sends every
+// checked copy, labelled or not, an apply that removes its host label and
+// carries the copy's resourceVersion as read (on an unlabelled copy a
+// no-op that still checks it), and only then records the rejecting host and
+// unbinds, both guarded by the instance's resourceVersion (see unbind). A
+// hold committed after the read changes its object's resourceVersion, so
+// the write conflicts and nothing is rebound while the hold exists: the
+// takeback never relies on a read alone. A conflict ends the takeback
+// without an error: the change behind it enqueues the instance again.
+//
+// The label only keeps a copy in its host's selected lists and watches;
+// a host's access to a copy comes from the owner instance's hostRef and
+// UID (spec §4.5, §10a), which the unbind takes away.
 func (r *Reconciler) takeBack(ctx context.Context, key types.NamespacedName) error {
 	inst := &runtimev1alpha1.MachineInstance{}
 	if err := r.reader().Get(ctx, key, inst); err != nil {
@@ -419,23 +422,28 @@ func (r *Reconciler) takeBack(ctx context.Context, key types.NamespacedName) err
 		return err
 	}
 	held := binding.Holds(inst) || slices.ContainsFunc(grants, func(g client.Object) bool { return binding.Holds(g) })
-	if binding.Of(inst, held).State() != binding.Released {
+	if f := binding.Of(inst, held); f.State() != binding.Released || !f.Rejected || f.Deleting {
+		// Only a rejection is taken back; a deleting instance keeps its
+		// binding until it is gone.
 		return nil
 	}
 	for _, g := range grants {
-		if _, labelled := g.GetLabels()[runtimev1alpha1.LabelHost]; !labelled {
-			continue
-		}
 		err := r.Apply(ctx, hostLabel(g, "", g.GetResourceVersion()), client.FieldOwner(BindingFieldManager), client.ForceOwnership)
 		switch {
 		case apierrors.IsNotFound(err):
 		case apierrors.IsConflict(err):
-			return fmt.Errorf("unlabelling grant copy %s: %w", g.GetName(), errHoldChanged)
+			logf.FromContext(ctx).V(1).Info("a checked grant copy changed before the takeback's write", "grant", g.GetName())
+			return nil
 		case err != nil:
 			return fmt.Errorf("unlabelling grant copy %s: %w", g.GetName(), err)
 		}
 	}
-	return ignoreGone(r.unbind(ctx, inst))
+	err = r.unbind(ctx, inst)
+	if apierrors.IsConflict(err) {
+		logf.FromContext(ctx).V(1).Info("the instance changed before the takeback's write", "err", err)
+		return nil
+	}
+	return ignoreGone(err)
 }
 
 // reader reads past the cache.
