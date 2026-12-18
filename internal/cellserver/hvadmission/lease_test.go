@@ -1,0 +1,64 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package hvadmission
+
+import (
+	"testing"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/utils/ptr"
+)
+
+func lease(ns, name, holder string, seconds int32) *coordinationv1.Lease {
+	return &coordinationv1.Lease{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, UID: "lease-uid"},
+		Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To(holder), LeaseDurationSeconds: ptr.To(seconds),
+			RenewTime: ptr.To(metav1.NewMicroTime(time.Unix(100, 0)))},
+	}
+}
+
+func TestLease(t *testing.T) {
+	p := testPlugin()
+	renewed := func(l *coordinationv1.Lease) *coordinationv1.Lease {
+		l = l.DeepCopy()
+		l.ResourceVersion = "2"
+		l.Spec.RenewTime = ptr.To(metav1.NewMicroTime(time.Unix(200, 0)))
+		return l
+	}
+	own := lease("ectobase-system", "a", "a", 40)
+	for _, tt := range []struct {
+		name     string
+		op       admission.Operation
+		cur, old runtime.Object
+		admit    bool
+	}{
+		{"create own", admission.Create, own, nil, true},
+		{"renew own", admission.Update, renewed(own), own, true},
+		{"another host's name", admission.Create, lease("ectobase-system", "b", "a", 40), nil, false},
+		{"the election namespace", admission.Create, lease("ectobase-election", "a", "a", 40), nil, false},
+		{"the broker's election Lease", admission.Update, renewed(lease("ectobase-election", "ectobase-broker", "a", 40)),
+			lease("ectobase-election", "ectobase-broker", "x", 40), false},
+		{"held by another", admission.Update, renewed(lease("ectobase-system", "a", "b", 40)), own, false},
+		{"no holder", admission.Update, func() runtime.Object { l := renewed(own); l.Spec.HolderIdentity = nil; return l }(), own, false},
+		{"no duration", admission.Update, func() runtime.Object { l := renewed(own); l.Spec.LeaseDurationSeconds = nil; return l }(), own, false},
+		{"too short", admission.Update, renewed(lease("ectobase-system", "a", "a", 5)), own, false},
+		{"too long", admission.Update, renewed(lease("ectobase-system", "a", "a", 120)), own, false},
+		{"leaseTransitions", admission.Update, func() runtime.Object { l := renewed(own); l.Spec.LeaseTransitions = ptr.To[int32](3); return l }(), own, false},
+		{"strategy", admission.Update, func() runtime.Object {
+			l := renewed(own)
+			l.Spec.Strategy = ptr.To(coordinationv1.OldestEmulationVersion)
+			return l
+		}(), own, false},
+		{"a label", admission.Update, func() runtime.Object { l := renewed(own); l.Labels = map[string]string{"x": "y"}; return l }(), own, false},
+		{"delete", admission.Delete, own, own, false},
+	} {
+		if err := validate(p, attrs(hypervisor("a"), tt.op, "", tt.cur, tt.old)); (err == nil) != tt.admit {
+			t.Errorf("%s: %v, want admitted=%v", tt.name, err, tt.admit)
+		}
+	}
+}

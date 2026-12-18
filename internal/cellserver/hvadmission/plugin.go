@@ -1,0 +1,94 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package hvadmission is the cell's hypervisor admission (cell-apiserver spec
+// §4.6), the cell-apiserver's only admission plugin. The resource boundary
+// has already decided, in storage and before anything of the request was
+// applied, that the object is the host's; this plugin decides which of its
+// fields the host may change. Every rule is an allowlist: a write is
+// admitted iff the stored object, with the allowed fields taken from the new
+// one, equals the new one (see sameAfter). A field no rule names is
+// protected, including fields added to the API later.
+package hvadmission
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apiserver/pkg/admission"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+)
+
+// PluginName is the plugin's name.
+const PluginName = "HypervisorAdmission"
+
+// Options are the installer's settings (cell-apiserver flags).
+type Options struct {
+	// Pool is the cell's pool: a Host's runtime.ectobase.dev/pool label must name it.
+	Pool string
+	// HostLabelKeys are the labels, besides the pool and migration labels, a
+	// host may set on its Host.
+	HostLabelKeys []string
+	// HostLeaseNamespace holds the hosts' Leases.
+	HostLeaseNamespace string
+	// LeaseDurationMin and LeaseDurationMax bound a host Lease's duration:
+	// liveness derives its expiry from it.
+	LeaseDurationMin, LeaseDurationMax time.Duration
+	// Owner reads an instance as stored, from etcd and never from a cache
+	// (boundary.Boundary.Owner): (nil, nil) if there is none. It is called
+	// on every validation, so on every retry of a storage update: a
+	// finalizer acquisition that commits after the binding left Bound is
+	// judged on the binding as it is then.
+	Owner func(ctx context.Context, namespace, name string) (*runtimeapi.MachineInstance, error)
+}
+
+// Plugin is the validating admission plugin.
+type Plugin struct {
+	*admission.Handler
+	o Options
+}
+
+var _ admission.ValidationInterface = &Plugin{}
+
+// New returns the plugin.
+func New(o Options) *Plugin {
+	return &Plugin{Handler: admission.NewHandler(admission.Create, admission.Update, admission.Delete, admission.Connect), o: o}
+}
+
+// Validate admits every request of a non-hypervisor and, of a hypervisor,
+// exactly the writes the rules allow.
+func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
+	host, ok := policy.Hypervisor(a.GetUserInfo())
+	if !ok {
+		return nil
+	}
+	var err error
+	switch op := a.GetOperation(); {
+	case op == admission.Delete || op == admission.Connect:
+		err = errors.New("hosts delete nothing")
+	default:
+		switch cur := a.GetObject().(type) {
+		case *runtimeapi.Host:
+			err = p.host(host, a, cur)
+		case *coordinationv1.Lease:
+			err = p.lease(host, a, cur)
+		case *runtimeapi.MachineInstance:
+			err = p.instance(host, a, cur)
+		case *runtimeapi.NetworkAttachment:
+			err = p.networkAttachment(ctx, host, a, cur)
+		case *runtimeapi.VolumeAttachment:
+			err = p.volumeAttachment(ctx, host, a, cur)
+		default:
+			err = fmt.Errorf("hosts write no %s", a.GetResource().Resource)
+		}
+	}
+	if err != nil {
+		return admission.NewForbidden(a, err)
+	}
+	return nil
+}

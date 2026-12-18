@@ -1,0 +1,50 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package hvadmission
+
+import (
+	"context"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+)
+
+func hypervisor(host string) user.Info {
+	return &user.DefaultInfo{Name: policy.HypervisorPrefix + host, Groups: []string{policy.GroupHypervisors, user.AllAuthenticated}}
+}
+
+var broker = &user.DefaultInfo{Name: "ectobase:broker", Groups: []string{policy.GroupCellControllers, user.AllAuthenticated}}
+
+// attrs is a request of u: op on cur (old the stored object, nil for a
+// create), on subresource sub.
+func attrs(u user.Info, op admission.Operation, sub string, cur, old runtime.Object) admission.Attributes {
+	m, _ := meta.Accessor(cur)
+	return admission.NewAttributesRecord(cur, old, schema.GroupVersionKind{}, m.GetNamespace(), m.GetName(),
+		schema.GroupVersionResource{}, sub, op, nil, false, u)
+}
+
+func testPlugin(owners ...*runtimeapi.MachineInstance) *Plugin {
+	return New(Options{Pool: "pool-a", HostLabelKeys: []string{"zone"}, HostLeaseNamespace: "ectobase-system",
+		LeaseDurationMin: 10 * time.Second, LeaseDurationMax: time.Minute,
+		Owner: func(_ context.Context, ns, name string) (*runtimeapi.MachineInstance, error) {
+			for _, o := range owners {
+				if o.Namespace == ns && o.Name == name {
+					return o.DeepCopy(), nil
+				}
+			}
+			return nil, nil
+		}})
+}
+
+// validate runs p on a, as the apiserver does.
+func validate(p *Plugin, a admission.Attributes) error {
+	return p.Validate(context.Background(), a, nil)
+}

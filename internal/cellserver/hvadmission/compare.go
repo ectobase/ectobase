@@ -1,0 +1,82 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package hvadmission
+
+import (
+	"slices"
+	"strings"
+
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+// scrub returns a copy of obj without what the server sets on every write
+// (resourceVersion, generation, managed fields), with its conditions in type
+// order: two objects then compare by what a client asked for.
+func scrub(obj runtime.Object) runtime.Object {
+	obj = obj.DeepCopyObject()
+	if m, err := meta.Accessor(obj); err == nil {
+		m.SetResourceVersion("")
+		m.SetGeneration(0)
+		m.SetManagedFields(nil)
+	}
+	byType := func(cs []metav1.Condition) {
+		slices.SortFunc(cs, func(a, b metav1.Condition) int { return strings.Compare(a.Type, b.Type) })
+	}
+	switch o := obj.(type) {
+	case *runtimeapi.Host:
+		byType(o.Status.Conditions)
+	case *runtimeapi.MachineInstance:
+		byType(o.Status.Conditions)
+	case *runtimeapi.NetworkAttachment:
+		byType(o.Status.Conditions)
+	case *runtimeapi.VolumeAttachment:
+		byType(o.Status.Conditions)
+	}
+	return obj
+}
+
+// sameAfter reports whether cur equals want once both are scrubbed. want is
+// the stored object with the allowed fields taken from cur.
+func sameAfter(want, cur runtime.Object) bool {
+	return apiequality.Semantic.DeepEqual(scrub(want), scrub(cur))
+}
+
+// withConditions returns base's conditions with those of types taken from
+// from: added, changed or removed as from has them.
+func withConditions(base, from []metav1.Condition, types ...string) []metav1.Condition {
+	out := slices.DeleteFunc(slices.Clone(base), func(c metav1.Condition) bool { return slices.Contains(types, c.Type) })
+	for _, c := range from {
+		if slices.Contains(types, c.Type) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// createdMeta is the baseline of a create: an empty object with cur's
+// identity and the metadata the server set on it.
+func createdMeta(cur metav1.Object) metav1.ObjectMeta {
+	return metav1.ObjectMeta{Name: cur.GetName(), Namespace: cur.GetNamespace(), UID: cur.GetUID(), CreationTimestamp: cur.GetCreationTimestamp()}
+}
+
+// computeletFinalizer reports how cur's finalizers differ from old's: only
+// by the computelet's finalizer (ok), and whether cur adds it.
+func computeletFinalizer(old, cur []string) (added, ok bool) {
+	without := func(fs []string) []string {
+		return slices.DeleteFunc(slices.Clone(fs), func(f string) bool { return f == runtimev1alpha1.FinalizerComputelet })
+	}
+	o, c := without(old), without(cur)
+	slices.Sort(o)
+	slices.Sort(c)
+	if !slices.Equal(o, c) {
+		return false, false
+	}
+	return !slices.Contains(old, runtimev1alpha1.FinalizerComputelet) && slices.Contains(cur, runtimev1alpha1.FinalizerComputelet), true
+}
