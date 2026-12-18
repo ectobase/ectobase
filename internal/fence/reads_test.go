@@ -1,7 +1,7 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-package boundary
+package fence
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
 // blockingRead is an owner read that counts its calls and returns once
@@ -20,7 +20,7 @@ type blockingRead struct {
 	release chan struct{}
 }
 
-func (b *blockingRead) read(context.Context, string, string) (*runtimeapi.MachineInstance, error) {
+func (b *blockingRead) read(context.Context, string, string) (runtime.Object, error) {
 	b.calls.Add(1)
 	<-b.release
 	return instance("web.e1", "u1", "a"), nil
@@ -28,8 +28,8 @@ func (b *blockingRead) read(context.Context, string, string) (*runtimeapi.Machin
 
 // An event shares a read in flight only if that read started once progress
 // had reached the event's revision; otherwise it reads on its own.
-func TestOwnerReadsShareOnlyReadsStartedAfterTheEvent(t *testing.T) {
-	var o ownerReads
+func TestReadsShareOnlyReadsStartedAfterTheEvent(t *testing.T) {
+	o := NewReads(testMetrics)
 	r := &blockingRead{release: make(chan struct{})}
 	progress := atomic.Uint64{}
 	progress.Store(20)
@@ -39,7 +39,7 @@ func TestOwnerReadsShareOnlyReadsStartedAfterTheEvent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if inst, err := o.get(context.Background(), "ns", "web.e1", rv, progress.Load, r.read); err != nil || inst == nil {
+			if inst, err := o.Get(context.Background(), "ns", "web.e1", rv, progress.Load, r.read); err != nil || inst == nil {
 				t.Errorf("rv %d: %v %v", rv, inst, err)
 			}
 		}()
@@ -61,17 +61,17 @@ func TestOwnerReadsShareOnlyReadsStartedAfterTheEvent(t *testing.T) {
 	// A finished read is never reused.
 	r2 := &blockingRead{release: make(chan struct{})}
 	close(r2.release)
-	if _, err := o.get(context.Background(), "ns", "web.e1", 10, progress.Load, r2.read); err != nil || r2.calls.Load() != 1 {
+	if _, err := o.Get(context.Background(), "ns", "web.e1", 10, progress.Load, r2.read); err != nil || r2.calls.Load() != 1 {
 		t.Fatalf("after the reads finished: %v, %d reads", err, r2.calls.Load())
 	}
 }
 
 // A read that panics fails the events that share it, and does not stay in
 // flight.
-func TestOwnerReadPanicFailsItsSharers(t *testing.T) {
-	var o ownerReads
+func TestReadPanicFailsItsSharers(t *testing.T) {
+	o := NewReads(testMetrics)
 	started, release := make(chan struct{}), make(chan struct{})
-	panics := func(context.Context, string, string) (*runtimeapi.MachineInstance, error) {
+	panics := func(context.Context, string, string) (runtime.Object, error) {
 		close(started)
 		<-release
 		panic("a bug")
@@ -79,12 +79,12 @@ func TestOwnerReadPanicFailsItsSharers(t *testing.T) {
 	progress := func() uint64 { return 20 }
 	go func() {
 		defer func() { _ = recover() }()
-		_, _ = o.get(context.Background(), "ns", "web.e1", 20, progress, panics)
+		_, _ = o.Get(context.Background(), "ns", "web.e1", 20, progress, panics)
 	}()
 	<-started
 	done := make(chan error, 1)
 	go func() {
-		_, err := o.get(context.Background(), "ns", "web.e1", 20, progress, panics)
+		_, err := o.Get(context.Background(), "ns", "web.e1", 20, progress, panics)
 		done <- err
 	}()
 	time.Sleep(100 * time.Millisecond)

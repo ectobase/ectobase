@@ -23,6 +23,7 @@ import (
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/fence"
 )
 
 // Store is a runtime store with the resource boundary for hypervisor
@@ -32,6 +33,7 @@ type Store struct {
 	*genericregistry.Store
 	shortNames []string
 	kind       Kind
+	resource   string // the resource the kit installed it as (machineinstances, ...)
 	b          *Boundary
 }
 
@@ -126,13 +128,13 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 	if err := s.requireSelector(host, opts); err != nil {
 		return nil, err
 	}
-	if err := s.b.Watches.Healthy(); err != nil {
+	if err := s.b.Fence.Healthy(); err != nil {
 		return nil, lagging(host, err)
 	}
-	if err := s.b.Watches.AcquireRelist(host); err != nil {
+	if err := s.b.Fence.AcquireRelist(host); err != nil {
 		return nil, busy(err)
 	}
-	defer s.b.Watches.ReleaseRelist(host)
+	defer s.b.Fence.ReleaseRelist(host)
 	fresh := *opts
 	if fresh.Continue == "" {
 		fresh.ResourceVersion, fresh.ResourceVersionMatch = "", ""
@@ -183,7 +185,7 @@ const retryAfter = 1
 // make the client relist. The cause goes to the server's log, not to the
 // client.
 func lagging(host string, cause error) error {
-	watchRefusals.WithLabelValues(refusedLagging).Inc()
+	fenceMetrics.Refused(fence.RefusedLagging)
 	utilruntime.HandleError(fmt.Errorf("refusing host %s retryably: %w", host, cause))
 	err := apierrors.NewServiceUnavailable("the cell is catching up: retry later")
 	err.ErrStatus.Details = &metav1.StatusDetails{RetryAfterSeconds: retryAfter}
@@ -193,12 +195,12 @@ func lagging(host string, cause error) error {
 // busy is the retryable refusal of a replica at one of its bounds (a
 // refusal): 429 with Retry-After.
 func busy(err error) error {
-	r, ok := err.(*refusal)
+	r, ok := err.(*fence.Refusal)
 	if !ok {
-		r = errQueueFull
+		r = fence.ErrQueueFull
 	}
-	watchRefusals.WithLabelValues(r.reason).Inc()
-	return apierrors.NewTooManyRequests(r.msg, retryAfter)
+	fenceMetrics.Refused(r.Reason)
+	return apierrors.NewTooManyRequests(r.Msg, retryAfter)
 }
 
 // Watch: a hypervisor's watch must select exactly its own objects (403
@@ -229,19 +231,19 @@ func (s *Store) Watch(ctx context.Context, opts *metainternalversion.ListOptions
 	if err := s.requireSelector(host, opts); err != nil {
 		return nil, err
 	}
-	if err := s.b.Watches.Healthy(); err != nil {
+	if err := s.b.Fence.Healthy(); err != nil {
 		return nil, lagging(host, err)
 	}
-	if err := s.b.Watches.AcquireWatch(host, s.kind); err != nil {
+	if err := s.b.Fence.AcquireWatch(host, s.resource); err != nil {
 		return nil, busy(err)
 	}
-	o := watchOpts{watch: func() { s.b.Watches.ReleaseWatch(host, s.kind) }, current: s.Storage.Storage.GetCurrentResourceVersion}
+	o := fence.WatchOpts{Release: func() { s.b.Fence.ReleaseWatch(host, s.resource) }, Current: s.Storage.Storage.GetCurrentResourceVersion}
 	w, err := s.watch(ctx, host, opts, &o)
 	if err != nil {
-		if o.relist != nil {
-			o.relist()
+		if o.Relist != nil {
+			o.Relist()
 		}
-		o.watch()
+		o.Release()
 		return nil, err
 	}
 	return w, nil
@@ -249,7 +251,7 @@ func (s *Store) Watch(ctx context.Context, opts *metainternalversion.ListOptions
 
 // watch is Watch once the watch's slot is taken; the caller gives back
 // what o holds if it fails.
-func (s *Store) watch(ctx context.Context, host string, opts *metainternalversion.ListOptions, o *watchOpts) (watch.Interface, error) {
+func (s *Store) watch(ctx context.Context, host string, opts *metainternalversion.ListOptions, o *fence.WatchOpts) (watch.Interface, error) {
 	current, err := s.Storage.Storage.GetCurrentResourceVersion(ctx)
 	if err != nil {
 		return nil, lagging(host, fmt.Errorf("reading etcd's current revision: %w", err))
@@ -262,18 +264,18 @@ func (s *Store) watch(ctx context.Context, host string, opts *metainternalversio
 		if err != nil {
 			return nil, apierrors.NewBadRequest(fmt.Sprintf("resourceVersion %q: %v", rv, err))
 		}
-		switch err := s.b.Watches.WaitProgressBounded(ctx, current, resumeTimeout); {
-		case errors.Is(err, errQueueFull):
+		switch err := s.b.Fence.WaitProgressBounded(ctx, current, resumeTimeout); {
+		case errors.Is(err, fence.ErrQueueFull):
 			return nil, busy(err)
 		case err != nil:
 			return nil, lagging(host, fmt.Errorf("the revocation watch did not reach revision %d in time: %w", current, err))
 		}
-		switch s.b.Watches.Decide(host, r) {
-		case Revoked:
-			watchRefusals.WithLabelValues(refusedRevoked).Inc()
+		switch s.b.Fence.Decide(host, r) {
+		case fence.Revoked:
+			fenceMetrics.Refused(fence.RefusedRevoked)
 			return nil, apierrors.NewResourceExpired("the host lost authority since this resourceVersion: list afresh")
-		case BelowFloor:
-			watchRefusals.WithLabelValues(refusedFloor).Inc()
+		case fence.BelowFloor:
+			fenceMetrics.Refused(fence.RefusedFloor)
 			return nil, apierrors.NewResourceExpired("this replica's revocation history starts after this resourceVersion: list afresh")
 		}
 		start = r
@@ -282,19 +284,19 @@ func (s *Store) watch(ctx context.Context, host string, opts *metainternalversio
 		// server defaults to a watch-list). Only a watch-list that allows
 		// bookmarks gets the bookmark that ends its initial events; any
 		// other gives its slot back by legacyRelistHold at the latest.
-		if err := s.b.Watches.AcquireRelist(host); err != nil {
+		if err := s.b.Fence.AcquireRelist(host); err != nil {
 			return nil, busy(err)
 		}
-		o.relist = func() { s.b.Watches.ReleaseRelist(host) }
-		o.legacy = !initial || !opts.AllowWatchBookmarks
+		o.Relist = func() { s.b.Fence.ReleaseRelist(host) }
+		o.Legacy = !initial || !opts.AllowWatchBookmarks
 	}
 	in, err := s.Store.Watch(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
-	return newBoundedWatch(ctx, host, start, in, s.b.Watches,
-		func(ctx context.Context, t watch.EventType, obj runtime.Object) (Verdict, error) {
-			return s.judge(ctx, host, t, obj, s.b.ownerAfter(rvOf(obj)))
+	return fence.NewWatch(ctx, host, start, in, s.b.Fence,
+		func(ctx context.Context, t watch.EventType, obj runtime.Object) (fence.Verdict, error) {
+			return s.judge(ctx, host, t, obj, s.b.ownerAfter(fence.ResourceVersion(obj)))
 		}, *o), nil
 }
 
@@ -308,15 +310,15 @@ func (s *Store) watch(ctx context.Context, host string, opts *metainternalversio
 //     owner: Skip when that owner (or, for an instance, the instance) is
 //     gone, so a client resuming from before it does not replay into the
 //     same end again; its deletion follows and is forwarded.
-func (s *Store) judge(ctx context.Context, host string, t watch.EventType, obj runtime.Object, lookup OwnerLookup) (Verdict, error) {
+func (s *Store) judge(ctx context.Context, host string, t watch.EventType, obj runtime.Object, lookup OwnerLookup) (fence.Verdict, error) {
 	if c, ok := obj.(runtime.CacheableObject); ok {
 		obj = c.GetObject()
 	}
-	verdict := func(ok bool) Verdict {
+	verdict := func(ok bool) fence.Verdict {
 		if ok {
-			return Show
+			return fence.Show
 		}
-		return Withhold
+		return fence.Withhold
 	}
 	if t == watch.Deleted {
 		switch s.kind {
@@ -327,7 +329,7 @@ func (s *Store) judge(ctx context.Context, host string, t watch.EventType, obj r
 		default:
 			m, err := meta.Accessor(obj)
 			if err != nil {
-				return Withhold, err
+				return fence.Withhold, err
 			}
 			return verdict(m.GetLabels()[runtimev1alpha1.LabelHost] == host), nil
 		}
@@ -340,23 +342,23 @@ func (s *Store) judge(ctx context.Context, host string, t watch.EventType, obj r
 		cur, err := lookup(ctx, i.Namespace, i.Name)
 		switch {
 		case err != nil:
-			return Withhold, err
+			return fence.Withhold, err
 		case cur == nil || cur.UID != i.UID:
-			return Skip, nil
+			return fence.Skip, nil
 		}
 		return verdict(InstanceVisible(cur, host) && InstanceVisible(i, host)), nil
 	default:
 		m, err := meta.Accessor(obj)
 		if err != nil {
-			return Withhold, err
+			return fence.Withhold, err
 		}
 		lookup = once(lookup)
 		gone, err := ownerGone(ctx, m, lookup)
 		switch {
 		case err != nil:
-			return Withhold, err
+			return fence.Withhold, err
 		case gone && m.GetLabels()[runtimev1alpha1.LabelHost] == host:
-			return Skip, nil
+			return fence.Skip, nil
 		}
 		ok, err := GrantVisible(ctx, m, host, lookup)
 		return verdict(ok), err
@@ -435,7 +437,7 @@ type guardedInfo struct {
 func (g *guardedInfo) Preconditions() *metav1.Preconditions { return nil }
 
 func (g *guardedInfo) UpdatedObject(ctx context.Context, old runtime.Object) (runtime.Object, error) {
-	if rvOf(old) != 0 { // 0: a create by apply or update; guardCreate decides
+	if fence.ResourceVersion(old) != 0 { // 0: a create by apply or update; guardCreate decides
 		if err := g.check(ctx, old); err != nil {
 			return nil, err
 		}
@@ -491,16 +493,6 @@ func (h hypervisorsDeleteNothing) Delete(ctx context.Context, name string, v res
 		return nil, false, apierrors.NewForbidden(h.resource, name, errors.New("hosts delete nothing"))
 	}
 	return h.GracefulDeleter.Delete(ctx, name, v, o)
-}
-
-// rvOf is obj's resourceVersion, 0 if it has none or it does not parse.
-func rvOf(obj runtime.Object) uint64 {
-	m, err := meta.Accessor(obj)
-	if err != nil {
-		return 0
-	}
-	rv, _ := storage.APIObjectVersioner{}.ParseResourceVersion(m.GetResourceVersion())
-	return rv
 }
 
 // once memoizes lookup's first answer.

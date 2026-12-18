@@ -1,7 +1,7 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-package boundary
+package fence
 
 import (
 	"context"
@@ -20,7 +20,7 @@ func (s *stopper) stop(string) { s.stopped++ }
 func (s *stopper) from() uint64 { return s.start }
 
 func TestWatches(t *testing.T) {
-	w := NewWatches()
+	w := newTestTable()
 	if w.Synced() {
 		t.Fatal("synced before SetSynced")
 	}
@@ -59,7 +59,7 @@ func TestWatches(t *testing.T) {
 // A resume (or a watch started) at rv is revoked iff its host has a
 // revocation after rv, or rv is below the floor.
 func TestRevokedSince(t *testing.T) {
-	w := NewWatches()
+	w := newTestTable()
 	w.RevokeAll(5) // the revocation watch started at 5
 	w.Revoke("a", 10)
 	for _, tt := range []struct {
@@ -81,7 +81,7 @@ func TestRevokedSince(t *testing.T) {
 }
 
 func TestRevokeAllEndsEveryWatch(t *testing.T) {
-	w := NewWatches()
+	w := newTestTable()
 	a, b := &stopper{}, &stopper{}
 	w.add("a", a)
 	w.add("b", b)
@@ -97,7 +97,7 @@ func TestRevokeAllEndsEveryWatch(t *testing.T) {
 // WaitProgress returns once progress reaches rv, asks for progress
 // notifications while it waits, and fails at its timeout.
 func TestWaitProgress(t *testing.T) {
-	w := NewWatches()
+	w := newTestTable()
 	w.Advance(10)
 	if err := w.WaitProgress(context.Background(), 10, time.Second); err != nil {
 		t.Fatalf("progress already at 10: %v", err)
@@ -140,7 +140,7 @@ func TestWaitProgress(t *testing.T) {
 // Decide tells a known revocation from history below the floor (both 410)
 // and a resume.
 func TestDecide(t *testing.T) {
-	w := NewWatches()
+	w := newTestTable()
 	w.RevokeAll(5)
 	w.Revoke("a", 10)
 	for _, tt := range []struct {
@@ -155,7 +155,7 @@ func TestDecide(t *testing.T) {
 }
 
 // waiters is the number of requests waiting for w's progress.
-func waiters(w *Watches) int { w.mu.Lock(); defer w.mu.Unlock(); return len(w.waiting) }
+func waiters(w *Table) int { w.mu.Lock(); defer w.mu.Unlock(); return len(w.waiting) }
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
@@ -172,17 +172,17 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // watches included: they are never refused, but they count, so a resume or
 // a new watch beyond the bound is refused (429).
 func TestWaitProgressBoundedQueue(t *testing.T) {
-	w := NewWatches(Limits{MaxWaiters: 2})
+	w := newTestTable(Limits{MaxWaiters: 2})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { _ = w.WaitProgress(ctx, 10, time.Minute) }()        // an open watch's fence
 	go func() { _ = w.WaitProgressBounded(ctx, 10, time.Minute) }() // a resume
 	waitFor(t, "two waiters", func() bool { return waiters(w) == 2 })
-	if err := w.WaitProgressBounded(ctx, 10, time.Minute); err != errQueueFull {
-		t.Fatalf("a resume beyond the bound: %v, want errQueueFull", err)
+	if err := w.WaitProgressBounded(ctx, 10, time.Minute); err != ErrQueueFull {
+		t.Fatalf("a resume beyond the bound: %v, want ErrQueueFull", err)
 	}
-	if err := w.AcquireWatch("a", KindNetworkAttachment); err != errQueueFull {
-		t.Fatalf("a new watch beyond the bound: %v, want errQueueFull", err)
+	if err := w.AcquireWatch("a", "networkattachments"); err != ErrQueueFull {
+		t.Fatalf("a new watch beyond the bound: %v, want ErrQueueFull", err)
 	}
 	go func() { _ = w.WaitProgress(ctx, 10, time.Minute) }() // a fence: never refused
 	waitFor(t, "the fence to wait", func() bool { return waiters(w) == 3 })
@@ -193,14 +193,14 @@ func TestWaitProgressBoundedQueue(t *testing.T) {
 // One host holds at most its share of the relist slots, and every host
 // together at most MaxRelists.
 func TestRelistSlots(t *testing.T) {
-	w := NewWatches(Limits{MaxRelists: 3, MaxRelistsPerHost: 2})
+	w := newTestTable(Limits{MaxRelists: 3, MaxRelistsPerHost: 2})
 	for range 2 {
 		if err := w.AcquireRelist("a"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := w.AcquireRelist("a"); err != errHostRelists {
-		t.Fatalf("a's third relist: %v, want errHostRelists", err)
+	if err := w.AcquireRelist("a"); err != errSubjectRelists {
+		t.Fatalf("a's third relist: %v, want errSubjectRelists", err)
 	}
 	if err := w.AcquireRelist("b"); err != nil {
 		t.Fatalf("b's first relist: %v", err)
@@ -217,30 +217,30 @@ func TestRelistSlots(t *testing.T) {
 // A host has at most MaxWatchesPerHost watches of one resource open; other
 // resources and other hosts have their own.
 func TestWatchSlotsPerHost(t *testing.T) {
-	w := NewWatches(Limits{MaxWatchesPerHost: 2})
+	w := newTestTable(Limits{MaxWatchesPerHost: 2})
 	for range 2 {
-		if err := w.AcquireWatch("a", KindNetworkAttachment); err != nil {
+		if err := w.AcquireWatch("a", "networkattachments"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := w.AcquireWatch("a", KindNetworkAttachment); err != errHostWatches {
-		t.Fatalf("a third watch: %v, want errHostWatches", err)
+	if err := w.AcquireWatch("a", "networkattachments"); err != errSubjectWatches {
+		t.Fatalf("a third watch: %v, want errSubjectWatches", err)
 	}
-	if err := w.AcquireWatch("a", KindMachineInstance); err != nil {
+	if err := w.AcquireWatch("a", "machineinstances"); err != nil {
 		t.Fatalf("another resource: %v", err)
 	}
-	if err := w.AcquireWatch("b", KindNetworkAttachment); err != nil {
+	if err := w.AcquireWatch("b", "networkattachments"); err != nil {
 		t.Fatalf("another host: %v", err)
 	}
-	w.ReleaseWatch("a", KindNetworkAttachment)
-	if err := w.AcquireWatch("a", KindNetworkAttachment); err != nil {
+	w.ReleaseWatch("a", "networkattachments")
+	if err := w.AcquireWatch("a", "networkattachments"); err != nil {
 		t.Fatalf("after one ended: %v", err)
 	}
 }
 
 // A replica degraded ends every open watch (counted as unready), once.
 func TestSetDegradedEndsEveryWatch(t *testing.T) {
-	w := NewWatches()
+	w := newTestTable()
 	a, b := &stopper{}, &stopper{}
 	w.add("a", a)
 	w.add("b", b)
@@ -261,7 +261,7 @@ func TestSetDegradedEndsEveryWatch(t *testing.T) {
 }
 
 func TestHealthy(t *testing.T) {
-	w := NewWatches()
+	w := newTestTable()
 	if w.Healthy() == nil {
 		t.Fatal("healthy before the revocation watch synced")
 	}
@@ -287,7 +287,7 @@ func TestHealthy(t *testing.T) {
 // watch that starts at rv or later (a watch-list a late replica opened
 // after the change) already shows it.
 func TestRevokeEndsOnlyWatchesStartedBefore(t *testing.T) {
-	w := NewWatches()
+	w := newTestTable()
 	before, at, after := &stopper{start: 9}, &stopper{start: 10}, &stopper{start: 11}
 	for _, s := range []*stopper{before, at, after} {
 		w.add("a", s)
@@ -300,3 +300,9 @@ func TestRevokeEndsOnlyWatchesStartedBefore(t *testing.T) {
 		t.Fatal("registrations do not match")
 	}
 }
+
+// testMetrics are the metrics of the package's unit tests.
+var testMetrics = NewMetrics("ectobase_fence_test")
+
+// newTestTable is NewTable with the test metrics.
+func newTestTable(limits ...Limits) *Table { return NewTable(testMetrics, limits...) }

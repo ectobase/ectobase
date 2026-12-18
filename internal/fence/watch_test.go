@@ -1,7 +1,7 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-package boundary
+package fence
 
 import (
 	"context"
@@ -13,9 +13,12 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/utils/ptr"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
 func at(rv string, g *runtimeapi.NetworkAttachment) *runtimeapi.NetworkAttachment {
@@ -48,7 +51,7 @@ func drain(t *testing.T, w watch.Interface, wait time.Duration) (events []watch.
 func show(context.Context, watch.EventType, runtime.Object) (Verdict, error) { return Show, nil }
 
 // at20 judges the object at revision 20 v, everything else Show.
-func at20(v Verdict, err error) judge {
+func at20(v Verdict, err error) Judge {
 	return func(_ context.Context, _ watch.EventType, o runtime.Object) (Verdict, error) {
 		if o.(*runtimeapi.NetworkAttachment).ResourceVersion == "20" {
 			return v, err
@@ -58,17 +61,17 @@ func at20(v Verdict, err error) judge {
 }
 
 // synced is a registry whose revocation watch has reached rv.
-func synced(rv uint64) *Watches {
-	reg := NewWatches()
+func synced(rv uint64) *Table {
+	reg := newTestTable()
 	reg.Advance(rv)
 	reg.SetSynced()
 	return reg
 }
 
-func start(t *testing.T, reg *Watches, from uint64, j judge) (*watch.FakeWatcher, watch.Interface) {
+func start(t *testing.T, reg *Table, from uint64, j Judge) (*watch.FakeWatcher, watch.Interface) {
 	t.Helper()
 	in := watch.NewFakeWithChanSize(10, false)
-	return in, newBoundedWatch(context.Background(), "a", from, in, reg, j, watchOpts{})
+	return in, NewWatch(context.Background(), "a", from, in, reg, j, WatchOpts{})
 }
 
 func TestWatchForwardsShownAndSkipsTheRest(t *testing.T) {
@@ -92,7 +95,7 @@ func TestWatchSkipsUnshownAdds(t *testing.T) {
 	in.Add(at("20", grant("a", instance("web.e1", "u1", "a"))))
 	in.Add(at("21", grant("a", instance("web.e2", "u2", "a"))))
 	events, closed := drain(t, w, 500*time.Millisecond)
-	if closed || len(events) != 1 || rvOf(events[0].Object) != 21 {
+	if closed || len(events) != 1 || ResourceVersion(events[0].Object) != 21 {
 		t.Fatalf("closed=%v events=%v", closed, events)
 	}
 	w.Stop()
@@ -117,7 +120,7 @@ func TestWatchWithholdsAndTerminates(t *testing.T) {
 	owner := instance("web.e1", "u1", "a")
 	for name, tc := range map[string]struct {
 		send    func(*watch.FakeWatcher)
-		j       judge
+		j       Judge
 		revoked bool
 		code    int32 // of the in-stream status; 0: none
 	}{
@@ -133,7 +136,7 @@ func TestWatchWithholdsAndTerminates(t *testing.T) {
 			in, w := start(t, reg, 1, tc.j)
 			in.Add(at("10", grant("a", owner)))
 			first, ok := <-w.ResultChan()
-			if !ok || rvOf(first.Object) != 10 {
+			if !ok || ResourceVersion(first.Object) != 10 {
 				t.Fatalf("first event %v", first)
 			}
 			if tc.revoked {
@@ -176,8 +179,8 @@ func TestWatchWithholdsAndTerminates(t *testing.T) {
 func TestWatchFailClosedWaitsForTheCurrentRevision(t *testing.T) {
 	reg := synced(20)
 	in := watch.NewFakeWithChanSize(10, false)
-	w := newBoundedWatch(context.Background(), "a", 1, in, reg, at20(Withhold, nil), watchOpts{
-		current: func(context.Context) (uint64, error) { return 25, nil },
+	w := NewWatch(context.Background(), "a", 1, in, reg, at20(Withhold, nil), WatchOpts{
+		Current: func(context.Context) (uint64, error) { return 25, nil },
 	})
 	in.Modify(at("20", grant("a", instance("web.e1", "u1", "a"))))
 	time.Sleep(200 * time.Millisecond) // waiting for 25
@@ -234,7 +237,7 @@ func TestWatchWaitsForProgress(t *testing.T) {
 	}
 	reg.Advance(15)
 	events, closed := drain(t, w, time.Second)
-	if closed || len(events) != 1 || rvOf(events[0].Object) != 15 {
+	if closed || len(events) != 1 || ResourceVersion(events[0].Object) != 15 {
 		t.Fatalf("after progress 15: closed=%v events=%v", closed, events)
 	}
 	w.Stop()
@@ -304,7 +307,7 @@ func TestWatchFenceTimesOut(t *testing.T) {
 func TestWatchEndsOnARevocation(t *testing.T) {
 	reg := synced(100)
 	in := watch.NewRaceFreeFake() // drops what is sent after its Stop
-	w := newBoundedWatch(context.Background(), "a", 1, in, reg, show, watchOpts{})
+	w := NewWatch(context.Background(), "a", 1, in, reg, show, WatchOpts{})
 	reg.Revoke("a", 50)
 	in.Add(at("10", grant("a", instance("web.e1", "u1", "a"))))
 	events, closed := drain(t, w, 2*time.Second)
@@ -319,14 +322,14 @@ func TestWatchEndsOnARevocation(t *testing.T) {
 // A watch-list gives back its relist slot once its initial events end, or
 // when it ends.
 func TestWatchListGivesBackItsRelistSlot(t *testing.T) {
-	reg := NewWatches(Limits{MaxRelists: 1})
+	reg := newTestTable(Limits{MaxRelists: 1})
 	reg.Advance(100)
 	reg.SetSynced()
 	if err := reg.AcquireRelist("a"); err != nil {
 		t.Fatal(err)
 	}
 	in := watch.NewFakeWithChanSize(10, false)
-	w := newBoundedWatch(context.Background(), "a", 1, in, reg, show, watchOpts{relist: func() { reg.ReleaseRelist("a") }})
+	w := NewWatch(context.Background(), "a", 1, in, reg, show, WatchOpts{Relist: func() { reg.ReleaseRelist("a") }})
 	if reg.AcquireRelist("a") == nil {
 		t.Fatal("a second relist got the only slot")
 	}
@@ -359,14 +362,14 @@ func TestLegacyWatchGivesBackItsRelistSlot(t *testing.T) {
 		"legacyRelistHold": func(*watch.FakeWatcher) {},
 	} {
 		t.Run(name, func(t *testing.T) {
-			reg := NewWatches(Limits{MaxRelists: 1})
+			reg := newTestTable(Limits{MaxRelists: 1})
 			reg.Advance(100)
 			reg.SetSynced()
 			if err := reg.AcquireRelist("a"); err != nil {
 				t.Fatal(err)
 			}
 			in := watch.NewFakeWithChanSize(10, false)
-			w := newBoundedWatch(context.Background(), "a", 50, in, reg, show, watchOpts{relist: func() { reg.ReleaseRelist("a") }, legacy: true})
+			w := NewWatch(context.Background(), "a", 50, in, reg, show, WatchOpts{Relist: func() { reg.ReleaseRelist("a") }, Legacy: true})
 			defer w.Stop()
 			send(in)
 			deadline := time.Now().Add(legacyRelistHold + time.Second)
@@ -384,8 +387,8 @@ func TestLegacyWatchGivesBackItsRelistSlot(t *testing.T) {
 // delivers, even to a reader that is ready (M5): select would otherwise
 // pick between the two ready cases at random.
 func TestSendAfterStopSendsNothing(t *testing.T) {
-	reg := NewWatches()
-	w := &boundedWatch{host: "a", out: make(chan watch.Event, 1), done: make(chan struct{}), reg: reg}
+	reg := newTestTable()
+	w := &fencedWatch{subject: "a", out: make(chan watch.Event, 1), done: make(chan struct{}), table: reg}
 	reg.add("a", w)
 	close(w.done)
 	for range 100 {
@@ -393,4 +396,23 @@ func TestSendAfterStopSendsNothing(t *testing.T) {
 			t.Fatal("a stopped watch sent an event")
 		}
 	}
+}
+
+// instance and grant are the fixtures of the watch specs: a judge decides
+// on grants of instances (the cell's hypervisor boundary).
+func instance(name string, uid types.UID, host string) *runtimeapi.MachineInstance {
+	i := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name, UID: uid}}
+	if host != "" {
+		i.Spec.HostRef = &runtimeapi.LocalObjectReference{Name: host}
+	}
+	return i
+}
+
+func grant(label string, owner *runtimeapi.MachineInstance) *runtimeapi.NetworkAttachment {
+	g := &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "g", Labels: map[string]string{runtimev1alpha1.LabelHost: label}}}
+	if owner != nil {
+		g.OwnerReferences = []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
+			Name: owner.Name, UID: owner.UID, Controller: ptr.To(true)}}
+	}
+	return g
 }

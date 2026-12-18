@@ -17,7 +17,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,6 +31,7 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/fence"
 )
 
 // Kind is a resource the boundary covers.
@@ -55,37 +55,39 @@ var kinds = map[string]Kind{
 // cmd/ectobase-apiserver/faults.go sets them, under the cellfaults build
 // tag. The zero value injects none.
 type Hooks struct {
-	// SyncDelay delays the start of the revocation watch, and with it
-	// /readyz.
-	SyncDelay time.Duration
-	// RevocationDelay delays every event of the revocation watch, its
-	// progress notifications included: a replica that lags behind etcd.
-	RevocationDelay time.Duration
+	// Hooks are the fence's: the revocation watch's delays, stalls and
+	// interruptions, and the replica's bounds.
+	fence.Hooks
 	// FailOwnerReads fails every owner read of the boundary (not of the
 	// hypervisor admission) of an instance whose name starts with it.
 	FailOwnerReads string
-	// StallRevocationsAfter stops the revocation watch from consuming
-	// events this long after it started: a stalled consumer.
-	StallRevocationsAfter time.Duration
-	// InterruptRevocationsAfter interrupts the revocation watch once, this
-	// long after it started; it restarts InterruptFor later, from a new list.
-	InterruptRevocationsAfter, InterruptFor time.Duration
-	// Limits overrides the replica's bounds (zero values: the defaults).
-	Limits Limits
 }
+
+// subsystem is the boundary's metrics subsystem.
+const subsystem = "ectobase_cell_boundary"
+
+// fenceMetrics are the boundary's fence metrics, registered at start as
+// they always were.
+var fenceMetrics = fence.NewMetrics(subsystem)
 
 // Boundary is the resource boundary: its storage decorator, owner reads and
 // the hypervisor watches.
 type Boundary struct {
-	Watches    *Watches
+	// Fence is the replica's revocation table and its open hypervisor
+	// watches; follower keeps it (the revocation watch).
+	Fence      *fence.Table
+	follower   *fence.Follower
 	hooks      Hooks
 	instances  *genericregistry.Store // the undecorated instance store, for owner reads
 	optsGetter generic.RESTOptionsGetter
-	owners     ownerReads
+	owners     *fence.Reads
 }
 
 // New returns a boundary with hooks (the zero Hooks in production).
-func New(hooks Hooks) *Boundary { return &Boundary{Watches: NewWatches(hooks.Limits), hooks: hooks} }
+func New(hooks Hooks) *Boundary {
+	t := fence.NewTable(fenceMetrics, hooks.Limits)
+	return &Boundary{Fence: t, follower: fence.NewFollower(t, hooks.Hooks), hooks: hooks, owners: fence.NewReads(fenceMetrics)}
+}
 
 // HostFrom returns the host of a hypervisor request (policy.Hypervisor).
 func HostFrom(ctx context.Context) (string, bool) {
@@ -115,7 +117,7 @@ func (b *Boundary) Decorate(group, path string, s rest.Storage) (rest.Storage, e
 	if p, ok := s.(rest.ShortNamesProvider); ok {
 		short = p.ShortNames()
 	}
-	return &Store{Store: store, shortNames: short, kind: k, b: b}, nil
+	return &Store{Store: store, shortNames: short, kind: k, resource: resource, b: b}, nil
 }
 
 // owner is the boundary's owner lookup: Owner, failing for the names the
@@ -154,7 +156,7 @@ func (b *Boundary) Owner(ctx context.Context, namespace, name string) (*runtimea
 // nothing of the cause, which checkHealth logs.
 func (b *Boundary) ReadyzCheck() healthz.HealthChecker {
 	return healthz.NamedCheck("cell-revocations", func(*http.Request) error {
-		if b.Watches.Healthy() != nil {
+		if b.Fence.Healthy() != nil {
 			return errNotReady
 		}
 		return nil
@@ -165,7 +167,7 @@ func (b *Boundary) ReadyzCheck() healthz.HealthChecker {
 var errNotReady = errors.New("the cell's revocation watch is not ready")
 
 // WithConnectionClose wraps the API handler (inside authentication): while
-// the replica is degraded (Watches.Degraded), every hypervisor response
+// the replica is degraded (Fence.Degraded), every hypervisor response
 // carries "Connection: close". Over HTTP/2 the server then sends GOAWAY
 // and the client opens a new connection for its next request, which the
 // Service balances onto a ready replica; over HTTP/1.1 the connection
@@ -174,7 +176,7 @@ var errNotReady = errors.New("the cell's revocation watch is not ready")
 // stays unhealthy.
 func (b *Boundary) WithConnectionClose(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if b.Watches.Degraded() {
+		if b.Fence.Degraded() {
 			if _, ok := HostFrom(r.Context()); ok {
 				w.Header().Set("Connection", "close")
 			}
