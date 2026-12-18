@@ -26,8 +26,8 @@ func rejectedBy(host string) runtimev1alpha1.MachineInstance {
 	return inst
 }
 
-// TestRejected: a copy is given back once its computelet rejected it, at its
-// generation, from the host it is bound to, and let go of it.
+// TestRejected: a copy is leaving its host once its computelet rejected it, at
+// whatever generation, from the host it is bound to; holds are takeBack's.
 func TestRejected(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -35,7 +35,7 @@ func TestRejected(t *testing.T) {
 		want   bool
 	}{
 		{"rejected and released", func(*runtimev1alpha1.MachineInstance) {}, true},
-		{"still held by its computelet", func(i *runtimev1alpha1.MachineInstance) { i.Finalizers = []string{runtimev1alpha1.FinalizerComputelet} }, false},
+		{"rejected, still held: the takeback waits for the hold (see takeBack)", func(i *runtimev1alpha1.MachineInstance) { i.Finalizers = []string{runtimev1alpha1.FinalizerComputelet} }, true},
 		{"rejected at an older generation: the spec changed before the unbind", func(i *runtimev1alpha1.MachineInstance) { i.Generation = 3 }, true},
 		{"reported by another host", func(i *runtimev1alpha1.MachineInstance) { i.Status.Host = "h-b" }, false},
 		{"unbound", func(i *runtimev1alpha1.MachineInstance) { i.Spec.HostRef = nil }, false},

@@ -4,6 +4,8 @@
 package hostscheduler_test
 
 import (
+	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,10 +55,50 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
+	late.Reader = mgr.GetAPIReader()
 	Expect((&hostscheduler.Reconciler{
 		Client:             mgr.GetClient(),
+		APIReader:          late,
 		LeaseNamespace:     runtimev1alpha1.DefaultHostLeaseNamespace,
 		LostHostQuarantine: lostHostQuarantine,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 })
+
+// late runs a function once per namespace right after the host scheduler's
+// next uncached List of NetworkAttachments there, before the takeback
+// writes: a hold that commits between the takeback's check and its write.
+var late = &lateReader{}
+
+type lateReader struct {
+	client.Reader
+	mu   sync.Mutex
+	once map[string]func()
+}
+
+func (l *lateReader) after(namespace string, f func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.once == nil {
+		l.once = map[string]func(){}
+	}
+	l.once[namespace] = f
+}
+
+func (l *lateReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := l.Reader.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	if _, ok := list.(*runtimev1alpha1.NetworkAttachmentList); !ok {
+		return nil
+	}
+	lo := (&client.ListOptions{}).ApplyOptions(opts)
+	l.mu.Lock()
+	f := l.once[lo.Namespace]
+	delete(l.once, lo.Namespace)
+	l.mu.Unlock()
+	if f != nil {
+		f()
+	}
+	return nil
+}

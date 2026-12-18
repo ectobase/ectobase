@@ -5,7 +5,9 @@ package hostscheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +32,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
@@ -47,6 +50,9 @@ const BindingFieldManager = "ectobase-host-binding"
 // host's last room.
 type Reconciler struct {
 	client.Client
+	// APIReader reads past the cache; nil means Client. The takeback reads
+	// the instance and its grant copies through it (see takeBack).
+	APIReader client.Reader
 	// LeaseNamespace holds the hosts' Leases.
 	LeaseNamespace string
 	// Now returns the current time; nil means time.Now.
@@ -77,15 +83,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 	if Rejected(inst) {
-		// The unbind's event brings the instance back, unbound, to be placed.
-		return ctrl.Result{}, ignoreGone(r.unbind(ctx, inst))
+		// The binding is leaving; takeBack moves it to Unbound once it is
+		// Released, and the unbind's event brings the instance back to be placed.
+		return ctrl.Result{}, r.takeBack(ctx, req.NamespacedName)
 	}
 
 	// Binding is sticky: a set hostRef, or one this scheduler assumed, is
 	// never changed. Once the cache shows the binding, with its host label,
 	// it is not applied again; only a lost label, or a binding the cache
 	// does not show yet, is. The one exception, a copy its host rejected for
-	// want of room, is taken back above (see unbind).
+	// want of room, is taken back above (see takeBack).
 	if host, ok := r.binding(inst); ok {
 		if inst.Spec.HostRef == nil || inst.Labels[runtimev1alpha1.LabelHost] != host {
 			if err := r.bind(ctx, inst, host); err != nil {
@@ -387,6 +394,58 @@ func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.Mach
 	return nil
 }
 
+// errHoldChanged: an object whose holds the takeback checked changed before
+// its write; the takeback runs again and re-observes.
+var errHoldChanged = errors.New("a checked object changed before the takeback's write")
+
+// takeBack moves a rejected instance's binding from Released to Unbound
+// (cell-apiserver spec §4.4). It reads the instance and the grant copies it
+// controls past the cache and does nothing while a computelet finalizer
+// remains on any of them: the release that drops the last one enqueues the
+// instance again (For, grantToInstance). Then it removes each copy's host
+// label with an apply that carries the copy's resourceVersion as read, and
+// only then records the rejecting host and unbinds, both guarded by the
+// instance's resourceVersion (see unbind). A hold committed after the read
+// changes its object's resourceVersion, so the write conflicts and nothing
+// is rebound while the hold exists: the takeback never relies on a read
+// alone. A copy whose label is gone is invisible to every host.
+func (r *Reconciler) takeBack(ctx context.Context, key types.NamespacedName) error {
+	inst := &runtimev1alpha1.MachineInstance{}
+	if err := r.reader().Get(ctx, key, inst); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	grants, err := ownedGrants(ctx, r.reader(), inst)
+	if err != nil {
+		return err
+	}
+	held := binding.Holds(inst) || slices.ContainsFunc(grants, func(g client.Object) bool { return binding.Holds(g) })
+	if binding.Of(inst, held).State() != binding.Released {
+		return nil
+	}
+	for _, g := range grants {
+		if _, labelled := g.GetLabels()[runtimev1alpha1.LabelHost]; !labelled {
+			continue
+		}
+		err := r.Apply(ctx, hostLabel(g, "", g.GetResourceVersion()), client.FieldOwner(BindingFieldManager), client.ForceOwnership)
+		switch {
+		case apierrors.IsNotFound(err):
+		case apierrors.IsConflict(err):
+			return fmt.Errorf("unlabelling grant copy %s: %w", g.GetName(), errHoldChanged)
+		case err != nil:
+			return fmt.Errorf("unlabelling grant copy %s: %w", g.GetName(), err)
+		}
+	}
+	return ignoreGone(r.unbind(ctx, inst))
+}
+
+// reader reads past the cache.
+func (r *Reconciler) reader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
+}
+
 // RejectedFieldManager is the field manager under which the host scheduler
 // records the hosts that rejected an instance (AnnotationRejectedHosts). A
 // manager of its own keeps a binding's apply under FieldManager, which
@@ -518,6 +577,9 @@ func (r *Reconciler) poolOfHost(ctx context.Context, host string) string {
 
 // SetupWithManager registers the host scheduler with a single worker.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.APIReader == nil {
+		r.APIReader = mgr.GetAPIReader()
+	}
 	grantToInstance := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		var instance string
 		switch g := obj.(type) {

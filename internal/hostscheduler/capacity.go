@@ -17,10 +17,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/pkg/netclass"
 )
 
@@ -386,19 +386,13 @@ func RejectedHint(inst *runtimev1alpha1.MachineInstance, pool string) string {
 		strings.Join(sets.List(rejected), ", "), inst.Spec.Epoch, pool, computev1alpha1.AnnotationRecover, inst.Spec.Epoch)
 }
 
-// Rejected reports whether inst's computelet rejected it for want of room on
-// its host, and let go of everything it acquired there
+// Rejected reports whether inst's host rejected it for want of room
 // (terminated-recovery spec §3): bound, its Ready False with reason NoFit
-// reported by the host it is bound to (status.host), at whatever generation
-// (its spec may change before the binding is taken back), and no longer held
-// by the computelet's finalizer. The host scheduler then takes the binding back
-// and binds it to another host (see Reconciler.unbind).
+// reported by the host it is bound to (status.host), at whatever generation.
+// Its binding is then leaving (binding.Facts.Leaving); the host scheduler
+// takes it back once nothing is held (see Reconciler.takeBack).
 func Rejected(inst *runtimev1alpha1.MachineInstance) bool {
-	if inst.Spec.HostRef == nil || inst.Status.Host != inst.Spec.HostRef.Name || controllerutil.ContainsFinalizer(inst, runtimev1alpha1.FinalizerComputelet) {
-		return false
-	}
-	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
-	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonNoFit
+	return binding.Of(inst, false).Rejected
 }
 
 // RejectedHosts returns the hosts inst's AnnotationRejectedHosts names: each

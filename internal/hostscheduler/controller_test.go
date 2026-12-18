@@ -23,6 +23,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -671,6 +672,72 @@ var _ = Describe("host scheduler", func() {
 		}
 		Expect(pool.Create(ctx, stray)).To(Succeed())
 		Consistently(labelOf).WithArguments(stray.Name).WithTimeout(2 * time.Second).Should(BeEmpty())
+	})
+
+	// hold adds (on) or drops the computelet's finalizer on grant copy name,
+	// as the computelet does: an apply of its own, a JSON patch to drop it.
+	hold := func(name string, on bool) {
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(pool.Get(ctx, key(name), na)).To(Succeed())
+		if on {
+			ac := runtimeac.NetworkAttachment(name, ns.Name).WithUID(na.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
+			Expect(pool.Apply(ctx, ac, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
+			return
+		}
+		Expect(applyutil.DropFinalizer(ctx, pool, pool, na, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
+	}
+	// reject reports, as host's computelet does, that it cannot fit name.
+	reject := func(name, host string) {
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
+		status := runtimeac.MachineInstanceStatus().WithHost(host).WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionFalse).WithReason(runtimev1alpha1.ReasonNoFit).
+			WithMessage("no room").WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now()))
+		Expect(pool.Status().Apply(ctx, runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).WithStatus(status),
+			client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
+	}
+
+	It("rebinds a rejected instance only once no hold remains on it or its grant copies (§4.4 Released)", func() {
+		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
+		renew(a)
+		renew(b)
+		na := newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").ShouldNot(BeEmpty())
+		first := hostOf("web")
+		Eventually(labelOf).WithArguments(na.Name).Should(Equal(first))
+
+		hold(na.Name, true)
+		reject("web", first)
+		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(Equal(first), "a grant copy still held")
+		Expect(labelOf(na.Name)).To(Equal(first), "a held grant copy stays discoverable to its holder")
+
+		hold(na.Name, false)
+		second := a
+		if first == a {
+			second = b
+		}
+		Eventually(hostOf).WithArguments("web").Should(Equal(second))
+		Eventually(labelOf).WithArguments(na.Name).Should(Equal(second))
+	})
+
+	It("does not rebind when a hold commits between its check and its write: the precondition fails (§4.4, §8.2)", func() {
+		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
+		renew(a)
+		renew(b)
+		na := newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").ShouldNot(BeEmpty())
+		first := hostOf("web")
+		Eventually(labelOf).WithArguments(na.Name).Should(Equal(first))
+
+		By("a hold, admitted before Releasing, that commits after the takeback read the copies")
+		late.after(ns.Name, func() { hold(na.Name, true) })
+		reject("web", first)
+		Consistently(hostOf).WithArguments("web").WithTimeout(3*time.Second).Should(Equal(first), "no rebind while the hold exists")
+		Expect(labelOf(na.Name)).To(Equal(first))
+
+		By("the host releasing it")
+		hold(na.Name, false)
+		Eventually(hostOf).WithArguments("web").ShouldNot(Equal(first))
 	})
 })
 
