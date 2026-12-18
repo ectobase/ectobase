@@ -16,8 +16,12 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var _ = Describe("the user UID", func() {
-	It("is published for aggregated servers, and a replica authenticates a user with it", func(ctx SpecContext) {
+// This spec does not see the UID the replica parsed: central serves no
+// whoami. It checks that kube-apiserver publishes the header and that a
+// replica accepts a request carrying it; A4.7's isolation specs prove the
+// UID reaches the authorizer (a principal with another UID is denied).
+var _ = Describe("the user UID header", func() {
+	It("is published for aggregated servers, and a replica accepts a request carrying it", func(ctx SpecContext) {
 		cs := kubernetes.NewForConfigOrDie(centralCfg)
 		cm, err := cs.CoreV1().ConfigMaps("kube-system").Get(ctx, "extension-apiserver-authentication", metav1.GetOptions{})
 		Expect(err).NotTo(HaveOccurred())
