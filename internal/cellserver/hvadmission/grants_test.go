@@ -1,0 +1,212 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package hvadmission
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/utils/ptr"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+func controlledBy(owner *runtimeapi.MachineInstance) []metav1.OwnerReference {
+	return []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
+		Name: owner.Name, UID: owner.UID, Controller: ptr.To(true)}}
+}
+
+func netGrant(owner *runtimeapi.MachineInstance) *runtimeapi.NetworkAttachment {
+	return &runtimeapi.NetworkAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "web.eth0", UID: "na-uid", ResourceVersion: "20",
+			Labels: map[string]string{runtimev1alpha1.LabelHost: "a"}, OwnerReferences: controlledBy(owner)},
+		Spec: runtimeapi.NetworkAttachmentSpec{InstanceName: "web", Interface: "eth0", Epoch: 3},
+		Status: runtimeapi.NetworkAttachmentStatus{Phase: "Ready", Context: []byte("ctx"),
+			Conditions: []metav1.Condition{condition("Provider", metav1.ConditionTrue, "Ok")}},
+	}
+}
+
+func volGrant(owner *runtimeapi.MachineInstance) *runtimeapi.VolumeAttachment {
+	return &runtimeapi.VolumeAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "web.root", UID: "va-uid", ResourceVersion: "21",
+			Labels: map[string]string{runtimev1alpha1.LabelHost: "a"}, OwnerReferences: controlledBy(owner)},
+		Spec:   runtimeapi.VolumeAttachmentSpec{InstanceName: "web", Volume: "root", Epoch: 3},
+		Status: runtimeapi.VolumeAttachmentStatus{Phase: "Ready", Context: []byte("secret")},
+	}
+}
+
+// grantFinalizer returns a request by a that adds (or, with add false,
+// drops) the computelet's finalizer on grant g.
+func grantFinalizer(g runtime.Object, add bool) admission.Attributes {
+	old := g.DeepCopyObject()
+	cur := g.DeepCopyObject()
+	o, c := old.(metav1.Object), cur.(metav1.Object)
+	if add {
+		c.SetFinalizers(append(c.GetFinalizers(), fin))
+	} else {
+		o.SetFinalizers(append(o.GetFinalizers(), fin))
+	}
+	c.SetResourceVersion("99")
+	return attrs(hypervisor("a"), admission.Update, "", cur, old)
+}
+
+func TestGrantFinalizers(t *testing.T) {
+	owner := boundInstance("a")
+	failing := New(Options{Owner: func(context.Context, string, string) (*runtimeapi.MachineInstance, error) {
+		return nil, errors.New("etcd unavailable")
+	}})
+	stray := netGrant(owner)
+	stray.OwnerReferences[0].UID = "an-earlier-incarnation"
+	orphan := netGrant(owner)
+	orphan.OwnerReferences = nil
+	notController := netGrant(owner)
+	notController.OwnerReferences[0].Controller = nil
+	for _, tt := range []struct {
+		name  string
+		p     *Plugin
+		a     admission.Attributes
+		admit bool
+	}{
+		{"network: acquire, owner Bound to a", testPlugin(owner), grantFinalizer(netGrant(owner), true), true},
+		{"network: acquire, owner rejected by a", testPlugin(rejectedBy(boundInstance("a"), "a")), grantFinalizer(netGrant(owner), true), false},
+		{"network: acquire, owner deleting", testPlugin(deleting(boundInstance("a"))), grantFinalizer(netGrant(owner), true), false},
+		{"network: acquire, owner bound to b", testPlugin(boundInstance("b")), grantFinalizer(netGrant(owner), true), false},
+		{"network: acquire, owner unbound", testPlugin(func() *runtimeapi.MachineInstance { i := boundInstance("a"); i.Spec.HostRef = nil; return i }()),
+			grantFinalizer(netGrant(owner), true), false},
+		{"network: acquire, owner UID mismatch", testPlugin(owner), grantFinalizer(stray, true), false},
+		{"network: acquire, no controller reference", testPlugin(owner), grantFinalizer(orphan, true), false},
+		{"network: acquire, owner reference not the controller", testPlugin(owner), grantFinalizer(notController, true), false},
+		{"network: acquire, owner gone", testPlugin(), grantFinalizer(netGrant(owner), true), false},
+		{"network: acquire, owner read fails", failing, grantFinalizer(netGrant(owner), true), false},
+		{"network: release, owner rejected", testPlugin(rejectedBy(boundInstance("a"), "a")), grantFinalizer(netGrant(owner), false), true},
+		{"network: release, owner gone", testPlugin(), grantFinalizer(netGrant(owner), false), true},
+		{"volume: acquire, owner Bound to a", testPlugin(owner), grantFinalizer(volGrant(owner), true), true},
+		{"volume: acquire, owner rejected by a", testPlugin(rejectedBy(boundInstance("a"), "a")), grantFinalizer(volGrant(owner), true), false},
+		{"volume: release, owner rejected", testPlugin(rejectedBy(boundInstance("a"), "a")), grantFinalizer(volGrant(owner), false), true},
+	} {
+		if err := validate(tt.p, tt.a); (err == nil) != tt.admit {
+			t.Errorf("%s: %v, want admitted=%v", tt.name, err, tt.admit)
+		}
+	}
+
+	// Main-resource writes of anything but the finalizer.
+	for name, mutate := range map[string]func(*runtimeapi.NetworkAttachment){
+		"a label": func(g *runtimeapi.NetworkAttachment) { g.Labels[runtimev1alpha1.LabelHost] = "b" },
+		"spec":    func(g *runtimeapi.NetworkAttachment) { g.Spec.Epoch = 4 },
+		"status, main path": func(g *runtimeapi.NetworkAttachment) {
+			g.Status.Binding = &runtimeapi.NetworkBinding{Node: "n", Mac: "m", Epoch: 3}
+		},
+	} {
+		old := netGrant(owner)
+		cur := old.DeepCopy()
+		mutate(cur)
+		if err := validate(testPlugin(owner), attrs(hypervisor("a"), admission.Update, "", cur, old)); err == nil {
+			t.Errorf("network grant, %s: admitted", name)
+		}
+	}
+}
+
+// TestGrantAcquisitionReadsTheOwnerAfresh: every validation reads the owner
+// as it is then (on every storage retry), so an acquisition that commits
+// after the host scheduler's takeback began, when the binding has left
+// Bound, is refused (Phase 1 review: "no late acquisition").
+func TestGrantAcquisitionReadsTheOwnerAfresh(t *testing.T) {
+	stored := boundInstance("a")
+	reads := 0
+	p := New(Options{Owner: func(context.Context, string, string) (*runtimeapi.MachineInstance, error) {
+		reads++
+		return stored.DeepCopy(), nil
+	}})
+	acquire := grantFinalizer(netGrant(stored), true)
+	if err := validate(p, acquire); err != nil {
+		t.Fatalf("acquisition while Bound: %v", err)
+	}
+	rejectedBy(stored, "a") // the host rejected it; the takeback writes next
+	if err := validate(p, acquire); err == nil {
+		t.Fatal("an acquisition retried after the binding left Bound was admitted")
+	}
+	stored.Spec.HostRef = nil // the takeback unbound it
+	if err := validate(p, acquire); err == nil {
+		t.Fatal("an acquisition after the unbind was admitted")
+	}
+	if reads != 3 {
+		t.Fatalf("the owner was read %d times for 3 validations", reads)
+	}
+}
+
+func TestNetworkBinding(t *testing.T) {
+	owner := boundInstance("a")
+	binding := func(epoch int64) *runtimeapi.NetworkBinding {
+		return &runtimeapi.NetworkBinding{Node: "node-1", Mac: "02:00:00:00:00:01", Epoch: epoch}
+	}
+	bound := func() *runtimeapi.NetworkAttachment { g := netGrant(owner); g.Status.Binding = binding(3); return g }
+	for _, tt := range []struct {
+		name   string
+		owner  *runtimeapi.MachineInstance
+		old    *runtimeapi.NetworkAttachment
+		mutate func(*runtimeapi.NetworkAttachment)
+		admit  bool
+	}{
+		{"a binding at the grant's epoch", owner, netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.Binding = binding(3) }, true},
+		{"a binding at the grant's epoch, owner rejected (Releasing)", rejectedBy(boundInstance("a"), "a"), netGrant(owner),
+			func(g *runtimeapi.NetworkAttachment) { g.Status.Binding = binding(3) }, true},
+		{"another epoch", owner, netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.Binding = binding(4) }, false},
+		{"clear the binding", owner, bound(), func(g *runtimeapi.NetworkAttachment) { g.Status.Binding = nil }, false},
+		{"phase", owner, netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.Phase = "Failed" }, false},
+		{"context", owner, netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.Context = []byte("mine") }, false},
+		{"promotedEpoch", owner, netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.PromotedEpoch = 3 }, false},
+		{"committedEpoch", owner, netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.CommittedEpoch = 3 }, false},
+		{"a condition", owner, netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.Conditions = nil }, false},
+		{"owner bound to b", boundInstance("b"), netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.Binding = binding(3) }, false},
+	} {
+		cur := tt.old.DeepCopy()
+		cur.ResourceVersion = "99"
+		tt.mutate(cur)
+		if err := validate(testPlugin(tt.owner), attrs(hypervisor("a"), admission.Update, "status", cur, tt.old)); (err == nil) != tt.admit {
+			t.Errorf("%s: %v, want admitted=%v", tt.name, err, tt.admit)
+		}
+	}
+}
+
+func TestVolumeGrantStatus(t *testing.T) {
+	owner := boundInstance("a")
+	old := volGrant(owner)
+	for name, mutate := range map[string]func(*runtimeapi.VolumeAttachment){
+		"context":   func(g *runtimeapi.VolumeAttachment) { g.Status.Context = []byte("other") },
+		"no change": func(*runtimeapi.VolumeAttachment) {},
+	} {
+		cur := old.DeepCopy()
+		mutate(cur)
+		if err := validate(testPlugin(owner), attrs(hypervisor("a"), admission.Update, "status", cur, old)); err == nil {
+			t.Errorf("volume grant status, %s: admitted", name)
+		}
+	}
+	cur := old.DeepCopy()
+	cur.Status.Context = []byte("other")
+	if err := validate(testPlugin(owner), attrs(hypervisor("a"), admission.Update, "", cur, old)); err == nil {
+		t.Error("a volume grant's context changed through the main resource")
+	}
+}
+
+func TestNonHypervisorsAndDeletes(t *testing.T) {
+	owner := boundInstance("a")
+	p := testPlugin(owner)
+	old := netGrant(owner)
+	cur := old.DeepCopy()
+	cur.Status.Context = []byte("new")
+	if err := validate(p, attrs(broker, admission.Update, "status", cur, old)); err != nil {
+		t.Errorf("the broker: %v", err)
+	}
+	if err := validate(p, attrs(hypervisor("a"), admission.Delete, "", old, old)); err == nil {
+		t.Error("a host deleted a grant")
+	}
+	if err := validate(p, attrs(hypervisor("a"), admission.Create, "", old, nil)); err == nil {
+		t.Error("a host created a grant")
+	}
+}

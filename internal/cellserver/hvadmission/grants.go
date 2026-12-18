@@ -6,22 +6,96 @@ package hvadmission
 import (
 	"context"
 	"errors"
+	"fmt"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/admission"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/binding"
 )
 
-// The instance and grant rules follow (S7); until then a host writes none.
-
-func (p *Plugin) instance(string, admission.Attributes, *runtimeapi.MachineInstance) error {
-	return errors.New("not yet")
+// grantOwner returns grant's controller instance as stored, read afresh
+// (Options.Owner), if it is the instance named by the controller reference,
+// with that UID; nil otherwise. A read error fails closed.
+func (p *Plugin) grantOwner(ctx context.Context, grant metav1.Object) (*runtimeapi.MachineInstance, error) {
+	ref := metav1.GetControllerOfNoCopy(grant)
+	if ref == nil || ref.Kind != "MachineInstance" || ref.APIVersion != runtimev1alpha1.SchemeGroupVersion.String() {
+		return nil, nil
+	}
+	inst, err := p.o.Owner(ctx, grant.GetNamespace(), ref.Name)
+	if err != nil || inst == nil || inst.UID != ref.UID {
+		return nil, err
+	}
+	return inst, nil
 }
 
-func (p *Plugin) networkAttachment(context.Context, string, admission.Attributes, *runtimeapi.NetworkAttachment) error {
-	return errors.New("not yet")
+// grantBound reports whether grant's owner is bound to host in state Bound.
+func (p *Plugin) grantBound(ctx context.Context, host string, grant metav1.Object) (bool, error) {
+	inst, err := p.grantOwner(ctx, grant)
+	if err != nil || inst == nil {
+		return false, err
+	}
+	f := binding.OfInternal(inst, false)
+	return f.Host == host && f.State() == binding.Bound, nil
 }
 
-func (p *Plugin) volumeAttachment(context.Context, string, admission.Attributes, *runtimeapi.VolumeAttachment) error {
-	return errors.New("not yet")
+func (p *Plugin) networkAttachment(ctx context.Context, host string, a admission.Attributes, cur *runtimeapi.NetworkAttachment) error {
+	old, _ := a.GetOldObject().(*runtimeapi.NetworkAttachment)
+	if old == nil {
+		return errors.New("hosts create no grants")
+	}
+	switch a.GetSubresource() {
+	case "":
+		bound, err := p.grantBound(ctx, host, old)
+		if err != nil {
+			return fmt.Errorf("reading the grant's owner: %w", err)
+		}
+		return finalizersOnly(old, cur, bound, func() runtime.Object {
+			want := old.DeepCopy()
+			want.Finalizers = cur.Finalizers
+			return want
+		})
+	case "status":
+		owner, err := p.grantOwner(ctx, old)
+		switch {
+		case err != nil:
+			return fmt.Errorf("reading the grant's owner: %w", err)
+		case owner == nil || owner.Spec.HostRef == nil || owner.Spec.HostRef.Name != host:
+			return fmt.Errorf("host %s binds only grants whose owner is bound to it", host)
+		}
+		if !apiequality.Semantic.DeepEqual(old.Status.Binding, cur.Status.Binding) &&
+			(cur.Status.Binding == nil || cur.Status.Binding.Epoch != old.Spec.Epoch) {
+			return fmt.Errorf("a network binding carries the grant's epoch %d", old.Spec.Epoch)
+		}
+		want := old.DeepCopy()
+		want.Status.Binding = cur.Status.Binding
+		if !sameAfter(want, cur) {
+			return errors.New("a host writes only status.binding of a network grant")
+		}
+		return nil
+	}
+	return fmt.Errorf("hosts write no networkattachments/%s", a.GetSubresource())
+}
+
+func (p *Plugin) volumeAttachment(ctx context.Context, host string, a admission.Attributes, cur *runtimeapi.VolumeAttachment) error {
+	old, _ := a.GetOldObject().(*runtimeapi.VolumeAttachment)
+	if old == nil {
+		return errors.New("hosts create no grants")
+	}
+	if a.GetSubresource() != "" {
+		return errors.New("hosts never write a volume grant's status: it carries connection credentials")
+	}
+	bound, err := p.grantBound(ctx, host, old)
+	if err != nil {
+		return fmt.Errorf("reading the grant's owner: %w", err)
+	}
+	return finalizersOnly(old, cur, bound, func() runtime.Object {
+		want := old.DeepCopy()
+		want.Finalizers = cur.Finalizers
+		return want
+	})
 }
