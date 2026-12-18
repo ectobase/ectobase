@@ -5,6 +5,7 @@ package hostscheduler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -345,34 +346,35 @@ func controlledBy(obj metav1.Object, uid types.UID) bool {
 }
 
 // hostLabel is the binding controller's apply on grant g: the host label set
-// to host, or, for host "", none (the apply then removes the label this
-// manager owns). It is guarded by g's UID and, when rv is set, by its
-// resourceVersion.
-func hostLabel(g client.Object, host, rv string) runtime.ApplyConfiguration {
-	var labels map[string]string
-	if host != "" {
-		labels = map[string]string{runtimev1alpha1.LabelHost: host}
-	}
+// to host, guarded by g's UID.
+func hostLabel(g client.Object, host string) runtime.ApplyConfiguration {
+	labels := map[string]string{runtimev1alpha1.LabelHost: host}
 	switch g.(type) {
 	case *runtimev1alpha1.NetworkAttachment:
-		ac := runtimeac.NetworkAttachment(g.GetName(), g.GetNamespace()).WithUID(g.GetUID())
-		if labels != nil {
-			ac.WithLabels(labels)
-		}
-		if rv != "" {
-			ac.WithResourceVersion(rv)
-		}
-		return ac
+		return runtimeac.NetworkAttachment(g.GetName(), g.GetNamespace()).WithUID(g.GetUID()).WithLabels(labels)
 	default:
-		ac := runtimeac.VolumeAttachment(g.GetName(), g.GetNamespace()).WithUID(g.GetUID())
-		if labels != nil {
-			ac.WithLabels(labels)
-		}
-		if rv != "" {
-			ac.WithResourceVersion(rv)
-		}
-		return ac
+		return runtimeac.VolumeAttachment(g.GetName(), g.GetNamespace()).WithUID(g.GetUID()).WithLabels(labels)
 	}
+}
+
+// removal is a merge patch that removes the host label and, for an
+// instance, spec.hostRef, whoever owns them (cell-apiserver spec §4.2: a
+// removal by apply omission would leave a field another manager co-owns).
+// It carries the object's UID and resourceVersion rv, so it conflicts with
+// any change since rv, a replacement included.
+func removal(uid types.UID, rv string, instance bool) client.Patch {
+	body := map[string]any{"metadata": map[string]any{
+		"uid": uid, "resourceVersion": rv,
+		"labels": map[string]any{runtimev1alpha1.LabelHost: nil},
+	}}
+	if instance {
+		body["spec"] = map[string]any{"hostRef": nil}
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		panic(err) // a map of strings and nils
+	}
+	return client.RawPatch(types.MergePatchType, raw)
 }
 
 // labelGrants labels every grant copy inst controls with host, its Bound
@@ -387,7 +389,7 @@ func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.Mach
 		if g.GetLabels()[runtimev1alpha1.LabelHost] == host {
 			continue
 		}
-		if err := r.Apply(ctx, hostLabel(g, host, ""), client.FieldOwner(BindingFieldManager), client.ForceOwnership); ignoreGone(err) != nil {
+		if err := r.Apply(ctx, hostLabel(g, host), client.FieldOwner(BindingFieldManager), client.ForceOwnership); ignoreGone(err) != nil {
 			return fmt.Errorf("labelling grant copy %s with host %s: %w", g.GetName(), host, err)
 		}
 	}
@@ -400,14 +402,15 @@ func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.Mach
 // rejected by its host, not being deleted, and no computelet finalizer
 // remains on it or any of the copies: the release that drops the last one
 // enqueues the instance again (For, grantToInstance). Then it sends every
-// checked copy, labelled or not, an apply that removes its host label and
+// checked copy, labelled or not, a patch that removes its host label and
 // carries the copy's resourceVersion as read (on an unlabelled copy a
-// no-op that still checks it), and only then records the rejecting host and
-// unbinds, both guarded by the instance's resourceVersion (see unbind). A
-// hold committed after the read changes its object's resourceVersion, so
-// the write conflicts and nothing is rebound while the hold exists: the
-// takeback never relies on a read alone. A conflict ends the takeback
-// without an error: the change behind it enqueues the instance again.
+// no-op that still checks it; see removal), and only then records the
+// rejecting host and unbinds, both guarded by the instance's
+// resourceVersion (see unbind). A hold committed after the read changes its
+// object's resourceVersion, so the write conflicts and nothing is rebound
+// while the hold exists: the takeback never relies on a read alone. A
+// conflict ends the takeback without an error: the change behind it
+// enqueues the instance again.
 //
 // The label only keeps a copy in its host's selected lists and watches;
 // a host's access to a copy comes from the owner instance's hostRef and
@@ -428,7 +431,7 @@ func (r *Reconciler) takeBack(ctx context.Context, key types.NamespacedName) err
 		return nil
 	}
 	for _, g := range grants {
-		err := r.Apply(ctx, hostLabel(g, "", g.GetResourceVersion()), client.FieldOwner(BindingFieldManager), client.ForceOwnership)
+		err := r.Patch(ctx, g, removal(g.GetUID(), g.GetResourceVersion(), false), client.FieldOwner(BindingFieldManager))
 		switch {
 		case apierrors.IsNotFound(err):
 		case apierrors.IsConflict(err):
@@ -466,11 +469,11 @@ const RejectedFieldManager = "ectobase-hostscheduler-rejected"
 // inst's UID and the resourceVersion read, so a copy changed since stays as
 // it is), which then lists every host that rejected it, none of which binds
 // it again (see Eligible); the record is durable before the binding goes.
-// Then an apply of FieldManager that leaves out spec.hostRef and the host
-// label removes both, and any binding assumed for inst is forgotten. This is
-// the one exception to sticky bindings: the rejecting host never created the
-// machine, and its computelet released what it acquired before it let go of
-// the copy.
+// Then a patch removes spec.hostRef and the host label, whoever co-owns them
+// (see removal), guarded by the resourceVersion the record left, and any
+// binding assumed for inst is forgotten. This is the one exception to
+// sticky bindings: the rejecting host never created the machine, and its
+// computelet released what it acquired before it let go of the copy.
 func (r *Reconciler) unbind(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
 	host := inst.Spec.HostRef.Name
 	hosts := RejectedHosts(inst)
@@ -482,11 +485,10 @@ func (r *Reconciler) unbind(ctx context.Context, inst *runtimev1alpha1.MachineIn
 	if err := r.Apply(ctx, record, client.FieldOwner(RejectedFieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("recording that host %s rejected the instance: %w", host, err)
 	}
-	unbound := runtimeac.MachineInstance(inst.Name, inst.Namespace).WithUID(inst.UID)
-	if record.ResourceVersion != nil {
-		unbound.WithResourceVersion(*record.ResourceVersion)
+	if record.ResourceVersion == nil {
+		return fmt.Errorf("recording that host %s rejected the instance: no resourceVersion came back", host)
 	}
-	if err := r.Apply(ctx, unbound, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+	if err := r.Patch(ctx, inst.DeepCopy(), removal(inst.UID, *record.ResourceVersion, true), client.FieldOwner(FieldManager)); err != nil {
 		return fmt.Errorf("taking back the binding of an instance host %s rejected: %w", host, err)
 	}
 	r.mu.Lock()

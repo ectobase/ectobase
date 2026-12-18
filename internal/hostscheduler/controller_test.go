@@ -736,6 +736,32 @@ var _ = Describe("host scheduler", func() {
 		Eventually(labelOf).WithArguments(na.Name).Should(Equal(second))
 	})
 
+	It("takes back a binding whose fields another manager co-owns: the removals are explicit (§4.2 field ownership)", func() {
+		a := newHost("a", "2", "2Gi")
+		renew(a)
+		na := newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(a))
+		Eventually(labelOf).WithArguments(na.Name).Should(Equal(a))
+
+		By("another manager applying the very same hostRef and host labels, so it co-owns them")
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		Expect(pool.Apply(ctx, runtimeac.MachineInstance("web", ns.Name).WithUID(inst.UID).
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: a}).
+			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(a))),
+			client.FieldOwner("intruder"))).To(Succeed())
+		Expect(pool.Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: a}), client.FieldOwner("intruder"))).To(Succeed())
+
+		reject("web", a)
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			g.Expect(inst.Spec.HostRef).To(BeNil())
+			g.Expect(inst.Labels).NotTo(HaveKey(runtimev1alpha1.LabelHost))
+		}).Should(Succeed())
+		Expect(labelOf(na.Name)).To(BeEmpty())
+	})
+
 	It("does not rebind when a hold commits between its check and its write: the precondition fails (§4.4, §8.2)", func() {
 		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
 		renew(a)
