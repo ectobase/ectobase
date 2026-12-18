@@ -55,7 +55,7 @@ var _ = Describe("drain", func() {
 				HostRef: &runtimev1alpha1.LocalObjectReference{Name: host},
 			},
 		}
-		Expect(pool.Create(ctx, inst)).To(Succeed())
+		Expect(pool.Create(ctx, inst, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))).To(Succeed())
 		return inst
 	}
 	requested := func(g Gomega, name string) (*metav1.Condition, int64) {

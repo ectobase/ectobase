@@ -88,7 +88,7 @@ var _ = Describe("capacity reporter", func() {
 			inst.Labels[runtimev1alpha1.LabelHost] = host
 			inst.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: host}
 		}
-		Expect(pool.Create(ctx, inst)).To(Succeed())
+		Expect(pool.Create(ctx, inst, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))).To(Succeed())
 		return inst
 	}
 

@@ -89,7 +89,7 @@ var _ = Describe("hostwatch", func() {
 				HostRef:    &runtimev1alpha1.LocalObjectReference{Name: host},
 			},
 		}
-		Expect(pool.Create(ctx, inst)).To(Succeed())
+		Expect(pool.Create(ctx, inst, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))).To(Succeed())
 		hold(inst)
 		return inst
 	}
@@ -364,13 +364,20 @@ var _ = Describe("hostwatch", func() {
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 
-	It("keeps the foregroundDeletion of a copy deleted in the foreground when it releases a deleted Host's copies", func() {
+	// A cell runs no garbage collector and adds no foregroundDeletion of its
+	// own (a foreground deletion there is an ordinary one); one set by hand,
+	// as a collector would, is another writer's finalizer like any other.
+	It("keeps the foregroundDeletion finalizer of a deleted copy when it releases a deleted Host's copies", func() {
 		h := newHost("p")
 		renew(h, 0, 40)
 		inst := newCopy("web.e1", h)
-		Expect(pool.Delete(ctx, inst, client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
+		Expect(pool.Get(ctx, key(inst.Name), inst)).To(Succeed())
+		patch := client.MergeFrom(inst.DeepCopy())
+		inst.Finalizers = append(inst.Finalizers, metav1.FinalizerDeleteDependents)
+		Expect(pool.Patch(ctx, inst, patch)).To(Succeed())
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
 		DeferCleanup(func() {
-			// No garbage collector runs here to remove foregroundDeletion.
+			// Nothing removes foregroundDeletion here.
 			live := &runtimev1alpha1.MachineInstance{}
 			if err := pool.Get(ctx, key(inst.Name), live); err == nil {
 				patch := client.MergeFrom(live.DeepCopy())
@@ -383,7 +390,7 @@ var _ = Describe("hostwatch", func() {
 		By("deleting the Host")
 		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
 		Eventually(func(g Gomega) {
-			g.Expect(pool.Get(ctx, key(inst.Name), &runtimev1alpha1.MachineInstance{})).To(Succeed(), "the foreground deletion ended before the garbage collector ran")
+			g.Expect(pool.Get(ctx, key(inst.Name), &runtimev1alpha1.MachineInstance{})).To(Succeed(), "the deletion ended before foregroundDeletion was removed")
 			g.Expect(finalizersOf(g, inst)).To(ConsistOf(metav1.FinalizerDeleteDependents))
 		}).Should(Succeed())
 	})

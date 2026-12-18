@@ -10,6 +10,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -480,16 +481,14 @@ var _ = Describe("host scheduler", func() {
 		Expect(hostScheduledReason("web")).To(Equal(runtimev1alpha1.ReasonHostScheduled))
 	})
 
-	It("restores the host label of a bound instance", func() {
+	// A binding without its host label could once be restored by the
+	// scheduler; the cell now refuses to store one (the label always names
+	// spec.hostRef, cell-apiserver spec §4.4).
+	It("cannot be given a binding without its host label", func() {
 		inst := newInstance("web", "1", "1Gi")
 		inst.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: hostName("a")}
-		Expect(pool.Update(ctx, inst)).To(Succeed())
-
-		Eventually(func(g Gomega) {
-			got := &runtimev1alpha1.MachineInstance{}
-			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
-			g.Expect(got.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, hostName("a")))
-		}).Should(Succeed())
+		err := pool.Update(ctx, inst)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
 	})
 
 	It("wakes only the bindable unbound instances of a pool when room may have appeared", func() {
@@ -502,6 +501,7 @@ var _ = Describe("host scheduler", func() {
 		// Patches, not updates: the suite's scheduler writes these instances' status.
 		patch := client.MergeFrom(bound.DeepCopy())
 		bound.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: hostName("a")}
+		bound.Labels[runtimev1alpha1.LabelHost] = hostName("a")
 		Expect(pool.Patch(ctx, bound, patch)).To(Succeed())
 
 		terminating := newInstance("terminating", "1", "1Gi")

@@ -87,3 +87,10 @@ const DefaultProviderLeaseNamespace = "ectobase-system"
 // while it leads: "network-plugin.<plugin>". A Pending grant of a plugin
 // without a live one is NoProvider.
 func ProviderLeaseName(plugin string) string { return "network-plugin." + plugin }
+
+// FieldManagerHostScheduler is the server-side-apply field manager of a
+// cell's host scheduler. A cell admits an instance created bound (with
+// spec.hostRef or LabelHost) only under it: placement is the host
+// scheduler's. It names a writer, it does not authenticate one: the cell's
+// controllers share one identity.
+const FieldManagerHostScheduler = "ectobase-hostscheduler"

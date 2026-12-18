@@ -76,7 +76,7 @@ var _ = Describe("instance reconciler", func() {
 		for _, m := range mutate {
 			m(inst)
 		}
-		Expect(pool.Create(ctx, inst)).To(Succeed())
+		Expect(pool.Create(ctx, inst, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))).To(Succeed())
 		return inst
 	}
 
@@ -252,18 +252,21 @@ var _ = Describe("instance reconciler", func() {
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
 
-	It("never reads a grant copy labelled for another host, even one its instance names (§6)", func() {
+	// A copy labelled for another host while its owner is bound here is what
+	// the cell refuses to store (I1: the label names its owner's binding);
+	// an unlabelled one, as a takeback leaves it, is the state that remains.
+	It("never reads a grant copy not labelled for its host, even one its instance names (§6)", func() {
 		h := newFakeHost()
 		inst := newInstance("web", h.name)
 		newGrants(inst, fakes.VolumeContext)
-		By("relabelling the network grant copy for another host, as a stale binding would")
+		By("removing the network grant copy's host label")
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
-		// Two writes: the cell refuses a label moving between hosts in one.
 		delete(na.Labels, runtimev1alpha1.LabelHost)
 		Expect(pool.Update(ctx, na)).To(Succeed())
 		na.Labels[runtimev1alpha1.LabelHost] = "someone-else"
-		Expect(pool.Update(ctx, na)).To(Succeed())
+		err := pool.Update(ctx, na)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "labelling it for a host its owner is not bound to: %v", err)
 		By("starting the computelet only now, so it never saw the copy labelled for its host")
 		h.start()
 		expectReason("web", runtimev1alpha1.ReasonWaitingForGrants)
@@ -354,16 +357,22 @@ var _ = Describe("instance reconciler", func() {
 		Expect(na.Finalizers).NotTo(ContainElement(runtimev1alpha1.FinalizerComputelet))
 	})
 
-	It("drops only its own finalizer from an instance deleted in the foreground", func() {
+	// A cell runs no garbage collector and adds no foregroundDeletion of its
+	// own; one set by hand, as a collector would, must stay.
+	It("drops only its own finalizer from a deleted instance, foregroundDeletion included", func() {
 		h := newFakeHost()
 		h.start()
 		inst := newInstance("web", h.name)
 		newGrants(inst, fakes.VolumeContext)
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 
-		Expect(pool.Delete(ctx, inst, client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
+		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		patch := client.MergeFrom(inst.DeepCopy())
+		inst.Finalizers = append(inst.Finalizers, metav1.FinalizerDeleteDependents)
+		Expect(pool.Patch(ctx, inst, patch)).To(Succeed())
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
 		DeferCleanup(func() {
-			// No garbage collector runs here to remove foregroundDeletion.
+			// Nothing removes foregroundDeletion here.
 			got := &runtimev1alpha1.MachineInstance{}
 			if err := pool.Get(ctx, key("web"), got); err == nil {
 				patch := client.MergeFrom(got.DeepCopy())
@@ -373,7 +382,7 @@ var _ = Describe("instance reconciler", func() {
 		})
 		Eventually(func(g Gomega) {
 			got := &runtimev1alpha1.MachineInstance{}
-			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed(), "the foreground deletion ended before the garbage collector ran")
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed(), "the deletion ended before foregroundDeletion was removed")
 			g.Expect(got.Finalizers).To(ConsistOf(metav1.FinalizerDeleteDependents))
 		}).Should(Succeed())
 		Expect(h.machineCount()).To(BeZero())

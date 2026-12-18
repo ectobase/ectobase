@@ -74,7 +74,7 @@ func bindInstanceIn(ctx context.Context, admin client.Client, ns, name, host str
 		inst.Labels[runtimev1alpha1.LabelHost] = host
 	}
 	if inst.ResourceVersion == "" {
-		Expect(admin.Create(ctx, inst)).To(Succeed())
+		Expect(admin.Create(ctx, inst, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))).To(Succeed()) // placement is the host scheduler's
 	} else {
 		Expect(admin.Update(ctx, inst)).To(Succeed())
 	}
@@ -122,13 +122,17 @@ var _ = Describe("the resource boundary", func() {
 
 	It("shows a host only what it is bound to, by hostRef and owner UID (§8.2)", func(ctx SpecContext) {
 		mine := bindInstance(ctx, ns, "mine.e1", "a")
-		theirs := bindInstance(ctx, ns, "theirs.e1", "b")
+		// A stale label: theirs.e1.eth1 labelled a while its owner was bound
+		// to a, the owner then rebound to b (the cell labels a grant copy
+		// only for its owner's current binding).
+		theirs := bindInstance(ctx, ns, "theirs.e1", "a")
+		grantFor(ctx, theirs, "a", "eth1")
+		theirs = bindInstance(ctx, ns, "theirs.e1", "b")
 		target := bindInstance(ctx, ns, "target.e1", "")
 		target.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "a"}
 		Expect(admin.Update(ctx, target)).To(Succeed())
 		grantFor(ctx, mine, "a", "eth0")
 		grantFor(ctx, theirs, "b", "eth0")
-		grantFor(ctx, theirs, "a", "eth1") // labelled a, owner bound to b: a stale label
 
 		a := hostClient("a").RuntimeV1alpha1()
 		_, err := a.MachineInstances(ns).Get(ctx, "mine.e1", metav1.GetOptions{})

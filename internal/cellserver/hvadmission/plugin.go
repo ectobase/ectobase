@@ -68,7 +68,7 @@ func New(o Options) *Plugin {
 func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
 	host, ok := policy.Hypervisor(a.GetUserInfo())
 	if !ok {
-		if err := bindingTransitions(a); err != nil {
+		if err := p.bindingTransitions(ctx, a); err != nil {
 			return admission.NewForbidden(a, err)
 		}
 		return nil

@@ -4,10 +4,13 @@
 package hvadmission
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/utils/ptr"
@@ -16,10 +19,13 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
+// boundTo is instance ns/web (UID u1) bound to host with its host label;
+// unbound for "".
 func boundTo(host string) *runtimeapi.MachineInstance {
-	i := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web"}}
+	i := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web", UID: "u1"}}
 	if host != "" {
 		i.Spec.HostRef = &runtimeapi.LocalObjectReference{Name: host}
+		i.Labels = map[string]string{runtimev1alpha1.LabelHost: host}
 	}
 	return i
 }
@@ -36,9 +42,22 @@ func labelled(host string, owner types.UID) *runtimeapi.NetworkAttachment {
 	return g
 }
 
+func volLabelled(host string, owner types.UID) *runtimeapi.VolumeAttachment {
+	na := labelled(host, owner)
+	return &runtimeapi.VolumeAttachment{ObjectMeta: *na.ObjectMeta.DeepCopy()}
+}
+
+// create is a create of obj by the broker under field manager manager.
+func create(obj runtime.Object, manager string) admission.Attributes {
+	m := obj.(metav1.Object)
+	return admission.NewAttributesRecord(obj, nil, schema.GroupVersionKind{}, m.GetNamespace(), m.GetName(),
+		schema.GroupVersionResource{}, "", admission.Create, &metav1.CreateOptions{FieldManager: manager}, false, broker)
+}
+
 // TestBindingTransitions: every writer, the broker and admins included,
 // keeps the transitions the hypervisor watch boundary's revocations rest on.
 func TestBindingTransitions(t *testing.T) {
+	owner := boundTo("a") // UID u1, bound to a
 	for _, tt := range []struct {
 		name     string
 		old, cur runtime.Object
@@ -55,14 +74,107 @@ func TestBindingTransitions(t *testing.T) {
 		{"drop a labelled grant's owner", labelled("a", "u1"), labelled("a", ""), false},
 		{"re-own an unlabelled grant", labelled("", "u1"), labelled("", "u2"), true},
 		{"re-own while unlabelling", labelled("a", "u1"), labelled("", "u2"), false},
+		{"change a labelled grant's controller kind, keeping its UID", labelled("a", "u1"), func() *runtimeapi.NetworkAttachment {
+			g := labelled("a", "u1")
+			g.OwnerReferences[0].Kind = "Machine"
+			return g
+		}(), false},
+		{"change a labelled grant's controller name, keeping its UID", labelled("a", "u1"), func() *runtimeapi.NetworkAttachment {
+			g := labelled("a", "u1")
+			g.OwnerReferences[0].Name = "other"
+			return g
+		}(), false},
 	} {
-		err := validate(testPlugin(), attrs(broker, admission.Update, "", tt.cur, tt.old))
+		err := validate(testPlugin(owner), attrs(broker, admission.Update, "", tt.cur, tt.old))
 		if (err == nil) != tt.ok {
 			t.Errorf("%s by the broker: %v, want admitted=%v", tt.name, err, tt.ok)
 		}
 	}
-	// A create has no transition.
-	if err := validate(testPlugin(), attrs(broker, admission.Create, "", labelled("a", "u1"), nil)); err != nil {
-		t.Errorf("a create: %v", err)
+}
+
+// I1 for every writer: a grant copy's host label is set to h, on a create
+// or an update, only while its controller owner, read afresh by UID, is
+// bound to h in state Bound. A stale leader's label apply onto an owner
+// unbound or rebound meanwhile is refused.
+func TestGrantLabelOnlyForTheOwnersBinding(t *testing.T) {
+	rejected := boundTo("a")
+	rejected.Status.Host = "a"
+	rejected.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit}}
+	now := metav1.Now()
+	beingDeleted := boundTo("a")
+	beingDeleted.DeletionTimestamp = &now
+	failing := New(Options{Owner: func(context.Context, string, string) (*runtimeapi.MachineInstance, error) {
+		return nil, errors.New("etcd unavailable")
+	}})
+	for _, tt := range []struct {
+		name string
+		p    *Plugin
+		ok   bool
+	}{
+		{"owner bound to a", testPlugin(boundTo("a")), true},
+		{"owner unbound (a stale leader after the unbind)", testPlugin(boundTo("")), false},
+		{"owner bound to b (a stale leader after a rebind)", testPlugin(boundTo("b")), false},
+		{"owner rejected by a", testPlugin(rejected), false},
+		{"owner being deleted", testPlugin(beingDeleted), false},
+		{"no owner", testPlugin(), false},
+		{"owner read fails", failing, false},
+		{"another incarnation of the owner (a foreign controller UID)", testPlugin(func() *runtimeapi.MachineInstance {
+			i := boundTo("a")
+			i.UID = "u2"
+			return i
+		}()), false},
+	} {
+		for kind, a := range map[string]admission.Attributes{
+			"create":             create(labelled("a", "u1"), "ectobase-host-binding"),
+			"update":             attrs(broker, admission.Update, "", labelled("a", "u1"), labelled("", "u1")),
+			"volume update":      attrs(broker, admission.Update, "", volLabelled("a", "u1"), volLabelled("", "u1")),
+			"create by an admin": create(volLabelled("a", "u1"), "kubectl"),
+		} {
+			if err := validate(tt.p, a); (err == nil) != tt.ok {
+				t.Errorf("%s, %s: %v, want admitted=%v", tt.name, kind, err, tt.ok)
+			}
+		}
+	}
+	// A label kept as it is needs no owner read: the broker's re-sync of a
+	// labelled copy goes on while its owner is being taken back.
+	if err := validate(failing, attrs(broker, admission.Update, "", labelled("a", "u1"), labelled("a", "u1"))); err != nil {
+		t.Errorf("an update keeping the label: %v", err)
+	}
+	// An unlabelled create needs none either.
+	if err := validate(failing, create(labelled("", "u1"), "ectobase-broker")); err != nil {
+		t.Errorf("an unlabelled create: %v", err)
+	}
+}
+
+// An instance is created bound only by the host scheduler, and its host
+// label always names its spec.hostRef.
+func TestInstanceBinding(t *testing.T) {
+	labelOnly := boundTo("")
+	labelOnly.Labels = map[string]string{runtimev1alpha1.LabelHost: "a"}
+	hostRefOnly := boundTo("a")
+	hostRefOnly.Labels = nil
+	mismatched := boundTo("a")
+	mismatched.Labels[runtimev1alpha1.LabelHost] = "b"
+	for _, tt := range []struct {
+		name string
+		a    admission.Attributes
+		ok   bool
+	}{
+		{"an unbound create by the broker", create(boundTo(""), "ectobase-broker"), true},
+		{"a bound create by the broker", create(boundTo("a"), "ectobase-broker"), false},
+		{"a create carrying only the label", create(labelOnly, "ectobase-broker"), false},
+		{"a create carrying only hostRef", create(hostRefOnly, "ectobase-broker"), false},
+		{"a bound create by the host scheduler", create(boundTo("a"), runtimev1alpha1.FieldManagerHostScheduler), true},
+		{"a mismatched create by the host scheduler", create(mismatched, runtimev1alpha1.FieldManagerHostScheduler), false},
+		{"a bind without the label", attrs(broker, admission.Update, "", hostRefOnly, boundTo("")), false},
+		{"a label without the bind", attrs(broker, admission.Update, "", labelOnly, boundTo("")), false},
+		{"a label naming another host", attrs(broker, admission.Update, "", mismatched, boundTo("a")), false},
+		{"dropping the label alone", attrs(broker, admission.Update, "", hostRefOnly, boundTo("a")), false},
+		{"a write to an instance left mismatched, keeping both", attrs(broker, admission.Update, "status", mismatched, mismatched), true},
+		{"repairing a mismatched instance", attrs(broker, admission.Update, "", boundTo("a"), mismatched), true},
+	} {
+		if err := validate(testPlugin(), tt.a); (err == nil) != tt.ok {
+			t.Errorf("%s: %v, want admitted=%v", tt.name, err, tt.ok)
+		}
 	}
 }

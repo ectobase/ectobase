@@ -76,6 +76,19 @@ var _ = Describe("broker", func() {
 		return pool.Get(ctx, key(name), &runtimev1alpha1.MachineInstance{}) == nil
 	}
 
+	// bindCopy binds the instance copy name to host, as the host scheduler
+	// does: the cell labels a grant copy for a host only while its owner is
+	// bound there.
+	bindCopy := func(name, host string) {
+		GinkgoHelper()
+		replica := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key(name), replica)).To(Succeed())
+		Expect(pool.Apply(ctx, runtimeac.MachineInstance(name, ns.Name).WithUID(replica.UID).
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
+			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(host))),
+			client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)).To(Succeed())
+	}
+
 	// replicaUID returns the UID of the instance's copy, or "" if there is none.
 	replicaUID := func(name string) types.UID {
 		replica := &runtimev1alpha1.MachineInstance{}
@@ -147,7 +160,8 @@ var _ = Describe("broker", func() {
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
 
-		By("the binding controller labelling the copy with its host")
+		By("the host scheduler binding the instance copy, and the binding controller labelling the grant copy with its host")
+		bindCopy("web.e1", "h1")
 		label := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).
 			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h1"})
 		Expect(pool.Apply(ctx, label, client.FieldOwner("ectobase-host-binding"), client.ForceOwnership)).To(Succeed())
@@ -437,6 +451,8 @@ var _ = Describe("broker", func() {
 		Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
+		bindCopy("web.e1", "h1")
+		Expect(pool.Get(ctx, key("web.e1"), replica)).To(Succeed())
 		label := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).
 			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h1"})
 		Expect(pool.Apply(ctx, label, client.FieldOwner("ectobase-host-binding"), client.ForceOwnership)).To(Succeed())

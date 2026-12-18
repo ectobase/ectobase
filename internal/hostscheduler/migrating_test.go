@@ -78,7 +78,7 @@ var _ = Describe("host scheduler and migration", func() {
 		if mutate != nil {
 			mutate(inst)
 		}
-		Expect(pool.Create(ctx, inst)).To(Succeed())
+		Expect(pool.Create(ctx, inst, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))).To(Succeed())
 		return inst
 	}
 	hostOf := func(name string) string {

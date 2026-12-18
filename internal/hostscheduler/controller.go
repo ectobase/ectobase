@@ -38,7 +38,7 @@ import (
 )
 
 // FieldManager is the server-side-apply field manager of the host scheduler.
-const FieldManager = "ectobase-hostscheduler"
+const FieldManager = runtimev1alpha1.FieldManagerHostScheduler
 
 // BindingFieldManager is the field manager of the binding controller
 // (cell-apiserver spec §4.4): it owns the host label of an instance's grant
@@ -299,8 +299,10 @@ func (r *Reconciler) assume(uid types.UID, host string, resources corev1.Resourc
 // guarded by inst's UID and the resourceVersion read, so a binding never
 // replaces another one a stale read did not show: spec.hostRef changes only
 // from unset to a host (bind) and from a host to unset (unbind), never from
-// one host to another (the binding invariant, plan B, Deviations, Phase 4). The broker's spec apply never includes hostRef, so
-// the two field managers never conflict.
+// one host to another (the binding invariant, plan B, Deviations, Phase 4).
+// The broker's spec apply never includes hostRef (InstanceReplica clears
+// it: central refuses one, and placement is this scheduler's alone), so the
+// two field managers never conflict over it.
 func (r *Reconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string) error {
 	binding := runtimeac.MachineInstance(inst.Name, inst.Namespace).
 		WithUID(inst.UID).
