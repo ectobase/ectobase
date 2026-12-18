@@ -20,12 +20,19 @@ import (
 // hostResources are the resources a Host may offer.
 var hostResources = []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory}
 
-// ValidateName implements apiserver-kit's NameValidator. A Host's name is
-// stored as the value of the runtime.ectobase.dev/host label on the
-// instances bound to it, so it must be a DNS-1123 label (at most 63
-// characters).
+// ValidateHostName is the one validation of a host's name (cell-apiserver
+// spec §4.1): a DNS-1123 label of at most 63 characters, since the name
+// becomes the value of the runtime.ectobase.dev/host label. Host creation,
+// the cell's authentication of a hypervisor certificate and the issuance of
+// one (internal/cellpki) all use it.
+func ValidateHostName(name string) []string { return validation.IsDNS1123Label(name) }
+
+// ValidateName implements apiserver-kit's NameValidator (see ValidateHostName).
 func (o *Host) ValidateName(name string, prefix bool) []string {
-	return apimachineryvalidation.NameIsDNSLabel(name, prefix)
+	if prefix {
+		return apimachineryvalidation.NameIsDNSLabel(name, true) // generateName
+	}
+	return ValidateHostName(name)
 }
 
 // Validate implements apiserver-kit's Validater (create).

@@ -589,3 +589,17 @@ func TestValidateNetworkAttachmentPins(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateHostNameIsTheOne(t *testing.T) {
+	for name, ok := range map[string]bool{
+		"host-1": true, "a": true, strings.Repeat("a", 63): true,
+		"": false, "Host": false, "a.b": false, "-a": false, "a-": false, strings.Repeat("a", 64): false, "a_b": false,
+	} {
+		if got := len(ValidateHostName(name)) == 0; got != ok {
+			t.Errorf("ValidateHostName(%q) ok=%v, want %v", name, got, ok)
+		}
+		if got := len((&Host{}).ValidateName(name, false)) == 0; got != ok {
+			t.Errorf("Host.ValidateName(%q) ok=%v, want %v (one validation)", name, got, ok)
+		}
+	}
+}
