@@ -13,7 +13,7 @@ A dirty tree's tag stays the same however the tree changes (`<rev>-dirty`
 until the next commit), so a rebuilt image does not reach running pods by
 itself: with `imagePullPolicy: IfNotPresent` a node keeps the image it has.
 Load the new image (`kind load docker-image`, or push it) and restart the
-pods (`kubectl -n ectobase-system rollout restart deployment,statefulset,daemonset`).
+pods (`kubectl -n ectobase-system rollout restart deployment,statefulset`).
 Commit before building images meant to last.
 
 ## Profiles
@@ -22,13 +22,18 @@ One chart serves both kinds of cluster; install it into `ectobase-system`,
 the namespace of the hosts' and pools' Leases.
 
 - **Central** (the defaults): etcd, the aggregated apiserver serving
-  `compute`, `storage` and `runtime` (`apiserver.mode: central`), the
-  controller manager.
-- **Pool cluster** (`ci/pool-values.yaml`, which also supplies certificate
-  Secrets for the golden file: leave those out to have them generated):
-  `apiserver.mode: pool`, `controllerManager.enabled: false`,
-  `computelet.enabled: true` with the pool's `--pool`, `--cpu`, `--memory` and
-  the providers' endpoints, and the pool's broker.
+  `compute`, `storage`, `networking` and `runtime` (`apiserver.mode:
+  central`), the controller manager.
+- **A cell** (`ci/pool-values.yaml`, which also supplies etcd's certificate
+  Secrets for the golden file: leave those out to have them generated): a
+  pool's execution API, `apiserver.mode: cell`, `controllerManager.enabled:
+  false`, `computelet.enabled: true` with `--cpu`, `--memory` and the
+  providers' endpoints, the hosts in `cell.hosts`, and the pool's broker.
+  See [A cell](#a-cell).
+
+`apiserver.mode: pool` (an aggregated pool cluster) is gone and fails the
+render: a pool cluster runs a cell. Recreate labs that ran it; nothing
+migrates.
 
 ```
 helm install ectobase deploy/helm/ectobase -n ectobase-system --create-namespace \
@@ -75,7 +80,8 @@ the apiserver uses no TLS for etcd).
 
 ## The apiserver's serving certificate
 
-The APIServices need the CA of the apiserver's certificate. One of:
+Central's APIServices need the CA of the apiserver's certificate (a
+cell's is installer-issued, see [A cell](#a-cell)). One of:
 - by default the chart generates a CA and a certificate once, keeps them in
   the Secret `<release>-apiserver-tls`, and reuses them on upgrades;
 - `apiserver.tls.existingSecret` (a `kubernetes.io/tls` Secret) with
@@ -105,11 +111,98 @@ etcd's two Secrets share their CA: delete both or neither (with only one
 deleted the upgrade keeps neither, since it cannot sign a new certificate
 with the kept CA, and generates both).
 
+## A cell
+
+A cell is a pool's execution API: the cell-apiserver (`apiserver.mode:
+cell`) serves the runtime group (without central's Fences) and Leases,
+standalone on its own TLS endpoint, on its own etcd. Nothing of it is
+aggregated into the pool cluster's kube-apiserver, which only runs the
+pods: no cell component reads or writes it, and the chart grants the
+cell's ServiceAccounts nothing there (their tokens are not mounted).
+
+```yaml
+apiserver:
+  mode: cell
+controllerManager:
+  enabled: false
+cell:
+  server: https://<node IP>:30443   # what every cell client dials
+  pool: pool-a                      # --pool: a Host's pool label must name it
+  hostLabelKeys: [zone]             # labels a host may set besides pool and migration labels
+  hostLeaseDuration: {min: 20s, max: 60s}   # must contain computelet.flags.lease-duration
+  service: {type: NodePort, nodePort: 30443}
+  tlsSecret: ectobase-cell-tls      # tls.crt, tls.key: serving; ca.crt: the cell CA
+  brokerSecret: ectobase-cell-broker
+  hosts:
+    - name: host-1                  # the Host's name: a DNS-1123 label
+      node: worker-1                # the node its computelet runs on
+      storageAddresses: [10.0.0.11] # the host's storage-network addresses
+computelet:
+  enabled: true
+  flags: {cpu: "32", memory: 128Gi, ...}
+brokers:
+  - name: pool-a
+    pools: [pool-a]
+    centralKubeconfigSecret: central-kubeconfig
+```
+
+The cell-apiserver is reached through its Service, a NodePort (30443 by
+default) so that clients outside the pod network (the computelets run on
+the host network) reach it at `cell.server`. Its readiness (`/readyz`) and
+liveness (`/livez`) probes are anonymous; every other request needs a
+client certificate of the cell's CA.
+
+**Certificates are installer-issued** (cell-apiserver spec §5): the chart
+issues none, and `certManager.enabled` and `apiserver.tls.existingSecret`
+fail the render in a cell. One CA per cell; a certificate of another cell's
+CA never authenticates, even for a host of the same name. Each Secret holds
+`tls.crt`, `tls.key` and the cell CA as `ca.crt`:
+
+| Secret | Certificate | CN | O |
+|---|---|---|---|
+| `cell.tlsSecret` (`ectobase-cell-tls`) | serving: a SAN for `cell.server`'s host | any | — |
+| `cell.brokerSecret` (`ectobase-cell-broker`) | the broker | `ectobase:broker` | `ectobase:cell-controllers` |
+| `ectobase-hypervisor-<host>`, per `cell.hosts` entry | the host's computelet; one IP SAN per storage address | `system:hypervisor:<host>` | exactly `ectobase:hypervisors` |
+| (kept by the operator) | a cell admin | any | `ectobase:cell-admins` |
+
+A host's certificate names its storage addresses as IP SANs, and the cell
+admits on its Host only addresses its certificate names (spec §4.2: a lost
+host is fenced at them, so a host must not report another's). The chart
+runs each computelet with exactly its entry's `storageAddresses` as
+`--storage-address`; issue its certificate for the same. `hack/cellpki`
+issues a cell's certificates for the kind smoke test (`go run
+./hack/cellpki --out DIR --server URL --san IP --host NAME=IP,...`);
+production installers issue their own with the same rules
+(`internal/cellpki`).
+
+The certificates are read at start: rotating one means replacing its
+Secret and restarting the pods that use it. The cell CA bundle
+(`--client-ca-file`) is reloaded without a restart.
+
+**The computelets.** One Deployment per `cell.hosts` entry,
+`<release>-computelet-<host>`: one replica, `strategy: Recreate`, pinned to
+the entry's `node` (and `computelet.nodeSelector`), mounting only its own
+host's Secret. A replacement pod started while its predecessor still
+terminates (a pod deleted directly) waits for the host lock, an `flock` on
+`--host-lock-file` (`/run/ectobase/computelet.lock`, on the host path the
+providers' sockets share), before it reconciles anything.
+
+**The broker** reaches the cell with `cell.brokerSecret` through the
+ConfigMap `<release>-cell-kubeconfig` and central through
+`centralKubeconfigSecret` (required in a cell). It elects its leader on a
+Lease in the cell's `ectobase-election`, creates no Namespaces (a cell has
+none) and emits no Events.
+
 ## Brokers
 
-A broker serves pools of one pool cluster and talks to central. Run it in
-either cluster: each `brokers[]` entry reaches the cluster it runs in
-in-cluster and the other through a kubeconfig Secret (key `kubeconfig`).
+A broker serves the pool of one cell and talks to central. Run it in the
+cell's pool cluster (the usual case: it reaches the cell with
+`cell.brokerSecret` and central through `centralKubeconfigSecret`) or in
+central, outside its cell (it reaches central in-cluster and the cell
+through `cellKubeconfigSecret`, a complete kubeconfig of the cell with the
+broker's certificate). Both Secrets hold the kubeconfig under the key
+`kubeconfig`; `poolKubeconfigSecret` was renamed `cellKubeconfigSecret`
+and fails the render.
 Broker names are unique across `brokers[]` and `brokerAccess` (both name
 the ServiceAccount `<release>-broker-<name>`; the render fails otherwise):
 
@@ -117,17 +210,16 @@ the ServiceAccount `<release>-broker-<name>`; the render fails otherwise):
 brokers:
   - name: pool-a
     pools: [pool-a]
-    centralKubeconfigSecret: central-kubeconfig  # broker in the pool cluster
-    # poolKubeconfigSecret: pool-a-kubeconfig    # broker in central instead
+    centralKubeconfigSecret: central-kubeconfig  # broker in its cell's pool cluster
+    # cellKubeconfigSecret: pool-a-cell          # broker in central instead
 ```
 
-The other cluster's release gives the broker its identity there:
-`brokerAccess: [pool-a]` creates the ServiceAccount
+Central's release gives a broker in a pool cluster its identity there:
+`brokerAccess: [pool-a]` (central only) creates the ServiceAccount
 `<release>-broker-pool-a` and its permissions, but no token: request one
 with the TokenRequest API (`kubectl create token`), which expires, and put
 it into the kubeconfig Secret next to a kubeconfig that reads it from a
-file. The Secret is mounted at `/etc/ectobase/central` (or
-`/etc/ectobase/pool` for `poolKubeconfigSecret`), and client-go re-reads a
+file. The Secret is mounted at `/etc/ectobase/central`, and client-go re-reads a
 `tokenFile` every minute, so replacing the token in the Secret renews it
 without a restart:
 
@@ -189,11 +281,12 @@ anyone who can read it has the broker's permissions until it is deleted.
 
 ## The computelet
 
-A DaemonSet on the hosts (`computelet.nodeSelector`), root, host network,
-sharing `/run/ectobase` with the providers' per-host agents. `--host-name`
-defaults to the node's name and `--storage-address` to the node's IP
-(`$(HOST_IP)`); set `computelet.flags.storage-address` to the host's
-storage-network addresses in production (a lost host is fenced at them).
+A Deployment per host of the cell ([A cell](#a-cell)), root, host network,
+sharing `/run/ectobase` with the providers' per-host agents. Its
+`--host-name` and `--storage-address` come from its `cell.hosts` entry (a
+lost host is fenced at its storage addresses), `--pool` from `cell.pool`,
+and `--cell-kubeconfig` names the mounted cell kubeconfig: the computelet
+reaches only the cell, never the pool cluster's kube-apiserver.
 `computelet.priorityClassName` (empty by default) can keep the host's agent
 from being evicted before the workloads it runs, e.g.
 `system-node-critical`.
@@ -251,26 +344,30 @@ Known limitations:
 
 ## RBAC
 
-The controller manager, brokers and computelet get the three ectobase API
+In central, the controller manager and brokers get the four ectobase API
 groups (all verbs), Leases, events (create, patch) and namespaces (get,
-list, watch); only the broker also creates namespaces (in the pool
-cluster, for the instances it copies there). None reads Secrets: the
-brokers' kubeconfigs and the certificates are mounted, not read through
-the API. Narrower rules per component on the ectobase groups are a
+list, watch); none creates namespaces. In a cell the chart grants nothing:
+the cell-apiserver authorizes its clients by their certificates (the
+broker as a cell controller, each computelet as its host, restricted to
+what its bindings give it), and the cell components' ServiceAccounts mount
+no token. No component reads Secrets: the kubeconfigs and certificates are
+mounted, not read through the API. Narrower rules per component on the ectobase groups are a
 follow-up.
 
 ## Tests
 
 - `make test-chart`: `helm lint`, renders of the defaults and each
-  `ci/*-values.yaml` (central, cert-manager, pool) validated by
-  kubeconform, and the golden files of the central and pool profiles
+  `ci/*-values.yaml` (central, cert-manager, a cell) validated by
+  kubeconform, and the golden files of the central and cell profiles
   (`make chart-golden` rewrites them); also the offline flake check
   `checks.chart`.
 - `make test` includes the chart's Go tests (`internal/charttest`,
   `cmd/*/chart_test.go`): they render the chart with `helm template`.
-- `make kind-smoke`: central and a pool cluster in kind (etcd's TLS and
-  NetworkPolicy, the broker through a requested token, the computelet
-  scheduled, certificates kept by `helm upgrade`).
+- `make kind-smoke`: central and a cell in kind (etcd's TLS and
+  NetworkPolicy, the cell's certificates from `hack/cellpki`, its
+  anonymous health paths, the broker through a requested token and its
+  election in the cell, the computelet scheduled, certificates kept by
+  `helm upgrade`).
 - `make test-nix-eri`: the Nix build compiles the working tree's `eri/`
   (the vendor directory holds no copy of it, so editing `eri/` does not
   change `nix/vendor-hash`; after core starts or stops importing an `eri`
