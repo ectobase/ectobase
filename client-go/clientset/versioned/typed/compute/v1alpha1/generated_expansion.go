@@ -5,6 +5,8 @@
 
 package v1alpha1
 
+type ComputeCellExpansion interface{}
+
 type MachineExpansion interface{}
 
 type MachineClassExpansion interface{}

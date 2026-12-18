@@ -23,6 +23,96 @@ func init() {
 // RegisterConversions adds conversion functions to the given scheme.
 // Public to allow building arbitrary schemes.
 func RegisterConversions(s *runtime.Scheme) error {
+	if err := s.AddGeneratedConversionFunc((*CellFailureDomain)(nil), (*compute.CellFailureDomain)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_CellFailureDomain_To_compute_CellFailureDomain(a.(*CellFailureDomain), b.(*compute.CellFailureDomain), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.CellFailureDomain)(nil), (*CellFailureDomain)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_CellFailureDomain_To_v1alpha1_CellFailureDomain(a.(*compute.CellFailureDomain), b.(*CellFailureDomain), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*CellHealth)(nil), (*compute.CellHealth)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_CellHealth_To_compute_CellHealth(a.(*CellHealth), b.(*compute.CellHealth), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.CellHealth)(nil), (*CellHealth)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_CellHealth_To_v1alpha1_CellHealth(a.(*compute.CellHealth), b.(*CellHealth), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*CellHostCounts)(nil), (*compute.CellHostCounts)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_CellHostCounts_To_compute_CellHostCounts(a.(*CellHostCounts), b.(*compute.CellHostCounts), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.CellHostCounts)(nil), (*CellHostCounts)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_CellHostCounts_To_v1alpha1_CellHostCounts(a.(*compute.CellHostCounts), b.(*CellHostCounts), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*CellReference)(nil), (*compute.CellReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_CellReference_To_compute_CellReference(a.(*CellReference), b.(*compute.CellReference), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.CellReference)(nil), (*CellReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_CellReference_To_v1alpha1_CellReference(a.(*compute.CellReference), b.(*CellReference), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*CellRegistration)(nil), (*compute.CellRegistration)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_CellRegistration_To_compute_CellRegistration(a.(*CellRegistration), b.(*compute.CellRegistration), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.CellRegistration)(nil), (*CellRegistration)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_CellRegistration_To_v1alpha1_CellRegistration(a.(*compute.CellRegistration), b.(*CellRegistration), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ComputeCell)(nil), (*compute.ComputeCell)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_ComputeCell_To_compute_ComputeCell(a.(*ComputeCell), b.(*compute.ComputeCell), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.ComputeCell)(nil), (*ComputeCell)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_ComputeCell_To_v1alpha1_ComputeCell(a.(*compute.ComputeCell), b.(*ComputeCell), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ComputeCellList)(nil), (*compute.ComputeCellList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_ComputeCellList_To_compute_ComputeCellList(a.(*ComputeCellList), b.(*compute.ComputeCellList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.ComputeCellList)(nil), (*ComputeCellList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_ComputeCellList_To_v1alpha1_ComputeCellList(a.(*compute.ComputeCellList), b.(*ComputeCellList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ComputeCellSpec)(nil), (*compute.ComputeCellSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_ComputeCellSpec_To_compute_ComputeCellSpec(a.(*ComputeCellSpec), b.(*compute.ComputeCellSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.ComputeCellSpec)(nil), (*ComputeCellSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_ComputeCellSpec_To_v1alpha1_ComputeCellSpec(a.(*compute.ComputeCellSpec), b.(*ComputeCellSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ComputeCellStatus)(nil), (*compute.ComputeCellStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_ComputeCellStatus_To_compute_ComputeCellStatus(a.(*ComputeCellStatus), b.(*compute.ComputeCellStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.ComputeCellStatus)(nil), (*ComputeCellStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_ComputeCellStatus_To_v1alpha1_ComputeCellStatus(a.(*compute.ComputeCellStatus), b.(*ComputeCellStatus), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*EmptyDiskSource)(nil), (*compute.EmptyDiskSource)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_EmptyDiskSource_To_compute_EmptyDiskSource(a.(*EmptyDiskSource), b.(*compute.EmptyDiskSource), scope)
 	}); err != nil {
@@ -264,6 +354,200 @@ func RegisterConversions(s *runtime.Scheme) error {
 		return err
 	}
 	return nil
+}
+
+func autoConvert_v1alpha1_CellFailureDomain_To_compute_CellFailureDomain(in *CellFailureDomain, out *compute.CellFailureDomain, s conversion.Scope) error {
+	*out = *(*compute.CellFailureDomain)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_CellFailureDomain_To_compute_CellFailureDomain is an autogenerated conversion function.
+func Convert_v1alpha1_CellFailureDomain_To_compute_CellFailureDomain(in *CellFailureDomain, out *compute.CellFailureDomain, s conversion.Scope) error {
+	return autoConvert_v1alpha1_CellFailureDomain_To_compute_CellFailureDomain(in, out, s)
+}
+
+func autoConvert_compute_CellFailureDomain_To_v1alpha1_CellFailureDomain(in *compute.CellFailureDomain, out *CellFailureDomain, s conversion.Scope) error {
+	*out = *(*CellFailureDomain)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_CellFailureDomain_To_v1alpha1_CellFailureDomain is an autogenerated conversion function.
+func Convert_compute_CellFailureDomain_To_v1alpha1_CellFailureDomain(in *compute.CellFailureDomain, out *CellFailureDomain, s conversion.Scope) error {
+	return autoConvert_compute_CellFailureDomain_To_v1alpha1_CellFailureDomain(in, out, s)
+}
+
+func autoConvert_v1alpha1_CellHealth_To_compute_CellHealth(in *CellHealth, out *compute.CellHealth, s conversion.Scope) error {
+	*out = *(*compute.CellHealth)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_CellHealth_To_compute_CellHealth is an autogenerated conversion function.
+func Convert_v1alpha1_CellHealth_To_compute_CellHealth(in *CellHealth, out *compute.CellHealth, s conversion.Scope) error {
+	return autoConvert_v1alpha1_CellHealth_To_compute_CellHealth(in, out, s)
+}
+
+func autoConvert_compute_CellHealth_To_v1alpha1_CellHealth(in *compute.CellHealth, out *CellHealth, s conversion.Scope) error {
+	*out = *(*CellHealth)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_CellHealth_To_v1alpha1_CellHealth is an autogenerated conversion function.
+func Convert_compute_CellHealth_To_v1alpha1_CellHealth(in *compute.CellHealth, out *CellHealth, s conversion.Scope) error {
+	return autoConvert_compute_CellHealth_To_v1alpha1_CellHealth(in, out, s)
+}
+
+func autoConvert_v1alpha1_CellHostCounts_To_compute_CellHostCounts(in *CellHostCounts, out *compute.CellHostCounts, s conversion.Scope) error {
+	*out = *(*compute.CellHostCounts)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_CellHostCounts_To_compute_CellHostCounts is an autogenerated conversion function.
+func Convert_v1alpha1_CellHostCounts_To_compute_CellHostCounts(in *CellHostCounts, out *compute.CellHostCounts, s conversion.Scope) error {
+	return autoConvert_v1alpha1_CellHostCounts_To_compute_CellHostCounts(in, out, s)
+}
+
+func autoConvert_compute_CellHostCounts_To_v1alpha1_CellHostCounts(in *compute.CellHostCounts, out *CellHostCounts, s conversion.Scope) error {
+	*out = *(*CellHostCounts)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_CellHostCounts_To_v1alpha1_CellHostCounts is an autogenerated conversion function.
+func Convert_compute_CellHostCounts_To_v1alpha1_CellHostCounts(in *compute.CellHostCounts, out *CellHostCounts, s conversion.Scope) error {
+	return autoConvert_compute_CellHostCounts_To_v1alpha1_CellHostCounts(in, out, s)
+}
+
+func autoConvert_v1alpha1_CellReference_To_compute_CellReference(in *CellReference, out *compute.CellReference, s conversion.Scope) error {
+	*out = *(*compute.CellReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_CellReference_To_compute_CellReference is an autogenerated conversion function.
+func Convert_v1alpha1_CellReference_To_compute_CellReference(in *CellReference, out *compute.CellReference, s conversion.Scope) error {
+	return autoConvert_v1alpha1_CellReference_To_compute_CellReference(in, out, s)
+}
+
+func autoConvert_compute_CellReference_To_v1alpha1_CellReference(in *compute.CellReference, out *CellReference, s conversion.Scope) error {
+	*out = *(*CellReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_CellReference_To_v1alpha1_CellReference is an autogenerated conversion function.
+func Convert_compute_CellReference_To_v1alpha1_CellReference(in *compute.CellReference, out *CellReference, s conversion.Scope) error {
+	return autoConvert_compute_CellReference_To_v1alpha1_CellReference(in, out, s)
+}
+
+func autoConvert_v1alpha1_CellRegistration_To_compute_CellRegistration(in *CellRegistration, out *compute.CellRegistration, s conversion.Scope) error {
+	*out = *(*compute.CellRegistration)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_CellRegistration_To_compute_CellRegistration is an autogenerated conversion function.
+func Convert_v1alpha1_CellRegistration_To_compute_CellRegistration(in *CellRegistration, out *compute.CellRegistration, s conversion.Scope) error {
+	return autoConvert_v1alpha1_CellRegistration_To_compute_CellRegistration(in, out, s)
+}
+
+func autoConvert_compute_CellRegistration_To_v1alpha1_CellRegistration(in *compute.CellRegistration, out *CellRegistration, s conversion.Scope) error {
+	*out = *(*CellRegistration)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_CellRegistration_To_v1alpha1_CellRegistration is an autogenerated conversion function.
+func Convert_compute_CellRegistration_To_v1alpha1_CellRegistration(in *compute.CellRegistration, out *CellRegistration, s conversion.Scope) error {
+	return autoConvert_compute_CellRegistration_To_v1alpha1_CellRegistration(in, out, s)
+}
+
+func autoConvert_v1alpha1_ComputeCell_To_compute_ComputeCell(in *ComputeCell, out *compute.ComputeCell, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_v1alpha1_ComputeCellSpec_To_compute_ComputeCellSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	if err := Convert_v1alpha1_ComputeCellStatus_To_compute_ComputeCellStatus(&in.Status, &out.Status, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_v1alpha1_ComputeCell_To_compute_ComputeCell is an autogenerated conversion function.
+func Convert_v1alpha1_ComputeCell_To_compute_ComputeCell(in *ComputeCell, out *compute.ComputeCell, s conversion.Scope) error {
+	return autoConvert_v1alpha1_ComputeCell_To_compute_ComputeCell(in, out, s)
+}
+
+func autoConvert_compute_ComputeCell_To_v1alpha1_ComputeCell(in *compute.ComputeCell, out *ComputeCell, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_compute_ComputeCellSpec_To_v1alpha1_ComputeCellSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	if err := Convert_compute_ComputeCellStatus_To_v1alpha1_ComputeCellStatus(&in.Status, &out.Status, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_compute_ComputeCell_To_v1alpha1_ComputeCell is an autogenerated conversion function.
+func Convert_compute_ComputeCell_To_v1alpha1_ComputeCell(in *compute.ComputeCell, out *ComputeCell, s conversion.Scope) error {
+	return autoConvert_compute_ComputeCell_To_v1alpha1_ComputeCell(in, out, s)
+}
+
+func autoConvert_v1alpha1_ComputeCellList_To_compute_ComputeCellList(in *ComputeCellList, out *compute.ComputeCellList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]compute.ComputeCell)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_v1alpha1_ComputeCellList_To_compute_ComputeCellList is an autogenerated conversion function.
+func Convert_v1alpha1_ComputeCellList_To_compute_ComputeCellList(in *ComputeCellList, out *compute.ComputeCellList, s conversion.Scope) error {
+	return autoConvert_v1alpha1_ComputeCellList_To_compute_ComputeCellList(in, out, s)
+}
+
+func autoConvert_compute_ComputeCellList_To_v1alpha1_ComputeCellList(in *compute.ComputeCellList, out *ComputeCellList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]ComputeCell)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_compute_ComputeCellList_To_v1alpha1_ComputeCellList is an autogenerated conversion function.
+func Convert_compute_ComputeCellList_To_v1alpha1_ComputeCellList(in *compute.ComputeCellList, out *ComputeCellList, s conversion.Scope) error {
+	return autoConvert_compute_ComputeCellList_To_v1alpha1_ComputeCellList(in, out, s)
+}
+
+func autoConvert_v1alpha1_ComputeCellSpec_To_compute_ComputeCellSpec(in *ComputeCellSpec, out *compute.ComputeCellSpec, s conversion.Scope) error {
+	*out = *(*compute.ComputeCellSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_ComputeCellSpec_To_compute_ComputeCellSpec is an autogenerated conversion function.
+func Convert_v1alpha1_ComputeCellSpec_To_compute_ComputeCellSpec(in *ComputeCellSpec, out *compute.ComputeCellSpec, s conversion.Scope) error {
+	return autoConvert_v1alpha1_ComputeCellSpec_To_compute_ComputeCellSpec(in, out, s)
+}
+
+func autoConvert_compute_ComputeCellSpec_To_v1alpha1_ComputeCellSpec(in *compute.ComputeCellSpec, out *ComputeCellSpec, s conversion.Scope) error {
+	*out = *(*ComputeCellSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_ComputeCellSpec_To_v1alpha1_ComputeCellSpec is an autogenerated conversion function.
+func Convert_compute_ComputeCellSpec_To_v1alpha1_ComputeCellSpec(in *compute.ComputeCellSpec, out *ComputeCellSpec, s conversion.Scope) error {
+	return autoConvert_compute_ComputeCellSpec_To_v1alpha1_ComputeCellSpec(in, out, s)
+}
+
+func autoConvert_v1alpha1_ComputeCellStatus_To_compute_ComputeCellStatus(in *ComputeCellStatus, out *compute.ComputeCellStatus, s conversion.Scope) error {
+	*out = *(*compute.ComputeCellStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_ComputeCellStatus_To_compute_ComputeCellStatus is an autogenerated conversion function.
+func Convert_v1alpha1_ComputeCellStatus_To_compute_ComputeCellStatus(in *ComputeCellStatus, out *compute.ComputeCellStatus, s conversion.Scope) error {
+	return autoConvert_v1alpha1_ComputeCellStatus_To_compute_ComputeCellStatus(in, out, s)
+}
+
+func autoConvert_compute_ComputeCellStatus_To_v1alpha1_ComputeCellStatus(in *compute.ComputeCellStatus, out *ComputeCellStatus, s conversion.Scope) error {
+	*out = *(*ComputeCellStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_ComputeCellStatus_To_v1alpha1_ComputeCellStatus is an autogenerated conversion function.
+func Convert_compute_ComputeCellStatus_To_v1alpha1_ComputeCellStatus(in *compute.ComputeCellStatus, out *ComputeCellStatus, s conversion.Scope) error {
+	return autoConvert_compute_ComputeCellStatus_To_v1alpha1_ComputeCellStatus(in, out, s)
 }
 
 func autoConvert_v1alpha1_EmptyDiskSource_To_compute_EmptyDiskSource(in *EmptyDiskSource, out *compute.EmptyDiskSource, s conversion.Scope) error {

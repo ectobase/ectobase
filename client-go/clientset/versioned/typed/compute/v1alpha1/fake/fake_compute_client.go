@@ -15,6 +15,10 @@ type FakeComputeV1alpha1 struct {
 	*testing.Fake
 }
 
+func (c *FakeComputeV1alpha1) ComputeCells() v1alpha1.ComputeCellInterface {
+	return newFakeComputeCells(c)
+}
+
 func (c *FakeComputeV1alpha1) Machines(namespace string) v1alpha1.MachineInterface {
 	return newFakeMachines(c, namespace)
 }

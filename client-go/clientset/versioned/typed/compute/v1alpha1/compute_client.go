@@ -15,6 +15,7 @@ import (
 
 type ComputeV1alpha1Interface interface {
 	RESTClient() rest.Interface
+	ComputeCellsGetter
 	MachinesGetter
 	MachineClassesGetter
 	MachinePoolsGetter
@@ -23,6 +24,10 @@ type ComputeV1alpha1Interface interface {
 // ComputeV1alpha1Client is used to interact with features provided by the compute.ectobase.dev group.
 type ComputeV1alpha1Client struct {
 	restClient rest.Interface
+}
+
+func (c *ComputeV1alpha1Client) ComputeCells() ComputeCellInterface {
+	return newComputeCells(c)
 }
 
 func (c *ComputeV1alpha1Client) Machines(namespace string) MachineInterface {

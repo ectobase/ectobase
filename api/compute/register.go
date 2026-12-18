@@ -32,6 +32,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&Machine{},
 		&MachineList{},
 		&MachineClass{}, &MachineClassList{}, &MachinePool{}, &MachinePoolList{},
+		&ComputeCell{}, &ComputeCellList{},
 	)
 	return nil
 }

@@ -16,5 +16,18 @@ import (
 // Public to allow building arbitrary schemes.
 // All generated defaulters are covering - they call all nested defaulters.
 func RegisterDefaults(scheme *runtime.Scheme) error {
+	scheme.AddTypeDefaultingFunc(&ComputeCell{}, func(obj interface{}) { SetObjectDefaults_ComputeCell(obj.(*ComputeCell)) })
+	scheme.AddTypeDefaultingFunc(&ComputeCellList{}, func(obj interface{}) { SetObjectDefaults_ComputeCellList(obj.(*ComputeCellList)) })
 	return nil
+}
+
+func SetObjectDefaults_ComputeCell(in *ComputeCell) {
+	SetDefaults_ComputeCellSpec(&in.Spec)
+}
+
+func SetObjectDefaults_ComputeCellList(in *ComputeCellList) {
+	for i := range in.Items {
+		a := &in.Items[i]
+		SetObjectDefaults_ComputeCell(a)
+	}
 }

@@ -25,6 +25,15 @@ import (
 
 func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenAPIDefinition {
 	return map[string]common.OpenAPIDefinition{
+		v1alpha1.CellFailureDomain{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_CellFailureDomain(ref),
+		v1alpha1.CellHealth{}.OpenAPIModelName():                           schema_ectobase_api_compute_v1alpha1_CellHealth(ref),
+		v1alpha1.CellHostCounts{}.OpenAPIModelName():                       schema_ectobase_api_compute_v1alpha1_CellHostCounts(ref),
+		v1alpha1.CellReference{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_CellReference(ref),
+		v1alpha1.CellRegistration{}.OpenAPIModelName():                     schema_ectobase_api_compute_v1alpha1_CellRegistration(ref),
+		v1alpha1.ComputeCell{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_ComputeCell(ref),
+		v1alpha1.ComputeCellList{}.OpenAPIModelName():                      schema_ectobase_api_compute_v1alpha1_ComputeCellList(ref),
+		v1alpha1.ComputeCellSpec{}.OpenAPIModelName():                      schema_ectobase_api_compute_v1alpha1_ComputeCellSpec(ref),
+		v1alpha1.ComputeCellStatus{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_ComputeCellStatus(ref),
 		v1alpha1.EmptyDiskSource{}.OpenAPIModelName():                      schema_ectobase_api_compute_v1alpha1_EmptyDiskSource(ref),
 		v1alpha1.LocalObjectReference{}.OpenAPIModelName():                 schema_ectobase_api_compute_v1alpha1_LocalObjectReference(ref),
 		v1alpha1.Machine{}.OpenAPIModelName():                              schema_ectobase_api_compute_v1alpha1_Machine(ref),
@@ -414,6 +423,376 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtime.TypeMeta{}.OpenAPIModelName():                              schema_k8sio_apimachinery_pkg_runtime_TypeMeta(ref),
 		runtime.Unknown{}.OpenAPIModelName():                               schema_k8sio_apimachinery_pkg_runtime_Unknown(ref),
 		version.Info{}.OpenAPIModelName():                                  schema_k8sio_apimachinery_pkg_version_Info(ref),
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_CellFailureDomain(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellFailureDomain is where a cell runs.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"zone": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_CellHealth(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellHealth is the broker's report (spec §4).",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"sequence": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Sequence increases by one with every report.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"reportedAt": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReportedAt is the broker's clock, informative only.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"hosts": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1alpha1.CellHostCounts{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"sequence", "reportedAt", "hosts"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.CellHostCounts{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_CellHostCounts(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellHostCounts overlap: a host can be lost and quarantined, say.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"total": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+					"ready": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+					"lost": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+					"unavailable": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+					"draining": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+					"quarantined": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+					"schedulable": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+				},
+				Required: []string{"total", "ready", "lost", "unavailable", "draining", "quarantined", "schedulable"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_CellReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellReference names a ComputeCell by name and UID.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"name", "uid"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_CellRegistration(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellRegistration binds the cell's CellIdentity and its principal (spec §3.5), set by the broker's compare-and-swap.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"cellIdentityUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CellIdentityUID is the UID of the cell's CellIdentity \"local\".",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"principalUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PrincipalUID is the UID of the ServiceAccount ectobase-cells/<cell> that registered; the central authorizer accepts no other.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"registeredAt": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"cellIdentityUID", "principalUID", "registeredAt"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_ComputeCell(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ComputeCell is a cell registered with central: its designated pool, its principal and its health.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1alpha1.ComputeCellSpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1alpha1.ComputeCellStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.ComputeCellSpec{}.OpenAPIModelName(), v1alpha1.ComputeCellStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_ComputeCellList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ComputeCellList is a list of ComputeCell objects.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.ComputeCell{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.ComputeCell{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_ComputeCellSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ComputeCellSpec is the operator's.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"pool": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Pool is the cell's designated MachinePool, whose spec.cellRef names this cell back. Immutable.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"lifecycle": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Lifecycle: Active (the default), Cordoned (no new placement), Draining (Machines migrated or deleted), Retired (empty, verified; final). A cell is created Active or Cordoned; it moves Active ↔ Cordoned ↔ Draining → Retired.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"revoked": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Revoked denies the cell's principal at once (emergency revocation).",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"failureDomain": {
+						SchemaProps: spec.SchemaProps{
+							Description: "FailureDomain is where the cell runs.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(v1alpha1.CellFailureDomain{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"pool"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.CellFailureDomain{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_ComputeCellStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ComputeCellStatus: registration and health are the cell's broker's; conditions are one writer each (spec §4).",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"registration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Registration binds the cell's CellIdentity and its principal.",
+							Ref:         ref(v1alpha1.CellRegistration{}.OpenAPIModelName()),
+						},
+					},
+					"health": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Health is the broker's report.",
+							Ref:         ref(v1alpha1.CellHealth{}.OpenAPIModelName()),
+						},
+					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.CellHealth{}.OpenAPIModelName(), v1alpha1.CellRegistration{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -1120,10 +1499,20 @@ func schema_ectobase_api_compute_v1alpha1_MachinePoolSpec(ref common.ReferenceCa
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "MachinePoolSpec is empty for now; topology is expressed through the pool's labels.",
+				Description: "MachinePoolSpec: topology is expressed through the pool's labels.",
 				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"cellRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CellRef is the ComputeCell the pool is designated to, by name and UID; set once. The cell's spec.pool names the pool back.",
+							Ref:         ref(v1alpha1.CellReference{}.OpenAPIModelName()),
+						},
+					},
+				},
 			},
 		},
+		Dependencies: []string{
+			v1alpha1.CellReference{}.OpenAPIModelName()},
 	}
 }
 

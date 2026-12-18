@@ -11,6 +11,8 @@ import (
 
 // Interface provides access to all the informers in this group version.
 type Interface interface {
+	// ComputeCells returns a ComputeCellInformer.
+	ComputeCells() TypedComputeCellInformer
 	// Machines returns a MachineInformer.
 	Machines() TypedMachineInformer
 	// MachineClasses returns a MachineClassInformer.
@@ -28,6 +30,11 @@ type version struct {
 // New returns a new Interface.
 func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakListOptions internalinterfaces.TweakListOptionsFunc) Interface {
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
+}
+
+// ComputeCells returns a TypedComputeCellInformer.
+func (v *version) ComputeCells() TypedComputeCellInformer {
+	return &computeCellInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // Machines returns a TypedMachineInformer.

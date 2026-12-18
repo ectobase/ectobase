@@ -9,6 +9,51 @@
 package v1alpha1
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellFailureDomain) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.CellFailureDomain"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellHealth) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.CellHealth"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellHostCounts) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.CellHostCounts"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellReference) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.CellReference"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellRegistration) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.CellRegistration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ComputeCell) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.ComputeCell"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ComputeCellList) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.ComputeCellList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ComputeCellSpec) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.ComputeCellSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ComputeCellStatus) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.ComputeCellStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in EmptyDiskSource) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.EmptyDiskSource"
 }

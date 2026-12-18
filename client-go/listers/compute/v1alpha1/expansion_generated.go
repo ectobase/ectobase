@@ -5,6 +5,10 @@
 
 package v1alpha1
 
+// ComputeCellListerExpansion allows custom methods to be added to
+// ComputeCellLister.
+type ComputeCellListerExpansion interface{}
+
 // MachineListerExpansion allows custom methods to be added to
 // MachineLister.
 type MachineListerExpansion interface{}

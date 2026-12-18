@@ -6,7 +6,6 @@
 package v1alpha1
 
 import (
-	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	types "k8s.io/apimachinery/pkg/types"
 	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -19,7 +18,7 @@ import (
 type MachinePoolApplyConfiguration struct {
 	v1.TypeMetaApplyConfiguration    `json:""`
 	*v1.ObjectMetaApplyConfiguration `json:"metadata,omitempty"`
-	Spec                             *computev1alpha1.MachinePoolSpec     `json:"spec,omitempty"`
+	Spec                             *MachinePoolSpecApplyConfiguration   `json:"spec,omitempty"`
 	Status                           *MachinePoolStatusApplyConfiguration `json:"status,omitempty"`
 }
 
@@ -196,8 +195,8 @@ func (b *MachinePoolApplyConfiguration) ensureObjectMetaApplyConfigurationExists
 // WithSpec sets the Spec field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Spec field is set to the value of the last call.
-func (b *MachinePoolApplyConfiguration) WithSpec(value computev1alpha1.MachinePoolSpec) *MachinePoolApplyConfiguration {
-	b.Spec = &value
+func (b *MachinePoolApplyConfiguration) WithSpec(value *MachinePoolSpecApplyConfiguration) *MachinePoolApplyConfiguration {
+	b.Spec = value
 	return b
 }
 

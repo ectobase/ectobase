@@ -87,6 +87,7 @@ func main() {
 			With(apiserver.Resource(&compute.Machine{}, computev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&compute.MachineClass{}, computev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&compute.MachinePool{}, computev1alpha1.SchemeGroupVersion)).
+			With(apiserver.Resource(&compute.ComputeCell{}, computev1alpha1.SchemeGroupVersion)).
 			// Storage is central only: pools reach volumes through grants.
 			With(apiserver.Resource(&storage.Volume{}, storagev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&storage.VolumeClass{}, storagev1alpha1.SchemeGroupVersion)).

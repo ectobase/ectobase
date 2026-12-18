@@ -7,8 +7,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// MachinePoolSpec is empty for now; topology is expressed through the pool's labels.
-type MachinePoolSpec struct{}
+// MachinePoolSpec: topology is expressed through the pool's labels.
+type MachinePoolSpec struct {
+	// CellRef is the ComputeCell the pool is designated to, by name and
+	// UID; set once. The cell's spec.pool names the pool back.
+	// +optional
+	CellRef *CellReference `json:"cellRef,omitempty"`
+}
 
 // MachinePoolStatus is reported by the pool, and by the lifecycle controller.
 type MachinePoolStatus struct {

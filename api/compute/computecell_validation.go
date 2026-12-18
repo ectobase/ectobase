@@ -1,0 +1,115 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package compute
+
+import (
+	"context"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+// MaxCellNameLength keeps the cell's heartbeat Lease name, "cell-<name>",
+// within a DNS-1123 label.
+const MaxCellNameLength = validation.DNS1123LabelMaxLength - len("cell-")
+
+var cellLifecycles = []CellLifecycle{CellActive, CellCordoned, CellDraining, CellRetired}
+
+// cellTransitions are the lifecycle changes an update may make (plan A
+// D-A6): Active ↔ Cordoned ↔ Draining → Retired; Retired is final.
+var cellTransitions = map[CellLifecycle][]CellLifecycle{
+	CellActive:   {CellCordoned},
+	CellCordoned: {CellActive, CellDraining},
+	CellDraining: {CellCordoned, CellRetired},
+}
+
+// Validate implements apiserver-kit's Validater (create): a cell starts
+// Active or Cordoned.
+func (o *ComputeCell) Validate(_ context.Context) field.ErrorList {
+	errs := validateComputeCell(o)
+	if l := o.Spec.Lifecycle; l != CellActive && l != CellCordoned {
+		errs = append(errs, field.NotSupported(field.NewPath("spec", "lifecycle"), l, []CellLifecycle{CellActive, CellCordoned}))
+	}
+	return errs
+}
+
+// ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
+// status update): spec.pool is immutable, the lifecycle moves only along
+// cellTransitions.
+func (o *ComputeCell) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
+	errs := validateComputeCell(o)
+	prev, ok := old.(*ComputeCell)
+	if !ok {
+		return errs
+	}
+	spec := field.NewPath("spec")
+	if o.Spec.Pool != prev.Spec.Pool {
+		errs = append(errs, field.Forbidden(spec.Child("pool"), "is immutable"))
+	}
+	from, to := prev.Spec.Lifecycle, o.Spec.Lifecycle
+	if from != to {
+		allowed := false
+		for _, l := range cellTransitions[from] {
+			allowed = allowed || l == to
+		}
+		if !allowed {
+			errs = append(errs, field.Forbidden(spec.Child("lifecycle"), "cannot change from "+string(from)+" to "+string(to)))
+		}
+	}
+	return errs
+}
+
+func validateComputeCell(c *ComputeCell) field.ErrorList {
+	var errs field.ErrorList
+	spec, status := field.NewPath("spec"), field.NewPath("status")
+	if len(c.Name) > MaxCellNameLength {
+		errs = append(errs, field.TooLong(field.NewPath("metadata", "name"), c.Name, MaxCellNameLength))
+	}
+	for _, msg := range validation.IsDNS1123Label(c.Name) {
+		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), c.Name, msg))
+	}
+	if c.Spec.Pool == "" {
+		errs = append(errs, field.Required(spec.Child("pool"), ""))
+	} else {
+		for _, msg := range validation.IsDNS1123Label(c.Spec.Pool) {
+			errs = append(errs, field.Invalid(spec.Child("pool"), c.Spec.Pool, msg))
+		}
+	}
+	valid := false
+	for _, l := range cellLifecycles {
+		valid = valid || l == c.Spec.Lifecycle
+	}
+	if !valid {
+		errs = append(errs, field.NotSupported(spec.Child("lifecycle"), c.Spec.Lifecycle, cellLifecycles))
+	}
+	if r := c.Status.Registration; r != nil {
+		p := status.Child("registration")
+		if r.CellIdentityUID == "" {
+			errs = append(errs, field.Required(p.Child("cellIdentityUID"), ""))
+		}
+		if r.PrincipalUID == "" {
+			errs = append(errs, field.Required(p.Child("principalUID"), ""))
+		}
+		if r.RegisteredAt.IsZero() {
+			errs = append(errs, field.Required(p.Child("registeredAt"), ""))
+		}
+	}
+	if h := c.Status.Health; h != nil && h.Sequence < 0 {
+		errs = append(errs, field.Invalid(status.Child("health", "sequence"), h.Sequence, "must not be negative"))
+	}
+	return errs
+}
+
+// validateCellReference: a reference names its cell and the cell's UID.
+func validateCellReference(ref *CellReference, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	if ref.Name == "" {
+		errs = append(errs, field.Required(p.Child("name"), ""))
+	}
+	if ref.UID == "" {
+		errs = append(errs, field.Required(p.Child("uid"), ""))
+	}
+	return errs
+}

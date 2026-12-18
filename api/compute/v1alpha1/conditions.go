@@ -32,3 +32,42 @@ const (
 	// no networkprovider serving its plugin.
 	ReasonNoProvider = "NoProvider"
 )
+
+const (
+	// FinalizerCellProtection holds a ComputeCell until it is Retired and
+	// empty (cell-controllers spec §3.6).
+	FinalizerCellProtection = "compute.ectobase.dev/cell-protection"
+	// CellNamespace holds the cells' principals and heartbeat Leases;
+	// CellAgentNamespace the credential agents' ServiceAccounts.
+	CellNamespace      = "ectobase-cells"
+	CellAgentNamespace = "ectobase-cell-agents"
+
+	// Conditions of a ComputeCell (spec §4), one writer each.
+	ConditionRegistered              = "Registered"
+	ConditionConnected               = "Connected"
+	ConditionHealthReported          = "HealthReported"
+	ConditionSchedulingReady         = "SchedulingReady"
+	ConditionExecutionHealthy        = "ExecutionHealthy"
+	ConditionRecoveryControllerReady = "RecoveryControllerReady"
+	ConditionRetired                 = "Retired"
+
+	ReasonRegistered        = "Registered"
+	ReasonNotRegistered     = "NotRegistered"
+	ReasonPoolMismatch      = "PoolMismatch"
+	ReasonPrincipalMismatch = "PrincipalMismatch"
+	ReasonRevoked           = "Revoked"
+	ReasonHeartbeatFresh    = "HeartbeatFresh"
+	ReasonHeartbeatStale    = "HeartbeatStale"
+	ReasonReporting         = "Reporting"
+	ReasonReportStale       = "ReportStale"
+	ReasonNoReport          = "NoReport"
+	ReasonEmpty             = "Empty"
+	ReasonNotEmpty          = "NotEmpty"
+	// ReasonHeartbeatLost: a MachinePool is Lost because its cell's
+	// heartbeat Lease stayed expired for the pool grace (plan A interim,
+	// replaced by execution authority).
+	ReasonHeartbeatLost = "HeartbeatLost"
+)
+
+// CellLeaseName is a cell's heartbeat Lease in CellNamespace.
+func CellLeaseName(cell string) string { return "cell-" + cell }

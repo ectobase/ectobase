@@ -22,7 +22,7 @@ var (
 )
 
 func init() {
-	localSchemeBuilder.Register(addKnownTypes)
+	localSchemeBuilder.Register(addKnownTypes, RegisterDefaults)
 }
 
 func addKnownTypes(scheme *runtime.Scheme) error {
@@ -30,6 +30,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&Machine{},
 		&MachineList{},
 		&MachineClass{}, &MachineClassList{}, &MachinePool{}, &MachinePoolList{},
+		&ComputeCell{}, &ComputeCellList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

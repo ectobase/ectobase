@@ -62,13 +62,22 @@ func (o *MachinePool) Validate(_ context.Context) field.ErrorList {
 	return validateMachinePool(o)
 }
 
-// ValidateUpdate implements apiserver-kit's ValidateUpdater (update and status update).
-func (o *MachinePool) ValidateUpdate(_ context.Context, _ runtime.Object) field.ErrorList {
-	return validateMachinePool(o)
+// ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
+// status update). spec.cellRef is set once.
+func (o *MachinePool) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
+	errs := validateMachinePool(o)
+	if prev, ok := old.(*MachinePool); ok && prev.Spec.CellRef != nil &&
+		(o.Spec.CellRef == nil || *o.Spec.CellRef != *prev.Spec.CellRef) {
+		errs = append(errs, field.Forbidden(field.NewPath("spec", "cellRef"), "is set once and never changes"))
+	}
+	return errs
 }
 
 func validateMachinePool(p *MachinePool) field.ErrorList {
 	var errs field.ErrorList
+	if ref := p.Spec.CellRef; ref != nil {
+		errs = append(errs, validateCellReference(ref, field.NewPath("spec", "cellRef"))...)
+	}
 	seen := sets.New[string]()
 	for i, c := range p.Status.Classes {
 		path := field.NewPath("status", "classes").Index(i)
