@@ -41,6 +41,7 @@ type Cell struct {
 	args    []string // without --secure-port
 	port    int
 	session *gexec.Session
+	cfg     cellConfig
 }
 
 // startAttempts bounds how often a cell is started again after its process
@@ -52,9 +53,44 @@ var cellBinary = sync.OnceValues(func() (string, error) {
 	return gexec.Build("github.com/ectobase/ectobase/cmd/ectobase-apiserver")
 })
 
+// CellOption configures StartCell.
+type CellOption func(*cellConfig)
+
+type cellConfig struct {
+	args      []string
+	env       []string
+	faults    bool
+	waitReady bool
+}
+
+// WithArgs adds apiserver flags after the defaults: a later value of a
+// flag wins over an earlier one (a list flag accumulates).
+func WithArgs(args ...string) CellOption {
+	return func(c *cellConfig) { c.args = append(c.args, args...) }
+}
+
+// WithFaults starts the cellfaults build with env (KEY=VALUE) set; see
+// cmd/ectobase-apiserver/faults.go.
+func WithFaults(env ...string) CellOption {
+	return func(c *cellConfig) { c.faults, c.env = true, append(c.env, env...) }
+}
+
+// NotWaitingForReady makes StartCell return once /livez answers, so a spec
+// sees /readyz before it is 200.
+func NotWaitingForReady() CellOption { return func(c *cellConfig) { c.waitReady = false } }
+
+var cellFaultsBinary = sync.OnceValues(func() (string, error) {
+	return gexec.Build("github.com/ectobase/ectobase/cmd/ectobase-apiserver", "-tags=cellfaults")
+})
+
 // StartCell starts a cell and registers its shutdown with Ginkgo. Call it
 // from BeforeSuite or BeforeAll; call CleanupCellBinaries from AfterSuite.
-func StartCell() *Cell {
+func StartCell(opts ...CellOption) *Cell {
+	cfg := cellConfig{waitReady: true}
+	for _, o := range opts {
+		o(&cfg)
+	}
+
 	dir, err := os.MkdirTemp("", "ectobase-cell-")
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	ginkgo.DeferCleanup(os.RemoveAll, dir)
@@ -81,7 +117,8 @@ func StartCell() *Cell {
 		"--host-label-keys=zone",
 		"--host-lease-duration-min=1s",
 		"--host-lease-duration-max=1m",
-	}}
+	}, cfg: cfg}
+	c.args = append(c.args, cfg.args...)
 	ginkgo.DeferCleanup(c.stop)
 	// The server binds the port itself, so a free port is only free when it
 	// is chosen: a cell that exits before it is ready gets a new one.
@@ -106,14 +143,23 @@ func freePort() int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-// start runs the cell-apiserver on c.port and waits until /readyz answers
+// start runs the cell-apiserver on c.port and waits until /readyz (with
+// NotWaitingForReady: /livez) answers
 // 200 (true) or the process exits (false).
 func (c *Cell) start() bool {
-	bin, err := cellBinary()
+	binary := cellBinary
+	if c.cfg.faults {
+		binary = cellFaultsBinary
+	}
+	bin, err := binary()
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	cmd := exec.Command(bin, append(c.args, fmt.Sprintf("--secure-port=%d", c.port))...)
 	cmd.Dir = c.dir // the generic apiserver writes self-signed defaults relative to it before flags are parsed
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + c.dir, "KUBERNETES_SERVICE_HOST=127.0.0.1", "KUBERNETES_SERVICE_PORT=1"}
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + c.dir, "KUBERNETES_SERVICE_HOST=127.0.0.1", "KUBERNETES_SERVICE_PORT=1"}, c.cfg.env...)
+	probe := "/readyz"
+	if !c.cfg.waitReady {
+		probe = "/livez"
+	}
 	c.session, err = gexec.Start(cmd, ginkgo.GinkgoWriter, ginkgo.GinkgoWriter)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	var ready bool
@@ -121,7 +167,7 @@ func (c *Cell) start() bool {
 		if c.session.ExitCode() != -1 {
 			return true
 		}
-		code, err := HTTPStatus(c.AnonymousConfig(), http.MethodGet, "/readyz")
+		code, err := HTTPStatus(c.AnonymousConfig(), http.MethodGet, probe)
 		ready = err == nil && code == http.StatusOK
 		return ready
 	}).WithTimeout(time.Minute).WithPolling(250*time.Millisecond).Should(gomega.BeTrue(), "the cell-apiserver did not become ready")
@@ -218,4 +264,14 @@ func CellScheme() *runtime.Scheme {
 	utilruntime.Must(clientgoscheme.AddToScheme(s))
 	utilruntime.Must(runtimev1alpha1.AddToScheme(s))
 	return s
+}
+
+// BrokerConfig is the broker's identity: ectobase:broker in ectobase:cell-controllers.
+func (c *Cell) BrokerConfig() *rest.Config {
+	return c.Config("ectobase:broker", "ectobase:cell-controllers")
+}
+
+// HostConfig is host's computelet identity: system:hypervisor:<host> in ectobase:hypervisors.
+func (c *Cell) HostConfig(host string) *rest.Config {
+	return c.Config("system:hypervisor:"+host, "ectobase:hypervisors")
 }
