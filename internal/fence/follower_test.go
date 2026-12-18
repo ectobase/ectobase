@@ -269,3 +269,93 @@ func TestRevocationWatchContinuesFromItsProgress(t *testing.T) {
 		t.Fatalf("after a compaction: from %s, %d lists, %d stopped, %v", w.from, f.lists.Load(), open.stopped, fol.table.Decide("a", 29))
 	}
 }
+
+// Two sources run at once: one relists after a compaction while the other
+// keeps watching from its progress, and both apply events concurrently
+// (run under -race).
+func TestTwoSourcesRelistAndApplyConcurrently(t *testing.T) {
+	restore := restartDelay
+	restartDelay = 10 * time.Millisecond
+	defer func() { restartDelay = restore }()
+	ra, rb := &fakeRaw{watches: make(chan *fakeWatch, 1)}, &fakeRaw{watches: make(chan *fakeWatch, 1)}
+	ra.listRV.Store(10)
+	rb.listRV.Store(10)
+	fol := follower(2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a, b := leaving(), leaving()
+	a.Prefix, b.Prefix = "/a", "/b"
+	go fol.run(ctx, 0, ra, a)
+	go fol.run(ctx, 1, rb, b)
+	wa, wb := nextWatch(t, ra), nextWatch(t, rb)
+	waitFor(t, "both synced", fol.table.Synced)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for rv := 11; rv < 60; rv++ {
+			wb.Modify(bound("b", strconv.Itoa(rv)))
+		}
+		wb.Action(watch.Bookmark, bound("", "60"))
+	}()
+	for rv := 11; rv < 40; rv++ {
+		wa.Modify(bound("a", strconv.Itoa(rv)))
+	}
+	<-done
+	waitFor(t, "progress 39", func() bool { return fol.table.Progress() == 39 })
+
+	// Source a's history is compacted: it lists again at 70, raising the
+	// floor; source b watches on from its progress, without a list.
+	ra.listRV.Store(70)
+	wa.Error(&apierrors.NewResourceExpired("The resourceVersion for the provided watch is too old.").ErrStatus)
+	wa = nextWatch(t, ra)
+	if wa.from != "70" || ra.lists.Load() != 2 {
+		t.Fatalf("a after a compaction: from %s after %d lists", wa.from, ra.lists.Load())
+	}
+	waitFor(t, "the floor at 70", func() bool { return fol.table.Decide("x", 69) == BelowFloor })
+	wb.Error(&apierrors.NewInternalError(errors.New("etcdserver: no leader")).ErrStatus)
+	wb = nextWatch(t, rb)
+	if wb.from != "60" || rb.lists.Load() != 1 {
+		t.Fatalf("b after a leader change: from %s after %d lists, want 60 after 1", wb.from, rb.lists.Load())
+	}
+	// Progress is the least of both: b at 60, a at 70.
+	waitFor(t, "progress 60", func() bool { return fol.table.Progress() == 60 })
+	wb.Action(watch.Bookmark, bound("", "80"))
+	waitFor(t, "progress 70", func() bool { return fol.table.Progress() == 70 })
+}
+
+// currentRaw answers etcd's current revision, or fails.
+type currentRaw struct {
+	storage.Interface
+	rv  uint64
+	err error
+}
+
+func (c currentRaw) GetCurrentResourceVersion(context.Context) (uint64, error) { return c.rv, c.err }
+
+// The health check reads every source's current revision: a source whose
+// etcd is ahead of the follower's progress, or does not answer, makes it
+// unhealthy even when the first source's does not.
+func TestHealthCheckCoversEverySource(t *testing.T) {
+	healthy := func(raws ...storage.Interface) error {
+		f := follower(2)
+		for i := range 2 {
+			if err := f.reset(i, leaving(), &runtimeapi.MachineInstanceList{}, 10); err != nil {
+				t.Fatal(err)
+			}
+			f.setRunning(i, true)
+		}
+		last := time.Now().Add(-time.Hour) // etcd silent long enough
+		f.checkOnce(context.Background(), raws, 20*time.Millisecond, &last)
+		return f.table.Healthy()
+	}
+	if err := healthy(currentRaw{rv: 10}, currentRaw{rv: 10}); err != nil {
+		t.Fatalf("both at the progress: %v", err)
+	}
+	if err := healthy(currentRaw{rv: 10}, currentRaw{rv: 50}); err == nil {
+		t.Fatal("the second source's etcd is ahead: healthy")
+	}
+	if err := healthy(currentRaw{rv: 10}, currentRaw{err: errors.New("unavailable")}); err == nil {
+		t.Fatal("the second source's etcd does not answer: healthy")
+	}
+}

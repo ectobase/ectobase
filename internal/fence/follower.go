@@ -116,8 +116,8 @@ func (f *Follower) Start(ctx context.Context, opts generic.RESTOptionsGetter, so
 			}
 		}
 		go f.serveProgressRequests(ctx, raws)
-		go f.checkHealth(ctx, raws[0])
-		go f.sampleLag(ctx, raws[0])
+		go f.checkHealth(ctx, raws)
+		go f.sampleLag(ctx, raws)
 		var wg sync.WaitGroup
 		for i, src := range sources {
 			wg.Go(func() { f.run(ctx, i, raws[i], src) })
@@ -414,7 +414,7 @@ func delayed(ctx context.Context, in <-chan watch.Event, d time.Duration) <-chan
 // unhealthy, for whatever reason, for longer than the lag bound is
 // degraded (Table.SetDegraded): it sends its subjects to another replica.
 // The causes go to the server's log, never to clients.
-func (f *Follower) checkHealth(ctx context.Context, raw storage.Interface) {
+func (f *Follower) checkHealth(ctx context.Context, raws []storage.Interface) {
 	bound := f.table.limits.LagBound
 	lastAnswer := time.Now()
 	var unhealthySince time.Time
@@ -430,7 +430,7 @@ func (f *Follower) checkHealth(ctx context.Context, raw storage.Interface) {
 		if !f.table.Synced() {
 			continue
 		}
-		f.checkOnce(ctx, raw, bound, &lastAnswer)
+		f.checkOnce(ctx, raws, bound, &lastAnswer)
 		if ctx.Err() != nil {
 			return
 		}
@@ -454,9 +454,10 @@ func (f *Follower) checkHealth(ctx context.Context, raw storage.Interface) {
 }
 
 // checkOnce is one health check: etcd's current revision, read
-// linearizably, and the revocation watch reaching it within bound.
-func (f *Follower) checkOnce(ctx context.Context, raw storage.Interface, bound time.Duration, lastAnswer *time.Time) {
-	current, err := raw.GetCurrentResourceVersion(ctx)
+// linearizably through every source, and the revocation watch reaching it
+// within bound.
+func (f *Follower) checkOnce(ctx context.Context, raws []storage.Interface, bound time.Duration, lastAnswer *time.Time) {
+	current, err := currentRevision(ctx, raws)
 	if err != nil {
 		if time.Since(*lastAnswer) > bound {
 			f.table.SetHealth(fmt.Errorf("etcd has not answered for %v: %w", time.Since(*lastAnswer).Round(time.Second), err))
@@ -483,7 +484,7 @@ const lagGrace = 100 * time.Millisecond
 // independently of the health check (which waits up to the lag bound): etcd's
 // current revision, read linearizably, minus the revocation watch's
 // progress lagGrace later.
-func (f *Follower) sampleLag(ctx context.Context, raw storage.Interface) {
+func (f *Follower) sampleLag(ctx context.Context, raws []storage.Interface) {
 	t := time.NewTicker(defaultHealthCheck)
 	defer t.Stop()
 	for {
@@ -495,11 +496,26 @@ func (f *Follower) sampleLag(ctx context.Context, raw storage.Interface) {
 		if !f.table.Synced() {
 			continue
 		}
-		current, err := raw.GetCurrentResourceVersion(ctx)
+		current, err := currentRevision(ctx, raws)
 		if err != nil {
 			continue
 		}
 		_ = f.table.WaitProgress(ctx, current, lagGrace)
 		f.table.m.progressLag.Set(float64(current - min(f.table.Progress(), current)))
 	}
+}
+
+// currentRevision is the highest current revision, read linearizably,
+// through every source's storage (the same etcd unless a resource's
+// storage is overridden), or the first source's error.
+func currentRevision(ctx context.Context, raws []storage.Interface) (uint64, error) {
+	var current uint64
+	for _, raw := range raws {
+		rv, err := raw.GetCurrentResourceVersion(ctx)
+		if err != nil {
+			return 0, err
+		}
+		current = max(current, rv)
+	}
+	return current, nil
 }
