@@ -53,7 +53,7 @@ func Scheme() *runtime.Scheme {
 // Start boots central's aggregated apiserver (all API groups), waits until its
 // API groups are served, and registers its shutdown with Ginkgo.
 func Start(scheme *runtime.Scheme) (client.Client, *rest.Config) {
-	c, cfg := start(scheme, filepath.Join(repoRoot(), "config", "apiservice"), nil)
+	c, cfg := start(scheme, filepath.Join(repoRoot(), "config", "apiservice"), envtest.ProcessArgs{"mode": {"central"}})
 	centralConfig = cfg
 	return c, cfg
 }
@@ -134,9 +134,7 @@ func start(scheme *runtime.Scheme, apiServiceDir string, args envtest.ProcessArg
 		[]string{apiServiceDir},
 	)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	if args != nil {
-		env.SetAPIServerExtraArgs(args)
-	}
+	env.SetAPIServerExtraArgs(args) // --mode is required
 	c, err := env.Start(scheme, ginkgo.GinkgoWriter)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	ginkgo.DeferCleanup(env.Stop)

@@ -61,6 +61,7 @@ var _ = BeforeSuite(func() {
 	)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(testEnv).NotTo(BeNil())
+	testEnv.SetAPIServerExtraArgs(envtest.ProcessArgs{"mode": {"central"}})
 
 	k8sClient, err = testEnv.Start(scheme.Scheme, GinkgoWriter)
 	Expect(err).NotTo(HaveOccurred())

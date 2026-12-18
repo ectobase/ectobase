@@ -1,4 +1,8 @@
-{{/* The apiserver's mode (apiserver.mode), checked: central or pool. */}}
+{{/* The apiserver's mode (apiserver.mode), checked: central or pool. The
+binary also has --mode=cell, which this chart rejects on purpose: the guard
+must stay until plan B's cell authentication rejections (cell-apiserver spec
+§4.1) and its Host authorizer have merged: before them a cell accepts the
+identity claims §4.1 rejects, and its hypervisors can reach nothing. */}}
 {{- define "ectobase.mode" -}}
 {{- if hasKey .Values.apiserver "groups" -}}
 {{- fail "apiserver.groups was replaced by apiserver.mode (central or pool)" -}}

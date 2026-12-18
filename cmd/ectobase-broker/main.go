@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -62,7 +63,7 @@ func main() {
 	poolCfg := ctrl.GetConfigOrDie()
 	var lock resourcelock.Interface
 	if c.leaderElect {
-		if lock, err = broker.LeaderElectionLock(rest.CopyConfig(poolCfg), c.leaderElectionNamespace, broker.LeaderElectionID); err != nil {
+		if lock, err = broker.LeaderElectionLock(rest.CopyConfig(poolCfg), c.leaderElectionNamespace, broker.LeaderElectionID, broker.LeaderElectionRenewDeadline); err != nil {
 			log.Error(err, "creating the leader-election lock")
 			os.Exit(1)
 		}
@@ -74,6 +75,7 @@ func main() {
 		LeaderElection:                      c.leaderElect,
 		LeaderElectionID:                    broker.LeaderElectionID,
 		LeaderElectionNamespace:             c.leaderElectionNamespace,
+		RenewDeadline:                       ptr.To(broker.LeaderElectionRenewDeadline),
 		LeaderElectionResourceLockInterface: lock, // no Events (cell-apiserver spec §3.4)
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
 			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{c.leaseNamespace: {}}},

@@ -92,6 +92,10 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 			return nil, errors.New("--pool-lease-duration must be at least 1s")
 		case c.poolLeaseNamespace == "":
 			return nil, errors.New("--pool-lease-namespace must not be empty")
+		// controller-runtime would fall back to the in-cluster namespace,
+		// which a cell has no notion of.
+		case c.leaderElect && c.leaderElectionNamespace == "":
+			return nil, errors.New("--leader-election-namespace must not be empty with --leader-elect")
 		}
 		return c, nil
 	}

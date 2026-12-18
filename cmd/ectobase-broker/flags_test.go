@@ -53,6 +53,7 @@ func TestParseFlagsRejects(t *testing.T) {
 		"no lost-host quarantine": {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--lost-host-quarantine=0s"},
 		"a sub-second pool lease": {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--pool-lease-duration=500ms"},
 		"no pool lease namespace": {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--pool-lease-namespace="},
+		"no election namespace":   {"--central-kubeconfig=/etc/central", "--pools=pool-a", "--leader-election-namespace="},
 		// A pool name is a MachinePool name and a label value: a DNS-1123
 		// label. Central would never serve a pool named otherwise, and the
 		// broker would retry attaching central forever.
@@ -82,5 +83,11 @@ func TestParseFlagsRecovery(t *testing.T) {
 	}
 	if c.hostGrace != 30*time.Second || c.poolLeaseDuration != 8*time.Second || c.poolLeaseNamespace != "leases" || c.lostHostQuarantine != 6*time.Hour {
 		t.Errorf("set: host grace %v, pool lease %v in %q, lost-host quarantine %v", c.hostGrace, c.poolLeaseDuration, c.poolLeaseNamespace, c.lostHostQuarantine)
+	}
+}
+
+func TestParseFlagsEmptyElectionNamespaceWithoutLeaderElection(t *testing.T) {
+	if _, err := parseFlags([]string{"--central-kubeconfig=/etc/central", "--pools=pool-a", "--leader-elect=false", "--leader-election-namespace="}); err != nil {
+		t.Fatalf("an unused empty namespace: %v", err)
 	}
 }

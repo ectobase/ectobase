@@ -11,13 +11,13 @@ func TestParseMode(t *testing.T) {
 		args []string
 		want mode
 	}{
-		{name: "no flags", want: modeCentral},
+		{name: "--mode=central", args: []string{"--mode=central"}, want: modeCentral},
 		{name: "--mode=pool", args: []string{"--mode=pool"}, want: modePool},
 		{name: "--mode=cell", args: []string{"--mode=cell"}, want: modeCell},
 		{name: "among the apiserver's own flags", args: []string{"--etcd-servers", "x", "--mode", "pool"}, want: modePool},
+		// Help needs no --mode: the builder prints it.
 		{name: "--help", args: []string{"--help"}, want: modeCentral},
 		{name: "-h", args: []string{"-h"}, want: modeCentral},
-		{name: "after a -- separator", args: []string{"--", "--mode=pool"}, want: modeCentral},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -30,7 +30,13 @@ func TestParseMode(t *testing.T) {
 			}
 		})
 	}
-	for _, bad := range [][]string{{"--mode=all"}, {"--mode=runtime"}, {"--groups=runtime"}} {
+	for _, bad := range [][]string{
+		nil,                     // --mode is required
+		{"--etcd-servers", "x"}, // still required
+		{"--mode="},             // set, but empty
+		{"--", "--mode=pool"},   // after a -- separator is no flag
+		{"--mode=all"}, {"--mode=runtime"}, {"--groups=runtime"},
+	} {
 		if _, err := parseMode(bad); err == nil {
 			t.Errorf("parseMode(%q) accepted a mode it must reject", bad)
 		}

@@ -47,7 +47,7 @@ var _ = Describe("the broker's leader election", func() {
 		cfg := cell.Config("ectobase:broker", "ectobase:cell-controllers")
 		seen := &paths{}
 		cfg.Wrap(seen.wrap)
-		lock, err := broker.LeaderElectionLock(rest.CopyConfig(cfg), runtimev1alpha1.DefaultElectionNamespace, broker.LeaderElectionID)
+		lock, err := broker.LeaderElectionLock(rest.CopyConfig(cfg), runtimev1alpha1.DefaultElectionNamespace, broker.LeaderElectionID, broker.LeaderElectionRenewDeadline)
 		Expect(err).NotTo(HaveOccurred())
 		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 			Scheme:                              testenv.CellScheme(),

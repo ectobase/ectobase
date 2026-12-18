@@ -127,7 +127,7 @@ func main() {
 			if m != modeCell { // a cell has no Kubernetes admission options
 				_ = fs.Set("disable-admission-plugins", "MutatingAdmissionPolicy,ValidatingAdmissionPolicy")
 			}
-			fs.String("mode", string(m), `What this apiserver serves: "central" (compute, storage, networking and runtime, aggregated), "pool" (a pool cluster's runtime group, aggregated; transitional) or "cell" (a cell's runtime group and Leases, standalone).`)
+			fs.String("mode", "", `What this apiserver serves (required; parsed ahead of the other flags): "central" (compute, storage, networking and runtime, aggregated), "pool" (a pool cluster's runtime group, aggregated; transitional) or "cell" (a cell's runtime group and Leases, standalone).`)
 		}).
 		Execute()
 	os.Exit(code)
@@ -144,9 +144,10 @@ const (
 // parseMode reads --mode ahead of the apiserver's own flag parsing: which
 // resources to install must be known when the builder is assembled. A
 // request for help counts as no --mode, so the builder gets to print its
-// help, and nothing after a "--" separator is a flag. The modes are central,
-// pool (transitional) and cell. --groups, which --mode replaced, is rejected
-// by name.
+// help, and nothing after a "--" separator is a flag. --mode is required
+// (central, pool, which is transitional, or cell): a binary started without
+// it fails rather than serve central. --groups, which --mode replaced, is
+// rejected by name.
 func parseMode(args []string) (mode, error) {
 	if i := slices.Index(args, "--"); i >= 0 {
 		args = args[:i]
@@ -157,12 +158,15 @@ func parseMode(args []string) (mode, error) {
 	fs := pflag.NewFlagSet("mode", pflag.ContinueOnError)
 	fs.ParseErrorsAllowlist.UnknownFlags = true
 	fs.SetOutput(io.Discard)
-	v := fs.String("mode", string(modeCentral), "")
+	v := fs.String("mode", "", "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
 			return modeCentral, nil
 		}
 		return "", fmt.Errorf("parsing --mode: %w", err)
+	}
+	if !fs.Changed("mode") {
+		return "", errors.New(`--mode is required: "central", "pool" or "cell"`)
 	}
 	switch m := mode(*v); m {
 	case modeCentral, modePool, modeCell:
