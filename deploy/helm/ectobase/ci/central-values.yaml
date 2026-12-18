@@ -1,5 +1,6 @@
 # Central, with supplied certificates (deterministic output), a broker for
-# pool-a running here, and access for pool-b's broker.
+# pool-a running here and reaching its cell through a kubeconfig Secret,
+# and access for pool-b's broker.
 etcd:
   tls:
     existingSecret: ectobase-etcd-server-tls
@@ -12,5 +13,5 @@ apiserver:
 brokers:
   - name: pool-a
     pools: [pool-a]
-    poolKubeconfigSecret: pool-a-kubeconfig
+    cellKubeconfigSecret: pool-a-cell-kubeconfig
 brokerAccess: [pool-b]

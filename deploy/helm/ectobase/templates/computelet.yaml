@@ -1,12 +1,13 @@
+{{- /*
+A cell's computelets: one Deployment per cell.hosts entry, pinned to its
+node, mounting only that host's certificate (cell-apiserver spec §5). A
+DaemonSet cannot pick a Secret per node.
+*/ -}}
 {{- if .Values.computelet.enabled }}
-{{- $flags := deepCopy .Values.computelet.flags }}
-{{- $_ := required "computelet.flags.pool is required" (get $flags "pool") }}
-{{- $_ := required "computelet.flags.cpu is required" (get $flags "cpu") }}
-{{- $_ := required "computelet.flags.memory is required" (get $flags "memory") }}
-{{- include "ectobase.default" (list $flags "host-name" "$(NODE_NAME)") }}
-{{- if not (get $flags "storage-address") }}
-{{- $_ := set $flags "storage-address" (list "$(HOST_IP)") }}
-{{- end }}
+{{- if ne (include "ectobase.mode" .) "cell" }}{{ fail "computelet.enabled needs apiserver.mode cell" }}{{ end }}
+{{- $_ := required "computelet.flags.cpu is required" (get .Values.computelet.flags "cpu") }}
+{{- $_ := required "computelet.flags.memory is required" (get .Values.computelet.flags "memory") }}
+{{- $pool := required "cell.pool is required in cell mode" .Values.cell.pool }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -14,91 +15,76 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "ectobase.labels" (list . "computelet") | nindent 4 }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ .Release.Name }}-computelet
-  labels:
-    {{- include "ectobase.labels" (list . "computelet") | nindent 4 }}
-rules:
-  {{- include "ectobase.controllerRules" (include "ectobase.controllerGroups" . | splitList " ") | nindent 2 }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ .Release.Name }}-computelet
-  labels:
-    {{- include "ectobase.labels" (list . "computelet") | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ .Release.Name }}-computelet
-subjects:
-  - kind: ServiceAccount
-    name: {{ .Release.Name }}-computelet
-    namespace: {{ .Release.Namespace }}
+# A cell grants its components nothing in the pool's Kubernetes.
+automountServiceAccountToken: false
+{{- $seen := list }}
+{{- range $h := .Values.cell.hosts }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" (toString $h.name)) }}{{ fail (printf "cell.hosts: %q is not a host name (a DNS-1123 label)" (toString $h.name)) }}{{ end }}
+{{- if has $h.name $seen }}{{ fail (printf "cell.hosts: %q twice" $h.name) }}{{ end }}
+{{- $seen = append $seen $h.name }}
+{{- $flags := deepCopy $.Values.computelet.flags }}
+{{- $_ := set $flags "pool" $pool }}
+{{- $_ := set $flags "host-name" $h.name }}
+{{- $_ := set $flags "cell-kubeconfig" "/etc/ectobase/cell-kubeconfig/kubeconfig" }}
+{{- /* Exactly the addresses the host's certificate names: the cell admits
+no other (cell-apiserver spec §4.2). */}}
+{{- if not $h.storageAddresses }}{{ fail "cell.hosts[].storageAddresses is required: the host's certificate names them (cell-apiserver spec §4.2)" }}{{ end }}
+{{- $_ := set $flags "storage-address" $h.storageAddresses }}
 ---
 apiVersion: apps/v1
-kind: DaemonSet
+kind: Deployment
 metadata:
-  name: {{ .Release.Name }}-computelet
-  namespace: {{ .Release.Namespace }}
+  name: {{ $.Release.Name }}-computelet-{{ $h.name }}
+  namespace: {{ $.Release.Namespace }}
   labels:
-    {{- include "ectobase.labels" (list . "computelet") | nindent 4 }}
+    {{- include "ectobase.labels" (list $ "computelet") | nindent 4 }}
+    ectobase.dev/computelet-host: {{ $h.name }}
 spec:
+  replicas: 1
+  # Recreate orders a rollout; a pod deleted directly is replaced at once,
+  # and the replacement waits for the host lock (--host-lock-file).
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
-      {{- include "ectobase.selectorLabels" (list . "computelet") | nindent 6 }}
-  updateStrategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 0
-      maxUnavailable: 1
+      {{- include "ectobase.selectorLabels" (list $ "computelet") | nindent 6 }}
+      ectobase.dev/computelet-host: {{ $h.name }}
   template:
     metadata:
       labels:
-        {{- include "ectobase.labels" (list . "computelet") | nindent 8 }}
+        {{- include "ectobase.labels" (list $ "computelet") | nindent 8 }}
+        ectobase.dev/computelet-host: {{ $h.name }}
     spec:
-      serviceAccountName: {{ .Release.Name }}-computelet
-      # The Host's storage address defaults to the node IP ($(HOST_IP),
-      # computelet.flags.storage-address); set it to the storage network's address.
+      serviceAccountName: {{ $.Release.Name }}-computelet
+      automountServiceAccountToken: false
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
-      {{- with .Values.computelet.priorityClassName }}
+      {{- with $.Values.computelet.priorityClassName }}
       priorityClassName: {{ . }}
       {{- end }}
       securityContext:
         seccompProfile:
           type: RuntimeDefault
-      {{- with .Values.computelet.nodeSelector }}
       nodeSelector:
+        {{- with $.Values.computelet.nodeSelector }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.computelet.tolerations }}
+        {{- end }}
+        kubernetes.io/hostname: {{ required "cell.hosts[].node is required" $h.node }}
+      {{- with $.Values.computelet.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
         - name: computelet
-          image: {{ include "ectobase.image" (list . .Values.computelet.image) }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          image: {{ include "ectobase.image" (list $ $.Values.computelet.image) }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
           args:
             {{- include "ectobase.flags" $flags | trim | nindent 12 }}
-            {{- with .Values.computelet.extraArgs }}
+            {{- with $.Values.computelet.extraArgs }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
           resources:
-            {{- toYaml .Values.computelet.resources | nindent 12 }}
-          env:
-            - name: NODE_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: spec.nodeName
-            - name: HOST_IP
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.hostIP
+            {{- toYaml $.Values.computelet.resources | nindent 12 }}
           # The providers' sockets are root's, mode 0600.
           securityContext:
             runAsUser: 0
@@ -109,9 +95,24 @@ spec:
           volumeMounts:
             - name: run
               mountPath: /run/ectobase
+            - name: cell
+              mountPath: /etc/ectobase/cell
+              readOnly: true
+            - name: cell-kubeconfig
+              mountPath: /etc/ectobase/cell-kubeconfig
+              readOnly: true
       volumes:
         - name: run
           hostPath:
             path: /run/ectobase
             type: DirectoryOrCreate
+        # This host's certificate, and no other host's (cell-apiserver spec §5).
+        - name: cell
+          secret:
+            secretName: ectobase-hypervisor-{{ $h.name }}
+            defaultMode: 0440
+        - name: cell-kubeconfig
+          configMap:
+            name: {{ $.Release.Name }}-cell-kubeconfig
+{{- end }}
 {{- end }}

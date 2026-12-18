@@ -2,9 +2,10 @@
 The serving certificate's Secret (unless supplied or issued by
 cert-manager) and the APIServices, in one template: the CA generated here
 is the APIServices' caBundle. A generated certificate is made once and
-kept: an upgrade reads it back (lookup).
+kept: an upgrade reads it back (lookup). Central only: a cell's
+certificates are installer-issued (cell.tlsSecret).
 */ -}}
-{{- if .Values.apiserver.enabled }}
+{{- if and .Values.apiserver.enabled (eq (include "ectobase.mode" .) "central") }}
 {{- $ca := "" }}
 {{- if .Values.apiserver.tls.existingSecret }}
 {{- $ca = required "apiserver.tls.caBundle is required with apiserver.tls.existingSecret" .Values.apiserver.tls.caBundle }}

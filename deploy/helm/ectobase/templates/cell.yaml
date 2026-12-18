@@ -1,0 +1,17 @@
+{{- /*
+The kubeconfig every cell client of this release (the broker, the
+computelets) reaches the cell-apiserver with, its certificate mounted at
+/etc/ectobase/cell.
+*/ -}}
+{{- if eq (include "ectobase.mode" .) "cell" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-cell-kubeconfig
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "cell") | nindent 4 }}
+data:
+  kubeconfig: |
+    {{- include "ectobase.cellKubeconfig" . | nindent 4 }}
+{{- end }}

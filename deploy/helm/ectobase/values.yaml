@@ -4,7 +4,7 @@ image:
   tag: ""
   pullPolicy: IfNotPresent
 
-# A single-member etcd for the aggregated apiserver, serving TLS only to
+# A single-member etcd for the apiserver, serving TLS only to
 # clients with a certificate its CA signed; a NetworkPolicy admits only
 # the apiserver. Disable it and set apiserver.etcdServers (and
 # apiserver.etcdTLS) to use an etcd of your own.
@@ -31,12 +31,15 @@ etcd:
   tls:
     existingSecret: ""
 
-# The ectobase aggregated apiserver.
+# The ectobase apiserver.
 apiserver:
   enabled: true
   image: ectobase-apiserver
   replicas: 1
-  # "central": compute, storage, networking and runtime; "pool": a pool cluster's runtime group.
+  # What the apiserver serves: "central", the region's compute, storage,
+  # networking and runtime groups, aggregated behind its kube-apiserver; or
+  # "cell", a cell's runtime group and Leases, standalone on its own TLS
+  # endpoint with installer-issued certificates (see cell).
   mode: central
   securePort: 8443
   # etcd URLs; empty: the chart's etcd.
@@ -46,8 +49,9 @@ apiserver:
   # one with the chart's etcd, no TLS with etcdServers.
   etcdTLS:
     existingSecret: ""
-  # The serving certificate. Empty existingSecret and certManager disabled:
-  # the chart generates a CA and a certificate once and keeps them.
+  # The serving certificate (central). Empty existingSecret and certManager
+  # disabled: the chart generates a CA and a certificate once and keeps them.
+  # A cell's is cell.tlsSecret.
   tls:
     # A kubernetes.io/tls Secret of your own, and the CA that signed it.
     existingSecret: ""
@@ -59,7 +63,7 @@ apiserver:
   extraArgs: []
 
 # cert-manager issues the serving certificate (self-signed) and injects its
-# CA into the APIServices.
+# CA into the APIServices (central).
 certManager:
   enabled: false
 
@@ -87,23 +91,27 @@ controllerManager:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 512Mi}
 
-# The brokers, one Deployment each. A broker runs against the pool cluster
-# and central: whichever of the two it does not run in is reached through a
-# kubeconfig Secret (key "kubeconfig"), the other in-cluster.
+# The brokers, one Deployment each. A broker runs against its cell and
+# central. In a cell (apiserver.mode cell) it reaches the cell with the
+# certificate in cell.brokerSecret and central through
+# centralKubeconfigSecret. In central it reaches central in-cluster and its
+# cell through cellKubeconfigSecret (a broker outside its cell). Both
+# Secrets hold a complete kubeconfig under the key "kubeconfig".
 #   - name: pool-a
 #     pools: [pool-a]
-#     centralKubeconfigSecret: ""   # empty: central is this cluster
-#     poolKubeconfigSecret: ""      # empty: the pool is this cluster
+#     centralKubeconfigSecret: ""   # required in a cell
+#     cellKubeconfigSecret: ""      # required in central; in a cell, replaces cell.brokerSecret
 brokers: []
 broker:
   image: ectobase-broker
   # The flags of ectobase-broker, by name, with its defaults
-  # (--central-kubeconfig and --pools come from brokers[]).
+  # (--central-kubeconfig, --cell-kubeconfig and --pools come from
+  # brokers[] and the cell). The election Lease is in the cell.
   flags:
     health-probe-bind-address: ":8081"
     host-grace: 2m
     leader-elect: true
-    leader-election-namespace: ""   # empty: the release namespace
+    leader-election-namespace: ectobase-election
     lease-namespace: ectobase-system
     lost-host-quarantine: 3h
     metrics-bind-address: ":8080"
@@ -114,32 +122,69 @@ broker:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 512Mi}
 
-# Identities a broker running in another cluster uses to reach this one: a
+# Identities a broker running in another cluster uses to reach central: a
 # ServiceAccount (<release>-broker-<name>) with the broker's permissions.
 # Request its token with `kubectl create token` (expiring; no token Secret
 # is made) and put it in the broker's kubeconfig Secret
 # (docs/deployment.md).
 brokerAccess: []
 
-# The computelet, one per host (DaemonSet), in a pool cluster.
+# cell configures a cell (apiserver.mode: cell). Its certificates are
+# installer-issued (cell-apiserver spec §5): the chart issues none.
+cell:
+  # server is the URL every cell client (the broker, the computelets)
+  # reaches the cell-apiserver at; its host is a SAN of the serving
+  # certificate. Required in cell mode.
+  server: ""
+  # pool is the cell's pool (--pool); it is also the computelets' --pool.
+  pool: ""
+  # hostLabelKeys are the labels a host may set on its Host besides the pool
+  # and migration labels (--host-label-keys); the computelets' host-labels
+  # must stay within them.
+  hostLabelKeys: []
+  # hostLeaseDuration bounds the duration a host gives its Lease; it must
+  # contain computelet.flags.lease-duration.
+  hostLeaseDuration:
+    min: 20s
+    max: 60s
+  service:
+    type: NodePort
+    nodePort: 30443
+  # tlsSecret holds the serving certificate (tls.crt, tls.key) and the
+  # cell CA (ca.crt) every client certificate is verified against.
+  tlsSecret: ectobase-cell-tls
+  # brokerSecret holds the broker's client certificate (tls.crt, tls.key)
+  # and ca.crt.
+  brokerSecret: ectobase-cell-broker
+  # hosts are the cell's hosts: one computelet Deployment each, pinned to
+  # its node, mounting only the Secret ectobase-hypervisor-<name> (tls.crt,
+  # tls.key, ca.crt). The names are Host names: DNS-1123 labels.
+  # storageAddresses are the host's storage-network addresses: its
+  # certificate names each as an IP SAN, and the cell admits no other
+  # (cell-apiserver spec §4.2). A lost host is fenced at them.
+  hosts: []
+  # - name: host-1
+  #   node: worker-1
+  #   storageAddresses: [10.0.0.11]
+
+# The computelets of a cell, one Deployment per cell.hosts entry.
 computelet:
   enabled: false
   image: ectobase-computelet
+  # Further node selection, besides the host's node.
   nodeSelector: {}
   tolerations: []
   # E.g. system-node-critical, so that the host's agent is not evicted
   # before the workloads it runs.
   priorityClassName: ""
-  # The flags of ectobase-computelet, by name, with its defaults. host-name ""
-  # is the node's name, storage-address [] the node's IP ($(HOST_IP));
-  # set it to the host's storage-network addresses in production. --pool,
-  # --cpu and --memory are required.
+  # The flags of ectobase-computelet, by name, with its defaults. --pool,
+  # --host-name, --storage-address and --cell-kubeconfig come from the cell
+  # and its hosts; --cpu and --memory are required.
   flags:
     call-timeout: 30s
     cpu: ""
     host-labels: ""
-    host-name: ""
-    kubeconfig: ""
+    host-lock-file: /run/ectobase/computelet.lock
     lease-duration: 40s
     lease-namespace: ectobase-system
     machine-runtime-endpoint: unix:///run/ectobase/machine-runtime.sock
@@ -147,9 +192,7 @@ computelet:
     metrics-bind-address: "0"
     migration-poll-interval: 500ms
     network-plugin-endpoint: []  # one per network plugin of the host; empty: the host serves no network plugin
-    pool: ""
     resync-interval: 10s
-    storage-address: []
     terminated-grace: 30s
     volume-plugin-endpoint: ""
   extraArgs: []

@@ -122,7 +122,8 @@ data:
 ---
 # Source: ectobase/templates/apiserver.yaml
 # Delegated authentication and authorization, and the informers of the
-# generic apiserver (namespaces, admission webhooks, flow control).
+# generic apiserver (namespaces, admission webhooks, flow control):
+# central only, a cell is standalone.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -149,8 +150,8 @@ rules:
 
 ---
 # Source: ectobase/templates/broker.yaml
-# The broker's permissions, in the pool cluster and in central alike. It
-# creates the namespaces of the instances it copies into the pool cluster.
+# The broker's permissions in central. In its cell it is a cell controller
+# by its certificate; the pool's Kubernetes grants it nothing.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -174,9 +175,6 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["namespaces"]
-    verbs: ["create"]
 
 ---
 # Source: ectobase/templates/controller-manager.yaml
@@ -502,6 +500,8 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
+        # The group of the mounted Secrets: a cell certificate is mode 0440.
+        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -509,11 +509,12 @@ spec:
           image: ghcr.io/ectobase/ectobase-broker:dev
           imagePullPolicy: IfNotPresent
           args:
+            - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
             - "--central-kubeconfig=/etc/ectobase/central/kubeconfig"
             - "--health-probe-bind-address=:8081"
             - "--host-grace=2m"
             - "--leader-elect=true"
-            - "--leader-election-namespace=ectobase-system"
+            - "--leader-election-namespace=ectobase-election"
             - "--lease-namespace=ectobase-system"
             - "--lost-host-quarantine=3h"
             - "--metrics-bind-address=:8080"
@@ -537,9 +538,6 @@ spec:
             requests:
               cpu: 100m
               memory: 128Mi
-          env:
-            - name: KUBECONFIG
-              value: /etc/ectobase/pool/kubeconfig
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -549,16 +547,16 @@ spec:
             - name: central
               mountPath: /etc/ectobase/central
               readOnly: true
-            - name: pool
-              mountPath: /etc/ectobase/pool
+            - name: cell-kubeconfig
+              mountPath: /etc/ectobase/cell-kubeconfig
               readOnly: true
       volumes:
         - name: central
           configMap:
             name: ectobase-broker-pool-a-in-cluster
-        - name: pool
+        - name: cell-kubeconfig
           secret:
-            secretName: pool-a-kubeconfig
+            secretName: pool-a-cell-kubeconfig
 
 ---
 # Source: ectobase/templates/controller-manager.yaml

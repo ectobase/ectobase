@@ -49,25 +49,6 @@ func TestBrokerNamesAreUnique(t *testing.T) {
 	}
 }
 
-// The computelet's --storage-address defaults to the node's IP.
-func TestComputeletStorageAddressDefaultsToTheHostIP(t *testing.T) {
-	computelet := []string{"--set", "computelet.enabled=true", "--set", "computelet.flags.pool=p,computelet.flags.cpu=1,computelet.flags.memory=1Gi"}
-	args := charttest.ContainerArgs(t, charttest.Find(t, charttest.Render(t, chart, computelet...), "DaemonSet", charttest.Release+"-computelet"), "computelet")
-	if !slices.Contains(args, "--storage-address=$(HOST_IP)") {
-		t.Errorf("args %q lack --storage-address=$(HOST_IP)", args)
-	}
-	args = charttest.ContainerArgs(t, charttest.Find(t, charttest.Render(t, chart, append(computelet, "--set", "computelet.flags.storage-address={10.0.0.1,10.0.0.2}")...), "DaemonSet", charttest.Release+"-computelet"), "computelet")
-	var got []string
-	for _, a := range args {
-		if strings.HasPrefix(a, "--storage-address=") {
-			got = append(got, a)
-		}
-	}
-	if !slices.Equal(got, []string{"--storage-address=10.0.0.1", "--storage-address=10.0.0.2"}) {
-		t.Errorf("storage addresses %q, want the two set", got)
-	}
-}
-
 // workloads returns the render's Deployments, StatefulSets and DaemonSets.
 func workloads(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
 	var w []*unstructured.Unstructured
@@ -83,11 +64,15 @@ func workloads(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
 // Every pod runs with the runtime's default seccomp profile, and every
 // container has resource requests and a memory limit.
 func TestEveryPodHasSeccompAndResources(t *testing.T) {
-	ws := workloads(charttest.Render(t, chart, everything...))
-	if len(ws) != 5 {
-		t.Errorf("%d workloads, want etcd, apiserver, controller manager, broker, computelet", len(ws))
+	central := workloads(charttest.Render(t, chart, everything...))
+	if len(central) != 4 {
+		t.Errorf("central: %d workloads, want etcd, apiserver, controller manager, broker", len(central))
 	}
-	for _, w := range ws {
+	cell := workloads(charttest.Render(t, chart, "-f", cellValues))
+	if len(cell) != 5 {
+		t.Errorf("a cell: %d workloads, want etcd, apiserver, broker, two computelets", len(cell))
+	}
+	for _, w := range append(central, cell...) {
 		if p, _, _ := unstructured.NestedString(w.Object, "spec", "template", "spec", "securityContext", "seccompProfile", "type"); p != "RuntimeDefault" {
 			t.Errorf("%s %s: seccompProfile %q, want RuntimeDefault", w.GetKind(), w.GetName(), p)
 		}
@@ -131,10 +116,10 @@ func TestControllersHaveProbes(t *testing.T) {
 	}
 }
 
-// The computelet's priority class is a value.
+// The computelets' priority class is a value.
 func TestComputeletPriorityClassName(t *testing.T) {
-	objs := charttest.Render(t, chart, append(everything, "--set", "computelet.priorityClassName=system-node-critical")...)
-	ds := charttest.Find(t, objs, "DaemonSet", charttest.Release+"-computelet")
+	objs := charttest.Render(t, chart, "-f", cellValues, "--set", "computelet.priorityClassName=system-node-critical")
+	ds := charttest.Find(t, objs, "Deployment", charttest.Release+"-computelet-host-1")
 	if p, _, _ := unstructured.NestedString(ds.Object, "spec", "template", "spec", "priorityClassName"); p != "system-node-critical" {
 		t.Errorf("priorityClassName %q", p)
 	}
@@ -153,5 +138,21 @@ func TestEtcdQuotaAndLiveness(t *testing.T) {
 	}
 	if p, _, _ := unstructured.NestedString(charttest.Container(t, sts, "etcd"), "livenessProbe", "httpGet", "path"); p != "/livez" {
 		t.Errorf("etcd's liveness probe path %q, want /livez", p)
+	}
+}
+
+// A computelet runs with exactly its host's storage addresses, those its
+// certificate names (cell-apiserver spec §4.2), one --storage-address each.
+func TestComputeletStorageAddressesAreTheHosts(t *testing.T) {
+	objs := charttest.Render(t, chart, "-f", cellValues, "--set-json",
+		`cell.hosts=[{"name":"host-1","node":"n1","storageAddresses":["10.0.0.1","fd00::1"]}]`)
+	var got []string
+	for _, a := range charttest.ContainerArgs(t, charttest.Find(t, objs, "Deployment", charttest.Release+"-computelet-host-1"), "computelet") {
+		if strings.HasPrefix(a, "--storage-address=") {
+			got = append(got, a)
+		}
+	}
+	if !slices.Equal(got, []string{"--storage-address=10.0.0.1", "--storage-address=fd00::1"}) {
+		t.Errorf("storage addresses %q, want the host's two", got)
 	}
 }

@@ -1,25 +1,32 @@
-# A pool cluster: the runtime group, the computelet on every host, and the
-# pool's broker reaching central through a kubeconfig Secret. The
-# certificates are supplied (deterministic output; hack/kind-smoke.sh
-# clears them to have the chart generate them).
+# A cell: the standalone cell-apiserver, a computelet per host and the
+# pool's broker reaching central through a kubeconfig Secret. Every
+# certificate is installer-issued (the Secrets ectobase-cell-tls,
+# ectobase-cell-broker and ectobase-hypervisor-<host>); the etcd
+# certificates are supplied too (deterministic output).
 apiserver:
-  mode: pool
+  mode: cell
   etcdTLS:
     existingSecret: ectobase-etcd-client-tls
-  tls:
-    existingSecret: ectobase-apiserver-tls
-    caBundle: Y2EK
 etcd:
   tls:
     existingSecret: ectobase-etcd-server-tls
 controllerManager:
   enabled: false
+cell:
+  server: https://172.18.0.2:30443
+  pool: pool-a
+  hosts:
+    - name: host-1
+      node: kind-worker
+      storageAddresses: [172.18.0.3]
+    - name: host-2
+      node: kind-worker2
+      storageAddresses: [172.18.0.4]
 computelet:
   enabled: true
   nodeSelector:
     ectobase.dev/host: "true"
   flags:
-    pool: pool-a
     cpu: "4"
     memory: 8Gi
     machine-runtime-endpoint: unix:///run/ectobase/eri/machine.sock

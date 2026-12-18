@@ -1,4 +1,4 @@
-{{- if and .Values.apiserver.enabled .Values.certManager.enabled }}
+{{- if and .Values.apiserver.enabled .Values.certManager.enabled (eq (include "ectobase.mode" .) "central") }}
 {{- $svc := printf "%s-apiserver" .Release.Name }}
 apiVersion: cert-manager.io/v1
 kind: Issuer

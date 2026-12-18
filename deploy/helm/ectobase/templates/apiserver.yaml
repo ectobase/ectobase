@@ -1,8 +1,15 @@
 {{- if .Values.apiserver.enabled }}
+{{- $cell := eq (include "ectobase.mode" .) "cell" }}
 {{- if and .Values.certManager.enabled .Values.apiserver.tls.existingSecret }}
 {{- fail "certManager.enabled and apiserver.tls.existingSecret exclude each other: cert-manager issues the serving certificate into <release>-apiserver-tls" }}
 {{- end }}
 {{- $tlsSecret := .Values.apiserver.tls.existingSecret | default (printf "%s-apiserver-tls" .Release.Name) }}
+{{- if $cell }}
+{{- /* A cell's certificates are installer-issued (cell-apiserver spec §5). */}}
+{{- if .Values.certManager.enabled }}{{ fail "certManager.enabled needs apiserver.mode central: a cell's certificates are installer-issued (cell.tlsSecret)" }}{{ end }}
+{{- if .Values.apiserver.tls.existingSecret }}{{ fail "apiserver.tls.existingSecret needs apiserver.mode central: a cell's serving certificate is cell.tlsSecret" }}{{ end }}
+{{- $tlsSecret = .Values.cell.tlsSecret }}
+{{- end }}
 {{- $etcd := .Values.apiserver.etcdServers }}
 {{- $etcdClient := include "ectobase.etcdClientSecret" . }}
 {{- if not $etcd }}
@@ -16,6 +23,10 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "ectobase.labels" (list . "apiserver") | nindent 4 }}
+{{- if $cell }}
+# A cell grants its components nothing in the pool's Kubernetes.
+automountServiceAccountToken: false
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -25,12 +36,19 @@ metadata:
   labels:
     {{- include "ectobase.labels" (list . "apiserver") | nindent 4 }}
 spec:
+  {{- if $cell }}
+  # Every cell client reaches the cell-apiserver here (cell.server).
+  type: {{ .Values.cell.service.type }}
+  {{- end }}
   selector:
     {{- include "ectobase.selectorLabels" (list . "apiserver") | nindent 4 }}
   ports:
     - name: https
       port: 443
       targetPort: https
+      {{- if and $cell (eq .Values.cell.service.type "NodePort") }}
+      nodePort: {{ .Values.cell.service.nodePort }}
+      {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -50,6 +68,9 @@ spec:
         {{- include "ectobase.labels" (list . "apiserver") | nindent 8 }}
     spec:
       serviceAccountName: {{ .Release.Name }}-apiserver
+      {{- if $cell }}
+      automountServiceAccountToken: false
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -70,6 +91,15 @@ spec:
             - --etcd-cafile=/etc/ectobase/etcd/ca.crt
             - --etcd-certfile=/etc/ectobase/etcd/tls.crt
             - --etcd-keyfile=/etc/ectobase/etcd/tls.key
+            {{- end }}
+            {{- if $cell }}
+            - --client-ca-file=/etc/ectobase/tls/ca.crt
+            - --pool={{ required "cell.pool is required in cell mode" .Values.cell.pool }}
+            {{- with .Values.cell.hostLabelKeys }}
+            - --host-label-keys={{ join "," . }}
+            {{- end }}
+            - --host-lease-duration-min={{ .Values.cell.hostLeaseDuration.min }}
+            - --host-lease-duration-max={{ .Values.cell.hostLeaseDuration.max }}
             {{- end }}
             {{- with .Values.apiserver.extraArgs }}
             {{- toYaml . | nindent 12 }}
@@ -115,9 +145,11 @@ spec:
             secretName: {{ $etcdClient }}
             defaultMode: 0440
         {{- end }}
+{{- if not $cell }}
 ---
 # Delegated authentication and authorization, and the informers of the
-# generic apiserver (namespaces, admission webhooks, flow control).
+# generic apiserver (namespaces, admission webhooks, flow control):
+# central only, a cell is standalone.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -183,4 +215,5 @@ subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-apiserver
     namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- end }}

@@ -43,6 +43,8 @@ metadata:
     app.kubernetes.io/name: ectobase
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
+# A cell grants its components nothing in the pool's Kubernetes.
+automountServiceAccountToken: false
 
 ---
 # Source: ectobase/templates/broker.yaml
@@ -57,6 +59,7 @@ metadata:
     app.kubernetes.io/name: ectobase
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: false
 
 ---
 # Source: ectobase/templates/computelet.yaml
@@ -71,197 +74,42 @@ metadata:
     app.kubernetes.io/name: ectobase
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
+# A cell grants its components nothing in the pool's Kubernetes.
+automountServiceAccountToken: false
 
 ---
-# Source: ectobase/templates/apiserver.yaml
-# Delegated authentication and authorization, and the informers of the
-# generic apiserver (namespaces, admission webhooks, flow control).
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+# Source: ectobase/templates/cell.yaml
+apiVersion: v1
+kind: ConfigMap
 metadata:
-  name: ectobase-apiserver
+  name: ectobase-cell-kubeconfig
+  namespace: ectobase-system
   labels:
     app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: apiserver
+    app.kubernetes.io/component: cell
     app.kubernetes.io/name: ectobase
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
-rules:
-  - apiGroups: [""]
-    resources: ["namespaces"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["admissionregistration.k8s.io"]
-    resources: ["mutatingwebhookconfigurations", "validatingwebhookconfigurations", "validatingadmissionpolicies", "validatingadmissionpolicybindings", "mutatingadmissionpolicies", "mutatingadmissionpolicybindings"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["flowcontrol.apiserver.k8s.io"]
-    resources: ["prioritylevelconfigurations", "flowschemas"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["flowcontrol.apiserver.k8s.io"]
-    resources: ["prioritylevelconfigurations/status", "flowschemas/status"]
-    verbs: ["patch"]
-
----
-# Source: ectobase/templates/broker.yaml
-# The broker's permissions, in the pool cluster and in central alike. It
-# creates the namespaces of the instances it copies into the pool cluster.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: ectobase-broker
-  labels:
-    app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: broker
-    app.kubernetes.io/name: ectobase
-    app.kubernetes.io/version: "dev"
-    app.kubernetes.io/managed-by: Helm
-rules:
-  - apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "runtime.ectobase.dev"]
-    resources: ["*"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["coordination.k8s.io"]
-    resources: ["leases"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["", "events.k8s.io"]
-    resources: ["events"]
-    verbs: ["create", "patch"]
-  - apiGroups: [""]
-    resources: ["namespaces"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["namespaces"]
-    verbs: ["create"]
-
----
-# Source: ectobase/templates/computelet.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: ectobase-computelet
-  labels:
-    app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: computelet
-    app.kubernetes.io/name: ectobase
-    app.kubernetes.io/version: "dev"
-    app.kubernetes.io/managed-by: Helm
-rules:
-  - apiGroups: ["compute.ectobase.dev", "storage.ectobase.dev", "runtime.ectobase.dev"]
-    resources: ["*"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["coordination.k8s.io"]
-    resources: ["leases"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["", "events.k8s.io"]
-    resources: ["events"]
-    verbs: ["create", "patch"]
-  - apiGroups: [""]
-    resources: ["namespaces"]
-    verbs: ["get", "list", "watch"]
-
----
-# Source: ectobase/templates/apiserver.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: ectobase-apiserver
-  labels:
-    app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: apiserver
-    app.kubernetes.io/name: ectobase
-    app.kubernetes.io/version: "dev"
-    app.kubernetes.io/managed-by: Helm
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: ectobase-apiserver
-subjects:
-  - kind: ServiceAccount
-    name: ectobase-apiserver
-    namespace: ectobase-system
-
----
-# Source: ectobase/templates/apiserver.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: ectobase-apiserver-auth-delegator
-  labels:
-    app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: apiserver
-    app.kubernetes.io/name: ectobase
-    app.kubernetes.io/version: "dev"
-    app.kubernetes.io/managed-by: Helm
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: system:auth-delegator
-subjects:
-  - kind: ServiceAccount
-    name: ectobase-apiserver
-    namespace: ectobase-system
-
----
-# Source: ectobase/templates/broker.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: ectobase-broker-pool-a
-  labels:
-    app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: broker
-    app.kubernetes.io/name: ectobase
-    app.kubernetes.io/version: "dev"
-    app.kubernetes.io/managed-by: Helm
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: ectobase-broker
-subjects:
-  - kind: ServiceAccount
-    name: ectobase-broker-pool-a
-    namespace: ectobase-system
-
----
-# Source: ectobase/templates/computelet.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: ectobase-computelet
-  labels:
-    app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: computelet
-    app.kubernetes.io/name: ectobase
-    app.kubernetes.io/version: "dev"
-    app.kubernetes.io/managed-by: Helm
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: ectobase-computelet
-subjects:
-  - kind: ServiceAccount
-    name: ectobase-computelet
-    namespace: ectobase-system
-
----
-# Source: ectobase/templates/apiserver.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: ectobase-apiserver-auth-reader
-  namespace: kube-system
-  labels:
-    app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: apiserver
-    app.kubernetes.io/name: ectobase
-    app.kubernetes.io/version: "dev"
-    app.kubernetes.io/managed-by: Helm
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: extension-apiserver-authentication-reader
-subjects:
-  - kind: ServiceAccount
-    name: ectobase-apiserver
-    namespace: ectobase-system
+data:
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: cell
+        cluster:
+          server: https://172.18.0.2:30443
+          certificate-authority: /etc/ectobase/cell/ca.crt
+    users:
+      - name: cell
+        user:
+          client-certificate: /etc/ectobase/cell/tls.crt
+          client-key: /etc/ectobase/cell/tls.key
+    contexts:
+      - name: cell
+        context:
+          cluster: cell
+          user: cell
+    current-context: cell
 
 ---
 # Source: ectobase/templates/apiserver.yaml
@@ -277,6 +125,8 @@ metadata:
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
 spec:
+  # Every cell client reaches the cell-apiserver here (cell.server).
+  type: NodePort
   selector:
     app.kubernetes.io/instance: ectobase
     app.kubernetes.io/component: apiserver
@@ -284,6 +134,7 @@ spec:
     - name: https
       port: 443
       targetPort: https
+      nodePort: 30443
 
 ---
 # Source: ectobase/templates/etcd.yaml
@@ -308,99 +159,6 @@ spec:
   ports:
     - name: client
       port: 2379
-
----
-# Source: ectobase/templates/computelet.yaml
-apiVersion: apps/v1
-kind: DaemonSet
-metadata:
-  name: ectobase-computelet
-  namespace: ectobase-system
-  labels:
-    app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: computelet
-    app.kubernetes.io/name: ectobase
-    app.kubernetes.io/version: "dev"
-    app.kubernetes.io/managed-by: Helm
-spec:
-  selector:
-    matchLabels:
-      app.kubernetes.io/instance: ectobase
-      app.kubernetes.io/component: computelet
-  updateStrategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 0
-      maxUnavailable: 1
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/instance: ectobase
-        app.kubernetes.io/component: computelet
-        app.kubernetes.io/name: ectobase
-        app.kubernetes.io/version: "dev"
-        app.kubernetes.io/managed-by: Helm
-    spec:
-      serviceAccountName: ectobase-computelet
-      # The Host's storage address defaults to the node IP ($(HOST_IP),
-      # computelet.flags.storage-address); set it to the storage network's address.
-      hostNetwork: true
-      dnsPolicy: ClusterFirstWithHostNet
-      securityContext:
-        seccompProfile:
-          type: RuntimeDefault
-      nodeSelector:
-        ectobase.dev/host: "true"
-      containers:
-        - name: computelet
-          image: ghcr.io/ectobase/ectobase-computelet:dev
-          imagePullPolicy: IfNotPresent
-          args:
-            - "--call-timeout=30s"
-            - "--cpu=4"
-            - "--host-name=$(NODE_NAME)"
-            - "--lease-duration=40s"
-            - "--lease-namespace=ectobase-system"
-            - "--machine-runtime-endpoint=unix:///run/ectobase/eri/machine.sock"
-            - "--memory=8Gi"
-            - "--metrics-bind-address=0"
-            - "--migration-poll-interval=500ms"
-            - "--network-plugin-endpoint=unix:///run/ectobase/evpn-node.sock"
-            - "--pool=pool-a"
-            - "--resync-interval=10s"
-            - "--storage-address=$(HOST_IP)"
-            - "--terminated-grace=30s"
-            - "--volume-plugin-endpoint=unix:///run/ectobase/ceph-volume-plugin.sock"
-          resources:
-            limits:
-              memory: 256Mi
-            requests:
-              cpu: 50m
-              memory: 64Mi
-          env:
-            - name: NODE_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: spec.nodeName
-            - name: HOST_IP
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.hostIP
-          # The providers' sockets are root's, mode 0600.
-          securityContext:
-            runAsUser: 0
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
-          volumeMounts:
-            - name: run
-              mountPath: /run/ectobase
-      volumes:
-        - name: run
-          hostPath:
-            path: /run/ectobase
-            type: DirectoryOrCreate
 
 ---
 # Source: ectobase/templates/apiserver.yaml
@@ -431,6 +189,7 @@ spec:
         app.kubernetes.io/managed-by: Helm
     spec:
       serviceAccountName: ectobase-apiserver
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -442,7 +201,7 @@ spec:
           image: ghcr.io/ectobase/ectobase-apiserver:dev
           imagePullPolicy: IfNotPresent
           args:
-            - --mode=pool
+            - --mode=cell
             - --etcd-servers=https://ectobase-etcd-0.ectobase-etcd.ectobase-system.svc:2379
             - --secure-port=8443
             - --tls-cert-file=/etc/ectobase/tls/tls.crt
@@ -450,6 +209,10 @@ spec:
             - --etcd-cafile=/etc/ectobase/etcd/ca.crt
             - --etcd-certfile=/etc/ectobase/etcd/tls.crt
             - --etcd-keyfile=/etc/ectobase/etcd/tls.key
+            - --client-ca-file=/etc/ectobase/tls/ca.crt
+            - --pool=pool-a
+            - --host-lease-duration-min=20s
+            - --host-lease-duration-max=60s
           ports:
             - name: https
               containerPort: 8443
@@ -485,7 +248,7 @@ spec:
       volumes:
         - name: tls
           secret:
-            secretName: ectobase-apiserver-tls
+            secretName: ectobase-cell-tls
             defaultMode: 0440
         - name: etcd
           secret:
@@ -524,9 +287,12 @@ spec:
         ectobase.dev/broker: pool-a
     spec:
       serviceAccountName: ectobase-broker-pool-a
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
+        # The group of the mounted Secrets: a cell certificate is mode 0440.
+        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -534,11 +300,12 @@ spec:
           image: ghcr.io/ectobase/ectobase-broker:dev
           imagePullPolicy: IfNotPresent
           args:
+            - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
             - "--central-kubeconfig=/etc/ectobase/central/kubeconfig"
             - "--health-probe-bind-address=:8081"
             - "--host-grace=2m"
             - "--leader-elect=true"
-            - "--leader-election-namespace=ectobase-system"
+            - "--leader-election-namespace=ectobase-election"
             - "--lease-namespace=ectobase-system"
             - "--lost-host-quarantine=3h"
             - "--metrics-bind-address=:8080"
@@ -571,10 +338,230 @@ spec:
             - name: central
               mountPath: /etc/ectobase/central
               readOnly: true
+            - name: cell-kubeconfig
+              mountPath: /etc/ectobase/cell-kubeconfig
+              readOnly: true
+            - name: cell
+              mountPath: /etc/ectobase/cell
+              readOnly: true
       volumes:
         - name: central
           secret:
             secretName: central-kubeconfig
+        - name: cell-kubeconfig
+          configMap:
+            name: ectobase-cell-kubeconfig
+        # The broker's certificate (cell-apiserver spec §5).
+        - name: cell
+          secret:
+            secretName: ectobase-cell-broker
+            defaultMode: 0440
+
+---
+# Source: ectobase/templates/computelet.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ectobase-computelet-host-1
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: computelet
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+    ectobase.dev/computelet-host: host-1
+spec:
+  replicas: 1
+  # Recreate orders a rollout; a pod deleted directly is replaced at once,
+  # and the replacement waits for the host lock (--host-lock-file).
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: ectobase
+      app.kubernetes.io/component: computelet
+      ectobase.dev/computelet-host: host-1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: ectobase
+        app.kubernetes.io/component: computelet
+        app.kubernetes.io/name: ectobase
+        app.kubernetes.io/version: "dev"
+        app.kubernetes.io/managed-by: Helm
+        ectobase.dev/computelet-host: host-1
+    spec:
+      serviceAccountName: ectobase-computelet
+      automountServiceAccountToken: false
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        ectobase.dev/host: "true"
+        kubernetes.io/hostname: kind-worker
+      containers:
+        - name: computelet
+          image: ghcr.io/ectobase/ectobase-computelet:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--call-timeout=30s"
+            - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
+            - "--cpu=4"
+            - "--host-lock-file=/run/ectobase/computelet.lock"
+            - "--host-name=host-1"
+            - "--lease-duration=40s"
+            - "--lease-namespace=ectobase-system"
+            - "--machine-runtime-endpoint=unix:///run/ectobase/eri/machine.sock"
+            - "--memory=8Gi"
+            - "--metrics-bind-address=0"
+            - "--migration-poll-interval=500ms"
+            - "--network-plugin-endpoint=unix:///run/ectobase/evpn-node.sock"
+            - "--pool=pool-a"
+            - "--resync-interval=10s"
+            - "--storage-address=172.18.0.3"
+            - "--terminated-grace=30s"
+            - "--volume-plugin-endpoint=unix:///run/ectobase/ceph-volume-plugin.sock"
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          # The providers' sockets are root's, mode 0600.
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: run
+              mountPath: /run/ectobase
+            - name: cell
+              mountPath: /etc/ectobase/cell
+              readOnly: true
+            - name: cell-kubeconfig
+              mountPath: /etc/ectobase/cell-kubeconfig
+              readOnly: true
+      volumes:
+        - name: run
+          hostPath:
+            path: /run/ectobase
+            type: DirectoryOrCreate
+        # This host's certificate, and no other host's (cell-apiserver spec §5).
+        - name: cell
+          secret:
+            secretName: ectobase-hypervisor-host-1
+            defaultMode: 0440
+        - name: cell-kubeconfig
+          configMap:
+            name: ectobase-cell-kubeconfig
+
+---
+# Source: ectobase/templates/computelet.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ectobase-computelet-host-2
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: computelet
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+    ectobase.dev/computelet-host: host-2
+spec:
+  replicas: 1
+  # Recreate orders a rollout; a pod deleted directly is replaced at once,
+  # and the replacement waits for the host lock (--host-lock-file).
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: ectobase
+      app.kubernetes.io/component: computelet
+      ectobase.dev/computelet-host: host-2
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: ectobase
+        app.kubernetes.io/component: computelet
+        app.kubernetes.io/name: ectobase
+        app.kubernetes.io/version: "dev"
+        app.kubernetes.io/managed-by: Helm
+        ectobase.dev/computelet-host: host-2
+    spec:
+      serviceAccountName: ectobase-computelet
+      automountServiceAccountToken: false
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        ectobase.dev/host: "true"
+        kubernetes.io/hostname: kind-worker2
+      containers:
+        - name: computelet
+          image: ghcr.io/ectobase/ectobase-computelet:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--call-timeout=30s"
+            - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
+            - "--cpu=4"
+            - "--host-lock-file=/run/ectobase/computelet.lock"
+            - "--host-name=host-2"
+            - "--lease-duration=40s"
+            - "--lease-namespace=ectobase-system"
+            - "--machine-runtime-endpoint=unix:///run/ectobase/eri/machine.sock"
+            - "--memory=8Gi"
+            - "--metrics-bind-address=0"
+            - "--migration-poll-interval=500ms"
+            - "--network-plugin-endpoint=unix:///run/ectobase/evpn-node.sock"
+            - "--pool=pool-a"
+            - "--resync-interval=10s"
+            - "--storage-address=172.18.0.4"
+            - "--terminated-grace=30s"
+            - "--volume-plugin-endpoint=unix:///run/ectobase/ceph-volume-plugin.sock"
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          # The providers' sockets are root's, mode 0600.
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: run
+              mountPath: /run/ectobase
+            - name: cell
+              mountPath: /etc/ectobase/cell
+              readOnly: true
+            - name: cell-kubeconfig
+              mountPath: /etc/ectobase/cell-kubeconfig
+              readOnly: true
+      volumes:
+        - name: run
+          hostPath:
+            path: /run/ectobase
+            type: DirectoryOrCreate
+        # This host's certificate, and no other host's (cell-apiserver spec §5).
+        - name: cell
+          secret:
+            secretName: ectobase-hypervisor-host-2
+            defaultMode: 0440
+        - name: cell-kubeconfig
+          configMap:
+            name: ectobase-cell-kubeconfig
 
 ---
 # Source: ectobase/templates/etcd.yaml
@@ -673,26 +660,3 @@ spec:
         resources:
           requests:
             storage: 4Gi
-
----
-# Source: ectobase/templates/apiservices.yaml
-apiVersion: apiregistration.k8s.io/v1
-kind: APIService
-metadata:
-  name: v1alpha1.runtime.ectobase.dev
-  labels:
-    app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: apiserver
-    app.kubernetes.io/name: ectobase
-    app.kubernetes.io/version: "dev"
-    app.kubernetes.io/managed-by: Helm
-spec:
-  group: runtime.ectobase.dev
-  version: v1alpha1
-  service:
-    namespace: ectobase-system
-    name: ectobase-apiserver
-    port: 443
-  caBundle: Y2EK
-  groupPriorityMinimum: 2000
-  versionPriority: 100

@@ -1,4 +1,6 @@
 {{- /* brokers[] and brokerAccess both make <release>-broker-<name>. */}}
+{{- $cell := eq (include "ectobase.mode" .) "cell" }}
+{{- if and $cell .Values.brokerAccess }}{{ fail "brokerAccess needs apiserver.mode central: a broker reaches a cell with its certificate (cell.brokerSecret)" }}{{ end }}
 {{- $names := list }}
 {{- range .Values.brokers }}{{ $names = append $names (required "brokers[].name is required" .name) }}{{ end }}
 {{- range .Values.brokerAccess }}{{ $names = append $names . }}{{ end }}
@@ -7,9 +9,9 @@
 {{- fail (printf "broker name %q is used twice in brokers[] and brokerAccess" $n) }}
 {{- end }}
 {{- end }}
-{{- if or .Values.brokers .Values.brokerAccess }}
-# The broker's permissions, in the pool cluster and in central alike. It
-# creates the namespaces of the instances it copies into the pool cluster.
+{{- if and (not $cell) (or .Values.brokers .Values.brokerAccess) }}
+# The broker's permissions in central. In its cell it is a cell controller
+# by its certificate; the pool's Kubernetes grants it nothing.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -17,20 +19,17 @@ metadata:
   labels:
     {{- include "ectobase.labels" (list . "broker") | nindent 4 }}
 rules:
-  {{- include "ectobase.controllerRules" (include "ectobase.controllerGroups" . | splitList " ") | nindent 2 }}
-  - apiGroups: [""]
-    resources: ["namespaces"]
-    verbs: ["create"]
+  {{- include "ectobase.controllerRules" . | nindent 2 }}
 {{- end }}
 {{- range .Values.brokers }}
+{{- if hasKey . "poolKubeconfigSecret" }}{{ fail "brokers[].poolKubeconfigSecret was renamed cellKubeconfigSecret" }}{{ end }}
+{{- if and $cell (not .centralKubeconfigSecret) }}{{ fail "brokers[].centralKubeconfigSecret is required in cell mode" }}{{ end }}
+{{- if and (not $cell) (not .cellKubeconfigSecret) }}{{ fail "brokers[].cellKubeconfigSecret is required in central mode: a broker reaches its cell through it" }}{{ end }}
 {{- $name := printf "%s-broker-%s" $.Release.Name .name }}
 {{- $flags := deepCopy $.Values.broker.flags }}
 {{- $_ := set $flags "pools" (join "," (required "brokers[].pools is required" .pools)) }}
 {{- $_ := set $flags "central-kubeconfig" "/etc/ectobase/central/kubeconfig" }}
-{{- /* The election Lease stays in the release namespace of the pool cluster
-until the broker moves to the cell-apiserver (the binary defaults to the
-cell's ectobase-election, which a pool cluster does not have). */}}
-{{- include "ectobase.default" (list $flags "leader-election-namespace" $.Release.Namespace) }}
+{{- $_ := set $flags "cell-kubeconfig" "/etc/ectobase/cell-kubeconfig/kubeconfig" }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -39,6 +38,9 @@ metadata:
   namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "ectobase.labels" (list $ "broker") | nindent 4 }}
+{{- if $cell }}
+automountServiceAccountToken: false
+{{- else }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -54,6 +56,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ $name }}
     namespace: {{ $.Release.Namespace }}
+{{- end }}
 {{- if not .centralKubeconfigSecret }}
 ---
 apiVersion: v1
@@ -89,9 +92,14 @@ spec:
         ectobase.dev/broker: {{ .name }}
     spec:
       serviceAccountName: {{ $name }}
+      {{- if $cell }}
+      automountServiceAccountToken: false
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
+        # The group of the mounted Secrets: a cell certificate is mode 0440.
+        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -107,11 +115,6 @@ spec:
           {{- include "ectobase.controllerProbes" (list "probes" $flags) | nindent 10 }}
           resources:
             {{- toYaml $.Values.broker.resources | nindent 12 }}
-          {{- if .poolKubeconfigSecret }}
-          env:
-            - name: KUBECONFIG
-              value: /etc/ectobase/pool/kubeconfig
-          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -121,9 +124,12 @@ spec:
             - name: central
               mountPath: /etc/ectobase/central
               readOnly: true
-            {{- if .poolKubeconfigSecret }}
-            - name: pool
-              mountPath: /etc/ectobase/pool
+            - name: cell-kubeconfig
+              mountPath: /etc/ectobase/cell-kubeconfig
+              readOnly: true
+            {{- if not .cellKubeconfigSecret }}
+            - name: cell
+              mountPath: /etc/ectobase/cell
               readOnly: true
             {{- end }}
       volumes:
@@ -135,11 +141,19 @@ spec:
           configMap:
             name: {{ $name }}-in-cluster
           {{- end }}
-        {{- if .poolKubeconfigSecret }}
-        - name: pool
+        - name: cell-kubeconfig
+          {{- if .cellKubeconfigSecret }}
           secret:
-            secretName: {{ .poolKubeconfigSecret }}
-        {{- end }}
+            secretName: {{ .cellKubeconfigSecret }}
+          {{- else }}
+          configMap:
+            name: {{ $.Release.Name }}-cell-kubeconfig
+        # The broker's certificate (cell-apiserver spec §5).
+        - name: cell
+          secret:
+            secretName: {{ $.Values.cell.brokerSecret }}
+            defaultMode: 0440
+          {{- end }}
 {{- end }}
 {{- range .Values.brokerAccess }}
 {{- $name := printf "%s-broker-%s" $.Release.Name . }}

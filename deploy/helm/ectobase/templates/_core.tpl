@@ -1,46 +1,29 @@
-{{/* The apiserver's mode (apiserver.mode), checked: central or pool. The
-binary also has --mode=cell, which this chart rejects on purpose: the guard
-must stay until plan B's cell authentication rejections (cell-apiserver spec
-§4.1) and its Host authorizer have merged: before them a cell accepts the
-identity claims §4.1 rejects, and its hypervisors can reach nothing. */}}
+{{/* The apiserver's mode (apiserver.mode), checked: central or cell. */}}
 {{- define "ectobase.mode" -}}
 {{- if hasKey .Values.apiserver "groups" -}}
-{{- fail "apiserver.groups was replaced by apiserver.mode (central or pool)" -}}
+{{- fail "apiserver.groups was replaced by apiserver.mode (central or cell)" -}}
 {{- end -}}
 {{- $m := .Values.apiserver.mode -}}
-{{- if not (has $m (list "central" "pool")) -}}
-{{- fail "apiserver.mode must be \"central\" or \"pool\"" -}}
+{{- if eq $m "pool" -}}
+{{- fail "apiserver.mode pool was removed: a pool cluster runs a cell (apiserver.mode cell)" -}}
+{{- end -}}
+{{- if not (has $m (list "central" "cell")) -}}
+{{- fail "apiserver.mode must be \"central\" or \"cell\"" -}}
 {{- end -}}
 {{- $m -}}
 {{- end -}}
 
-{{/* The API groups the apiserver serves, space-separated. */}}
+{{/* The API groups central serves and core's controllers (the controller
+manager, the brokers) are granted in central, space-separated. */}}
 {{- define "ectobase.apiGroups" -}}
-{{- if eq (include "ectobase.mode" .) "central" -}}
-compute storage networking runtime
-{{- else -}}
-runtime
-{{- end -}}
-{{- end -}}
-
-{{/* The API groups core's controllers (controller manager, brokers,
-computelet) are granted in this cluster, space-separated: all four in central;
-a pool cluster (apiserver.mode pool) leaves out networking, whose
-NetworkAttachmentClasses only central serves. */}}
-{{- define "ectobase.controllerGroups" -}}
-{{- if eq (include "ectobase.mode" .) "pool" -}}
-compute storage runtime
-{{- else -}}
 compute storage networking runtime
 {{- end -}}
-{{- end -}}
 
-{{/* The rules of core's controllers, given the ectobase API groups (a list
-of names without .ectobase.dev, see ectobase.controllerGroups): those
-groups, leases, events and reading namespaces. No core binary reads
-Secrets. */}}
+{{/* The rules of core's controllers in central: its API groups (see
+ectobase.apiGroups), leases, events and reading namespaces. No core binary
+reads Secrets. */}}
 {{- define "ectobase.controllerRules" -}}
-- apiGroups: [{{ range $i, $g := . }}{{ if $i }}, {{ end }}"{{ $g }}.ectobase.dev"{{ end }}]
+- apiGroups: [{{ range $i, $g := include "ectobase.apiGroups" . | splitList " " }}{{ if $i }}, {{ end }}"{{ $g }}.ectobase.dev"{{ end }}]
   resources: ["*"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 - apiGroups: ["coordination.k8s.io"]
@@ -117,4 +100,27 @@ readinessProbe:
     port: probes
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/* ectobase.cellKubeconfig is the kubeconfig of a cell client whose
+certificate is mounted at /etc/ectobase/cell. */}}
+{{- define "ectobase.cellKubeconfig" -}}
+apiVersion: v1
+kind: Config
+clusters:
+  - name: cell
+    cluster:
+      server: {{ required "cell.server is required in cell mode" .Values.cell.server }}
+      certificate-authority: /etc/ectobase/cell/ca.crt
+users:
+  - name: cell
+    user:
+      client-certificate: /etc/ectobase/cell/tls.crt
+      client-key: /etc/ectobase/cell/tls.key
+contexts:
+  - name: cell
+    context:
+      cluster: cell
+      user: cell
+current-context: cell
 {{- end -}}
