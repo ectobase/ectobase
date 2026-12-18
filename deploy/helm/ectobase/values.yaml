@@ -74,7 +74,7 @@ controllerManager:
     drain-concurrency: 1
     health-probe-bind-address: ":8081"
     leader-elect: true
-    leader-election-namespace: ""
+    leader-election-namespace: ""   # empty: the release namespace
     max-advance-backoff: 5m
     metrics-bind-address: ":8080"
     migration-prepare-timeout: 5m
@@ -103,7 +103,7 @@ broker:
     health-probe-bind-address: ":8081"
     host-grace: 2m
     leader-elect: true
-    leader-election-namespace: ""
+    leader-election-namespace: ""   # empty: the release namespace
     lease-namespace: ectobase-system
     lost-host-quarantine: 3h
     metrics-bind-address: ":8080"

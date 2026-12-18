@@ -538,6 +538,7 @@ spec:
             - "--health-probe-bind-address=:8081"
             - "--host-grace=2m"
             - "--leader-elect=true"
+            - "--leader-election-namespace=ectobase-system"
             - "--lease-namespace=ectobase-system"
             - "--lost-host-quarantine=3h"
             - "--metrics-bind-address=:8080"

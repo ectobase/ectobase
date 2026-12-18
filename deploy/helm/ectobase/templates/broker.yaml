@@ -27,9 +27,10 @@ rules:
 {{- $flags := deepCopy $.Values.broker.flags }}
 {{- $_ := set $flags "pools" (join "," (required "brokers[].pools is required" .pools)) }}
 {{- $_ := set $flags "central-kubeconfig" "/etc/ectobase/central/kubeconfig" }}
-{{- if .poolKubeconfigSecret }}
+{{- /* The election Lease stays in the release namespace of the pool cluster
+until the broker moves to the cell-apiserver (the binary defaults to the
+cell's ectobase-election, which a pool cluster does not have). */}}
 {{- include "ectobase.default" (list $flags "leader-election-namespace" $.Release.Namespace) }}
-{{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount
