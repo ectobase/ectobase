@@ -1,0 +1,300 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cell_test
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	runtimev1alpha1client "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/runtime/v1alpha1"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// The computelet's field manager and a forced apply, as it applies.
+var computeletApply = metav1.ApplyOptions{FieldManager: "ectobase-computelet", Force: true}
+
+func cond(typ string, status metav1.ConditionStatus, reason string) *metav1ac.ConditionApplyConfiguration {
+	return metav1ac.Condition().WithType(typ).WithStatus(status).WithReason(reason).WithMessage("m").
+		WithLastTransitionTime(metav1.Now())
+}
+
+// setStatusCondition sets c on obj's status conditions as the admin.
+func setStatusCondition(ctx context.Context, obj client.Object, conditions *[]metav1.Condition, c metav1.Condition) {
+	GinkgoHelper()
+	Eventually(func() error {
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			return err
+		}
+		c.LastTransitionTime = metav1.Now()
+		meta.SetStatusCondition(conditions, c)
+		return admin.Status().Update(ctx, obj)
+	}).Should(Succeed())
+}
+
+// registerHost has host register itself, as its computelet does.
+func registerHost(ctx context.Context, host string) {
+	GinkgoHelper()
+	_, err := hostClient(host).RuntimeV1alpha1().Hosts().Apply(ctx, runtimeac.Host(host).
+		WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-a", "zone": "z"}).
+		WithSpec(runtimeac.HostSpec().WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")})),
+		computeletApply)
+	Expect(err).NotTo(HaveOccurred())
+}
+
+var _ = Describe("the hypervisor admission on a cell", func() {
+	var ns string
+	BeforeEach(func() { ns = "ecto-" + uuidShort() })
+
+	It("refuses a host's change of a VolumeAttachment's context or status (§8.2)", func(ctx SpecContext) {
+		inst := bindInstance(ctx, ns, "web.e1", "a")
+		va := &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web.e1.root",
+			Labels: map[string]string{runtimev1alpha1.LabelHost: "a"},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
+				Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name,
+				Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
+		Expect(admin.Create(ctx, va)).To(Succeed())
+		va.Status.Context = []byte("ceph key")
+		Expect(admin.Status().Update(ctx, va)).To(Succeed())
+
+		a := hostClient("a").RuntimeV1alpha1().VolumeAttachments(ns)
+		mine, err := a.Get(ctx, va.Name, metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred(), "the host reads its own grant")
+		mine.Status.Context = []byte("another key")
+		_, err = a.UpdateStatus(ctx, mine, metav1.UpdateOptions{})
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "status: %v", err)
+		_, err = a.Patch(ctx, va.Name, types.MergePatchType, []byte(`{"status":{"context":"YW5vdGhlcg=="}}`), metav1.PatchOptions{}, "status")
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "status patch: %v", err)
+		_, err = a.Patch(ctx, va.Name, types.MergePatchType, []byte(`{"spec":{"volume":"other"}}`), metav1.PatchOptions{})
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "spec: %v", err)
+		_, err = a.Update(ctx, mine, metav1.UpdateOptions{})
+		if err == nil {
+			// The main resource ignores status: nothing changed.
+			GinkgoWriter.Println("a main-resource update carrying a status change was a no-op")
+		}
+		got := &runtimev1alpha1.VolumeAttachment{}
+		Expect(admin.Get(ctx, client.ObjectKeyFromObject(va), got)).To(Succeed())
+		Expect(string(got.Status.Context)).To(Equal("ceph key"))
+		Expect(got.Spec.Volume).To(Equal("root"))
+	})
+
+	It("refuses a host that clears Lost or Drained, sets spec.drain or changes its pool label (§8.2)", func(ctx SpecContext) {
+		h := "h-" + uuidShort()
+		registerHost(ctx, h)
+		host := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}}
+		setStatusCondition(ctx, host, &host.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonLeaseExpired})
+		setStatusCondition(ctx, host, &host.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionDrained, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrained})
+		hosts := hostClient(h).RuntimeV1alpha1().Hosts()
+
+		for name, c := range map[string]*metav1ac.ConditionApplyConfiguration{
+			"Lost=False":    cond(runtimev1alpha1.ConditionLost, metav1.ConditionFalse, "Back"),
+			"Drained=False": cond(runtimev1alpha1.ConditionDrained, metav1.ConditionFalse, runtimev1alpha1.ReasonDraining),
+		} {
+			_, err := hosts.ApplyStatus(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithConditions(c)), computeletApply)
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%s: %v", name, err)
+		}
+		cur, err := hosts.Get(ctx, h, metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		for i, c := range cur.Status.Conditions {
+			_, err := hosts.Patch(ctx, h, types.JSONPatchType, []byte(fmt.Sprintf(`[{"op":"remove","path":"/status/conditions/%d"}]`, i)), metav1.PatchOptions{}, "status")
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "removing %s: %v", c.Type, err)
+		}
+		_, err = hosts.Apply(ctx, runtimeac.Host(h).WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-a"}).
+			WithSpec(runtimeac.HostSpec().WithDrain(true)), metav1.ApplyOptions{FieldManager: "ectobase-computelet-drain", Force: true})
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "spec.drain: %v", err)
+		_, err = hosts.Apply(ctx, runtimeac.Host(h).WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-b", "zone": "z"}).
+			WithSpec(runtimeac.HostSpec().WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")})),
+			computeletApply)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "pool label: %v", err)
+
+		got := &runtimev1alpha1.Host{}
+		Expect(admin.Get(ctx, client.ObjectKey{Name: h}, got)).To(Succeed())
+		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, runtimev1alpha1.ConditionLost)).To(BeTrue())
+		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, runtimev1alpha1.ConditionDrained)).To(BeTrue())
+		Expect(got.Spec.Drain).To(BeFalse())
+		Expect(got.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, "pool-a"))
+	})
+
+	It("lets a host register itself, and only itself, with the cell's pool and its allowed labels", func(ctx SpecContext) {
+		h := "h-" + uuidShort()
+		registerHost(ctx, h)
+		_, err := hostClient(h).RuntimeV1alpha1().Hosts().Apply(ctx, runtimeac.Host(h).
+			WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-a", "zone": "z", "other": "x"}).
+			WithSpec(runtimeac.HostSpec().WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")})),
+			computeletApply)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a label off the allowlist: %v", err)
+		g := "g-" + uuidShort()
+		_, err = hostClient(g).RuntimeV1alpha1().Hosts().Apply(ctx, runtimeac.Host(g).
+			WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-b"}).
+			WithSpec(runtimeac.HostSpec().WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")})),
+			computeletApply)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "another pool: %v", err)
+	})
+
+	It("refuses a host that renews the broker's election Lease or another host's Lease (§8.2)", func(ctx SpecContext) {
+		leases := kubernetes.NewForConfigOrDie(cell.HostConfig("a")).CoordinationV1()
+		for _, l := range []*coordinationv1ac.LeaseApplyConfiguration{
+			coordinationv1ac.Lease("ectobase-broker", runtimev1alpha1.DefaultElectionNamespace),
+			coordinationv1ac.Lease("b", runtimev1alpha1.DefaultHostLeaseNamespace),
+		} {
+			l.WithSpec(coordinationv1ac.LeaseSpec().WithHolderIdentity("a").WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
+			_, err := leases.Leases(*l.Namespace).Apply(ctx, l, computeletApply)
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%s/%s: %v", *l.Namespace, *l.Name, err)
+		}
+		_, err := leases.Leases(runtimev1alpha1.DefaultHostLeaseNamespace).Create(ctx, &coordinationv1.Lease{
+			ObjectMeta: metav1.ObjectMeta{Name: "b"}, Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("a"), LeaseDurationSeconds: ptr.To[int32](40)},
+		}, metav1.CreateOptions{})
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "creating another host's Lease: %v", err)
+	})
+
+	It("renews a host's Lease applied repeatedly by server-side apply, one field manager owning it (§8.2)", func(ctx SpecContext) {
+		h := "h-" + uuidShort()
+		leases := kubernetes.NewForConfigOrDie(cell.HostConfig(h)).CoordinationV1().Leases(runtimev1alpha1.DefaultHostLeaseNamespace)
+		var last *coordinationv1.Lease
+		for range 3 {
+			renew := metav1.NewMicroTime(time.Now())
+			var err error
+			last, err = leases.Apply(ctx, coordinationv1ac.Lease(h, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
+				WithHolderIdentity(h).WithLeaseDurationSeconds(40).WithRenewTime(renew)), computeletApply)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(last.Spec.RenewTime.Time).To(BeTemporally("~", renew.Time, time.Microsecond))
+			time.Sleep(10 * time.Millisecond)
+		}
+		var managers []string
+		for _, f := range last.ManagedFields {
+			managers = append(managers, f.Manager)
+		}
+		Expect(managers).To(ConsistOf("ectobase-computelet"))
+		_, err := leases.Apply(ctx, coordinationv1ac.Lease(h, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
+			WithHolderIdentity(h).WithLeaseDurationSeconds(3600).WithRenewTime(metav1.NewMicroTime(time.Now()))), computeletApply)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a duration outside the installer's range: %v", err)
+	})
+
+	Context("on an instance bound to the host", func() {
+		var (
+			inst *runtimev1alpha1.MachineInstance
+			na   *runtimev1alpha1.NetworkAttachment
+		)
+		BeforeEach(func(ctx SpecContext) {
+			inst = bindInstance(ctx, ns, "web.e1", "a")
+			na = grantFor(ctx, inst, "a", "eth0")
+		})
+		instances := func() runtimev1alpha1client.MachineInstanceInterface {
+			return hostClient("a").RuntimeV1alpha1().MachineInstances(ns)
+		}
+		finalizer := func() *runtimeac.MachineInstanceApplyConfiguration {
+			return runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
+		}
+		grantFinalizer := func(ctx context.Context) error {
+			_, err := hostClient("a").RuntimeV1alpha1().NetworkAttachments(ns).Apply(ctx,
+				runtimeac.NetworkAttachment(na.Name, ns).WithUID(na.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet), computeletApply)
+			return err
+		}
+		status := func(s *runtimeac.MachineInstanceStatusApplyConfiguration) *runtimeac.MachineInstanceApplyConfiguration {
+			return runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).WithStatus(s)
+		}
+
+		It("allows a finalizer-only update, and refuses a host label change on an instance (§8.2)", func(ctx SpecContext) {
+			_, err := instances().Apply(ctx, finalizer(), computeletApply)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(grantFinalizer(ctx)).To(Succeed(), "a grant copy's finalizer while Bound")
+			_, err = instances().Apply(ctx, runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).
+				WithLabels(map[string]string{runtimev1alpha1.LabelHost: "b"}), metav1.ApplyOptions{FieldManager: "other", Force: true})
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "host label: %v", err)
+			_, err = instances().Patch(ctx, inst.Name, types.MergePatchType, []byte(`{"metadata":{"annotations":{"x":"y"}}}`), metav1.PatchOptions{})
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "annotation: %v", err)
+		})
+
+		It("refuses a finalizer acquisition while the binding is Releasing (§8.2)", func(ctx SpecContext) {
+			Eventually(func() error {
+				if err := admin.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+					return err
+				}
+				inst.Status.Host = "a"
+				meta.SetStatusCondition(&inst.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady,
+					Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit, Message: "no room"})
+				return admin.Status().Update(ctx, inst)
+			}).Should(Succeed())
+			_, err := instances().Apply(ctx, finalizer(), computeletApply)
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "the instance: %v", err)
+			Expect(apierrors.IsForbidden(grantFinalizer(ctx))).To(BeTrue(), "its grant copy")
+			_, err = instances().ApplyStatus(ctx, status(runtimeac.MachineInstanceStatus().WithHost("a").
+				WithConditions(cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady))), computeletApply)
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "taking the rejection back: %v", err)
+		})
+
+		It("refuses RecoveryRequested with reason HostLost, and allows the computelet's own reasons (§8.2)", func(ctx SpecContext) {
+			_, err := instances().ApplyStatus(ctx, status(runtimeac.MachineInstanceStatus().
+				WithConditions(cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost))),
+				metav1.ApplyOptions{FieldManager: "ectobase-computelet-recovery", Force: true})
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "HostLost: %v", err)
+			_, err = instances().ApplyStatus(ctx, status(runtimeac.MachineInstanceStatus().
+				WithConditions(cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated))),
+				metav1.ApplyOptions{FieldManager: "ectobase-computelet-recovery", Force: true})
+			Expect(err).NotTo(HaveOccurred(), "Terminated")
+		})
+
+		It("refuses an overwrite or clearing of an existing HostLost request (§8.2)", func(ctx SpecContext) {
+			setStatusCondition(ctx, inst, &inst.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionRecoveryRequested,
+				Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonHostLost, Message: "host lost"})
+			_, err := instances().ApplyStatus(ctx, status(runtimeac.MachineInstanceStatus().
+				WithConditions(cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated))),
+				metav1.ApplyOptions{FieldManager: "ectobase-computelet-recovery", Force: true})
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "overwrite: %v", err)
+			Expect(admin.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+			i := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
+			Expect(i).NotTo(BeNil())
+			idx := 0
+			for j, c := range inst.Status.Conditions {
+				if c.Type == runtimev1alpha1.ConditionRecoveryRequested {
+					idx = j
+				}
+			}
+			_, err = instances().Patch(ctx, inst.Name, types.JSONPatchType, []byte(fmt.Sprintf(`[{"op":"remove","path":"/status/conditions/%d"}]`, idx)),
+				metav1.PatchOptions{}, "status")
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "clear: %v", err)
+			Expect(admin.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+			Expect(meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)).To(HaveField("Reason", runtimev1alpha1.ReasonHostLost))
+		})
+
+		It("refuses a computelet that reports another host in status.host (§8.2)", func(ctx SpecContext) {
+			_, err := instances().ApplyStatus(ctx, status(runtimeac.MachineInstanceStatus().WithHost("b").WithState("Running")), computeletApply)
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
+			_, err = instances().ApplyStatus(ctx, status(runtimeac.MachineInstanceStatus().WithHost("a").WithState("Running").
+				WithConditions(cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady))), computeletApply)
+			Expect(err).NotTo(HaveOccurred(), "its own host")
+		})
+
+		It("refuses a network binding at an epoch other than the grant's (§8.2)", func(ctx SpecContext) {
+			grants := hostClient("a").RuntimeV1alpha1().NetworkAttachments(ns)
+			binding := func(epoch int64) *runtimeac.NetworkAttachmentApplyConfiguration {
+				return runtimeac.NetworkAttachment(na.Name, ns).WithUID(na.UID).WithStatus(runtimeac.NetworkAttachmentStatus().
+					WithBinding(runtimeac.NetworkBinding().WithNode("node-1").WithMac("02:00:00:00:00:01").WithEpoch(epoch)))
+			}
+			_, err := grants.ApplyStatus(ctx, binding(na.Spec.Epoch+1), computeletApply)
+			// The API validation refuses it before the admission does (422).
+			Expect(apierrors.IsForbidden(err) || apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+			_, err = grants.ApplyStatus(ctx, binding(na.Spec.Epoch), computeletApply)
+			Expect(err).NotTo(HaveOccurred(), "the grant's epoch")
+		})
+	})
+})

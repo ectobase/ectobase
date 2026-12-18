@@ -38,6 +38,11 @@ func hostClient(h string) *versioned.Clientset {
 // bind creates or rebinds an instance to host (as the host scheduler does:
 // spec.hostRef and the host label in one write).
 func bindInstance(ctx context.Context, ns, name, host string) *runtimev1alpha1.MachineInstance {
+	return bindInstanceIn(ctx, admin, ns, name, host)
+}
+
+// bindInstanceIn is bindInstance with the cell admin client admin.
+func bindInstanceIn(ctx context.Context, admin client.Client, ns, name, host string) *runtimev1alpha1.MachineInstance {
 	inst := &runtimev1alpha1.MachineInstance{}
 	err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, inst)
 	if apierrors.IsNotFound(err) {
@@ -68,6 +73,11 @@ func bindInstance(ctx context.Context, ns, name, host string) *runtimev1alpha1.M
 // grantFor creates the NetworkAttachment <inst>.<iface>, owned (controller)
 // by inst and labelled host.
 func grantFor(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host, iface string) *runtimev1alpha1.NetworkAttachment {
+	return grantForIn(ctx, admin, inst, host, iface)
+}
+
+// grantForIn is grantFor with the cell admin client admin.
+func grantForIn(ctx context.Context, admin client.Client, inst *runtimev1alpha1.MachineInstance, host, iface string) *runtimev1alpha1.NetworkAttachment {
 	na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: inst.Namespace, Name: inst.Name + "." + iface,
 		Labels: map[string]string{runtimev1alpha1.LabelHost: host},
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
