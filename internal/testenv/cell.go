@@ -38,9 +38,15 @@ type Cell struct {
 	Host string
 
 	dir     string
-	args    []string
+	args    []string // without --secure-port
+	port    int
 	session *gexec.Session
 }
+
+// startAttempts bounds how often a cell is started again after its process
+// exited before it was ready, such as when another process took its port
+// between choosing it and binding it.
+const startAttempts = 5
 
 var cellBinary = sync.OnceValues(func() (string, error) {
 	return gexec.Build("github.com/ectobase/ectobase/cmd/ectobase-apiserver")
@@ -62,38 +68,59 @@ func StartCell() *Cell {
 	for name, data := range map[string][]byte{"serving.crt": crt, "serving.key": key, "client-ca.crt": ca.PEM} {
 		gomega.Expect(os.WriteFile(filepath.Join(dir, name), data, 0o600)).To(gomega.Succeed())
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	port := l.Addr().(*net.TCPAddr).Port
-	gomega.Expect(l.Close()).To(gomega.Succeed())
 
-	c := &Cell{CA: ca, Host: fmt.Sprintf("https://127.0.0.1:%d", port), dir: dir, args: []string{
+	c := &Cell{CA: ca, dir: dir, args: []string{
 		"--mode=cell",
 		"--etcd-servers=" + etcd.URL.String(),
 		"--bind-address=127.0.0.1",
-		fmt.Sprintf("--secure-port=%d", port),
 		"--tls-cert-file=" + filepath.Join(dir, "serving.crt"),
 		"--tls-private-key-file=" + filepath.Join(dir, "serving.key"),
 		"--client-ca-file=" + filepath.Join(dir, "client-ca.crt"),
 	}}
-	c.start()
 	ginkgo.DeferCleanup(c.stop)
-	return c
+	// The server binds the port itself, so a free port is only free when it
+	// is chosen: a cell that exits before it is ready gets a new one.
+	for range startAttempts {
+		c.port = freePort()
+		c.Host = fmt.Sprintf("https://127.0.0.1:%d", c.port)
+		if c.start() {
+			return c
+		}
+	}
+	ginkgo.Fail(fmt.Sprintf("the cell-apiserver exited before it was ready, %d times", startAttempts))
+	return nil
 }
 
 // CleanupCellBinaries removes the apiserver binary StartCell built.
 func CleanupCellBinaries() { gexec.CleanupBuildArtifacts() }
 
-func (c *Cell) start() {
+func freePort() int {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	defer func() { gomega.Expect(l.Close()).To(gomega.Succeed()) }()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// start runs the cell-apiserver on c.port and waits until /readyz answers
+// 200 (true) or the process exits (false).
+func (c *Cell) start() bool {
 	bin, err := cellBinary()
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	cmd := exec.Command(bin, c.args...)
+	cmd := exec.Command(bin, append(c.args, fmt.Sprintf("--secure-port=%d", c.port))...)
 	cmd.Dir = c.dir // the generic apiserver writes self-signed defaults relative to it before flags are parsed
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + c.dir, "KUBERNETES_SERVICE_HOST=127.0.0.1", "KUBERNETES_SERVICE_PORT=1"}
 	c.session, err = gexec.Start(cmd, ginkgo.GinkgoWriter, ginkgo.GinkgoWriter)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Eventually(func() (int, error) { return HTTPStatus(c.AnonymousConfig(), http.MethodGet, "/readyz") }).
-		WithTimeout(time.Minute).WithPolling(250 * time.Millisecond).Should(gomega.Equal(http.StatusOK))
+	var ready bool
+	gomega.Eventually(func() bool {
+		if c.session.ExitCode() != -1 {
+			return true
+		}
+		code, err := HTTPStatus(c.AnonymousConfig(), http.MethodGet, "/readyz")
+		ready = err == nil && code == http.StatusOK
+		return ready
+	}).WithTimeout(time.Minute).WithPolling(250*time.Millisecond).Should(gomega.BeTrue(), "the cell-apiserver did not become ready")
+	return ready
 }
 
 func (c *Cell) stop() {
@@ -104,7 +131,22 @@ func (c *Cell) stop() {
 
 // Restart stops the cell-apiserver and starts it again on the same etcd and
 // port; it returns once /readyz answers 200.
-func (c *Cell) Restart() { c.stop(); c.start() }
+func (c *Cell) Restart() {
+	c.stop()
+	for range startAttempts {
+		if c.start() {
+			return
+		}
+		time.Sleep(time.Second) // the port is still held
+	}
+	ginkgo.Fail(fmt.Sprintf("the cell-apiserver did not restart on port %d", c.port))
+}
+
+// WriteClientCA replaces the cell-apiserver's --client-ca-file with bundle;
+// the server picks it up without a restart.
+func (c *Cell) WriteClientCA(bundle []byte) {
+	gomega.Expect(os.WriteFile(filepath.Join(c.dir, "client-ca.crt"), bundle, 0o600)).To(gomega.Succeed())
+}
 
 // Config is a client config with a certificate for user cn in groups,
 // issued by the cell's CA.
@@ -121,23 +163,43 @@ func (c *Cell) AnonymousConfig() *rest.Config {
 	return &rest.Config{Host: c.Host, TLSClientConfig: rest.TLSClientConfig{CAData: c.CA.PEM}}
 }
 
-// HTTPStatus does one request with cfg's TLS identity and returns its status.
-func HTTPStatus(cfg *rest.Config, method, path string) (int, error) {
+// transports are HTTPStatus's transports, one per TLS identity.
+var transports sync.Map // string(CAData + CertData) -> *http.Transport
+
+func transportFor(cfg *rest.Config) (*http.Transport, error) {
+	k := string(cfg.CAData) + "\x00" + string(cfg.CertData)
+	if t, ok := transports.Load(k); ok {
+		return t.(*http.Transport), nil
+	}
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(cfg.CAData)
 	tc := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	if cfg.CertData != nil {
 		pair, err := tls.X509KeyPair(cfg.CertData, cfg.KeyData)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		tc.Certificates = []tls.Certificate{pair}
 	}
+	t, _ := transports.LoadOrStore(k, &http.Transport{TLSClientConfig: tc})
+	return t.(*http.Transport), nil
+}
+
+// HTTPStatus does one request with cfg's TLS identity and returns its status.
+func HTTPStatus(cfg *rest.Config, method, path string) (int, error) {
+	t, err := transportFor(cfg)
+	if err != nil {
+		return 0, err
+	}
+	// No connection outlives the request: a connection keeps the client
+	// certificate it was opened with, or none if the server did not ask for
+	// its CA then, and a stopped server leaves it dead.
+	defer t.CloseIdleConnections()
 	req, err := http.NewRequest(method, cfg.Host+path, nil)
 	if err != nil {
 		return 0, err
 	}
-	resp, err := (&http.Client{Transport: &http.Transport{TLSClientConfig: tc}, Timeout: 10 * time.Second}).Do(req)
+	resp, err := (&http.Client{Transport: t, Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
 		return 0, err
 	}

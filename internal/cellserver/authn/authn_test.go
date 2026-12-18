@@ -62,3 +62,61 @@ func TestNew(t *testing.T) {
 		}
 	}
 }
+
+// TestNewIdentities: what the authenticator makes of unusual certificates.
+// The reserved identities pass through it: the kit's reserved-identity guard
+// rejects them ahead of authorization (test/cell checks the 401).
+func TestNewIdentities(t *testing.T) {
+	ca := testenv.NewCA("cell-a")
+	provider, err := dynamiccertificates.NewStaticCAContent("cell-a", ca.PEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(provider)
+
+	for _, id := range []struct{ cn, o string }{{"op", user.SystemPrivilegedGroup}, {user.APIServerUser, "ectobase:cell-admins"}} {
+		crt, _ := ca.ClientCert(id.cn, id.o)
+		resp, ok, err := a.AuthenticateRequest(request(t, "/apis", crt))
+		if err != nil || !ok || resp.User.GetName() != id.cn || !slices.Contains(resp.User.GetGroups(), id.o) {
+			t.Fatalf("reserved identity %+v: %v %v %+v", id, ok, err, resp)
+		}
+	}
+
+	noCN, _ := ca.ClientCert("", "ectobase:cell-admins")
+	if _, ok, _ := a.AuthenticateRequest(request(t, "/apis", noCN)); ok {
+		t.Fatal("a certificate without a CN authenticated")
+	}
+
+	serving, _ := ca.ServingCert()
+	if _, ok, _ := a.AuthenticateRequest(request(t, "/apis", serving)); ok {
+		t.Fatal("a server-auth-only certificate authenticated as a client")
+	}
+}
+
+// TestNewHealthPaths: anonymous requests match the health paths exactly; the
+// query does not count, and the method is the authorizer's to check.
+func TestNewHealthPaths(t *testing.T) {
+	ca := testenv.NewCA("cell-a")
+	provider, err := dynamiccertificates.NewStaticCAContent("cell-a", ca.PEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(provider)
+	for _, tc := range []struct {
+		method, target string
+		anonymous      bool
+	}{
+		{http.MethodGet, "/readyz?verbose", true},
+		{http.MethodHead, "/readyz", true},
+		{http.MethodGet, "/readyz/", false},
+		{http.MethodGet, "/livez/", false},
+		{http.MethodGet, "//readyz", false},
+	} {
+		r := request(t, tc.target, nil)
+		r.Method = tc.method
+		resp, ok, _ := a.AuthenticateRequest(r)
+		if ok != tc.anonymous || (ok && resp.User.GetName() != user.Anonymous) {
+			t.Fatalf("%s %s: authenticated %v (%+v), want %v", tc.method, tc.target, ok, resp, tc.anonymous)
+		}
+	}
+}

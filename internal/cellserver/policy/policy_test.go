@@ -18,6 +18,12 @@ func TestAuthorize(t *testing.T) {
 	mixed := &user.DefaultInfo{Name: "system:hypervisor:a", Groups: []string{GroupHypervisors, GroupCellAdmins, user.AllAuthenticated}}
 	nobody := &user.DefaultInfo{Name: "nobody", Groups: []string{user.AllAuthenticated}}
 	anon := &user.DefaultInfo{Name: user.Anonymous, Groups: []string{user.AllUnauthenticated}}
+	// A certificate with CN system:anonymous is no anonymous request, but the
+	// policy gives that name the health paths only, whatever its groups.
+	anonCert := &user.DefaultInfo{Name: user.Anonymous, Groups: []string{GroupCellAdmins, user.AllAuthenticated}}
+	imp := func(u user.Info, verb, resource, name string) authorizer.AttributesRecord {
+		return authorizer.AttributesRecord{User: u, Verb: verb, Resource: resource, Name: name, ResourceRequest: true}
+	}
 	res := func(u user.Info, verb, group, resource string) authorizer.AttributesRecord {
 		return authorizer.AttributesRecord{User: u, Verb: verb, APIGroup: group, Resource: resource, ResourceRequest: true}
 	}
@@ -44,7 +50,19 @@ func TestAuthorize(t *testing.T) {
 		"anonymous healthz":            {path(anon, "get", "/healthz"), authorizer.DecisionAllow},
 		"anonymous readyz sub-check":   {path(anon, "get", "/readyz/etcd"), authorizer.DecisionNoOpinion},
 		"anonymous post readyz":        {path(anon, "post", "/readyz"), authorizer.DecisionNoOpinion},
+		"anonymous head readyz":        {path(anon, "head", "/readyz"), authorizer.DecisionNoOpinion},
 		"anonymous discovery":          {path(anon, "get", "/apis"), authorizer.DecisionNoOpinion},
+		"hypervisor discovery":         {path(host, "get", "/apis"), authorizer.DecisionAllow},
+		"hypervisor group discovery":   {path(host, "get", "/apis/runtime.ectobase.dev/v1alpha1"), authorizer.DecisionAllow},
+		"anonymous-CN cert readyz":     {path(anonCert, "get", "/readyz"), authorizer.DecisionAllow},
+		"anonymous-CN cert discovery":  {path(anonCert, "get", "/apis"), authorizer.DecisionNoOpinion},
+		"anonymous-CN cert resources":  {res(anonCert, "list", "runtime.ectobase.dev", "hosts"), authorizer.DecisionNoOpinion},
+		"admin impersonates a group":   {imp(admin, "impersonate", "groups", "system:masters"), authorizer.DecisionDeny},
+		"admin impersonates a user":    {imp(admin, "impersonate", "users", "bob"), authorizer.DecisionDeny},
+		"admin constrained imperson.":  {imp(admin, "impersonate:user-info", "users", "bob"), authorizer.DecisionDeny},
+		"admin impersonate-on":         {imp(admin, "impersonate-on:user-info:list", "hosts", ""), authorizer.DecisionDeny},
+		"broker impersonates":          {imp(broker, "impersonate", "users", "bob"), authorizer.DecisionDeny},
+		"hypervisor impersonates":      {imp(host, "impersonate", "users", "system:hypervisor:b"), authorizer.DecisionDeny},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, _, err := Authorizer().Authorize(context.Background(), tc.a)
@@ -52,5 +70,12 @@ func TestAuthorize(t *testing.T) {
 				t.Fatalf("got %v, %v; want %v", got, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestHealthPathsIsACopy(t *testing.T) {
+	HealthPaths()[0] = "/apis"
+	if HealthPaths()[0] != "/livez" {
+		t.Fatal("HealthPaths shares its backing array")
 	}
 }

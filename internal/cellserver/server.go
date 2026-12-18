@@ -9,7 +9,6 @@ package cellserver
 import (
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/spf13/pflag"
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -29,7 +28,8 @@ import (
 // Options are the cell mode's flags.
 type Options struct {
 	// ClientCAFile is the cell's CA bundle: client certificates are verified
-	// against it. Certificates are read at start; rotating means restarting.
+	// against it. The file is watched: a rotated bundle applies without a
+	// restart.
 	ClientCAFile string
 }
 
@@ -58,11 +58,9 @@ func (o *Options) standalone() apiserver.Standalone {
 			if o.ClientCAFile == "" {
 				return nil, errors.New("--client-ca-file is required in cell mode")
 			}
-			bundle, err := os.ReadFile(o.ClientCAFile)
-			if err != nil {
-				return nil, fmt.Errorf("--client-ca-file: %w", err)
-			}
-			ca, err := dynamiccertificates.NewStaticCAContent("cell-client-ca", bundle)
+			// The secure server runs the provider's file watch (it is a
+			// ControllerRunner); the authenticator reads its current bundle.
+			ca, err := dynamiccertificates.NewDynamicCAContentFromFile("cell-client-ca", o.ClientCAFile)
 			if err != nil {
 				return nil, fmt.Errorf("--client-ca-file: %w", err)
 			}

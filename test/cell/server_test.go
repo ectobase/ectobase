@@ -5,11 +5,13 @@ package cell_test
 
 import (
 	"net/http"
+	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -27,6 +29,11 @@ var _ = Describe("a cell-apiserver", func() {
 			Expect(testenv.HTTPStatus(anon, http.MethodPost, p)).To(Equal(http.StatusForbidden), "POST "+p)
 		}
 		for _, p := range []string{"/apis", "/readyz/etcd", "/apis/runtime.ectobase.dev/v1alpha1/hosts", "/version"} {
+			Expect(testenv.HTTPStatus(anon, http.MethodGet, p)).To(Equal(http.StatusUnauthorized), p)
+		}
+		Expect(testenv.HTTPStatus(anon, http.MethodGet, "/readyz?verbose")).To(Equal(http.StatusOK), "the query is no part of the path")
+		Expect(testenv.HTTPStatus(anon, http.MethodHead, "/readyz")).To(Equal(http.StatusForbidden), "HEAD is no GET")
+		for _, p := range []string{"/readyz/", "/livez/", "/healthz/"} {
 			Expect(testenv.HTTPStatus(anon, http.MethodGet, p)).To(Equal(http.StatusUnauthorized), p)
 		}
 	})
@@ -83,5 +90,58 @@ var _ = Describe("a cell-apiserver", func() {
 		nobody, err := client.New(cell.Config("nobody", "nowhere"), client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(apierrors.IsForbidden(nobody.List(ctx, &runtimev1alpha1.HostList{}))).To(BeTrue())
+	})
+})
+
+var _ = Describe("a cell-apiserver's identities", func() {
+	DescribeTable("rejects a cell certificate that claims the loopback identity",
+		func(cn, o string) {
+			Expect(testenv.HTTPStatus(cell.Config(cn, o), http.MethodGet, "/apis")).To(Equal(http.StatusUnauthorized))
+		},
+		Entry("O=system:masters", "op", "system:masters"),
+		Entry("CN=system:apiserver", "system:apiserver", "ectobase:cell-admins"),
+	)
+
+	It("gives a hypervisor discovery and nothing else until the Host authorizer (plan B)", func(ctx SpecContext) {
+		cfg := cell.Config("system:hypervisor:a", "ectobase:hypervisors")
+		Expect(testenv.HTTPStatus(cfg, http.MethodGet, "/apis")).To(Equal(http.StatusOK))
+		host, err := client.New(cfg, client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsForbidden(host.List(ctx, &runtimev1alpha1.HostList{}))).To(BeTrue(), "hosts")
+		Expect(apierrors.IsForbidden(host.List(ctx, &coordinationv1.LeaseList{}, client.InNamespace(runtimev1alpha1.DefaultHostLeaseNamespace)))).To(BeTrue(), "leases")
+	})
+
+	It("denies impersonation, to admins too (§4.3)", func(ctx SpecContext) {
+		for _, imp := range []rest.ImpersonationConfig{
+			{UserName: "op", Groups: []string{"system:masters"}},
+			{UserName: "system:apiserver"},
+			{UserName: "ectobase:broker", Groups: []string{"ectobase:cell-controllers"}},
+		} {
+			cfg := cell.AdminConfig()
+			cfg.Impersonate = imp
+			c, err := client.New(cfg, client.Options{Scheme: testenv.CellScheme()})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(apierrors.IsForbidden(c.List(ctx, &runtimev1alpha1.HostList{}))).To(BeTrue(), "impersonating %+v", imp)
+		}
+	})
+})
+
+var _ = Describe("a cell-apiserver's client CA", func() {
+	It("is reloaded from --client-ca-file without a restart", func() {
+		next := testenv.NewCA("cell-ca-next")
+		crt, key := next.ClientCert("cell-admin", "ectobase:cell-admins")
+		cfg := cell.AnonymousConfig()
+		cfg.CertData, cfg.KeyData = crt, key
+		Expect(testenv.HTTPStatus(cfg, http.MethodGet, "/apis")).To(Equal(http.StatusUnauthorized))
+
+		cell.WriteClientCA(append(append([]byte{}, cell.CA.PEM...), next.PEM...))
+		DeferCleanup(func() {
+			cell.WriteClientCA(cell.CA.PEM)
+			Eventually(func() (int, error) { return testenv.HTTPStatus(cfg, http.MethodGet, "/apis") }).
+				WithTimeout(time.Minute).Should(Equal(http.StatusUnauthorized))
+		})
+		Eventually(func() (int, error) { return testenv.HTTPStatus(cfg, http.MethodGet, "/apis") }).
+			WithTimeout(time.Minute).Should(Equal(http.StatusOK))
+		Expect(testenv.HTTPStatus(cell.AdminConfig(), http.MethodGet, "/apis")).To(Equal(http.StatusOK), "the old CA still verifies")
 	})
 })

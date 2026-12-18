@@ -6,7 +6,6 @@ package cell_test
 import (
 	"context"
 	"maps"
-	"strings"
 	"sync"
 	"time"
 
@@ -84,6 +83,7 @@ var _ = Describe("Leases", func() {
 		var mu sync.Mutex
 		leaders := map[string]bool{}
 		run := func(ctx context.Context, id string) {
+			defer GinkgoRecover()
 			le, err := leaderelection.NewLeaderElector(leaderelection.LeaderElectionConfig{
 				Lock: &resourcelock.LeaseLock{
 					LeaseMeta:  metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: "test-election"},
@@ -113,6 +113,6 @@ var _ = Describe("Leases", func() {
 		l, err := cs.Leases(runtimev1alpha1.DefaultElectionNamespace).Get(ctx, "test-election", metav1.GetOptions{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(*l.Spec.HolderIdentity).To(Equal("b"))
-		Expect(strings.Contains(l.Namespace, "election")).To(BeTrue())
+		Expect(l.Namespace).To(Equal(runtimev1alpha1.DefaultElectionNamespace))
 	})
 })

@@ -35,7 +35,20 @@ func TestValidate(t *testing.T) {
 		"holder too long": {mutate: func(l *coordinationv1.Lease) {
 			l.Spec.HolderIdentity = ptr.To(strings.Repeat("h", maxHolderIdentityLength+1))
 		}, wantErr: "spec.holderIdentity"},
-		"preferred, no strategy": {mutate: func(l *coordinationv1.Lease) { l.Spec.PreferredHolder = ptr.To("x") }, wantErr: "spec.strategy"},
+		"preferred, no strategy": {mutate: func(l *coordinationv1.Lease) { l.Spec.PreferredHolder = ptr.To("x") }, wantErr: "spec.preferredHolder"},
+		"preferred, empty strategy": {mutate: func(l *coordinationv1.Lease) {
+			l.Spec.Strategy = ptr.To(coordinationv1.CoordinatedLeaseStrategy(""))
+			l.Spec.PreferredHolder = ptr.To("x")
+		}, wantErr: "spec.preferredHolder"},
+		"empty strategy": {mutate: func(l *coordinationv1.Lease) {
+			l.Spec.Strategy = ptr.To(coordinationv1.CoordinatedLeaseStrategy(""))
+		}, wantErr: "spec.strategy"},
+		"custom strategy": {mutate: func(l *coordinationv1.Lease) {
+			l.Spec.Strategy = ptr.To(coordinationv1.CoordinatedLeaseStrategy("example.com/Newest"))
+		}},
+		"custom strategy, not a qualified name": {mutate: func(l *coordinationv1.Lease) {
+			l.Spec.Strategy = ptr.To(coordinationv1.CoordinatedLeaseStrategy("example.com/a/b"))
+		}, wantErr: "spec.strategy"},
 		"unknown strategy": {mutate: func(l *coordinationv1.Lease) {
 			l.Spec.Strategy = ptr.To(coordinationv1.CoordinatedLeaseStrategy("Newest"))
 		}, wantErr: "spec.strategy"},

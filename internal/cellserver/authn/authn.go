@@ -22,8 +22,9 @@ import (
 // CN with groups O and system:authenticated; a request without one is
 // anonymous on /livez, /readyz and /healthz and unauthenticated elsewhere.
 func New(ca dynamiccertificates.CAContentProvider) authenticator.Request {
-	conds := make([]apiserverapis.AnonymousAuthCondition, 0, len(policy.HealthPaths))
-	for _, p := range policy.HealthPaths {
+	paths := policy.HealthPaths()
+	conds := make([]apiserverapis.AnonymousAuthCondition, 0, len(paths))
+	for _, p := range paths {
 		conds = append(conds, apiserverapis.AnonymousAuthCondition{Path: p})
 	}
 	return union.New(

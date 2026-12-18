@@ -24,8 +24,11 @@ const (
 	GroupCellAdmins      = "ectobase:cell-admins"
 )
 
-// HealthPaths are the only paths anonymous requests reach (spec §3.5).
-var HealthPaths = []string{"/livez", "/readyz", "/healthz"}
+// healthPaths are the only paths anonymous requests reach (spec §3.5).
+var healthPaths = []string{"/livez", "/readyz", "/healthz"}
+
+// HealthPaths returns a copy of the paths anonymous requests reach.
+func HealthPaths() []string { return slices.Clone(healthPaths) }
 
 // Authorizer returns the group policy. A hypervisor gets nothing from it:
 // its rules are the Host authorizer's, and a certificate that is both a
@@ -39,8 +42,14 @@ func authorize(_ context.Context, a authorizer.Attributes) (authorizer.Decision,
 	}
 	groups := u.GetGroups()
 	switch {
+	case strings.HasPrefix(a.GetVerb(), "impersonate"):
+		// No impersonation in the cell, admins included (spec §4.3): it would
+		// bypass the kit's reserved-identity guard and the §4.1 rejections,
+		// which see only the authenticated identity. Covers impersonate,
+		// impersonate:<mode> and impersonate-on:<mode>:<verb>.
+		return authorizer.DecisionDeny, "impersonation is not allowed in a cell", nil
 	case u.GetName() == user.Anonymous:
-		if !a.IsResourceRequest() && a.GetVerb() == "get" && slices.Contains(HealthPaths, a.GetPath()) {
+		if !a.IsResourceRequest() && a.GetVerb() == "get" && slices.Contains(healthPaths, a.GetPath()) {
 			return authorizer.DecisionAllow, "", nil
 		}
 		return authorizer.DecisionNoOpinion, "", nil
