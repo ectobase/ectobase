@@ -5,13 +5,18 @@ package v1alpha1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // VolumeAttachmentSpec is a grant of access to one volume for one instance.
 type VolumeAttachmentSpec struct {
 	VolumeRef    LocalObjectReference `json:"volumeRef"`
 	InstanceName string               `json:"instanceName"`
-	Volume       string               `json:"volume"`
+	// InstanceUID is the UID of the instance InstanceName names (on a cell
+	// copy: of the central instance). Set on create, immutable with
+	// InstanceName (cell-controllers spec §12).
+	InstanceUID types.UID `json:"instanceUID"`
+	Volume      string    `json:"volume"`
 	// +optional
 	PoolRef *LocalObjectReference `json:"poolRef,omitempty"`
 	Epoch   int64                 `json:"epoch"`

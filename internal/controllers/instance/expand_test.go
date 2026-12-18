@@ -173,6 +173,7 @@ func TestExpandGrants(t *testing.T) {
 		"spec": {
 			"className": "evpn",
 			"instanceName": "web-0.e2",
+			"instanceUID": "i-uid",
 			"interface": "eth0",
 			"backendRef": {"apiGroup": "evpn.ectobase.dev", "kind": "FabricNIC", "name": "web-0-eth0"},
 			"epoch": 2,
@@ -186,6 +187,7 @@ func TestExpandGrants(t *testing.T) {
 	assertJSON(t, nets[1].Spec, `{
 		"className": "evpn",
 		"instanceName": "web-0.e2",
+		"instanceUID": "i-uid",
 		"interface": "eth1",
 		"parameters": {"vni": 42},
 		"epoch": 2,
@@ -213,6 +215,7 @@ func TestExpandGrants(t *testing.T) {
 		"spec": {
 			"volumeRef": {"name": "web-0-root"},
 			"instanceName": "web-0.e2",
+			"instanceUID": "i-uid",
 			"volume": "root",
 			"epoch": 7,
 			"mode": "Active"
@@ -276,5 +279,25 @@ func TestExpandInstanceCarriesTheClassRecoveryAndThePreviousPool(t *testing.T) {
 	first := ExpandInstance(testMachine(), 1, testClass(), "")
 	if first.Spec.Class.Recovery != nil || first.Spec.PreviousPoolRef != nil {
 		t.Fatalf("an instance without either got %+v and %+v", first.Spec.Class.Recovery, first.Spec.PreviousPoolRef)
+	}
+}
+
+// TestExpandGrantsNameTheInstanceUID: every grant names its instance's UID
+// in spec.instanceUID (immutable, cell-controllers spec §12), equal to its
+// controller ownerReference's.
+func TestExpandGrantsNameTheInstanceUID(t *testing.T) {
+	nets, vols := ExpandGrants(testMachine(), 2, "i-uid", testVolumes(), testNetworks())
+	if len(nets) == 0 || len(vols) == 0 {
+		t.Fatalf("%d network and %d volume grants", len(nets), len(vols))
+	}
+	for _, n := range nets {
+		if n.Spec.InstanceUID == nil || *n.Spec.InstanceUID != "i-uid" || *n.OwnerReferences[0].UID != *n.Spec.InstanceUID {
+			t.Errorf("network grant %s: instanceUID %v", *n.Name, n.Spec.InstanceUID)
+		}
+	}
+	for _, v := range vols {
+		if v.Spec.InstanceUID == nil || *v.Spec.InstanceUID != "i-uid" || *v.OwnerReferences[0].UID != *v.Spec.InstanceUID {
+			t.Errorf("volume grant %s: instanceUID %v", *v.Name, v.Spec.InstanceUID)
+		}
 	}
 }

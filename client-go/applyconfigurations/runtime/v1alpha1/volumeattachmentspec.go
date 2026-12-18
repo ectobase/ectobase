@@ -7,6 +7,7 @@ package v1alpha1
 
 import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	types "k8s.io/apimachinery/pkg/types"
 )
 
 // VolumeAttachmentSpecApplyConfiguration represents a declarative configuration of the VolumeAttachmentSpec type for use
@@ -16,10 +17,14 @@ import (
 type VolumeAttachmentSpecApplyConfiguration struct {
 	VolumeRef    *LocalObjectReferenceApplyConfiguration `json:"volumeRef,omitempty"`
 	InstanceName *string                                 `json:"instanceName,omitempty"`
-	Volume       *string                                 `json:"volume,omitempty"`
-	PoolRef      *LocalObjectReferenceApplyConfiguration `json:"poolRef,omitempty"`
-	Epoch        *int64                                  `json:"epoch,omitempty"`
-	Mode         *runtimev1alpha1.GrantMode              `json:"mode,omitempty"`
+	// InstanceUID is the UID of the instance InstanceName names (on a cell
+	// copy: of the central instance). Set on create, immutable with
+	// InstanceName (cell-controllers spec §12).
+	InstanceUID *types.UID                              `json:"instanceUID,omitempty"`
+	Volume      *string                                 `json:"volume,omitempty"`
+	PoolRef     *LocalObjectReferenceApplyConfiguration `json:"poolRef,omitempty"`
+	Epoch       *int64                                  `json:"epoch,omitempty"`
+	Mode        *runtimev1alpha1.GrantMode              `json:"mode,omitempty"`
 }
 
 // VolumeAttachmentSpecApplyConfiguration constructs a declarative configuration of the VolumeAttachmentSpec type for use with
@@ -41,6 +46,14 @@ func (b *VolumeAttachmentSpecApplyConfiguration) WithVolumeRef(value *LocalObjec
 // If called multiple times, the InstanceName field is set to the value of the last call.
 func (b *VolumeAttachmentSpecApplyConfiguration) WithInstanceName(value string) *VolumeAttachmentSpecApplyConfiguration {
 	b.InstanceName = &value
+	return b
+}
+
+// WithInstanceUID sets the InstanceUID field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the InstanceUID field is set to the value of the last call.
+func (b *VolumeAttachmentSpecApplyConfiguration) WithInstanceUID(value types.UID) *VolumeAttachmentSpecApplyConfiguration {
+	b.InstanceUID = &value
 	return b
 }
 

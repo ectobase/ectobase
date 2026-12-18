@@ -61,7 +61,7 @@ func grants(netPhase, volPhase runtimev1alpha1.GrantPhase) Grants {
 		Network: map[string]*runtimev1alpha1.NetworkAttachment{"web.e1.eth0": {
 			ObjectMeta: metav1.ObjectMeta{Name: "web.e1.eth0", Namespace: "t", UID: "na-uid"},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: "web.e1", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				ClassName: "evpn", InstanceName: "web.e1", InstanceUID: "central-inst-uid", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 				BackendRef: &runtimev1alpha1.TypedObjectReference{Kind: "FabricNIC", Name: "nic"},
 				Parameters: &runtime.RawExtension{Raw: []byte(`{"vni":42}`)},
 				PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
@@ -71,7 +71,7 @@ func grants(netPhase, volPhase runtimev1alpha1.GrantPhase) Grants {
 		Volume: map[string]*runtimev1alpha1.VolumeAttachment{"web.e1.root": {
 			ObjectMeta: metav1.ObjectMeta{Name: "web.e1.root", Namespace: "t", UID: "va-uid"},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{
-				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "disk"}, InstanceName: "web.e1", Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "disk"}, InstanceName: "web.e1", InstanceUID: "central-inst-uid", Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 			Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: volPhase},
 		}},
@@ -142,6 +142,9 @@ func TestInstanceReplica(t *testing.T) {
 	}`)
 }
 
+// TestNetworkAttachmentReplica: the copy keeps the central instance's UID in
+// spec.instanceUID (cell-controllers spec §12), its ownerReference names the
+// pool-local instance.
 func TestNetworkAttachmentReplica(t *testing.T) {
 	na := grants(runtimev1alpha1.GrantPhaseReady, runtimev1alpha1.GrantPhaseReady).Network["web.e1.eth0"]
 	obj, status, err := NetworkAttachmentReplica(na, "replica-inst-uid")
@@ -161,7 +164,7 @@ func TestNetworkAttachmentReplica(t *testing.T) {
 			}]
 		},
 		"spec": {
-			"className": "evpn", "instanceName": "web.e1", "interface": "eth0",
+			"className": "evpn", "instanceName": "web.e1", "instanceUID": "central-inst-uid", "interface": "eth0",
 			"poolRef": {"name": "pool-a"}, "epoch": 1, "mode": "Active"
 		}
 	}`)
@@ -174,7 +177,7 @@ func TestVolumeAttachmentReplica(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, obj.Spec, `{"volumeRef": {"name": "disk"}, "instanceName": "web.e1", "volume": "root", "epoch": 1, "mode": "Active"}`)
+	assertJSON(t, obj.Spec, `{"volumeRef": {"name": "disk"}, "instanceName": "web.e1", "instanceUID": "central-inst-uid", "volume": "root", "epoch": 1, "mode": "Active"}`)
 	assertJSON(t, obj.Labels, `{"runtime.ectobase.dev/central-uid": "va-uid"}`)
 	assertJSON(t, status.Status, `{"phase": "Ready"}`)
 }
@@ -278,7 +281,7 @@ func TestNetworkBindingStatus(t *testing.T) {
 func TestNetworkAttachmentReplicaKeepsThePins(t *testing.T) {
 	na := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Name: "web.e1.eth0", Namespace: "t", UID: "c-uid"},
-		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e1", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e1", InstanceUID: "central-inst-uid", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			Plugin: "evpn.ectobase.dev", LiveMigration: true, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP},
 			Selectors: []runtimev1alpha1.NetworkPluginSelector{{CEL: &runtimev1alpha1.CELSelector{Expression: "plugin.name != ''"}}}},
 	}
@@ -318,7 +321,7 @@ func TestReplicasNeverCarryTheHostLabel(t *testing.T) {
 		t.Errorf("instance replica labels %v", replica.Labels)
 	}
 	na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Name: "n", Namespace: "ns", UID: "cn",
-		Labels: map[string]string{runtimev1alpha1.LabelHost: "mallory"}}, Spec: runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "i"}}
+		Labels: map[string]string{runtimev1alpha1.LabelHost: "mallory"}}, Spec: runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "i", InstanceUID: "central-i-uid"}}
 	obj, _, err := NetworkAttachmentReplica(na, "pool-uid")
 	if err != nil {
 		t.Fatal(err)
@@ -327,7 +330,7 @@ func TestReplicasNeverCarryTheHostLabel(t *testing.T) {
 		t.Errorf("network attachment replica labels %v", obj.Labels)
 	}
 	va := &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Name: "v", Namespace: "ns", UID: "cv",
-		Labels: map[string]string{runtimev1alpha1.LabelHost: "mallory"}}, Spec: runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "i"}}
+		Labels: map[string]string{runtimev1alpha1.LabelHost: "mallory"}}, Spec: runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "i", InstanceUID: "central-i-uid"}}
 	vobj, _, err := VolumeAttachmentReplica(va, "pool-uid")
 	if err != nil {
 		t.Fatal(err)

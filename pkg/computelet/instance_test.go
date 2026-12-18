@@ -105,7 +105,7 @@ var _ = Describe("instance reconciler", func() {
 					runtimev1alpha1.LabelHost:       inst.Spec.HostRef.Name,
 				}, OwnerReferences: grantOwner(inst)},
 				Spec: runtimev1alpha1.NetworkAttachmentSpec{
-					ClassName: "evpn", InstanceName: inst.Name, Interface: iface.Name, Plugin: plugin,
+					ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface.Name, Plugin: plugin,
 					PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool},
 					Epoch:   inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive,
 				},
@@ -130,7 +130,7 @@ var _ = Describe("instance reconciler", func() {
 				},
 				Spec: runtimev1alpha1.VolumeAttachmentSpec{
 					VolumeRef:    runtimev1alpha1.LocalObjectReference{Name: volume},
-					InstanceName: inst.Name, Volume: vol.Name,
+					InstanceName: inst.Name, InstanceUID: inst.UID, Volume: vol.Name,
 					PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool},
 					Epoch:   inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive,
 				},
@@ -853,7 +853,7 @@ var _ = Describe("instance reconciler", func() {
 			// Labelled with its owner, below: a labelled copy keeps its controller.
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth0"},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: "web", Interface: "eth0", Plugin: "evpn",
+				ClassName: "evpn", InstanceName: "web", InstanceUID: "test-instance-uid", Interface: "eth0", Plugin: "evpn",
 				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool},
 				Epoch:   1, Mode: runtimev1alpha1.GrantModeActive,
 			},

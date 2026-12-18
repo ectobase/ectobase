@@ -275,7 +275,18 @@ var _ = Describe("instance controller under a stale cache", func() {
 				ClassName: "evpn", InstanceName: "web.e1", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
+		// The earlier incarnation's instance, gone once its grant exists: a
+		// grant is created only for an existing instance, naming its UID.
+		earlier := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "earlier-incarnation"},
+				Epoch: 1, Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"}},
+		}
+		Expect(k8sClient.Create(ctx, earlier)).To(Succeed())
+		foreign.Spec.InstanceUID = earlier.UID
 		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, earlier)).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(earlier), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 
 		r := &instance.Reconciler{Client: k8sClient, APIReader: k8sClient}
 		for range 3 {

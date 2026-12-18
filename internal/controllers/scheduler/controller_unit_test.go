@@ -39,7 +39,7 @@ func TestGrantOnOtherPoolIsReported(t *testing.T) {
 	}
 	na := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.eth0", UID: "g1"},
-		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web", Interface: "eth0", Epoch: 1,
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web", InstanceUID: "i1", Interface: "eth0", Epoch: 1,
 			Mode: runtimev1alpha1.GrantModeActive, PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "b"}},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseConstrained},
 	}

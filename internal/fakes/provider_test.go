@@ -30,7 +30,7 @@ func TestHeldReadyKeepsContext(t *testing.T) {
 	na := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1.eth0", UID: "na"},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
-			InstanceName: "web.e1", Interface: "eth0", Epoch: 1,
+			InstanceName: "web.e1", InstanceUID: "test-instance-uid", Interface: "eth0", Epoch: 1,
 			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
 		},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("fake-context:pool-a")},
@@ -77,14 +77,14 @@ func TestProviderReportsLiveMigrationAndPromotesNothing(t *testing.T) {
 	target := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e2.eth0", UID: "na-2"},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
-			InstanceName: "web.e2", Interface: "eth0", Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget,
+			InstanceName: "web.e2", InstanceUID: "test-instance-uid", Interface: "eth0", Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget,
 			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
 		},
 	}
 	denied := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "db.e1.eth0", UID: "na-db"},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
-			InstanceName: "db.e1", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			InstanceName: "db.e1", InstanceUID: "test-instance-uid", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
 		},
 	}

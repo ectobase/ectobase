@@ -48,7 +48,7 @@ func testInstance() *runtimev1alpha1.MachineInstance {
 func testNetworkGrant() *runtimev1alpha1.NetworkAttachment {
 	return &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.eth0", Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "cn-uid"}},
-		Spec:       runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e3", Interface: "eth0", Epoch: 3},
+		Spec:       runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e3", InstanceUID: "test-instance-uid", Interface: "eth0", Epoch: 3},
 		Status:     runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("net-context")},
 	}
 }
@@ -56,7 +56,7 @@ func testNetworkGrant() *runtimev1alpha1.NetworkAttachment {
 func testVolumeGrant(context []byte) *runtimev1alpha1.VolumeAttachment {
 	return &runtimev1alpha1.VolumeAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.root", Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "cv-uid"}},
-		Spec:       runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "web.e3", Volume: "root", Epoch: 3},
+		Spec:       runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "web.e3", InstanceUID: "test-instance-uid", Volume: "root", Epoch: 3},
 		Status:     runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: context},
 	}
 }
@@ -268,7 +268,7 @@ func TestVolumesBootFromTheFirst(t *testing.T) {
 func TestBindingStatus(t *testing.T) {
 	na := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.eth0", UID: "copy-uid"},
-		Spec:       runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e3", Interface: "eth0", Epoch: 3},
+		Spec:       runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e3", InstanceUID: "test-instance-uid", Interface: "eth0", Epoch: 3},
 	}
 	attached := &networkpluginv1alpha1.AttachResponse{Mac: "02:00:00:00:00:01", Node: "vtep-1"}
 

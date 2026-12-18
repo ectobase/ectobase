@@ -6,6 +6,7 @@ package runtime
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // NetworkAttachmentSpec is a grant of network access for one interface of one instance.
@@ -13,7 +14,12 @@ type NetworkAttachmentSpec struct {
 	// ClassName selects the network provider.
 	ClassName    string
 	InstanceName string
-	Interface    string
+	// InstanceUID is the UID of the instance InstanceName names (on a cell
+	// copy: of the central instance). Set on create, immutable with
+	// InstanceName: the grant's scope follows its instance by this identity,
+	// never by its mutable ownerReference (cell-controllers spec §12).
+	InstanceUID types.UID
+	Interface   string
 	// BackendRef is the user-owned provider object, copied verbatim from the Machine.
 	BackendRef *TypedObjectReference
 	// Parameters is opaque provider input, copied verbatim from the Machine.

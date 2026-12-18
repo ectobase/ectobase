@@ -313,6 +313,9 @@ var _ = Describe("lifecycle controller", func() {
 				ClassName: "evpn", InstanceName: "web.e1", Interface: "eth9", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
+		epoch1 := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), epoch1)).To(Succeed())
+		late.Spec.InstanceUID = epoch1.UID
 		Expect(k8sClient.Create(ctx, late)).To(Succeed())
 		holdAsBroker(late)
 		DeferCleanup(func() {

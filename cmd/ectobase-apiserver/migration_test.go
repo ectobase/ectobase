@@ -190,7 +190,7 @@ var _ = Describe("migration fields", func() {
 
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2.eth0"},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e2", Interface: "eth0",
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e2", InstanceUID: inst.UID, Interface: "eth0",
 				Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget},
 		}
 		Expect(k8sClient.Create(ctx, na)).To(Succeed())
@@ -209,7 +209,7 @@ var _ = Describe("migration fields", func() {
 		va := &runtimev1alpha1.VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2.root"},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "web-root"},
-				InstanceName: "web.e2", Volume: "root", Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget},
+				InstanceName: "web.e2", InstanceUID: inst.UID, Volume: "root", Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget},
 		}
 		Expect(k8sClient.Create(ctx, va)).To(Succeed())
 		err = k8sClient.Status().Apply(ctx, runtimeac.VolumeAttachment(va.Name, ns.Name).WithUID(va.UID).

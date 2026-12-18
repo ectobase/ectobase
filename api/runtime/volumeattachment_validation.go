@@ -18,7 +18,7 @@ import (
 // a new attachment. spec.poolRef is set once; status.promotedEpoch is
 // checked as on create.
 func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
-	errs := validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch)
+	errs := append(validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch), validateInstanceUID(o.Spec.InstanceUID)...)
 	prev, ok := old.(*VolumeAttachment)
 	if !ok {
 		return errs
@@ -26,10 +26,11 @@ func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object
 	spec := field.NewPath("spec")
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Epoch, prev.Spec.Epoch, spec.Child("epoch"))...)
 	errs = append(errs, validatePoolRefSetOnce(o.Spec.PoolRef, prev.Spec.PoolRef, spec.Child("poolRef"))...)
+	errs = append(errs, validateInstanceImmutable(o.Spec.InstanceName, prev.Spec.InstanceName, o.Spec.InstanceUID, prev.Spec.InstanceUID)...)
 	return append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.VolumeRef, prev.Spec.VolumeRef, spec.Child("volumeRef"))...)
 }
 
 // Validate implements apiserver-kit's Validater (create).
 func (o *VolumeAttachment) Validate(_ context.Context) field.ErrorList {
-	return validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch)
+	return append(validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch), validateInstanceUID(o.Spec.InstanceUID)...)
 }

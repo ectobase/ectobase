@@ -42,6 +42,12 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 	)
 
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+	// instanceUID is the UID of web.e1, which a grant of it names.
+	instanceUID := func() types.UID {
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+		return inst.UID
+	}
 	reconcile := func() ctrl.Result {
 		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
 		Expect(err).NotTo(HaveOccurred())
@@ -262,7 +268,28 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 				ClassName: "evpn", InstanceName: "web.e1", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
+		// A grant names its instance's UID and is created only for an
+		// existing instance: without web.e1, a stand-in that is gone once
+		// the grant exists.
+		inst := &runtimev1alpha1.MachineInstance{}
+		err := k8sClient.Get(ctx, key("web.e1"), inst)
+		standIn := apierrors.IsNotFound(err)
+		if standIn {
+			inst = &runtimev1alpha1.MachineInstance{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"},
+				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: m.UID},
+					Epoch: 1, Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"}},
+			}
+			Expect(k8sClient.Create(ctx, inst)).To(Succeed())
+		} else {
+			Expect(err).NotTo(HaveOccurred())
+		}
+		na.Spec.InstanceUID = inst.UID
 		Expect(k8sClient.Create(ctx, na)).To(Succeed())
+		if standIn {
+			Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
+			Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		}
 		hold := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).WithFinalizers(runtimev1alpha1.FinalizerBroker)
 		Expect(k8sClient.Apply(ctx, hold, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
 		DeferCleanup(func() {
@@ -292,7 +319,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 				storagev1alpha1.LabelVolumePool: "vpool-a",
 			}},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{
-				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: "web.e1", Volume: "data",
+				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: "web.e1", InstanceUID: instanceUID(), Volume: "data",
 				Epoch: 3, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		})).To(Succeed())

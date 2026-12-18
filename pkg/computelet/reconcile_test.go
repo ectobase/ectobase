@@ -77,7 +77,7 @@ func boundGrant(mutate ...func(*runtimev1alpha1.NetworkAttachment)) *runtimev1al
 			runtimev1alpha1.LabelHost:       testHost,
 		}},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
-			ClassName: "evpn", InstanceName: "web", Interface: "eth0", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			ClassName: "evpn", InstanceName: "web", InstanceUID: "test-instance-uid", Interface: "eth0", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 		},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")},
 	}
@@ -505,7 +505,7 @@ func volumeGrant(volume string, mutate ...func(*runtimev1alpha1.VolumeAttachment
 			Finalizers:      []string{runtimev1alpha1.FinalizerComputelet},
 		},
 		Spec: runtimev1alpha1.VolumeAttachmentSpec{
-			VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "web-" + volume}, InstanceName: "web", Volume: volume,
+			VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "web-" + volume}, InstanceName: "web", InstanceUID: "test-instance-uid", Volume: volume,
 			Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 		},
 		Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady},

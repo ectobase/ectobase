@@ -6,6 +6,7 @@ package runtime
 import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -185,4 +186,21 @@ func validatePoolRefSetOnce(cur, old *LocalObjectReference, p *field.Path) field
 		return field.ErrorList{field.Forbidden(p, "is set once and never changes")}
 	}
 	return nil
+}
+
+// validateInstanceUID: a grant names its instance's UID (cell-controllers
+// spec §12, plan A D-A7).
+func validateInstanceUID(uid types.UID) field.ErrorList {
+	if uid == "" {
+		return field.ErrorList{field.Required(field.NewPath("spec", "instanceUID"), "a grant names its instance's UID")}
+	}
+	return nil
+}
+
+// validateInstanceImmutable: a grant's instance, by name and UID, never
+// changes.
+func validateInstanceImmutable(name, oldName string, uid, oldUID types.UID) field.ErrorList {
+	spec := field.NewPath("spec")
+	errs := apimachineryvalidation.ValidateImmutableField(name, oldName, spec.Child("instanceName"))
+	return append(errs, apimachineryvalidation.ValidateImmutableField(uid, oldUID, spec.Child("instanceUID"))...)
 }

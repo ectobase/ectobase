@@ -129,6 +129,11 @@ func (b *backend) newGrant(ns, machine string, epoch int64, mode runtimev1alpha1
 			Epoch: epoch, Mode: mode,
 		},
 	}
+	pool := ""
+	if placed {
+		pool = "pool-a"
+	}
+	na.Spec.InstanceUID = testenv.EnsureInstance(ctx, central, ns, na.Spec.InstanceName, pool)
 	if placed {
 		na.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}
 	}

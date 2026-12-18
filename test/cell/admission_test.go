@@ -72,7 +72,7 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 			Labels: map[string]string{runtimev1alpha1.LabelHost: "a"},
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 				Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
-			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name,
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name, InstanceUID: inst.UID,
 				Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
 		Expect(admin.Create(ctx, va)).To(Succeed())
 		va.Status.Context = []byte("ceph key")

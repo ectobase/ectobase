@@ -23,7 +23,7 @@ func testGrant() *runtimev1alpha1.NetworkAttachment {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.eth0", UID: "na-uid", Generation: 2,
 			Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m-web", runtimev1alpha1.LabelProvider: "evpn"}},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
-			ClassName: "evpn", InstanceName: "web.e3", Interface: "eth0", Epoch: 3, Mode: runtimev1alpha1.GrantModeActive,
+			ClassName: "evpn", InstanceName: "web.e3", InstanceUID: "test-instance-uid", Interface: "eth0", Epoch: 3, Mode: runtimev1alpha1.GrantModeActive,
 			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
 		},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{

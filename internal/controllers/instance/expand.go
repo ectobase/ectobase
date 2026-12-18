@@ -173,6 +173,7 @@ func ExpandGrantsWith(m *computev1alpha1.Machine, epoch int64, instanceUID types
 		spec := runtimeac.NetworkAttachmentSpec().
 			WithClassName(iface.Attachment.ClassName).
 			WithInstanceName(instance).
+			WithInstanceUID(instanceUID).
 			WithInterface(iface.Name).
 			WithEpoch(epoch).
 			WithMode(mode).
@@ -217,6 +218,7 @@ func ExpandGrantsWith(m *computev1alpha1.Machine, epoch int64, instanceUID types
 		spec := runtimeac.VolumeAttachmentSpec().
 			WithVolumeRef(runtimeac.LocalObjectReference().WithName(vol.VolumeRef.Name)).
 			WithInstanceName(instance).
+			WithInstanceUID(instanceUID).
 			WithVolume(vol.Name).
 			WithEpoch(g.Epoch).
 			WithMode(mode)

@@ -3101,6 +3101,14 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 							Format:  "",
 						},
 					},
+					"instanceUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "InstanceUID is the UID of the instance InstanceName names (on a cell copy: of the central instance). Set on create, immutable with InstanceName (cell-controllers spec §12).",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"interface": {
 						SchemaProps: spec.SchemaProps{
 							Default: "",
@@ -3191,7 +3199,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 						},
 					},
 				},
-				Required: []string{"className", "instanceName", "interface", "epoch", "mode"},
+				Required: []string{"className", "instanceName", "instanceUID", "interface", "epoch", "mode"},
 			},
 		},
 		Dependencies: []string{
@@ -3609,6 +3617,14 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentSpec(ref common.Refere
 							Format:  "",
 						},
 					},
+					"instanceUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "InstanceUID is the UID of the instance InstanceName names (on a cell copy: of the central instance). Set on create, immutable with InstanceName (cell-controllers spec §12).",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"volume": {
 						SchemaProps: spec.SchemaProps{
 							Default: "",
@@ -3636,7 +3652,7 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentSpec(ref common.Refere
 						},
 					},
 				},
-				Required: []string{"volumeRef", "instanceName", "volume", "epoch", "mode"},
+				Required: []string{"volumeRef", "instanceName", "instanceUID", "volume", "epoch", "mode"},
 			},
 		},
 		Dependencies: []string{

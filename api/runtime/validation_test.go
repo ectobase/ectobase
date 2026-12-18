@@ -378,6 +378,7 @@ func TestValidateVolumeAttachmentUpdate(t *testing.T) {
 			Spec: VolumeAttachmentSpec{
 				VolumeRef:    LocalObjectReference{Name: "data"},
 				InstanceName: "web.e1",
+				InstanceUID:  "i1",
 				Volume:       "root",
 				Epoch:        4,
 				Mode:         GrantModeActive,
@@ -429,7 +430,7 @@ func TestValidatePromotedEpoch(t *testing.T) {
 			valid := func() *VolumeAttachment {
 				return &VolumeAttachment{
 					ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e4.root"},
-					Spec:       VolumeAttachmentSpec{VolumeRef: LocalObjectReference{Name: "data"}, InstanceName: "web.e4", Volume: "root", Epoch: 4, Mode: GrantModeActive},
+					Spec:       VolumeAttachmentSpec{VolumeRef: LocalObjectReference{Name: "data"}, InstanceName: "web.e4", InstanceUID: "i1", Volume: "root", Epoch: 4, Mode: GrantModeActive},
 				}
 			}
 			va := valid()
@@ -440,7 +441,7 @@ func TestValidatePromotedEpoch(t *testing.T) {
 			valid := func() *NetworkAttachment {
 				return &NetworkAttachment{
 					ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e4.eth0"},
-					Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e4", Interface: "eth0", Epoch: 4, Mode: GrantModeActive},
+					Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e4", InstanceUID: "i1", Interface: "eth0", Epoch: 4, Mode: GrantModeActive},
 				}
 			}
 			na := valid()
@@ -474,7 +475,7 @@ func TestValidateNetworkAttachmentBinding(t *testing.T) {
 			valid := func() *NetworkAttachment {
 				return &NetworkAttachment{
 					ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e4.eth0"},
-					Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e4", Interface: "eth0", Epoch: 4, Mode: GrantModeActive},
+					Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e4", InstanceUID: "i1", Interface: "eth0", Epoch: 4, Mode: GrantModeActive},
 				}
 			}
 			na := valid()
@@ -533,7 +534,7 @@ func TestValidateNetworkAttachmentPins(t *testing.T) {
 	grant := func() *NetworkAttachment {
 		return &NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Name: "web.e1.eth0", Namespace: "t"},
-			Spec: NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e1", Interface: "eth0", Epoch: 1, Mode: GrantModeActive,
+			Spec: NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e1", InstanceUID: "i1", Interface: "eth0", Epoch: 1, Mode: GrantModeActive,
 				Plugin: "evpn.ectobase.dev", Selectors: []NetworkPluginSelector{{CEL: &CELSelector{Expression: "plugin.name != ''"}}},
 				DeviceKinds: []DeviceKind{DeviceKindTAP}, LiveMigration: true},
 		}
@@ -617,13 +618,13 @@ func TestPoolRefIsSetOnce(t *testing.T) {
 		{"cleared", ref("a"), nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			na := &NetworkAttachment{Spec: NetworkAttachmentSpec{PoolRef: tc.cur, Epoch: 1}}
-			oldNA := &NetworkAttachment{Spec: NetworkAttachmentSpec{PoolRef: tc.old, Epoch: 1}}
+			na := &NetworkAttachment{Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", PoolRef: tc.cur, Epoch: 1}}
+			oldNA := &NetworkAttachment{Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", PoolRef: tc.old, Epoch: 1}}
 			if errs := na.ValidateUpdate(context.Background(), oldNA); (len(errs) == 0) != tc.ok {
 				t.Errorf("NetworkAttachment: %v", errs)
 			}
-			va := &VolumeAttachment{Spec: VolumeAttachmentSpec{PoolRef: tc.cur, Epoch: 1}}
-			oldVA := &VolumeAttachment{Spec: VolumeAttachmentSpec{PoolRef: tc.old, Epoch: 1}}
+			va := &VolumeAttachment{Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", PoolRef: tc.cur, Epoch: 1}}
+			oldVA := &VolumeAttachment{Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", PoolRef: tc.old, Epoch: 1}}
 			if errs := va.ValidateUpdate(context.Background(), oldVA); (len(errs) == 0) != tc.ok {
 				t.Errorf("VolumeAttachment: %v", errs)
 			}
@@ -656,5 +657,45 @@ func TestPlacedAtIsSetOnce(t *testing.T) {
 	cur.Annotations[AnnotationPlacedAt] = "not a time"
 	if errs := cur.Validate(context.Background()); len(errs) == 0 {
 		t.Fatal("a placed-at that is no RFC 3339 time must be refused")
+	}
+}
+
+func TestInstanceUIDIsSetOnce(t *testing.T) {
+	na := &NetworkAttachment{Spec: NetworkAttachmentSpec{InstanceName: "web", Epoch: 1}}
+	if errs := na.Validate(context.Background()); len(errs) == 0 {
+		t.Fatal("a NetworkAttachment is created with its instance's UID")
+	}
+	na.Spec.InstanceUID = "i1"
+	if errs := na.Validate(context.Background()); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	changed := na.DeepCopy()
+	changed.Spec.InstanceUID = "i2"
+	if errs := changed.ValidateUpdate(context.Background(), na); len(errs) == 0 {
+		t.Fatal("a NetworkAttachment's spec.instanceUID is immutable")
+	}
+	renamed := na.DeepCopy()
+	renamed.Spec.InstanceName = "db"
+	if errs := renamed.ValidateUpdate(context.Background(), na); len(errs) == 0 {
+		t.Fatal("a NetworkAttachment's spec.instanceName is immutable")
+	}
+
+	va := &VolumeAttachment{Spec: VolumeAttachmentSpec{InstanceName: "web", Epoch: 1}}
+	if errs := va.Validate(context.Background()); len(errs) == 0 {
+		t.Fatal("a VolumeAttachment is created with its instance's UID")
+	}
+	va.Spec.InstanceUID = "i1"
+	if errs := va.Validate(context.Background()); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	changedVA := va.DeepCopy()
+	changedVA.Spec.InstanceUID = "i2"
+	if errs := changedVA.ValidateUpdate(context.Background(), va); len(errs) == 0 {
+		t.Fatal("a VolumeAttachment's spec.instanceUID is immutable")
+	}
+	renamedVA := va.DeepCopy()
+	renamedVA.Spec.InstanceName = "db"
+	if errs := renamedVA.ValidateUpdate(context.Background(), va); len(errs) == 0 {
+		t.Fatal("a VolumeAttachment's spec.instanceName is immutable")
 	}
 }

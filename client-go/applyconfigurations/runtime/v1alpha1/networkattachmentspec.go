@@ -8,6 +8,7 @@ package v1alpha1
 import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	types "k8s.io/apimachinery/pkg/types"
 )
 
 // NetworkAttachmentSpecApplyConfiguration represents a declarative configuration of the NetworkAttachmentSpec type for use
@@ -18,7 +19,11 @@ type NetworkAttachmentSpecApplyConfiguration struct {
 	// ClassName selects the network provider.
 	ClassName    *string `json:"className,omitempty"`
 	InstanceName *string `json:"instanceName,omitempty"`
-	Interface    *string `json:"interface,omitempty"`
+	// InstanceUID is the UID of the instance InstanceName names (on a cell
+	// copy: of the central instance). Set on create, immutable with
+	// InstanceName (cell-controllers spec §12).
+	InstanceUID *types.UID `json:"instanceUID,omitempty"`
+	Interface   *string    `json:"interface,omitempty"`
 	// BackendRef is the user-owned provider object, copied verbatim from the Machine.
 	BackendRef *TypedObjectReferenceApplyConfiguration `json:"backendRef,omitempty"`
 	// Parameters is opaque provider input, copied verbatim from the Machine.
@@ -62,6 +67,14 @@ func (b *NetworkAttachmentSpecApplyConfiguration) WithClassName(value string) *N
 // If called multiple times, the InstanceName field is set to the value of the last call.
 func (b *NetworkAttachmentSpecApplyConfiguration) WithInstanceName(value string) *NetworkAttachmentSpecApplyConfiguration {
 	b.InstanceName = &value
+	return b
+}
+
+// WithInstanceUID sets the InstanceUID field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the InstanceUID field is set to the value of the last call.
+func (b *NetworkAttachmentSpecApplyConfiguration) WithInstanceUID(value types.UID) *NetworkAttachmentSpecApplyConfiguration {
+	b.InstanceUID = &value
 	return b
 }
 

@@ -396,7 +396,16 @@ var _ = Describe("instance controller and a recovery", func() {
 				},
 			},
 		}
-		for _, obj := range strangers {
+		// A grant names its instance's current UID, and is created after it.
+		web := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), web)).To(Succeed())
+		strangers["web.e1.old"].(*runtimev1alpha1.NetworkAttachment).Spec.InstanceUID = web.UID
+		Expect(k8sClient.Create(ctx, strangers["db.e1"])).To(Succeed())
+		strangers["db.e1.eth0"].(*runtimev1alpha1.NetworkAttachment).Spec.InstanceUID = strangers["db.e1"].GetUID()
+		for name, obj := range strangers {
+			if name == "db.e1" {
+				continue
+			}
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 		}
 

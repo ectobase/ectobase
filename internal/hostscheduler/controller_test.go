@@ -119,7 +119,7 @@ var _ = Describe("host scheduler", func() {
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: inst.Name, Interface: "eth0", Plugin: "evpn",
+				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", Plugin: "evpn",
 				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: poolName()},
 				Epoch:   epoch, Mode: runtimev1alpha1.GrantModeActive,
 			},
@@ -654,7 +654,7 @@ var _ = Describe("host scheduler", func() {
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.root", OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
-			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name,
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name, InstanceUID: inst.UID,
 				Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
 		}
 		Expect(pool.Create(ctx, late)).To(Succeed())
@@ -669,7 +669,7 @@ var _ = Describe("host scheduler", func() {
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth1", OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: "an-earlier-incarnation", Controller: ptr.To(true),
 			}}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, Interface: "eth1", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth1", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
 		}
 		Expect(pool.Create(ctx, stray)).To(Succeed())
 		Consistently(labelOf).WithArguments(stray.Name).WithTimeout(2 * time.Second).Should(BeEmpty())
@@ -824,7 +824,7 @@ var _ = Describe("host scheduler", func() {
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.root", OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
-			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name,
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name, InstanceUID: inst.UID,
 				Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
 		}
 		Expect(pool.Create(ctx, va)).To(Succeed())

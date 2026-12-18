@@ -54,23 +54,10 @@ var _ = Describe("scheduler under a stale cache", func() {
 
 	// newInstance creates an instance of class "small" restricted to this spec's
 	// pools, with one interface whose grant is Constrained. A non-empty pool
-	// pre-places the instance; a non-empty grantPool pre-sets the grant's poolRef.
+	// pre-places the instance; a non-empty grantPool pre-sets the grant's
+	// poolRef. The instance comes first: a grant names its UID.
 	newInstance := func(name, pool, grantPool string) *runtimev1alpha1.MachineInstance {
 		grantName := name + ".eth0"
-		na := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: grantName},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: name, Interface: "eth0", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
-			},
-		}
-		if grantPool != "" {
-			na.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: poolName(grantPool)}
-		}
-		Expect(k8sClient.Create(ctx, na)).To(Succeed())
-		constrained := runtimeac.NetworkAttachment(grantName, ns.Name).
-			WithStatus(runtimeac.NetworkAttachmentStatus().WithPhase(runtimev1alpha1.GrantPhaseConstrained))
-		Expect(k8sClient.Status().Apply(ctx, constrained, client.FieldOwner("test-provider"), client.ForceOwnership)).To(Succeed())
-
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
@@ -86,6 +73,21 @@ var _ = Describe("scheduler under a stale cache", func() {
 			inst.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: poolName(pool)}
 		}
 		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
+
+		na := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: grantName},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{
+				ClassName: "evpn", InstanceName: name, InstanceUID: inst.UID, Interface: "eth0", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			},
+		}
+		if grantPool != "" {
+			na.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: poolName(grantPool)}
+		}
+		Expect(k8sClient.Create(ctx, na)).To(Succeed())
+		constrained := runtimeac.NetworkAttachment(grantName, ns.Name).
+			WithStatus(runtimeac.NetworkAttachmentStatus().WithPhase(runtimev1alpha1.GrantPhaseConstrained))
+		Expect(k8sClient.Status().Apply(ctx, constrained, client.FieldOwner("test-provider"), client.ForceOwnership)).To(Succeed())
+
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
 		return inst
 	}

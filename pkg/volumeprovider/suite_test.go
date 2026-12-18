@@ -180,6 +180,11 @@ func newGrant(vol *storagev1alpha1.Volume, name string, epoch int64, placed bool
 			Mode:         runtimev1alpha1.GrantModeActive,
 		},
 	}
+	pool := ""
+	if placed {
+		pool = "pool-a"
+	}
+	va.Spec.InstanceUID = testenv.EnsureInstance(ctx, central, vol.Namespace, va.Spec.InstanceName, pool)
 	if placed {
 		va.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}
 	}

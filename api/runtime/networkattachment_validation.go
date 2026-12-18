@@ -35,11 +35,13 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.DeviceKinds, prev.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.LiveMigration, prev.Spec.LiveMigration, spec.Child("liveMigration"))...)
 	errs = append(errs, validatePoolRefSetOnce(o.Spec.PoolRef, prev.Spec.PoolRef, spec.Child("poolRef"))...)
+	errs = append(errs, validateInstanceImmutable(o.Spec.InstanceName, prev.Spec.InstanceName, o.Spec.InstanceUID, prev.Spec.InstanceUID)...)
 	return errs
 }
 
 func (o *NetworkAttachment) validate() field.ErrorList {
-	return append(o.validateStatus(), o.validatePins()...)
+	errs := append(o.validateStatus(), o.validatePins()...)
+	return append(errs, validateInstanceUID(o.Spec.InstanceUID)...)
 }
 
 // validatePins checks what the grant pinned of its class: a plugin name

@@ -215,11 +215,13 @@ var _ = Describe("storage", func() {
 	})
 
 	It("lets a VolumeAttachment carry conditions and tracks its generation", func() {
+		inst := createInstance(ctx, ns.Name, "web.e1", "pool-a")
 		va := &runtimev1alpha1.VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.root"},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{
 				VolumeRef:    runtimev1alpha1.LocalObjectReference{Name: "data"},
 				InstanceName: "web.e1",
+				InstanceUID:  inst.UID,
 				Volume:       "root",
 				Epoch:        4,
 				Mode:         runtimev1alpha1.GrantModeActive,
@@ -244,10 +246,11 @@ var _ = Describe("storage", func() {
 	})
 
 	It("keeps a VolumeAttachment's epoch and Volume immutable, also under apply", func() {
+		inst := createInstance(ctx, ns.Name, "web.e1", "")
 		va := &runtimev1alpha1.VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.root"},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{
-				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: "web.e1",
+				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: "web.e1", InstanceUID: inst.UID,
 				Volume: "root", Epoch: 4, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
@@ -264,7 +267,7 @@ var _ = Describe("storage", func() {
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "another Volume: expected Invalid, got %v", err)
 
 		apply := runtimeac.VolumeAttachment(va.Name, ns.Name).WithSpec(runtimeac.VolumeAttachmentSpec().
-			WithVolumeRef(runtimeac.LocalObjectReference().WithName("data")).WithInstanceName("web.e1").
+			WithVolumeRef(runtimeac.LocalObjectReference().WithName("data")).WithInstanceName("web.e1").WithInstanceUID(inst.UID).
 			WithVolume("root").WithEpoch(6).WithMode(runtimev1alpha1.GrantModeActive))
 		err = k8sClient.Apply(ctx, apply, client.FieldOwner("test-instance-controller"), client.ForceOwnership)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a new epoch by apply: expected Invalid, got %v", err)

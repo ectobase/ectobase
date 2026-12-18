@@ -100,13 +100,13 @@ var _ = Describe("hostwatch", func() {
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth0"},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: inst.Name, Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
 		va := &runtimev1alpha1.VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".data"},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{
-				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: inst.Name,
+				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: inst.Name, InstanceUID: inst.UID,
 				Volume: "data", Epoch: 3, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}

@@ -230,7 +230,7 @@ func TestBindable(t *testing.T) {
 	va := func(phase runtimev1alpha1.GrantPhase, instance string, mutate ...func(*runtimev1alpha1.VolumeAttachment)) map[string]*runtimev1alpha1.VolumeAttachment {
 		copied := &runtimev1alpha1.VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: "uid-web"}}},
-			Spec:       runtimev1alpha1.VolumeAttachmentSpec{InstanceName: instance, Epoch: 7},
+			Spec:       runtimev1alpha1.VolumeAttachmentSpec{InstanceName: instance, InstanceUID: "test-instance-uid", Epoch: 7},
 			Status:     runtimev1alpha1.VolumeAttachmentStatus{Phase: phase},
 		}
 		for _, m := range mutate {

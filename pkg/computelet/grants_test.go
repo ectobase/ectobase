@@ -22,7 +22,7 @@ func TestVolumeReadyFor(t *testing.T) {
 		va := &runtimev1alpha1.VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1.root",
 				OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web.e1", UID: "pool-web"}}},
-			Spec:   runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "web.e1", Volume: "root", Epoch: 7},
+			Spec:   runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "web.e1", InstanceUID: "test-instance-uid", Volume: "root", Epoch: 7},
 			Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady},
 		}
 		if mutate != nil {

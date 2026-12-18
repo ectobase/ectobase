@@ -27,7 +27,7 @@ func netGrant(owner *runtimeapi.MachineInstance) *runtimeapi.NetworkAttachment {
 	return &runtimeapi.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "web.eth0", UID: "na-uid", ResourceVersion: "20",
 			Labels: map[string]string{runtimev1alpha1.LabelHost: "a"}, OwnerReferences: controlledBy(owner)},
-		Spec: runtimeapi.NetworkAttachmentSpec{InstanceName: "web", Interface: "eth0", Epoch: 3},
+		Spec: runtimeapi.NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "central-web-uid", Interface: "eth0", Epoch: 3},
 		Status: runtimeapi.NetworkAttachmentStatus{Phase: "Ready", Context: []byte("ctx"),
 			Conditions: []metav1.Condition{condition("Provider", metav1.ConditionTrue, "Ok")}},
 	}
@@ -37,7 +37,7 @@ func volGrant(owner *runtimeapi.MachineInstance) *runtimeapi.VolumeAttachment {
 	return &runtimeapi.VolumeAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "web.root", UID: "va-uid", ResourceVersion: "21",
 			Labels: map[string]string{runtimev1alpha1.LabelHost: "a"}, OwnerReferences: controlledBy(owner)},
-		Spec:   runtimeapi.VolumeAttachmentSpec{InstanceName: "web", Volume: "root", Epoch: 3},
+		Spec:   runtimeapi.VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "central-web-uid", Volume: "root", Epoch: 3},
 		Status: runtimeapi.VolumeAttachmentStatus{Phase: "Ready", Context: []byte("secret")},
 	}
 }
