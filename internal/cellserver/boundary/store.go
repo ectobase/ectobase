@@ -176,24 +176,61 @@ func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObj
 	}
 	guardCreate := func(ctx context.Context, obj runtime.Object) error {
 		if s.kind != KindHost || obj.(*runtimeapi.Host).Name != host {
-			return apierrors.NewForbidden(s.DefaultQualifiedResource, name, fmt.Errorf("a host creates only Host %s", host))
+			// NotFound, as for an existing object out of scope: a create by
+			// apply must not tell the host whether the name exists.
+			return apierrors.NewNotFound(s.DefaultQualifiedResource, name)
 		}
 		return createValidation(ctx, obj)
 	}
 	guardUpdate := func(ctx context.Context, obj, old runtime.Object) error {
-		// old is the stored object inside GuaranteedUpdate: current, not cached.
-		if vis, err := s.visible(ctx, host, old, s.b.instance); err != nil || !vis {
-			if err != nil {
-				return apierrors.NewInternalError(err)
-			}
-			return apierrors.NewNotFound(s.DefaultQualifiedResource, name)
-		}
+		// old passed guardedInfo; the new object must stay in scope.
 		if vis, err := s.visible(ctx, host, obj, s.b.instance); err != nil || !vis {
 			return apierrors.NewForbidden(s.DefaultQualifiedResource, name, fmt.Errorf("the change leaves host %s's scope", host))
 		}
 		return updateValidation(ctx, obj, old)
 	}
-	return s.Store.Update(ctx, name, objInfo, guardCreate, guardUpdate, forceAllowCreate, opts)
+	info := &guardedInfo{UpdatedObjectInfo: objInfo, key: name, check: func(ctx context.Context, old runtime.Object) error {
+		// old is the stored object inside GuaranteedUpdate: current, not cached.
+		switch vis, err := s.visible(ctx, host, old, s.b.instance); {
+		case err != nil:
+			return apierrors.NewInternalError(fmt.Errorf("checking %s's binding: %w", name, err))
+		case !vis:
+			return apierrors.NewNotFound(s.DefaultQualifiedResource, name)
+		}
+		return nil
+	}}
+	return s.Store.Update(ctx, name, info, guardCreate, guardUpdate, forceAllowCreate, opts)
+}
+
+// guardedInfo checks the stored object before anything of the request is
+// applied to it. The store applies a patch, checks the request's
+// preconditions and compares resourceVersions before it runs the update
+// validation, and each of those answers by the content of the stored object
+// (a JSON patch "test" operation, a Conflict, a UID in a precondition
+// error). So the scope check runs first, in UpdatedObject, and the
+// preconditions are hidden from the store and checked after it.
+type guardedInfo struct {
+	rest.UpdatedObjectInfo
+	key   string
+	check func(ctx context.Context, old runtime.Object) error
+}
+
+// Preconditions hides the request's preconditions from the store, which
+// would check them before UpdatedObject.
+func (g *guardedInfo) Preconditions() *metav1.Preconditions { return nil }
+
+func (g *guardedInfo) UpdatedObject(ctx context.Context, old runtime.Object) (runtime.Object, error) {
+	if rvOf(old) != 0 { // 0: a create by apply or update; guardCreate decides
+		if err := g.check(ctx, old); err != nil {
+			return nil, err
+		}
+		if p := g.UpdatedObjectInfo.Preconditions(); p != nil {
+			if err := (&storage.Preconditions{UID: p.UID, ResourceVersion: p.ResourceVersion}).Check(g.key, old); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return g.UpdatedObjectInfo.UpdatedObject(ctx, old)
 }
 
 func (s *Store) Create(ctx context.Context, obj runtime.Object, createValidation rest.ValidateObjectFunc, opts *metav1.CreateOptions) (runtime.Object, error) {

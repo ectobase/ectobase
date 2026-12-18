@@ -5,6 +5,8 @@ package cell_test
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"sync"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/cache"
@@ -232,6 +235,60 @@ var _ = Describe("the resource boundary (prototype)", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 		err = a.Delete(ctx, mine.Name, metav1.DeleteOptions{})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
+	})
+
+	// Found at the checkpoint: the store applies a patch, checks preconditions
+	// and the resourceVersion before its update validation runs, so a guard
+	// that sits only in the update validation answers differently depending
+	// on the content of an object the host must not see.
+	It("answers a host's write to another host's object NotFound, whatever the request asserts about it", func(ctx SpecContext) {
+		theirs := bindInstance(ctx, ns, "theirs.e1", "b")
+		a := hostClient("a").RuntimeV1alpha1().MachineInstances(ns)
+		code := func(err error) int32 {
+			GinkgoHelper()
+			Expect(err).To(HaveOccurred())
+			var s apierrors.APIStatus
+			Expect(errors.As(err, &s)).To(BeTrue(), "%v", err)
+			Expect(s.Status().Message).NotTo(ContainSubstring(string(theirs.UID)), "the object's UID in the error")
+			return s.Status().Code
+		}
+		test := func(value string) error {
+			_, err := a.Patch(ctx, theirs.Name, types.JSONPatchType,
+				[]byte(`[{"op":"test","path":"/spec/hostRef/name","value":"`+value+`"}]`), metav1.PatchOptions{})
+			return err
+		}
+		Expect(code(test("b"))).To(BeEquivalentTo(http.StatusNotFound), "a JSON patch test that holds")
+		Expect(code(test("x"))).To(BeEquivalentTo(http.StatusNotFound), "a JSON patch test that fails")
+
+		stale := theirs.DeepCopy()
+		stale.ResourceVersion = "1"
+		_, err := a.Update(ctx, stale, metav1.UpdateOptions{})
+		Expect(code(err)).To(BeEquivalentTo(http.StatusNotFound), "an update with a stale resourceVersion")
+		otherUID := theirs.DeepCopy()
+		otherUID.UID = "00000000-0000-0000-0000-000000000000"
+		_, err = a.Update(ctx, otherUID, metav1.UpdateOptions{})
+		Expect(code(err)).To(BeEquivalentTo(http.StatusNotFound), "an update with another UID")
+
+		apply := func(name string) error {
+			_, err := a.Patch(ctx, name, types.ApplyPatchType, []byte(`{"apiVersion":"runtime.ectobase.dev/v1alpha1","kind":"MachineInstance",`+
+				`"metadata":{"name":"`+name+`","namespace":"`+ns+`"}}`), metav1.PatchOptions{FieldManager: "computelet"})
+			return err
+		}
+		Expect(code(apply(theirs.Name))).To(Equal(code(apply("absent.e1"))), "an apply to an existing and to an absent instance")
+	})
+
+	It("lets a host register itself by apply, and only itself", func(ctx SpecContext) {
+		h := "reg-" + uuidShort()
+		hosts := hostClient(h).RuntimeV1alpha1().Hosts()
+		apply := func(name, cpu string) error {
+			_, err := hosts.Patch(ctx, name, types.ApplyPatchType, []byte(`{"apiVersion":"runtime.ectobase.dev/v1alpha1","kind":"Host",`+
+				`"metadata":{"name":"`+name+`"},"spec":{"resources":{"cpu":"`+cpu+`","memory":"8Gi"}}}`), metav1.PatchOptions{FieldManager: "computelet"})
+			return err
+		}
+		Expect(apply(h, "4")).To(Succeed(), "create by apply")
+		Expect(apply(h, "8")).To(Succeed(), "update by apply")
+		err := apply("other-"+h, "4")
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "another host's name: %v", err)
 	})
 })
 
