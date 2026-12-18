@@ -14,19 +14,27 @@ package boundary
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/registry/rest"
+	genericapiserver "k8s.io/apiserver/pkg/server"
+	"k8s.io/apiserver/pkg/server/healthz"
+	"k8s.io/client-go/tools/cache"
 
 	kitrest "go.opendefense.cloud/kit/apiserver/rest"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/client-go/clientset/versioned"
+	"github.com/ectobase/ectobase/client-go/informers/externalversions"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
@@ -122,4 +130,84 @@ func (b *Boundary) Owner(ctx context.Context, namespace, name string) (*runtimea
 		return nil, err
 	}
 	return obj.(*runtimeapi.MachineInstance), nil
+}
+
+// StartRevoker is the post-start hook that runs the revoking instance
+// informer on the loopback client; Watches is synced once it has.
+func (b *Boundary) StartRevoker(hc genericapiserver.PostStartHookContext) error {
+	cs, err := versioned.NewForConfig(hc.LoopbackClientConfig)
+	if err != nil {
+		return fmt.Errorf("the boundary's loopback client: %w", err)
+	}
+	go func() {
+		if d := b.hooks.SyncDelay; d > 0 {
+			select {
+			case <-time.After(d):
+			case <-hc.Done():
+				return
+			}
+		}
+		f := externalversions.NewSharedInformerFactory(cs, 0)
+		inf := f.Runtime().V1alpha1().MachineInstances().Informer()
+		if _, err := inf.AddEventHandler(b.instanceHandler()); err != nil {
+			utilruntime.HandleError(fmt.Errorf("the boundary's instance informer: %w", err))
+			return
+		}
+		f.Start(hc.Done())
+		if cache.WaitForCacheSync(hc.Done(), inf.HasSynced) {
+			b.Watches.SetSynced()
+		}
+	}()
+	return nil
+}
+
+// instanceHandler revokes a host's watches when an instance leaves it: its
+// hostRef moves away or it is deleted. That is the one loss of authority no
+// event on a grant shows (the grant is unchanged while its owner is
+// rebound). It keeps no state: the old binding comes from the informer.
+func (b *Boundary) instanceHandler() cache.ResourceEventHandler {
+	return cache.ResourceEventHandlerFuncs{
+		UpdateFunc: func(o, n any) {
+			old, cur := o.(*runtimev1alpha1.MachineInstance), n.(*runtimev1alpha1.MachineInstance)
+			if h := boundHost(old); h != "" && h != boundHost(cur) {
+				b.revoke(h)
+			}
+		},
+		DeleteFunc: func(o any) {
+			if t, ok := o.(cache.DeletedFinalStateUnknown); ok {
+				o = t.Obj
+			}
+			if i, ok := o.(*runtimev1alpha1.MachineInstance); ok {
+				if h := boundHost(i); h != "" {
+					b.revoke(h)
+				}
+			}
+		},
+	}
+}
+
+func boundHost(i *runtimev1alpha1.MachineInstance) string {
+	if i == nil || i.Spec.HostRef == nil {
+		return ""
+	}
+	return i.Spec.HostRef.Name
+}
+
+func (b *Boundary) revoke(host string) {
+	if d := b.hooks.RevocationDelay; d > 0 {
+		time.AfterFunc(d, func() { b.Watches.Revoke(host) })
+		return
+	}
+	b.Watches.Revoke(host)
+}
+
+// ReadyzCheck fails until the revoking instance informer has synced (spec
+// §3.5): before that, a rebind could go unrevoked.
+func (b *Boundary) ReadyzCheck() healthz.HealthChecker {
+	return healthz.NamedCheck("cell-revocations", func(*http.Request) error {
+		if !b.Watches.Synced() {
+			return errors.New("the boundary's instance informer has not synced")
+		}
+		return nil
+	})
 }
