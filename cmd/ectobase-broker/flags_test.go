@@ -26,6 +26,9 @@ func TestParseFlags(t *testing.T) {
 	}
 	// Two brokers of one pool cluster would each bind instances to the same
 	// host's last room: only the leader may run.
+	if c.leaderElectionNamespace != runtimev1alpha1.DefaultElectionNamespace {
+		t.Errorf("--leader-election-namespace defaults to %q, want %q", c.leaderElectionNamespace, runtimev1alpha1.DefaultElectionNamespace)
+	}
 	if !c.leaderElect {
 		t.Error("leader election is off by default")
 	}

@@ -15,7 +15,9 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,7 +36,7 @@ import (
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --pools=POOL[,POOL...] [--leader-elect=false] [--leader-election-namespace=NS] [--host-grace=2m] [--pool-lease-duration=40s] [--pool-lease-namespace=NS]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --pools=POOL[,POOL...] [--leader-elect=false] [--leader-election-namespace=ectobase-election] [--host-grace=2m] [--pool-lease-duration=40s] [--pool-lease-namespace=NS]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -57,13 +59,22 @@ func main() {
 		os.Exit(1)
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme:                  scheme,
-		Metrics:                 metricsserver.Options{BindAddress: c.metricsAddr},
-		HealthProbeBindAddress:  c.probeAddr,
-		LeaderElection:          c.leaderElect,
-		LeaderElectionID:        "ectobase-broker.ectobase.dev",
-		LeaderElectionNamespace: c.leaderElectionNamespace,
+	poolCfg := ctrl.GetConfigOrDie()
+	var lock resourcelock.Interface
+	if c.leaderElect {
+		if lock, err = broker.LeaderElectionLock(rest.CopyConfig(poolCfg), c.leaderElectionNamespace, broker.LeaderElectionID); err != nil {
+			log.Error(err, "creating the leader-election lock")
+			os.Exit(1)
+		}
+	}
+	mgr, err := ctrl.NewManager(poolCfg, ctrl.Options{
+		Scheme:                              scheme,
+		Metrics:                             metricsserver.Options{BindAddress: c.metricsAddr},
+		HealthProbeBindAddress:              c.probeAddr,
+		LeaderElection:                      c.leaderElect,
+		LeaderElectionID:                    broker.LeaderElectionID,
+		LeaderElectionNamespace:             c.leaderElectionNamespace,
+		LeaderElectionResourceLockInterface: lock, // no Events (cell-apiserver spec §3.4)
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
 			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{c.leaseNamespace: {}}},
 		}},

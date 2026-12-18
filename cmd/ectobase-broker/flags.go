@@ -60,7 +60,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	// On by default: the host scheduler's assumed bindings live in one
 	// process, so two running brokers could double-book a host.
 	fs.BoolVar(&c.leaderElect, "leader-elect", true, "Enable leader election in the pool cluster, so only one broker runs.")
-	fs.StringVar(&c.leaderElectionNamespace, "leader-election-namespace", "", "Namespace for the leader-election lease; required outside a cluster with --leader-elect.")
+	fs.StringVar(&c.leaderElectionNamespace, "leader-election-namespace", runtimev1alpha1.DefaultElectionNamespace, "Namespace of the leader-election Lease.")
 	fs.DurationVar(&c.hostGrace, "host-grace", hostwatch.DefaultGrace, "How long a host's Lease must stay expired before the host is Lost.")
 	fs.DurationVar(&c.lostHostQuarantine, "lost-host-quarantine", hostscheduler.DefaultLostHostQuarantine, "How long after it was declared Lost a host binds nothing, even once it is back in service; at least the storage backends' address-blocklist duration.")
 	fs.DurationVar(&c.poolLeaseDuration, "pool-lease-duration", broker.DefaultPoolLeaseDuration, "Duration of each served pool's Lease in central; it is renewed every quarter of it.")
