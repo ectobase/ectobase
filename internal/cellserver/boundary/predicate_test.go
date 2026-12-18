@@ -88,7 +88,9 @@ func TestGrantVisible(t *testing.T) {
 		"owner rebound to b":             {grant("a", owner), lookupOf(instance("web.e1", "u1", "b")), false, false},
 		"replacement with the same name": {grant("a", owner), lookupOf(instance("web.e1", "u2", "a")), false, false},
 		"owner gone":                     {grant("a", owner), lookupOf(), false, false},
-		"lookup fails":                   {grant("a", owner), func(context.Context, string, string) (*runtimeapi.MachineInstance, error) { return nil, errors.New("etcd") }, false, true},
+		"lookup fails": {grant("a", owner), func(context.Context, string, string) (*runtimeapi.MachineInstance, error) {
+			return nil, errors.New("etcd")
+		}, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := GrantVisible(ctx, tc.g, "a", tc.lookup)

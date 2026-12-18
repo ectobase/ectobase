@@ -23,7 +23,7 @@ type Revocations struct {
 	synced    bool
 	threshold map[string]uint64
 	delivered map[string]uint64
-	watches     map[string]map[stoppable]struct{}
+	watches   map[string]map[stoppable]struct{}
 }
 
 // NewRevocations returns an empty, unsynced table.
