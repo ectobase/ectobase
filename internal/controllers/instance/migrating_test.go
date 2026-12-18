@@ -332,7 +332,9 @@ var _ = Describe("instance controller and migration", func() {
 			WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName("pool-b")))
 		Expect(k8sClient.Apply(ctx, held, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
 		DeferCleanup(func() {
-			release := runtimeac.MachineInstance(failed.Name, ns.Name).WithUID(failed.UID)
+			// Only the hold goes: the poolRef is set once.
+			release := runtimeac.MachineInstance(failed.Name, ns.Name).WithUID(failed.UID).
+				WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName("pool-b")))
 			Expect(client.IgnoreNotFound(k8sClient.Apply(ctx, release, client.FieldOwner("test-broker"), client.ForceOwnership))).To(Succeed())
 		})
 
