@@ -1,0 +1,119 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package cellpki issues a cell's certificates (cell-apiserver spec §5): its
+// CA, the cell-apiserver's serving certificate, and the client certificates
+// of its broker, its admins and each of its hosts.
+package cellpki
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"net"
+	"strings"
+	"time"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+)
+
+// CA is a cell's certificate authority.
+type CA struct {
+	cert     *x509.Certificate
+	key      *ecdsa.PrivateKey
+	lifetime time.Duration
+	// PEM is the CA's certificate, the cell-apiserver's --client-ca-file.
+	PEM []byte
+}
+
+// NewCA returns a new CA named name whose certificates live for lifetime.
+func NewCA(name string, lifetime time.Duration) (*CA, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	sn, err := serial()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber: sn, Subject: pkix.Name{CommonName: name},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(lifetime),
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, BasicConstraintsValid: true, IsCA: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	return &CA{cert: cert, key: key, lifetime: lifetime, PEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}, nil
+}
+
+// Client issues a client certificate for user cn in groups orgs. It checks
+// nothing of the identity: Hypervisor, Broker and Admin issue the cell's
+// identities.
+func (ca *CA) Client(cn string, orgs ...string) (certPEM, keyPEM []byte, err error) {
+	return ca.issue(pkix.Name{CommonName: cn, Organization: orgs}, x509.ExtKeyUsageClientAuth, nil, nil)
+}
+
+// Serving issues the cell-apiserver's serving certificate for dns and ips.
+func (ca *CA) Serving(dns []string, ips []net.IP) (certPEM, keyPEM []byte, err error) {
+	return ca.issue(pkix.Name{CommonName: "ectobase-cell-apiserver"}, x509.ExtKeyUsageServerAuth, dns, ips)
+}
+
+// Hypervisor issues host's certificate, CN system:hypervisor:<host> in
+// ectobase:hypervisors; host must pass runtime.ValidateHostName.
+func (ca *CA) Hypervisor(host string) (certPEM, keyPEM []byte, err error) {
+	if errs := runtimeapi.ValidateHostName(host); len(errs) > 0 {
+		return nil, nil, fmt.Errorf("host %q: %s", host, strings.Join(errs, "; "))
+	}
+	return ca.Client(policy.HypervisorPrefix+host, policy.GroupHypervisors)
+}
+
+// Broker issues the broker's certificate: ectobase:broker in ectobase:cell-controllers.
+func (ca *CA) Broker() (certPEM, keyPEM []byte, err error) {
+	return ca.Client("ectobase:broker", policy.GroupCellControllers)
+}
+
+// Admin issues a cell admin's certificate for cn.
+func (ca *CA) Admin(cn string) (certPEM, keyPEM []byte, err error) {
+	return ca.Client(cn, policy.GroupCellAdmins)
+}
+
+func (ca *CA) issue(subject pkix.Name, usage x509.ExtKeyUsage, dns []string, ips []net.IP) ([]byte, []byte, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	sn, err := serial()
+	if err != nil {
+		return nil, nil, err
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber: sn, Subject: subject,
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(ca.lifetime),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{usage}, DNSNames: dns, IPAddresses: ips,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), nil
+}
+
+func serial() (*big.Int, error) { return rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62)) }

@@ -50,6 +50,24 @@ func TestNew(t *testing.T) {
 	if _, ok, _ := a.AuthenticateRequest(request(t, "/apis", foreign)); ok {
 		t.Fatal("a certificate of another cell's CA authenticated")
 	}
+	for _, bad := range []struct {
+		cn     string
+		groups []string
+	}{
+		{"system:hypervisor:host-1", []string{"ectobase:hypervisors", "ectobase:cell-controllers"}},
+		{"system:hypervisor:host-1", []string{"ectobase:cell-admins"}},
+		{"host-1", []string{"ectobase:hypervisors"}},
+		{"system:hypervisor:Bad.Host", []string{"ectobase:hypervisors"}},
+	} {
+		crt, _ := ca.ClientCert(bad.cn, bad.groups...)
+		if _, ok, err := a.AuthenticateRequest(request(t, "/apis", crt)); ok || err == nil {
+			t.Errorf("%s %v authenticated (ok=%v err=%v)", bad.cn, bad.groups, ok, err)
+		}
+	}
+	crt, _ = ca.ClientCert("system:hypervisor:host-1", "ectobase:hypervisors")
+	if resp, ok, err := a.AuthenticateRequest(request(t, "/apis", crt)); !ok || err != nil || resp.User.GetName() != "system:hypervisor:host-1" {
+		t.Errorf("a well-formed hypervisor certificate: %v %v", ok, err)
+	}
 	for _, p := range []string{"/livez", "/readyz", "/healthz"} {
 		resp, ok, _ := a.AuthenticateRequest(request(t, p, nil))
 		if !ok || resp.User.GetName() != user.Anonymous {

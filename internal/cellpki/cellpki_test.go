@@ -1,0 +1,94 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cellpki
+
+import (
+	"crypto/x509"
+	"encoding/pem"
+	"net"
+	"slices"
+	"testing"
+	"time"
+)
+
+func parse(t *testing.T, certPEM []byte) *x509.Certificate {
+	t.Helper()
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		t.Fatal("no PEM block")
+	}
+	c, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestHypervisor(t *testing.T) {
+	ca, err := NewCA("cell-a", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ca.Hypervisor("Bad.Host"); err == nil {
+		t.Error("a hypervisor certificate for an invalid host name was issued")
+	}
+	crt, key, err := ca.Hypervisor("host-1")
+	if err != nil || key == nil {
+		t.Fatalf("host-1: %v", err)
+	}
+	c := parse(t, crt)
+	if c.Subject.CommonName != "system:hypervisor:host-1" || !slices.Equal(c.Subject.Organization, []string{"ectobase:hypervisors"}) {
+		t.Errorf("subject %v", c.Subject)
+	}
+	if !slices.Equal(c.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}) {
+		t.Errorf("ext key usage %v", c.ExtKeyUsage)
+	}
+	if c.NotAfter.After(time.Now().Add(time.Hour)) {
+		t.Errorf("lives past the CA's lifetime: %v", c.NotAfter)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(ca.PEM)
+	if _, err := c.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		t.Errorf("does not verify against the CA: %v", err)
+	}
+}
+
+func TestIdentities(t *testing.T) {
+	ca, err := NewCA("cell-a", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := ca.Broker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := parse(t, b); c.Subject.CommonName != "ectobase:broker" || !slices.Equal(c.Subject.Organization, []string{"ectobase:cell-controllers"}) {
+		t.Errorf("broker subject %v", c.Subject)
+	}
+	a, _, err := ca.Admin("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := parse(t, a); c.Subject.CommonName != "alice" || !slices.Equal(c.Subject.Organization, []string{"ectobase:cell-admins"}) {
+		t.Errorf("admin subject %v", c.Subject)
+	}
+}
+
+func TestServing(t *testing.T) {
+	ca, err := NewCA("cell-a", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crt, _, err := ca.Serving([]string{"cell.example", "localhost"}, []net.IP{net.ParseIP("10.0.0.1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := parse(t, crt)
+	if !slices.Equal(c.DNSNames, []string{"cell.example", "localhost"}) || len(c.IPAddresses) != 1 || !c.IPAddresses[0].Equal(net.ParseIP("10.0.0.1")) {
+		t.Errorf("SANs %v %v", c.DNSNames, c.IPAddresses)
+	}
+	if !slices.Equal(c.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}) {
+		t.Errorf("ext key usage %v", c.ExtKeyUsage)
+	}
+}
