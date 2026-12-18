@@ -41,9 +41,11 @@ func constrained(phase runtimev1alpha1.GrantPhase) bool {
 }
 
 // ReasonGrantOnOtherPool: a grant of a committed instance is assigned to
-// another pool than the instance's. Grants never move between pools
-// (their poolRef is set once), so the instance stays Scheduled=False until
-// the grant is replaced.
+// another pool than the instance's, or a grant of an uncommitted one to
+// any pool. Grants never move between pools (their poolRef is set once),
+// so the instance stays Scheduled=False until the grant is replaced. Only
+// data from before instance-first placement can be in this state: a grant
+// is assigned only to its instance's committed pool (GrantAssignment).
 const ReasonGrantOnOtherPool = "GrantOnOtherPool"
 
 // Reconciler places MachineInstances on MachinePools. It runs a single
@@ -121,6 +123,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
 			fmt.Sprintf("placed on pool %s", pool))
+	}
+
+	// A grant of an uncommitted instance that already names a pool could
+	// follow no pool chosen now but its own (its poolRef is set once): only
+	// data from before instance-first placement has one, and it is
+	// reported, not placed.
+	for _, g := range grants {
+		if g.poolRef != nil {
+			return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionFalse, ReasonGrantOnOtherPool,
+				fmt.Sprintf("grant %s is assigned to pool %s before its instance was committed: grants never move between pools", g.name, g.poolRef.Name))
+		}
 	}
 
 	topologies := make([][]metav1.LabelSelector, 0, len(grants))
