@@ -304,3 +304,35 @@ func TestNetworkAttachmentReplicaKeepsThePins(t *testing.T) {
 		t.Fatalf("the pool copy of a grant without live migration, selectors or device kinds: %+v", s)
 	}
 }
+
+// TestReplicasNeverCarryTheHostLabel: the host label is cell-owned (spec
+// §4.4); a central object that carries one does not hand it to its copy.
+func TestReplicasNeverCarryTheHostLabel(t *testing.T) {
+	inst := instance("pool-a")
+	inst.Labels = map[string]string{runtimev1alpha1.LabelHost: "mallory", "keep": "me"}
+	replica, err := InstanceReplica(inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := replica.Labels[runtimev1alpha1.LabelHost]; ok || replica.Labels["keep"] != "me" {
+		t.Errorf("instance replica labels %v", replica.Labels)
+	}
+	na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Name: "n", Namespace: "ns", UID: "cn",
+		Labels: map[string]string{runtimev1alpha1.LabelHost: "mallory"}}, Spec: runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "i"}}
+	obj, _, err := NetworkAttachmentReplica(na, "pool-uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := obj.Labels[runtimev1alpha1.LabelHost]; ok {
+		t.Errorf("network attachment replica labels %v", obj.Labels)
+	}
+	va := &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Name: "v", Namespace: "ns", UID: "cv",
+		Labels: map[string]string{runtimev1alpha1.LabelHost: "mallory"}}, Spec: runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "i"}}
+	vobj, _, err := VolumeAttachmentReplica(va, "pool-uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := vobj.Labels[runtimev1alpha1.LabelHost]; ok {
+		t.Errorf("volume attachment replica labels %v", vobj.Labels)
+	}
+}

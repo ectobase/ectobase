@@ -141,6 +141,41 @@ var _ = Describe("broker", func() {
 		}).Should(Succeed())
 	})
 
+	It("keeps the cell's host label on a grant copy across a re-sync, whatever central labels (§4.4)", func() {
+		newMachine("web", servedPool)
+		Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue())
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
+
+		By("the binding controller labelling the copy with its host")
+		label := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h1"})
+		Expect(pool.Apply(ctx, label, client.FieldOwner("ectobase-host-binding"), client.ForceOwnership)).To(Succeed())
+
+		By("central changing an unrelated label, and setting a host label of its own")
+		centralNA := &runtimev1alpha1.NetworkAttachment{}
+		Expect(central.Get(ctx, key("web.e1.eth0"), centralNA)).To(Succeed())
+		patched := centralNA.DeepCopy()
+		if patched.Labels == nil {
+			patched.Labels = map[string]string{}
+		}
+		patched.Labels["broker-test/resync"] = "1"
+		patched.Labels[runtimev1alpha1.LabelHost] = "mallory"
+		Expect(central.Patch(ctx, patched, client.MergeFrom(centralNA))).To(Succeed())
+
+		hostLabel := func(g Gomega) string {
+			got := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(pool.Get(ctx, key("web.e1.eth0"), got)).To(Succeed())
+			return got.Labels[runtimev1alpha1.LabelHost]
+		}
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(pool.Get(ctx, key("web.e1.eth0"), got)).To(Succeed())
+			g.Expect(got.Labels).To(HaveKeyWithValue("broker-test/resync", "1"))
+		}).Should(Succeed(), "the broker re-applied the copy")
+		Consistently(hostLabel).WithTimeout(2*time.Second).Should(Equal("h1"), "the broker never replaces or removes the host label")
+	})
+
 	It("does not deliver while a grant is not Ready", func() {
 		provider.HoldReady(key("web.e1.eth0"))
 		newMachine("web", servedPool)

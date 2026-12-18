@@ -170,9 +170,16 @@ func convert(in, out any) error {
 	return json.Unmarshal(raw, out)
 }
 
+// replicaLabels are a central object's labels on its copy, plus the central
+// UID, without the host label: the cell owns it (cell-apiserver spec §4.4),
+// so a central label never binds a copy to a host. The broker's applies
+// never include it, so they never remove the label the host scheduler sets.
 func replicaLabels(labels map[string]string, centralUID types.UID) map[string]string {
 	out := make(map[string]string, len(labels)+1)
 	for k, v := range labels {
+		if k == runtimev1alpha1.LabelHost {
+			continue
+		}
 		out[k] = v
 	}
 	out[runtimev1alpha1.LabelCentralUID] = string(centralUID)
