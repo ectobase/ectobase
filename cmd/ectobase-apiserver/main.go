@@ -40,11 +40,15 @@ import (
 	"github.com/ectobase/ectobase/client-go/informers/externalversions"
 	"github.com/ectobase/ectobase/client-go/openapi"
 	"github.com/ectobase/ectobase/internal/admission/networkclass"
+	"github.com/ectobase/ectobase/internal/cellserver"
 )
 
 const componentName = "ectobase"
 
-var scheme = runtime.NewScheme()
+var (
+	scheme      = runtime.NewScheme()
+	cellOptions cellserver.Options
+)
 
 func init() {
 	computeinstall.Install(scheme)
@@ -93,6 +97,13 @@ func main() {
 			WithExtraAdmissionInitializers(networkClassInitializer)
 	case modePool:
 		// TRANSITIONAL (plan B removes it): an aggregated pool cluster serving the runtime group only.
+	case modeCell:
+		// A cell's execution API: the runtime group without its central-only
+		// kinds, and Leases, standalone (cell-apiserver spec §3.1).
+		if b, err = cellserver.Configure(b, scheme, &cellOptions); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	}
 
 	// Every cluster serves the runtime group; a pool cluster leaves out its
@@ -113,8 +124,10 @@ func main() {
 		// leave their informers permanently unsynced and the server never
 		// ready. Disable them explicitly.
 		WithFlags(func(fs *pflag.FlagSet) {
-			_ = fs.Set("disable-admission-plugins", "MutatingAdmissionPolicy,ValidatingAdmissionPolicy")
-			fs.String("mode", string(m), `What this apiserver serves: "central" (compute, storage, networking and runtime) or "pool" (the runtime group of a pool cluster, aggregated).`)
+			if m != modeCell { // a cell has no Kubernetes admission options
+				_ = fs.Set("disable-admission-plugins", "MutatingAdmissionPolicy,ValidatingAdmissionPolicy")
+			}
+			fs.String("mode", string(m), `What this apiserver serves: "central" (compute, storage, networking and runtime, aggregated), "pool" (a pool cluster's runtime group, aggregated; transitional) or "cell" (a cell's runtime group and Leases, standalone).`)
 		}).
 		Execute()
 	os.Exit(code)
@@ -125,19 +138,21 @@ type mode string
 const (
 	modeCentral mode = "central"
 	modePool    mode = "pool"
+	modeCell    mode = "cell"
 )
 
 // parseMode reads --mode ahead of the apiserver's own flag parsing: which
 // resources to install must be known when the builder is assembled. A
 // request for help counts as no --mode, so the builder gets to print its
-// help, and nothing after a "--" separator is a flag. --groups, which --mode
-// replaced, is rejected by name.
+// help, and nothing after a "--" separator is a flag. The modes are central,
+// pool (transitional) and cell. --groups, which --mode replaced, is rejected
+// by name.
 func parseMode(args []string) (mode, error) {
 	if i := slices.Index(args, "--"); i >= 0 {
 		args = args[:i]
 	}
 	if slices.ContainsFunc(args, func(a string) bool { return a == "--groups" || strings.HasPrefix(a, "--groups=") }) {
-		return "", errors.New(`--groups was replaced by --mode: "central" (was all) or "pool" (was runtime)`)
+		return "", errors.New(`--groups was replaced by --mode: "central" (was all), "pool" (was runtime) or "cell"`)
 	}
 	fs := pflag.NewFlagSet("mode", pflag.ContinueOnError)
 	fs.ParseErrorsAllowlist.UnknownFlags = true
@@ -150,10 +165,10 @@ func parseMode(args []string) (mode, error) {
 		return "", fmt.Errorf("parsing --mode: %w", err)
 	}
 	switch m := mode(*v); m {
-	case modeCentral, modePool:
+	case modeCentral, modePool, modeCell:
 		return m, nil
 	}
-	return "", fmt.Errorf(`invalid --mode %q: must be "central" or "pool"`, *v)
+	return "", fmt.Errorf(`invalid --mode %q: must be "central", "pool" or "cell"`, *v)
 }
 
 // kindResource is a resource of the runtime group with its kind.

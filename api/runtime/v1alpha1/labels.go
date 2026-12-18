@@ -47,6 +47,11 @@ const DefaultHostLeaseNamespace = "ectobase-system"
 // renews one Lease per pool it serves, named by PoolLeaseName.
 const DefaultPoolLeaseNamespace = "ectobase-system"
 
+// DefaultElectionNamespace is the cell's namespace of leader-election Leases:
+// a host may renew only its own Lease in DefaultHostLeaseNamespace, so no
+// host name can ever address an election Lease (cell-apiserver spec §3.3).
+const DefaultElectionNamespace = "ectobase-election"
+
 // PoolLeasePrefix starts the name of every pool Lease.
 const PoolLeasePrefix = "pool-"
 

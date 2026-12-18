@@ -1,0 +1,87 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cell_test
+
+import (
+	"net/http"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/discovery"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("a cell-apiserver", func() {
+	It("answers anonymous probes on the health paths only, and GET only", func() {
+		anon := cell.AnonymousConfig()
+		for _, p := range []string{"/livez", "/readyz", "/healthz"} {
+			Expect(testenv.HTTPStatus(anon, http.MethodGet, p)).To(Equal(http.StatusOK), p)
+			Expect(testenv.HTTPStatus(anon, http.MethodPost, p)).To(Equal(http.StatusForbidden), "POST "+p)
+		}
+		for _, p := range []string{"/apis", "/readyz/etcd", "/apis/runtime.ectobase.dev/v1alpha1/hosts", "/version"} {
+			Expect(testenv.HTTPStatus(anon, http.MethodGet, p)).To(Equal(http.StatusUnauthorized), p)
+		}
+	})
+
+	It("rejects a certificate of another cell's CA", func() {
+		foreign := testenv.NewCA("cell-b")
+		crt, key := foreign.ClientCert("cell-admin", "ectobase:cell-admins")
+		cfg := cell.AnonymousConfig()
+		cfg.CertData, cfg.KeyData = crt, key
+		Expect(testenv.HTTPStatus(cfg, http.MethodGet, "/apis")).To(Equal(http.StatusUnauthorized))
+	})
+
+	It("serves the runtime group without Fences, and Leases, and nothing of the core API", func() {
+		dc := discovery.NewDiscoveryClientForConfigOrDie(cell.AdminConfig())
+		rt, err := dc.ServerResourcesForGroupVersion(runtimev1alpha1.SchemeGroupVersion.String())
+		Expect(err).NotTo(HaveOccurred())
+		var names []string
+		for _, r := range rt.APIResources {
+			names = append(names, r.Name)
+		}
+		Expect(names).To(ContainElements("machineinstances", "networkattachments", "volumeattachments", "hosts"))
+		Expect(names).NotTo(ContainElement("fences"))
+		co, err := dc.ServerResourcesForGroupVersion(coordinationv1.SchemeGroupVersion.String())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(co.APIResources).To(ContainElement(HaveField("Name", "leases")))
+		// client-go turns a 404 on core v1 into an empty list, so the raw
+		// request is checked as well.
+		core, err := dc.ServerResourcesForGroupVersion("v1")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(core.APIResources).To(BeEmpty(), "no Namespaces or Events")
+		Expect(testenv.HTTPStatus(cell.AdminConfig(), http.MethodGet, "/api/v1")).To(Equal(http.StatusNotFound))
+		for _, g := range []string{"compute.ectobase.dev/v1alpha1", "storage.ectobase.dev/v1alpha1", "networking.ectobase.dev/v1alpha1"} {
+			_, err = dc.ServerResourcesForGroupVersion(g)
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s is central only: got %v", g, err)
+		}
+	})
+
+	It("takes a namespace as a string: no Namespace object, no NamespaceLifecycle", func(ctx SpecContext) {
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ecto-never-created", Name: "web.e1"},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
+				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"}},
+		}
+		Expect(admin.Create(ctx, inst)).To(Succeed())
+		Expect(admin.Delete(ctx, inst)).To(Succeed())
+	})
+
+	It("lets cell controllers at runtime objects and Leases, and nobody else", func(ctx SpecContext) {
+		broker, err := client.New(cell.Config("ectobase:broker", "ectobase:cell-controllers"), client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(broker.List(ctx, &runtimev1alpha1.MachineInstanceList{})).To(Succeed())
+		Expect(broker.List(ctx, &coordinationv1.LeaseList{}, client.InNamespace("ectobase-election"))).To(Succeed())
+
+		nobody, err := client.New(cell.Config("nobody", "nowhere"), client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsForbidden(nobody.List(ctx, &runtimev1alpha1.HostList{}))).To(BeTrue())
+	})
+})

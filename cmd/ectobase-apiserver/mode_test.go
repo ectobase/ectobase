@@ -13,6 +13,7 @@ func TestParseMode(t *testing.T) {
 	}{
 		{name: "no flags", want: modeCentral},
 		{name: "--mode=pool", args: []string{"--mode=pool"}, want: modePool},
+		{name: "--mode=cell", args: []string{"--mode=cell"}, want: modeCell},
 		{name: "among the apiserver's own flags", args: []string{"--etcd-servers", "x", "--mode", "pool"}, want: modePool},
 		{name: "--help", args: []string{"--help"}, want: modeCentral},
 		{name: "-h", args: []string{"-h"}, want: modeCentral},
