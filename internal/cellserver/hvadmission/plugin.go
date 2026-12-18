@@ -68,8 +68,8 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		return nil
 	}
 	var err error
-	switch op := a.GetOperation(); {
-	case op == admission.Delete || op == admission.Connect:
+	switch a.GetOperation() {
+	case admission.Delete, admission.Connect:
 		err = errors.New("hosts delete nothing")
 	default:
 		switch cur := a.GetObject().(type) {
