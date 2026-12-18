@@ -336,3 +336,25 @@ func TestReplicasNeverCarryTheHostLabel(t *testing.T) {
 		t.Errorf("volume attachment replica labels %v", vobj.Labels)
 	}
 }
+
+// TestInstanceReplicaNeverCarriesTheHostRef: spec.hostRef is the cell's
+// host scheduler's (spec §4.4). A central instance that carries one (central
+// refuses it; an older object might) does not hand it to its copy: the
+// broker's forced apply would place the copy past the host scheduler, or,
+// on a bound copy, be refused as a rebind and stop its sync. The migration
+// hint spec.targetHostRef is central's and is copied.
+func TestInstanceReplicaNeverCarriesTheHostRef(t *testing.T) {
+	inst := instance("pool-a")
+	inst.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: "mallory"}
+	inst.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "host-9"}
+	replica, err := InstanceReplica(inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replica.Spec.HostRef != nil {
+		t.Errorf("the replica carries central's hostRef %v", *replica.Spec.HostRef.Name)
+	}
+	if replica.Spec.TargetHostRef == nil || ptr.Deref(replica.Spec.TargetHostRef.Name, "") != "host-9" {
+		t.Errorf("the replica lost the migration hint: %+v", replica.Spec.TargetHostRef)
+	}
+}

@@ -58,13 +58,21 @@ func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, pools set
 }
 
 // InstanceReplica returns the pool-cluster copy of a central instance: its
-// spec verbatim and its labels plus the central UID. It has no owner, because
-// the Machine exists only in central.
+// spec verbatim but spec.hostRef, and its labels plus the central UID. It
+// has no owner, because the Machine exists only in central.
+//
+// spec.hostRef is the cell's: its host scheduler places the copy (spec §4.4).
+// Central never sets it (its admission refuses it), and the copy never
+// carries central's: the broker's apply would force a placement past the
+// host scheduler, and on a bound copy the cell refuses it (a rebind in one
+// write), which would stop the copy's sync for good. spec.targetHostRef is
+// central's, a migration's hint the instance controller sets: copied.
 func InstanceReplica(inst *runtimev1alpha1.MachineInstance) (*runtimeac.MachineInstanceApplyConfiguration, error) {
 	spec := &runtimeac.MachineInstanceSpecApplyConfiguration{}
 	if err := convert(inst.Spec, spec); err != nil {
 		return nil, fmt.Errorf("copying instance spec: %w", err)
 	}
+	spec.HostRef = nil
 	return runtimeac.MachineInstance(inst.Name, inst.Namespace).
 		WithLabels(replicaLabels(inst.Labels, inst.UID)).
 		WithSpec(spec), nil

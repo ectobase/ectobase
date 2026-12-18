@@ -63,22 +63,21 @@ var _ = Describe("MachineInstance", func() {
 		Expect(got.Generation).To(Equal(int64(2)), "a status update does not bump the generation")
 	})
 
-	It("rejects an unknown power or a hostRef that is not a DNS label", func() {
+	It("rejects an unknown power, and any hostRef: binding to a host is a cell's", func() {
 		badPower := newInstance("power.e1")
 		badPower.Spec.Power = "Suspended"
 		err := k8sClient.Create(ctx, badPower)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
 
-		badHost := newInstance("host.e1")
-		badHost.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: "host.example"}
-		err = k8sClient.Create(ctx, badHost)
-		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
+		bound := newInstance("host.e1")
+		bound.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: "host-1"}
+		err = k8sClient.Create(ctx, bound)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "expected Forbidden, got %v", err)
 	})
 
 	It("accepts a valid status and rejects an unknown state or a host that is not a DNS label", func() {
 		inst := newInstance("web.e1")
 		inst.Spec.Power = runtimev1alpha1.PowerOff
-		inst.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: "host-1"}
 		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
 
 		inst.Status.Host, inst.Status.State = "host-1", runtimev1alpha1.InstanceStateStopped

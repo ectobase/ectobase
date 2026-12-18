@@ -39,6 +39,7 @@ import (
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
 	"github.com/ectobase/ectobase/client-go/informers/externalversions"
 	"github.com/ectobase/ectobase/client-go/openapi"
+	"github.com/ectobase/ectobase/internal/admission/centralinstance"
 	"github.com/ectobase/ectobase/internal/admission/networkclass"
 	"github.com/ectobase/ectobase/internal/cellserver"
 )
@@ -94,6 +95,9 @@ func main() {
 			// A Machine interface must name an existing class (central only:
 			// pools serve no Machines).
 			WithAdmissionPlugin(networkclass.PluginName, networkclass.Register).
+			// A central instance is never bound to a host: placement on a host
+			// is a cell's (cell-apiserver spec §4.4).
+			WithAdmissionPlugin(centralinstance.PluginName, centralinstance.Register).
 			WithExtraAdmissionInitializers(networkClassInitializer)
 	case modeCell:
 		// A cell's execution API: the runtime group without its central-only
