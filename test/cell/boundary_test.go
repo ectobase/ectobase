@@ -56,6 +56,16 @@ func bindInstanceIn(ctx context.Context, admin client.Client, ns, name, host str
 	if inst.Labels == nil {
 		inst.Labels = map[string]string{}
 	}
+	// A rebind is an unbind, then a bind: the cell refuses spec.hostRef
+	// moving from one host to another in one write (the binding invariant).
+	if inst.Spec.HostRef != nil && host != "" && inst.Spec.HostRef.Name != host {
+		inst.Spec.HostRef = nil
+		delete(inst.Labels, runtimev1alpha1.LabelHost)
+		Expect(admin.Update(ctx, inst)).To(Succeed())
+		if inst.Labels == nil {
+			inst.Labels = map[string]string{}
+		}
+	}
 	if host == "" {
 		inst.Spec.HostRef = nil
 		delete(inst.Labels, runtimev1alpha1.LabelHost)

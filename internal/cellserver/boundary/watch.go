@@ -8,29 +8,51 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 )
 
-// fenceTimeout bounds how long a watch waits for the revocation watch to
-// reach an event's revision; a watch that waits longer ends (fail closed),
-// and its client resumes.
-const fenceTimeout = 10 * time.Second
+const (
+	// fenceTimeout bounds how long a watch waits for the revocation watch
+	// to reach an event's revision; a watch that waits longer ends as an
+	// ordinary disconnect (the client resumes, and a lagging replica answers
+	// its resume with a retryable 503).
+	fenceTimeout = 10 * time.Second
+	// watchBuffer and slowConsumer bound a slow client: once watchBuffer
+	// events wait for it for slowConsumer, its watch ends as an ordinary
+	// disconnect.
+	watchBuffer  = 100
+	slowConsumer = 10 * time.Second
+)
 
-// predicate decides on an event's object for the watch's host; an error
-// fails closed.
-type predicate func(context.Context, runtime.Object) (bool, error)
+// Verdict is the boundary's decision on a watch event's object for a host.
+type Verdict int
+
+const (
+	// Show: the host may see it.
+	Show Verdict = iota
+	// Skip: the object's owner (or the object itself) is gone; nothing
+	// changes for the host until the deletion, which is forwarded.
+	Skip
+	// Withhold: the host may not see it; the watch ends. By the binding
+	// invariant this follows a revocation of the host (plan B, Deviations,
+	// Phase 4), so the client's resume is refused.
+	Withhold
+)
+
+// judge decides on an event's object for the watch's host; an error fails
+// closed (Withhold).
+type judge func(context.Context, watch.EventType, runtime.Object) (Verdict, error)
 
 // boundedWatch is a hypervisor's watch (cell-apiserver spec §4.5, §10a.2):
 //   - it delivers an event or bookmark at revision x only once the
-//     revocation watch has reached x, and only while its host has no
-//     revocation after the watch's start; otherwise it ends;
-//   - it forwards an ADDED or MODIFIED event that passes the predicate, and
-//     a DELETED event whose object's final state passes it and that is a
-//     genuine deletion, not the cacher's selector exit;
-//   - it withholds anything else: a withheld event is a revocation of its
-//     host at that revision, and the watch ends. (An ADDED event that fails
-//     the predicate never reached the client's cache: it is skipped.)
+//     revocation watch has reached x (the fence), and only while its host
+//     has no revocation after the watch's start; otherwise it ends;
+//   - it forwards what judge shows, skips what it skips (an ADDED event
+//     that is not shown never reached the client's cache: skipped too), and
+//     ends instead of sending what it withholds.
 type boundedWatch struct {
 	host    string
 	start   uint64 // the revision the client's view starts from
@@ -39,18 +61,19 @@ type boundedWatch struct {
 	done    chan struct{}
 	once    sync.Once
 	reg     *Watches
-	visible predicate
-	deleted predicate
+	judge   judge
+	relist  func() // gives back the relist slot of a watch-list; nil otherwise
+	relOnce sync.Once
 }
 
-func newBoundedWatch(ctx context.Context, host string, start uint64, in watch.Interface, reg *Watches, visible, deleted predicate) watch.Interface {
-	w := &boundedWatch{host: host, start: start, in: in, out: make(chan watch.Event), done: make(chan struct{}), reg: reg,
-		visible: visible, deleted: deleted}
+func newBoundedWatch(ctx context.Context, host string, start uint64, in watch.Interface, reg *Watches, j judge, relist func()) watch.Interface {
+	w := &boundedWatch{host: host, start: start, in: in, out: make(chan watch.Event, watchBuffer), done: make(chan struct{}), reg: reg,
+		judge: j, relist: relist}
 	reg.add(host, w)
 	// A revocation between the caller's check and the registration found
 	// no watch to end: end it now.
 	if reg.RevokedSince(host, start) {
-		w.stop()
+		w.end(closeRevocation)
 	}
 	go w.run(ctx)
 	return w
@@ -58,10 +81,26 @@ func newBoundedWatch(ctx context.Context, host string, start uint64, in watch.In
 
 func (w *boundedWatch) ResultChan() <-chan watch.Event { return w.out }
 
-// Stop is the client's (or the server's) stop.
-func (w *boundedWatch) Stop() { w.stop() }
+// Stop is the client's stop: an ordinary disconnect.
+func (w *boundedWatch) Stop() { w.end(closeOrdinary) }
 
-func (w *boundedWatch) stop() { w.once.Do(func() { close(w.done); w.in.Stop() }) }
+// stop is a revocation's (Watches.Revoke, RevokeAll).
+func (w *boundedWatch) stop() { w.end(closeRevocation) }
+
+// end ends the watch once, counting why.
+func (w *boundedWatch) end(reason string) {
+	w.once.Do(func() {
+		watchEnds.WithLabelValues(reason).Inc()
+		close(w.done)
+		w.in.Stop()
+	})
+}
+
+func (w *boundedWatch) releaseRelist() {
+	if w.relist != nil {
+		w.relOnce.Do(w.relist)
+	}
+}
 
 func (w *boundedWatch) run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
@@ -75,7 +114,9 @@ func (w *boundedWatch) run(ctx context.Context) {
 	}()
 	defer close(w.out)
 	defer w.reg.remove(w.host, w)
-	defer w.stop()
+	defer w.releaseRelist()
+	reason := closeOrdinary
+	defer func() { w.end(reason) }()
 	for {
 		select {
 		case <-w.done:
@@ -91,38 +132,41 @@ func (w *boundedWatch) run(ctx context.Context) {
 			rv := rvOf(ev.Object)
 			// The fence: every revocation at or before rv is known first.
 			if err := w.reg.WaitProgress(ctx, rv, fenceTimeout); err != nil {
+				if ctx.Err() == nil {
+					reason = closeProgressTimeout
+				}
 				return
 			}
 			if w.reg.RevokedSince(w.host, w.start) {
+				reason = closeRevocation
 				return
 			}
 			if ev.Type == watch.Bookmark {
 				if !w.send(ev) {
 					return
 				}
+				if initialEventsEnd(ev.Object) {
+					w.releaseRelist()
+				}
 				continue
 			}
-			pass := w.visible
-			if ev.Type == watch.Deleted {
-				pass = w.deleted
-			}
-			switch ok, err := pass(ctx, ev.Object); {
-			case err == nil && ok:
+			switch v, err := w.judge(ctx, ev.Type, ev.Object); {
+			case err == nil && v == Show:
 				if !w.send(ev) {
 					return
 				}
-			case err == nil && ev.Type == watch.Added:
-				// Never in the client's cache: skipped.
+			case err == nil && (v == Skip || ev.Type == watch.Added):
+				// Nothing the client's cache must lose.
 			default:
-				// Withheld, or the owner could not be read (fail closed):
-				// a revocation. A resume from before it is answered 410.
-				w.reg.Revoke(w.host, rv)
+				reason = closeRevocation
 				return
 			}
 		}
 	}
 }
 
+// send hands ev to the client; a client that leaves watchBuffer events
+// unread for slowConsumer is disconnected.
 func (w *boundedWatch) send(ev watch.Event) bool {
 	if !w.reg.registered(w.host, w) {
 		return false
@@ -139,5 +183,12 @@ func (w *boundedWatch) send(ev watch.Event) bool {
 		return true
 	case <-w.done:
 		return false
+	case <-time.After(slowConsumer):
+		return false
 	}
+}
+
+func initialEventsEnd(o runtime.Object) bool {
+	m, err := meta.Accessor(o)
+	return err == nil && m.GetAnnotations()[metav1.InitialEventsAnnotationKey] == "true"
 }

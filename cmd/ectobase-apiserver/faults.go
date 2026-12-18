@@ -7,6 +7,7 @@ package main
 
 import (
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/ectobase/ectobase/internal/cellserver/boundary"
@@ -20,10 +21,24 @@ func init() {
 		SyncDelay:       envDuration("ECTOBASE_CELL_SYNC_DELAY"),
 		RevocationDelay: envDuration("ECTOBASE_CELL_REVOCATION_DELAY"),
 		FailOwnerReads:  os.Getenv("ECTOBASE_CELL_FAIL_OWNER_READS"),
+
+		StallRevocationsAfter:     envDuration("ECTOBASE_CELL_STALL_REVOCATIONS_AFTER"),
+		InterruptRevocationsAfter: envDuration("ECTOBASE_CELL_INTERRUPT_REVOCATIONS_AFTER"),
+		InterruptFor:              envDuration("ECTOBASE_CELL_INTERRUPT_FOR"),
+		Limits: boundary.Limits{
+			LagBound:   envDuration("ECTOBASE_CELL_LAG_BOUND"),
+			MaxWaiters: envInt("ECTOBASE_CELL_MAX_WAITERS"),
+			MaxRelists: envInt("ECTOBASE_CELL_MAX_RELISTS"),
+		},
 	}
 }
 
 func envDuration(key string) time.Duration {
 	d, _ := time.ParseDuration(os.Getenv(key))
 	return d
+}
+
+func envInt(key string) int {
+	n, _ := strconv.Atoi(os.Getenv(key))
+	return n
 }

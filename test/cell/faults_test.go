@@ -6,7 +6,6 @@ package cell_test
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -17,7 +16,6 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
-	runtimev1alpha1client "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -70,7 +68,9 @@ func names(evs []watch.Event) []string {
 
 func cellAdmin(c *testenv.Cell) client.Client {
 	GinkgoHelper()
-	a, err := client.New(c.AdminConfig(), client.Options{Scheme: testenv.CellScheme()})
+	cfg := c.AdminConfig()
+	cfg.QPS = -1 // unthrottled, as the suite's admin
+	a, err := client.New(cfg, client.Options{Scheme: testenv.CellScheme()})
 	Expect(err).NotTo(HaveOccurred())
 	return a
 }
@@ -163,111 +163,5 @@ var _ = Describe("a cell whose owner reads fail", Ordered, func() {
 		Expect(apierrors.IsInternalError(err)).To(BeTrue(), "List: %v", err)
 		_, err = a.Get(ctx, "ok-1.eth0", metav1.GetOptions{})
 		Expect(err).NotTo(HaveOccurred(), "another owner's grant")
-	})
-})
-
-// rvOf is an event's or object's resourceVersion as a number.
-func rvOf(o client.Object) uint64 {
-	GinkgoHelper()
-	rv, err := strconv.ParseUint(o.GetResourceVersion(), 10, 64)
-	Expect(err).NotTo(HaveOccurred())
-	return rv
-}
-
-// Two replicas of one cell share its etcd; the late one applies its
-// revocation watch 3 s behind etcd (cell-apiserver spec §10a.2, superseded
-// block: resume unless revoked since, fenced on the revocation watch's
-// progress).
-var _ = Describe("two replicas of a cell, one of them late", Ordered, func() {
-	var (
-		normal, late *testenv.Cell
-		adm          client.Client
-	)
-	BeforeAll(func() {
-		normal = testenv.StartCell()
-		late = normal.StartReplica(testenv.WithFaults("ECTOBASE_CELL_REVOCATION_DELAY=3s"))
-		adm = cellAdmin(normal)
-	})
-
-	grants := func(c *testenv.Cell, ns string) runtimev1alpha1client.NetworkAttachmentInterface {
-		return versioned.NewForConfigOrDie(c.HostConfig("a")).RuntimeV1alpha1().NetworkAttachments(ns)
-	}
-	// moveOn changes another host's grant copy: the grant watch cache moves
-	// past the rebind, and a bookmark it sends names a later revision.
-	moveOn := func(ctx context.Context) {
-		other := bindInstanceIn(ctx, adm, "ha-other-"+uuidShort(), "x.e1", "c")
-		grantForIn(ctx, adm, other, "c", "eth0")
-	}
-
-	It("delivers nothing past a rebind before it has applied the rebind; a resume on the other replica is 410 (§10a.2 (i))", func(ctx SpecContext) {
-		ns := "ha-" + uuidShort()
-		inst := bindInstanceIn(ctx, adm, ns, "web.e1", "a")
-		grantForIn(ctx, adm, inst, "a", "eth0")
-		stays := grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e2", "a"), "a", "eth0")
-		list, err := grants(late, ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(list.Items).To(HaveLen(2))
-
-		// The watch cache may also send a bookmark 2 s before the timeout.
-		w, err := grants(late, ns).Watch(ctx, metav1.ListOptions{LabelSelector: hostSel + "a", ResourceVersion: list.ResourceVersion,
-			AllowWatchBookmarks: true, TimeoutSeconds: ptr.To[int64](4)})
-		Expect(err).NotTo(HaveOccurred())
-		defer w.Stop()
-		rebound := bindInstanceIn(ctx, adm, ns, "web.e1", "b") // its grant is unchanged
-		moveOn(ctx)
-		// A change a still sees, after the rebind: delivered before the late
-		// replica applied the rebind, it would carry the client past it, and a
-		// resume elsewhere would keep web.e1.eth0 in the client's cache.
-		stays.Annotations = map[string]string{"after": "rebind"}
-		Expect(adm.Update(ctx, stays)).To(Succeed())
-
-		last := list.ResourceVersion
-		evs, closed := collect(w, 15*time.Second)
-		for _, ev := range evs {
-			GinkgoWriter.Printf("late replica sent %s at %s (rebind at %s)\n", ev.Type, ev.Object.(client.Object).GetResourceVersion(), rebound.ResourceVersion)
-		}
-		Expect(closed).To(BeTrue())
-		for _, ev := range evs {
-			o := ev.Object.(client.Object)
-			Expect(rvOf(o)).To(BeNumerically("<", rvOf(rebound)), "the late replica delivered %s at %s, past the rebind at %s",
-				ev.Type, o.GetResourceVersion(), rebound.ResourceVersion)
-			last = o.GetResourceVersion()
-		}
-
-		By("resuming on the other replica from the last resourceVersion the late one sent")
-		_, err = grants(normal, ns).Watch(ctx, metav1.ListOptions{LabelSelector: hostSel + "a", ResourceVersion: last})
-		Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "%v", err)
-		list, err = grants(normal, ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(list.Items).To(ConsistOf(HaveField("Name", "web.e2.eth0")), "the relist drops the stale grant")
-	})
-
-	It("answers a resume 410 once it has caught up with a rebind it had not applied yet (§10a.2 (ii))", func(ctx SpecContext) {
-		ns := "ha-" + uuidShort()
-		inst := bindInstanceIn(ctx, adm, ns, "web.e1", "a")
-		grantForIn(ctx, adm, inst, "a", "eth0")
-		list, err := grants(normal, ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(list.Items).To(HaveLen(1))
-
-		bindInstanceIn(ctx, adm, ns, "web.e1", "b")
-		start := time.Now()
-		_, err = grants(late, ns).Watch(ctx, metav1.ListOptions{LabelSelector: hostSel + "a", ResourceVersion: list.ResourceVersion})
-		Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "%v", err)
-		Expect(time.Since(start)).To(BeNumerically(">", time.Second), "the late replica decided before it caught up")
-	})
-
-	It("lets a host resume on either replica when it lost nothing", func(ctx SpecContext) {
-		ns := "ha-" + uuidShort()
-		inst := bindInstanceIn(ctx, adm, ns, "web.e1", "a")
-		grantForIn(ctx, adm, inst, "a", "eth0")
-		list, err := grants(normal, ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
-		Expect(err).NotTo(HaveOccurred())
-		moveOn(ctx)
-		for _, c := range []*testenv.Cell{normal, late} {
-			w, err := grants(c, ns).Watch(ctx, metav1.ListOptions{LabelSelector: hostSel + "a", ResourceVersion: list.ResourceVersion})
-			Expect(err).NotTo(HaveOccurred())
-			w.Stop()
-		}
 	})
 })

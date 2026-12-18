@@ -64,6 +64,14 @@ type Hooks struct {
 	// FailOwnerReads fails every owner read of an instance whose name
 	// starts with it.
 	FailOwnerReads string
+	// StallRevocationsAfter stops the revocation watch from consuming
+	// events this long after it started: a stalled consumer.
+	StallRevocationsAfter time.Duration
+	// InterruptRevocationsAfter interrupts the revocation watch once, this
+	// long after it started; it restarts InterruptFor later, from a new list.
+	InterruptRevocationsAfter, InterruptFor time.Duration
+	// Limits overrides the replica's bounds (zero values: the defaults).
+	Limits Limits
 }
 
 // Boundary is the resource boundary: its storage decorator, owner reads and
@@ -76,7 +84,7 @@ type Boundary struct {
 }
 
 // New returns a boundary with hooks (the zero Hooks in production).
-func New(hooks Hooks) *Boundary { return &Boundary{Watches: NewWatches(), hooks: hooks} }
+func New(hooks Hooks) *Boundary { return &Boundary{Watches: NewWatches(hooks.Limits), hooks: hooks} }
 
 // HostFrom returns the host of a hypervisor request (policy.Hypervisor).
 func HostFrom(ctx context.Context) (string, bool) {
@@ -130,13 +138,12 @@ func (b *Boundary) Owner(ctx context.Context, namespace, name string) (*runtimea
 	return obj.(*runtimeapi.MachineInstance), nil
 }
 
-// ReadyzCheck fails until the revocation watch has synced (spec §3.5):
-// before that, a rebind could go unrevoked.
+// ReadyzCheck fails until the revocation watch has synced, and whenever it
+// is unhealthy: behind etcd's linearizable revision for longer than its
+// lag bound, or cut off from etcd (spec §3.5, §10a.2). An unready replica
+// drops out of load balancing; it also refuses hypervisor watches.
 func (b *Boundary) ReadyzCheck() healthz.HealthChecker {
 	return healthz.NamedCheck("cell-revocations", func(*http.Request) error {
-		if !b.Watches.Synced() {
-			return errors.New("the boundary's revocation watch has not synced")
-		}
-		return nil
+		return b.Watches.Healthy()
 	})
 }

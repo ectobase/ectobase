@@ -5,6 +5,7 @@ package boundary
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -128,5 +129,83 @@ func TestWaitProgress(t *testing.T) {
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatal("WaitProgress ignored its timeout")
+	}
+}
+
+// Decide tells a known revocation from history below the floor (both 410)
+// and a resume.
+func TestDecide(t *testing.T) {
+	w := NewWatches()
+	w.RevokeAll(5)
+	w.Revoke("a", 10)
+	for _, tt := range []struct {
+		host string
+		rv   uint64
+		want Decision
+	}{{"a", 9, Revoked}, {"a", 10, Resume}, {"b", 4, BelowFloor}, {"b", 5, Resume}} {
+		if got := w.Decide(tt.host, tt.rv); got != tt.want {
+			t.Errorf("Decide(%s, %d) = %v, want %v", tt.host, tt.rv, got, tt.want)
+		}
+	}
+}
+
+// Resumes waiting for progress are bounded; deliveries are not counted.
+func TestWaitProgressBoundedQueue(t *testing.T) {
+	w := NewWatches(Limits{MaxWaiters: 2})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for range 2 {
+		go func() { _ = w.WaitProgressBounded(ctx, 10, time.Minute) }()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		w.mu.Lock()
+		n := w.resumes
+		w.mu.Unlock()
+		if n == 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := w.WaitProgressBounded(ctx, 10, time.Minute); err != errQueueFull {
+		t.Fatalf("a third resume: %v, want errQueueFull", err)
+	}
+	go func() { _ = w.WaitProgress(ctx, 10, time.Minute) }() // a delivery: never refused
+	cancel()                                                 // abandoned requests leave the queue
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		w.mu.Lock()
+		n := len(w.waiting)
+		w.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d waiters left after their requests were cancelled", n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestHealthy(t *testing.T) {
+	w := NewWatches()
+	if w.Healthy() == nil {
+		t.Fatal("healthy before the revocation watch synced")
+	}
+	w.SetSynced()
+	if w.Healthy() == nil {
+		t.Fatal("healthy while the revocation watch is not running")
+	}
+	w.SetRunning(true)
+	if err := w.Healthy(); err != nil {
+		t.Fatal(err)
+	}
+	w.SetHealth(errors.New("behind"))
+	if w.Healthy() == nil {
+		t.Fatal("healthy while behind")
+	}
+	w.SetHealth(nil)
+	if err := w.Healthy(); err != nil {
+		t.Fatal(err)
 	}
 }

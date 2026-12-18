@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -38,6 +39,8 @@ type Cell struct {
 	CA *CA
 	// Host is the cell-apiserver's URL.
 	Host string
+	// EtcdURL is the URL of the cell's etcd, which its replicas share.
+	EtcdURL string
 
 	dir     string
 	base    []string // the flags every replica of the cell shares
@@ -108,7 +111,7 @@ func StartCell(opts ...CellOption) *Cell {
 		gomega.Expect(os.WriteFile(filepath.Join(dir, name), data, 0o600)).To(gomega.Succeed())
 	}
 
-	c := &Cell{CA: ca, dir: dir, base: []string{
+	c := &Cell{CA: ca, dir: dir, EtcdURL: etcd.URL.String(), base: []string{
 		"--mode=cell",
 		"--etcd-servers=" + etcd.URL.String(),
 		"--bind-address=127.0.0.1",
@@ -136,7 +139,7 @@ func (c *Cell) StartReplica(opts ...CellOption) *Cell {
 	}
 	dir, err := os.MkdirTemp(c.dir, "replica-")
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	r := &Cell{CA: c.CA, dir: dir, base: c.base, args: append(slices.Clone(c.base), cfg.args...), cfg: cfg}
+	r := &Cell{CA: c.CA, dir: dir, EtcdURL: c.EtcdURL, base: c.base, args: append(slices.Clone(c.base), cfg.args...), cfg: cfg}
 	r.launch()
 	return r
 }
@@ -197,9 +200,18 @@ func (c *Cell) start() bool {
 	return ready
 }
 
+// stop terminates the cell-apiserver and kills it if it has not exited 10 s
+// later: a graceful shutdown waits up to a minute for open watch
+// connections, as a pod's does until its kill.
 func (c *Cell) stop() {
-	if c.session != nil {
-		c.session.Terminate().Wait(30 * time.Second)
+	if c.session == nil {
+		return
+	}
+	c.session.Terminate()
+	select {
+	case <-c.session.Exited:
+	case <-time.After(10 * time.Second):
+		c.session.Kill().Wait(30 * time.Second)
 	}
 }
 
@@ -312,4 +324,18 @@ func StartPool(scheme *runtime.Scheme, pool string, opts ...CellOption) (client.
 	cl, err := client.New(c.AdminConfig(), client.Options{Scheme: scheme})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	return cl, c
+}
+
+// Metrics returns the cell-apiserver's /metrics, read as a cell admin.
+func (c *Cell) Metrics() string {
+	cfg := c.AdminConfig()
+	t, err := transportFor(cfg)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	resp, err := (&http.Client{Transport: t, Timeout: 30 * time.Second}).Get(c.Host + "/metrics")
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	gomega.Expect(resp.StatusCode).To(gomega.Equal(http.StatusOK), string(b))
+	return string(b)
 }

@@ -16,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
-	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/registry/rest"
 	"k8s.io/apiserver/pkg/storage"
@@ -113,6 +112,10 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 	if err := s.requireSelector(host, opts); err != nil {
 		return nil, err
 	}
+	if !s.b.Watches.AcquireRelist() {
+		return nil, busy("too many hypervisor relists in flight")
+	}
+	defer s.b.Watches.ReleaseRelist()
 	fresh := *opts
 	if fresh.Continue == "" {
 		fresh.ResourceVersion, fresh.ResourceVersionMatch = "", ""
@@ -151,18 +154,46 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 }
 
 // resumeTimeout bounds how long a resume waits for the revocation watch to
-// reach etcd's current revision; a replica that cannot catch up answers
-// 410 (fail closed).
+// reach etcd's current revision; a replica that cannot catch up answers a
+// retryable 503.
 const resumeTimeout = 5 * time.Second
 
-// Watch: a hypervisor's watch must select exactly its own objects and the
-// boundary must be synced (spec §4.5, §10a.2). A resume from resourceVersion
-// r (not a watch-list, not "" or "0") is allowed unless the host has a
-// revocation after r; before deciding, the replica reads etcd's current
-// revision and waits until its revocation watch has reached it, so it
-// answers as any caught-up replica would. A watch-list and a watch from ""
-// or "0" start from current state: every initial event goes through the
-// predicate, against the current stored owners.
+// retryAfter is the Retry-After of the retryable refusals, in seconds.
+const retryAfter = 1
+
+// lagging is the retryable refusal of a replica whose revocation watch is
+// behind etcd or unhealthy: 503 with Retry-After, never 410, which would
+// make the client relist.
+func lagging(reason string) error {
+	watchRefusals.WithLabelValues(refusedLagging).Inc()
+	err := apierrors.NewServiceUnavailable(reason)
+	err.ErrStatus.Details = &metav1.StatusDetails{RetryAfterSeconds: retryAfter}
+	return err
+}
+
+// busy is the retryable refusal of a replica at its relist or wait bound:
+// 429 with Retry-After.
+func busy(reason string) error {
+	watchRefusals.WithLabelValues(refusedQueue).Inc()
+	return apierrors.NewTooManyRequests(reason, retryAfter)
+}
+
+// Watch: a hypervisor's watch must select exactly its own objects (403
+// otherwise) and the replica's revocation watch must be healthy (spec §4.5,
+// §10a.2). Answers:
+//   - a resume from resourceVersion r (not a watch-list, not "" or "0"):
+//     the replica reads etcd's current revision linearizably (a quorum
+//     read, never a progress notification, which reflects only the member
+//     it is connected to) and waits until its revocation watch has reached
+//     it; then a revocation of the host after r is 410 Gone, and so is an r
+//     below the replica's floor (history it does not have: a restart, a
+//     relist, compaction); otherwise the watch resumes. A replica that
+//     cannot catch up in time answers a retryable 503, too many waiting
+//     resumes a retryable 429;
+//   - a watch-list and a watch from "" or "0" start from current state:
+//     every initial event goes through the boundary, against the current
+//     stored owners. A watch-list takes a relist slot until its initial
+//     events end (429 when none is free).
 func (s *Store) Watch(ctx context.Context, opts *metainternalversion.ListOptions) (watch.Interface, error) {
 	host, ok := HostFrom(ctx)
 	if !ok {
@@ -171,12 +202,12 @@ func (s *Store) Watch(ctx context.Context, opts *metainternalversion.ListOptions
 	if err := s.requireSelector(host, opts); err != nil {
 		return nil, err
 	}
-	if !s.b.Watches.Synced() {
-		return nil, apierrors.NewServiceUnavailable("the cell's revocation watch has not synced")
+	if err := s.b.Watches.Healthy(); err != nil {
+		return nil, lagging(err.Error())
 	}
 	current, err := s.Storage.Storage.GetCurrentResourceVersion(ctx)
 	if err != nil {
-		return nil, apierrors.NewInternalError(fmt.Errorf("reading the current revision: %w", err))
+		return nil, lagging(fmt.Sprintf("reading etcd's current revision: %v", err))
 	}
 	start := current
 	initial := opts.SendInitialEvents != nil && *opts.SendInitialEvents
@@ -185,64 +216,119 @@ func (s *Store) Watch(ctx context.Context, opts *metainternalversion.ListOptions
 		if err != nil {
 			return nil, apierrors.NewBadRequest(fmt.Sprintf("resourceVersion %q: %v", rv, err))
 		}
-		if err := s.b.Watches.WaitProgress(ctx, current, resumeTimeout); err != nil {
-			return nil, apierrors.NewResourceExpired("the cell's revocation watch is behind: list afresh")
+		switch err := s.b.Watches.WaitProgressBounded(ctx, current, resumeTimeout); {
+		case errors.Is(err, errQueueFull):
+			return nil, busy(err.Error())
+		case err != nil:
+			return nil, lagging("the cell's revocation watch is behind etcd")
 		}
-		if s.b.Watches.RevokedSince(host, r) {
+		switch s.b.Watches.Decide(host, r) {
+		case Revoked:
+			watchRefusals.WithLabelValues(refusedRevoked).Inc()
 			return nil, apierrors.NewResourceExpired("the host lost authority since this resourceVersion: list afresh")
+		case BelowFloor:
+			watchRefusals.WithLabelValues(refusedFloor).Inc()
+			return nil, apierrors.NewResourceExpired("this replica's revocation history starts after this resourceVersion: list afresh")
 		}
 		start = r
 	}
+	var relist func()
+	if initial {
+		if !s.b.Watches.AcquireRelist() {
+			return nil, busy("too many hypervisor relists in flight")
+		}
+		relist = s.b.Watches.ReleaseRelist
+	}
 	in, err := s.Store.Watch(ctx, opts)
 	if err != nil {
+		if relist != nil {
+			relist()
+		}
 		return nil, err
 	}
 	return newBoundedWatch(ctx, host, start, in, s.b.Watches,
-		func(ctx context.Context, o runtime.Object) (bool, error) { return s.visible(ctx, host, o, s.b.Owner) },
-		func(ctx context.Context, o runtime.Object) (bool, error) {
-			return s.deletionVisible(ctx, host, o, s.b.Owner)
-		}), nil
+		func(ctx context.Context, t watch.EventType, o runtime.Object) (Verdict, error) {
+			return s.judge(ctx, host, t, o, s.b.Owner)
+		}, relist), nil
 }
 
-// deletionVisible decides on a DELETED event for host: it is forwarded only
-// if it is a genuine deletion (no object of that UID is stored under its
-// name: the cacher's selector exit leaves the object stored) whose final
-// state passes the predicate (spec §10a.2). A read error is returned:
-// callers fail closed.
-func (s *Store) deletionVisible(ctx context.Context, host string, obj runtime.Object, lookup OwnerLookup) (bool, error) {
+// judge decides on a watch event's object for host (spec §4.5, §10a.2):
+//   - a DELETED event by its payload alone: a grant copy carrying host's
+//     label, an instance bound to host, host's own Host. Never by a current
+//     lookup: by the binding invariant (plan B, Deviations, Phase 4) host
+//     was entitled to any payload with its label, which is set only while
+//     the owner is bound to host and removed before any unbind;
+//   - an ADDED or MODIFIED event by the predicate on the current stored
+//     owner: Skip when that owner (or, for an instance, the instance) is
+//     gone, so a client resuming from before it does not replay into the
+//     same end again; its deletion follows and is forwarded.
+func (s *Store) judge(ctx context.Context, host string, t watch.EventType, obj runtime.Object, lookup OwnerLookup) (Verdict, error) {
 	if c, ok := obj.(runtime.CacheableObject); ok {
 		obj = c.GetObject()
 	}
-	m, err := meta.Accessor(obj)
-	if err != nil {
-		return false, err
-	}
-	nctx := ctx
-	if ns := m.GetNamespace(); ns != "" {
-		nctx = genericapirequest.WithNamespace(ctx, ns)
-	}
-	stored, err := s.Store.Get(nctx, m.GetName(), &metav1.GetOptions{})
-	switch {
-	case apierrors.IsNotFound(err):
-	case err != nil:
-		return false, err
-	default:
-		sm, err := meta.Accessor(stored)
-		if err != nil {
-			return false, err
+	verdict := func(ok bool) Verdict {
+		if ok {
+			return Show
 		}
-		if sm.GetUID() == m.GetUID() {
-			return false, nil // still stored: the cacher's selector exit
+		return Withhold
+	}
+	if t == watch.Deleted {
+		switch s.kind {
+		case KindHost:
+			return verdict(obj.(*runtimeapi.Host).Name == host), nil
+		case KindMachineInstance:
+			return verdict(InstanceVisible(obj.(*runtimeapi.MachineInstance), host)), nil
+		default:
+			m, err := meta.Accessor(obj)
+			if err != nil {
+				return Withhold, err
+			}
+			return verdict(m.GetLabels()[runtimev1alpha1.LabelHost] == host), nil
 		}
 	}
 	switch s.kind {
 	case KindHost:
-		return m.GetName() == host, nil
+		return verdict(obj.(*runtimeapi.Host).Name == host), nil
 	case KindMachineInstance:
-		return InstanceVisible(obj.(*runtimeapi.MachineInstance), host), nil
+		i := obj.(*runtimeapi.MachineInstance)
+		cur, err := lookup(ctx, i.Namespace, i.Name)
+		switch {
+		case err != nil:
+			return Withhold, err
+		case cur == nil || cur.UID != i.UID:
+			return Skip, nil
+		}
+		return verdict(InstanceVisible(cur, host) && InstanceVisible(i, host)), nil
 	default:
-		return GrantDeletionVisible(ctx, m, host, lookup)
+		m, err := meta.Accessor(obj)
+		if err != nil {
+			return Withhold, err
+		}
+		lookup = once(lookup)
+		gone, err := ownerGone(ctx, m, lookup)
+		switch {
+		case err != nil:
+			return Withhold, err
+		case gone && m.GetLabels()[runtimev1alpha1.LabelHost] == host:
+			return Skip, nil
+		}
+		ok, err := GrantVisible(ctx, m, host, lookup)
+		return verdict(ok), err
 	}
+}
+
+// ownerGone reports whether grant's controller owner instance is gone: no
+// instance of its UID is stored.
+func ownerGone(ctx context.Context, grant metav1.Object, lookup OwnerLookup) (bool, error) {
+	owner := metav1.GetControllerOfNoCopy(grant)
+	if owner == nil {
+		return false, nil
+	}
+	inst, err := lookup(ctx, grant.GetNamespace(), owner.Name)
+	if err != nil {
+		return false, err
+	}
+	return inst == nil || inst.UID != owner.UID, nil
 }
 
 func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObjectInfo, createValidation rest.ValidateObjectFunc,
@@ -369,4 +455,20 @@ func rvOf(obj runtime.Object) uint64 {
 	}
 	rv, _ := storage.APIObjectVersioner{}.ParseResourceVersion(m.GetResourceVersion())
 	return rv
+}
+
+// once memoizes lookup's first answer.
+func once(lookup OwnerLookup) OwnerLookup {
+	var (
+		done bool
+		inst *runtimeapi.MachineInstance
+		err  error
+	)
+	return func(ctx context.Context, ns, name string) (*runtimeapi.MachineInstance, error) {
+		if !done {
+			inst, err = lookup(ctx, ns, name)
+			done = true
+		}
+		return inst, err
+	}
 }

@@ -35,7 +35,11 @@ var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	cell = testenv.StartCell()
 	var err error
-	admin, err = client.New(cell.AdminConfig(), client.Options{Scheme: testenv.CellScheme()})
+	// Unthrottled (client-go's default is 5 requests per second): the
+	// latency specs measure the server, not the client's rate limiter.
+	cfg := cell.AdminConfig()
+	cfg.QPS = -1
+	admin, err = client.New(cfg, client.Options{Scheme: testenv.CellScheme()})
 	Expect(err).NotTo(HaveOccurred())
 })
 

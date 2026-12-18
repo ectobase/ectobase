@@ -43,7 +43,17 @@ func drain(t *testing.T, w watch.Interface, wait time.Duration) (events []watch.
 	}
 }
 
-func allow(context.Context, runtime.Object) (bool, error) { return true, nil }
+func show(context.Context, watch.EventType, runtime.Object) (Verdict, error) { return Show, nil }
+
+// at20 judges the object at revision 20 v, everything else Show.
+func at20(v Verdict, err error) judge {
+	return func(_ context.Context, _ watch.EventType, o runtime.Object) (Verdict, error) {
+		if o.(*runtimeapi.NetworkAttachment).ResourceVersion == "20" {
+			return v, err
+		}
+		return Show, nil
+	}
+}
 
 // synced is a registry whose revocation watch has reached rv.
 func synced(rv uint64) *Watches {
@@ -53,92 +63,65 @@ func synced(rv uint64) *Watches {
 	return reg
 }
 
-func start(t *testing.T, reg *Watches, from uint64, visible, deleted predicate) (*watch.FakeWatcher, watch.Interface) {
+func start(t *testing.T, reg *Watches, from uint64, j judge) (*watch.FakeWatcher, watch.Interface) {
 	t.Helper()
 	in := watch.NewFakeWithChanSize(10, false)
-	return in, newBoundedWatch(context.Background(), "a", from, in, reg, visible, deleted)
+	return in, newBoundedWatch(context.Background(), "a", from, in, reg, j, nil)
 }
 
-func TestWatchForwardsVisibleAndSkipsInvisibleAdds(t *testing.T) {
+func TestWatchForwardsShownAndSkipsTheRest(t *testing.T) {
 	owner := instance("web.e1", "u1", "a")
-	in, w := start(t, synced(100), 1, func(_ context.Context, o runtime.Object) (bool, error) {
-		return o.(*runtimeapi.NetworkAttachment).Name == "g", nil
-	}, allow)
+	in, w := start(t, synced(100), 1, at20(Skip, nil))
 	in.Add(at("10", grant("a", owner)))
-	other := grant("a", owner)
-	other.Name = "not-mine"
-	in.Add(at("11", other))
-	in.Action(watch.Bookmark, bookmark("12"))
-	in.Stop()
-	events, closed := drain(t, w, 2*time.Second)
-	if !closed || len(events) != 2 || events[0].Type != watch.Added || events[1].Type != watch.Bookmark {
+	in.Modify(at("20", grant("a", owner))) // the owner is gone: skipped, the watch stays
+	in.Delete(at("21", grant("a", owner)))
+	in.Action(watch.Bookmark, bookmark("22"))
+	events, closed := drain(t, w, 500*time.Millisecond)
+	if closed || len(events) != 3 || events[0].Type != watch.Added || events[1].Type != watch.Deleted || events[2].Type != watch.Bookmark {
 		t.Fatalf("closed=%v events=%v", closed, events)
 	}
+	w.Stop()
 }
 
-// A genuine deletion whose final state passes the predicate is forwarded,
-// and the watch stays open (spec §10a.2): a deletion is no revocation.
-func TestWatchForwardsGenuineDeletions(t *testing.T) {
-	reg := synced(100)
-	in, w := start(t, reg, 1, allow, allow)
-	in.Add(at("10", grant("a", instance("web.e1", "u1", "a"))))
-	in.Delete(at("11", grant("a", instance("web.e1", "u1", "a"))))
+// An ADDED event that is not shown never reached the client's cache: it is
+// skipped, withheld or not.
+func TestWatchSkipsUnshownAdds(t *testing.T) {
+	in, w := start(t, synced(100), 1, at20(Withhold, nil))
+	in.Add(at("20", grant("a", instance("web.e1", "u1", "a"))))
+	in.Add(at("21", grant("a", instance("web.e2", "u2", "a"))))
 	events, closed := drain(t, w, 500*time.Millisecond)
-	if closed || len(events) != 2 || events[1].Type != watch.Deleted {
+	if closed || len(events) != 1 || rvOf(events[0].Object) != 21 {
 		t.Fatalf("closed=%v events=%v", closed, events)
-	}
-	if reg.RevokedSince("a", 1) {
-		t.Fatal("a forwarded deletion revoked the host")
 	}
 	w.Stop()
 }
 
 func TestWatchWithholdsAndTerminates(t *testing.T) {
 	owner := instance("web.e1", "u1", "a")
-	not20 := func(_ context.Context, o runtime.Object) (bool, error) {
-		return o.(*runtimeapi.NetworkAttachment).ResourceVersion != "20", nil
-	}
 	for name, tc := range map[string]struct {
-		send             func(*watch.FakeWatcher)
-		visible, deleted predicate
+		send func(*watch.FakeWatcher)
+		j    judge
 	}{
-		// The owner was rebound: the predicate reads the owner from storage
-		// and the event is withheld.
-		"modified, owner rebound": {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) }, not20, allow},
-		// The cacher's selector exit, or a deletion whose final state the
-		// host never had.
-		"deleted, not a genuine deletion of the host's": {func(in *watch.FakeWatcher) { in.Delete(at("20", grant("a", owner))) }, allow, not20},
-		"owner lookup fails": {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) },
-			func(_ context.Context, o runtime.Object) (bool, error) {
-				if o.(*runtimeapi.NetworkAttachment).ResourceVersion == "20" {
-					return false, errors.New("etcd unavailable")
-				}
-				return true, nil
-			}, allow},
-		"deletion's owner lookup fails": {func(in *watch.FakeWatcher) { in.Delete(at("20", grant("a", owner))) }, allow,
-			func(context.Context, runtime.Object) (bool, error) { return false, errors.New("etcd unavailable") }},
+		"modified, owner rebound":         {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) }, at20(Withhold, nil)},
+		"deleted, not the host's payload": {func(in *watch.FakeWatcher) { in.Delete(at("20", grant("a", owner))) }, at20(Withhold, nil)},
+		"owner lookup fails":              {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) }, at20(Show, errors.New("etcd unavailable"))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reg := synced(100)
-			in, w := start(t, reg, 1, tc.visible, tc.deleted)
+			in, w := start(t, reg, 1, tc.j)
 			in.Add(at("10", grant("a", owner)))
 			tc.send(in)
 			events, closed := drain(t, w, 2*time.Second)
-			if !closed {
-				t.Fatal("the watch stayed open")
-			}
-			for _, ev := range events {
-				if ev.Object.(*runtimeapi.NetworkAttachment).ResourceVersion == "20" {
-					t.Fatalf("withheld event delivered: %v", ev)
-				}
+			if !closed || len(events) != 1 || rvOf(events[0].Object) != 10 {
+				t.Fatalf("closed=%v events=%v", closed, events)
 			}
 			if !in.IsStopped() {
 				t.Fatal("the underlying watch was not stopped")
 			}
-			// A withheld event is a revocation at its revision: a resume from
-			// before it is refused (no replay loop), one from it is not.
-			if !reg.RevokedSince("a", 19) || reg.RevokedSince("a", 20) {
-				t.Fatal("the withheld event was not recorded as a revocation at 20")
+			// Revocations come from the instance history only: a withheld
+			// event records none.
+			if reg.RevokedSince("a", 1) {
+				t.Fatal("a withheld event was recorded as a revocation")
 			}
 		})
 	}
@@ -148,7 +131,7 @@ func TestWatchWithholdsAndTerminates(t *testing.T) {
 // leaves before the revocation watch has reached x.
 func TestWatchWaitsForProgress(t *testing.T) {
 	reg := synced(10)
-	in, w := start(t, reg, 1, allow, allow)
+	in, w := start(t, reg, 1, show)
 	in.Action(watch.Bookmark, bookmark("15"))
 	if events, closed := drain(t, w, 300*time.Millisecond); closed || len(events) != 0 {
 		t.Fatalf("delivered ahead of the revocation watch: closed=%v events=%v", closed, events)
@@ -161,45 +144,62 @@ func TestWatchWaitsForProgress(t *testing.T) {
 	w.Stop()
 }
 
-// A revocation the revocation watch applies at or before x, after the
-// watch's start, ends the watch before it delivers x: a bookmark is never
-// delivered past a revocation (the two-replica case of spec §10a.2).
+// A lagging replica that, catching up, finds a revocation before x ends the
+// watch without delivering x (spec §10a.2 (i)).
 func TestWatchNeverDeliversPastARevocation(t *testing.T) {
 	reg := synced(10)
-	in, w := start(t, reg, 10, allow, allow)
-	in.Action(watch.Bookmark, bookmark("15"))
-	time.Sleep(100 * time.Millisecond) // the bookmark waits at the fence
+	in, w := start(t, reg, 10, show)
+	in.Modify(at("15", grant("a", instance("web.e2", "u2", "a"))))
+	in.Action(watch.Bookmark, bookmark("16"))
+	time.Sleep(100 * time.Millisecond) // both wait at the fence
 	reg.Revoke("b", 12)                // another host's: no matter
 	reg.Revoke("a", 12)
-	reg.Advance(15)
+	reg.Advance(16)
 	events, closed := drain(t, w, time.Second)
 	if !closed || len(events) != 0 {
 		t.Fatalf("closed=%v events=%v", closed, events)
 	}
 }
 
+// One progress advance releases every delivery that waits for it.
+func TestOneAdvanceReleasesEveryWaitingWatch(t *testing.T) {
+	reg := synced(10)
+	var ws []watch.Interface
+	for range 50 {
+		in, w := start(t, reg, 1, show)
+		in.Action(watch.Bookmark, bookmark("15"))
+		ws = append(ws, w)
+	}
+	time.Sleep(200 * time.Millisecond)
+	reg.Advance(15)
+	for i, w := range ws {
+		if events, _ := drain(t, w, time.Second); len(events) != 1 {
+			t.Fatalf("watch %d: %v", i, events)
+		}
+		w.Stop()
+	}
+}
+
+// A watch registered after a revocation it started before ends at once,
+// even with nothing to deliver.
+func TestWatchRegisteredAfterARevocationEnds(t *testing.T) {
+	reg := synced(20)
+	reg.Revoke("a", 12)
+	in, w := start(t, reg, 10, show)
+	if _, closed := drain(t, w, time.Second); !closed || !in.IsStopped() {
+		t.Fatal("the watch stayed open")
+	}
+}
+
 // The fence is bounded: a watch whose revocation watch does not catch up
-// ends (fail closed). The test shortens nothing: it checks that the watch
-// does not deliver while it waits, and ends when the registry's progress
-// never comes, within fenceTimeout plus a margin.
+// ends (an ordinary disconnect) without delivering.
 func TestWatchFenceTimesOut(t *testing.T) {
 	if testing.Short() {
 		t.Skip("waits fenceTimeout")
 	}
-	in, w := start(t, synced(10), 1, allow, allow)
+	in, w := start(t, synced(10), 1, show)
 	in.Action(watch.Bookmark, bookmark("15"))
 	events, closed := drain(t, w, fenceTimeout+3*time.Second)
-	if !closed || len(events) != 0 {
-		t.Fatalf("closed=%v events=%v", closed, events)
-	}
-}
-
-func TestWatchOwnerReadErrorSendsNothing(t *testing.T) {
-	in, w := start(t, synced(100), 1, func(context.Context, runtime.Object) (bool, error) {
-		return false, errors.New("etcd unavailable")
-	}, allow)
-	in.Add(at("10", grant("a", instance("web.e1", "u1", "a"))))
-	events, closed := drain(t, w, 2*time.Second)
 	if !closed || len(events) != 0 {
 		t.Fatalf("closed=%v events=%v", closed, events)
 	}
@@ -208,7 +208,7 @@ func TestWatchOwnerReadErrorSendsNothing(t *testing.T) {
 func TestWatchEndsOnARevocation(t *testing.T) {
 	reg := synced(100)
 	in := watch.NewRaceFreeFake() // drops what is sent after its Stop
-	w := newBoundedWatch(context.Background(), "a", 1, in, reg, allow, allow)
+	w := newBoundedWatch(context.Background(), "a", 1, in, reg, show, nil)
 	reg.Revoke("a", 50)
 	in.Add(at("10", grant("a", instance("web.e1", "u1", "a"))))
 	events, closed := drain(t, w, 2*time.Second)
@@ -218,6 +218,33 @@ func TestWatchEndsOnARevocation(t *testing.T) {
 	if !in.IsStopped() {
 		t.Fatal("the underlying watch was not stopped")
 	}
+}
+
+// A watch-list gives back its relist slot once its initial events end, or
+// when it ends.
+func TestWatchListGivesBackItsRelistSlot(t *testing.T) {
+	reg := NewWatches(Limits{MaxRelists: 1})
+	reg.Advance(100)
+	reg.SetSynced()
+	if !reg.AcquireRelist() {
+		t.Fatal("no slot")
+	}
+	in := watch.NewFakeWithChanSize(10, false)
+	w := newBoundedWatch(context.Background(), "a", 1, in, reg, show, reg.ReleaseRelist)
+	if reg.AcquireRelist() {
+		t.Fatal("a second relist got the only slot")
+	}
+	end := bookmark("50")
+	end.Annotations = map[string]string{metav1.InitialEventsAnnotationKey: "true"}
+	in.Action(watch.Bookmark, end)
+	if events, _ := drain(t, w, 500*time.Millisecond); len(events) != 1 {
+		t.Fatalf("events %v", events)
+	}
+	if !reg.AcquireRelist() {
+		t.Fatal("the slot was not given back after the initial events")
+	}
+	reg.ReleaseRelist()
+	w.Stop()
 }
 
 // TestSendAfterStopSendsNothing: once a watch is stopped, send never
@@ -232,16 +259,5 @@ func TestSendAfterStopSendsNothing(t *testing.T) {
 		if w.send(watch.Event{Type: watch.Bookmark}) {
 			t.Fatal("a stopped watch sent an event")
 		}
-	}
-}
-
-// A watch registered after a revocation it started before ends at once,
-// even with nothing to deliver.
-func TestWatchRegisteredAfterARevocationEnds(t *testing.T) {
-	reg := synced(20)
-	reg.Revoke("a", 12)
-	in, w := start(t, reg, 10, allow, allow)
-	if _, closed := drain(t, w, time.Second); !closed || !in.IsStopped() {
-		t.Fatal("the watch stayed open")
 	}
 }

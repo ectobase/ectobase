@@ -61,13 +61,24 @@ func (b *Boundary) StartRevoker(hc genericapiserver.PostStartHookContext) error 
 			}
 		}
 		go b.serveProgressRequests(ctx, raw)
+		go b.checkHealth(ctx, raw)
 		rev := &instanceRevocations{reg: b.Watches}
+		started := time.Now()
+		interrupt := b.hooks.InterruptRevocationsAfter
 		for ctx.Err() == nil {
-			if err := b.watchInstances(ctx, raw, prefix, rev); err != nil && ctx.Err() == nil {
-				utilruntime.HandleError(fmt.Errorf("the boundary's revocation watch (restarting): %w", err))
+			wctx, cancel := context.WithCancel(ctx)
+			delay := restartDelay
+			if interrupt > 0 {
+				t := time.AfterFunc(time.Until(started.Add(interrupt)), cancel)
+				defer t.Stop()
+				interrupt, delay = 0, max(restartDelay, b.hooks.InterruptFor)
 			}
+			if err := b.watchInstances(wctx, raw, prefix, rev, started); err != nil && ctx.Err() == nil {
+				utilruntime.HandleError(fmt.Errorf("the boundary's revocation watch (restarting from a new list): %w", err))
+			}
+			cancel()
 			select {
-			case <-time.After(restartDelay):
+			case <-time.After(delay):
 			case <-ctx.Done():
 			}
 		}
@@ -75,17 +86,42 @@ func (b *Boundary) StartRevoker(hc genericapiserver.PostStartHookContext) error 
 	return nil
 }
 
+// progressRequestInterval is the shortest time between two progress
+// requests: deliveries that wait meanwhile share the next one.
+const progressRequestInterval = 2 * time.Millisecond
+
+// progressRetry is how long a progress request waits for its answer before
+// the next one: etcd drops a request while the watch stream catches up.
+const progressRetry = 10 * time.Millisecond
+
 // serveProgressRequests asks etcd for a progress notification on the
-// revocation watch's stream for every kick.
+// revocation watch's stream when a waiter kicks. One request is in flight
+// at a time: the next waits for the answer (any advance) or progressRetry,
+// and progressRequestInterval at least, so the request rate is bounded per
+// replica, whatever the number of waiting watches; one advance releases
+// them all.
 func (b *Boundary) serveProgressRequests(ctx context.Context, raw storage.Interface) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-b.Watches.Kicks():
-			if err := raw.RequestWatchProgress(ctx); err != nil && ctx.Err() == nil {
-				utilruntime.HandleError(fmt.Errorf("requesting the revocation watch's progress: %w", err))
-			}
+		}
+		answered := b.Watches.Advanced()
+		progressRequests.Inc()
+		if err := raw.RequestWatchProgress(ctx); err != nil && ctx.Err() == nil {
+			utilruntime.HandleError(fmt.Errorf("requesting the revocation watch's progress: %w", err))
+		}
+		select {
+		case <-answered:
+		case <-time.After(progressRetry):
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-time.After(progressRequestInterval):
+		case <-ctx.Done():
+			return
 		}
 	}
 }
@@ -93,7 +129,7 @@ func (b *Boundary) serveProgressRequests(ctx context.Context, raw storage.Interf
 // watchInstances lists every instance, applies the list (the floor: what
 // happened before it is unknown), and applies the watch from there until it
 // fails.
-func (b *Boundary) watchInstances(ctx context.Context, raw storage.Interface, prefix string, rev *instanceRevocations) error {
+func (b *Boundary) watchInstances(ctx context.Context, raw storage.Interface, prefix string, rev *instanceRevocations, started time.Time) error {
 	list := &runtimeapi.MachineInstanceList{}
 	if err := raw.GetList(ctx, prefix, storage.ListOptions{Recursive: true, Predicate: storage.Everything}, list); err != nil {
 		return fmt.Errorf("listing instances: %w", err)
@@ -111,10 +147,31 @@ func (b *Boundary) watchInstances(ctx context.Context, raw storage.Interface, pr
 		return fmt.Errorf("watching instances: %w", err)
 	}
 	defer w.Stop()
-	for ev := range delayed(ctx, w.ResultChan(), b.hooks.RevocationDelay) {
+	b.Watches.SetRunning(true)
+	defer b.Watches.SetRunning(false)
+	var stall <-chan time.Time
+	if d := b.hooks.StallRevocationsAfter; d > 0 {
+		stall = time.After(time.Until(started.Add(d)))
+	}
+	events := delayed(ctx, w.ResultChan(), b.hooks.RevocationDelay)
+	for {
+		var ev watch.Event
+		var ok bool
+		select {
+		case ev, ok = <-events:
+		case <-stall:
+			<-ctx.Done() // a stalled consumer: nothing is applied any more
+			return ctx.Err()
+		}
+		if !ok {
+			break
+		}
 		if err := rev.apply(ev); err != nil {
 			return err
 		}
+	}
+	if ctx.Err() != nil {
+		return errors.New("the instance watch was interrupted")
 	}
 	return errors.New("the instance watch ended")
 }
@@ -214,4 +271,44 @@ func hostOf(i *runtimeapi.MachineInstance) string {
 		return ""
 	}
 	return i.Spec.HostRef.Name
+}
+
+// checkHealth reads etcd's current revision linearizably every
+// defaultHealthCheck and waits for the revocation watch to reach it: the
+// revocation watch is unhealthy while it does not within the lag bound, or
+// while etcd has not answered for that long (Watches.Healthy).
+func (b *Boundary) checkHealth(ctx context.Context, raw storage.Interface) {
+	bound := b.Watches.limits.LagBound
+	lastAnswer := time.Now()
+	t := time.NewTicker(defaultHealthCheck)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if !b.Watches.Synced() {
+			continue
+		}
+		current, err := raw.GetCurrentResourceVersion(ctx)
+		if err != nil {
+			if time.Since(lastAnswer) > bound {
+				b.Watches.SetHealth(fmt.Errorf("etcd has not answered for %v: %w", time.Since(lastAnswer).Round(time.Second), err))
+			}
+			continue
+		}
+		lastAnswer = time.Now()
+		err = b.Watches.WaitProgress(ctx, current, bound)
+		progress := b.Watches.Progress()
+		progressLag.Set(float64(current) - float64(min(progress, current)))
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			b.Watches.SetHealth(fmt.Errorf("the cell's revocation watch is behind etcd: at revision %d, etcd at %d for over %v", progress, current, bound))
+			continue
+		}
+		b.Watches.SetHealth(nil)
+	}
 }
