@@ -9,7 +9,7 @@ package v1alpha1
 // with apply.
 //
 // FenceNetworkPlugin is the interfaces of a Fence one network plugin's
-// networkpoollet fences.
+// networkprovider fences.
 type FenceNetworkPluginApplyConfiguration struct {
 	Plugin     *string  `json:"plugin,omitempty"`
 	Interfaces []string `json:"interfaces,omitempty"`

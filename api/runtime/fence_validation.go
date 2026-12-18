@@ -17,7 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
-// volumePoolEnforcerPrefix starts a volumepoollet's enforcer name,
+// volumePoolEnforcerPrefix starts a volumeprovider's enforcer name,
 // volumepool/<pool> (v1alpha1.VolumePoolEnforcerPrefix).
 const volumePoolEnforcerPrefix = "volumepool/"
 

@@ -40,7 +40,7 @@ func volumeGrantIDs(va *runtimev1alpha1.VolumeAttachment) (attachment, volume st
 // StageRequest stages the volume the grant copy va grants inst, on the
 // host's VolumePlugin: at the volume epoch, in the instance's mode (see
 // InstanceGrantMode), with the connection va's context encodes. The
-// volumepoollet publishes read-write, so the volume is staged read-write,
+// volumeprovider publishes read-write, so the volume is staged read-write,
 // and without an at-rest key: encryption is out of scope.
 func StageRequest(inst *runtimev1alpha1.MachineInstance, va *runtimev1alpha1.VolumeAttachment) (*volumepluginv1alpha1.StageRequest, error) {
 	attachment, volume, epoch, err := volumeGrantIDs(va)

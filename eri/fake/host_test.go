@@ -66,7 +66,7 @@ func TestServeAcceptsTB(t *testing.T) {
 	}
 }
 
-// A volumepoollet's tests check that a backend ends empty.
+// A volumeprovider's tests check that a backend ends empty.
 func TestVolumeRuntimeIDs(t *testing.T) {
 	f := fake.NewVolumeRuntime()
 	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))

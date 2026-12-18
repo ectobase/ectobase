@@ -25,7 +25,7 @@ func EffectiveAccessMode(m AccessMode) AccessMode {
 	return m
 }
 
-// VolumePhase is a Volume's progress through its volumepoollet. An empty
+// VolumePhase is a Volume's progress through its volumeprovider. An empty
 // phase means Pending.
 type VolumePhase string
 

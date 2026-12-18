@@ -36,9 +36,9 @@ func TestNetworkReady(t *testing.T) {
 	}
 	noProvider := runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth2", Plugin: "ghost.test"},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderAvailable,
-			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoProvider, Message: "no networkpoollet serves plugin ghost.test"}}}}
+			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoProvider, Message: "no networkprovider serves plugin ghost.test"}}}}
 	c = NetworkReady([]runtimev1alpha1.NetworkAttachment{grant("eth1", runtimev1alpha1.ReasonBindingConflict), noProvider})
-	if c == nil || c.Reason != computev1alpha1.ReasonNoProvider || !strings.Contains(c.Message, "interface eth2: no networkpoollet serves plugin ghost.test") {
+	if c == nil || c.Reason != computev1alpha1.ReasonNoProvider || !strings.Contains(c.Message, "interface eth2: no networkprovider serves plugin ghost.test") {
 		t.Errorf("NoProvider wins over BindingConflict: %+v", c)
 	}
 }

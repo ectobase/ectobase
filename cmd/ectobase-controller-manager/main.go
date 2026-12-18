@@ -59,7 +59,7 @@ func main() {
 		LeaderElectionID:        "ectobase-controller-manager.ectobase.dev",
 		LeaderElectionNamespace: c.leaderElectionNamespace,
 		// The lifecycle controller reads the pools' Leases, and the provider
-		// watch the networkpoollets' provider Leases, both in one namespace.
+		// watch the networkproviders' provider Leases, both in one namespace.
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
 			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{c.poolLeaseNamespace: {}}},
 		}},

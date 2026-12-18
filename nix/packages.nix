@@ -7,8 +7,8 @@ let
     "ectobase-controller-manager"
     "ectobase-broker"
     "ectobase-poollet"
-    "ectobase-volumepoollet"
-    "ectobase-networkpoollet"
+    "ectobase-volumeprovider"
+    "ectobase-networkprovider"
   ];
   # Components that run as root: the poollet dials the providers' sockets,
   # which are root's (mode 0600).

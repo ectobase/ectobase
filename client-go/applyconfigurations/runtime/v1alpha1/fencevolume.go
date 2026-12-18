@@ -16,7 +16,7 @@ import (
 type FenceVolumeApplyConfiguration struct {
 	VolumeUID *types.UID `json:"volumeUID,omitempty"`
 	UpToEpoch *int64     `json:"upToEpoch,omitempty"`
-	// Pool is the VolumePool whose volumepoollet enforces it.
+	// Pool is the VolumePool whose volumeprovider enforces it.
 	Pool *string `json:"pool,omitempty"`
 }
 

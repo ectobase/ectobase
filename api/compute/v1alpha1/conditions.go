@@ -29,6 +29,6 @@ const (
 	// its attachment is committed with another node or mac.
 	ReasonBindingConflict = "BindingConflict"
 	// ReasonNoProvider: a network grant of the Machine's current epoch has
-	// no networkpoollet serving its plugin.
+	// no networkprovider serving its plugin.
 	ReasonNoProvider = "NoProvider"
 )

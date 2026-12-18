@@ -12,7 +12,7 @@ import (
 // VolumePoolStatusApplyConfiguration represents a declarative configuration of the VolumePoolStatus type for use
 // with apply.
 //
-// VolumePoolStatus is reported by the pool's volumepoollet, which writes it
+// VolumePoolStatus is reported by the pool's volumeprovider, which writes it
 // whole.
 type VolumePoolStatusApplyConfiguration struct {
 	// Classes are the VolumeClasses the pool serves.

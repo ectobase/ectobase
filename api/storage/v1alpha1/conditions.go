@@ -23,7 +23,7 @@ const (
 	// ReasonConflict: the backend holds a conflicting volume.
 	ReasonConflict = "Conflict"
 	// ReasonInvalid: the backend rejected a request as invalid or unsupported,
-	// the volumepoollet could not build one, or the class does not allow the
+	// the volumeprovider could not build one, or the class does not allow the
 	// Volume to grow.
 	ReasonInvalid = "Invalid"
 	// ReasonClassNotFound: the Volume's VolumeClass does not exist.
@@ -37,7 +37,7 @@ const (
 	// Volume is Failed; delete it and create it again with a larger size.
 	ReasonSourceTooLarge = "SourceTooLarge"
 	// ReasonSourceInvalid: the Volume's pool does not import its source's
-	// kind. The phase is kept, and the volumepoollet tries again.
+	// kind. The phase is kept, and the volumeprovider tries again.
 	ReasonSourceInvalid = "SourceInvalid"
 	// ReasonSourceRejected: the backend pulled the source and rejected it as
 	// no acceptable disk: malformed, unsafe (e.g. it references files
@@ -46,6 +46,6 @@ const (
 	ReasonSourceRejected = "SourceRejected"
 	// ReasonSourcePullFailed: the source could not be pulled. With phase
 	// Failed, the backend gave up on the import; otherwise the pull Secret
-	// does not give the credentials, and the volumepoollet tries again.
+	// does not give the credentials, and the volumeprovider tries again.
 	ReasonSourcePullFailed = "SourcePullFailed"
 )

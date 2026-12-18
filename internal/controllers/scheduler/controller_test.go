@@ -402,7 +402,7 @@ var _ = Describe("scheduler", func() {
 		Eventually(instancePool).WithArguments("two.e1").Should(Equal(poolName("a")))
 	})
 
-	It("marks a Pending grant whose plugin no networkpoollet serves NoProvider, on the grant and on the Machine, and clears it once one does", func() {
+	It("marks a Pending grant whose plugin no networkprovider serves NoProvider, on the grant and on the Machine, and clears it once one does", func() {
 		testenv.CreateNetworkClass(ctx, k8sClient, "ghost-"+ns.Name, "ghost.test")
 		provider.Hold(key("ghosted.e1.eth0"))
 		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "ghosted"}, Spec: computev1alpha1.MachineSpec{
@@ -425,10 +425,10 @@ var _ = Describe("scheduler", func() {
 			g.Expect(nr.Message).To(ContainSubstring(`plugin "ghost.test"`))
 		}).Should(Succeed())
 
-		By("a networkpoollet of the plugin renewing its Lease")
+		By("a networkprovider of the plugin renewing its Lease")
 		lease := coordinationv1ac.Lease(runtimev1alpha1.ProviderLeaseName("ghost.test"), runtimev1alpha1.DefaultProviderLeaseNamespace).
 			WithSpec(coordinationv1ac.LeaseSpec().WithHolderIdentity("ghost.test").WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
-		Expect(k8sClient.Apply(ctx, lease, client.FieldOwner("test-networkpoollet"), client.ForceOwnership)).To(Succeed())
+		Expect(k8sClient.Apply(ctx, lease, client.FieldOwner("test-networkprovider"), client.ForceOwnership)).To(Succeed())
 		Eventually(func(g Gomega) {
 			na := &runtimev1alpha1.NetworkAttachment{}
 			g.Expect(k8sClient.Get(ctx, key("ghosted.e1.eth0"), na)).To(Succeed())

@@ -218,7 +218,7 @@ instance only on a pool with a profile that realizes every interface, and
 the host scheduler binds it only to a host whose plugins realize every
 interface within their capacity (`eri.ectobase.dev/capacity`).
 
-Every networkpoollet, while it leads, renews a Lease
+Every networkprovider, while it leads, renews a Lease
 `network-plugin.<plugin>`, held by its pod (`POD_NAME`, else the
 hostname), in its `--provider-lease-namespace`
 (`Options.ProviderLeaseNamespace`, default `ectobase-system`). That

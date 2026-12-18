@@ -9,7 +9,7 @@ import (
 
 // VolumeClassSpec describes the Volumes of a class.
 type VolumeClassSpec struct {
-	// Provisioner selects the volumepoollets that serve the class: those
+	// Provisioner selects the volumeproviders that serve the class: those
 	// configured with this provisioner.
 	Provisioner string `json:"provisioner"`
 	// Parameters are passed to the backend's CreateVolume.

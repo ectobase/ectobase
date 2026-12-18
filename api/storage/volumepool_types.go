@@ -11,7 +11,7 @@ import (
 // VolumePoolSpec is empty; a pool's labels are its topology.
 type VolumePoolSpec struct{}
 
-// VolumePoolStatus is reported by the pool's volumepoollet.
+// VolumePoolStatus is reported by the pool's volumeprovider.
 type VolumePoolStatus struct {
 	// Classes are the VolumeClasses the pool serves.
 	Classes []VolumePoolClassStatus

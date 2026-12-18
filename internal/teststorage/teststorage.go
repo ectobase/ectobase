@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package teststorage runs central's storage for controller test suites: the
-// volume scheduler, and a volumepoollet serving one VolumePool on a fake
+// volume scheduler, and a volumeprovider serving one VolumePool on a fake
 // VolumeRuntime. Call Start from a Ginkgo BeforeSuite.
 package teststorage
 
@@ -25,33 +25,33 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	"github.com/ectobase/ectobase/internal/controllers/volumescheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
-	"github.com/ectobase/ectobase/pkg/volumepoollet"
+	"github.com/ectobase/ectobase/pkg/volumeprovider"
 )
 
 const (
 	// Class is the VolumeClass Start creates; its provisioner is Provisioner,
 	// and it allows live migration.
 	Class = "standard"
-	// Provisioner is the provisioner of Class, which the volumepoollet serves.
+	// Provisioner is the provisioner of Class, which the volumeprovider serves.
 	Provisioner = "fake.storage.ectobase.dev"
 )
 
 // Storage is the storage Start runs.
 type Storage struct {
-	// Pool is the VolumePool the volumepoollet serves: 1Ti, reachable from every MachinePool.
+	// Pool is the VolumePool the volumeprovider serves: 1Ti, reachable from every MachinePool.
 	Pool string
-	// Backend is the fake VolumeRuntime the volumepoollet drives.
+	// Backend is the fake VolumeRuntime the volumeprovider drives.
 	Backend *fake.VolumeRuntime
 }
 
 // Start runs, against central at cfg until the suite ends:
 //   - the volume scheduler, in its own manager
-//   - a volumepoollet serving pool, without leader election and with a 1s resync
+//   - a volumeprovider serving pool, without leader election and with a 1s resync
 //
 // It also creates the VolumeClass Class, unless it exists. scheme must hold
 // the storage and runtime types (testenv.Scheme does).
 //
-// A volumepoollet's finalizer holds every Volume and VolumeAttachment it
+// A volumeprovider's finalizer holds every Volume and VolumeAttachment it
 // served until it released them on the backend, so a suite that deletes
 // either needs it running.
 func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme *runtime.Scheme, pool string) *Storage {
@@ -69,7 +69,7 @@ func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme 
 	testenv.RunManager(mgr)
 
 	backend := fake.NewVolumeRuntime()
-	p, err := volumepoollet.New(volumepoollet.Options{
+	p, err := volumeprovider.New(volumeprovider.Options{
 		Pool:                  pool,
 		Provisioner:           Provisioner,
 		Capacity:              resource.MustParse("1Ti"),

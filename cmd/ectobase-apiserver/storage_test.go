@@ -105,13 +105,13 @@ var _ = Describe("storage", func() {
 		apply("test-volume-scheduler", storageac.VolumeStatus().
 			WithVolumePoolRef(storageac.LocalObjectReference().WithName("vpool-a")).
 			WithConditions(condition(storagev1alpha1.ConditionScheduled)))
-		apply("test-volumepoollet", storageac.VolumeStatus().
+		apply("test-volumeprovider", storageac.VolumeStatus().
 			WithPhase(storagev1alpha1.VolumePhaseAvailable).
 			WithCapacity(resource.MustParse("10Gi")).
 			WithHandle("h").
 			WithConditions(condition(storagev1alpha1.ConditionReady)))
 		apply("test-instance-controller", storageac.VolumeStatus().WithAttachmentEpoch(3))
-		apply("test-volumepoollet", storageac.VolumeStatus().
+		apply("test-volumeprovider", storageac.VolumeStatus().
 			WithPhase(storagev1alpha1.VolumePhaseAvailable).
 			WithCapacity(resource.MustParse("10Gi")).
 			WithHandle("h2").
@@ -232,7 +232,7 @@ var _ = Describe("storage", func() {
 			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionFalse).
 				WithReason(runtimev1alpha1.ReasonSuperseded).WithMessage("stale").WithObservedGeneration(1).
 				WithLastTransitionTime(metav1.Now())))
-		Expect(k8sClient.Status().Apply(ctx, ready, client.FieldOwner("test-volumepoollet"), client.ForceOwnership)).To(Succeed())
+		Expect(k8sClient.Status().Apply(ctx, ready, client.FieldOwner("test-volumeprovider"), client.ForceOwnership)).To(Succeed())
 
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed(), "the status apply moved the resourceVersion")
 		va.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}

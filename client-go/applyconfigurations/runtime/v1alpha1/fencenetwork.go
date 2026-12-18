@@ -20,7 +20,7 @@ type FenceNetworkApplyConfiguration struct {
 	Interfaces []string   `json:"interfaces,omitempty"`
 	// Plugins says, per network plugin (an enforcer of the Fence: a network
 	// provider's enforcer is its plugin name), which of Interfaces its
-	// networkpoollet fences: each interface belongs to every plugin with a
+	// networkprovider fences: each interface belongs to every plugin with a
 	// grant on it, at least one. Unset, every network enforcer fences every
 	// interface.
 	Plugins []FenceNetworkPluginApplyConfiguration `json:"plugins,omitempty"`

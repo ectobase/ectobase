@@ -10,16 +10,16 @@ const (
 	// ReasonEnforced: every enforcer enforced the Fence.
 	ReasonEnforced = "Enforced"
 
-	// VolumePoolEnforcerPrefix starts the enforcer name of a volumepoollet.
+	// VolumePoolEnforcerPrefix starts the enforcer name of a volumeprovider.
 	VolumePoolEnforcerPrefix = "volumepool/"
 )
 
-// VolumePoolEnforcer is the enforcer name of the volumepoollet of pool.
+// VolumePoolEnforcer is the enforcer name of the volumeprovider of pool.
 func VolumePoolEnforcer(pool string) string { return VolumePoolEnforcerPrefix + pool }
 
 // FenceEnforcerFieldManager is the field manager under which enforcer applies
 // its own status.enforcers entry. Each enforcer needs a manager of its own:
-// an apply removes what its manager owned and left out, and volumepoollets
+// an apply removes what its manager owned and left out, and volumeproviders
 // of different pools would otherwise share one.
 func FenceEnforcerFieldManager(enforcer string) string { return "ectobase-fence-enforcer/" + enforcer }
 

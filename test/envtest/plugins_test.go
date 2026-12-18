@@ -285,7 +285,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "plugins-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
 
-		By("central: the slice pool, its classes, a networkpoollet per plugin")
+		By("central: the slice pool, its classes, a networkprovider per plugin")
 		mp := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: slicePool, Labels: map[string]string{"slice": "true"}}}
 		Expect(central.Create(ctx, mp)).To(Succeed())
 		newClass("slice-evpn", "evpn.test", `plugin.attributes["evpn.test/fabric"].string == "default"`)
@@ -455,7 +455,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Expect(err.Error()).To(ContainSubstring(`"slice-nope"`))
 	})
 
-	It("reports NoProvider for a grant whose plugin no networkpoollet serves", func() {
+	It("reports NoProvider for a grant whose plugin no networkprovider serves", func() {
 		newClass("slice-ghost", "ghost.test")
 		m := newMachine("ghosted", "slice-ghost")
 		Eventually(func(g Gomega) {

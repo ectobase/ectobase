@@ -120,13 +120,13 @@ var _ = Describe("broker", func() {
 		Expect(metav1.IsControlledBy(va, replica)).To(BeTrue())
 		centralVA := &runtimev1alpha1.VolumeAttachment{}
 		Expect(central.Get(ctx, key("web.e1.root"), centralVA)).To(Succeed())
-		Expect(centralVA.Finalizers).To(ContainElement(storagev1alpha1.FinalizerVolumePoollet))
+		Expect(centralVA.Finalizers).To(ContainElement(storagev1alpha1.FinalizerVolumeProvider))
 		vol := &storagev1alpha1.Volume{}
 		Expect(central.Get(ctx, key("web-root"), vol)).To(Succeed())
 		Expect(centralVA.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(vol.UID)))
 		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, centralVA.Labels[storagev1alpha1.LabelVolumeUID]))
 		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumePool, "vpool-broker"))
-		Expect(va.Finalizers).To(BeEmpty(), "the volumepoollet's finalizer stays in central")
+		Expect(va.Finalizers).To(BeEmpty(), "the volumeprovider's finalizer stays in central")
 		conn := &corev1alpha1.VolumeConnection{}
 		Expect(proto.Unmarshal(va.Status.Context, conn)).To(Succeed(), "a volume context is an encoded ERI VolumeConnection")
 		Expect(conn.GetDriver()).To(Equal("fake"))

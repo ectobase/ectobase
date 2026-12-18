@@ -483,7 +483,7 @@ var _ = Describe("migration", func() {
 		Eventually(func(g Gomega) {
 			na := &runtimev1alpha1.NetworkAttachment{}
 			g.Expect(central.Get(ctx, key("live.e2.eth0"), na)).To(Succeed())
-			g.Expect(na.Status.PromotedEpoch).To(Equal(int64(2)), "the networkpoollet promoted the target's grant")
+			g.Expect(na.Status.PromotedEpoch).To(Equal(int64(2)), "the networkprovider promoted the target's grant")
 		}).Should(Succeed())
 		Expect(m.Status.Migration.LastAttemptEpoch).To(Equal(int64(2)))
 		Eventually(func(g Gomega) {

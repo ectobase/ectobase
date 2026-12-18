@@ -153,7 +153,7 @@ func Choose(candidates []Candidate) (Candidate, bool) {
 }
 
 // ready reports whether pool is Ready for its current generation. A Ready
-// its volumepoollet reported for an earlier generation is not trusted yet.
+// its volumeprovider reported for an earlier generation is not trusted yet.
 func ready(pool *storagev1alpha1.VolumePool) bool {
 	c := meta.FindStatusCondition(pool.Status.Conditions, storagev1alpha1.ConditionReady)
 	return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == pool.Generation

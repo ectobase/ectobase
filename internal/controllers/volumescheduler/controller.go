@@ -113,9 +113,9 @@ func retryStale(err error) (ctrl.Result, error) {
 
 // bind places vol on pool:
 //   - first the pool label, by an apply guarded by vol's UID; the pool's
-//     volumepoollet caches Volumes by it
+//     volumeprovider caches Volumes by it
 //   - then status.volumePoolRef and Scheduled=True in one status apply, the
-//     commit point the volumepoollet acts on
+//     commit point the volumeprovider acts on
 //
 // It writes nothing vol already shows. Whenever the status is written, the
 // label apply goes first even if vol shows the label: its UID guard stops a

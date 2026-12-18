@@ -62,7 +62,7 @@ test-nix-eri: ## Check that the Nix build compiles the working tree's eri/ (brea
 	hack/test-nix-eri.sh
 
 # The images (flake outputs image-<name>): ghcr.io/ectobase/<name>:<revision>.
-IMAGES := ectobase-apiserver ectobase-controller-manager ectobase-broker ectobase-poollet ectobase-volumepoollet ectobase-networkpoollet ectobase-etcd
+IMAGES := ectobase-apiserver ectobase-controller-manager ectobase-broker ectobase-poollet ectobase-volumeprovider ectobase-networkprovider ectobase-etcd
 
 .PHONY: images
 images: ## Build every image with Nix and load it into Docker

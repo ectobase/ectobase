@@ -37,13 +37,13 @@ func NoProvider(na *runtimev1alpha1.NetworkAttachment, served bool, namespace st
 	}
 	msg := "the grant names no network plugin"
 	if na.Spec.Plugin != "" {
-		msg = fmt.Sprintf("no networkpoollet serves plugin %q: no live Lease %s/%s", na.Spec.Plugin, namespace, runtimev1alpha1.ProviderLeaseName(na.Spec.Plugin))
+		msg = fmt.Sprintf("no networkprovider serves plugin %q: no live Lease %s/%s", na.Spec.Plugin, namespace, runtimev1alpha1.ProviderLeaseName(na.Spec.Plugin))
 	}
 	return &metav1.Condition{Type: runtimev1alpha1.ConditionProviderAvailable, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoProvider, Message: msg}
 }
 
 // ProviderReconciler marks the network grants whose plugin no
-// networkpoollet serves (see NoProvider), under ProviderFieldManager, and
+// networkprovider serves (see NoProvider), under ProviderFieldManager, and
 // clears the mark once one does or the grant moved on. A Lease's renewals
 // are timed by the local clock (liveness.Observer).
 type ProviderReconciler struct {

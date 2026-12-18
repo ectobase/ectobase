@@ -33,7 +33,7 @@ func (o *Volume) Validate(_ context.Context) field.ErrorList {
 // update). The class, the access mode and the source's image reference are
 // immutable (a source can be neither added nor removed; its pull Secret may
 // change), and the size may only grow. Whether the class allows it to grow at
-// all is the volumepoollet's to enforce: validation cannot read the class.
+// all is the volumeprovider's to enforce: validation cannot read the class.
 func (o *Volume) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
 	errs := validateVolume(o)
 	prev, ok := old.(*Volume)

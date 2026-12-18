@@ -150,7 +150,7 @@ func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID
 // VolumeAttachment's spec.epoch is the volume's epoch from that entry. Its
 // runtime.ectobase.dev/epoch label stays the Machine's, so prune finds it.
 // It also carries the Volume's UID and, once the Volume is placed, its
-// VolumePool, by which the pool's volumepoollet selects it. An entry with a
+// VolumePool, by which the pool's volumeprovider selects it. An entry with a
 // UID keeps an existing attachment, and its apply is guarded by that UID.
 //
 // networks holds, by interface name, what each interface's grant pins (see

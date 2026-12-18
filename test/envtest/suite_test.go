@@ -3,8 +3,8 @@
 
 // Package envtest_test runs the whole of core against fake ERI hosts:
 //   - central runs the instance controller, the scheduler, the lifecycle
-//     controllers (migration included), a networkpoollet of the plugin evpn on
-//     a fake NetworkRuntime, the volume scheduler and a volumepoollet on a
+//     controllers (migration included), a networkprovider of the plugin evpn on
+//     a fake NetworkRuntime, the volume scheduler and a volumeprovider on a
 //     fake VolumeRuntime whose class allows live migration
 //   - the pool cluster runs the broker, with the host scheduler, the capacity
 //     reporter, the hostwatch and the pool Lease renewer, and two poollets on
@@ -13,7 +13,7 @@
 // The pool loss spec starts a second pool cluster of its own. The
 // network-plugins spec runs its first slice on a pool cluster of its own,
 // pool-slice: three hosts with the fake plugins evpn.test and routed.test,
-// and a networkpoollet per plugin.
+// and a networkprovider per plugin.
 package envtest_test
 
 import (
@@ -125,7 +125,7 @@ var (
 	scheme              *runtime.Scheme
 	hosts               []*fakeHost
 	storage             *teststorage.Storage
-	// network is central's network provider: a networkpoollet of the plugin
+	// network is central's network provider: a networkprovider of the plugin
 	// evpn on a fake NetworkRuntime, whose routes the specs check.
 	network *testnetwork.Network
 	// stopGoldenBroker stops the golden pool's broker; startGoldenBroker
@@ -170,10 +170,10 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	}).SetupWithManager(centralMgr)).To(Succeed())
 	testenv.RunManager(centralMgr)
 
-	By("starting central's network provider: a networkpoollet of the plugin evpn on a fake NetworkRuntime")
+	By("starting central's network provider: a networkprovider of the plugin evpn on a fake NetworkRuntime")
 	network = testnetwork.Start(central, centralCfg, "evpn")
 
-	By("starting central's storage: the volume scheduler and a volumepoollet on a fake VolumeRuntime")
+	By("starting central's storage: the volume scheduler and a volumeprovider on a fake VolumeRuntime")
 	storage = teststorage.Start(ctx, central, centralCfg, scheme, "vpool-golden")
 
 	Expect(central.Create(ctx, &computev1alpha1.MachineClass{

@@ -64,7 +64,7 @@ func TestHeldReadyKeepsContext(t *testing.T) {
 
 // TestFenceEnforcesNetworkEnforcersOnly pins that the fake provider stands
 // in for every network provider of a Fence (every enforcer but a
-// volumepoollet's), each under its own field manager, and holds a Fence it
+// volumeprovider's), each under its own field manager, and holds a Fence it
 // was asked to hold.
 // TestProviderReportsLiveMigrationAndPromotesNothing: every grant can be
 // held from two hosts unless denied; a target turned Active gets no

@@ -39,7 +39,7 @@ var _ = Describe("volume scheduler", func() {
 	// poolName scopes cluster-scoped pools to this spec's namespace.
 	poolName := func(name string) string { return ns.Name + "-" + name }
 
-	// reportCapacity writes the pool's status as its volumepoollet would:
+	// reportCapacity writes the pool's status as its volumeprovider would:
 	// class standard, total and allocated bytes, and Ready or not, at the
 	// pool's generation.
 	reportCapacity := func(name, total, allocated string, ready bool) {
@@ -212,7 +212,7 @@ var _ = Describe("volume scheduler", func() {
 	})
 
 	// reportCapabilities sets the capabilities in the pool's status, as its
-	// volumepoollet reports them, keeping the rest of the status.
+	// volumeprovider reports them, keeping the rest of the status.
 	reportCapabilities := func(name string, capabilities ...string) {
 		Eventually(func(g Gomega) {
 			p := &storagev1alpha1.VolumePool{}
@@ -497,7 +497,7 @@ var _ = Describe("volume scheduler", func() {
 			waitBehind()
 			failed := storageac.Volume("big", ns.Name).WithStatus(storageac.VolumeStatus().
 				WithPhase(storagev1alpha1.VolumePhaseFailed))
-			Expect(k8sClient.Status().Apply(ctx, failed, client.FieldOwner("test-volumepoollet"), client.ForceOwnership)).To(Succeed())
+			Expect(k8sClient.Status().Apply(ctx, failed, client.FieldOwner("test-volumeprovider"), client.ForceOwnership)).To(Succeed())
 			eventuallyPlaced("waiting", "a")
 		})
 	})

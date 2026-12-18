@@ -54,7 +54,7 @@ const (
 // same finalizer holds each Complete Fence (see Reconciler.releaseFence), so
 // a Fence deleted before the grants it covers still stands in for that
 // release. Both are the lifecycle controller's, named by its group as the
-// broker's, poollet's and volumepoollet's finalizers are named by theirs.
+// broker's, poollet's and volumeprovider's finalizers are named by theirs.
 const FinalizerRelease = "compute.ectobase.dev/fence-release"
 
 // errForeignFence ends a pass that found the Fence name taken by a Fence that
@@ -649,7 +649,7 @@ func (r *Reconciler) setRecovery(ctx context.Context, m *computev1alpha1.Machine
 // releaseFenced drops the broker's finalizer from m's grants that are being
 // deleted and that a Complete Fence of m covers (recovery spec §5, step 4;
 // see Covers). The Fence stands in for the pool's confirmation that it let
-// them go, which a dead pool or host can never give; the volumepoollet then
+// them go, which a dead pool or host can never give; the volumeprovider then
 // unpublishes the fenced holders, which ERI allows. This is how the Volumes
 // a dead pool locked are released. A grant of a fenced epoch the Fence does
 // not list (created after the Fence was derived) keeps the broker's hold

@@ -3,7 +3,7 @@
 
 // Package ociref parses the OCI references that name a Volume's source, an
 // OCI disk artifact (docs/oci-disk-artifact.md). The API validates a
-// source's reference with it; the volumepoollet sends the backend the
+// source's reference with it; the volumeprovider sends the backend the
 // reference it normalizes, and looks up registry credentials by its
 // registry. It wraps github.com/distribution/reference, the reference
 // grammar Docker, containerd and the distribution registry share.

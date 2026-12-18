@@ -10,7 +10,7 @@ package v1alpha1
 //
 // VolumeClassSpec describes the Volumes of a class.
 type VolumeClassSpecApplyConfiguration struct {
-	// Provisioner selects the volumepoollets that serve the class: those
+	// Provisioner selects the volumeproviders that serve the class: those
 	// configured with this provisioner.
 	Provisioner *string `json:"provisioner,omitempty"`
 	// Parameters are passed to the backend's CreateVolume.

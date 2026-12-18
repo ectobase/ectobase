@@ -36,7 +36,7 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 //     (the epoch, or a burned target's above it), when there are network
 //     grants; burnedUpToEpoch, the last attempt's epoch when above the
 //     epoch, bounds it (the Fence validation refuses a network above it)
-//   - one volume entry per volume and pool that the volumepoollet can have
+//   - one volume entry per volume and pool that the volumeprovider can have
 //     published (a grant labelled with its Volume's UID and pool), up to the
 //     highest volume epoch of the grants of that volume in that pool: a
 //     volume whose grants name two pools is fenced in both
@@ -98,7 +98,7 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 	for i := range vols {
 		uid, pool := vols[i].Labels[storagev1alpha1.LabelVolumeUID], vols[i].Labels[storagev1alpha1.LabelVolumePool]
 		if uid == "" || pool == "" {
-			continue // never published: the volumepoollet selects and publishes by both
+			continue // never published: the volumeprovider selects and publishes by both
 		}
 		v := runtimev1alpha1.FenceVolume{VolumeUID: types.UID(uid), UpToEpoch: vols[i].Spec.Epoch, Pool: pool}
 		k := volumeInPool{v.VolumeUID, pool}

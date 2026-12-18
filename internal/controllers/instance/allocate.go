@@ -100,7 +100,7 @@ func (r *Reconciler) volumeGrants(ctx context.Context, m *computev1alpha1.Machin
 				// The attachment grants an incarnation of the Volume that is
 				// gone: the Volume was deleted, and maybe re-created under
 				// its name. A gone Volume had no attachment published (its
-				// volumepoollet keeps it until none is left), so the
+				// volumeprovider keeps it until none is left), so the
 				// attachment is released: prune deletes it, as it is not
 				// kept, and the next pass allocates one of the live Volume.
 				out.issues = append(out.issues, VolumeIssue{Volume: mv.Name, Reason: computev1alpha1.ReasonVolumeReleasing,

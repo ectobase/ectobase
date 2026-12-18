@@ -18,7 +18,7 @@ type VolumeAttachmentSpec struct {
 	Mode    GrantMode             `json:"mode"`
 }
 
-// VolumeAttachmentStatus is written by the volumepoollet of the Volume's pool:
+// VolumeAttachmentStatus is written by the volumeprovider of the Volume's pool:
 // the grant's phase, topology and connection, whether its VolumeClass allows
 // a live migration's dual hold, the epoch it promoted the grant at, and Ready.
 type VolumeAttachmentStatus struct {

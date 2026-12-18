@@ -123,7 +123,7 @@ var _ = Describe("golden path", Ordered, func() {
 	}
 
 	// expectPublished checks that the VolumeAttachment grant carries epoch
-	// and the connection the volumepoollet's Publish returned for it, and
+	// and the connection the volumeprovider's Publish returned for it, and
 	// that m's host received exactly that connection.
 	expectPublished := func(m *computev1alpha1.Machine, grant string, epoch int64) {
 		Eventually(func(g Gomega) {
@@ -157,9 +157,9 @@ var _ = Describe("golden path", Ordered, func() {
 		Eventually(pool.Get).WithArguments(ctx, key(m.Name+".e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 		Eventually(pool.Get).WithArguments(ctx, key(m.Name+".e1.root"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 		Eventually(central.Get).WithArguments(ctx, key(m.Name+".e1.root"), &runtimev1alpha1.VolumeAttachment{}).
-			Should(Satisfy(apierrors.IsNotFound), "the volumepoollet unpublished the grant and let it go")
+			Should(Satisfy(apierrors.IsNotFound), "the volumeprovider unpublished the grant and let it go")
 		Eventually(central.Get).WithArguments(ctx, key(m.Name+".e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).
-			Should(Satisfy(apierrors.IsNotFound), "the networkpoollet withdrew the grant and let it go")
+			Should(Satisfy(apierrors.IsNotFound), "the networkprovider withdrew the grant and let it go")
 		Eventually(func() bool { _, ok := routeOf(m); return ok }).Should(BeFalse(), "no route is left for the Machine")
 	}
 

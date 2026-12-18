@@ -35,7 +35,7 @@ const (
 	// ConditionReady reports, on an instance, whether its machine has reached
 	// the desired power state; on a Host, whether its ERI endpoints passed
 	// their probe and contract check; on a VolumeAttachment, whether its
-	// volumepoollet published it; and on a NetworkAttachment, whether its
+	// volumeprovider published it; and on a NetworkAttachment, whether its
 	// network provider prepared it, and committed it once it was bound.
 	ConditionReady = "Ready"
 	// ReasonReady: the machine's state matches its desired power, the host's
@@ -144,7 +144,7 @@ const (
 	// left out.
 	ReasonDuplicatePlugin = "DuplicatePlugin"
 	// ConditionProviderAvailable reports, on a Pending NetworkAttachment
-	// while it is False, that no networkpoollet serves its plugin.
+	// while it is False, that no networkprovider serves its plugin.
 	ConditionProviderAvailable = "ProviderAvailable"
 	// ReasonNoProvider: no live provider Lease names the grant's plugin.
 	ReasonNoProvider = "NoProvider"

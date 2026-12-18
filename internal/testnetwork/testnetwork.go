@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package testnetwork runs a network provider for controller test suites: a
-// networkpoollet serving one network plugin on a fake NetworkRuntime, with
+// networkprovider serving one network plugin on a fake NetworkRuntime, with
 // test hooks and knobs. Call Start from a Ginkgo BeforeSuite.
 package testnetwork
 
@@ -27,12 +27,12 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
-	"github.com/ectobase/ectobase/pkg/networkpoollet"
+	"github.com/ectobase/ectobase/pkg/networkprovider"
 )
 
 // Network is the network provider Start runs.
 type Network struct {
-	// Plugin is the network plugin the networkpoollet serves.
+	// Plugin is the network plugin the networkprovider serves.
 	Plugin string
 	// Backend is the fake NetworkRuntime it drives.
 	Backend *fake.NetworkRuntime
@@ -48,18 +48,18 @@ type Network struct {
 	fenced []*networkruntimev1alpha1.FenceRequest
 }
 
-// Start runs, against central at cfg until the suite ends, a networkpoollet
+// Start runs, against central at cfg until the suite ends, a networkprovider
 // serving plugin on a fake NetworkRuntime: no leader election, a 1s resync.
 // Its hooks allow every grant on any pool, held from two hosts unless
 // DenyLiveMigration says otherwise, and prepare the context
 // "<plugin>/<grant UID>". c reads the Machines HoldFence names.
 //
-// The networkpoollet's finalizer holds every placed NetworkAttachment until
+// The networkprovider's finalizer holds every placed NetworkAttachment until
 // it withdrew it, so a suite that deletes placed grants needs it running.
 func Start(c client.Client, cfg *rest.Config, plugin string) *Network {
 	n := &Network{Plugin: plugin, Backend: fake.NewNetworkRuntime(), c: c, hooks: &hooks{plugin: plugin}, held: map[client.ObjectKey]chan struct{}{}}
 	conn := &holdingConn{ClientConnInterface: fake.Serve(ginkgo.GinkgoT(), n.Backend.Register), n: n}
-	p, err := networkpoollet.New(networkpoollet.Options{
+	p, err := networkprovider.New(networkprovider.Options{
 		Plugin:                plugin,
 		Hooks:                 n.hooks,
 		Config:                cfg,

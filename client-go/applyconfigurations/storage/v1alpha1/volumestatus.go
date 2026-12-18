@@ -15,7 +15,7 @@ import (
 // with apply.
 //
 // VolumeStatus has three writers, on disjoint fields: the volume scheduler
-// (volumePoolRef, Scheduled), the volumepoollet (phase, capacity, handle,
+// (volumePoolRef, Scheduled), the volumeprovider (phase, capacity, handle,
 // Ready) and the instance controller (attachmentEpoch).
 type VolumeStatusApplyConfiguration struct {
 	// VolumePoolRef is the pool the volume scheduler placed the Volume on. Sticky.
@@ -23,7 +23,7 @@ type VolumeStatusApplyConfiguration struct {
 	// Phase is the Volume's progress; empty means Pending.
 	Phase *storagev1alpha1.VolumePhase `json:"phase,omitempty"`
 	// Capacity is the Volume's size. While the Volume is Provisioning, it is
-	// the size the volume is being created with (the volumepoollet's
+	// the size the volume is being created with (the volumeprovider's
 	// CreationSize); once it is Available, the size the backend reports.
 	Capacity *resource.Quantity `json:"capacity,omitempty"`
 	// Handle is the backend's id of the volume.

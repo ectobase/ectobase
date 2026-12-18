@@ -61,7 +61,7 @@ func Start(scheme *runtime.Scheme) (client.Client, *rest.Config) {
 // CreateNetworkClass creates the NetworkAttachmentClass name, served by
 // plugin, live migration allowed: the class a suite's Machines name.
 // Suites name class "evpn" served by plugin "evpn", the provider their
-// fake NetworkPlugins report and their networkpoollet serves.
+// fake NetworkPlugins report and their networkprovider serves.
 func CreateNetworkClass(ctx context.Context, c client.Client, name, plugin string) {
 	gomega.Expect(c.Create(ctx, &networkingv1alpha1.NetworkAttachmentClass{
 		ObjectMeta: metav1.ObjectMeta{Name: name},

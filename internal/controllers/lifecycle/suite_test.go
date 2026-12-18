@@ -3,7 +3,7 @@
 
 // Package lifecycle_test runs the lifecycle controllers against central with
 // the instance controller and the fake network provider, which enforces
-// network Fences. No scheduler, broker or volumepoollet runs: specs play the
+// network Fences. No scheduler, broker or volumeprovider runs: specs play the
 // broker (its reflected conditions and its finalizer, under its field
 // manager) and the scheduler where they need them.
 package lifecycle_test

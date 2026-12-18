@@ -69,7 +69,7 @@ named with the registry `docker.io` (`docker.io/library/ubuntu:24.04`). That
 is not the host of Docker Hub's registry API, which is
 `registry-1.docker.io`. oras-go v2.7.1 maps it (`registry.Reference.Host`);
 a backend that pulls with another client must map `docker.io` to
-`registry-1.docker.io` itself. The volumepoollet looks up the credentials
+`registry-1.docker.io` itself. The volumeprovider looks up the credentials
 for `docker.io`, and takes a pull Secret's `index.docker.io` and
 `registry-1.docker.io` keys (with or without a scheme and path) as
 `docker.io`.
@@ -79,7 +79,7 @@ the first call answers `VOLUME_STATE_PROVISIONING`, and later calls with the
 same volume, size and source (`reference` and `digest`; credentials may
 differ) answer the current state.
 
-On the Volume, the volumepoollet shows the import as `Provisioning` with
+On the Volume, the volumeprovider shows the import as `Provisioning` with
 `Ready=False/Importing`, then `Available`, or `Failed` with
 `Ready=False/SourceTooLarge` or `Ready=False/SourcePullFailed`.
 

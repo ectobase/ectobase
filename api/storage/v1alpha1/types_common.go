@@ -17,14 +17,14 @@ const (
 	AccessModeSingleWriter AccessMode = "SingleWriter"
 )
 
-// VolumePhase is a Volume's progress through its volumepoollet. An empty
+// VolumePhase is a Volume's progress through its volumeprovider. An empty
 // phase means Pending.
 type VolumePhase string
 
 const (
 	// VolumePhasePending: the Volume is not provisioned yet.
 	VolumePhasePending VolumePhase = "Pending"
-	// VolumePhaseProvisioning: the volumepoollet is creating the volume.
+	// VolumePhaseProvisioning: the volumeprovider is creating the volume.
 	VolumePhaseProvisioning VolumePhase = "Provisioning"
 	// VolumePhaseAvailable: the volume exists and can be attached.
 	VolumePhaseAvailable VolumePhase = "Available"

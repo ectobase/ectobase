@@ -18,7 +18,7 @@ import (
 const gi = int64(1) << 30
 
 // pool is a VolumePool that offers class standard, with available and
-// allocated bytes as its volumepoollet reports them.
+// allocated bytes as its volumeprovider reports them.
 func pool(name string, lbls map[string]string, ready bool, available, allocated int64) storagev1alpha1.VolumePool {
 	status := metav1.ConditionTrue
 	if !ready {

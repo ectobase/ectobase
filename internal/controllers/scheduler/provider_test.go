@@ -25,7 +25,7 @@ import (
 func TestNoProvider(t *testing.T) {
 	pending := &runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Plugin: "ghost.test"}}
 	c := NoProvider(pending, false, "leases")
-	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != runtimev1alpha1.ReasonNoProvider || c.Message != `no networkpoollet serves plugin "ghost.test": no live Lease leases/network-plugin.ghost.test` {
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != runtimev1alpha1.ReasonNoProvider || c.Message != `no networkprovider serves plugin "ghost.test": no live Lease leases/network-plugin.ghost.test` {
 		t.Fatalf("NoProvider(pending, not served) = %+v", c)
 	}
 	if NoProvider(pending, true, "leases") != nil {
@@ -66,7 +66,7 @@ func providerLease(renew time.Time) *coordinationv1.Lease {
 	return &coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultProviderLeaseNamespace, Name: runtimev1alpha1.ProviderLeaseName("evpn.test"), UID: "lease"},
 		Spec: coordinationv1.LeaseSpec{
-			HolderIdentity:       ptr.To("networkpoollet-0"),
+			HolderIdentity:       ptr.To("networkprovider-0"),
 			LeaseDurationSeconds: ptr.To[int32](40),
 			RenewTime:            ptr.To(metav1.NewMicroTime(renew)),
 		},

@@ -503,7 +503,7 @@ var _ = Describe("instance controller", func() {
 	})
 
 	It("releases an attachment of a Volume re-created under its name, and attaches the new one", func() {
-		// An unplaced Volume (NoFit) never gets the volumepoollet's
+		// An unplaced Volume (NoFit) never gets the volumeprovider's
 		// finalizer, so deleting it removes it while its attachment exists.
 		old := newVolume("redo")
 		newMachineWithVolume("redo", old.Name)

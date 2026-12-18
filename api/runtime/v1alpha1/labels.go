@@ -11,7 +11,7 @@ const (
 	// LabelEpoch carries the realization epoch.
 	LabelEpoch = "runtime.ectobase.dev/epoch"
 	// LabelProvider carries the network plugin of a network grant (its
-	// spec.plugin); a networkpoollet selects its grants by it.
+	// spec.plugin); a networkprovider selects its grants by it.
 	LabelProvider = "runtime.ectobase.dev/provider"
 	// LabelPool carries the pool an instance or grant is placed on; brokers select by it.
 	LabelPool = "runtime.ectobase.dev/pool"
@@ -33,10 +33,10 @@ const FinalizerBroker = "runtime.ectobase.dev/broker"
 // the machine or hot-unplugged the disk.
 const FinalizerPoollet = "runtime.ectobase.dev/poollet"
 
-// FinalizerNetworkPoollet holds a central NetworkAttachment its network
-// provider (pkg/networkpoollet) prepared, until it withdrew the grant from
+// FinalizerNetworkProvider holds a central NetworkAttachment its network
+// provider (pkg/networkprovider) prepared, until it withdrew the grant from
 // its backend and released what it prepared.
-const FinalizerNetworkPoollet = "runtime.ectobase.dev/networkpoollet"
+const FinalizerNetworkProvider = "runtime.ectobase.dev/networkprovider"
 
 // DefaultHostLeaseNamespace is the pool-cluster namespace in which poollets
 // renew their hosts' Leases, one per Host and named after it, unless
@@ -75,10 +75,10 @@ const HostCapabilityLiveMigration = "live-migration"
 const AnnotationRejectedHosts = "runtime.ectobase.dev/rejected-hosts"
 
 // DefaultProviderLeaseNamespace is the central namespace in which every
-// networkpoollet renews its provider Lease (ProviderLeaseName).
+// networkprovider renews its provider Lease (ProviderLeaseName).
 const DefaultProviderLeaseNamespace = "ectobase-system"
 
-// ProviderLeaseName is the Lease a networkpoollet serving plugin renews
+// ProviderLeaseName is the Lease a networkprovider serving plugin renews
 // while it leads: "network-plugin.<plugin>". A Pending grant of a plugin
 // without a live one is NoProvider.
 func ProviderLeaseName(plugin string) string { return "network-plugin." + plugin }

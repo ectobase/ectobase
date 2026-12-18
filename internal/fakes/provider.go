@@ -31,10 +31,10 @@ const ProviderFieldManager = "fake-provider"
 // told otherwise (DenyLiveMigration). It handles NetworkAttachments of
 // every class.
 //
-// It keeps only what pkg/networkpoollet does not do, its test knobs: it
+// It keeps only what pkg/networkprovider does not do, its test knobs: it
 // commits, promotes and withdraws nothing, and enforces no Fence. Suites
-// that need those run the networkpoollet (internal/testnetwork).
-// VolumeAttachments are not its business either: a volumepoollet drives them
+// that need those run the networkprovider (internal/testnetwork).
+// VolumeAttachments are not its business either: a volumeprovider drives them
 // (internal/teststorage runs one for controller suites).
 type Provider struct {
 	client.Client

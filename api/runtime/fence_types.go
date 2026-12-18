@@ -64,14 +64,14 @@ type FenceNetwork struct {
 	Interfaces []string
 	// Plugins says, per network plugin (an enforcer of the Fence: a network
 	// provider's enforcer is its plugin name), which of Interfaces its
-	// networkpoollet fences: each interface belongs to every plugin with a
+	// networkprovider fences: each interface belongs to every plugin with a
 	// grant on it, at least one. Unset, every network enforcer fences every
 	// interface.
 	Plugins []FenceNetworkPlugin
 }
 
 // FenceNetworkPlugin is the interfaces of a Fence one network plugin's
-// networkpoollet fences.
+// networkprovider fences.
 type FenceNetworkPlugin struct {
 	Plugin     string
 	Interfaces []string
@@ -81,7 +81,7 @@ type FenceNetworkPlugin struct {
 type FenceVolume struct {
 	VolumeUID types.UID
 	UpToEpoch int64
-	// Pool is the VolumePool whose volumepoollet enforces it.
+	// Pool is the VolumePool whose volumeprovider enforces it.
 	Pool string
 }
 

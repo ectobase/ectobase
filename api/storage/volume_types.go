@@ -27,7 +27,7 @@ type VolumeSpec struct {
 }
 
 // VolumeStatus has three writers, on disjoint fields: the volume scheduler
-// (volumePoolRef, Scheduled), the volumepoollet (phase, capacity, handle,
+// (volumePoolRef, Scheduled), the volumeprovider (phase, capacity, handle,
 // Ready) and the instance controller (attachmentEpoch).
 type VolumeStatus struct {
 	// VolumePoolRef is the pool the volume scheduler placed the Volume on. Sticky.
@@ -35,7 +35,7 @@ type VolumeStatus struct {
 	// Phase is the Volume's progress; empty means Pending.
 	Phase VolumePhase
 	// Capacity is the Volume's size. While the Volume is Provisioning, it is
-	// the size the volume is being created with (the volumepoollet's
+	// the size the volume is being created with (the volumeprovider's
 	// CreationSize); once it is Available, the size the backend reports.
 	Capacity *resource.Quantity
 	// Handle is the backend's id of the volume.

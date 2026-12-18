@@ -139,7 +139,7 @@ func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 // current epoch's network grants nets, or nil, which leaves it out. The
 // reasons, the first that holds wins (ClassNotFound, see ClassNotFound,
 // comes before both, on the path where the pass created no grant):
-//   - False/NoProvider while a grant's plugin has no networkpoollet
+//   - False/NoProvider while a grant's plugin has no networkprovider
 //     (ProviderAvailable=False/NoProvider on the grant)
 //   - False/BindingConflict while a grant's provider reports that the
 //     backend refused its binding

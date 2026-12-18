@@ -599,7 +599,7 @@ func (r *Reconciler) fenceBeforeEnd(ctx context.Context, m *computev1alpha1.Mach
 // epoch being deleted, standing in for the pool that can no longer release
 // them (as a Complete Fence stands in for a recovered epoch's): a rollback
 // whose target's host or pool is Lost, and whose source reported no success
-// for the endpoint it was handed, or was never handed one. The volumepoollet
+// for the endpoint it was handed, or was never handed one. The volumeprovider
 // then unpublishes the target's MIGRATION_TARGET holder, which the backend
 // tombstones. This is safe without a Fence of the target epoch, which would
 // cut the Active source too (a Fence covers every epoch up to its own): the

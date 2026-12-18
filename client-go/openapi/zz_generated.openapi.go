@@ -1891,7 +1891,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceNetwork(ref common.ReferenceCallb
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Plugins says, per network plugin (an enforcer of the Fence: a network provider's enforcer is its plugin name), which of Interfaces its networkpoollet fences: each interface belongs to every plugin with a grant on it, at least one. Unset, every network enforcer fences every interface.",
+							Description: "Plugins says, per network plugin (an enforcer of the Fence: a network provider's enforcer is its plugin name), which of Interfaces its networkprovider fences: each interface belongs to every plugin with a grant on it, at least one. Unset, every network enforcer fences every interface.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1915,7 +1915,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceNetworkPlugin(ref common.Referenc
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "FenceNetworkPlugin is the interfaces of a Fence one network plugin's networkpoollet fences.",
+				Description: "FenceNetworkPlugin is the interfaces of a Fence one network plugin's networkprovider fences.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"plugin": {
@@ -2136,7 +2136,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceVolume(ref common.ReferenceCallba
 					},
 					"pool": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Pool is the VolumePool whose volumepoollet enforces it.",
+							Description: "Pool is the VolumePool whose volumeprovider enforces it.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -3264,7 +3264,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions holds Ready: whether the provider prepared the grant, and committed it once it was bound. Central adds ProviderAvailable=False (NoProvider) while the grant is Pending and no networkpoollet serves its plugin.",
+							Description: "Conditions holds Ready: whether the provider prepared the grant, and committed it once it was bound. Central adds ProviderAvailable=False (NoProvider) while the grant is Pending and no networkprovider serves its plugin.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3637,7 +3637,7 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref common.Refe
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "VolumeAttachmentStatus is written by the volumepoollet of the Volume's pool: the grant's phase, topology and connection, whether its VolumeClass allows a live migration's dual hold, the epoch it promoted the grant at, and Ready.",
+				Description: "VolumeAttachmentStatus is written by the volumeprovider of the Volume's pool: the grant's phase, topology and connection, whether its VolumeClass allows a live migration's dual hold, the epoch it promoted the grant at, and Ready.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"phase": {
@@ -3911,7 +3911,7 @@ func schema_ectobase_api_storage_v1alpha1_VolumeClassSpec(ref common.ReferenceCa
 				Properties: map[string]spec.Schema{
 					"provisioner": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Provisioner selects the volumepoollets that serve the class: those configured with this provisioner.",
+							Description: "Provisioner selects the volumeproviders that serve the class: those configured with this provisioner.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -4166,7 +4166,7 @@ func schema_ectobase_api_storage_v1alpha1_VolumePoolStatus(ref common.ReferenceC
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "VolumePoolStatus is reported by the pool's volumepoollet, which writes it whole.",
+				Description: "VolumePoolStatus is reported by the pool's volumeprovider, which writes it whole.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"classes": {
@@ -4323,7 +4323,7 @@ func schema_ectobase_api_storage_v1alpha1_VolumeStatus(ref common.ReferenceCallb
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "VolumeStatus has three writers, on disjoint fields: the volume scheduler (volumePoolRef, Scheduled), the volumepoollet (phase, capacity, handle, Ready) and the instance controller (attachmentEpoch).",
+				Description: "VolumeStatus has three writers, on disjoint fields: the volume scheduler (volumePoolRef, Scheduled), the volumeprovider (phase, capacity, handle, Ready) and the instance controller (attachmentEpoch).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"volumePoolRef": {
@@ -4341,7 +4341,7 @@ func schema_ectobase_api_storage_v1alpha1_VolumeStatus(ref common.ReferenceCallb
 					},
 					"capacity": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Capacity is the Volume's size. While the Volume is Provisioning, it is the size the volume is being created with (the volumepoollet's CreationSize); once it is Available, the size the backend reports.",
+							Description: "Capacity is the Volume's size. While the Volume is Provisioning, it is the size the volume is being created with (the volumeprovider's CreationSize); once it is Available, the size the backend reports.",
 							Ref:         ref(resource.Quantity{}.OpenAPIModelName()),
 						},
 					},
