@@ -277,6 +277,24 @@ var _ = Describe("the resource boundary (prototype)", func() {
 		Expect(code(apply(theirs.Name))).To(Equal(code(apply("absent.e1"))), "an apply to an existing and to an absent instance")
 	})
 
+	// Found at the checkpoint: the scope check of the new object looked the
+	// instance up in storage, so it judged the stored (old) binding.
+	It("refuses a host's change that moves its own instance or grant out of its scope", func(ctx SpecContext) {
+		mine := bindInstance(ctx, ns, "mine.e1", "a")
+		grantFor(ctx, mine, "a", "eth0")
+		a := hostClient("a").RuntimeV1alpha1()
+		for _, patch := range []string{`{"spec":{"hostRef":{"name":"b"}}}`, `{"spec":{"hostRef":null}}`} {
+			_, err := a.MachineInstances(ns).Patch(ctx, mine.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{})
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%s: %v", patch, err)
+		}
+		_, err := a.NetworkAttachments(ns).Patch(ctx, "mine.e1.eth0", types.MergePatchType,
+			[]byte(`{"metadata":{"labels":{"`+runtimev1alpha1.LabelHost+`":"b"}}}`), metav1.PatchOptions{})
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "grant relabelled: %v", err)
+		got := &runtimev1alpha1.MachineInstance{}
+		Expect(admin.Get(ctx, client.ObjectKeyFromObject(mine), got)).To(Succeed())
+		Expect(got.Spec.HostRef).To(HaveField("Name", "a"))
+	})
+
 	It("lets a host register itself by apply, and only itself", func(ctx SpecContext) {
 		h := "reg-" + uuidShort()
 		hosts := hostClient(h).RuntimeV1alpha1().Hosts()

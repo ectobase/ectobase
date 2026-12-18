@@ -183,8 +183,14 @@ func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObj
 		return createValidation(ctx, obj)
 	}
 	guardUpdate := func(ctx context.Context, obj, old runtime.Object) error {
-		// old passed guardedInfo; the new object must stay in scope.
-		if vis, err := s.visible(ctx, host, obj, s.b.instance); err != nil || !vis {
+		// old passed guardedInfo; the new object must stay in scope. An
+		// instance is judged on its own new binding: visible's lookup
+		// would read the stored (old) one.
+		if i, ok := obj.(*runtimeapi.MachineInstance); ok {
+			if !InstanceVisible(i, host) {
+				return apierrors.NewForbidden(s.DefaultQualifiedResource, name, fmt.Errorf("the change leaves host %s's scope", host))
+			}
+		} else if vis, err := s.visible(ctx, host, obj, s.b.instance); err != nil || !vis {
 			return apierrors.NewForbidden(s.DefaultQualifiedResource, name, fmt.Errorf("the change leaves host %s's scope", host))
 		}
 		return updateValidation(ctx, obj, old)
