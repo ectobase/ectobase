@@ -1,8 +1,8 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package policy is the cell-apiserver's compiled group policy (cell-apiserver
-// spec §4.3, without the Host authorizer, which plan B adds ahead of it).
+// Package policy is the cell-apiserver's compiled authorization (cell-apiserver
+// spec §4.3): the static Host authorizer ahead of the group policy.
 package policy
 
 import (
@@ -30,12 +30,26 @@ var healthPaths = []string{"/livez", "/readyz", "/healthz"}
 // HealthPaths returns a copy of the paths anonymous requests reach.
 func HealthPaths() []string { return slices.Clone(healthPaths) }
 
-// Authorizer returns the group policy. A hypervisor gets nothing from it:
-// its rules are the Host authorizer's, and a certificate that is both a
-// hypervisor and anything else is no cell admin or controller.
-func Authorizer() authorizer.Authorizer { return authorizer.AuthorizerFunc(authorize) }
+// Options are the policy's settings.
+type Options struct {
+	// HostLeaseNamespace holds the hosts' Leases; a host reaches only its
+	// own Lease, there.
+	HostLeaseNamespace string
+}
 
-func authorize(_ context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
+// Authorizer returns the cell's authorization chain (spec §4.3): the
+// impersonation denial, anonymous health checks, discovery for every
+// authenticated identity, the Host authorizer for hypervisors (static
+// rules, hypervisor.go), then the group policy; anything else is denied. A
+// certificate that is both a hypervisor and anything else is no cell admin
+// or controller (authentication rejects it; the policy denies it too).
+func Authorizer(o Options) authorizer.Authorizer {
+	return authorizer.AuthorizerFunc(func(_ context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
+		return authorize(o, a)
+	})
+}
+
+func authorize(o Options, a authorizer.Attributes) (authorizer.Decision, string, error) {
 	u := a.GetUser()
 	if u == nil {
 		return authorizer.DecisionNoOpinion, "", nil
@@ -56,7 +70,11 @@ func authorize(_ context.Context, a authorizer.Attributes) (authorizer.Decision,
 	case !a.IsResourceRequest() && a.GetVerb() == "get" && slices.Contains(groups, user.AllAuthenticated) && discovery(a.GetPath()):
 		return authorizer.DecisionAllow, "", nil
 	case slices.Contains(groups, GroupHypervisors):
-		return authorizer.DecisionNoOpinion, "", nil
+		host, ok := Hypervisor(u)
+		if !ok || slices.ContainsFunc(groups, func(g string) bool { return g != GroupHypervisors && g != user.AllAuthenticated }) {
+			return authorizer.DecisionDeny, "not a well-formed hypervisor identity", nil
+		}
+		return hypervisor(o, host, a)
 	case slices.Contains(groups, GroupCellAdmins):
 		return authorizer.DecisionAllow, "", nil
 	case slices.Contains(groups, GroupCellControllers) && a.IsResourceRequest() &&

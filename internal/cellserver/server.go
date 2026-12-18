@@ -20,6 +20,7 @@ import (
 
 	"go.opendefense.cloud/kit/apiserver"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/authn"
 	"github.com/ectobase/ectobase/internal/cellserver/lease"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
@@ -71,7 +72,7 @@ func (o *Options) standalone() apiserver.Standalone {
 			return authn.New(ca), nil
 		},
 		Authorization: func(*genericapiserver.RecommendedConfig) (authorizer.Authorizer, authorizer.RuleResolver, error) {
-			return policy.Authorizer(), nil, nil
+			return policy.Authorizer(policy.Options{HostLeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}), nil, nil
 		},
 		// No admission in plan A: the hypervisor admission is plan B step 5.
 	}

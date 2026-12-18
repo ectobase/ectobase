@@ -38,8 +38,8 @@ func TestAuthorize(t *testing.T) {
 		"broker runtime":               {res(broker, "patch", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionAllow},
 		"broker leases":                {res(broker, "update", "coordination.k8s.io", "leases"), authorizer.DecisionAllow},
 		"broker other group":           {res(broker, "get", "", "secrets"), authorizer.DecisionNoOpinion},
-		"hypervisor runtime (plan B)":  {res(host, "get", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionNoOpinion},
-		"hypervisor+admin is no admin": {res(mixed, "get", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionNoOpinion},
+		"hypervisor runtime get":       {res(host, "get", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionAllow},
+		"hypervisor+admin is no admin": {res(mixed, "get", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionDeny},
 		"authenticated discovery":      {path(nobody, "get", "/apis"), authorizer.DecisionAllow},
 		"authenticated group disc.":    {path(nobody, "get", "/apis/runtime.ectobase.dev/v1alpha1"), authorizer.DecisionAllow},
 		"authenticated openapi":        {path(nobody, "get", "/openapi/v3"), authorizer.DecisionAllow},
@@ -65,7 +65,7 @@ func TestAuthorize(t *testing.T) {
 		"hypervisor impersonates":      {imp(host, "impersonate", "users", "system:hypervisor:b"), authorizer.DecisionDeny},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, _, err := Authorizer().Authorize(context.Background(), tc.a)
+			got, _, err := Authorizer(Options{HostLeaseNamespace: "ectobase-system"}).Authorize(context.Background(), tc.a)
 			if err != nil || got != tc.want {
 				t.Fatalf("got %v, %v; want %v", got, err, tc.want)
 			}

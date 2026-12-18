@@ -102,13 +102,25 @@ var _ = Describe("a cell-apiserver's identities", func() {
 		Entry("CN=system:apiserver", "system:apiserver", "ectobase:cell-admins"),
 	)
 
-	It("gives a hypervisor discovery and nothing else until the Host authorizer (plan B)", func(ctx SpecContext) {
+	It("gives a hypervisor discovery, its own Host and Lease paths, and 403 elsewhere", func(ctx SpecContext) {
 		cfg := cell.Config("system:hypervisor:a", "ectobase:hypervisors")
 		Expect(testenv.HTTPStatus(cfg, http.MethodGet, "/apis")).To(Equal(http.StatusOK))
+		for p, code := range map[string]int{
+			"/apis/runtime.ectobase.dev/v1alpha1/hosts/a":                               http.StatusNotFound, // authorized; there is none
+			"/apis/coordination.k8s.io/v1/namespaces/ectobase-system/leases/a":          http.StatusNotFound,
+			"/apis/runtime.ectobase.dev/v1alpha1/hosts":                                 http.StatusForbidden, // unselected
+			"/apis/runtime.ectobase.dev/v1alpha1/hosts/b":                               http.StatusForbidden,
+			"/apis/coordination.k8s.io/v1/namespaces/ectobase-election/leases/x":        http.StatusForbidden,
+			"/apis/coordination.k8s.io/v1/namespaces/ectobase-system/leases/b":          http.StatusForbidden,
+			"/apis/runtime.ectobase.dev/v1alpha1/namespaces/n/machineinstances?limit=1": http.StatusForbidden,
+		} {
+			Expect(testenv.HTTPStatus(cfg, http.MethodGet, p)).To(Equal(code), p)
+		}
 		host, err := client.New(cfg, client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(apierrors.IsForbidden(host.List(ctx, &runtimev1alpha1.HostList{}))).To(BeTrue(), "hosts")
 		Expect(apierrors.IsForbidden(host.List(ctx, &coordinationv1.LeaseList{}, client.InNamespace(runtimev1alpha1.DefaultHostLeaseNamespace)))).To(BeTrue(), "leases")
+		Expect(host.List(ctx, &runtimev1alpha1.HostList{}, client.MatchingFields{"metadata.name": "a"})).To(Succeed(), "hosts by own name")
 	})
 
 	It("denies impersonation, to admins too (§4.3)", func(ctx SpecContext) {
