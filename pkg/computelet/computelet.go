@@ -30,7 +30,8 @@ const FieldManager = "ectobase-computelet"
 
 // Computelet is the agent of one host. Create it with New and run it with Start.
 type Computelet struct {
-	mgr manager.Manager
+	mgr      manager.Manager
+	lockFile string
 }
 
 // New returns a computelet for the host opts describes. Everything it reads
@@ -92,10 +93,19 @@ func New(opts Options) (*Computelet, error) {
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the instance reconciler: %w", err)
 	}
-	return &Computelet{mgr: mgr}, nil
+	return &Computelet{mgr: mgr, lockFile: opts.HostLockFile}, nil
 }
 
-// Start runs the computelet until ctx is done.
+// Start runs the computelet until ctx is done. With Options.HostLockFile it
+// first waits for the host lock (see HostLock), so it never reconciles
+// beside another computelet of its host.
 func (p *Computelet) Start(ctx context.Context) error {
+	if p.lockFile != "" {
+		lock, err := LockHost(ctx, p.lockFile)
+		if err != nil {
+			return err
+		}
+		defer lock.Release()
+	}
 	return p.mgr.Start(ctx)
 }

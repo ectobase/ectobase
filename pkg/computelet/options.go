@@ -99,6 +99,11 @@ type Options struct {
 	// multi-homed host include its other networks'; configure them in
 	// production.
 	StorageAddresses []string
+	// HostLockFile is the host lock's file (see HostLock); Start takes the
+	// lock before anything else and holds it until it returns. Empty takes
+	// no lock: tests, and providers that run several hosts' computelets in
+	// one process, each host's alone.
+	HostLockFile string
 }
 
 // NetworkPluginEndpoint is one NetworkPlugin socket of the host.

@@ -5,8 +5,11 @@ package computelet_test
 
 import (
 	"context"
+	"path/filepath"
+	"sync/atomic"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -190,4 +193,39 @@ var _ = Describe("host registration", func() {
 			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelMigrationGroup, "rack-b"))
 		}).Should(Succeed())
 	})
+
+	It("lets a replacement started while its predecessor runs reconcile only once the predecessor is gone (host lock, §8.2)", func() {
+		lockFile := filepath.Join(GinkgoT().TempDir(), "computelet.lock")
+		first := newFakeHost()
+		stopFirst := first.start(func(o *computelet.Options) { o.HostLockFile = lockFile })
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: first.name}, host)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+		}).Should(Succeed())
+
+		By("a replacement for the same host, on fakes of its own")
+		second := newFakeHost()
+		second.name = first.name
+		// The heartbeat's first ERI calls are Identity's, which the fake
+		// host's call log leaves out: count every call instead.
+		seen := &anyCall{ClientConnInterface: second.machineConn}
+		second.machineConn = seen
+		second.start(func(o *computelet.Options) { o.HostLockFile = lockFile })
+		Consistently(seen.n.Load).WithTimeout(3*time.Second).Should(BeZero(), "the replacement reconciles beside its predecessor")
+
+		stopFirst()
+		Eventually(seen.n.Load).Should(BeNumerically(">", 0))
+	})
 })
+
+// anyCall counts every call through its connection, Identity's included.
+type anyCall struct {
+	grpc.ClientConnInterface
+	n atomic.Int32
+}
+
+func (c *anyCall) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	c.n.Add(1)
+	return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+}
