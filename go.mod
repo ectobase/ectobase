@@ -139,4 +139,4 @@ replace github.com/ectobase/ectobase/eri => ./eri
 
 // apiserver-kit's standalone builder (branch feat/standalone-server on the
 // trevex fork, stacked on PR #180). Drop the replace once it is released.
-replace go.opendefense.cloud/kit => github.com/trevex/apiserver-kit v0.0.0-20261218115248-699c192b08f8
+replace go.opendefense.cloud/kit => github.com/trevex/apiserver-kit v0.0.0-20261218124044-f694e6bdc57e
