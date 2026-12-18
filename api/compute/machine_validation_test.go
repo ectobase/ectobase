@@ -331,6 +331,21 @@ func TestValidateMachineMigrationStatus(t *testing.T) {
 			st: &MachineMigrationStatus{LastAttemptEpoch: 4, SourceEpoch: 3, LiveAttempts: 2, TargetTimedOut: true, EndTime: &now},
 		},
 		{
+			name: "offline, stopping, with its reason", epoch: 2,
+			st: with(attempt(MigrationPhaseStopping, 3), func(s *MachineMigrationStatus) {
+				s.Mode, s.OfflineReason = MigrationModeOffline, "live refused: class c does not allow Live"
+			}),
+		},
+		{
+			name: "live, with an offline reason", epoch: 2,
+			st:      with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.OfflineReason = "live refused: class c does not allow Live" }),
+			wantErr: "status.migration.offlineReason: Invalid value",
+		},
+		{
+			name: "ended with an offline reason", epoch: 3, st: &MachineMigrationStatus{LastAttemptEpoch: 4, OfflineReason: "live refused: class c does not allow Live"},
+			wantErr: "status.migration.offlineReason: Invalid value",
+		},
+		{
 			name: "ended with a target", epoch: 3, st: &MachineMigrationStatus{TargetEpoch: 4, LastAttemptEpoch: 4},
 			wantErr: "status.migration.targetEpoch: Invalid value",
 		},

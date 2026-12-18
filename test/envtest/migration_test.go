@@ -710,7 +710,7 @@ var _ = Describe("migration", func() {
 		Eventually(func(g Gomega) {
 			c, st := migrationCondition(g, m)
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonSucceeded), c.Message)
-			g.Expect(c.Message).To(HavePrefix("offline"))
+			g.Expect(c.Message).To(HavePrefix("offline (" + lifecycle.StoppedMessage + "): "))
 			g.Expect(st.LiveAttempts).To(BeZero())
 			stopped(g, 2)
 		}).WithTimeout(migrationTimeout).Should(Succeed())
@@ -726,9 +726,10 @@ var _ = Describe("migration", func() {
 
 	// drainsOffline drains the host running m, which runs at epoch 1 with
 	// the Volume vol, and expects the drain's Auto attempt to move m offline
-	// to the other host, with no live attempt, and the host to report
-	// Drained; then it takes the drain back.
-	drainsOffline := func(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume) {
+	// to the other host, with no live attempt, its Succeeded condition naming
+	// refusal, why Live was refused, and the host to report Drained; then it
+	// takes the drain back.
+	drainsOffline := func(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, refusal string) {
 		source := hostNamed(hosts, m.Status.Host)
 		target := otherHost(source)
 		expectRoute(m, 1)
@@ -743,7 +744,7 @@ var _ = Describe("migration", func() {
 			c, st := migrationCondition(g, m)
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue), c.Message)
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonSucceeded), c.Message)
-			g.Expect(c.Message).To(HavePrefix("offline"))
+			g.Expect(c.Message).To(HavePrefix("offline (live refused: "+refusal+"): "), "the condition names why the drain went offline")
 			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
 			g.Expect(st.LiveAttempts).To(BeZero())
 			g.Expect(st.LastAttemptEpoch).To(Equal(int64(2)), "one attempt")
@@ -774,7 +775,7 @@ var _ = Describe("migration", func() {
 
 	// liveRefusalAt is the lifecycle's LiveRefusal for m at epoch, read from
 	// the instance and the grants of that epoch: why Auto cannot go Live,
-	// which the attempt's status does not record.
+	// which the attempt's Migration condition names.
 	liveRefusalAt := func(g Gomega, m *computev1alpha1.Machine, epoch int64) string {
 		got := &computev1alpha1.Machine{}
 		g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
@@ -810,7 +811,7 @@ var _ = Describe("migration", func() {
 			g.Expect(liveRefusalAt(g, m, 1)).To(Equal("class offline-only does not allow Live"))
 		}).Should(Succeed())
 
-		drainsOffline(m, vol)
+		drainsOffline(m, vol, "class offline-only does not allow Live")
 	})
 
 	It("drains a host of a running Machine whose network class refuses live migration by moving it offline, then reports it Drained", func() {
@@ -843,7 +844,7 @@ var _ = Describe("migration", func() {
 			g.Expect(liveRefusalAt(g, m, 1)).To(Equal("network attachment net.e1.eth0 is of network class evpn-pinned, which does not allow live migration"))
 		}).Should(Succeed())
 
-		drainsOffline(m, vol)
+		drainsOffline(m, vol, "network attachment net.e1.eth0 is of network class evpn-pinned, which does not allow live migration")
 	})
 })
 

@@ -283,10 +283,11 @@ var _ = Describe("lifecycle controller: live migration", func() {
 
 		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "no compatible target became Ready within 6s")
 		Expect(st.TargetTimedOut).To(BeTrue())
-		st = expectMigration(m, computev1alpha1.ReasonStopping, "move it offline to epoch 3")
+		st = expectMigration(m, computev1alpha1.ReasonStopping, "move it offline to epoch 3 (an earlier live attempt from this epoch failed)")
 		Expect(st.Mode).To(Equal(computev1alpha1.MigrationModeOffline))
+		Expect(st.OfflineReason).To(Equal("an earlier live attempt from this epoch failed"))
 		annotateMigrate(m, "", nil)
-		expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled: nothing asks for the migration any more (offline, an earlier live attempt from this epoch failed)")
 	})
 
 	It("rolls back when the target's host is lost", func() {

@@ -22,8 +22,14 @@ type MachineMigrationStatusApplyConfiguration struct {
 	TargetEpoch *int64                          `json:"targetEpoch,omitempty"`
 	Phase       *computev1alpha1.MigrationPhase `json:"phase,omitempty"`
 	// Mode is the mode the attempt runs in, chosen when it started.
-	Mode    *computev1alpha1.MigrationMode    `json:"mode,omitempty"`
-	Trigger *computev1alpha1.MigrationTrigger `json:"trigger,omitempty"`
+	Mode *computev1alpha1.MigrationMode `json:"mode,omitempty"`
+	// OfflineReason is why an attempt asked for in Auto runs Offline: the
+	// level that refuses Live, the Machine being stopped, or an earlier live
+	// attempt from the source epoch that failed. It is empty for an attempt
+	// asked for in Offline. Like the attempt's other fields it is cleared when
+	// the attempt ends; the Migration condition it ended with names it.
+	OfflineReason *string                           `json:"offlineReason,omitempty"`
+	Trigger       *computev1alpha1.MigrationTrigger `json:"trigger,omitempty"`
 	// TargetPool and TargetHost are the attempt's optional hints.
 	TargetPool *string `json:"targetPool,omitempty"`
 	TargetHost *string `json:"targetHost,omitempty"`
@@ -84,6 +90,14 @@ func (b *MachineMigrationStatusApplyConfiguration) WithPhase(value computev1alph
 // If called multiple times, the Mode field is set to the value of the last call.
 func (b *MachineMigrationStatusApplyConfiguration) WithMode(value computev1alpha1.MigrationMode) *MachineMigrationStatusApplyConfiguration {
 	b.Mode = &value
+	return b
+}
+
+// WithOfflineReason sets the OfflineReason field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the OfflineReason field is set to the value of the last call.
+func (b *MachineMigrationStatusApplyConfiguration) WithOfflineReason(value string) *MachineMigrationStatusApplyConfiguration {
+	b.OfflineReason = &value
 	return b
 }
 

@@ -184,10 +184,16 @@ func validateMigrationStatus(m *Machine) field.ErrorList {
 		if st.TargetLost {
 			errs = append(errs, field.Invalid(p.Child("targetLost"), st.TargetLost, "must be unset while no migration is in progress"))
 		}
+		if st.OfflineReason != "" {
+			errs = append(errs, field.Invalid(p.Child("offlineReason"), st.OfflineReason, "must be empty while no migration is in progress"))
+		}
 		return errs
 	}
 	if st.HandedOff != "" && st.Mode != MigrationModeLive {
 		errs = append(errs, field.Invalid(p.Child("handedOff"), st.HandedOff, "only a live attempt hands an endpoint off"))
+	}
+	if st.OfflineReason != "" && st.Mode != MigrationModeOffline {
+		errs = append(errs, field.Invalid(p.Child("offlineReason"), st.OfflineReason, "only an offline attempt has an offline reason"))
 	}
 	if st.Mode == "" {
 		errs = append(errs, field.Required(p.Child("mode"), "a migration in progress has a mode"))

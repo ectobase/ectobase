@@ -94,7 +94,7 @@ func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, in
 	if err != nil {
 		return ctrl.Result{}, true, err
 	}
-	mode, why := ChooseMode(req.Mode, refusal, ModeAllowed(inst, computev1alpha1.MigrationModeOffline), FallsBack(st, m.Status.Epoch), Stopped(m, inst))
+	mode, offlineReason, why := ChooseMode(req.Mode, refusal, ModeAllowed(inst, computev1alpha1.MigrationModeOffline), FallsBack(st, m.Status.Epoch), Stopped(m, inst))
 	if mode == "" {
 		return r.block(ctx, m, why)
 	}
@@ -113,7 +113,7 @@ func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, in
 			return ctrl.Result{RequeueAfter: queuedRetry}, true, nil
 		}
 	}
-	started := Start(m, *req, mode, host, metav1.Now().Rfc3339Copy())
+	started := Start(m, *req, mode, offlineReason, host, metav1.Now().Rfc3339Copy())
 	res, err := r.setMigration(ctx, m, started, ptr.To(MigrationProgress(started)))
 	if err == nil && res.IsZero() && req.Trigger == computev1alpha1.MigrationTriggerDrain {
 		r.assumeDrain(m.UID, source)
@@ -415,6 +415,11 @@ func (r *Reconciler) switchedOver(ctx context.Context, m *computev1alpha1.Machin
 func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason, cause Cause) (ctrl.Result, error) {
 	next := *m.Status.Migration
 	next.Phase, next.Message = computev1alpha1.MigrationPhaseRollingBack, cause.Message
+	if next.OfflineReason != "" {
+		// The rollback's message, which RolledBack carries on, keeps why the
+		// attempt went offline.
+		next.Message += fmt.Sprintf(" (offline, %s)", next.OfflineReason)
+	}
 	if cause.MigrateFailed {
 		next.LiveAttempts++
 	}

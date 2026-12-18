@@ -30,8 +30,9 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		m := newMachine("offline")
 		source("web.e1")
 		annotateMigrate(m, "1", nil)
-		st := expectMigration(m, computev1alpha1.ReasonStopping, "stopping epoch 1 to move it offline to epoch 2")
+		st := expectMigration(m, computev1alpha1.ReasonStopping, "stopping epoch 1 to move it offline to epoch 2 (live refused: class offline does not allow Live)")
 		Expect(st.Mode).To(Equal(computev1alpha1.MigrationModeOffline))
+		Expect(st.OfflineReason).To(Equal("live refused: class offline does not allow Live"), "Auto went offline as the class refuses Live")
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOff))
 
 		inst := &runtimev1alpha1.MachineInstance{}
@@ -54,7 +55,8 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 			"the fenced source is pruned at the advance, before the new epoch runs: its host may be the only one with room")
 
 		reflectOnto("web.e2", reflection{host: "host-2", state: runtimev1alpha1.InstanceStateRunning})
-		st = expectMigration(m, computev1alpha1.ReasonSucceeded, "offline: the Machine runs at epoch 2")
+		st = expectMigration(m, computev1alpha1.ReasonSucceeded, "offline (live refused: class offline does not allow Live): the Machine runs at epoch 2")
+		Expect(st.OfflineReason).To(BeEmpty(), "the ended attempt's condition names the reason")
 		Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
 		got := &computev1alpha1.Machine{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())

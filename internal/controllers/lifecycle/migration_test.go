@@ -205,6 +205,7 @@ func TestLiveRefusal(t *testing.T) {
 // TestChooseMode is the table of migration spec §2a.
 func TestChooseMode(t *testing.T) {
 	const refused = "host host-1 does not support live migration"
+	const failed = "an earlier live attempt from this epoch failed"
 	for _, tt := range []struct {
 		name        string
 		requested   computev1alpha1.MigrationMode
@@ -213,6 +214,7 @@ func TestChooseMode(t *testing.T) {
 		fallBack    bool
 		stopped     bool
 		want        computev1alpha1.MigrationMode
+		reason      string
 		blocked     string
 	}{
 		{name: "Live, possible", requested: live, want: live},
@@ -220,19 +222,20 @@ func TestChooseMode(t *testing.T) {
 		{name: "Offline, allowed", requested: offline, liveRefusal: refused, offline: true, want: offline},
 		{name: "Offline, not allowed", requested: offline, blocked: "does not allow Offline"},
 		{name: "Auto, live possible", requested: auto, offline: true, want: live},
-		{name: "Auto, live possible but fell back", requested: auto, offline: true, fallBack: true, want: offline},
-		{name: "Auto, live not possible", requested: auto, liveRefusal: refused, offline: true, want: offline},
+		{name: "Auto, live possible but fell back", requested: auto, offline: true, fallBack: true, want: offline, reason: failed},
+		{name: "Auto, live not possible", requested: auto, liveRefusal: refused, offline: true, want: offline, reason: "live refused: " + refused},
+		{name: "Auto, live not possible and fell back", requested: auto, liveRefusal: refused, offline: true, fallBack: true, want: offline, reason: "live refused: " + refused},
 		{name: "Auto, nothing possible", requested: auto, liveRefusal: refused, blocked: refused + ", and the class does not allow Offline"},
-		{name: "Auto, fell back, no Offline", requested: auto, fallBack: true, blocked: "an earlier live attempt from this epoch failed, and the class does not allow Offline"},
+		{name: "Auto, fell back, no Offline", requested: auto, fallBack: true, blocked: failed + ", and the class does not allow Offline"},
 		{name: "unknown", requested: "Teleport", offline: true, blocked: `unknown migration mode "Teleport"`},
 		{name: "Live, stopped", requested: live, offline: true, stopped: true, blocked: StoppedMessage},
-		{name: "Auto, stopped", requested: auto, offline: true, stopped: true, want: offline},
+		{name: "Auto, stopped", requested: auto, offline: true, stopped: true, want: offline, reason: StoppedMessage},
 		{name: "Auto, stopped, no Offline", requested: auto, stopped: true, blocked: StoppedMessage + ", and the class does not allow Offline"},
 		{name: "Offline, stopped", requested: offline, offline: true, stopped: true, want: offline},
 	} {
-		got, blocked := ChooseMode(tt.requested, tt.liveRefusal, tt.offline, tt.fallBack, tt.stopped)
-		if got != tt.want || (tt.blocked == "") != (blocked == "") || !strings.Contains(blocked, tt.blocked) {
-			t.Errorf("%s: %q, blocked %q; want %q, blocked %q", tt.name, got, blocked, tt.want, tt.blocked)
+		got, reason, blocked := ChooseMode(tt.requested, tt.liveRefusal, tt.offline, tt.fallBack, tt.stopped)
+		if got != tt.want || reason != tt.reason || (tt.blocked == "") != (blocked == "") || !strings.Contains(blocked, tt.blocked) {
+			t.Errorf("%s: %q (%q), blocked %q; want %q (%q), blocked %q", tt.name, got, reason, blocked, tt.want, tt.reason, tt.blocked)
 		}
 	}
 }
@@ -277,7 +280,7 @@ func TestStartAndEnd(t *testing.T) {
 	m.Status.Migration = &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 4, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true}
 	req := Request{Trigger: computev1alpha1.MigrationTriggerManual, Mode: auto, Pool: "pool-b", Host: "host-9"}
 
-	st := Start(m, req, live, "host-1", now)
+	st := Start(m, req, live, "", "host-1", now)
 	want := computev1alpha1.MachineMigrationStatus{
 		TargetEpoch: 5, LastAttemptEpoch: 5, Phase: computev1alpha1.MigrationPhasePreparing, Mode: live,
 		Trigger: computev1alpha1.MigrationTriggerManual, TargetPool: "pool-b", TargetHost: "host-9", SourceHost: "host-1",
@@ -286,11 +289,16 @@ func TestStartAndEnd(t *testing.T) {
 	if !reflect.DeepEqual(*st, want) {
 		t.Errorf("Start = %+v, want %+v", *st, want)
 	}
-	if got := Start(m, req, offline, "host-1", now); got.Phase != computev1alpha1.MigrationPhaseStopping {
-		t.Errorf("an offline attempt starts Stopping, not %q", got.Phase)
+	const why = "live refused: class small does not allow Live"
+	off := Start(m, req, offline, why, "host-1", now)
+	if off.Phase != computev1alpha1.MigrationPhaseStopping || off.OfflineReason != why {
+		t.Errorf("an offline attempt starts Stopping, recording why it went offline: %+v", off)
+	}
+	if ended := End(off, now); ended.OfflineReason != "" {
+		t.Errorf("End clears the attempt's offline reason, which its condition carries on: %+v", ended)
 	}
 	m.Status.Migration.SourceEpoch = 1
-	if got := Start(m, req, live, "host-1", now); got.LiveAttempts != 0 || got.TargetTimedOut || got.SourceEpoch != 2 {
+	if got := Start(m, req, live, "", "host-1", now); got.LiveAttempts != 0 || got.TargetTimedOut || got.SourceEpoch != 2 {
 		t.Errorf("counters of an earlier epoch carried over: %+v", got)
 	}
 

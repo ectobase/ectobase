@@ -184,44 +184,48 @@ func Stopped(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) 
 }
 
 // ChooseMode is the mode table (migration spec §2a): the mode an attempt
-// requested in requested starts in, or "" and why it is Blocked. liveRefusal
-// is LiveRefusal's answer, offline whether the class allows Offline,
-// fallBack whether earlier live attempts from this epoch make Auto go
-// Offline (see FallsBack), and stopped whether the Machine is stopped (see
-// Stopped): Live is then Blocked with StoppedMessage, and Auto goes Offline
-// up front (terminated-recovery spec §4).
-func ChooseMode(requested computev1alpha1.MigrationMode, liveRefusal string, offline, fallBack, stopped bool) (computev1alpha1.MigrationMode, string) {
+// requested in requested starts in, and, when Auto goes Offline, why
+// (offlineReason, see MachineMigrationStatus.OfflineReason); or "" and why it
+// is Blocked. liveRefusal is LiveRefusal's answer, offline whether the class
+// allows Offline, fallBack whether earlier live attempts from this epoch make
+// Auto go Offline (see FallsBack), and stopped whether the Machine is stopped
+// (see Stopped): Live is then Blocked with StoppedMessage, and Auto goes
+// Offline up front (terminated-recovery spec §4).
+func ChooseMode(requested computev1alpha1.MigrationMode, liveRefusal string, offline, fallBack, stopped bool) (mode computev1alpha1.MigrationMode, offlineReason, blocked string) {
 	if stopped {
 		liveRefusal = StoppedMessage
 	}
 	switch requested {
 	case computev1alpha1.MigrationModeLive:
 		if stopped {
-			return "", StoppedMessage
+			return "", "", StoppedMessage
 		}
 		if liveRefusal != "" {
-			return "", "Live was asked for, but " + liveRefusal
+			return "", "", "Live was asked for, but " + liveRefusal
 		}
-		return computev1alpha1.MigrationModeLive, ""
+		return computev1alpha1.MigrationModeLive, "", ""
 	case computev1alpha1.MigrationModeOffline:
 		if !offline {
-			return "", "Offline was asked for, but the class does not allow Offline"
+			return "", "", "Offline was asked for, but the class does not allow Offline"
 		}
-		return computev1alpha1.MigrationModeOffline, ""
+		return computev1alpha1.MigrationModeOffline, "", ""
 	case computev1alpha1.MigrationModeAuto:
 		if liveRefusal == "" && !fallBack {
-			return computev1alpha1.MigrationModeLive, ""
-		}
-		if offline {
-			return computev1alpha1.MigrationModeOffline, ""
+			return computev1alpha1.MigrationModeLive, "", ""
 		}
 		why := liveRefusal
 		if why == "" {
 			why = "an earlier live attempt from this epoch failed"
 		}
-		return "", why + ", and the class does not allow Offline"
+		if !offline {
+			return "", "", why + ", and the class does not allow Offline"
+		}
+		if !stopped && liveRefusal != "" {
+			why = "live refused: " + liveRefusal
+		}
+		return computev1alpha1.MigrationModeOffline, why, ""
 	default:
-		return "", fmt.Sprintf("unknown migration mode %q", requested)
+		return "", "", fmt.Sprintf("unknown migration mode %q", requested)
 	}
 }
 
@@ -244,17 +248,18 @@ func NextEpoch(m *computev1alpha1.Machine) int64 {
 }
 
 // Start returns the status.migration of an attempt that starts at now from
-// m's epoch, on sourceHost, in mode, for req: it targets NextEpoch, which
-// becomes its last attempt; it starts Preparing (Live) or Stopping
-// (Offline); the counters of earlier attempts carry over while they count
-// from the same epoch.
-func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.MigrationMode, sourceHost string, now metav1.Time) *computev1alpha1.MachineMigrationStatus {
+// m's epoch, on sourceHost, in mode (Auto went Offline for offlineReason, if
+// set), for req: it targets NextEpoch, which becomes its last attempt; it
+// starts Preparing (Live) or Stopping (Offline); the counters of earlier
+// attempts carry over while they count from the same epoch.
+func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.MigrationMode, offlineReason, sourceHost string, now metav1.Time) *computev1alpha1.MachineMigrationStatus {
 	target := NextEpoch(m)
 	st := &computev1alpha1.MachineMigrationStatus{
 		TargetEpoch:      target,
 		LastAttemptEpoch: target,
 		Phase:            computev1alpha1.MigrationPhasePreparing,
 		Mode:             mode,
+		OfflineReason:    offlineReason,
 		Trigger:          req.Trigger,
 		TargetPool:       req.Pool,
 		TargetHost:       req.Host,

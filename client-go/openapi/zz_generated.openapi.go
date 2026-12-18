@@ -788,6 +788,13 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 							Format:      "",
 						},
 					},
+					"offlineReason": {
+						SchemaProps: spec.SchemaProps{
+							Description: "OfflineReason is why an attempt asked for in Auto runs Offline: the level that refuses Live, the Machine being stopped, or an earlier live attempt from the source epoch that failed. It is empty for an attempt asked for in Offline. Like the attempt's other fields it is cleared when the attempt ends; the Migration condition it ended with names it.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"trigger": {
 						SchemaProps: spec.SchemaProps{
 							Type:   []string{"string"},

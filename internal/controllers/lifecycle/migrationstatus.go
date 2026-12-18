@@ -19,6 +19,7 @@ import (
 
 // MigrationProgress is the Migration condition of the attempt st in
 // progress: False, with its phase as the reason, and its message carried.
+// An offline attempt's phases name why Auto went Offline, if it did.
 func MigrationProgress(st *computev1alpha1.MachineMigrationStatus) metav1.Condition {
 	var msg string
 	switch st.Phase {
@@ -27,7 +28,11 @@ func MigrationProgress(st *computev1alpha1.MachineMigrationStatus) metav1.Condit
 	case computev1alpha1.MigrationPhaseMigrating:
 		msg = fmt.Sprintf("migrating live to epoch %d", st.TargetEpoch)
 	case computev1alpha1.MigrationPhaseSwitchingOver:
-		msg = fmt.Sprintf("switching over to epoch %d (%s)", st.TargetEpoch, strings.ToLower(string(st.Mode)))
+		mode := strings.ToLower(string(st.Mode))
+		if st.OfflineReason != "" {
+			mode += ", " + st.OfflineReason
+		}
+		msg = fmt.Sprintf("switching over to epoch %d (%s)", st.TargetEpoch, mode)
 	case computev1alpha1.MigrationPhaseRollingBack:
 		msg = fmt.Sprintf("rolling back epoch %d", st.TargetEpoch)
 		if st.HandedOff != "" {
@@ -35,6 +40,9 @@ func MigrationProgress(st *computev1alpha1.MachineMigrationStatus) metav1.Condit
 		}
 	case computev1alpha1.MigrationPhaseStopping:
 		msg = fmt.Sprintf("stopping epoch %d to move it offline to epoch %d", st.SourceEpoch, st.TargetEpoch)
+		if st.OfflineReason != "" {
+			msg += " (" + st.OfflineReason + ")"
+		}
 	}
 	if st.Message != "" {
 		msg += ": " + st.Message
@@ -90,9 +98,13 @@ func MigrationQueued(host string, busy, limit int) metav1.Condition {
 
 // MigrationSucceeded is the Migration condition once the attempt st moved
 // the Machine to epoch: it runs there, or, with recovering set, the epoch is
-// being recovered, which only recovery handles after the commit point.
+// being recovered, which only recovery handles after the commit point. Its
+// message starts with the attempt's mode and, if Auto went Offline, why.
 func MigrationSucceeded(st *computev1alpha1.MachineMigrationStatus, epoch int64, recovering runtimev1alpha1.FenceReason) metav1.Condition {
 	mode := strings.ToLower(string(st.Mode))
+	if st.OfflineReason != "" {
+		mode += " (" + st.OfflineReason + ")"
+	}
 	msg := fmt.Sprintf("%s: the Machine runs at epoch %d", mode, epoch)
 	if recovering != "" {
 		msg = fmt.Sprintf("%s: switched over to epoch %d, which is being recovered (%s)", mode, epoch, recovering)
@@ -183,6 +195,9 @@ func migrationApply(st *computev1alpha1.MachineMigrationStatus) *computeac.Machi
 	}
 	if st.Mode != "" {
 		a.WithMode(st.Mode)
+	}
+	if st.OfflineReason != "" {
+		a.WithOfflineReason(st.OfflineReason)
 	}
 	if st.Trigger != "" {
 		a.WithTrigger(st.Trigger)

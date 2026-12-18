@@ -35,12 +35,32 @@ func TestMigrationProgress(t *testing.T) {
 	if c := MigrationProgress(st); !strings.Contains(c.Message, "fencing epoch 2") {
 		t.Errorf("the attempt's message is carried: %q", c.Message)
 	}
+
+	const why = "live refused: class c does not allow Live"
+	st = &computev1alpha1.MachineMigrationStatus{TargetEpoch: 3, SourceEpoch: 2, Mode: offline, OfflineReason: why}
+	for phase, want := range map[computev1alpha1.MigrationPhase]string{
+		computev1alpha1.MigrationPhaseStopping:      "stopping epoch 2 to move it offline to epoch 3 (" + why + ")",
+		computev1alpha1.MigrationPhaseSwitchingOver: "switching over to epoch 3 (offline, " + why + ")",
+	} {
+		st.Phase = phase
+		if c := MigrationProgress(st); c.Message != want {
+			t.Errorf("%s names why the attempt went offline: %q, want %q", phase, c.Message, want)
+		}
+	}
 }
 
 func TestMigrationSucceeded(t *testing.T) {
 	if c := MigrationSucceeded(&computev1alpha1.MachineMigrationStatus{Mode: offline}, 3, ""); c.Status != metav1.ConditionTrue ||
 		c.Reason != computev1alpha1.ReasonSucceeded || !strings.HasPrefix(c.Message, "offline") {
 		t.Errorf("offline: %+v", c)
+	}
+	const why = "live refused: network attachment net.e1.eth0 is of network class evpn-pinned, which does not allow live migration"
+	withWhy := &computev1alpha1.MachineMigrationStatus{Mode: offline, OfflineReason: why}
+	if c := MigrationSucceeded(withWhy, 3, ""); c.Message != "offline ("+why+"): the Machine runs at epoch 3" {
+		t.Errorf("offline, naming why: %q", c.Message)
+	}
+	if c := MigrationSucceeded(withWhy, 3, "HostLost"); c.Message != "offline ("+why+"): switched over to epoch 3, which is being recovered (HostLost)" {
+		t.Errorf("offline, naming why, recovered after the switchover: %q", c.Message)
 	}
 	if c := MigrationSucceeded(&computev1alpha1.MachineMigrationStatus{Mode: live}, 3, "HostLost"); !strings.Contains(c.Message, "being recovered (HostLost)") {
 		t.Errorf("recovered after the switchover: %+v", c)

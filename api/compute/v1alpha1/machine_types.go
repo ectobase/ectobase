@@ -153,6 +153,13 @@ type MachineMigrationStatus struct {
 	// Mode is the mode the attempt runs in, chosen when it started.
 	// +optional
 	Mode MigrationMode `json:"mode,omitempty"`
+	// OfflineReason is why an attempt asked for in Auto runs Offline: the
+	// level that refuses Live, the Machine being stopped, or an earlier live
+	// attempt from the source epoch that failed. It is empty for an attempt
+	// asked for in Offline. Like the attempt's other fields it is cleared when
+	// the attempt ends; the Migration condition it ended with names it.
+	// +optional
+	OfflineReason string `json:"offlineReason,omitempty"`
 	// +optional
 	Trigger MigrationTrigger `json:"trigger,omitempty"`
 	// TargetPool and TargetHost are the attempt's optional hints.
