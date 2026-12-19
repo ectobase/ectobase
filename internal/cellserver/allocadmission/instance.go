@@ -180,8 +180,15 @@ func (p *Plugin) grantSlot(ctx context.Context, old, cur runtime.Object) error {
 	if rec == nil || rec.Spec.HostUID != to.UID {
 		return fmt.Errorf("host %s has no allocation record of incarnation %s", to.Name, to.UID)
 	}
-	// Only the entry of the grant's own epoch counts (review minor 11).
-	e := entryFor(rec, g.Spec.InstanceUID, g.Spec.Epoch)
+	// The entry keys on the copy that owns the grant (its controller, by
+	// UID): a grant copy's spec.instanceUID names its central original's
+	// instance. Only the entry of the grant's own epoch counts (review
+	// minor 11).
+	owner := metav1.GetControllerOfNoCopy(g)
+	if owner == nil {
+		return fmt.Errorf("grant %s has no controller owner: it is labelled for no instance", g.Name)
+	}
+	e := entryFor(rec, owner.UID, g.Spec.Epoch)
 	if e == nil || !slices.ContainsFunc(e.Interfaces, func(f runtimeapi.AllocationInterface) bool {
 		return f.Attachment == g.Name && f.Plugin == g.Spec.Plugin
 	}) {
