@@ -23,13 +23,15 @@ the namespace of the hosts' and pools' Leases.
 
 - **Central** (the defaults): etcd, the aggregated apiserver serving
   `compute`, `storage`, `networking` and `runtime` (`apiserver.mode:
-  central`), the controller manager.
+  central`), the controller manager, and the cells' namespaces and
+  rights ([Cells](#cells)). Central's kube-apiserver must forward the user
+  UID ([Central requirements](#central-requirements)).
 - **A cell** (`ci/pool-values.yaml`, which also supplies etcd's certificate
   Secrets for the golden file: leave those out to have them generated): a
   pool's execution API, `apiserver.mode: cell`, `controllerManager.enabled:
   false`, `computelet.enabled: true` with `--cpu`, `--memory` and the
-  providers' endpoints, the hosts in `cell.hosts`, and the pool's broker.
-  See [A cell](#a-cell).
+  providers' endpoints, the hosts in `cell.hosts`, and the cell's broker
+  with its credential agent. See [A cell](#a-cell).
 
 `apiserver.mode: pool` (an aggregated pool cluster) is gone and fails the
 render: a pool cluster runs a cell. Recreate labs that ran it; nothing
@@ -126,8 +128,14 @@ apiserver:
 controllerManager:
   enabled: false
 cell:
+  name: cell-a                      # its ComputeCell in central
   server: https://<node IP>:30443   # what every cell client dials
   pool: pool-a                      # --pool: a Host's pool label must name it
+  central:
+    server: https://<central kube-apiserver>:6443
+    caSecret: ectobase-central-ca          # ca.crt: central's CA
+    bootstrapSecret: ectobase-cell-bootstrap   # token: the agent's bootstrap token
+    tokenLifetime: 10m
   hostLabelKeys: [zone]             # labels a host may set besides pool and migration labels
   hostLeaseDuration: {min: 20s, max: 60s}   # must contain computelet.flags.lease-duration
   service: {type: NodePort, nodePort: 30443}
@@ -140,10 +148,6 @@ cell:
 computelet:
   enabled: true
   flags: {cpu: "32", memory: 128Gi, ...}
-brokers:
-  - name: pool-a
-    pools: [pool-a]
-    centralKubeconfigSecret: central-kubeconfig
 ```
 
 The cell-apiserver is reached through its Service, a NodePort (30443 by
@@ -187,97 +191,256 @@ terminates (a pod deleted directly) waits for the host lock, an `flock` on
 `--host-lock-file` (`/run/ectobase/computelet.lock`, on the host path the
 providers' sockets share), before it reconciles anything.
 
-**The broker** reaches the cell with `cell.brokerSecret` through the
-ConfigMap `<release>-cell-kubeconfig` and central through
-`centralKubeconfigSecret` (required in a cell). It elects its leader on a
+**The broker** (`<release>-broker`, one per cell) reaches the cell with
+`cell.brokerSecret` through the ConfigMap `<release>-cell-kubeconfig` and
+central as the cell's principal ([The broker and its
+credentials](#the-broker-and-its-credentials)). It elects its leader on a
 Lease in the cell's `ectobase-election`, creates no Namespaces (a cell has
 none) and emits no Events.
 
-## Brokers
+## Central requirements
 
-A broker serves the pool of one cell and talks to central. Run it in the
-cell's pool cluster (the usual case: it reaches the cell with
-`cell.brokerSecret` and central through `centralKubeconfigSecret`) or in
-central, outside its cell (it reaches central in-cluster and the cell
-through `cellKubeconfigSecret`, a complete kubeconfig of the cell with the
-broker's certificate). Both Secrets hold the kubeconfig under the key
-`kubeconfig`; `poolKubeconfigSecret` was renamed `cellKubeconfigSecret`
-and fails the render.
-Broker names are unique across `brokers[]` and `brokerAccess` (both name
-the ServiceAccount `<release>-broker-<name>`; the render fails otherwise):
+Central's kube-apiserver must run with `--requestheader-uid-headers=X-Remote-Uid`
+(kube-apiserver 1.33 or later). It then publishes the header in
+`kube-system/extension-apiserver-authentication`, and the aggregated
+ectobase apiserver reads each user's UID from it. A cell's principal is
+pinned to its ServiceAccount's UID, so a request of a cell principal
+without a UID is denied. On kubeadm (and kind) set it with a
+`ClusterConfiguration` patch, as `hack/kind-central.yaml` does:
 
 ```yaml
-brokers:
-  - name: pool-a
-    pools: [pool-a]
-    centralKubeconfigSecret: central-kubeconfig  # broker in its cell's pool cluster
-    # cellKubeconfigSecret: pool-a-cell          # broker in central instead
+kind: ClusterConfiguration
+apiServer:
+  extraArgs:
+    requestheader-uid-headers: X-Remote-Uid
 ```
 
-Central's release gives a broker in a pool cluster its identity there:
-`brokerAccess: [pool-a]` (central only) creates the ServiceAccount
-`<release>-broker-pool-a` and its permissions, but no token: request one
-with the TokenRequest API (`kubectl create token`), which expires, and put
-it into the kubeconfig Secret next to a kubeconfig that reads it from a
-file. The Secret is mounted at `/etc/ectobase/central`, and client-go re-reads a
-`tokenFile` every minute, so replacing the token in the Secret renews it
-without a restart:
+Check it with `kubectl -n kube-system get configmap
+extension-apiserver-authentication -o
+jsonpath='{.data.requestheader-uid-headers}'`, which should print
+`["X-Remote-Uid"]`.
+
+**The cells' group is reserved.** The chart binds the cells' ClusterRole
+`<release>-cell` once, to the group `system:serviceaccounts:ectobase-cells`,
+and central treats every member of that group as a cell principal: it
+serves a member only if the member is the ServiceAccount
+`ectobase-cells/<cell>` of a registered cell and carries that
+ServiceAccount's UID. It denies every other member. Nothing but the
+ServiceAccounts in `ectobase-cells` may carry that group:
+
+- no CSR signer of central may issue a client certificate with
+  `O=system:serviceaccounts:ectobase-cells`;
+- no authenticator (OIDC claim mapping, an authentication webhook) may map
+  an identity to it;
+- an operator who impersonates the group is denied by central. Use
+  `system:masters` or a named identity instead.
+
+Create nothing else in `ectobase-cells`: every ServiceAccount there is a
+member. `default` is not a valid cell name, so the namespace's `default`
+ServiceAccount is the principal of no cell and is denied.
+
+## Cells
+
+A cell is registered in central as a `ComputeCell` with a `MachinePool`
+bound to it. Both are cluster-scoped, and both are created by an operator:
+
+```yaml
+apiVersion: compute.ectobase.dev/v1alpha1
+kind: ComputeCell
+metadata:
+  name: cell-a                # a DNS-1123 label, at most 58 characters, not "default"
+spec:
+  pool: pool-a                # its pool, immutable
+  lifecycle: Active           # Active (default) | Cordoned | Draining | Retired
+  revoked: false              # emergency revocation
+---
+apiVersion: compute.ectobase.dev/v1alpha1
+kind: MachinePool
+metadata:
+  name: pool-a
+spec:
+  cellRef: {name: cell-a, uid: <the ComputeCell's UID>}   # set once
+```
+
+The binding holds only when both directions agree, by name and UID.
+Otherwise the cell is `Registered=False/PoolMismatch`, nothing is placed
+on it, and its principal is denied. `cellRef` is set once: to move a pool
+to another cell, delete the pool and create it again. Central refuses to
+delete a pool while any instance or grant names it in `spec.poolRef`, so
+delete the pool's Machines first. A pool created again under the same
+name inherits nothing.
+
+**What central makes per cell.** The controller manager (its
+CellReconciler) creates these objects for each `ComputeCell`, and deletes
+them when it releases the cell:
+
+- the cell's principal, the ServiceAccount `ectobase-cells/<cell>`;
+- its credential agent's ServiceAccount, `ectobase-cell-agents/<cell>`;
+- the heartbeat Lease `ectobase-cells/cell-<cell>`;
+- the Role and RoleBinding `cell-<cell>-heartbeat`, which let the principal
+  `get`, `update` and `patch` that Lease only;
+- the Role and RoleBinding `cell-<cell>-token`, which let the agent create
+  tokens of the principal only.
+
+Each object carries the labels `compute.ectobase.dev/cell` and
+`compute.ectobase.dev/cell-uid` and an ownerReference to its
+`ComputeCell`. A cell recreated under the same name therefore gets new
+objects and never inherits its predecessor's principal. Kubernetes' garbage
+collector deletes any object left behind once its `ComputeCell` is gone.
+To make these objects, the controller manager holds the same rights in the
+two namespaces (Kubernetes' escalation prevention), but no `escalate`,
+`bind` or ClusterRoleBinding rights. It can therefore mint any cell's
+token and renew any cell's heartbeat, so treat it as a trusted central
+component.
+
+**Conditions.** The CellReconciler writes `Registered` (the registration
+matches the principal and the pool binding agrees), `Connected` (the
+heartbeat Lease is renewed by the registered `CellIdentity`; a cell's
+Lease duration counts as at most `--cell-lease-duration-max`, 2m),
+`HealthReported` (the broker's report advanced within
+`--cell-health-deadline`, 100s) and `Retired`. The broker writes
+`SchedulingReady`, `ExecutionHealthy`, `RecoveryControllerReady` and
+`CredentialRenewal`. Central places on a pool only if its cell is
+`Active`, not revoked, bound both ways, and `Registered`, `Connected`,
+`HealthReported` and `SchedulingReady` are True. A heartbeat expired for
+`--pool-grace` (5m) declares the pool Lost (`HeartbeatLost`).
+
+**Lifecycle and retirement.** `spec.lifecycle` is the operator's:
+`Active ↔ Cordoned ↔ Draining → Retired`. A new cell starts `Active` or
+`Cordoned`.
+
+- **Cordoned** and **Draining** place nothing new. Draining is where the
+  operator migrates or deletes the cell's Machines. The broker keeps its
+  full scope to reflect and clean up.
+- **Retired** is admitted from Draining. The CellReconciler then checks
+  that no instance or grant names the pool and sets `Retired=True/Empty`
+  (`NotEmpty` while some remain). Until it is empty, the cell may go back
+  to Draining; once `Retired=True`, Retired is final and the principal is
+  denied.
+- **Deletion.** `kubectl delete computecell <cell>` waits on the finalizer
+  `compute.ectobase.dev/cell-protection` until the cell is Retired and
+  empty (`Retired=False/DeletionWaits` meanwhile). The CellReconciler then
+  deletes the cell's objects and releases it.
+
+**Emergency revocation.** `kubectl patch computecell <cell> --type=merge -p
+'{"spec":{"revoked":true}}'` denies the cell's principal at once and closes
+its open watches. The cell is `Registered=False/Revoked` and placement
+stops. Nothing is cleaned up for you: the operator removes or moves what
+ran there.
+
+**Registration.** The cell's broker creates the cell-local `CellIdentity`
+`local` and records its UID, with its principal's UID, in the
+`ComputeCell`'s `status.registration` (a compare-and-swap). A cell whose
+identity no longer matches, for example one restored from another cell's
+etcd or pointed at another central, reports `IdentityConflict` on its
+`CellIdentity` and stops. Central keeps the registration until an
+operator resets it, in both places:
 
 ```
-# In the cluster the broker reaches (here: central).
-kubectl -n ectobase-system create token ectobase-broker-pool-a --duration=168h > token
+kubectl patch computecell <cell> --subresource=status --type=merge \
+  -p '{"status":{"registration":null}}'                        # central
+kubectl --kubeconfig <cell admin> delete cellidentity local    # the cell
+kubectl -n ectobase-system rollout restart deployment/ectobase-broker   # the cell's cluster
+```
+
+The broker then registers again under a new identity. A principal
+ServiceAccount recreated with a new UID is denied everything but
+registration until the registration is reset the same way.
+
+## The broker and its credentials
+
+Each cell runs one broker, `<release>-broker`, in its pool cluster. In
+central it is the cell's principal,
+`system:serviceaccount:ectobase-cells:<cell.name>`. Brokers no longer run
+in central, and central has no broker ServiceAccounts: `brokerAccess` and
+`brokers` fail the render.
+
+The broker's flags (`broker.flags`; the chart sets the first four):
+
+| Flag | Default | |
+|---|---|---|
+| `--cell` | `cell.name` | the cell's ComputeCell |
+| `--pool` | `cell.pool` | its pool; central's cache selects `runtime.ectobase.dev/pool=<pool>` |
+| `--central-kubeconfig` | `/etc/ectobase/central-kubeconfig/kubeconfig` | central, as the principal |
+| `--cell-kubeconfig` | `/etc/ectobase/cell-kubeconfig/kubeconfig` | the cell-apiserver, with `cell.brokerSecret` |
+| `--heartbeat-duration` | `40s` | the heartbeat Lease's duration; it is renewed every quarter of it |
+| `--health-interval`, `--health-jitter` | `30s`, `10s` | how often the health report is written when nothing changed |
+| `--central-credential-status` | `/var/run/ectobase/central/token.status.json` | the credential agent's status file |
+
+`--pools`, `--pool-lease-duration` and `--pool-lease-namespace` were
+removed and are refused by name.
+
+The broker refuses a central kubeconfig without a CA, or with
+`insecure-skip-tls-verify`. It learns its principal from a
+`SelfSubjectReview` and refuses to start unless that is
+`system:serviceaccount:ectobase-cells:<cell>`. At registration it records
+central's endpoint (the server URL and its CA) in its `CellIdentity` and
+checks it on every start. A different endpoint is an identity conflict:
+reset the registration (above) to move a cell to another central.
+
+**Credentials.** The broker's central token is short-lived. Its credential
+agent, a sidecar in the broker's pod (`ectobase-credential-agent`),
+requests it from central's TokenRequest API at start and after every half
+of `cell.central.tokenLifetime` (10m, TokenRequest's minimum). The agent
+writes the token into a memory `emptyDir` at `/var/run/ectobase/central/token`,
+atomically (a temporary file, `fsync`, `rename`), and client-go in the
+broker re-reads it. A failed request is retried with backoff (1s doubling
+to 1m). The agent authenticates with a **bootstrap token** of
+`ectobase-cell-agents/<cell>`, which may only create tokens of
+`ectobase-cells/<cell>`. Both containers verify central with `ca.crt` from
+`cell.central.caSecret`.
+
+Install a cell's credentials before its chart:
+
+```
+# In central: central's CA, and the agent's bootstrap token.
 kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > ca.crt
-cat > kubeconfig <<EOK
-apiVersion: v1
-kind: Config
-clusters:
-  - name: central
-    cluster:
-      server: https://<central apiserver>:6443
-      certificate-authority: /etc/ectobase/central/ca.crt
-users:
-  - name: broker
-    user:
-      tokenFile: /etc/ectobase/central/token
-contexts:
-  - name: central
-    context: {cluster: central, user: broker}
-current-context: central
-EOK
-# In the broker's cluster.
-kubectl -n ectobase-system create secret generic central-kubeconfig \
-  --from-file=kubeconfig --from-file=token --from-file=ca.crt
+kubectl -n ectobase-cell-agents create token <cell> --duration=720h > token
+# In the cell's pool cluster.
+kubectl -n ectobase-system create secret generic ectobase-central-ca --from-file=ca.crt
+kubectl -n ectobase-system create secret generic ectobase-cell-bootstrap --from-file=token
 ```
 
-Renew the token before it expires (the cluster caps `--duration` with
-the kube-apiserver's `--service-account-max-token-expiration`): create a
-new one and replace the Secret's `token` (`kubectl create secret …
---dry-run=client -o yaml | kubectl apply -f -`). A token created with
-`kubectl create token` cannot be revoked short of deleting the
-ServiceAccount (`helm upgrade` without that `brokerAccess` entry), so keep
-its duration short.
+The cluster caps `--duration` with kube-apiserver's
+`--service-account-max-token-expiration`.
 
-An expired token stops the broker: central answers 401, the pool's Lease
-in central is no longer renewed, and after `--pool-grace` the pool is
-declared Lost and its Machines are fenced. Automate the renewal (for
-example with a CronJob) or alert on the broker's 401s.
+- **Rotation.** Mint a new bootstrap token the same way and replace the
+  Secret's `token` (`kubectl create secret … --dry-run=client -o yaml |
+  kubectl apply -f -`). The agent re-reads its kubeconfig and token for
+  every request, so no restart is needed. Rotate well before the
+  bootstrap token expires: once it has expired, the agent can renew
+  nothing, and the principal's token runs out within its lifetime.
+- **Revocation.** Deleting `ectobase-cell-agents/<cell>` invalidates every
+  bootstrap token of it (the controller manager recreates the
+  ServiceAccount with a new UID, so mint a new bootstrap token). Tokens
+  the agent already obtained stay valid until they expire, within
+  `cell.central.tokenLifetime`. To deny the cell at once, set
+  `spec.revoked` (above).
 
-Central's ectobase API being down (its `ectobase-apiserver`, behind the
-APIServices) does not stop the broker, nor keep a restarted one from
-starting: the pool Leases are Leases of central's kube-apiserver, and the
-broker renews them from the start, as it runs its host scheduler and
-hostwatch. It delivers and reflects instances and reports capacity once
-central serves the groups it needs (`runtime.ectobase.dev` and
-`compute.ectobase.dev`) again; until then it logs `central's
-ectobase API is not available yet; the pool Leases are still renewed`
-every few seconds, then `attached to central's ectobase API`.
+**Observing the credential.** The agent exports
+`ectobase_credential_agent_token_expiry_timestamp_seconds`,
+`…_last_success_timestamp_seconds` and `…_renewals_total{result}` on
+`:8082` (`credentialAgent.flags.metrics-bind-address`). It writes its
+status next to the token (`token.status.json`). The broker reports that
+status as the cell's `CredentialRenewal` condition: `True/Renewing`;
+`False/RenewalFailing` when the last attempt failed after the last
+success; `False/CredentialExpiring` with under a quarter of the lifetime
+left; `False/CredentialExpired`; `Unknown/NoCredentialStatus` without a
+status file. It also exports `ectobase_broker_central_token_expiry_timestamp_seconds`
+and `ectobase_broker_central_credential_renewal{reason}`. Alert on these.
+An expired token stops the broker's writes: the heartbeat is no longer
+renewed, `Connected` turns False, and after `--pool-grace` the pool is
+declared Lost and its Machines are fenced. The last `RenewalFailing` or
+`CredentialExpiring` stays visible in the meantime.
 
-Alternatives: a cluster whose apiserver trusts the other cluster's
-ServiceAccount issuer (structured authentication configuration, a JWT
-authenticator) lets the broker use a projected token of its own pod with
-that audience instead. A non-expiring legacy token Secret
-(`kubernetes.io/service-account-token`) works but is not made by the chart:
-anyone who can read it has the broker's permissions until it is deleted.
+**Central's ectobase API down.** The broker keeps going when central's
+ectobase API is down (its `ectobase-apiserver`, behind the APIServices).
+The heartbeat Lease is a Lease of central's kube-apiserver, and a broker
+whose identity is already confirmed keeps renewing it, also after a
+restart, while it runs its host scheduler and hostwatch. It delivers,
+reflects and reports once central serves `runtime.ectobase.dev` and
+`compute.ectobase.dev` again. A 403 from central counts as such an outage
+and is retried, not taken as revocation.
 
 ## The computelet
 
@@ -344,15 +507,24 @@ Known limitations:
 
 ## RBAC
 
-In central, the controller manager and brokers get the four ectobase API
-groups (all verbs), Leases, events (create, patch) and namespaces (get,
-list, watch); none creates namespaces. In a cell the chart grants nothing:
-the cell-apiserver authorizes its clients by their certificates (the
-broker as a cell controller, each computelet as its host, restricted to
-what its bindings give it), and the cell components' ServiceAccounts mount
-no token. No component reads Secrets: the kubeconfigs and certificates are
-mounted, not read through the API. Narrower rules per component on the ectobase groups are a
-follow-up.
+In central, the controller manager gets the four ectobase API groups (all
+verbs), Leases, events (create, patch) and namespaces (get, list, watch);
+it creates no namespaces. In `ectobase-cells` and `ectobase-cell-agents`
+it gets the rights to make each cell's objects ([Cells](#cells)). The
+cells' principals share the ClusterRole `<release>-cell`, bound once to
+the group `system:serviceaccounts:ectobase-cells`
+([Central requirements](#central-requirements)): it holds the coarse
+rights kube-apiserver checks before it proxies a request to the ectobase
+apiserver, which then decides each request by cell, pool and object. Its
+rules equal `centralcell.ClusterRoleRules()`.
+
+In a cell the chart grants nothing: the cell-apiserver authorizes its
+clients by their certificates (the broker as a cell controller, each
+computelet as its host, restricted to what its bindings give it), and the
+cell components' ServiceAccounts mount no token. No component reads
+Secrets: the kubeconfigs, tokens and certificates are mounted, not read
+through the API. Narrower rules for the controller manager on the ectobase
+groups are a follow-up.
 
 ## Tests
 
@@ -363,11 +535,16 @@ follow-up.
   `checks.chart`.
 - `make test` includes the chart's Go tests (`internal/charttest`,
   `cmd/*/chart_test.go`): they render the chart with `helm template`.
-- `make kind-smoke`: central and a cell in kind (etcd's TLS and
-  NetworkPolicy, the cell's certificates from `hack/cellpki`, its
-  anonymous health paths, the broker through a requested token and its
-  election in the cell, the computelet scheduled, certificates kept by
-  `helm upgrade`).
+- `make kind-smoke`: central (with the UID header, `hack/kind-central.yaml`)
+  and a cell in kind. It checks etcd's TLS and NetworkPolicy; cell-a's
+  objects bound to its UID; the cell's certificates from `hack/cellpki`
+  and its anonymous health paths; the broker bootstrapped with an agent
+  token, registered with its `CellIdentity`, renewing the heartbeat as it,
+  `Connected` and `HealthReported`, and electing in the cell; its principal
+  answered NotFound for another pool's grant and Forbidden for an
+  unselected list; the computelet scheduled; certificates kept by `helm
+  upgrade`; and the garbage collector deleting the cell's objects once
+  its `ComputeCell` is gone.
 - `make test-nix-eri`: the Nix build compiles the working tree's `eri/`
   (the vendor directory holds no copy of it, so editing `eri/` does not
   change `nix/vendor-hash`; after core starts or stops importing an `eri`
