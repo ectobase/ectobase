@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
@@ -40,8 +41,10 @@ type Store struct {
 // ShortNames keeps the wrapped store's short names.
 func (s *Store) ShortNames() []string { return s.shortNames }
 
-// visible decides on obj for host; lookup is the owner read (memoized by List).
-func (s *Store) visible(ctx context.Context, host string, obj runtime.Object, lookup OwnerLookup) (bool, error) {
+// visible decides on obj for host, whose current incarnation is uid (cell
+// allocation and fencing design §4.20); lookup is the owner read (memoized
+// by List).
+func (s *Store) visible(ctx context.Context, host string, uid types.UID, obj runtime.Object, lookup OwnerLookup) (bool, error) {
 	// The cacher sends an event to many watchers wrapped (a cachingObject):
 	// decide on the object inside.
 	if c, ok := obj.(runtime.CacheableObject); ok {
@@ -58,13 +61,13 @@ func (s *Store) visible(ctx context.Context, host string, obj runtime.Object, lo
 		}
 		// Both the object returned (from a continue token's snapshot, it may
 		// be an earlier version) and the stored one are bound to host.
-		return cur.UID == i.UID && InstanceVisible(cur, host) && InstanceVisible(i, host), nil
+		return cur.UID == i.UID && InstanceVisible(cur, host, uid) && InstanceVisible(i, host, uid), nil
 	default:
 		m, err := meta.Accessor(obj)
 		if err != nil {
 			return false, err
 		}
-		return GrantVisible(ctx, m, host, lookup)
+		return GrantVisible(ctx, m, host, uid, lookup)
 	}
 }
 
@@ -92,13 +95,20 @@ func (s *Store) Get(ctx context.Context, name string, opts *metav1.GetOptions) (
 	if !ok {
 		return s.Store.Get(ctx, name, opts)
 	}
+	// Proven current for the request (§4.20, T4): the barrier, then the
+	// Host table at that progress. The object's own revision is not enough:
+	// the Host may have been replaced after the object last changed.
+	uid, err := s.current(ctx, host)
+	if err != nil {
+		return nil, err
+	}
 	fresh := *opts
 	fresh.ResourceVersion = ""
 	obj, err := s.Store.Get(ctx, name, &fresh)
 	if err != nil {
 		return nil, err
 	}
-	switch vis, err := s.visible(ctx, host, obj, s.b.owner); {
+	switch vis, err := s.visible(ctx, host, uid, obj, s.b.owner); {
 	case err != nil:
 		return nil, checkFailed(host, fmt.Errorf("checking %s's binding: %w", name, err))
 	case !vis:
@@ -135,6 +145,10 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 		return nil, busy(err)
 	}
 	defer s.b.Fence.ReleaseRelist(host)
+	barrier, err := s.barrier(ctx, host)
+	if err != nil {
+		return nil, err
+	}
 	fresh := *opts
 	if fresh.Continue == "" {
 		fresh.ResourceVersion, fresh.ResourceVersionMatch = "", ""
@@ -143,6 +157,14 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 	if err != nil {
 		return nil, err
 	}
+	// The table at progress at least the list's revision and the barrier's
+	// (§4.20, T4): fresh for the snapshot returned and for the decision.
+	if at := listRevision(list); at > barrier {
+		if err := s.wait(ctx, host, at); err != nil {
+			return nil, err
+		}
+	}
+	uid := s.b.HostUID(host)
 	items, err := meta.ExtractList(list)
 	if err != nil {
 		return nil, err
@@ -161,7 +183,7 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 	}
 	kept := items[:0]
 	for _, it := range items {
-		vis, err := s.visible(ctx, host, it, lookup)
+		vis, err := s.visible(ctx, host, uid, it, lookup)
 		if err != nil {
 			return nil, checkFailed(host, fmt.Errorf("checking a binding: %w", err))
 		}
@@ -285,6 +307,15 @@ func (s *Store) watch(ctx context.Context, host string, opts *metainternalversio
 		}
 		start = r
 	} else {
+		// Established from current state, it too waits for the table to
+		// reach etcd's current revision before it reads the incarnation
+		// (§4.20, T4).
+		switch err := s.b.Fence.WaitProgressBounded(ctx, current, resumeTimeout); {
+		case errors.Is(err, fence.ErrQueueFull):
+			return nil, busy(err)
+		case err != nil:
+			return nil, lagging(host, fmt.Errorf("the revocation watch did not reach revision %d in time: %w", current, err))
+		}
 		// A relist: a watch-list, or a watch from "" or "0" (which the
 		// server defaults to a watch-list). Only a watch-list that allows
 		// bookmarks gets the bookmark that ends its initial events; any
@@ -295,13 +326,17 @@ func (s *Store) watch(ctx context.Context, host string, opts *metainternalversio
 		o.Relist = func() { s.b.Fence.ReleaseRelist(host) }
 		o.Legacy = !initial || !opts.AllowWatchBookmarks
 	}
+	// The incarnation the watch serves, from the table caught up to etcd's
+	// current revision: a Host revocation (its deletion, recreation or a
+	// retired credential) ends the watch, so it never changes under it.
+	uid := s.b.HostUID(host)
 	in, err := s.Store.Watch(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
 	return fence.NewWatch(ctx, host, start, in, s.b.Fence,
 		func(ctx context.Context, t watch.EventType, obj runtime.Object) (fence.Verdict, error) {
-			return s.judge(ctx, host, t, obj, s.b.ownerAfter(fence.ResourceVersion(obj)))
+			return s.judge(ctx, host, uid, t, obj, s.b.ownerAfter(fence.ResourceVersion(obj)))
 		}, *o), nil
 }
 
@@ -315,7 +350,7 @@ func (s *Store) watch(ctx context.Context, host string, opts *metainternalversio
 //     owner: Skip when that owner (or, for an instance, the instance) is
 //     gone, so a client resuming from before it does not replay into the
 //     same end again; its deletion follows and is forwarded.
-func (s *Store) judge(ctx context.Context, host string, t watch.EventType, obj runtime.Object, lookup OwnerLookup) (fence.Verdict, error) {
+func (s *Store) judge(ctx context.Context, host string, uid types.UID, t watch.EventType, obj runtime.Object, lookup OwnerLookup) (fence.Verdict, error) {
 	if c, ok := obj.(runtime.CacheableObject); ok {
 		obj = c.GetObject()
 	}
@@ -330,13 +365,13 @@ func (s *Store) judge(ctx context.Context, host string, t watch.EventType, obj r
 		case KindHost:
 			return verdict(obj.(*runtimeapi.Host).Name == host), nil
 		case KindMachineInstance:
-			return verdict(InstanceVisible(obj.(*runtimeapi.MachineInstance), host)), nil
+			return verdict(InstanceVisible(obj.(*runtimeapi.MachineInstance), host, uid)), nil
 		default:
 			m, err := meta.Accessor(obj)
 			if err != nil {
 				return fence.Withhold, err
 			}
-			return verdict(m.GetLabels()[runtimev1alpha1.LabelHost] == host), nil
+			return verdict(m.GetLabels()[runtimev1alpha1.LabelHost] == host && m.GetAnnotations()[runtimev1alpha1.AnnotationHostUID] == string(uid)), nil
 		}
 	}
 	switch s.kind {
@@ -351,7 +386,7 @@ func (s *Store) judge(ctx context.Context, host string, t watch.EventType, obj r
 		case cur == nil || cur.UID != i.UID:
 			return fence.Skip, nil
 		}
-		return verdict(InstanceVisible(cur, host) && InstanceVisible(i, host)), nil
+		return verdict(InstanceVisible(cur, host, uid) && InstanceVisible(i, host, uid)), nil
 	default:
 		m, err := meta.Accessor(obj)
 		if err != nil {
@@ -365,7 +400,7 @@ func (s *Store) judge(ctx context.Context, host string, t watch.EventType, obj r
 		case gone && m.GetLabels()[runtimev1alpha1.LabelHost] == host:
 			return fence.Skip, nil
 		}
-		ok, err := GrantVisible(ctx, m, host, lookup)
+		ok, err := GrantVisible(ctx, m, host, uid, lookup)
 		return verdict(ok), err
 	}
 }
@@ -390,6 +425,11 @@ func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObj
 	if !ok {
 		return s.Store.Update(ctx, name, objInfo, createValidation, updateValidation, forceAllowCreate, opts)
 	}
+	// A write keeps the authoritative quorum read of the Host (§4.20, T4).
+	uid, err := s.b.quorumUID(ctx, host)
+	if err != nil {
+		return nil, false, checkFailed(host, fmt.Errorf("reading host %s: %w", host, err))
+	}
 	guardCreate := func(ctx context.Context, obj runtime.Object) error {
 		if s.kind != KindHost || obj.(*runtimeapi.Host).Name != host {
 			// NotFound, as for an existing object out of scope: a create by
@@ -403,17 +443,17 @@ func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObj
 		// instance is judged on its own new binding: visible's lookup
 		// would read the stored (old) one.
 		if i, ok := obj.(*runtimeapi.MachineInstance); ok {
-			if !InstanceVisible(i, host) {
+			if !InstanceVisible(i, host, uid) {
 				return apierrors.NewForbidden(s.DefaultQualifiedResource, name, fmt.Errorf("the change leaves host %s's scope", host))
 			}
-		} else if vis, err := s.visible(ctx, host, obj, s.b.owner); err != nil || !vis {
+		} else if vis, err := s.visible(ctx, host, uid, obj, s.b.owner); err != nil || !vis {
 			return apierrors.NewForbidden(s.DefaultQualifiedResource, name, fmt.Errorf("the change leaves host %s's scope", host))
 		}
 		return updateValidation(ctx, obj, old)
 	}
 	info := &guardedInfo{UpdatedObjectInfo: objInfo, key: name, check: func(ctx context.Context, old runtime.Object) error {
 		// old is the stored object inside GuaranteedUpdate: current, not cached.
-		switch vis, err := s.visible(ctx, host, old, s.b.owner); {
+		switch vis, err := s.visible(ctx, host, uid, old, s.b.owner); {
 		case err != nil:
 			return checkFailed(host, fmt.Errorf("checking %s's binding: %w", name, err))
 		case !vis:

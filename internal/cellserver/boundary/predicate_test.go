@@ -27,7 +27,8 @@ func instance(name string, uid types.UID, host string) *runtimeapi.MachineInstan
 }
 
 func grant(label string, owner *runtimeapi.MachineInstance) *runtimeapi.NetworkAttachment {
-	g := &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "g", Labels: map[string]string{runtimev1alpha1.LabelHost: label}}}
+	g := &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "g", Labels: map[string]string{runtimev1alpha1.LabelHost: label},
+		Annotations: map[string]string{runtimev1alpha1.AnnotationHostUID: "host-uid"}}}
 	if owner != nil {
 		g.OwnerReferences = []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 			Name: owner.Name, UID: owner.UID, Controller: ptr.To(true)}}
@@ -50,8 +51,12 @@ func TestInstanceVisible(t *testing.T) {
 	bound := instance("web.e1", "u1", "a")
 	targetOnly := instance("web.e2", "u2", "")
 	targetOnly.Spec.TargetHostRef = &runtimeapi.LocalObjectReference{Name: "a"}
-	if !InstanceVisible(bound, "a") || InstanceVisible(bound, "b") || InstanceVisible(targetOnly, "a") {
+	if !InstanceVisible(bound, "a", "host-uid") || InstanceVisible(bound, "b", "host-uid") || InstanceVisible(targetOnly, "a", "host-uid") {
 		t.Fatal("hostRef alone grants; targetHostRef never does")
+	}
+	// B7.4b.15: only the binding of the Host's current incarnation grants.
+	if InstanceVisible(bound, "a", "host-uid-2") || InstanceVisible(bound, "a", "") {
+		t.Fatal("a binding of an earlier incarnation, or to a Host that is gone, grants")
 	}
 }
 
@@ -70,12 +75,23 @@ func TestGrantVisible(t *testing.T) {
 		"owner rebound to b":             {grant("a", owner), lookupOf(instance("web.e1", "u1", "b")), false, false},
 		"replacement with the same name": {grant("a", owner), lookupOf(instance("web.e1", "u2", "a")), false, false},
 		"owner gone":                     {grant("a", owner), lookupOf(), false, false},
+		// B7.4b.15: the annotation and the owner's binding name the current incarnation.
+		"labelled for an earlier incarnation": {func() *runtimeapi.NetworkAttachment {
+			g := grant("a", owner)
+			g.Annotations[runtimev1alpha1.AnnotationHostUID] = "host-uid-0"
+			return g
+		}(), lookupOf(owner), false, false},
+		"owner bound to an earlier incarnation": {grant("a", owner), lookupOf(func() *runtimeapi.MachineInstance {
+			i := instance("web.e1", "u1", "a")
+			i.Spec.HostRef.UID = "host-uid-0"
+			return i
+		}()), false, false},
 		"lookup fails": {grant("a", owner), func(context.Context, string, string) (*runtimeapi.MachineInstance, error) {
 			return nil, errors.New("etcd")
 		}, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := GrantVisible(ctx, tc.g, "a", tc.lookup)
+			got, err := GrantVisible(ctx, tc.g, "a", "host-uid", tc.lookup)
 			if got != tc.want || (err != nil) != tc.err {
 				t.Fatalf("got %v, %v", got, err)
 			}
@@ -99,7 +115,7 @@ func TestInstanceVisibleOnItsOwnBinding(t *testing.T) {
 		{"an earlier version unbound", instance("web", "u1", ""), false},
 		{"another incarnation", instance("web", "u0", "a"), false},
 	} {
-		got, err := s.visible(context.Background(), "a", tt.obj, lookupOf(stored))
+		got, err := s.visible(context.Background(), "a", "host-uid", tt.obj, lookupOf(stored))
 		if err != nil || got != tt.want {
 			t.Errorf("%s: %v %v, want %v", tt.name, got, err, tt.want)
 		}
@@ -133,7 +149,7 @@ func TestVisibleUnwrapsCachedObjects(t *testing.T) {
 		{"a grant", KindNetworkAttachment, cached{grant("a", stored)}, true},
 		{"another host's grant", KindNetworkAttachment, cached{grant("b", stored)}, false},
 	} {
-		got, err := (&Store{kind: tt.kind}).visible(context.Background(), "a", tt.obj, lookupOf(stored))
+		got, err := (&Store{kind: tt.kind}).visible(context.Background(), "a", "host-uid", tt.obj, lookupOf(stored))
 		if err != nil || got != tt.want {
 			t.Errorf("%s: %v %v, want %v", tt.name, got, err, tt.want)
 		}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
@@ -88,5 +89,63 @@ func TestInstanceRevocationsFailOnAnotherKind(t *testing.T) {
 	}
 	if _, err := r.apply(watch.Event{Type: watch.Modified, Object: &runtimeapi.NetworkAttachment{}}); err == nil {
 		t.Fatal("an event of another kind was accepted")
+	}
+}
+
+func hostOfUID(name string, uid types.UID, rv string) *runtimeapi.Host {
+	return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid, ResourceVersion: rv}}
+}
+
+// TestHostRevocations (B7.4b.15 Step 3; design §4.20): a Host deleted,
+// created, or seen with another UID revokes its name at the event's
+// revision, and the table follows its current UID; an ordinary update of
+// the same incarnation revokes nothing.
+func TestHostRevocations(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		before  types.UID // the Host's UID in the list, "" for none
+		event   watch.Event
+		revoked bool
+		uid     types.UID // the table's UID after the event
+	}{
+		{"deleted", "u1", watch.Event{Type: watch.Deleted, Object: hostOfUID("a", "u1", "20")}, true, ""},
+		{"created", "", watch.Event{Type: watch.Added, Object: hostOfUID("a", "u2", "20")}, true, "u2"},
+		{"recreated, seen modified with another UID", "u1", watch.Event{Type: watch.Modified, Object: hostOfUID("a", "u2", "20")}, true, "u2"},
+		{"an ordinary update", "u1", watch.Event{Type: watch.Modified, Object: hostOfUID("a", "u1", "20")}, false, "u1"},
+	} {
+		b := &Boundary{}
+		r := &hostRevocations{b: b}
+		list := &runtimeapi.HostList{}
+		if tt.before != "" {
+			list.Items = append(list.Items, *hostOfUID("a", tt.before, "5"))
+		}
+		if err := r.reset(list); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.HostUID("a"); got != tt.before {
+			t.Fatalf("%s: the list left UID %q", tt.name, got)
+		}
+		revs, err := r.apply(tt.event)
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		var want []fence.Revocation
+		if tt.revoked {
+			want = []fence.Revocation{{Subject: "a", Revision: 20}}
+		}
+		if !reflect.DeepEqual(revs, want) {
+			t.Errorf("%s: revocations %v, want %v", tt.name, revs, want)
+		}
+		if got := b.HostUID("a"); got != tt.uid {
+			t.Errorf("%s: the table holds UID %q, want %q", tt.name, got, tt.uid)
+		}
+	}
+	// A reset drops what the list does not show.
+	b := &Boundary{}
+	r := &hostRevocations{b: b}
+	_ = r.reset(&runtimeapi.HostList{Items: []runtimeapi.Host{*hostOfUID("a", "u1", "5")}})
+	_ = r.reset(&runtimeapi.HostList{})
+	if got := b.HostUID("a"); got != "" {
+		t.Errorf("after a reset without host a: %q", got)
 	}
 }

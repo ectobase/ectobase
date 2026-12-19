@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/generic"
@@ -23,13 +24,16 @@ import (
 func (b *Boundary) SetRESTOptionsGetter(g generic.RESTOptionsGetter) { b.optsGetter = g }
 
 // StartRevoker is the post-start hook that runs the revocation watch
-// (fence.Follower) on one source, every instance: an instance leaving a
-// host revokes the host. Fence is synced once its first list is applied.
+// (fence.Follower) on two sources: every instance (an instance leaving a
+// host revokes the host) and every Host (a Host deleted or recreated
+// revokes its name, and the Host table follows it). Fence is synced once
+// every first list is applied.
 func (b *Boundary) StartRevoker(hc genericapiserver.PostStartHookContext) error {
-	if b.optsGetter == nil || b.instances == nil {
-		return errors.New("the boundary has no instance storage")
+	if b.optsGetter == nil || b.instances == nil || b.hosts == nil {
+		return errors.New("the boundary has no instance or Host storage")
 	}
 	rev := &instanceRevocations{}
+	hosts := &hostRevocations{b: b}
 	return b.follower.Start(hc, b.optsGetter, fence.Source{
 		GroupResource: runtimev1alpha1.SchemeGroupVersion.WithResource("machineinstances").GroupResource(),
 		New:           b.instances.NewFunc,
@@ -38,6 +42,15 @@ func (b *Boundary) StartRevoker(hc genericapiserver.PostStartHookContext) error 
 		Prefix: b.instances.KeyRootFunc(genericapirequest.NewContext()),
 		Reset:  rev.reset,
 		Apply:  rev.apply,
+	}, fence.Source{
+		// The Hosts: the fenced Host table and the Host revocations (cell
+		// allocation and fencing design §4.20).
+		GroupResource: runtimev1alpha1.SchemeGroupVersion.WithResource("hosts").GroupResource(),
+		New:           b.hosts.NewFunc,
+		NewList:       b.hosts.NewListFunc,
+		Prefix:        b.hosts.KeyRootFunc(genericapirequest.NewContext()),
+		Reset:         hosts.reset,
+		Apply:         hosts.apply,
 	})
 }
 
@@ -92,4 +105,54 @@ func hostOf(i *runtimeapi.MachineInstance) string {
 		return ""
 	}
 	return i.Spec.HostRef.Name
+}
+
+// hostRevocations turns Host events into revocations and keeps the fenced
+// Host table (cell allocation and fencing design §4.20): a Host deleted,
+// added (a recreation; a first creation revokes nothing anyone held), or
+// seen with another UID than the last one of its name revokes the name at
+// the event's revision, so no open watch, resume or relist goes on across
+// an incarnation change.
+type hostRevocations struct {
+	b *Boundary
+}
+
+// reset starts the table over from a list of every Host.
+func (r *hostRevocations) reset(list runtime.Object) error {
+	l, ok := list.(*runtimeapi.HostList)
+	if !ok {
+		return fmt.Errorf("the host list is a %T", list)
+	}
+	uids := make(map[string]types.UID, len(l.Items))
+	for i := range l.Items {
+		uids[l.Items[i].Name] = l.Items[i].UID
+	}
+	r.b.mu.Lock()
+	r.b.uids = uids
+	r.b.mu.Unlock()
+	return nil
+}
+
+// apply returns the revocation one Host event causes, if any, and updates
+// the table.
+func (r *hostRevocations) apply(ev watch.Event) ([]fence.Revocation, error) {
+	h, ok := ev.Object.(*runtimeapi.Host)
+	if !ok {
+		return nil, fmt.Errorf("the host watch sent a %T", ev.Object)
+	}
+	was := r.b.HostUID(h.Name)
+	revoke := []fence.Revocation{{Subject: h.Name, Revision: fence.ResourceVersion(h)}}
+	switch ev.Type {
+	case watch.Deleted:
+		r.b.setHostUID(h.Name, "")
+		return revoke, nil
+	case watch.Added:
+		r.b.setHostUID(h.Name, h.UID)
+		return revoke, nil
+	}
+	r.b.setHostUID(h.Name, h.UID)
+	if was != h.UID {
+		return revoke, nil
+	}
+	return nil, nil
 }

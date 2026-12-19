@@ -17,9 +17,11 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/generic"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
@@ -89,6 +91,11 @@ type Boundary struct {
 	// stores are the undecorated stores of the runtime group, by resource,
 	// for the quorum reads of the cell's admission (reads.go).
 	stores map[string]*genericregistry.Store
+
+	mu sync.Mutex
+	// uids is the fenced Host table: each Host's current UID, as the
+	// follower's Host source applied it (incarnation.go).
+	uids map[string]types.UID
 }
 
 // New returns a boundary with hooks (the zero Hooks in production).
