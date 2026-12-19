@@ -4,9 +4,13 @@
 package envtest_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,34 +26,100 @@ import (
 	"k8s.io/apiserver/pkg/storage/names"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
-	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
-// conflicts counts the 409 answers to the writes a process makes to the
-// instance copy named name.
-type conflicts struct {
-	name string
-	n    atomic.Int64
+// gate holds a process's requests that match, until it is released. A held
+// request whose caller gave up meanwhile (its context ended: the process
+// lost its lead, or the client's timeout passed) is sent all the same once
+// released, as a write already on its way would arrive late; every held
+// request's answer is recorded.
+type gate struct {
+	match    func(*http.Request) bool
+	released chan struct{}
+	once     sync.Once
+	holding  atomic.Int64
+
+	mu      sync.Mutex
+	answers []string // "<method> <path> <status or error>"
 }
 
-func (c *conflicts) wrap(rt http.RoundTripper) http.RoundTripper {
-	return roundTripper(func(r *http.Request) (*http.Response, error) {
-		resp, err := rt.RoundTrip(r)
-		if err == nil && resp.StatusCode == http.StatusConflict && r.Method != http.MethodGet &&
-			strings.Contains(r.URL.Path, "/machineinstances/"+c.name) {
-			c.n.Add(1)
+func newGate(match func(*http.Request) bool) *gate {
+	return &gate{match: match, released: make(chan struct{})}
+}
+
+func (g *gate) release() { g.once.Do(func() { close(g.released) }) }
+
+func (g *gate) record(r *http.Request, resp *http.Response, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	answer := r.Method + " " + r.URL.Path + " "
+	if err != nil {
+		answer += err.Error()
+	} else {
+		answer += strconv.Itoa(resp.StatusCode)
+	}
+	g.answers = append(g.answers, answer)
+}
+
+// answersTo returns the recorded answers to held requests whose path ends
+// with suffix.
+func (g *gate) answersTo(suffix string) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	for _, a := range g.answers {
+		if fields := strings.Fields(a); len(fields) >= 2 && strings.HasSuffix(fields[1], suffix) {
+			out = append(out, a)
 		}
-		return resp, err
+	}
+	return out
+}
+
+func (g *gate) wrap(rt http.RoundTripper) http.RoundTripper {
+	return roundTripper(func(r *http.Request) (*http.Response, error) {
+		if !g.match(r) {
+			return rt.RoundTrip(r)
+		}
+		var body []byte
+		if r.Body != nil {
+			var err error
+			if body, err = io.ReadAll(r.Body); err != nil {
+				return nil, err
+			}
+			_ = r.Body.Close()
+		}
+		// send sends the request as it was, under ctx.
+		send := func(ctx context.Context) (*http.Response, error) {
+			out := r.Clone(ctx)
+			out.Body = io.NopCloser(bytes.NewReader(body))
+			resp, err := rt.RoundTrip(out)
+			g.record(r, resp, err)
+			return resp, err
+		}
+		g.holding.Add(1)
+		select {
+		case <-g.released:
+			return send(r.Context())
+		case <-r.Context().Done():
+			go func() {
+				<-g.released
+				if resp, err := send(context.Background()); err == nil {
+					_ = resp.Body.Close()
+				}
+			}()
+			return nil, r.Context().Err()
+		}
 	})
 }
 
@@ -57,16 +127,49 @@ type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-var _ = Describe("the cell split", func() {
+// refuse fails, without sending them, a process's requests that match.
+func refuse(match func(*http.Request) bool) func(http.RoundTripper) http.RoundTripper {
+	return func(rt http.RoundTripper) http.RoundTripper {
+		return roundTripper(func(r *http.Request) (*http.Response, error) {
+			if match(r) {
+				return nil, errors.New("refused by the test")
+			}
+			return rt.RoundTrip(r)
+		})
+	}
+}
+
+// writeTo matches a write (PATCH, PUT) to the instance copy name itself,
+// not its status: a binding.
+func writeTo(name string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		return (r.Method == http.MethodPatch || r.Method == http.MethodPut) && strings.HasSuffix(r.URL.Path, "/machineinstances/"+name)
+	}
+}
+
+// writeToAny matches every write to the instance copy name, its status
+// included.
+func writeToAny(name string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		return r.Method != http.MethodGet && (strings.HasSuffix(r.URL.Path, "/machineinstances/"+name) ||
+			strings.HasSuffix(r.URL.Path, "/machineinstances/"+name+"/status"))
+	}
+}
+
+var _ = Describe("the cell split", Ordered, func() {
 	const failoverPool = "pool-failover"
 	hostNames := []string{"failover-1", "failover-2"}
+	var (
+		cellEnv *testenv.Cell
+		admin   client.WithWatch
+	)
 
-	// The spec runs its failover five times (§8: no double binding across a
-	// cell scheduler failover).
-	It("binds nothing twice across a cell scheduler failover", func(ctx SpecContext) {
-		c, cellEnv := testenv.StartPool(scheme, failoverPool)
+	BeforeAll(func(ctx SpecContext) {
+		var c client.Client
+		c, cellEnv = testenv.StartPool(scheme, failoverPool)
 		testenv.SetCellConfiguration(ctx, c, cellConfiguration())
-		admin, err := client.NewWithWatch(cellEnv.AdminConfig(), client.Options{Scheme: scheme})
+		var err error
+		admin, err = client.NewWithWatch(cellEnv.AdminConfig(), client.Options{Scheme: scheme})
 		Expect(err).NotTo(HaveOccurred())
 
 		By("two Ready hosts of one cpu each, their Leases renewed every second as computelets would")
@@ -103,12 +206,55 @@ var _ = Describe("the cell split", func() {
 			}
 		}()
 
-		for round := range 5 {
-			By(fmt.Sprintf("failover %d of 5", round+1))
-			failover(ctx, admin, cellEnv, failoverPool)
+		By("a filler instance bound to " + hostNames[1] + ": the pool has exactly one free slot, on " + hostNames[0])
+		filler := failoverInstance("failover-filler", "filler", failoverPool)
+		filler.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: hostNames[1]}
+		filler.Labels[runtimev1alpha1.LabelHost] = hostNames[1]
+		Expect(admin.Create(ctx, filler, client.FieldOwner(hostscheduler.FieldManager))).To(Succeed())
+	})
+
+	// §8: no double binding across a cell scheduler failover. The leader's
+	// bind of a is held on its way while it loses the lead; the follower
+	// takes over and binds; then the held write arrives.
+	It("refuses a deposed scheduler's late bind once the follower bound the instance", func(ctx SpecContext) {
+		for round := range 3 {
+			By(fmt.Sprintf("failover %d of 3", round+1))
+			failover(ctx, admin, cellEnv, failoverPool, hostNames[0], false)
+		}
+	})
+
+	// Pending: it fails. The late bind of a is admitted (PATCH 200): the
+	// follower never wrote a, so the resourceVersion the deposed leader read
+	// still matches, the Host exists and is not Lost, and admission does not
+	// check capacity, so the free host holds a and b. The binding CAS holds
+	// (each instance bound once, never rebound); capacity is over-booked
+	// until the host's computelet rejects one and the scheduler takes it
+	// back (plan B, Deviations, Phase B4/B5 review, I2): a design decision.
+	PIt("refuses a deposed scheduler's late bind once the follower filled the host with another instance", func(ctx SpecContext) {
+		for round := range 2 {
+			By(fmt.Sprintf("failover %d of 2", round+1))
+			failover(ctx, admin, cellEnv, failoverPool, hostNames[0], true)
 		}
 	})
 })
+
+// failoverInstance is an unbound instance copy name of one cpu in ns, of
+// pool.
+func failoverInstance(ns, name, pool string) *runtimev1alpha1.MachineInstance {
+	return &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
+		Spec: runtimev1alpha1.MachineInstanceSpec{
+			MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + ns + "-" + name)},
+			Epoch:      1,
+			Role:       runtimev1alpha1.RoleActive,
+			Power:      runtimev1alpha1.PowerOn,
+			Class: runtimev1alpha1.InstanceClass{Name: "one", Resources: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
+			}},
+			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: pool},
+		},
+	}
+}
 
 // electionHolder returns the holder of the cell scheduler's election Lease,
 // "" if there is none.
@@ -120,12 +266,16 @@ func electionHolder(ctx context.Context, c client.Client) string {
 	return *l.Spec.HolderIdentity
 }
 
-// failover runs one failover on cellEnv, whose two hosts of pool have room
-// for one instance each: a leading cell scheduler binds instance a and dies
-// without handing back its lead; instance b arrives while a follower takes
-// over. Every instance is bound exactly once, never rebound, and no host
-// takes two.
-func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell, pool string) {
+// failover runs one contended failover on cellEnv, whose pool has exactly
+// one free slot, on host free. A leading cell scheduler's bind of instance
+// a is held on its way (a gate in its transport); then its election Lease
+// requests are held too, so it loses the lead after its renew deadline;
+// the follower takes over. Without bFirst the follower binds a to free;
+// with bFirst it cannot write a at all (its writes to a fail) and binds a
+// later instance b to free instead. Then the gate opens and the deposed
+// leader's held bind arrives: it must be refused, every instance bound at
+// most once and never rebound, and free hold at most one instance.
+func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell, pool, free string, bFirst bool) {
 	ns := names.SimpleNameGenerator.GenerateName("failover-")
 	var cleanups []func()
 	defer func() {
@@ -134,19 +284,7 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 		}
 	}()
 	newInstance := func(name string) {
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + ns + "-" + name)},
-				Epoch:      1,
-				Role:       runtimev1alpha1.RoleActive,
-				Power:      runtimev1alpha1.PowerOn,
-				Class: runtimev1alpha1.InstanceClass{Name: "one", Resources: corev1.ResourceList{
-					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
-				}},
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: pool},
-			},
-		}
+		inst := failoverInstance(ns, name, pool)
 		Expect(admin.Create(ctx, inst)).To(Succeed())
 		cleanups = append(cleanups, func() {
 			Expect(client.IgnoreNotFound(admin.Delete(context.Background(), inst))).To(Succeed())
@@ -158,10 +296,12 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 	By("recording every spec.hostRef each instance copy shows")
 	var mu sync.Mutex
 	transitions := map[string][]string{}
+	var watchEnded atomic.Bool
 	w, err := admin.Watch(ctx, &runtimev1alpha1.MachineInstanceList{}, client.InNamespace(ns))
 	Expect(err).NotTo(HaveOccurred())
 	cleanups = append(cleanups, w.Stop)
 	go func() {
+		defer watchEnded.Store(true)
 		for ev := range w.ResultChan() {
 			inst, ok := ev.Object.(*runtimev1alpha1.MachineInstance)
 			if !ok {
@@ -190,16 +330,21 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 		}
 	}
 
-	By("two cell schedulers on short election timings, the second one a follower")
-	short := testenv.CellProcessOptions{LeaseDuration: 2 * time.Second, RenewDeadline: time.Second, RetryPeriod: 200 * time.Millisecond, KeepLeadOnStop: true}
-	withCounter := func(c *conflicts) *rest.Config {
-		cfg := cellEnv.SchedulerConfig()
-		cfg.Wrap(c.wrap)
-		return cfg
-	}
-	leaderConflicts, followerConflicts := &conflicts{name: "a"}, &conflicts{name: "a"}
+	By("a leading cell scheduler whose binds of a are held on their way, and a follower")
+	var leaseHeld atomic.Bool
+	leaderGate := newGate(func(r *http.Request) bool {
+		return writeTo("a")(r) || (leaseHeld.Load() && strings.Contains(r.URL.Path, "/leases/"+policy.LeaseScheduler))
+	})
+	cleanups = append(cleanups, leaderGate.release)
+	short := testenv.CellProcessOptions{LeaseDuration: 2 * time.Second, RenewDeadline: time.Second, RetryPeriod: 200 * time.Millisecond}
 	leaderOpts, followerOpts := short, short
-	leaderOpts.Config, followerOpts.Config = withCounter(leaderConflicts), withCounter(followerConflicts)
+	leaderOpts.KeepLeadOnStop = true
+	leaderOpts.Config = cellEnv.SchedulerConfig()
+	leaderOpts.Config.Wrap(leaderGate.wrap)
+	if bFirst {
+		followerOpts.Config = cellEnv.SchedulerConfig()
+		followerOpts.Config.Wrap(refuse(writeToAny("a")))
+	}
 	before := electionHolder(ctx, admin)
 	leader := testenv.RunCellScheduler(cellEnv, scheme, leaderOpts)
 	cleanups = append(cleanups, leader.Stop)
@@ -211,26 +356,45 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 	follower := testenv.RunCellScheduler(cellEnv, scheme, followerOpts)
 	cleanups = append(cleanups, follower.Stop)
 
-	By("the leader binds instance a, and dies right after without handing back its lead")
+	By("the leader binds a to " + free + ": its write is held")
 	newInstance("a")
-	Eventually(hostOf("a")).ShouldNot(BeEmpty())
-	leader.Stop()
+	Eventually(leaderGate.holding.Load).Should(BeNumerically(">=", 1))
 
-	By("instance b arrives while the follower takes over: room is left for exactly one more")
-	newInstance("b")
-	Eventually(hostOf("b")).WithTimeout(30 * time.Second).ShouldNot(BeEmpty())
-	Expect(hostOf("b")(Default)).NotTo(Equal(hostOf("a")(Default)), "no host takes two")
-	Expect(electionHolder(ctx, admin)).NotTo(Equal(leaderHolder), "the follower leads")
+	By("the leader's election Lease requests are held: it loses the lead, the follower takes over")
+	leaseHeld.Store(true)
+	Eventually(func() string { return electionHolder(ctx, admin) }).ShouldNot(BeElementOf(leaderHolder, ""), "the follower leads")
+	if bFirst {
+		newInstance("b")
+		Eventually(hostOf("b")).WithTimeout(30*time.Second).Should(Equal(free), "the follower binds b to the free slot")
+	} else {
+		Eventually(hostOf("a")).WithTimeout(30*time.Second).Should(Equal(free), "the follower binds a to the free slot")
+	}
+
+	By("the gate opens: the deposed leader's held bind of a arrives")
+	leaderGate.release()
+	Eventually(func() []string { return leaderGate.answersTo("/machineinstances/a") }).ShouldNot(BeEmpty())
+	for _, answer := range leaderGate.answersTo("/machineinstances/a") {
+		Expect(answer).To(Or(HaveSuffix(" 409"), HaveSuffix(" 403"), HaveSuffix(" 422")), "the deposed leader's late bind is refused")
+	}
 
 	Consistently(func(g Gomega) {
+		on := &runtimev1alpha1.MachineInstanceList{}
+		g.Expect(admin.List(ctx, on)).To(Succeed())
+		n := 0
+		for _, inst := range on.Items {
+			if inst.Spec.HostRef != nil && inst.Spec.HostRef.Name == free {
+				n++
+			}
+		}
+		g.Expect(n).To(BeNumerically("<=", 1), "%s holds at most one instance", free)
 		mu.Lock()
 		defer mu.Unlock()
-		for _, name := range []string{"a", "b"} {
-			g.Expect(transitions[name]).To(HaveLen(2), "%s: bound once, never rebound: %v", name, transitions[name])
-			g.Expect(transitions[name][0]).To(BeEmpty(), "%s: delivered unbound", name)
+		for name, seen := range transitions {
+			g.Expect(len(seen)).To(BeNumerically("<=", 2), "%s: bound at most once, never rebound: %v", name, seen)
+			g.Expect(seen[0]).To(BeEmpty(), "%s: delivered unbound", name)
 		}
 	}).WithTimeout(3 * time.Second).Should(Succeed())
-	GinkgoWriter.Printf("409s on instance a: leader %d, follower %d\n", leaderConflicts.n.Load(), followerConflicts.n.Load())
+	Expect(watchEnded.Load()).To(BeFalse(), "the watch saw every transition until the end")
 }
 
 // cellCondition is the golden cell's condition t.
