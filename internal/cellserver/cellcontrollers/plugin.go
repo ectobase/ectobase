@@ -64,17 +64,39 @@ type Options struct {
 	CellConfiguration func(ctx context.Context) (*runtimeapi.CellConfiguration, error)
 }
 
-// Plugin is the validating admission plugin.
+// Plugin is the validating admission plugin: the fencing check, the field
+// ownership, or both (New).
 type Plugin struct {
 	*admission.Handler
-	o Options
+	o               Options
+	fencing, fields bool
 }
 
 var _ admission.ValidationInterface = &Plugin{}
 
-// New returns the plugin.
+// New returns the plugin that checks both the fencing token and the field
+// ownership.
 func New(o Options) *Plugin {
-	return &Plugin{Handler: admission.NewHandler(admission.Create, admission.Update, admission.Delete, admission.Connect), o: o}
+	return &Plugin{Handler: admission.NewHandler(admission.Create, admission.Update, admission.Delete, admission.Connect), o: o,
+		fencing: true, fields: true}
+}
+
+// NewFencing returns the plugin that checks only the well-formed identity,
+// the CONNECT refusal and the fencing token: the first in the cell's chain,
+// so a deposed controller learns that its tenure ended before any other
+// rule answers (review minor 8).
+func NewFencing(o Options) *Plugin {
+	p := New(o)
+	p.fields = false
+	return p
+}
+
+// NewOwnership returns the plugin that checks only the field ownership:
+// the last in the cell's chain, behind NewFencing.
+func NewOwnership(o Options) *Plugin {
+	p := New(o)
+	p.fencing = false
+	return p
 }
 
 // Validate admits a controller identity's write iff its rules allow it.
@@ -97,9 +119,14 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	}
 	switch id {
 	case policy.GroupCellScheduler, policy.GroupCellControllerManager:
-		if err := p.fenced(ctx, a, id); err != nil {
-			return err
+		if p.fencing {
+			if err := p.fenced(ctx, a, id); err != nil {
+				return err
+			}
 		}
+	}
+	if !p.fields {
+		return nil
 	}
 	switch id {
 	case policy.GroupCellBroker:

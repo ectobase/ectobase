@@ -289,3 +289,39 @@ func TestNoConnect(t *testing.T) {
 		t.Errorf("an admin connects: %v", err)
 	}
 }
+
+// TestFencingSplit: the cell's chain runs the fencing check first
+// (NewFencing) and the field ownership last (NewOwnership), so a deposed
+// controller's write is refused for its token before any other rule answers
+// (review minor 8); New runs both.
+func TestFencingSplit(t *testing.T) {
+	fresh := &electionLeases{renewed: testNow.Add(-14 * time.Second)}
+	cur := tenureOf(policy.GroupCellScheduler)
+	stale := fencingtoken.Token{LeaseUID: cur.LeaseUID, Transitions: cur.Transitions, Holder: "old_z"}
+	opts := fencedPlugin(hosts{"a": storedHost("a")}, fresh).o
+	refusedByRules := create(scheduler, instance()) // the scheduler's rules refuse a create
+	for _, tc := range []struct {
+		name string
+		p    *Plugin
+		ctx  context.Context
+		want string // "" admits
+	}{
+		{"fencing, a stale token", NewFencing(opts), fenced(stale), "stale fencing token"},
+		{"fencing, the current token, a write the rules refuse", NewFencing(opts), fenced(cur), ""},
+		{"ownership, a stale token, a write the rules refuse", NewOwnership(opts), fenced(stale), "scheduler"},
+		{"ownership, no token, a write the rules admit", NewOwnership(opts), context.Background(), ""},
+		{"both, a stale token", New(opts), fenced(stale), "stale fencing token"},
+	} {
+		a := refusedByRules
+		if strings.HasSuffix(tc.name, "the rules admit") {
+			a = writes(scheduler)[0].a
+		}
+		err := validate(tc.p, tc.ctx, a)
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v", tc.name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: %v, want a refusal with %q", tc.name, err, tc.want)
+		}
+	}
+}

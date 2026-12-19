@@ -168,11 +168,13 @@ func (o *Options) standalone() apiserver.Standalone {
 	}
 }
 
-// admission is the cell's admission chain: the hypervisor admission, whose
-// binding transitions (I1–I4) hold for every writer, then the allocation
-// admission, whose rules hold for every writer too (cell allocation and
-// fencing design §4.18), then the controllers' field ownership and fencing
-// token (cell-controllers spec §5.4). The order changes only which refusal
+// admission is the cell's admission chain: the fenced controllers' fencing
+// token first (cell allocation and fencing design §3.5), so a deposed
+// controller learns that its tenure ended whatever else its write breaks;
+// then the hypervisor admission, whose binding transitions (I1–I4) hold for
+// every writer; then the allocation admission, whose rules hold for every
+// writer too (§4.18); then the controllers' field ownership (cell-controllers
+// spec §5.4). Past the fencing token, the order changes only which refusal
 // a request sees first.
 func (o *Options) admission() admission.Interface {
 	b := o.boundary
@@ -189,14 +191,16 @@ func (o *Options) admission() admission.Interface {
 func (o *Options) admissionReading(owner func(ctx context.Context, namespace, name string) (*runtimeapi.MachineInstance, error),
 	host func(ctx context.Context, name string) (*runtimeapi.Host, error),
 	leases func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error), alloc allocadmission.Options) admission.Interface {
+	cc := cellcontrollers.Options{Host: host, Lease: leases, HostLeaseNamespace: o.HostLeaseNamespace, CellConfiguration: alloc.CellConfiguration}
 	return admission.NewChainHandler(
+		cellcontrollers.NewFencing(cc),
 		hvadmission.New(hvadmission.Options{
 			Pool: o.Pool, HostLabelKeys: o.HostLabelKeys, HostLeaseNamespace: o.HostLeaseNamespace,
 			LeaseDurationMin: o.HostLeaseDurationMin, LeaseDurationMax: o.HostLeaseDurationMax,
 			Owner: owner, Host: host,
 		}),
 		allocadmission.New(alloc),
-		cellcontrollers.New(cellcontrollers.Options{Host: host, Lease: leases, HostLeaseNamespace: o.HostLeaseNamespace, CellConfiguration: alloc.CellConfiguration}),
+		cellcontrollers.NewOwnership(cc),
 	)
 }
 

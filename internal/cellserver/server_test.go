@@ -160,8 +160,10 @@ func TestChainOrder(t *testing.T) {
 		{"the scheduler unlabels a grant", sched, admission.Update, upd, grant(""), grant("a"), ""},
 		{"the scheduler unlabels a held grant", sched, admission.Update, upd, with(grant(""), held), with(grant("a"), held), "releases it first"},
 		// A labelled create I1 admits (its owner is bound to a): the
-		// broker's ownership refuses it.
-		{"the broker delivers a labelled grant", brk, admission.Create, &metav1.CreateOptions{}, grant("a"), nil, "host label"},
+		// allocation admission checks its NIC slot (G-label) before the
+		// broker's ownership would refuse it; with no record reader here,
+		// it refuses.
+		{"the broker delivers a labelled grant", brk, admission.Create, &metav1.CreateOptions{}, grant("a"), nil, "allocation rule"},
 		// A broker's unlabel: refused by both, hvadmission first while held.
 		{"the broker unlabels a held grant", brk, admission.Update, upd, with(grant(""), held), with(grant("a"), held), "releases it first"},
 		{"the broker unlabels a grant", brk, admission.Update, upd, grant(""), grant("a"), "host label"},
@@ -176,6 +178,33 @@ func TestChainOrder(t *testing.T) {
 			t.Errorf("%s: %v", tt.name, err)
 		case tt.refusal != "" && (err == nil || !strings.Contains(err.Error(), tt.refusal)):
 			t.Errorf("%s: %v, want a refusal with %q", tt.name, err, tt.refusal)
+		}
+	}
+
+	// A fenced identity's token is checked first (review minor 8): a
+	// deposed scheduler learns that its tenure ended, whichever rule its
+	// write would also break.
+	stale := fencingtoken.Token{LeaseUID: tok.LeaseUID, Transitions: tok.Transitions, Holder: "pod-0_z"}
+	for _, tt := range []struct {
+		name     string
+		u        user.Info
+		op       admission.Operation
+		cur, old runtime.Object
+	}{
+		{"a rebind (hvadmission's)", sched, admission.Update, bound("b"), bound("a")},
+		{"a bound create (allocadmission's)", sched, admission.Create, bound("a"), nil},
+		{"a release of a live Host's grant (ownership's)", mgr, admission.Update, grant("a"), with(grant("a"), held)},
+	} {
+		m := tt.cur.(metav1.Object)
+		resource := "machineinstances"
+		if _, ok := tt.cur.(*runtimeapi.NetworkAttachment); ok {
+			resource = "networkattachments"
+		}
+		a := admission.NewAttributesRecord(tt.cur, tt.old, schema.GroupVersionKind{}, "t", m.GetName(),
+			runtimev1alpha1.SchemeGroupVersion.WithResource(resource), "", tt.op, nil, false, tt.u)
+		err := chain.(admission.ValidationInterface).Validate(fencingtoken.WithPresented(context.Background(), []string{stale.String()}), a, nil)
+		if err == nil || !strings.Contains(err.Error(), "stale fencing token") {
+			t.Errorf("%s with a stale token: %v, want the fencing refusal", tt.name, err)
 		}
 	}
 }
