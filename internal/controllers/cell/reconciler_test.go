@@ -57,9 +57,14 @@ var _ = Describe("the CellReconciler", func() {
 	It("declares the pool Lost when the heartbeat stays expired for the pool grace (interim until plan C)", func(ctx SpecContext) {
 		cc, mp := newCell(ctx, "cell-c2", "pool-c2")
 		register(ctx, cc, "identity-2")
-		renew(ctx, "cell-c2", "identity-2", 10)
-		renew(ctx, "cell-c2", "identity-2", 1) // a renewal seen, for 1 s, then silence
-		Eventually(condition(ctx, cc, computev1alpha1.ConditionConnected)).Should(Equal(metav1.ConditionTrue))
+		// Renewed until a renewal is seen (two renewals in a row may reach
+		// the cache as one, a renewTime first seen), then once for 1 s, then
+		// silence.
+		Eventually(func() metav1.ConditionStatus {
+			renew(ctx, "cell-c2", "identity-2", 10)
+			return condition(ctx, cc, computev1alpha1.ConditionConnected)()
+		}).WithPolling(time.Second).Should(Equal(metav1.ConditionTrue))
+		renew(ctx, "cell-c2", "identity-2", 1)
 		Eventually(condition(ctx, cc, computev1alpha1.ConditionConnected)).Should(Equal(metav1.ConditionFalse), "a transition: it expired")
 		Eventually(lost(ctx, mp.Name), "20s").Should(BeTrue())
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(mp), mp)).To(Succeed())
