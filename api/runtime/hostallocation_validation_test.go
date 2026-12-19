@@ -109,6 +109,8 @@ func TestHostAllocationValidation(t *testing.T) {
 		{"foreign usage negative", func(a *HostAllocation) { a.Spec.ForeignUsage.NICs = map[string]int64{"evpn": -1} }, "spec.foreignUsage.nics[evpn]"},
 		{"foreign usage of no report", func(a *HostAllocation) { a.Spec.ForeignUsage.NICs = map[string]int64{"evpn": 1} }, "spec.foreignUsage.inventorySession"},
 		{"a negative inventory sequence", func(a *HostAllocation) { a.Spec.ForeignUsage.InventorySequence = -1 }, "spec.foreignUsage.inventorySequence"},
+		// Review minor 5: nothing holds a record's deletion.
+		{"a finalizer", func(a *HostAllocation) { a.Finalizers = []string{"example.com/keep"} }, "metadata.finalizers"},
 	} {
 		a := validAllocation()
 		tc.spoil(a)

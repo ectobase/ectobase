@@ -46,9 +46,19 @@ func (p *Plugin) copyCreate(ctx context.Context, cur runtime.Object) error {
 }
 
 // copyUpdate admits an update of an instance or grant copy (design §4.5,
-// "Instance and grant writes"): F-add, for every writer.
+// "Instance and grant writes"), for every writer: F-add, and once
+// placementWired, B-bind and G-label's slot.
 func (p *Plugin) copyUpdate(ctx context.Context, a admission.Attributes, old, cur metav1.Object) error {
-	return p.holdAcquisition(ctx, a, old, cur)
+	if err := p.holdAcquisition(ctx, a, old, cur); err != nil {
+		return err
+	}
+	if !placementWired {
+		return nil
+	}
+	if inst, ok := cur.(*runtimeapi.MachineInstance); ok {
+		return p.bind(ctx, old.(*runtimeapi.MachineInstance), inst)
+	}
+	return p.grantSlot(ctx, old.(runtime.Object), cur.(runtime.Object))
 }
 
 // holdAcquisition: F-add (design §4.5, §4.14). The computelet's finalizer
@@ -170,14 +180,8 @@ func (p *Plugin) grantSlot(ctx context.Context, old, cur runtime.Object) error {
 	if rec == nil || rec.Spec.HostUID != to.UID {
 		return fmt.Errorf("host %s has no allocation record of incarnation %s", to.Name, to.UID)
 	}
+	// Only the entry of the grant's own epoch counts (review minor 11).
 	e := entryFor(rec, g.Spec.InstanceUID, g.Spec.Epoch)
-	if e == nil {
-		for i := range rec.Spec.Entries {
-			if rec.Spec.Entries[i].InstanceUID == g.Spec.InstanceUID {
-				e = &rec.Spec.Entries[i]
-			}
-		}
-	}
 	if e == nil || !slices.ContainsFunc(e.Interfaces, func(f runtimeapi.AllocationInterface) bool {
 		return f.Attachment == g.Name && f.Plugin == g.Spec.Plugin
 	}) {

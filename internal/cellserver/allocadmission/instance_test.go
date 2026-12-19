@@ -4,9 +4,7 @@
 package allocadmission
 
 import (
-	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -34,10 +32,10 @@ func bindCell(f ...func(*cell, *runtimeapi.HostAllocation)) *cell {
 
 // TestBind: B-bind (design §4.5, §4.6 item 2), for the scheduler and an
 // admin alike: a bind needs a Reserved entry, in the bound incarnation's
-// cleared record, linked to the instance's stored revision. Implemented
-// and tested here; the rule is not in the plugin's chain until the cell's
-// scheduler places through reservations (plan B, Deviations, B7.4b).
+// cleared record, linked to the instance's stored revision, through the
+// plugin as each writer.
 func TestBind(t *testing.T) {
+	wire(t)
 	unbound := boundInstance("1", "", "")
 	bound := func(uid string) *runtimeapi.MachineInstance {
 		i := boundInstance("1", "h1", "hu1")
@@ -75,14 +73,10 @@ func TestBind(t *testing.T) {
 		{"an unbind is not this rule's", bindCell(func(c *cell, _ *runtimeapi.HostAllocation) { c.records = nil }), unbound, bound("hu1"), ""},
 		{"a write that keeps the binding is not this rule's", bindCell(func(c *cell, _ *runtimeapi.HostAllocation) { c.records = nil }), bound("hu1"), bound("hu1"), ""},
 	} {
-		for _, u := range []user.Info{scheduler, admin} {
-			err := tc.c.plugin().bind(context.Background(), tc.old, tc.cur)
-			switch {
-			case tc.want == "" && err != nil:
-				t.Errorf("%s, %s: %v", u.GetName(), tc.name, err)
-			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
-				t.Errorf("%s, %s: %v, want a refusal with %q", u.GetName(), tc.name, err, tc.want)
-			}
+		// Through the plugin, as each writer: no identity is exempt (review
+		// minor 9).
+		for _, u := range []user.Info{scheduler, admin, broker, controllerManager} {
+			check(t, u.GetName()+", "+tc.name, tc.c, update(u, "", tc.cur, tc.old), tc.want)
 		}
 	}
 }
@@ -93,6 +87,7 @@ func TestBind(t *testing.T) {
 // (Its binding part, the owner bound to the incarnation the annotation
 // names, is hvadmission's I1.) Not in the chain yet, as B-bind.
 func TestGrantLabel(t *testing.T) {
+	wire(t)
 	inst := boundInstance("1", "h1", "hu1")
 	withEntry := func(plugin string, ifaces bool) *cell {
 		c := testCell()
@@ -118,13 +113,15 @@ func TestGrantLabel(t *testing.T) {
 		{"no record", func() *cell { c := withEntry("evpn", true); c.records = nil; return c }(), labelled, unlabelled, "record"},
 		{"a volume grant needs no slot", withEntry("evpn", false), volumeGrant(inst, true), volumeGrant(inst, false), ""},
 		{"an unlabel is not this rule's", withEntry("evpn", false), unlabelled, labelled, ""},
+		// Review minor 11: only the entry of the grant's own epoch counts.
+		{"the entry is of another epoch of the instance", func() *cell {
+			c := withEntry("evpn", true)
+			c.records["h1"].Spec.Entries[0].Epoch = 2
+			return c
+		}(), labelled, unlabelled, "slot"},
 	} {
-		err := tc.c.plugin().grantSlot(context.Background(), tc.old, tc.cur)
-		switch {
-		case tc.want == "" && err != nil:
-			t.Errorf("%s: %v", tc.name, err)
-		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
-			t.Errorf("%s: %v, want a refusal with %q", tc.name, err, tc.want)
+		for _, u := range []user.Info{scheduler, admin} {
+			check(t, u.GetName()+", "+tc.name, tc.c, update(u, "", tc.cur, tc.old), tc.want)
 		}
 	}
 }
@@ -210,4 +207,11 @@ func TestCopyCreate(t *testing.T) {
 	check(t, "an admin creates a labelled grant its owner holds a slot for", withEntry(true), create(admin, labelled, ""), "")
 	check(t, "an admin creates a labelled grant its owner holds no slot for", withEntry(false), create(admin, labelled, ""), "slot")
 	check(t, "an admin creates a labelled volume grant", withEntry(false), create(admin, volumeGrant(inst, true), ""), "")
+}
+
+// wire puts B-bind and G-label's slot check in the plugin's chain for t.
+func wire(t *testing.T) {
+	t.Helper()
+	placementWired = true
+	t.Cleanup(func() { placementWired = false })
 }

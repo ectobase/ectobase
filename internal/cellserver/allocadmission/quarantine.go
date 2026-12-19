@@ -163,7 +163,11 @@ func (p *Plugin) inventoryClears(ctx context.Context, h *runtimeapi.Host, rec *r
 		}
 		return fmt.Errorf("the inventory is not complete (%s)", why)
 	}
-	if meta.IsStatusConditionTrue(h.Status.Conditions, conditionForeignMachines) || len(inv.ForeignMachines) > 0 {
+	if !meta.IsStatusConditionFalse(h.Status.Conditions, conditionForeignMachines) {
+		// Only an explicit False says there is none (review minor 10).
+		return errors.New("the inventory does not report ForeignMachines=False: a foreign machine may run")
+	}
+	if len(inv.ForeignMachines) > 0 {
 		return errors.New("the inventory reports a foreign machine")
 	}
 	if inv.Explained != inv.Machines {

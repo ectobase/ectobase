@@ -142,6 +142,9 @@ func TestReserve(t *testing.T) {
 			c.hosts["h1"].Status.Conditions = []metav1.Condition{{Type: "Lost", Status: metav1.ConditionTrue}}
 		}), stored, plus(stored, reserved), "Lost"},
 		{"the Host recreated", reserveCell(func(c *cell) { c.hosts["h1"].UID = "hu2" }), stored, plus(stored, reserved), "incarnation"},
+		// Review minor 5: a record being deleted takes no new entry.
+		{"a record being deleted", reserveCell(), with(func(r *runtimeapi.HostAllocation) { r.DeletionTimestamp = &metav1.Time{Time: testNow} }),
+			plus(with(func(r *runtimeapi.HostAllocation) { r.DeletionTimestamp = &metav1.Time{Time: testNow} }), reserved), "deleted"},
 		{"the instance bound", reserveCell(func(c *cell) {
 			c.instances[0] = boundInstance("1", "h2", "hu2")
 		}), stored, plus(stored, reserved), "unbound"},
@@ -297,6 +300,20 @@ func TestNICDelta(t *testing.T) {
 			c.instances[0].Spec.Interfaces = c.instances[0].Spec.Interfaces[:1]
 		}), plus(stored, two), plus(stored, one), ""},
 		{"a shrink once the grant is gone", cellWith("", func(c *cell) {}), plus(stored, two), plus(stored, one), ""},
+		// Review minor 2: a retired record takes no new NIC.
+		{"a grow on a retired record", cellWith("evpn", func(c *cell) { c.hosts["h1"].UID = "hu2" }), plus(stored, one), plus(stored, two), "incarnation"},
+		{"a grow on a record whose Host is gone", cellWith("evpn", func(c *cell) { delete(c.hosts, "h1") }), plus(stored, one), plus(stored, two), "incarnation"},
+		// Review minor 3: the grant is read even once its instance is gone.
+		{"a shrink once the instance is gone, its grant still labelled", cellWith("evpn", func(c *cell) {
+			c.instances = nil
+			c.nets["tenant-a/web1.e1.eth1"] = grantOf(inst, "eth1", "evpn", true)
+		}), plus(stored, two), plus(stored, one), "label"},
+		{"a shrink once the instance is gone, its grant still held", cellWith("evpn", func(c *cell) {
+			c.instances = nil
+			c.nets["tenant-a/web1.e1.eth1"].Finalizers = []string{"runtime.ectobase.dev/computelet"}
+		}), plus(stored, two), plus(stored, one), "finalizer"},
+		{"a shrink once the instance and its grant's hold are gone", cellWith("evpn", func(c *cell) { c.instances = nil }),
+			plus(stored, two), plus(stored, one), ""},
 	} {
 		check(t, tc.name, tc.c, update(scheduler, "", tc.cur, tc.old), tc.want)
 	}
