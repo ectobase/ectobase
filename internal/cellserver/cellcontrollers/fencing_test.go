@@ -262,3 +262,26 @@ func TestFencingIsGeneric(t *testing.T) {
 		}
 	}
 }
+
+// TestNoConnect: a controller identity connects to nothing (a proxy or an
+// exec would bypass the token check), whatever token it presents (B7.4a
+// review, minor 10).
+func TestNoConnect(t *testing.T) {
+	p := New(Options{Lease: (&electionLeases{renewed: testNow.Add(-time.Second)}).get, Now: func() time.Time { return testNow }})
+	if !p.Handles(admission.Connect) {
+		t.Fatal("the plugin does not see CONNECT")
+	}
+	for _, u := range []user.Info{scheduler, controllerManager, broker} {
+		inst := instance()
+		a := admission.NewAttributesRecord(nil, nil, schema.GroupVersionKind{}, inst.Namespace, inst.Name,
+			resourceOf(inst), "proxy", admission.Connect, nil, false, u)
+		if err := validate(p, fenced(tenureOf(u.GetName())), a); !apierrors.IsForbidden(err) {
+			t.Errorf("%s connects: %v", u.GetName(), err)
+		}
+	}
+	a := admission.NewAttributesRecord(nil, nil, schema.GroupVersionKind{}, "t", "a",
+		resourceOf(instance()), "proxy", admission.Connect, nil, false, admin)
+	if err := validate(p, context.Background(), a); err != nil {
+		t.Errorf("an admin connects: %v", err)
+	}
+}
