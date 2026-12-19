@@ -195,3 +195,8 @@ const (
 // allocation and fencing design §4.16); the cell scheduler writes it.
 // False with NoFit while a slot is wanted and none is free.
 const ConditionInterfacesReserved = "InterfacesReserved"
+
+// ReasonReservationVoided (HostScheduled False): the instance's
+// reservation on a host was voided, because that host's incarnation is
+// gone (cell allocation and fencing design §4.14); it is placed again.
+const ReasonReservationVoided = "ReservationVoided"

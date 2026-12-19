@@ -65,6 +65,15 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the host scheduler: %w", err)
 	}
+	if err := (&AllocationReconciler{
+		Client:         mgr.GetClient(),
+		APIReader:      o.APIReader,
+		LeaseNamespace: o.LeaseNamespace,
+		Config:         cellConfig.Get,
+		Tracker:        renewer.Tracker,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setting up the allocation records: %w", err)
+	}
 	return nil
 }
 
