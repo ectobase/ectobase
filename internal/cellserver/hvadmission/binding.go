@@ -30,9 +30,8 @@ import (
 //     host to unset, never from one host to another (a rebind is an unbind,
 //     which revokes, then a bind); a grant copy's host label likewise;
 //   - an instance's host label always names its spec.hostRef (a write that
-//     makes them differ is refused), and an instance is created bound only
-//     by the host scheduler (FieldManagerHostScheduler): placement is the
-//     cell's, never a replica's;
+//     makes them differ is refused); that no instance is created bound at
+//     all is allocadmission's (B-create);
 //   - I4: a grant copy that carries a host label keeps its controller owner
 //     reference (API version, kind, name and UID): the label was set for that owner's binding;
 //   - the binding does not change while Bound or Releasing (cell-apiserver
@@ -57,7 +56,7 @@ func (p *Plugin) bindingTransitions(ctx context.Context, a admission.Attributes)
 				return nil
 			}
 		}
-		return instanceTransition(a, old, cur)
+		return instanceTransition(old, cur)
 	case *runtimeapi.NetworkAttachment:
 		var old *runtimeapi.NetworkAttachment
 		if op == admission.Update {
@@ -87,15 +86,12 @@ func (p *Plugin) bindingTransitions(ctx context.Context, a admission.Attributes)
 }
 
 // instanceTransition: I3 for spec.hostRef, with the Host incarnation (name
-// and UID) as one value, the host label naming it, and a bound create only
-// by the host scheduler. old is nil for a create.
-func instanceTransition(a admission.Attributes, old, cur *runtimeapi.MachineInstance) error {
+// and UID) as one value, and the host label naming it. old is nil for a
+// create. No create is bound at all (allocadmission, B-create): the field
+// manager a create names is no evidence of who sends it.
+func instanceTransition(old, cur *runtimeapi.MachineInstance) error {
 	to, label := hostRefOf(cur), cur.Labels[runtimev1alpha1.LabelHost]
-	if old == nil {
-		if (to.Name != "" || label != "") && fieldManager(a) != runtimev1alpha1.FieldManagerHostScheduler {
-			return fmt.Errorf("an instance is created bound (spec.hostRef or the %s label) only by the host scheduler", runtimev1alpha1.LabelHost)
-		}
-	} else if from := hostRefOf(old); from.Name != "" && from != to {
+	if from := hostRefOf(old); old != nil && from.Name != "" && from != to {
 		if binding.Holds(old) {
 			return fmt.Errorf("spec.hostRef stays host %s (%s) while the instance carries the finalizer %s: its host releases it first",
 				from.Name, from.UID, runtimev1alpha1.FinalizerComputelet)
@@ -111,14 +107,6 @@ func instanceTransition(a admission.Attributes, old, cur *runtimeapi.MachineInst
 		return fmt.Errorf("the %s label (%q) must name spec.hostRef (%q)", runtimev1alpha1.LabelHost, label, to.Name)
 	}
 	return nil
-}
-
-// fieldManager is the field manager a create names.
-func fieldManager(a admission.Attributes) string {
-	if o, ok := a.GetOperationOptions().(*metav1.CreateOptions); ok {
-		return o.FieldManager
-	}
-	return ""
 }
 
 // grantTransition: I3 and I4 for a grant copy, with its host label and its
@@ -171,9 +159,9 @@ func (p *Plugin) grantLabel(ctx context.Context, old, cur metav1.Object) error {
 	return nil
 }
 
-// hostRefOf is i's spec.hostRef; the zero reference when unbound.
+// hostRefOf is i's spec.hostRef; the zero reference when unbound (or nil).
 func hostRefOf(i *runtimeapi.MachineInstance) runtimeapi.HostReference {
-	if i.Spec.HostRef == nil {
+	if i == nil || i.Spec.HostRef == nil {
 		return runtimeapi.HostReference{}
 	}
 	return *i.Spec.HostRef

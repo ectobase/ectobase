@@ -24,6 +24,7 @@ import (
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/allocadmission"
 	"github.com/ectobase/ectobase/internal/cellserver/boundary"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
@@ -109,7 +110,7 @@ func TestChainOrder(t *testing.T) {
 			return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: tok.LeaseUID},
 				Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To(tok.Holder), LeaseTransitions: ptr.To(tok.Transitions),
 					LeaseDurationSeconds: ptr.To[int32](15), RenewTime: ptr.To(metav1.NowMicro())}}, nil
-		})
+		}, allocadmission.Options{})
 	validate := func(u user.Info, op admission.Operation, opts runtime.Object, cur, old runtime.Object) error {
 		m := cur
 		if m == nil {
@@ -136,13 +137,13 @@ func TestChainOrder(t *testing.T) {
 	}{
 		// A rebind, which the scheduler's field ownership allows: I3 refuses it.
 		{"a rebind by the scheduler", sched, admission.Update, upd, bound("b"), bound("a"), "unbind first"},
-		// A bound create under the host scheduler's field manager, which the
-		// binding transitions allow: the broker's ownership refuses it.
+		// A bound create, under any field manager, which the binding
+		// transitions allow: the allocation admission (B-create) refuses it,
+		// before the broker's ownership would.
 		{"a bound create by the broker", brk, admission.Create, &metav1.CreateOptions{FieldManager: runtimev1alpha1.FieldManagerHostScheduler},
-			bound("a"), nil, "unbound"},
-		// Both refuse a bound create by the broker under its own field
-		// manager: the binding transitions answer first.
-		{"hvadmission first", brk, admission.Create, &metav1.CreateOptions{FieldManager: "ectobase-broker"}, bound("a"), nil, "only by the host scheduler"},
+			bound("a"), nil, "never created bound"},
+		{"a bound create by the scheduler", sched, admission.Create, &metav1.CreateOptions{FieldManager: runtimev1alpha1.FieldManagerHostScheduler},
+			bound("a"), nil, "never created bound"},
 		// The scheduler's bind passes both; to a gone Host the scheduler's
 		// ownership refuses it.
 		{"a bind by the scheduler", sched, admission.Update, upd, bound("a"), bound(""), ""},

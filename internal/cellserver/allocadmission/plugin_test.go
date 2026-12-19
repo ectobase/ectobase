@@ -1,0 +1,121 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package allocadmission
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+)
+
+func identity(id string) user.Info {
+	return &user.DefaultInfo{Name: id, Groups: []string{id, user.AllAuthenticated}}
+}
+
+var (
+	broker            = identity(policy.GroupCellBroker)
+	scheduler         = identity(policy.GroupCellScheduler)
+	controllerManager = identity(policy.GroupCellControllerManager)
+	admin             = &user.DefaultInfo{Name: "op", Groups: []string{policy.GroupCellAdmins, user.AllAuthenticated}}
+	hypervisor        = &user.DefaultInfo{Name: policy.HypervisorPrefix + "a", Groups: []string{policy.GroupHypervisors, user.AllAuthenticated}}
+	everyone          = []user.Info{broker, scheduler, controllerManager, hypervisor, admin}
+)
+
+func resourceOf(obj runtime.Object) schema.GroupVersionResource {
+	res := map[string]string{"MachineInstance": "machineinstances", "HostAllocation": "hostallocations",
+		"NetworkAttachment": "networkattachments", "VolumeAttachment": "volumeattachments", "Host": "hosts"}[typeName(obj)]
+	return runtimev1alpha1.SchemeGroupVersion.WithResource(res)
+}
+
+func typeName(obj runtime.Object) string {
+	switch obj.(type) {
+	case *runtimeapi.MachineInstance:
+		return "MachineInstance"
+	case *runtimeapi.HostAllocation:
+		return "HostAllocation"
+	case *runtimeapi.NetworkAttachment:
+		return "NetworkAttachment"
+	case *runtimeapi.VolumeAttachment:
+		return "VolumeAttachment"
+	case *runtimeapi.Host:
+		return "Host"
+	}
+	return ""
+}
+
+// create is u's create of cur under field manager manager; update u's
+// write of cur over old on subresource sub; del u's deletion of old.
+func create(u user.Info, cur runtime.Object, manager string) admission.Attributes {
+	m := cur.(metav1.Object)
+	return admission.NewAttributesRecord(cur, nil, schema.GroupVersionKind{}, m.GetNamespace(), m.GetName(),
+		resourceOf(cur), "", admission.Create, &metav1.CreateOptions{FieldManager: manager}, false, u)
+}
+
+func update(u user.Info, sub string, cur, old runtime.Object) admission.Attributes {
+	m := cur.(metav1.Object)
+	return admission.NewAttributesRecord(cur, old, schema.GroupVersionKind{}, m.GetNamespace(), m.GetName(),
+		resourceOf(cur), sub, admission.Update, &metav1.UpdateOptions{}, false, u)
+}
+
+func del(u user.Info, old runtime.Object) admission.Attributes {
+	m := old.(metav1.Object)
+	return admission.NewAttributesRecord(nil, old, schema.GroupVersionKind{}, m.GetNamespace(), m.GetName(),
+		resourceOf(old), "", admission.Delete, &metav1.DeleteOptions{}, false, u)
+}
+
+// instance is the unbound instance copy tenant-a/web.e1.
+func instance() *runtimeapi.MachineInstance {
+	return &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1", UID: "i1",
+		Labels: map[string]string{runtimeapi.LabelMachineUID: "m1"}},
+		Spec: runtimeapi.MachineInstanceSpec{MachineRef: runtimeapi.MachineReference{Name: "web", UID: "m1"}, Epoch: 1}}
+}
+
+// TestBoundCreate: B-create (cell allocation and fencing design §4.5,
+// §4.18). No instance is ever created bound, by anyone, under any field
+// manager: an entry keys on the UID the server assigns on create, so no
+// reservation can exist for it.
+func TestBoundCreate(t *testing.T) {
+	p := New(Options{})
+	hostRef := func() *runtimeapi.MachineInstance {
+		i := instance()
+		i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "hu-a"}
+		return i
+	}
+	label := func() *runtimeapi.MachineInstance {
+		i := instance()
+		i.Labels[runtimeapi.LabelHost] = "a"
+		return i
+	}
+	both := func() *runtimeapi.MachineInstance {
+		i := hostRef()
+		i.Labels[runtimeapi.LabelHost] = "a"
+		return i
+	}
+	for _, u := range everyone {
+		for name, inst := range map[string]*runtimeapi.MachineInstance{"hostRef": hostRef(), "the host label": label(), "both": both()} {
+			for _, manager := range []string{"", "kubectl", runtimev1alpha1.FieldManagerHostScheduler} {
+				err := p.Validate(context.Background(), create(u, inst, manager), nil)
+				if err == nil || !strings.Contains(err.Error(), "never created bound") {
+					t.Errorf("%s creates an instance with %s under %q: %v", u.GetName(), name, manager, err)
+				}
+			}
+		}
+		if err := p.Validate(context.Background(), create(u, instance(), ""), nil); err != nil {
+			t.Errorf("%s creates an unbound instance: %v", u.GetName(), err)
+		}
+	}
+	if !p.Handles(admission.Create) || !p.Handles(admission.Update) || !p.Handles(admission.Delete) {
+		t.Error("the plugin does not see every write")
+	}
+}
