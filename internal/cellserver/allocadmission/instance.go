@@ -17,11 +17,20 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
+// placementWired says whether B-bind and G-label's slot check are in the
+// plugin's chain. They are not until the cell's scheduler places through
+// reservations and records can be cleared by an inventory (plan B,
+// B7.4b.11; Deviations, "Phase B7.4b (1–9)" and "Phase B7.4b (1–9)
+// review"): wired, they would refuse every bind and every labelled grant
+// in the cell. Tests set it to exercise the wired chain; B7.4b.11 removes
+// it.
+var placementWired bool
+
 // copyCreate admits the create of an instance or grant copy (design §4.5,
 // "Instance and grant writes"; review I4), for every writer: B-create for
 // an instance, no computelet finalizer on any copy (F-add is a hypervisor's
 // update of a copy already bound), and G-label's slot for a network grant
-// created labelled.
+// created labelled (once placementWired).
 func (p *Plugin) copyCreate(ctx context.Context, cur runtime.Object) error {
 	obj := cur.(metav1.Object)
 	if slices.Contains(obj.GetFinalizers(), finalizerComputelet) {
@@ -29,6 +38,9 @@ func (p *Plugin) copyCreate(ctx context.Context, cur runtime.Object) error {
 	}
 	if inst, ok := cur.(*runtimeapi.MachineInstance); ok {
 		return boundCreate(inst)
+	}
+	if !placementWired {
+		return nil
 	}
 	return p.grantSlot(ctx, nil, cur)
 }
@@ -92,10 +104,7 @@ func recorded(obj metav1.Object) runtimeapi.HostReference {
 // included. An unbind, or a write that keeps the binding, is not this
 // rule's.
 //
-// Not in the plugin's chain yet: wired, it would refuse every bind in the
-// cell until the scheduler places through reservations and records can be
-// cleared by an inventory (plan B, B7.4b.10, .11, .14, .16; Deviations,
-// "Phase B7.4b (1–9)").
+// In the plugin's chain once placementWired.
 func (p *Plugin) bind(ctx context.Context, old, cur *runtimeapi.MachineInstance) error {
 	if old.Spec.HostRef != nil || cur.Spec.HostRef == nil {
 		return nil
