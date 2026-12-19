@@ -171,4 +171,3 @@ func TestHoldAcquisition(t *testing.T) {
 		check(t, tc.name, tc.c, update(tc.u, "", tc.cur, tc.old), tc.want)
 	}
 }
-

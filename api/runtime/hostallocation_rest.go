@@ -167,4 +167,6 @@ type EntryKey struct {
 }
 
 // Key is e's key.
-func (e *AllocationEntry) Key() EntryKey { return EntryKey{InstanceUID: string(e.InstanceUID), Epoch: e.Epoch} }
+func (e *AllocationEntry) Key() EntryKey {
+	return EntryKey{InstanceUID: string(e.InstanceUID), Epoch: e.Epoch}
+}

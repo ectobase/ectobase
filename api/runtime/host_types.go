@@ -39,7 +39,7 @@ type HostStatus struct {
 	// Inventory is the runtime inventory of the host's current session,
 	// written by its computelet (cell allocation and fencing design §4.19):
 	// the evidence that clears an inventory quarantine of its record.
-	Inventory *HostInventory
+	Inventory  *HostInventory
 	Conditions []metav1.Condition
 }
 

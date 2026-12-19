@@ -154,7 +154,9 @@ func TestHostAllocationValidation(t *testing.T) {
 		}, func(a *HostAllocation) { a.Spec.LostQuarantineUntil = nil }, "spec.lostQuarantineUntil"},
 		{"a foreign usage report from earlier in its session", func(a *HostAllocation) {
 			a.Spec.ForeignUsage = ForeignUsage{InventorySession: "s1", InventorySequence: 5}
-		}, func(a *HostAllocation) { a.Spec.ForeignUsage = ForeignUsage{InventorySession: "s1", InventorySequence: 4} }, "spec.foreignUsage.inventorySequence"},
+		}, func(a *HostAllocation) {
+			a.Spec.ForeignUsage = ForeignUsage{InventorySession: "s1", InventorySequence: 4}
+		}, "spec.foreignUsage.inventorySequence"},
 	} {
 		old, cur := validAllocation(), validAllocation()
 		if tc.old != nil {
@@ -197,7 +199,9 @@ func TestHostAllocationValidation(t *testing.T) {
 		}},
 		{"a later foreign usage report, or another session's", func(a *HostAllocation) {
 			a.Spec.ForeignUsage = ForeignUsage{InventorySession: "s1", InventorySequence: 5}
-		}, func(a *HostAllocation) { a.Spec.ForeignUsage = ForeignUsage{InventorySession: "s2", InventorySequence: 1} }},
+		}, func(a *HostAllocation) {
+			a.Spec.ForeignUsage = ForeignUsage{InventorySession: "s2", InventorySequence: 1}
+		}},
 	} {
 		old, cur := validAllocation(), validAllocation()
 		if tc.old != nil {

@@ -24,7 +24,7 @@ func boundBody(ns, name string) []byte {
 		"apiVersion": runtimev1alpha1.SchemeGroupVersion.String(), "kind": "MachineInstance",
 		"metadata": map[string]any{"namespace": ns, "name": name, "labels": map[string]any{runtimev1alpha1.LabelHost: "a"}},
 		"spec": map[string]any{"machineRef": map[string]any{"name": "web", "uid": "m1"}, "epoch": 1, "role": "Active",
-			"class": map[string]any{"name": "small", "resources": map[string]any{}},
+			"class":   map[string]any{"name": "small", "resources": map[string]any{}},
 			"hostRef": map[string]any{"name": "a", "uid": "hu-a"}},
 	})
 	Expect(err).NotTo(HaveOccurred())

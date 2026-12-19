@@ -55,7 +55,7 @@ const (
 	// cell refused outstanding: one that changes a bound copy's frozen
 	// fields (cell allocation and fencing design §4.16, N5).
 	ConditionDeliveryHealthy = "DeliveryHealthy"
-	ConditionRetired                 = "Retired"
+	ConditionRetired         = "Retired"
 
 	ReasonRegistered        = "Registered"
 	ReasonNotRegistered     = "NotRegistered"
