@@ -379,8 +379,9 @@ var _ = Describe("capacity reporter", func() {
 		Eventually(allocatable).Should(BeZero())
 		h := newHost("2", "2Gi")
 		By("a Lease written once, as fresh by its renewTime as any, and not renewed: its computelet may be gone")
-		renewOnceFor(h, 0, 40)
-		// Its record cleared under that Lease, which stays as it was found.
+		// ReadyHost writes it, after the record: the record clears on that
+		// one write (a renewal after the quarantine, design §4.28), and
+		// the Lease stays as it was found.
 		Expect(testenv.ReadyHost(ctx, pool, h)).To(Succeed())
 		Consistently(allocatable).WithTimeout(2 * time.Second).Should(BeZero())
 

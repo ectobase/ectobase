@@ -449,12 +449,10 @@ var _ = Describe("host scheduler", func() {
 
 	It("binds to a host whose computelet's clock lags far behind, as long as it renews", func() {
 		h := newHost("a", "2", "2Gi")
-		// Its record was cleared while its clock was right: a clear reads the
-		// Lease live by the cell's clock (allocadmission), which a lagging
-		// clock never makes it.
-		renew(h)
 		// Renewed every 200ms for a second each, by a clock three hours
-		// behind: every renewTime is long past by the local clock.
+		// behind: every renewTime is long past by the local clock. Its
+		// record clears all the same: the clear takes a renewal the cell saw
+		// after the quarantine (design §4.28), whatever its renewTime.
 		rctx, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() {
@@ -474,6 +472,12 @@ var _ = Describe("host scheduler", func() {
 		})
 		// Past the first renewal's second, so only renewing keeps it live.
 		time.Sleep(2 * time.Second)
+		Expect(testenv.ReportInventory(ctx, pool, h)).To(Succeed())
+		Eventually(func(g Gomega) {
+			rec := &runtimev1alpha1.HostAllocation{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h}, rec)).To(Succeed())
+			g.Expect(rec.Spec.Quarantine).To(BeNil())
+		}).Should(Succeed(), "the scheduler clears the record on the lagging host's renewals")
 		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 	})

@@ -54,6 +54,10 @@ func retry(ctx context.Context, f func(context.Context) error) error {
 			return false, nil
 		case apierrors.IsForbidden(last) && strings.Contains(last.Error(), "read it again"):
 			return false, nil
+		// A clear judged before the host Lease's next renewal (a computelet
+		// holds it, and renews on its own).
+		case apierrors.IsForbidden(last) && strings.Contains(last.Error(), "no renewal of the host Lease"):
+			return false, nil
 		}
 		return false, last
 	})
@@ -246,16 +250,21 @@ func report(ctx context.Context, c client.Client, h *runtimev1alpha1.Host, nonce
 			live = false
 		}
 	}
-	// A Lease of the incarnation that is live is left as it is: a spec
-	// may time it.
-	if !live {
+	// The fixture renews the Lease it holds on every report: a quarantine
+	// clears only on a renewal after the record was stored (design
+	// §4.28). A live one keeps the time a spec gave it, a microsecond on.
+	{
 		holder := hostlease.Holder(h.UID, session)
 		lease.Namespace, lease.Name = runtimev1alpha1.DefaultHostLeaseNamespace, h.Name
 		lease.Spec.HolderIdentity = &holder
 		if lease.Spec.LeaseDurationSeconds == nil {
 			lease.Spec.LeaseDurationSeconds = ptr.To(int32(40))
 		}
-		lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
+		if live {
+			lease.Spec.RenewTime = &metav1.MicroTime{Time: lease.Spec.RenewTime.Add(time.Microsecond)}
+		} else {
+			lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
+		}
 		if lease.ResourceVersion == "" {
 			err = c.Create(ctx, lease)
 		} else {
@@ -265,6 +274,12 @@ func report(ctx context.Context, c client.Client, h *runtimev1alpha1.Host, nonce
 			return err
 		}
 	}
+	return writeInventory(ctx, c, h, session, nonce)
+}
+
+// writeInventory writes h's complete, empty inventory of session, echoing
+// nonce, unless h reports it already.
+func writeInventory(ctx context.Context, c client.Client, h *runtimev1alpha1.Host, session, nonce string) error {
 	if inv := h.Status.Inventory; inv != nil && inv.HostUID == h.UID && inv.SessionUID == session && inv.AllocationNonce == nonce {
 		return nil
 	}
@@ -277,6 +292,33 @@ func report(ctx context.Context, c client.Client, h *runtimev1alpha1.Host, nonce
 	meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionInventoryComplete, Status: metav1.ConditionTrue, Reason: "Complete", Message: "testenv"})
 	meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionForeignMachines, Status: metav1.ConditionFalse, Reason: "None", Message: "testenv"})
 	return c.Status().Update(ctx, h, client.FieldOwner("testenv-inventory"))
+}
+
+// ReportInventory makes host's record (EnsureRecord) and writes host's
+// complete, empty inventory echoing its nonce, under the session of host's
+// Lease, which it leaves alone: the Lease's holder renews it, by whatever
+// clock (design §4.28). The Lease must name host's current incarnation.
+// The quarantine is left for the scheduler to clear.
+func ReportInventory(ctx context.Context, c client.Client, host string) error {
+	return retry(ctx, func(ctx context.Context) error {
+		h := &runtimev1alpha1.Host{}
+		if err := c.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
+			return err
+		}
+		rec, err := EnsureRecord(ctx, c, h)
+		if err != nil || rec.Spec.Quarantine == nil {
+			return err
+		}
+		lease := &coordinationv1.Lease{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}, lease); err != nil {
+			return err
+		}
+		uid, session, ok := hostlease.Parse(ptr.Deref(lease.Spec.HolderIdentity, ""))
+		if !ok || uid != h.UID {
+			return fmt.Errorf("host %s's Lease names no session of its incarnation %s: %w", host, h.UID, errNotYet)
+		}
+		return writeInventory(ctx, c, h, session, rec.Spec.Quarantine.InventoryNonce)
+	})
 }
 
 // clearRecord clears rec's quarantine with h's current capacity and
