@@ -91,10 +91,16 @@ const HostCapabilityLiveMigration = "live-migration"
 type InstanceMigration struct {
 	// TargetEndpoint is the target's endpoint the source migrates to.
 	TargetEndpoint string
-	// Withdrawn takes TargetEndpoint back (a rollback): the source must not
-	// start a migration to it, cancels one that runs, and reports an answer
-	// for it in status.migration: the migration's phase, or, when its machine
-	// has none to it, Cancelled with the message NotStartedMessage.
+	// AttemptID is the attempt the source migrates as (the Machine's
+	// status.migration.attemptID), handed with targetEndpoint and required
+	// with it. It names the attempt in every Migrate and CancelMigration, and
+	// is set once per targetEndpoint.
+	AttemptID string
+	// Withdrawn takes targetEndpoint back (a rollback): the source must not
+	// start a migration to it, and answers for its attempt in
+	// status.migration with what CancelMigration of the attempt returns: a
+	// durable Cancelled, Succeeded if the transfer won, CancelRequested while
+	// it stops, or the Failed it ended in.
 	Withdrawn bool
 }
 
@@ -104,8 +110,19 @@ type InstanceMigrationStatus struct {
 	Endpoint string
 	// TargetEndpoint is, on a source, the endpoint its machine migrates to.
 	TargetEndpoint string
-	Phase          InstanceMigrationPhase
-	Message        string
+	// AttemptID is, on a source, the attempt the report is of.
+	AttemptID string
+	Phase InstanceMigrationPhase
+	Message string
+	// TransferStarted: the transfer may have handed the machine over. A
+	// Failed report with it set does not tell where the machine runs.
+	TransferStarted bool
+	// Durable: the host holds this outcome durably as the attempt's last (a
+	// tombstone, or a persisted terminal phase): a Cancelled attempt never
+	// transfers the machine, and a Failed one without transferStarted never
+	// did. Only a durable Cancelled or Failed lets the lifecycle controller
+	// roll an attempt back.
+	Durable bool
 }
 
 // +genclient

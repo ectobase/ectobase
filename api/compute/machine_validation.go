@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
@@ -38,6 +39,7 @@ func (o *Machine) ValidateUpdate(_ context.Context, old runtime.Object) field.Er
 		errs = append(errs, validateEpochUpdate(o, prev)...)
 		errs = append(errs, validateLastAttemptUpdate(o, prev)...)
 		errs = append(errs, validateAttemptStart(o, prev)...)
+		errs = append(errs, validateAttemptIDUpdate(o, prev)...)
 		errs = append(errs, validateInterfaceUpdate(o, prev)...)
 	}
 	return errs
@@ -181,6 +183,9 @@ func validateMigrationStatus(m *Machine) field.ErrorList {
 		if st.HandedOff != "" {
 			errs = append(errs, field.Invalid(p.Child("handedOff"), st.HandedOff, "must be empty while no migration is in progress"))
 		}
+		if st.AttemptID != "" {
+			errs = append(errs, field.Invalid(p.Child("attemptID"), st.AttemptID, "must be empty while no migration is in progress"))
+		}
 		if st.TargetLost {
 			errs = append(errs, field.Invalid(p.Child("targetLost"), st.TargetLost, "must be unset while no migration is in progress"))
 		}
@@ -191,6 +196,15 @@ func validateMigrationStatus(m *Machine) field.ErrorList {
 	}
 	if st.HandedOff != "" && st.Mode != MigrationModeLive {
 		errs = append(errs, field.Invalid(p.Child("handedOff"), st.HandedOff, "only a live attempt hands an endpoint off"))
+	}
+	if st.AttemptID != "" {
+		if st.Mode != MigrationModeLive {
+			errs = append(errs, field.Invalid(p.Child("attemptID"), st.AttemptID, "only a live attempt has an attempt id"))
+		}
+		errs = append(errs, ValidateAttemptID(st.AttemptID, p.Child("attemptID"))...)
+	}
+	if st.HandedOff != "" && st.AttemptID == "" {
+		errs = append(errs, field.Required(p.Child("attemptID"), "a hand-off records the attempt id with the endpoint"))
 	}
 	if st.OfflineReason != "" && st.Mode != MigrationModeOffline {
 		errs = append(errs, field.Invalid(p.Child("offlineReason"), st.OfflineReason, "only an offline attempt has an offline reason"))
@@ -299,4 +313,27 @@ func ValidateNetworkClasses(ctx context.Context, m, old *Machine, exists func(ct
 		}
 	}
 	return errs
+}
+
+// ValidateAttemptID checks a migration attempt id: 1 to 64 letters, digits
+// and dashes, as the ERI takes it (a UUID is one).
+func ValidateAttemptID(id string, p *field.Path) field.ErrorList {
+	if id == "" || len(id) > 64 || strings.Trim(id, "-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+		return field.ErrorList{field.Invalid(p, id, "must be 1 to 64 letters, digits and dashes")}
+	}
+	return nil
+}
+
+// validateAttemptIDUpdate keeps an attempt's id: set once per attempt, it
+// never changes while the attempt (its target epoch) is in progress.
+func validateAttemptIDUpdate(m, old *Machine) field.ErrorList {
+	was, now := old.Status.Migration, m.Status.Migration
+	if !migrationInProgress(was) || !migrationInProgress(now) || was.TargetEpoch != now.TargetEpoch || was.AttemptID == "" {
+		return nil
+	}
+	if now.AttemptID != was.AttemptID {
+		return field.ErrorList{field.Invalid(field.NewPath("status", "migration", "attemptID"), now.AttemptID,
+			fmt.Sprintf("is set once per attempt: the attempt in progress is %s", was.AttemptID))}
+	}
+	return nil
 }

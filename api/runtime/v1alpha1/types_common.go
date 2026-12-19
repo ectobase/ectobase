@@ -98,14 +98,10 @@ const (
 	InstanceMigrationSucceeded InstanceMigrationPhase = "Succeeded"
 	InstanceMigrationFailed    InstanceMigrationPhase = "Failed"
 	InstanceMigrationCancelled InstanceMigrationPhase = "Cancelled"
+	// InstanceMigrationCancelRequested: CancelMigration asked the transfer
+	// to stop, and it has not stopped yet. It is not an outcome.
+	InstanceMigrationCancelRequested InstanceMigrationPhase = "CancelRequested"
 )
-
-// NotStartedMessage is the message of the Cancelled report a source's computelet
-// writes for a withdrawn target endpoint its machine has no migration to: a
-// definitive answer that the Machine was not handed over, which it writes
-// only once it has seen the endpoint withdrawn, and after which it never
-// starts a migration to it.
-const NotStartedMessage = "the target endpoint was withdrawn before a migration to it started"
 
 // InstanceClass is the machine class an instance was resolved with.
 type InstanceClass struct {

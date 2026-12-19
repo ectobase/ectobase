@@ -90,14 +90,35 @@ type MachineRuntimeClient interface {
 	// PrepareMigration readies a MIGRATION_TARGET machine to receive and returns its endpoint.
 	PrepareMigration(ctx context.Context, in *PrepareMigrationRequest, opts ...grpc.CallOption) (*PrepareMigrationResponse, error)
 	// Migrate starts (idempotently) transferring an active machine to a target
-	// endpoint; progress is reported by GetMachine. While a migration runs, a
-	// repeated Migrate to the same endpoint returns its status, and one to
-	// another endpoint is CONFLICT. A terminal phase (SUCCEEDED, FAILED or
-	// CANCELLED) allows a new Migrate.
+	// endpoint, as the attempt attempt_id; progress is reported by GetMachine.
+	//
+	// An attempt is one migration, named by an id its manager mints and never
+	// reuses. The first request naming it binds it to its ref and
+	// target_endpoint in the provider's state: a later request naming it with
+	// another ref or endpoint is CONFLICT. An attempt has one outcome: a
+	// repeated Migrate of it returns its status (RUNNING or CANCEL_REQUESTED,
+	// or the terminal phase it ended in) and starts nothing; a Migrate of an
+	// attempt CancelMigration cancelled (its tombstone) is FAILED_PRECONDITION
+	// with reason CANCELLED. While an attempt runs, a Migrate of another one is
+	// CONFLICT; once it ended, another may start. A Migrate without attempt_id
+	// is INVALID_ARGUMENT.
 	Migrate(ctx context.Context, in *MigrateRequest, opts ...grpc.CallOption) (*MigrateResponse, error)
-	// CancelMigration, on the source, stops a running migration: its phase
-	// becomes CANCELLED and the source keeps running. It is idempotent, and a
-	// no-op once the migration has reached a terminal phase.
+	// CancelMigration names an attempt (attempt_id and target_endpoint, both
+	// required). It is idempotent and returns the attempt's established
+	// outcome: CANCELLED, CANCEL_REQUESTED while its transfer still stops,
+	// SUCCEEDED once the transfer won, or FAILED. For an attempt the provider
+	// has no record of, it persists a cancellation tombstone before answering
+	// CANCELLED; a later Migrate of that attempt is refused. A CANCELLED answer
+	// means the attempt never transferred the machine and never will: the
+	// source keeps running. Cancellation and the start of a transfer
+	// serialize in the provider: an acknowledged CANCELLED never coexists with
+	// a started transfer of the attempt.
+	//
+	// A provider advertising eri.ectobase.dev/migration-durable-cancellation
+	// persists every tombstone, and every terminal phase of an attempt, before
+	// it answers them. They survive provider restarts and are removed only
+	// when the source epoch is retired (DeleteMachine of the source machine,
+	// or its epoch superseded), never by time.
 	CancelMigration(ctx context.Context, in *CancelMigrationRequest, opts ...grpc.CallOption) (*CancelMigrationResponse, error)
 	// Promote finalizes a completed migration on the target. It is the target
 	// host's local finalization: the source host is never told, and the
@@ -311,14 +332,35 @@ type MachineRuntimeServer interface {
 	// PrepareMigration readies a MIGRATION_TARGET machine to receive and returns its endpoint.
 	PrepareMigration(context.Context, *PrepareMigrationRequest) (*PrepareMigrationResponse, error)
 	// Migrate starts (idempotently) transferring an active machine to a target
-	// endpoint; progress is reported by GetMachine. While a migration runs, a
-	// repeated Migrate to the same endpoint returns its status, and one to
-	// another endpoint is CONFLICT. A terminal phase (SUCCEEDED, FAILED or
-	// CANCELLED) allows a new Migrate.
+	// endpoint, as the attempt attempt_id; progress is reported by GetMachine.
+	//
+	// An attempt is one migration, named by an id its manager mints and never
+	// reuses. The first request naming it binds it to its ref and
+	// target_endpoint in the provider's state: a later request naming it with
+	// another ref or endpoint is CONFLICT. An attempt has one outcome: a
+	// repeated Migrate of it returns its status (RUNNING or CANCEL_REQUESTED,
+	// or the terminal phase it ended in) and starts nothing; a Migrate of an
+	// attempt CancelMigration cancelled (its tombstone) is FAILED_PRECONDITION
+	// with reason CANCELLED. While an attempt runs, a Migrate of another one is
+	// CONFLICT; once it ended, another may start. A Migrate without attempt_id
+	// is INVALID_ARGUMENT.
 	Migrate(context.Context, *MigrateRequest) (*MigrateResponse, error)
-	// CancelMigration, on the source, stops a running migration: its phase
-	// becomes CANCELLED and the source keeps running. It is idempotent, and a
-	// no-op once the migration has reached a terminal phase.
+	// CancelMigration names an attempt (attempt_id and target_endpoint, both
+	// required). It is idempotent and returns the attempt's established
+	// outcome: CANCELLED, CANCEL_REQUESTED while its transfer still stops,
+	// SUCCEEDED once the transfer won, or FAILED. For an attempt the provider
+	// has no record of, it persists a cancellation tombstone before answering
+	// CANCELLED; a later Migrate of that attempt is refused. A CANCELLED answer
+	// means the attempt never transferred the machine and never will: the
+	// source keeps running. Cancellation and the start of a transfer
+	// serialize in the provider: an acknowledged CANCELLED never coexists with
+	// a started transfer of the attempt.
+	//
+	// A provider advertising eri.ectobase.dev/migration-durable-cancellation
+	// persists every tombstone, and every terminal phase of an attempt, before
+	// it answers them. They survive provider restarts and are removed only
+	// when the source epoch is retired (DeleteMachine of the source machine,
+	// or its epoch superseded), never by time.
 	CancelMigration(context.Context, *CancelMigrationRequest) (*CancelMigrationResponse, error)
 	// Promote finalizes a completed migration on the target. It is the target
 	// host's local finalization: the source host is never told, and the

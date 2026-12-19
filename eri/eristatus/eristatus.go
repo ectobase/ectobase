@@ -48,6 +48,10 @@ const (
 	// Answered by CreateMachine, the manager places the machine on another
 	// host; by AttachInterface or AttachVolume, it reports it and retries.
 	ReasonInsufficientCapacity = "INSUFFICIENT_CAPACITY"
+	// ReasonCancelled: MachineRuntime.Migrate of an attempt that
+	// CancelMigration cancelled (its tombstone). Its code is
+	// FailedPrecondition; the attempt never transfers the machine.
+	ReasonCancelled = "CANCELLED"
 )
 
 // New returns a gRPC error with code and an ERI ErrorInfo carrying reason.
@@ -97,6 +101,11 @@ func SourceTooLarge(format string, args ...any) error {
 // InsufficientCapacity rejects a request the host cannot fit now.
 func InsufficientCapacity(format string, args ...any) error {
 	return New(codes.ResourceExhausted, ReasonInsufficientCapacity, format, args...)
+}
+
+// Cancelled refuses a Migrate of an attempt that was cancelled.
+func Cancelled(format string, args ...any) error {
+	return New(codes.FailedPrecondition, ReasonCancelled, format, args...)
 }
 
 // Reason returns the ERI reason err carries, or "" if it carries none.

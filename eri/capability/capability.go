@@ -29,6 +29,17 @@ const (
 	// Capacity is how many NICs a network plugin takes on its host: a
 	// non-negative int ("int:" optional); absent or 0 is unlimited.
 	Capacity = "eri.ectobase.dev/capacity"
+	// LiveMigration is "true" when a MachineRuntime supports PrepareMigration,
+	// Migrate, CancelMigration and Promote across hosts.
+	LiveMigration = "eri.ectobase.dev/live-migration"
+	// MigrationGroup is an opaque key two MachineRuntimes share when live
+	// migration between them is supported.
+	MigrationGroup = "eri.ectobase.dev/migration-group"
+	// MigrationDurableCancellation is "true" when a MachineRuntime keeps its
+	// migration attempts durably: a cancelled attempt's tombstone, and every
+	// attempt's terminal state, persist before they are answered and
+	// survive restarts (MachineRuntime.CancelMigration).
+	MigrationDurableCancellation = "eri.ectobase.dev/migration-durable-cancellation"
 	// MaxAttributes bounds a plugin's attributes.
 	MaxAttributes = 32
 	// MaxValueLength bounds a string or version attribute.
@@ -227,4 +238,14 @@ func ParsePlugin(info *identityv1alpha1.GetInfoResponse) (Plugin, error) {
 		return Plugin{}, fmt.Errorf("%d attributes, more than %d", len(p.Attributes), MaxAttributes)
 	}
 	return p, nil
+}
+
+// LiveMigrationEligible reports whether a MachineRuntime whose capabilities
+// are caps may take part in a live migration: it supports live migration
+// and cancels its attempts durably. Without durable cancellation, a
+// Migrate whose answer was lost could transfer the machine after its
+// manager gave the attempt up, so such a host is eligible for offline
+// migration only.
+func LiveMigrationEligible(caps map[string]string) bool {
+	return caps[LiveMigration] == "true" && caps[MigrationDurableCancellation] == "true"
 }

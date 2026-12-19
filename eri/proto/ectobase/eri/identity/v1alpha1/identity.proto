@@ -24,6 +24,12 @@ message GetInfoResponse {
   //
   //   eri.ectobase.dev/live-migration: "true" when MachineRuntime supports
   //     PrepareMigration, Migrate, CancelMigration and Promote across hosts.
+  //   eri.ectobase.dev/migration-durable-cancellation: "true" when
+  //     MachineRuntime implements migration attempts with durable
+  //     cancellation (MachineRuntime.Migrate and CancelMigration): a
+  //     cancelled attempt's tombstone, and every attempt's terminal state,
+  //     are persisted before they are answered and survive restarts. A host
+  //     without it is not eligible for live migration.
   //   eri.ectobase.dev/migration-group: an opaque key, e.g. a hash of the
   //     CPU vendor, model, features and hypervisor version. Two endpoints
   //     that report the same non-empty value promise that live migration

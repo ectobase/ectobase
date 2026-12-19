@@ -5,7 +5,6 @@ package fake
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -38,6 +37,9 @@ const (
 	// MigrationNeverFinishes: the migration stays RUNNING until
 	// CancelMigration stops it.
 	MigrationNeverFinishes
+	// MigrationFailsAfterTransfer: the migration reaches FAILED with
+	// transfer_started: the machine may have been handed over.
+	MigrationFailsAfterTransfer
 )
 
 // MachineRuntime is a fake MachineRuntime on one host (ERI spec §7.8). Its
@@ -58,6 +60,14 @@ const (
 // while it serves. SetTerminated makes a machine TERMINATED, as one whose VM
 // died, and CreateHook (SetCreateHook) refuses new machines, as a host
 // without room does.
+//
+// Its migration attempts follow the ERI's state machine (Migrate and
+// CancelMigration): a cancelled attempt keeps its tombstone, and every
+// attempt its outcome, until DeleteMachine retires its source; Restart
+// models a provider restart, which they survive. CancelDelay makes a
+// cancelled transfer stop late (CANCEL_REQUESTED meanwhile), DropAnswers
+// loses answers after their calls took effect, and HoldMigrate delays
+// Migrate calls on their way to the host.
 type MachineRuntime struct {
 	machinev1alpha1.UnimplementedMachineRuntimeServer
 	Identity
@@ -92,11 +102,28 @@ type MachineRuntime struct {
 	// it. It is called with the fake's lock held, so it must not call the
 	// fake. Set it before the fake serves, or through SetCreateHook.
 	CreateHook func(ref *machinev1alpha1.MachineRef) error
+	// CancelDelay, when positive, models a transfer that stops a while after
+	// CancelMigration asked it to: the attempt is CANCEL_REQUESTED until
+	// CancelDelay after the first CancelMigration, then CANCELLED, unless its
+	// transfer reached its outcome first. Zero: a cancelled transfer stops at
+	// once. Set it before the fake serves.
+	CancelDelay time.Duration
 
 	mu       sync.Mutex
 	tracker  *subject.Tracker
 	machines map[string]*machineEntry
 	released map[string]released
+	// attempts binds every migration attempt the fake knows, its
+	// tombstones included, to the id of the source machine it names. They
+	// are kept with the machine, and go with it at DeleteMachine.
+	attempts map[string]string
+	// drop counts, per method, the next calls whose answers are lost
+	// (DropAnswers).
+	drop map[string]int
+	// migrateGate, when set, holds Migrate calls (HoldMigrate); held counts
+	// the calls it holds.
+	migrateGate chan struct{}
+	held        int
 }
 
 type machineEntry struct {
@@ -115,9 +142,11 @@ type machineEntry struct {
 	// by ejectKey, with the time of their first Detach.
 	ejecting map[string]time.Time
 
-	migration        *machinev1alpha1.MigrationStatus
-	migrationOutcome MigrationOutcome
-	migrationSettle  time.Time
+	// attempts are the machine's migration attempts as their source, its
+	// tombstones included, by attempt id; latest is the last one Migrate
+	// started, which GetMachine reports.
+	attempts map[string]*migrationAttempt
+	latest   string
 
 	// terminated reports the machine TERMINATED, as a host reports one whose
 	// VM died (SetTerminated).
@@ -130,11 +159,15 @@ func NewMachineRuntime() *MachineRuntime {
 		tracker:  subject.NewTracker(subject.NodeTier),
 		machines: map[string]*machineEntry{},
 		released: map[string]released{},
+		attempts: map[string]string{},
+		drop:     map[string]int{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName},
 			Capabilities: map[string]string{
 				"eri.ectobase.dev/live-migration": "true",
+				// Its attempts' tombstones and terminal phases outlive Restart.
+				"eri.ectobase.dev/migration-durable-cancellation": "true",
 				// Every fake host is in one migration group unless a test
 				// says otherwise (SetMigrationGroup).
 				"eri.ectobase.dev/migration-group": "fake",
@@ -179,19 +212,68 @@ func (e *machineEntry) refresh(now time.Time) {
 	if e.mode == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE && e.observed != e.power && !now.Before(e.settle) {
 		e.observed = e.power
 	}
-	if m := e.migration; m.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING && !now.Before(e.migrationSettle) {
-		switch e.migrationOutcome {
-		case MigrationSucceeds:
+	for _, a := range e.attempts {
+		if a.refresh(now) {
 			// The Machine runs on the target now: the hypervisor stops the
 			// source, as a real one does once the transfer completes.
-			m.Phase = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED
 			e.power, e.observed = machinev1alpha1.Power_POWER_OFF, machinev1alpha1.Power_POWER_OFF
-		case MigrationFails:
-			m.Phase, m.Message = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED, "the fake's migration hook failed the migration"
-		case MigrationNeverFinishes:
 		}
 	}
 }
+
+// migrationAttempt is a migration attempt of a source machine: what a
+// provider persists of it (see Restart).
+type migrationAttempt struct {
+	status *machinev1alpha1.MigrationStatus
+	// outcome is how its transfer ends, at settle; a requested cancel stops
+	// it at stopAt, should that come first.
+	outcome        MigrationOutcome
+	settle, stopAt time.Time
+}
+
+// running reports whether a's transfer has not ended: RUNNING, or
+// CANCEL_REQUESTED.
+func (a *migrationAttempt) running() bool {
+	switch a.status.GetPhase() {
+	case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING, machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCEL_REQUESTED:
+		return true
+	}
+	return false
+}
+
+// refresh advances a to now: its transfer reaches its outcome at settle,
+// and a requested cancel stops it at stopAt, whichever comes first. It
+// reports whether the transfer succeeded now.
+func (a *migrationAttempt) refresh(now time.Time) bool {
+	if !a.running() {
+		return false
+	}
+	st := a.status
+	cancelled := st.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCEL_REQUESTED && !now.Before(a.stopAt)
+	if !now.Before(a.settle) && a.outcome != MigrationNeverFinishes && (!cancelled || !a.settle.After(a.stopAt)) {
+		switch a.outcome {
+		case MigrationSucceeds:
+			st.Phase, st.Message, st.TransferStarted = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED, "", true
+			return true
+		case MigrationFails:
+			st.Phase, st.Message = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED, "the fake's migration hook failed the migration"
+		case MigrationFailsAfterTransfer:
+			st.Phase, st.Message, st.TransferStarted = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED,
+				"the fake's migration hook failed the migration after its transfer started", true
+		}
+		return false
+	}
+	if cancelled {
+		st.Phase, st.Message = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED, msgCancelled
+	}
+	return false
+}
+
+// The messages of a cancelled attempt: one stopped, and a tombstone.
+const (
+	msgCancelled = "cancelled by CancelMigration"
+	msgTombstone = "cancelled by CancelMigration before it started"
+)
 
 // snapshot returns e as the host observes it now.
 func (e *machineEntry) snapshot(now time.Time) *machinev1alpha1.Machine {
@@ -199,7 +281,7 @@ func (e *machineEntry) snapshot(now time.Time) *machinev1alpha1.Machine {
 	m := &machinev1alpha1.Machine{
 		Ref:       proto.CloneOf(e.ref),
 		Mode:      e.mode,
-		Migration: proto.CloneOf(e.migration),
+		Migration: e.migrationStatus(),
 		Power:     e.observed,
 	}
 	switch {
@@ -267,6 +349,7 @@ func (f *MachineRuntime) CreateMachine(_ context.Context, req *machinev1alpha1.C
 		ignition:   bytes.Clone(req.GetSpec().GetIgnition()),
 		interfaces: map[string]*machinev1alpha1.Interface{},
 		volumes:    map[string]*machinev1alpha1.Volume{},
+		attempts:   map[string]*migrationAttempt{},
 	}
 	f.setPower(e, req.GetSpec().GetPower(), now)
 	for _, i := range req.GetSpec().GetInterfaces() {
@@ -303,6 +386,10 @@ func (f *MachineRuntime) DeleteMachine(_ context.Context, req *machinev1alpha1.D
 	if e, ok := f.machines[ref.GetId()]; ok {
 		f.tracker.Release(e.ref.GetMachineId(), ref.GetId())
 		f.released[ref.GetId()] = released{subject: e.ref.GetMachineId(), epoch: e.ref.GetEpoch()}
+		// The source epoch is retired: its attempts' tombstones go with it.
+		for id := range e.attempts {
+			delete(f.attempts, id)
+		}
 		delete(f.machines, ref.GetId())
 	} else if ref.GetMachineId() != "" {
 		f.tracker.Release(ref.GetMachineId(), ref.GetId())
@@ -490,20 +577,73 @@ func (f *MachineRuntime) PrepareMigration(_ context.Context, req *machinev1alpha
 	return &machinev1alpha1.PrepareMigrationResponse{Endpoint: migrationEndpoint(req.GetRef().GetId())}, nil
 }
 
-// Migrate starts a migration of an active machine. While one runs, a
-// repeated Migrate to its endpoint returns its status and one to another
-// endpoint is CONFLICT. A terminal phase allows a new migration, except that
-// a repeated Migrate to the endpoint a migration SUCCEEDED to returns that
-// status rather than transfer the machine again.
+// validAttempt checks a migration attempt id: 1 to 64 letters, digits and
+// dashes.
+func validAttempt(id string) error {
+	if id == "" || len(id) > 64 || strings.Trim(id, "-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+		return status.Errorf(codes.InvalidArgument, "attempt_id %q must be 1 to 64 letters, digits and dashes", id)
+	}
+	return nil
+}
+
+// attempt returns e's attempt id, checking that it is bound to e and to
+// endpoint: nil if the fake has no record of it. The caller holds f.mu.
+func (f *MachineRuntime) attempt(e *machineEntry, id, endpoint string) (*migrationAttempt, error) {
+	if owner, ok := f.attempts[id]; ok && owner != e.ref.GetId() {
+		return nil, eristatus.Conflict("attempt %s is of another machine", id)
+	}
+	a := e.attempts[id]
+	if a != nil && a.status.GetTargetEndpoint() != endpoint {
+		return nil, eristatus.Conflict("attempt %s migrates machine %s to another endpoint", id, e.ref.GetId())
+	}
+	return a, nil
+}
+
+// migrationStatus is the status of e's latest migration attempt, nil if
+// none.
+func (e *machineEntry) migrationStatus() *machinev1alpha1.MigrationStatus {
+	if a := e.attempts[e.latest]; a != nil {
+		return proto.CloneOf(a.status)
+	}
+	return nil
+}
+
+// Migrate starts the migration attempt attempt_id of an active machine
+// (see the ERI's Migrate): a repeated Migrate of an attempt returns its
+// status, and one of a cancelled attempt is refused CANCELLED. While an
+// attempt runs, a Migrate of another one is CONFLICT.
 func (f *MachineRuntime) Migrate(_ context.Context, req *machinev1alpha1.MigrateRequest) (*machinev1alpha1.MigrateResponse, error) {
 	if req.GetTargetEndpoint() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Migrate needs a target endpoint")
 	}
+	if err := validAttempt(req.GetAttemptId()); err != nil {
+		return nil, err
+	}
+	f.awaitMigrateGate()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	resp, err := f.migrate(req)
+	return answer(f, "Migrate", resp, err)
+}
+
+// migrate is Migrate under f.mu.
+func (f *MachineRuntime) migrate(req *machinev1alpha1.MigrateRequest) (*machinev1alpha1.MigrateResponse, error) {
+	id := req.GetAttemptId()
 	e, err := f.use(req.GetRef())
 	if err != nil {
 		return nil, err
+	}
+	now := time.Now()
+	e.refresh(now)
+	a, err := f.attempt(e, id, req.GetTargetEndpoint())
+	if err != nil {
+		return nil, err
+	}
+	if a != nil {
+		if a.status.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED {
+			return nil, eristatus.Cancelled("attempt %s of machine %s was cancelled", id, req.GetRef().GetId())
+		}
+		return &machinev1alpha1.MigrateResponse{Migration: proto.CloneOf(a.status)}, nil
 	}
 	if e.mode != corev1alpha1.GrantMode_GRANT_MODE_ACTIVE {
 		return nil, eristatus.ModeConflict("machine %s is not active and cannot be migrated", req.GetRef().GetId())
@@ -512,49 +652,145 @@ func (f *MachineRuntime) Migrate(_ context.Context, req *machinev1alpha1.Migrate
 		// As a real host answers for a machine that does not run.
 		return nil, eristatus.Unsupported("machine %s is TERMINATED: there is no guest to migrate", req.GetRef().GetId())
 	}
-	now := time.Now()
-	e.refresh(now)
-	if m := e.migration; m != nil {
-		sameEndpoint := m.GetTargetEndpoint() == req.GetTargetEndpoint()
-		switch m.GetPhase() {
-		case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING:
-			if !sameEndpoint {
-				return nil, eristatus.Conflict("machine %s is already migrating to %s", req.GetRef().GetId(), m.GetTargetEndpoint())
-			}
-			return &machinev1alpha1.MigrateResponse{Migration: proto.CloneOf(m)}, nil
-		case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED:
-			if sameEndpoint {
-				return &machinev1alpha1.MigrateResponse{Migration: proto.CloneOf(m)}, nil
-			}
+	if latest := e.attempts[e.latest]; latest != nil {
+		if latest.running() {
+			return nil, eristatus.Conflict("machine %s is already migrating (attempt %s)", req.GetRef().GetId(), e.latest)
 		}
 	}
-	e.migration = &machinev1alpha1.MigrationStatus{
-		Phase:          machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING,
-		TargetEndpoint: req.GetTargetEndpoint(),
+	a = &migrationAttempt{
+		status: &machinev1alpha1.MigrationStatus{
+			Phase:          machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING,
+			TargetEndpoint: req.GetTargetEndpoint(),
+			AttemptId:      id,
+		},
+		outcome: MigrationSucceeds,
+		settle:  now.Add(f.StateDelay),
 	}
-	e.migrationOutcome, e.migrationSettle = MigrationSucceeds, now.Add(f.StateDelay)
 	if f.MigrationHook != nil {
-		e.migrationOutcome = f.MigrationHook(proto.CloneOf(e.ref), req.GetTargetEndpoint())
+		a.outcome = f.MigrationHook(proto.CloneOf(e.ref), req.GetTargetEndpoint())
 	}
+	e.attempts[id], e.latest, f.attempts[id] = a, id, e.ref.GetId()
 	e.refresh(now)
-	return &machinev1alpha1.MigrateResponse{Migration: proto.CloneOf(e.migration)}, nil
+	return &machinev1alpha1.MigrateResponse{Migration: proto.CloneOf(a.status)}, nil
 }
 
-// CancelMigration stops a running migration of the source machine: it
-// becomes CANCELLED and the machine keeps running. It is idempotent, and a
-// no-op when the machine has no running migration.
+// CancelMigration cancels the migration attempt attempt_id (see the ERI's
+// CancelMigration): an attempt the fake has no record of gets a tombstone,
+// a running one stops (at once, or CancelDelay later), and an ended one
+// keeps its outcome, which every call returns.
 func (f *MachineRuntime) CancelMigration(_ context.Context, req *machinev1alpha1.CancelMigrationRequest) (*machinev1alpha1.CancelMigrationResponse, error) {
+	if err := validAttempt(req.GetAttemptId()); err != nil {
+		return nil, err
+	}
+	if req.GetTargetEndpoint() == "" {
+		return nil, status.Error(codes.InvalidArgument, "CancelMigration needs the attempt's target endpoint")
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	resp, err := f.cancelMigration(req)
+	return answer(f, "CancelMigration", resp, err)
+}
+
+// cancelMigration is CancelMigration under f.mu.
+func (f *MachineRuntime) cancelMigration(req *machinev1alpha1.CancelMigrationRequest) (*machinev1alpha1.CancelMigrationResponse, error) {
+	id := req.GetAttemptId()
 	e, err := f.use(req.GetRef())
 	if err != nil {
 		return nil, err
 	}
-	e.refresh(time.Now())
-	if m := e.migration; m.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
-		m.Phase, m.Message = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED, "cancelled by CancelMigration"
+	now := time.Now()
+	e.refresh(now)
+	a, err := f.attempt(e, id, req.GetTargetEndpoint())
+	if err != nil {
+		return nil, err
 	}
-	return &machinev1alpha1.CancelMigrationResponse{Migration: cmp.Or(proto.CloneOf(e.migration), &machinev1alpha1.MigrationStatus{})}, nil
+	switch {
+	case a == nil:
+		a = &migrationAttempt{status: &machinev1alpha1.MigrationStatus{
+			Phase: machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED, TargetEndpoint: req.GetTargetEndpoint(),
+			AttemptId: id, Message: msgTombstone,
+		}}
+		e.attempts[id], f.attempts[id] = a, e.ref.GetId()
+	case a.status.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING:
+		a.status.Phase, a.stopAt = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCEL_REQUESTED, now.Add(f.CancelDelay)
+		e.refresh(now)
+	}
+	return &machinev1alpha1.CancelMigrationResponse{Migration: proto.CloneOf(a.status)}, nil
+}
+
+// answer returns resp and err as method's answer, unless DropAnswers asked
+// to lose it: the call took effect, and its caller sees UNAVAILABLE. The
+// caller holds f.mu.
+func answer[T any](f *MachineRuntime, method string, resp *T, err error) (*T, error) {
+	if f.drop[method] > 0 {
+		f.drop[method]--
+		return nil, status.Errorf(codes.Unavailable, "the fake lost the answer of %s", method)
+	}
+	return resp, err
+}
+
+// DropAnswers makes the next n calls of method ("Migrate" or
+// "CancelMigration") lose their answers: each takes effect, and its caller
+// sees UNAVAILABLE, as one whose response was lost. It is safe while the
+// fake serves.
+func (f *MachineRuntime) DropAnswers(method string, n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.drop[method] += n
+}
+
+// HoldMigrate holds every Migrate that arrives from now on before it takes
+// effect, as a request delayed in flight, until the returned release is
+// called: each then takes effect, whether or not its caller still waits.
+// It is safe while the fake serves.
+func (f *MachineRuntime) HoldMigrate() (release func()) {
+	gate := make(chan struct{})
+	f.mu.Lock()
+	f.migrateGate = gate
+	f.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			f.mu.Lock()
+			if f.migrateGate == gate {
+				f.migrateGate = nil
+			}
+			f.mu.Unlock()
+			close(gate)
+		})
+	}
+}
+
+// awaitMigrateGate waits for HoldMigrate's release, if a hold is on.
+func (f *MachineRuntime) awaitMigrateGate() {
+	f.mu.Lock()
+	gate := f.migrateGate
+	if gate != nil {
+		f.held++
+	}
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+		f.mu.Lock()
+		f.held--
+		f.mu.Unlock()
+	}
+}
+
+// HeldMigrates is how many Migrate calls HoldMigrate holds now. It is safe
+// while the fake serves.
+func (f *MachineRuntime) HeldMigrates() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.held
+}
+
+// AnswersToDrop is how many answers of method DropAnswers has yet to lose.
+// It is safe while the fake serves.
+func (f *MachineRuntime) AnswersToDrop(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.drop[method]
 }
 
 // Promote finalizes a migration on this host, the target: the machine
@@ -670,4 +906,18 @@ func (f *MachineRuntime) SetTerminated(id string, terminated bool) bool {
 // none. It is safe while the fake serves.
 func (f *MachineRuntime) SetMigrationGroup(group string) {
 	f.SetCapability("eri.ectobase.dev/migration-group", group)
+}
+
+// Restart models a restart of the provider while its machines run on: what
+// a provider persists (its machines, and its migration attempts with their
+// tombstones and terminal phases) survives it; answers DropAnswers was to
+// lose, and the guests' pending ejects, do not. It is safe while the fake
+// serves.
+func (f *MachineRuntime) Restart() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	clear(f.drop)
+	for _, e := range f.machines {
+		e.ejecting = nil
+	}
 }

@@ -89,6 +89,9 @@ const (
 	InstanceMigrationSucceeded InstanceMigrationPhase = "Succeeded"
 	InstanceMigrationFailed    InstanceMigrationPhase = "Failed"
 	InstanceMigrationCancelled InstanceMigrationPhase = "Cancelled"
+	// InstanceMigrationCancelRequested: CancelMigration asked the transfer
+	// to stop, and it has not stopped yet. It is not an outcome.
+	InstanceMigrationCancelRequested InstanceMigrationPhase = "CancelRequested"
 )
 
 // InstanceClass is the machine class an instance was resolved with.

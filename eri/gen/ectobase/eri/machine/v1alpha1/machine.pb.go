@@ -139,8 +139,14 @@ const (
 	MigrationPhase_MIGRATION_PHASE_RUNNING     MigrationPhase = 1
 	MigrationPhase_MIGRATION_PHASE_SUCCEEDED   MigrationPhase = 2
 	MigrationPhase_MIGRATION_PHASE_FAILED      MigrationPhase = 3
-	// MIGRATION_PHASE_CANCELLED: CancelMigration stopped the migration.
+	// MIGRATION_PHASE_CANCELLED: CancelMigration stopped the migration, or
+	// cancelled its attempt before it started (a tombstone). The source runs
+	// on, and the attempt never transfers the machine.
 	MigrationPhase_MIGRATION_PHASE_CANCELLED MigrationPhase = 4
+	// MIGRATION_PHASE_CANCEL_REQUESTED: CancelMigration asked a running
+	// transfer to stop, and it has not stopped yet. It ends CANCELLED, or
+	// SUCCEEDED if the transfer won. It is not terminal.
+	MigrationPhase_MIGRATION_PHASE_CANCEL_REQUESTED MigrationPhase = 5
 )
 
 // Enum value maps for MigrationPhase.
@@ -151,13 +157,15 @@ var (
 		2: "MIGRATION_PHASE_SUCCEEDED",
 		3: "MIGRATION_PHASE_FAILED",
 		4: "MIGRATION_PHASE_CANCELLED",
+		5: "MIGRATION_PHASE_CANCEL_REQUESTED",
 	}
 	MigrationPhase_value = map[string]int32{
-		"MIGRATION_PHASE_UNSPECIFIED": 0,
-		"MIGRATION_PHASE_RUNNING":     1,
-		"MIGRATION_PHASE_SUCCEEDED":   2,
-		"MIGRATION_PHASE_FAILED":      3,
-		"MIGRATION_PHASE_CANCELLED":   4,
+		"MIGRATION_PHASE_UNSPECIFIED":      0,
+		"MIGRATION_PHASE_RUNNING":          1,
+		"MIGRATION_PHASE_SUCCEEDED":        2,
+		"MIGRATION_PHASE_FAILED":           3,
+		"MIGRATION_PHASE_CANCELLED":        4,
+		"MIGRATION_PHASE_CANCEL_REQUESTED": 5,
 	}
 )
 
@@ -545,8 +553,16 @@ type MigrationStatus struct {
 	Phase          MigrationPhase         `protobuf:"varint,1,opt,name=phase,proto3,enum=ectobase.eri.machine.v1alpha1.MigrationPhase" json:"phase,omitempty"`
 	TargetEndpoint string                 `protobuf:"bytes,2,opt,name=target_endpoint,json=targetEndpoint,proto3" json:"target_endpoint,omitempty"`
 	Message        string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// transfer_started: the transfer may have handed the machine over (its
+	// final state may have reached the target). A FAILED migration with
+	// transfer_started false guarantees that the machine was not handed over
+	// and runs on at the source; with it true, the phase alone does not tell
+	// where the machine runs.
+	TransferStarted bool `protobuf:"varint,4,opt,name=transfer_started,json=transferStarted,proto3" json:"transfer_started,omitempty"`
+	// attempt_id is the attempt the status is of.
+	AttemptId     string `protobuf:"bytes,5,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MigrationStatus) Reset() {
@@ -600,13 +616,28 @@ func (x *MigrationStatus) GetMessage() string {
 	return ""
 }
 
+func (x *MigrationStatus) GetTransferStarted() bool {
+	if x != nil {
+		return x.TransferStarted
+	}
+	return false
+}
+
+func (x *MigrationStatus) GetAttemptId() string {
+	if x != nil {
+		return x.AttemptId
+	}
+	return ""
+}
+
 // Machine is a machine as its host observes it.
 type Machine struct {
-	state     protoimpl.MessageState `protogen:"open.v1"`
-	Ref       *MachineRef            `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
-	Mode      v1alpha1.GrantMode     `protobuf:"varint,2,opt,name=mode,proto3,enum=ectobase.eri.core.v1alpha1.GrantMode" json:"mode,omitempty"`
-	State     MachineState           `protobuf:"varint,3,opt,name=state,proto3,enum=ectobase.eri.machine.v1alpha1.MachineState" json:"state,omitempty"`
-	Migration *MigrationStatus       `protobuf:"bytes,4,opt,name=migration,proto3" json:"migration,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Ref   *MachineRef            `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
+	Mode  v1alpha1.GrantMode     `protobuf:"varint,2,opt,name=mode,proto3,enum=ectobase.eri.core.v1alpha1.GrantMode" json:"mode,omitempty"`
+	State MachineState           `protobuf:"varint,3,opt,name=state,proto3,enum=ectobase.eri.machine.v1alpha1.MachineState" json:"state,omitempty"`
+	// migration is the machine's latest migration attempt, as its source.
+	Migration *MigrationStatus `protobuf:"bytes,4,opt,name=migration,proto3" json:"migration,omitempty"`
 	// power is the observed power state; POWER_UNSPECIFIED while not yet known.
 	Power Power `protobuf:"varint,5,opt,name=power,proto3,enum=ectobase.eri.machine.v1alpha1.Power" json:"power,omitempty"`
 	// interfaces are the observed attached interfaces.
@@ -1594,8 +1625,12 @@ type MigrateRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Ref            *MachineRef            `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
 	TargetEndpoint string                 `protobuf:"bytes,2,opt,name=target_endpoint,json=targetEndpoint,proto3" json:"target_endpoint,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// attempt_id names the migration attempt: an id its manager minted and
+	// never reuses, of 1 to 64 letters, digits and dashes; required. See
+	// Migrate.
+	AttemptId     string `protobuf:"bytes,3,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MigrateRequest) Reset() {
@@ -1638,6 +1673,13 @@ func (x *MigrateRequest) GetRef() *MachineRef {
 func (x *MigrateRequest) GetTargetEndpoint() string {
 	if x != nil {
 		return x.TargetEndpoint
+	}
+	return ""
+}
+
+func (x *MigrateRequest) GetAttemptId() string {
+	if x != nil {
+		return x.AttemptId
 	}
 	return ""
 }
@@ -1687,10 +1729,14 @@ func (x *MigrateResponse) GetMigration() *MigrationStatus {
 }
 
 type CancelMigrationRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ref           *MachineRef            `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Ref   *MachineRef            `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
+	// attempt_id and target_endpoint name the attempt to cancel; both are
+	// required (see CancelMigration).
+	AttemptId      string `protobuf:"bytes,2,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
+	TargetEndpoint string `protobuf:"bytes,3,opt,name=target_endpoint,json=targetEndpoint,proto3" json:"target_endpoint,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CancelMigrationRequest) Reset() {
@@ -1728,6 +1774,20 @@ func (x *CancelMigrationRequest) GetRef() *MachineRef {
 		return x.Ref
 	}
 	return nil
+}
+
+func (x *CancelMigrationRequest) GetAttemptId() string {
+	if x != nil {
+		return x.AttemptId
+	}
+	return ""
+}
+
+func (x *CancelMigrationRequest) GetTargetEndpoint() string {
+	if x != nil {
+		return x.TargetEndpoint
+	}
+	return ""
 }
 
 type CancelMigrationResponse struct {
@@ -2071,11 +2131,14 @@ const file_ectobase_eri_machine_v1alpha1_machine_proto_rawDesc = "" +
 	"\n" +
 	"interfaces\x18\x04 \x03(\v2(.ectobase.eri.machine.v1alpha1.InterfaceR\n" +
 	"interfaces\x12?\n" +
-	"\avolumes\x18\x05 \x03(\v2%.ectobase.eri.machine.v1alpha1.VolumeR\avolumes\"\x99\x01\n" +
+	"\avolumes\x18\x05 \x03(\v2%.ectobase.eri.machine.v1alpha1.VolumeR\avolumes\"\xe3\x01\n" +
 	"\x0fMigrationStatus\x12C\n" +
 	"\x05phase\x18\x01 \x01(\x0e2-.ectobase.eri.machine.v1alpha1.MigrationPhaseR\x05phase\x12'\n" +
 	"\x0ftarget_endpoint\x18\x02 \x01(\tR\x0etargetEndpoint\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\"\xd9\x03\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\x12)\n" +
+	"\x10transfer_started\x18\x04 \x01(\bR\x0ftransferStarted\x12\x1d\n" +
+	"\n" +
+	"attempt_id\x18\x05 \x01(\tR\tattemptId\"\xd9\x03\n" +
 	"\aMachine\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x129\n" +
 	"\x04mode\x18\x02 \x01(\x0e2%.ectobase.eri.core.v1alpha1.GrantModeR\x04mode\x12A\n" +
@@ -2126,14 +2189,19 @@ const file_ectobase_eri_machine_v1alpha1_machine_proto_rawDesc = "" +
 	"\x17PrepareMigrationRequest\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\"6\n" +
 	"\x18PrepareMigrationResponse\x12\x1a\n" +
-	"\bendpoint\x18\x01 \x01(\tR\bendpoint\"v\n" +
+	"\bendpoint\x18\x01 \x01(\tR\bendpoint\"\x95\x01\n" +
 	"\x0eMigrateRequest\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x12'\n" +
-	"\x0ftarget_endpoint\x18\x02 \x01(\tR\x0etargetEndpoint\"_\n" +
+	"\x0ftarget_endpoint\x18\x02 \x01(\tR\x0etargetEndpoint\x12\x1d\n" +
+	"\n" +
+	"attempt_id\x18\x03 \x01(\tR\tattemptId\"_\n" +
 	"\x0fMigrateResponse\x12L\n" +
-	"\tmigration\x18\x01 \x01(\v2..ectobase.eri.machine.v1alpha1.MigrationStatusR\tmigration\"U\n" +
+	"\tmigration\x18\x01 \x01(\v2..ectobase.eri.machine.v1alpha1.MigrationStatusR\tmigration\"\x9d\x01\n" +
 	"\x16CancelMigrationRequest\x12;\n" +
-	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\"g\n" +
+	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x12\x1d\n" +
+	"\n" +
+	"attempt_id\x18\x02 \x01(\tR\tattemptId\x12'\n" +
+	"\x0ftarget_endpoint\x18\x03 \x01(\tR\x0etargetEndpoint\"g\n" +
 	"\x17CancelMigrationResponse\x12L\n" +
 	"\tmigration\x18\x01 \x01(\v2..ectobase.eri.machine.v1alpha1.MigrationStatusR\tmigration\"M\n" +
 	"\x0ePromoteRequest\x12;\n" +
@@ -2158,13 +2226,14 @@ const file_ectobase_eri_machine_v1alpha1_machine_proto_rawDesc = "" +
 	"\x15MACHINE_STATE_RUNNING\x10\x02\x12\x19\n" +
 	"\x15MACHINE_STATE_STOPPED\x10\x03\x12$\n" +
 	" MACHINE_STATE_AWAITING_MIGRATION\x10\x04\x12\x1c\n" +
-	"\x18MACHINE_STATE_TERMINATED\x10\x05*\xa8\x01\n" +
+	"\x18MACHINE_STATE_TERMINATED\x10\x05*\xce\x01\n" +
 	"\x0eMigrationPhase\x12\x1f\n" +
 	"\x1bMIGRATION_PHASE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17MIGRATION_PHASE_RUNNING\x10\x01\x12\x1d\n" +
 	"\x19MIGRATION_PHASE_SUCCEEDED\x10\x02\x12\x1a\n" +
 	"\x16MIGRATION_PHASE_FAILED\x10\x03\x12\x1d\n" +
-	"\x19MIGRATION_PHASE_CANCELLED\x10\x042\xa4\r\n" +
+	"\x19MIGRATION_PHASE_CANCELLED\x10\x04\x12$\n" +
+	" MIGRATION_PHASE_CANCEL_REQUESTED\x10\x052\xa4\r\n" +
 	"\x0eMachineRuntime\x12z\n" +
 	"\rCreateMachine\x123.ectobase.eri.machine.v1alpha1.CreateMachineRequest\x1a4.ectobase.eri.machine.v1alpha1.CreateMachineResponse\x12z\n" +
 	"\rDeleteMachine\x123.ectobase.eri.machine.v1alpha1.DeleteMachineRequest\x1a4.ectobase.eri.machine.v1alpha1.DeleteMachineResponse\x12q\n" +

@@ -6,6 +6,7 @@ package runtime
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	kruntime "k8s.io/apimachinery/pkg/runtime"
@@ -28,6 +29,11 @@ func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object)
 		return errs
 	}
 	errs = append(errs, validatePoolRefSetOnce(o.Spec.PoolRef, prev.Spec.PoolRef, field.NewPath("spec", "poolRef"))...)
+	if was, now := prev.Spec.Migration, o.Spec.Migration; was != nil && now != nil && was.TargetEndpoint != "" &&
+		now.TargetEndpoint == was.TargetEndpoint && was.AttemptID != "" && now.AttemptID != was.AttemptID {
+		errs = append(errs, field.Invalid(field.NewPath("spec", "migration", "attemptID"), now.AttemptID,
+			"is set once per target endpoint: "+was.TargetEndpoint+" was handed as attempt "+was.AttemptID))
+	}
 	placedAt := field.NewPath("metadata", "annotations").Key(AnnotationPlacedAt)
 	was, had := prev.Annotations[AnnotationPlacedAt]
 	_, has := o.Annotations[AnnotationPlacedAt]
@@ -80,8 +86,18 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 	if ref := inst.Spec.TargetHostRef; ref != nil {
 		errs = append(errs, validateHostName(ref.Name, spec.Child("targetHostRef", "name"))...)
 	}
-	if mig := inst.Spec.Migration; mig != nil && mig.Withdrawn && mig.TargetEndpoint == "" {
-		errs = append(errs, field.Invalid(spec.Child("migration", "withdrawn"), mig.Withdrawn, "only a target endpoint is withdrawn"))
+	if mig := inst.Spec.Migration; mig != nil {
+		if mig.Withdrawn && mig.TargetEndpoint == "" {
+			errs = append(errs, field.Invalid(spec.Child("migration", "withdrawn"), mig.Withdrawn, "only a target endpoint is withdrawn"))
+		}
+		switch {
+		case mig.TargetEndpoint != "" && mig.AttemptID == "":
+			errs = append(errs, field.Required(spec.Child("migration", "attemptID"), "a target endpoint is handed with its attempt id"))
+		case mig.TargetEndpoint == "" && mig.AttemptID != "":
+			errs = append(errs, field.Invalid(spec.Child("migration", "attemptID"), mig.AttemptID, "only a target endpoint has an attempt id"))
+		case mig.AttemptID != "":
+			errs = append(errs, validateAttemptID(mig.AttemptID, spec.Child("migration", "attemptID"))...)
+		}
 	}
 	// The migration groups are a Host label's value (the source's, copied).
 	if g := inst.Spec.MigrationGroup; g != "" {
@@ -105,9 +121,12 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 		}
 	}
 	if mig := inst.Status.Migration; mig != nil {
-		phases := []InstanceMigrationPhase{InstanceMigrationRunning, InstanceMigrationSucceeded, InstanceMigrationFailed, InstanceMigrationCancelled}
+		phases := []InstanceMigrationPhase{InstanceMigrationRunning, InstanceMigrationCancelRequested, InstanceMigrationSucceeded, InstanceMigrationFailed, InstanceMigrationCancelled}
 		if mig.Phase != "" && !slices.Contains(phases, mig.Phase) {
 			errs = append(errs, field.NotSupported(status.Child("migration", "phase"), mig.Phase, phases))
+		}
+		if mig.AttemptID != "" {
+			errs = append(errs, validateAttemptID(mig.AttemptID, status.Child("migration", "attemptID"))...)
 		}
 	}
 	return errs
@@ -131,4 +150,13 @@ func validateLabelValue(v string, p *field.Path) field.ErrorList {
 		errs = append(errs, field.Invalid(p, v, msg))
 	}
 	return errs
+}
+
+// validateAttemptID checks a migration attempt id: 1 to 64 letters, digits
+// and dashes, as the ERI takes it (a UUID is one).
+func validateAttemptID(id string, p *field.Path) field.ErrorList {
+	if id == "" || len(id) > 64 || strings.Trim(id, "-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+		return field.ErrorList{field.Invalid(p, id, "must be 1 to 64 letters, digits and dashes")}
+	}
+	return nil
 }

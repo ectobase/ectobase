@@ -86,7 +86,7 @@ func TestMachineRuntimeTerminatedNeverMigrates(t *testing.T) {
 	req := createMachine("a", "m", 1, active, machinev1alpha1.Power_POWER_ON)
 	mustCreate(t, c, req)
 	f.SetTerminated("a", true)
-	_, err := c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: req.GetRef(), TargetEndpoint: "fake://b"})
+	_, err := c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: req.GetRef(), TargetEndpoint: "fake://b", AttemptId: "a1"})
 	if eristatus.Reason(err) != eristatus.ReasonUnsupported {
 		t.Fatalf("Migrate of a terminated machine: %v, want UNSUPPORTED", err)
 	}

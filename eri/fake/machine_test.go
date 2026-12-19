@@ -30,8 +30,9 @@ func TestMachineRuntimeConformance(t *testing.T) {
 	// two separate servers.
 	source, target := fake.NewMachineRuntime(), fake.NewMachineRuntime()
 	conformance.MachineRuntime(t, conformance.MachineFixture{
-		Source: dialer(fake.Serve(t, source.Register)),
-		Target: dialer(fake.Serve(t, target.Register)),
+		Source:  dialer(fake.Serve(t, source.Register)),
+		Target:  dialer(fake.Serve(t, target.Register)),
+		Restart: func(*testing.T) { source.Restart() },
 	})
 	expectClean(t, source, target)
 }
@@ -49,6 +50,7 @@ func TestMachineRuntimeConformanceAsync(t *testing.T) {
 	conformance.MachineRuntime(t, conformance.MachineFixture{
 		Source:       dialer(fake.Serve(t, source.Register)),
 		Target:       dialer(fake.Serve(t, target.Register)),
+		Restart:      func(*testing.T) { source.Restart() },
 		Eventually:   5 * time.Second,
 		PollInterval: 10 * time.Millisecond,
 	})
@@ -129,9 +131,9 @@ func getMachine(t *testing.T, c machinev1alpha1.MachineRuntimeClient, id string)
 	return got.GetMachine()
 }
 
-func migrate(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, endpoint string) *machinev1alpha1.MigrationStatus {
+func migrate(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, attempt, endpoint string) *machinev1alpha1.MigrationStatus {
 	t.Helper()
-	resp, err := c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint})
+	resp, err := c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint, AttemptId: attempt})
 	if err != nil {
 		t.Fatalf("Migrate to %s: %v", endpoint, err)
 	}
@@ -242,7 +244,7 @@ func TestMachineRuntimeStateDelay(t *testing.T) {
 		t.Fatalf("after the delay the machine is %v with power %v, want STOPPED and POWER_OFF", m.GetState(), m.GetPower())
 	}
 
-	if got := migrate(t, c, req.GetRef(), "fake://elsewhere").GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
+	if got := migrate(t, c, req.GetRef(), "a1", "fake://elsewhere").GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
 		t.Fatalf("a new migration is %v, want RUNNING", got)
 	}
 	time.Sleep(2 * delay)
@@ -272,15 +274,16 @@ func TestMachineRuntimeMigration(t *testing.T) {
 	if endpoint != "fake://dst" {
 		t.Fatalf("PrepareMigration endpoint %q, want fake://dst", endpoint)
 	}
-	_, err := tgt.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: dst.GetRef(), TargetEndpoint: "fake://src"})
+	_, err := tgt.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: dst.GetRef(), TargetEndpoint: "fake://src", AttemptId: "a0"})
 	if eristatus.Reason(err) != eristatus.ReasonModeConflict {
 		t.Fatalf("Migrate of a target: got %v, want MODE_CONFLICT", err)
 	}
-	_, err = source.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: src.GetRef()})
-	if status.Code(err) != codes.InvalidArgument {
-		t.Fatalf("Migrate with no endpoint: got %v, want InvalidArgument", err)
+	for _, req := range []*machinev1alpha1.MigrateRequest{{Ref: src.GetRef(), AttemptId: "a1"}, {Ref: src.GetRef(), TargetEndpoint: endpoint}, {Ref: src.GetRef(), TargetEndpoint: endpoint, AttemptId: "a/1"}} {
+		if _, err := source.Migrate(t.Context(), req); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("Migrate %v: got %v, want InvalidArgument", req, err)
+		}
 	}
-	if got := migrate(t, source, src.GetRef(), endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
+	if got := migrate(t, source, src.GetRef(), "a1", endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
 		t.Fatalf("Migrate = %v, want SUCCEEDED at once", got)
 	}
 	// The source has handed its Machine over: its hypervisor stopped it, as a
@@ -288,8 +291,8 @@ func TestMachineRuntimeMigration(t *testing.T) {
 	if m := getMachine(t, source, "src"); m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_STOPPED || m.GetPower() != machinev1alpha1.Power_POWER_OFF {
 		t.Fatalf("source after SUCCEEDED is %v with observed power %v, want STOPPED and POWER_OFF", m.GetState(), m.GetPower())
 	}
-	// A repeated Migrate to the endpoint a migration succeeded to is a retry.
-	if got := migrate(t, source, src.GetRef(), endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
+	// A repeated Migrate of the attempt that succeeded is a retry.
+	if got := migrate(t, source, src.GetRef(), "a1", endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
 		t.Fatalf("repeated Migrate after SUCCEEDED = %v, want SUCCEEDED", got)
 	}
 	resp, err := tgt.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: dst.GetRef()})
@@ -316,7 +319,7 @@ func TestMachineRuntimePromoteKeepsLocalSource(t *testing.T) {
 	// by DeleteMachine.
 	c := newMachineClient(t, nil)
 	src, dst, endpoint := migrationPair(t, c, c)
-	migrate(t, c, src.GetRef(), endpoint)
+	migrate(t, c, src.GetRef(), "a1", endpoint)
 	if _, err := c.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: dst.GetRef()}); err != nil {
 		t.Fatal(err)
 	}
@@ -341,15 +344,16 @@ func TestMachineRuntimeMigrationFailureThenRetry(t *testing.T) {
 	source, tgt := newMachineClient(t, f), newMachineClient(t, nil)
 	src, dst, endpoint := migrationPair(t, source, tgt)
 
-	st := migrate(t, source, src.GetRef(), endpoint)
+	st := migrate(t, source, src.GetRef(), "a1", endpoint)
 	if st.GetPhase() != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED || st.GetMessage() == "" {
 		t.Fatalf("an injected failure gives %v (%q), want FAILED with a message", st.GetPhase(), st.GetMessage())
 	}
 	if got := getMachine(t, source, "src").GetState(); got != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
 		t.Fatalf("the source after a failed migration is %v, want RUNNING", got)
 	}
-	// FAILED is terminal: a new Migrate starts a new migration (ERI spec §7.6).
-	if got := migrate(t, source, src.GetRef(), endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
+	// FAILED is terminal: a Migrate of a new attempt starts a new migration
+	// (ERI spec §7.6).
+	if got := migrate(t, source, src.GetRef(), "a2", endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
 		t.Fatalf("Migrate after FAILED = %v, want SUCCEEDED", got)
 	}
 	if calls.Load() != 2 {
@@ -365,27 +369,35 @@ func TestMachineRuntimeCancelMigration(t *testing.T) {
 	f.MigrationHook = func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome { return fake.MigrationNeverFinishes }
 	source, tgt := newMachineClient(t, f), newMachineClient(t, nil)
 	src, _, endpoint := migrationPair(t, source, tgt)
-	cancel := func() *machinev1alpha1.MigrationStatus {
+	cancel := func(attempt string) *machinev1alpha1.MigrationStatus {
 		t.Helper()
-		resp, err := source.CancelMigration(t.Context(), &machinev1alpha1.CancelMigrationRequest{Ref: src.GetRef()})
+		resp, err := source.CancelMigration(t.Context(), &machinev1alpha1.CancelMigrationRequest{Ref: src.GetRef(), AttemptId: attempt, TargetEndpoint: endpoint})
 		if err != nil {
 			t.Fatalf("CancelMigration: %v", err)
 		}
 		return resp.GetMigration()
 	}
 
-	if got := cancel().GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_UNSPECIFIED {
-		t.Fatalf("CancelMigration with no migration reports %v, want no migration", got)
+	// An attempt the fake has no record of gets a tombstone: its Migrate is
+	// refused, and GetMachine reports no migration.
+	if got := cancel("a0").GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED {
+		t.Fatalf("CancelMigration of an unknown attempt reports %v, want CANCELLED", got)
 	}
-	if got := migrate(t, source, src.GetRef(), endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
+	if _, err := source.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: src.GetRef(), TargetEndpoint: endpoint, AttemptId: "a0"}); eristatus.Reason(err) != eristatus.ReasonCancelled || status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("Migrate of a cancelled attempt: got %v, want FAILED_PRECONDITION CANCELLED", err)
+	}
+	if got := getMachine(t, source, "src").GetMigration(); got != nil {
+		t.Fatalf("GetMachine after a tombstone reports migration %v, want none", got)
+	}
+	if got := migrate(t, source, src.GetRef(), "a1", endpoint).GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
 		t.Fatalf("a never-finishing migration is %v, want RUNNING", got)
 	}
-	_, err := source.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: src.GetRef(), TargetEndpoint: "fake://elsewhere"})
+	_, err := source.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: src.GetRef(), TargetEndpoint: "fake://elsewhere", AttemptId: "a2"})
 	if eristatus.Reason(err) != eristatus.ReasonConflict {
-		t.Fatalf("Migrate to a second endpoint while running: got %v, want CONFLICT", err)
+		t.Fatalf("Migrate of a second attempt while one runs: got %v, want CONFLICT", err)
 	}
 	for range 2 {
-		if got := cancel().GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED {
+		if got := cancel("a1").GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED {
 			t.Fatalf("CancelMigration gives %v, want CANCELLED", got)
 		}
 	}
@@ -393,9 +405,9 @@ func TestMachineRuntimeCancelMigration(t *testing.T) {
 	if m.GetMigration().GetPhase() != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED || m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
 		t.Fatalf("after CancelMigration the source is %v with migration %v, want RUNNING and CANCELLED", m.GetState(), m.GetMigration().GetPhase())
 	}
-	// CANCELLED is terminal: a new Migrate, even to another endpoint, starts
-	// a new migration (ERI spec §7.6).
-	st := migrate(t, source, src.GetRef(), "fake://elsewhere")
+	// CANCELLED is terminal: a Migrate of a new attempt, even to another
+	// endpoint, starts a new migration (ERI spec §7.6).
+	st := migrate(t, source, src.GetRef(), "a2", "fake://elsewhere")
 	if st.GetPhase() != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING || st.GetTargetEndpoint() != "fake://elsewhere" {
 		t.Fatalf("Migrate after CANCELLED = %v to %q, want RUNNING to fake://elsewhere", st.GetPhase(), st.GetTargetEndpoint())
 	}
@@ -510,9 +522,9 @@ func TestMachineRuntimeExec(t *testing.T) {
 }
 
 // TestMachineRuntimeKeepsTerminalMigration pins ERI spec §7.6: a machine
-// keeps its terminal migration phase for its last endpoint, whatever else is
-// called on it, until the next Migrate replaces it or DeleteMachine removes
-// the machine.
+// keeps its latest attempt's terminal migration phase, whatever else is
+// called on it (a tombstone of another attempt included), until the next
+// Migrate replaces it or DeleteMachine removes the machine.
 func TestMachineRuntimeKeepsTerminalMigration(t *testing.T) {
 	outcomes := []fake.MigrationOutcome{fake.MigrationFails, fake.MigrationNeverFinishes, fake.MigrationSucceeds}
 	f := fake.NewMachineRuntime()
@@ -523,9 +535,16 @@ func TestMachineRuntimeKeepsTerminalMigration(t *testing.T) {
 	}
 	source, tgt := newMachineClient(t, f), newMachineClient(t, nil)
 	src, _, endpoint := migrationPair(t, source, tgt)
-	kept := func(want machinev1alpha1.MigrationPhase) {
+	cancel := func(attempt string) {
 		t.Helper()
-		if _, err := source.CancelMigration(t.Context(), &machinev1alpha1.CancelMigrationRequest{Ref: src.GetRef()}); err != nil {
+		if _, err := source.CancelMigration(t.Context(), &machinev1alpha1.CancelMigrationRequest{Ref: src.GetRef(), AttemptId: attempt, TargetEndpoint: endpoint}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := func(attempt string, want machinev1alpha1.MigrationPhase) {
+		t.Helper()
+		cancel(attempt)
+		if _, err := source.CancelMigration(t.Context(), &machinev1alpha1.CancelMigrationRequest{Ref: src.GetRef(), AttemptId: "other", TargetEndpoint: endpoint}); err != nil {
 			t.Fatal(err)
 		}
 		mustCreate(t, source, src)
@@ -539,15 +558,13 @@ func TestMachineRuntimeKeepsTerminalMigration(t *testing.T) {
 		}
 	}
 
-	migrate(t, source, src.GetRef(), endpoint)
-	kept(machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED)
-	migrate(t, source, src.GetRef(), endpoint)
-	if _, err := source.CancelMigration(t.Context(), &machinev1alpha1.CancelMigrationRequest{Ref: src.GetRef()}); err != nil {
-		t.Fatal(err)
-	}
-	kept(machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED)
-	migrate(t, source, src.GetRef(), endpoint)
-	kept(machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED)
+	migrate(t, source, src.GetRef(), "a1", endpoint)
+	kept("a1", machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED)
+	migrate(t, source, src.GetRef(), "a2", endpoint)
+	cancel("a2")
+	kept("a2", machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED)
+	migrate(t, source, src.GetRef(), "a3", endpoint)
+	kept("a3", machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED)
 
 	if _, err := source.DeleteMachine(t.Context(), &machinev1alpha1.DeleteMachineRequest{Ref: src.GetRef()}); err != nil {
 		t.Fatal(err)

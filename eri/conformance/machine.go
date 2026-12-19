@@ -69,6 +69,12 @@ type MachineFixture struct {
 	// MigrationTimeout bounds how long a migration may take to reach a
 	// terminal phase. Default: DefaultMigrationTimeout.
 	MigrationTimeout time.Duration
+	// Restart, when set, restarts Source's MachineRuntime as an agent restart
+	// would (its machines keep running), and returns once it serves again.
+	// Migration attempts' tombstones and terminal states must survive it
+	// (MachineRuntime.CancelMigration). Optional: without it, the row that
+	// checks that is skipped.
+	Restart func(t *testing.T)
 }
 
 // machineSuite is the state of one MachineRuntime run.
@@ -316,7 +322,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		dst := s.createReq(t, unique("m"), unique("machine"), 2, target)
 		_, err := s.create(t, c, dst)
 		expectOK(t, err, "CreateMachine target")
-		_, err = c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: dst.GetRef(), TargetEndpoint: "conformance://nowhere"})
+		_, err = c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: dst.GetRef(), TargetEndpoint: "conformance://nowhere", AttemptId: unique("attempt")})
 		expectReason(t, err, eristatus.ReasonModeConflict, "Migrate of a MIGRATION_TARGET machine")
 	})
 
@@ -369,10 +375,11 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	t.Run("CancelMigration stops a running migration, and the source keeps running", func(t *testing.T) {
 		// ERI spec §7.6.
 		m := s.prepared(t)
-		_, err := s.migrate(t, m.source, &machinev1alpha1.MigrateRequest{Ref: m.src.GetRef(), TargetEndpoint: m.endpoint})
+		attempt := unique("attempt")
+		_, err := s.migrate(t, m.source, attemptReq(m, attempt))
 		expectOK(t, err, "Migrate")
 		for range 2 {
-			_, err = m.source.CancelMigration(t.Context(), &machinev1alpha1.CancelMigrationRequest{Ref: m.src.GetRef()})
+			_, err = s.cancelAttempt(t, m.source, m.src.GetRef(), attempt, m.endpoint)
 			expectOK(t, err, "CancelMigration (idempotent)")
 		}
 		switch st := s.waitMigration(t, m.source, m.src); st.GetPhase() {
@@ -386,11 +393,11 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	})
 
 	t.Run("Migrate after a terminal phase starts a new migration", func(t *testing.T) {
-		// ERI spec §7.6: a terminal phase allows a new Migrate.
-		m := s.prepared(t)
-		_, err := s.migrate(t, m.source, &machinev1alpha1.MigrateRequest{Ref: m.src.GetRef(), TargetEndpoint: m.endpoint})
+		// ERI spec §7.6: a terminal phase allows a new Migrate, of a new attempt.
+		m, attempt := s.prepared(t), unique("attempt")
+		_, err := s.migrate(t, m.source, attemptReq(m, attempt))
 		expectOK(t, err, "Migrate")
-		_, err = m.source.CancelMigration(t.Context(), &machinev1alpha1.CancelMigrationRequest{Ref: m.src.GetRef()})
+		_, err = s.cancelAttempt(t, m.source, m.src.GetRef(), attempt, m.endpoint)
 		expectOK(t, err, "CancelMigration")
 		if st := s.waitMigration(t, m.source, m.src); st.GetPhase() != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED {
 			t.Skipf("the migration reached %v before CancelMigration; no terminal phase to migrate after", st.GetPhase())
@@ -400,8 +407,8 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		prep, err := m.target.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: m.dst.GetRef()})
 		expectOK(t, err, "PrepareMigration again after CancelMigration")
 		m.endpoint = prep.GetEndpoint()
-		resp, err := s.migrate(t, m.source, &machinev1alpha1.MigrateRequest{Ref: m.src.GetRef(), TargetEndpoint: m.endpoint})
-		expectOK(t, err, "Migrate after CANCELLED")
+		resp, err := s.migrate(t, m.source, attemptReq(m, unique("attempt")))
+		expectOK(t, err, "Migrate of a new attempt after CANCELLED")
 		if got := resp.GetMigration().GetPhase(); got == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED {
 			t.Fatalf("Migrate after CANCELLED reports %v; it must start a new migration", got)
 		}
@@ -465,6 +472,8 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		_, err = c.GetMachine(t.Context(), &machinev1alpha1.GetMachineRequest{Id: req.GetRef().GetId()})
 		expectCode(t, err, codes.NotFound, "GetMachine after DeleteMachine")
 	})
+
+	s.migrationAttemptRows(t)
 
 	noFenceVerbs(t, f.Source, s.tm, sd)
 }
@@ -641,7 +650,7 @@ func (s *machineSuite) prepared(t *testing.T) *machineMigration {
 func (s *machineSuite) migrated(t *testing.T) *machineMigration {
 	t.Helper()
 	m := s.prepared(t)
-	migrate := &machinev1alpha1.MigrateRequest{Ref: m.src.GetRef(), TargetEndpoint: m.endpoint}
+	migrate := attemptReq(m, unique("attempt"))
 	_, err := s.migrate(t, m.source, migrate)
 	expectOK(t, err, "Migrate on Source")
 	_, err = s.migrate(t, m.source, migrate)
@@ -711,10 +720,19 @@ func (s *machineSuite) create(t *testing.T, c machinev1alpha1.MachineRuntimeClie
 // CancelMigration, so that the migration is stopped before the
 // machines on either host are deleted.
 func (s *machineSuite) migrate(t *testing.T, c machinev1alpha1.MachineRuntimeClient, req *machinev1alpha1.MigrateRequest) (*machinev1alpha1.MigrateResponse, error) {
-	ref := proto.CloneOf(req.GetRef())
-	cleanup(t, s.tm, func(ctx context.Context) error {
-		_, err := c.CancelMigration(ctx, &machinev1alpha1.CancelMigrationRequest{Ref: ref})
+	cleanupAttempt(t, s.tm, c, req)
+	return c.Migrate(t.Context(), req)
+}
+
+// cleanupAttempt registers a CancelMigration of the attempt req starts.
+func cleanupAttempt(t *testing.T, tm timing, c machinev1alpha1.MachineRuntimeClient, req *machinev1alpha1.MigrateRequest) {
+	cancel := &machinev1alpha1.CancelMigrationRequest{Ref: proto.CloneOf(req.GetRef()), AttemptId: req.GetAttemptId(), TargetEndpoint: req.GetTargetEndpoint()}
+	cleanup(t, tm, func(ctx context.Context) error {
+		_, err := c.CancelMigration(ctx, cancel)
+		if eristatus.Reason(err) == eristatus.ReasonConflict {
+			// A row that named the attempt with another machine or endpoint.
+			return nil
+		}
 		return err
 	})
-	return c.Migrate(t.Context(), req)
 }

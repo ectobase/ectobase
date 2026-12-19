@@ -25,6 +25,7 @@ func TestErrors(t *testing.T) {
 		{Unsupported("no acceptable device kind"), codes.FailedPrecondition, ReasonUnsupported},
 		{SourceTooLarge("the disk is %d bytes", 2<<30), codes.InvalidArgument, ReasonSourceTooLarge},
 		{InsufficientCapacity("the scratch disk of %d bytes does not fit", 1<<30), codes.ResourceExhausted, ReasonInsufficientCapacity},
+		{Cancelled("attempt %s was cancelled", "a"), codes.FailedPrecondition, ReasonCancelled},
 	}
 	for _, tt := range tests {
 		if got := status.Code(tt.err); got != tt.code {

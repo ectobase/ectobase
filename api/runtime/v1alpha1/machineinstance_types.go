@@ -140,10 +140,17 @@ type InstanceMigration struct {
 	// TargetEndpoint is the target's endpoint the source migrates to.
 	// +optional
 	TargetEndpoint string `json:"targetEndpoint,omitempty"`
+	// AttemptID is the attempt the source migrates as (the Machine's
+	// status.migration.attemptID), handed with targetEndpoint and required
+	// with it. It names the attempt in every Migrate and CancelMigration, and
+	// is set once per targetEndpoint.
+	// +optional
+	AttemptID string `json:"attemptID,omitempty"`
 	// Withdrawn takes targetEndpoint back (a rollback): the source must not
-	// start a migration to it, cancels one that runs, and reports an answer
-	// for it in status.migration: the migration's phase, or, when its machine
-	// has none to it, Cancelled with the message NotStartedMessage.
+	// start a migration to it, and answers for its attempt in
+	// status.migration with what CancelMigration of the attempt returns: a
+	// durable Cancelled, Succeeded if the transfer won, CancelRequested while
+	// it stops, or the Failed it ended in.
 	// +optional
 	Withdrawn bool `json:"withdrawn,omitempty"`
 }
@@ -156,8 +163,22 @@ type InstanceMigrationStatus struct {
 	// TargetEndpoint is, on a source, the endpoint its machine migrates to.
 	// +optional
 	TargetEndpoint string `json:"targetEndpoint,omitempty"`
+	// AttemptID is, on a source, the attempt the report is of.
+	// +optional
+	AttemptID string `json:"attemptID,omitempty"`
 	// +optional
 	Phase InstanceMigrationPhase `json:"phase,omitempty"`
 	// +optional
 	Message string `json:"message,omitempty"`
+	// TransferStarted: the transfer may have handed the machine over. A
+	// Failed report with it set does not tell where the machine runs.
+	// +optional
+	TransferStarted bool `json:"transferStarted,omitempty"`
+	// Durable: the host holds this outcome durably as the attempt's last (a
+	// tombstone, or a persisted terminal phase): a Cancelled attempt never
+	// transfers the machine, and a Failed one without transferStarted never
+	// did. Only a durable Cancelled or Failed lets the lifecycle controller
+	// roll an attempt back.
+	// +optional
+	Durable bool `json:"durable,omitempty"`
 }

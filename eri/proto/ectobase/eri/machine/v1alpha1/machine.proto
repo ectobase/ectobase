@@ -55,14 +55,35 @@ service MachineRuntime {
   // PrepareMigration readies a MIGRATION_TARGET machine to receive and returns its endpoint.
   rpc PrepareMigration(PrepareMigrationRequest) returns (PrepareMigrationResponse);
   // Migrate starts (idempotently) transferring an active machine to a target
-  // endpoint; progress is reported by GetMachine. While a migration runs, a
-  // repeated Migrate to the same endpoint returns its status, and one to
-  // another endpoint is CONFLICT. A terminal phase (SUCCEEDED, FAILED or
-  // CANCELLED) allows a new Migrate.
+  // endpoint, as the attempt attempt_id; progress is reported by GetMachine.
+  //
+  // An attempt is one migration, named by an id its manager mints and never
+  // reuses. The first request naming it binds it to its ref and
+  // target_endpoint in the provider's state: a later request naming it with
+  // another ref or endpoint is CONFLICT. An attempt has one outcome: a
+  // repeated Migrate of it returns its status (RUNNING or CANCEL_REQUESTED,
+  // or the terminal phase it ended in) and starts nothing; a Migrate of an
+  // attempt CancelMigration cancelled (its tombstone) is FAILED_PRECONDITION
+  // with reason CANCELLED. While an attempt runs, a Migrate of another one is
+  // CONFLICT; once it ended, another may start. A Migrate without attempt_id
+  // is INVALID_ARGUMENT.
   rpc Migrate(MigrateRequest) returns (MigrateResponse);
-  // CancelMigration, on the source, stops a running migration: its phase
-  // becomes CANCELLED and the source keeps running. It is idempotent, and a
-  // no-op once the migration has reached a terminal phase.
+  // CancelMigration names an attempt (attempt_id and target_endpoint, both
+  // required). It is idempotent and returns the attempt's established
+  // outcome: CANCELLED, CANCEL_REQUESTED while its transfer still stops,
+  // SUCCEEDED once the transfer won, or FAILED. For an attempt the provider
+  // has no record of, it persists a cancellation tombstone before answering
+  // CANCELLED; a later Migrate of that attempt is refused. A CANCELLED answer
+  // means the attempt never transferred the machine and never will: the
+  // source keeps running. Cancellation and the start of a transfer
+  // serialize in the provider: an acknowledged CANCELLED never coexists with
+  // a started transfer of the attempt.
+  //
+  // A provider advertising eri.ectobase.dev/migration-durable-cancellation
+  // persists every tombstone, and every terminal phase of an attempt, before
+  // it answers them. They survive provider restarts and are removed only
+  // when the source epoch is retired (DeleteMachine of the source machine,
+  // or its epoch superseded), never by time.
   rpc CancelMigration(CancelMigrationRequest) returns (CancelMigrationResponse);
   // Promote finalizes a completed migration on the target. It is the target
   // host's local finalization: the source host is never told, and the
@@ -133,14 +154,28 @@ enum MigrationPhase {
   MIGRATION_PHASE_RUNNING = 1;
   MIGRATION_PHASE_SUCCEEDED = 2;
   MIGRATION_PHASE_FAILED = 3;
-  // MIGRATION_PHASE_CANCELLED: CancelMigration stopped the migration.
+  // MIGRATION_PHASE_CANCELLED: CancelMigration stopped the migration, or
+  // cancelled its attempt before it started (a tombstone). The source runs
+  // on, and the attempt never transfers the machine.
   MIGRATION_PHASE_CANCELLED = 4;
+  // MIGRATION_PHASE_CANCEL_REQUESTED: CancelMigration asked a running
+  // transfer to stop, and it has not stopped yet. It ends CANCELLED, or
+  // SUCCEEDED if the transfer won. It is not terminal.
+  MIGRATION_PHASE_CANCEL_REQUESTED = 5;
 }
 
 message MigrationStatus {
   MigrationPhase phase = 1;
   string target_endpoint = 2;
   string message = 3;
+  // transfer_started: the transfer may have handed the machine over (its
+  // final state may have reached the target). A FAILED migration with
+  // transfer_started false guarantees that the machine was not handed over
+  // and runs on at the source; with it true, the phase alone does not tell
+  // where the machine runs.
+  bool transfer_started = 4;
+  // attempt_id is the attempt the status is of.
+  string attempt_id = 5;
 }
 
 // Machine is a machine as its host observes it.
@@ -148,6 +183,7 @@ message Machine {
   MachineRef ref = 1;
   ectobase.eri.core.v1alpha1.GrantMode mode = 2;
   MachineState state = 3;
+  // migration is the machine's latest migration attempt, as its source.
   MigrationStatus migration = 4;
   // power is the observed power state; POWER_UNSPECIFIED while not yet known.
   Power power = 5;
@@ -231,6 +267,10 @@ message PrepareMigrationResponse {
 message MigrateRequest {
   MachineRef ref = 1;
   string target_endpoint = 2;
+  // attempt_id names the migration attempt: an id its manager minted and
+  // never reuses, of 1 to 64 letters, digits and dashes; required. See
+  // Migrate.
+  string attempt_id = 3;
 }
 message MigrateResponse {
   MigrationStatus migration = 1;
@@ -238,6 +278,10 @@ message MigrateResponse {
 
 message CancelMigrationRequest {
   MachineRef ref = 1;
+  // attempt_id and target_endpoint name the attempt to cancel; both are
+  // required (see CancelMigration).
+  string attempt_id = 2;
+  string target_endpoint = 3;
 }
 message CancelMigrationResponse {
   MigrationStatus migration = 1;

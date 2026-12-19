@@ -137,3 +137,27 @@ func TestDeviceKindNames(t *testing.T) {
 		t.Fatalf("DeviceKindNames = %v, want %v", DeviceKindNames, want)
 	}
 }
+
+// A MachineRuntime offers live migration only with durable cancellation of
+// its attempts: without it, a cancelled attempt's late Migrate could
+// transfer the machine after its manager rolled back ([af] §4.22.1).
+func TestLiveMigration(t *testing.T) {
+	for _, tc := range []struct {
+		caps map[string]string
+		want bool
+	}{
+		{map[string]string{LiveMigration: "true", MigrationDurableCancellation: "true"}, true},
+		{map[string]string{LiveMigration: "true"}, false},
+		{map[string]string{LiveMigration: "true", MigrationDurableCancellation: "false"}, false},
+		{map[string]string{MigrationDurableCancellation: "true"}, false},
+		{map[string]string{LiveMigration: "bool:true", MigrationDurableCancellation: "true"}, false},
+		{nil, false},
+	} {
+		if got := LiveMigrationEligible(tc.caps); got != tc.want {
+			t.Errorf("LiveMigrationEligible(%v) = %v, want %v", tc.caps, got, tc.want)
+		}
+	}
+	if MigrationDurableCancellation != "eri.ectobase.dev/migration-durable-cancellation" {
+		t.Errorf("MigrationDurableCancellation = %q", MigrationDurableCancellation)
+	}
+}

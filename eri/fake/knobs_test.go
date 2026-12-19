@@ -56,7 +56,7 @@ func TestSetMigrationHookWhileServing(t *testing.T) {
 		t.Fatalf("CreateMachine: %v", err)
 	}
 	f.SetMigrationHook(func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome { return fake.MigrationFails })
-	resp, err := c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: "fake://dst"})
+	resp, err := c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: "fake://dst", AttemptId: "a1"})
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestSetMigrationHookWhileServing(t *testing.T) {
 		t.Fatalf("phase = %v, want FAILED from the hook set while serving", got)
 	}
 	f.SetMigrationHook(nil)
-	resp, err = c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: "fake://dst"})
+	resp, err = c.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: "fake://dst", AttemptId: "a2"})
 	if err != nil {
 		t.Fatalf("Migrate again: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestKnobsRaceWithServing(t *testing.T) {
 		for i := range rounds {
 			// Each round migrates to a new endpoint: the previous migration
 			// ended at once, so a new one starts and consults the hook.
-			if _, err := mc.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: fmt.Sprintf("fake://dst-%d", i)}); err != nil {
+			if _, err := mc.Migrate(t.Context(), &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: fmt.Sprintf("fake://dst-%d", i), AttemptId: fmt.Sprintf("a%d", i)}); err != nil {
 				t.Errorf("Migrate: %v", err)
 				return
 			}
