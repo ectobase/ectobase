@@ -373,7 +373,7 @@ var _ = Describe("the cell split", Ordered, func() {
 		By("a cell admin's write needs none, and a token it presents is ignored")
 		Expect(noop(ctx, admin)).To(Succeed())
 		adminCfg := cellEnv.AdminConfig()
-		adminCfg.Wrap(fencingtoken.Transport(func() (fencingtoken.Token, error) { return stale, nil }))
+		adminCfg.Wrap(fencingtoken.Transport(func() (fencingtoken.Token, error) { return stale, nil }, nil))
 		staleAdmin, err := client.New(adminCfg, client.Options{Scheme: scheme})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(noop(ctx, staleAdmin)).To(Succeed())

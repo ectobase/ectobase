@@ -169,3 +169,15 @@ func (c observedLeaseClient) Create(ctx context.Context, l *coordinationv1.Lease
 func (c observedLeaseClient) Update(ctx context.Context, l *coordinationv1.Lease, opts metav1.UpdateOptions) (*coordinationv1.Lease, error) {
 	return c.answer(c.LeaseInterface.Update(ctx, l, opts))
 }
+
+// End ends the tenure because of err, a write the cell refused for a stale
+// token (fencingtoken.Transport): the process then stops, as on any other
+// tenure change. A tenure not captured yet, or already ended, stays as it
+// is.
+func (t *Tenure) End(err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.err == nil && t.token != nil {
+		t.endLocked(fmt.Errorf("%w: %w", ErrTenureChanged, err))
+	}
+}

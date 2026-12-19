@@ -19,15 +19,21 @@
 package fencingtoken
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -83,29 +89,102 @@ func Of(l *coordinationv1.Lease) Token {
 	return t
 }
 
+// ErrStale is a token whose tenure is over: the role's election Lease is
+// gone, recreated, or records another holder or other transitions. The
+// tenure never comes back: a process refused for it ends its tenure.
+var ErrStale = errors.New("stale fencing token")
+
+// ErrExpired is a token whose tenure the election Lease still records, but
+// whose renewal has expired by the server's clock: the holder may renew
+// yet (its clock may run slow), so the write is to be retried, not given
+// up on.
+var ErrExpired = errors.New("the election Lease expired")
+
 // Check admits t iff the role's election Lease l, read from etcd at the
 // server's time now, still records t's tenure (same UID, holder and
-// transitions) and has not expired by the server's clock (now before
-// renewTime + leaseDurationSeconds; no skew allowance). l is nil if there
-// is none.
+// transitions; else ErrStale) and has not expired by the server's clock
+// (now before renewTime + leaseDurationSeconds, no skew allowance; else
+// ErrExpired). l is nil if there is none.
 func Check(t Token, l *coordinationv1.Lease, now time.Time) error {
 	if l == nil {
-		return errors.New("stale fencing token: the election Lease does not exist")
+		return fmt.Errorf("%w: the election Lease does not exist", ErrStale)
 	}
 	cur := Of(l)
 	switch {
 	case cur.LeaseUID != t.LeaseUID:
-		return fmt.Errorf("stale fencing token: the election Lease was recreated (uid %s, the token's %s)", cur.LeaseUID, t.LeaseUID)
+		return fmt.Errorf("%w: the election Lease was recreated (uid %s, the token's %s)", ErrStale, cur.LeaseUID, t.LeaseUID)
 	case cur.Holder != t.Holder || cur.Transitions != t.Transitions:
-		return fmt.Errorf("stale fencing token: the election Lease is held by %q since transition %d", cur.Holder, cur.Transitions)
+		return fmt.Errorf("%w: the election Lease is held by %q since transition %d", ErrStale, cur.Holder, cur.Transitions)
 	case l.Spec.RenewTime == nil || l.Spec.LeaseDurationSeconds == nil:
-		return errors.New("stale fencing token: the election Lease records no renewal")
+		return fmt.Errorf("%w: the election Lease records no renewal", ErrStale)
 	}
 	expiry := l.Spec.RenewTime.Add(time.Duration(*l.Spec.LeaseDurationSeconds) * time.Second)
 	if !now.Before(expiry) {
-		return fmt.Errorf("stale fencing token: the election Lease expired at %s", expiry.UTC().Format(time.RFC3339Nano))
+		return fmt.Errorf("fencing token not current: %w at %s: retry once it is renewed", ErrExpired, expiry.UTC().Format(time.RFC3339Nano))
 	}
 	return nil
+}
+
+// The cause types of a fencing refusal (Refusal): every refusal carries
+// CauseRefused, one of a stale token also CauseStale.
+const (
+	CauseRefused metav1.CauseType = "ectobase.dev/FencingTokenRefused"
+	CauseStale   metav1.CauseType = "ectobase.dev/StaleFencingToken"
+)
+
+// Refusal is the cell's answer to a write whose token it refuses for err
+// (missing, malformed, or ErrStale): 403 Forbidden, recognizable as a
+// fencing refusal by its causes (IsRefusal, IsStale), so a client tells it
+// from a refusal of what it writes.
+func Refusal(gr schema.GroupResource, name string, err error) *apierrors.StatusError {
+	s := apierrors.NewForbidden(gr, name, err)
+	if s.ErrStatus.Details == nil {
+		s.ErrStatus.Details = &metav1.StatusDetails{}
+	}
+	s.ErrStatus.Details.Causes = append(s.ErrStatus.Details.Causes, metav1.StatusCause{Type: CauseRefused, Message: err.Error()})
+	if errors.Is(err, ErrStale) {
+		s.ErrStatus.Details.Causes = append(s.ErrStatus.Details.Causes, metav1.StatusCause{Type: CauseStale, Message: err.Error()})
+	}
+	return s
+}
+
+// Retry is the cell's answer to a write whose token it cannot decide on
+// now, for err: an expired Lease (ErrExpired) is 429 Too Many Requests, an
+// election Lease the cell could not read 503 Service Unavailable, each
+// with Retry-After, which client-go retries on.
+func Retry(err error) *apierrors.StatusError {
+	if errors.Is(err, ErrExpired) {
+		return apierrors.NewTooManyRequests(err.Error(), 1)
+	}
+	s := apierrors.NewServiceUnavailable(err.Error())
+	s.ErrStatus.Details = &metav1.StatusDetails{RetryAfterSeconds: 1}
+	return s
+}
+
+// IsRefusal reports whether err is a fencing refusal (Refusal).
+func IsRefusal(err error) bool { return hasCause(err, CauseRefused) }
+
+// IsStale reports whether err refuses a stale token (Refusal of ErrStale).
+func IsStale(err error) bool { return hasCause(err, CauseStale) }
+
+func hasCause(err error, t metav1.CauseType) bool {
+	var s apierrors.APIStatus
+	if !errors.As(err, &s) {
+		return false
+	}
+	return statusHasCause(s.Status(), t)
+}
+
+func statusHasCause(s metav1.Status, t metav1.CauseType) bool {
+	if s.Code != http.StatusForbidden || s.Details == nil {
+		return false
+	}
+	for _, c := range s.Details.Causes {
+		if c.Type == t {
+			return true
+		}
+	}
+	return false
 }
 
 // ErrMissing is a write of a fenced identity that presents no token.
@@ -140,8 +219,12 @@ var ErrNoTenure = errors.New("no leadership tenure: the write is not sent")
 // returns an error (fail closed: no tenure yet, or the tenure ended). Reads
 // and writes of Leases are exempt (design §3.3: the election Lease
 // establishes the tenure, the progress Lease is a liveness signal): they go
-// without a token. A header the caller set is never sent.
-func Transport(current func() (Token, error)) func(http.RoundTripper) http.RoundTripper {
+// without a token. A header the caller set is never sent. A write the cell
+// refuses for a stale token (IsStale) ends the tenure: stale is called with
+// the refusal, so a leader whose clock runs slow, refused while client-go
+// renews on, stops instead of being refused forever. A refusal for another
+// reason, or a retryable answer, does not.
+func Transport(current func() (Token, error), stale func(error)) func(http.RoundTripper) http.RoundTripper {
 	return func(next http.RoundTripper) http.RoundTripper {
 		return roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 			if exempt(r) {
@@ -159,18 +242,45 @@ func Transport(current func() (Token, error)) func(http.RoundTripper) http.Round
 			}
 			out := r.Clone(r.Context())
 			out.Header.Set(Header, t.String())
-			return next.RoundTrip(out)
+			resp, err := next.RoundTrip(out)
+			if err == nil && resp.StatusCode == http.StatusForbidden && stale != nil {
+				if s, ok := refusedStale(resp); ok {
+					stale(fmt.Errorf("%s %s: %w", r.Method, r.URL.Path, apierrors.FromObject(&s)))
+				}
+			}
+			return resp, err
 		})
 	}
 }
 
-// exempt: a read, or a write of a Lease.
+// refusedStale reads a 403's body, leaving it for the caller as it was, and
+// returns its Status if it refuses a stale token.
+func refusedStale(resp *http.Response) (metav1.Status, bool) {
+	if resp.Body == nil {
+		return metav1.Status{}, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	_ = resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	if err != nil {
+		return metav1.Status{}, false
+	}
+	var s metav1.Status
+	if json.Unmarshal(body, &s) != nil || !statusHasCause(s, CauseStale) {
+		return metav1.Status{}, false
+	}
+	return s, true
+}
+
+// exempt: a read, or a write of a Lease (coordination.k8s.io leases, and
+// nothing else of that group).
 func exempt(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
 	}
-	return strings.Contains(r.URL.Path, "/apis/coordination.k8s.io/")
+	p := r.URL.Path
+	return strings.HasPrefix(p, "/apis/coordination.k8s.io/") && strings.Contains(p, "/leases/")
 }
 
 // closeBody closes a request's body that RoundTrip does not send, as a

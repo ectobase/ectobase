@@ -85,7 +85,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	switch id {
 	case policy.GroupCellScheduler, policy.GroupCellControllerManager:
 		if err := p.fenced(ctx, a, id); err != nil {
-			return admission.NewForbidden(a, err)
+			return err
 		}
 	}
 	switch id {
@@ -184,26 +184,40 @@ var leases = schema.GroupResource{Group: coordinationv1.GroupName, Resource: "le
 // token is worth nothing to another identity. The check holds at admission
 // time only: a write admitted here may commit after the tenure ended, so
 // nothing that must hold across that gap (capacity) rests on it.
+//
+// A refused token is a 403 recognizable as a fencing refusal
+// (fencingtoken.Refusal): a stale one ends the client's tenure. A Lease the
+// cell cannot read, or one whose renewal expired, is a retryable answer
+// (fencingtoken.Retry): neither ends a tenure, and the client retries.
 func (p *Plugin) fenced(ctx context.Context, a admission.Attributes, id string) error {
 	if a.GetResource().GroupResource() == leases {
 		return nil
 	}
+	refuse := func(err error) error {
+		return fencingtoken.Refusal(a.GetResource().GroupResource(), a.GetName(), err)
+	}
 	tok, err := fencingtoken.Presented(ctx)
 	if err != nil {
-		return err
+		return refuse(err)
 	}
 	name := policy.ElectionLease(id)
 	if p.o.Lease == nil {
-		return errors.New("the cell cannot read election Leases: no fenced write is admitted")
+		return fencingtoken.Retry(errors.New("the cell cannot read election Leases: no fenced write is admitted"))
 	}
 	l, err := p.o.Lease(ctx, runtimev1alpha1.DefaultElectionNamespace, name)
 	if err != nil {
 		utilruntime.HandleError(fmt.Errorf("checking the fencing token of %s: reading the election Lease %s: %w", id, name, err))
-		return fmt.Errorf("the cell could not read the election Lease %s to check the fencing token: retry later", name)
+		return fencingtoken.Retry(fmt.Errorf("the cell could not read the election Lease %s to check the fencing token: retry later", name))
 	}
 	now := time.Now
 	if p.o.Now != nil {
 		now = p.o.Now
 	}
-	return fencingtoken.Check(tok, l, now())
+	switch err := fencingtoken.Check(tok, l, now()); {
+	case errors.Is(err, fencingtoken.ErrExpired):
+		return fencingtoken.Retry(err)
+	case err != nil:
+		return refuse(err)
+	}
+	return nil
 }

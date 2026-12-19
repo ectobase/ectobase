@@ -4,8 +4,11 @@
 package fencingtoken
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -13,7 +16,9 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 )
 
@@ -72,7 +77,14 @@ func TestCheck(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: %v", tc.name, err)
 		}
-		if err != nil && !strings.Contains(err.Error(), "stale fencing token") {
+		switch {
+		case err == nil:
+		case tc.name == "an expired Lease":
+			// The holder may renew yet: the client retries, its tenure goes on.
+			if !errors.Is(err, ErrExpired) || errors.Is(err, ErrStale) || !strings.Contains(err.Error(), "the election Lease expired") {
+				t.Errorf("%s: %v, want ErrExpired", tc.name, err)
+			}
+		case !errors.Is(err, ErrStale) || !strings.Contains(err.Error(), "stale fencing token"):
 			t.Errorf("%s: the refusal does not name the stale token: %v", tc.name, err)
 		}
 	}
@@ -106,7 +118,8 @@ func TestTransport(t *testing.T) {
 	})
 	tok := Token{LeaseUID: "u-1", Transitions: 3, Holder: "pod-1"}
 	current := ErrNoTenure
-	rt := Transport(func() (Token, error) { return tok, current })(next)
+	var ends []error
+	rt := Transport(func() (Token, error) { return tok, current }, func(err error) { ends = append(ends, err) })(next)
 	do := func(method, path string) error {
 		r, _ := http.NewRequest(method, "https://cell"+path, nil)
 		r.Header.Set(Header, "forged")
@@ -118,6 +131,8 @@ func TestTransport(t *testing.T) {
 	}
 	inst := "/apis/runtime.ectobase.dev/v1alpha1/namespaces/t/machineinstances/a"
 	lease := "/apis/coordination.k8s.io/v1/namespaces/ectobase-election/leases/x"
+	// Another coordination.k8s.io resource is no Lease: it is not exempt.
+	candidate := "/apis/coordination.k8s.io/v1alpha2/namespaces/ectobase-election/leasecandidates/x"
 
 	// Without a tenure: reads and Lease writes go; every other write is
 	// refused here, unsent.
@@ -146,8 +161,11 @@ func TestTransport(t *testing.T) {
 	if err := do(http.MethodPatch, lease); err != nil {
 		t.Errorf("a Lease write: %v", err)
 	}
+	if err := do(http.MethodPatch, candidate); err != nil {
+		t.Errorf("a LeaseCandidate write: %v", err)
+	}
 	want := []string{"GET " + inst + " ", "POST " + inst + " " + tok.String(), "PUT " + inst + " " + tok.String(),
-		"PATCH " + inst + " " + tok.String(), "DELETE " + inst + " " + tok.String(), "PATCH " + lease + " "}
+		"PATCH " + inst + " " + tok.String(), "DELETE " + inst + " " + tok.String(), "PATCH " + lease + " ", "PATCH " + candidate + " " + tok.String()}
 	if strings.Join(sent, "\n") != strings.Join(want, "\n") {
 		t.Errorf("sent\n%s\nwant\n%s", strings.Join(sent, "\n"), strings.Join(want, "\n"))
 	}
@@ -163,3 +181,52 @@ func TestTransport(t *testing.T) {
 type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestTransportEndsTheTenureOnAStaleRefusal: a write the cell refuses for a
+// stale token ends the process's tenure (a leader whose clock runs slow
+// would otherwise be refused forever while client-go renews on); a
+// refusal for another reason, a retryable answer, or a success do not.
+func TestTransportEndsTheTenureOnAStaleRefusal(t *testing.T) {
+	tok := Token{LeaseUID: "u-1", Transitions: 3, Holder: "pod-1"}
+	gr := schema.GroupResource{Group: "runtime.ectobase.dev", Resource: "machineinstances"}
+	for _, tc := range []struct {
+		name string
+		err  *apierrors.StatusError // the server's answer; nil is a 200
+		ends bool
+	}{
+		{"a success", nil, false},
+		{"a stale token", Refusal(gr, "a", fmt.Errorf("%w: the election Lease is held by %q since transition %d", ErrStale, "pod-2", 4)), true},
+		{"a missing token", Refusal(gr, "a", ErrMissing), false},
+		{"a malformed token", Refusal(gr, "a", errors.New("malformed fencing token")), false},
+		{"another refusal", apierrors.NewForbidden(gr, "a", errors.New("the cell scheduler writes no such thing")), false},
+		{"an expired Lease", Retry(fmt.Errorf("%w at 12:00", ErrExpired)), false},
+		{"an unreadable Lease", Retry(errors.New("the cell could not read the election Lease: retry later")), false},
+	} {
+		next := roundTripper(func(*http.Request) (*http.Response, error) {
+			if tc.err == nil {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+			}
+			body, _ := json.Marshal(tc.err.Status())
+			return &http.Response{StatusCode: int(tc.err.Status().Code), Body: io.NopCloser(bytes.NewReader(body))}, nil
+		})
+		var ends []error
+		rt := Transport(func() (Token, error) { return tok, nil }, func(err error) { ends = append(ends, err) })(next)
+		r, _ := http.NewRequest(http.MethodPatch, "https://cell/apis/runtime.ectobase.dev/v1alpha1/namespaces/t/machineinstances/a", nil)
+		resp, err := rt.RoundTrip(r)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		// The answer reaches the caller whole.
+		got, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if tc.err != nil {
+			want, _ := json.Marshal(tc.err.Status())
+			if !bytes.Equal(got, want) {
+				t.Errorf("%s: the body was not passed on: %s", tc.name, got)
+			}
+		}
+		if (len(ends) == 1) != tc.ends || len(ends) > 1 {
+			t.Errorf("%s: ended %v, want ended=%v", tc.name, ends, tc.ends)
+		}
+	}
+}

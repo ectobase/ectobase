@@ -50,6 +50,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/fencingtoken"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/liveness"
 	"github.com/ectobase/ectobase/internal/progress"
@@ -265,34 +266,41 @@ func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, 
 //
 // A grant copy the cell refuses to release (Forbidden: one that names no
 // host or another one, so it is not this Host's to release) is logged and
-// skipped: it does not keep the rest of the Host's copies held. Any other
-// failure is returned, once every other copy was tried, so the Host is
-// looked at again.
+// skipped: it does not keep the rest of the Host's copies held. A fencing
+// refusal (fencingtoken.IsRefusal: a write of a tenure that is over, which
+// ends the process) is no such refusal. Any other failure (a retryable
+// answer among them: the cell could not check the token now) is returned,
+// once every other copy was tried, so the Host is looked at again; and the
+// instance whose grant copy failed keeps its own hold until then, since its
+// grant copies are found through it.
 func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.reader().List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
 		return fmt.Errorf("listing the instances bound to host %s: %w", host, err)
 	}
 	var errs []error
-	grant := func(obj client.Object) {
+	grant := func(obj client.Object) bool {
 		err := r.dropComputeletHold(ctx, obj)
 		switch {
-		case apierrors.IsForbidden(err):
+		case apierrors.IsForbidden(err) && !fencingtoken.IsRefusal(err):
 			ctrl.LoggerFrom(ctx).Error(err, "leaving a grant copy the cell refuses to release", "host", host,
 				"namespace", obj.GetNamespace(), "grant", obj.GetName())
 		case err != nil:
 			errs = append(errs, err)
+			return false
 		}
+		return true
 	}
 	for i := range instances.Items {
 		inst := &instances.Items[i]
+		released := true
 		nets := &runtimev1alpha1.NetworkAttachmentList{}
 		if err := r.reader().List(ctx, nets, client.InNamespace(inst.Namespace)); err != nil {
 			return fmt.Errorf("listing network attachment copies: %w", err)
 		}
 		for j := range nets.Items {
 			if na := &nets.Items[j]; na.Spec.InstanceName == inst.Name {
-				grant(na)
+				released = grant(na) && released
 			}
 		}
 		vols := &runtimev1alpha1.VolumeAttachmentList{}
@@ -301,8 +309,11 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
 		}
 		for j := range vols.Items {
 			if va := &vols.Items[j]; va.Spec.InstanceName == inst.Name {
-				grant(va)
+				released = grant(va) && released
 			}
+		}
+		if !released {
+			continue
 		}
 		if err := r.dropComputeletHold(ctx, inst); err != nil {
 			errs = append(errs, err)

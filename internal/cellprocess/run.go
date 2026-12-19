@@ -80,7 +80,7 @@ func ManagerOptions(f *Flags, cfg *rest.Config, scheme *runtime.Scheme, election
 		NewClient: func(cfg *rest.Config, options client.Options) (client.Client, error) {
 			cfg = rest.CopyConfig(cfg)
 			cfg.Timeout = ClientTimeout
-			cfg.Wrap(fencingtoken.Transport(tenure.Token))
+			cfg.Wrap(fencingtoken.Transport(tenure.Token, tenure.End))
 			// controller-runtime hands over the HTTP client it shares with the
 			// cache (cluster.New), built from the manager's config: with it,
 			// the timeout and the token above would not apply. The client gets

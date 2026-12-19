@@ -65,6 +65,6 @@ func (c *Cell) Fenced(ctx context.Context, cfg *rest.Config, role string) *rest.
 		}
 	})
 	cfg = rest.CopyConfig(cfg)
-	cfg.Wrap(fencingtoken.Transport(func() (fencingtoken.Token, error) { return tok, nil }))
+	cfg.Wrap(fencingtoken.Transport(func() (fencingtoken.Token, error) { return tok, nil }, nil))
 	return cfg
 }
