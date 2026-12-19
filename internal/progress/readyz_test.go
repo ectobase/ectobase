@@ -106,3 +106,50 @@ func TestReadyzFollowsRenewals(t *testing.T) {
 		t.Fatalf("no longer leading: ready again: %v", err)
 	}
 }
+
+// TestRenewerGivesUpTheLeadOnAStall: a leader whose reconcile stays in
+// flight past the bound plus the Lease's duration stops (Start returns an
+// error, so its manager exits and a standby takes the lead): a hung
+// reconcile must not hold the lead forever. Caches that never sync do not
+// stop it (a slow first sync is no stall).
+func TestRenewerGivesUpTheLeadOnAStall(t *testing.T) {
+	clk := &clock{now: time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)}
+	tr := &progress.Tracker{}
+	var synced atomic.Bool
+	synced.Store(true)
+	r := &progress.Renewer{
+		Client: fake.NewClientBuilder().Build(), Namespace: "ectobase-election", Name: "test-progress", Holder: "pod-a",
+		Duration: 20 * time.Second, Interval: 5 * time.Millisecond, Bound: time.Minute,
+		Tracker: tr, Synced: synced.Load, Now: clk.Now,
+	}
+	done := make(chan error, 1)
+	go func() { done <- r.Start(context.Background()) }()
+	eventually(t, func() bool { return r.Check(nil) == nil }, "renewed")
+
+	synced.Store(false)
+	clk.Add(10 * time.Minute)
+	select {
+	case err := <-done:
+		t.Fatalf("unsynced caches stopped the renewer: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	synced.Store(true)
+
+	end := tr.Begin(clk.Now())
+	defer end()
+	clk.Add(time.Minute + 19*time.Second)
+	select {
+	case err := <-done:
+		t.Fatalf("stopped within the bound plus the duration: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	clk.Add(2 * time.Second)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a stalled leader stopped without an error: its manager would not exit")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stalled leader keeps the lead")
+	}
+}

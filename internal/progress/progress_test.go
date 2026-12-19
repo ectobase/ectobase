@@ -12,6 +12,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -36,6 +37,13 @@ import (
 // election Lease id with short timings, started; it stops with the
 // spec.
 func electedManager(cfg *rest.Config, id string) manager.Manager {
+	mgr, _ := electedManagerWithIdentity(cfg, id)
+	return mgr
+}
+
+// electedManagerWithIdentity is electedManager, and its election lock's
+// identity.
+func electedManagerWithIdentity(cfg *rest.Config, id string) (manager.Manager, string) {
 	lock, err := election.Lock(rest.CopyConfig(cfg), runtimev1alpha1.DefaultElectionNamespace, id, time.Second)
 	Expect(err).NotTo(HaveOccurred())
 	leaseDuration, renewDeadline, retryPeriod := 2*time.Second, time.Second, 200*time.Millisecond
@@ -49,10 +57,11 @@ func electedManager(cfg *rest.Config, id string) manager.Manager {
 		LeaseDuration:                       &leaseDuration,
 		RenewDeadline:                       &renewDeadline,
 		RetryPeriod:                         &retryPeriod,
-		Cache:                               testenv.LeaseCache(runtimev1alpha1.DefaultHostLeaseNamespace),
+		GracefulShutdownTimeout:             ptr.To(2 * time.Second), // a hung reconcile holds the shutdown this long
+		Cache:                               testenv.LeaseCache(runtimev1alpha1.DefaultHostLeaseNamespace, runtimev1alpha1.DefaultElectionNamespace),
 	})
 	Expect(err).NotTo(HaveOccurred())
-	return mgr
+	return mgr, lock.Identity()
 }
 
 // start runs mgr until the spec ends, and waits for it to be elected.
@@ -84,11 +93,6 @@ func (w *watcher) renewed(ctx context.Context) bool {
 	return w.obs.Renewed(w.lease(ctx), time.Now())
 }
 
-// live reports whether the Lease is live by local observation.
-func (w *watcher) live(ctx context.Context) bool {
-	return w.obs.Live(w.lease(ctx), time.Now())
-}
-
 var _ = Describe("the progress Lease", func() {
 	It("stops being renewed while a reconcile stalls, and is renewed again once it returns (§4, §8)", func(ctx SpecContext) {
 		mgr := electedManager(cell.SchedulerConfig(), policy.LeaseScheduler)
@@ -110,11 +114,13 @@ var _ = Describe("the progress Lease", func() {
 			Client:    writer,
 			Namespace: runtimev1alpha1.DefaultElectionNamespace,
 			Name:      policy.LeaseSchedulerProgress,
-			Duration:  3 * time.Second,
-			Interval:  500 * time.Millisecond,
-			Bound:     2 * time.Second,
-			Tracker:   &tracker,
-			Synced:    func() bool { return true },
+			// A stall gives up the lead after Bound plus Duration (11 s):
+			// long enough to see the renewals stop and resume.
+			Duration: 10 * time.Second,
+			Interval: 200 * time.Millisecond,
+			Bound:    time.Second,
+			Tracker:  &tracker,
+			Synced:   func() bool { return true },
 		}
 		Expect(mgr.Add(renewer)).To(Succeed())
 		start(ctx, mgr)
@@ -128,8 +134,15 @@ var _ = Describe("the progress Lease", func() {
 		By("a reconcile blocks")
 		trigger <- event.TypedGenericEvent[client.Object]{Object: &coordinationv1.Lease{}}
 		Eventually(started).Should(Receive())
-		Eventually(w.live).WithContext(ctx).WithTimeout(6*time.Second).Should(BeFalse(), "not renewed past the bound")
-		Consistently(w.live).WithContext(ctx).WithTimeout(2 * time.Second).Should(BeFalse())
+		renewTime := func(ctx context.Context) time.Time { return w.lease(ctx).Spec.RenewTime.Time }
+		var frozen time.Time
+		Eventually(func(ctx context.Context) bool {
+			before := renewTime(ctx)
+			time.Sleep(time.Second)
+			frozen = renewTime(ctx)
+			return frozen.Equal(before)
+		}).WithContext(ctx).WithTimeout(5*time.Second).Should(BeTrue(), "not renewed past the bound")
+		Consistently(renewTime).WithContext(ctx).WithTimeout(3 * time.Second).Should(Equal(frozen))
 
 		By("it returns")
 		close(release)
@@ -158,5 +171,59 @@ var _ = Describe("the progress Lease", func() {
 
 		synced.Store(true)
 		Eventually(w.renewed).WithContext(ctx).WithTimeout(specWait).Should(BeTrue())
+	})
+})
+
+var _ = Describe("a stalled leader", func() {
+	It("gives up its lead, and a standby takes the election and the progress Lease", func(ctx SpecContext) {
+		// runOne runs a cell scheduler of name, its reconciler blocking on
+		// release once triggered, its renewer holding the progress Lease as
+		// its election identity; it returns the manager's identity, its
+		// trigger and the channel its Start's result arrives on.
+		release := make(chan struct{})
+		DeferCleanup(func() { close(release) })
+		runOne := func(name string) (string, chan event.TypedGenericEvent[client.Object], chan error) {
+			mgr, identity := electedManagerWithIdentity(cell.SchedulerConfig(), policy.LeaseScheduler)
+			var tracker progress.Tracker
+			blocker := reconcile.Func(func(context.Context, reconcile.Request) (reconcile.Result, error) {
+				<-release
+				return reconcile.Result{}, nil
+			})
+			trigger := make(chan event.TypedGenericEvent[client.Object], 1)
+			Expect(ctrl.NewControllerManagedBy(mgr).Named(name).
+				WatchesRawSource(source.Channel(trigger, &handler.EnqueueRequestForObject{})).
+				Complete(progress.Wrap(blocker, &tracker, time.Now))).To(Succeed())
+			Expect(progress.Add(mgr, &progress.Renewer{
+				Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: policy.LeaseSchedulerProgress, Holder: identity,
+				Duration: 2 * time.Second, Interval: 200 * time.Millisecond, Bound: time.Second, Tracker: &tracker,
+			})).To(Succeed())
+			mctx, cancel := context.WithCancel(ctx)
+			DeferCleanup(cancel)
+			result := make(chan error, 1)
+			go func() { result <- mgr.Start(mctx) }()
+			return identity, trigger, result
+		}
+		holder := func(name string) func(context.Context) string {
+			return func(ctx context.Context) string {
+				l := &coordinationv1.Lease{}
+				if err := admin.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: name}, l); err != nil || l.Spec.HolderIdentity == nil {
+					return ""
+				}
+				return *l.Spec.HolderIdentity
+			}
+		}
+
+		leader, trigger, leaderResult := runOne("stall-leader")
+		Eventually(holder(policy.LeaseScheduler)).WithContext(ctx).WithTimeout(specWait).Should(Equal(leader))
+		Eventually(holder(policy.LeaseSchedulerProgress)).WithContext(ctx).WithTimeout(specWait).Should(Equal(leader))
+		standby, _, _ := runOne("stall-standby")
+
+		By("the leader's reconcile hangs")
+		trigger <- event.TypedGenericEvent[client.Object]{Object: &coordinationv1.Lease{}}
+		Eventually(leaderResult).WithTimeout(specWait).Should(Receive(MatchError(ContainSubstring("giving up the lead"))))
+
+		By("the standby leads and renews the progress Lease as itself")
+		Eventually(holder(policy.LeaseScheduler)).WithContext(ctx).WithTimeout(specWait).Should(Equal(standby))
+		Eventually(holder(policy.LeaseSchedulerProgress)).WithContext(ctx).WithTimeout(specWait).Should(Equal(standby))
 	})
 })
