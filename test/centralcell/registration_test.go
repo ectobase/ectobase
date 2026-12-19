@@ -102,7 +102,7 @@ var _ = Describe("registration", func() {
 			state, err := secondBroker.Registration.State()
 			g.Expect(state).To(Equal(broker.Unregistered))
 			g.Expect(err).To(MatchError(broker.ErrRegistrationBlocked))
-		}).WithTimeout(30 * time.Second).Should(Succeed(), "the second cell is blocked")
+		}).WithTimeout(30*time.Second).Should(Succeed(), "the second cell is blocked")
 		// §3.5 "Missing / Present": blocked, no automatic adoption. The
 		// second cell creates no identity of its own (it would only be
 		// another identity central does not record).
