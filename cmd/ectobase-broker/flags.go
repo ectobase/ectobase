@@ -81,7 +81,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	// On by default: two running brokers would each deliver, reflect and
 	// report the cell.
 	fs.BoolVar(&c.leaderElect, "leader-elect", true, "Enable leader election in the cell, so only one broker runs.")
-	fs.StringVar(&c.leaderElectionNamespace, "leader-election-namespace", runtimev1alpha1.DefaultElectionNamespace, "Namespace of the leader-election Lease.")
+	fs.StringVar(&c.leaderElectionNamespace, "leader-election-namespace", runtimev1alpha1.DefaultElectionNamespace, "Namespace of the leader-election Lease; the cell allows only "+runtimev1alpha1.DefaultElectionNamespace+".")
 	fs.DurationVar(&c.heartbeatDuration, "heartbeat-duration", broker.DefaultHeartbeatDuration, "Duration of the cell's heartbeat Lease in central (ectobase-cells/cell-<cell>); it is renewed every quarter of it.")
 	fs.DurationVar(&c.healthInterval, "health-interval", broker.DefaultHealthInterval, "How often the cell's health is reported to its ComputeCell when nothing meaningful changed (a change is reported at once).")
 	fs.DurationVar(&c.healthJitter, "health-jitter", broker.DefaultHealthJitter, "Bound of the per-cell jitter added to --health-interval.")
@@ -113,10 +113,10 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 		// HealthReported False between two reports.
 		case c.healthInterval+c.healthJitter >= computev1alpha1.CellHealthDeadline:
 			return nil, fmt.Errorf("--health-interval plus --health-jitter must stay below %s, central's health deadline", computev1alpha1.CellHealthDeadline)
-		// controller-runtime would fall back to the in-cluster namespace,
-		// which a cell has no notion of.
-		case c.leaderElect && c.leaderElectionNamespace == "":
-			return nil, errors.New("--leader-election-namespace must not be empty with --leader-elect")
+		// The cell admits the broker's election Lease only there, and the
+		// broker reads the cell processes' Leases there (CellCacheOptions).
+		case c.leaderElectionNamespace != runtimev1alpha1.DefaultElectionNamespace:
+			return nil, fmt.Errorf("--leader-election-namespace must be %s: the cell admits the controllers' Leases only there", runtimev1alpha1.DefaultElectionNamespace)
 		}
 		return c, nil
 	}

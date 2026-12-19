@@ -117,7 +117,6 @@ func runCellProcess(scheme *runtime.Scheme, o CellProcessOptions, electionID str
 	probes := ProbeAddress()
 	f := &cellprocess.Flags{
 		LeaseNamespace:          o.LeaseNamespace,
-		LeaderElect:             true,
 		LeaderElectionNamespace: runtimev1alpha1.DefaultElectionNamespace,
 		ProgressStallBound:      2 * time.Minute,
 		MetricsAddr:             "0",
