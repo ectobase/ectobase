@@ -6,6 +6,8 @@ let
     "ectobase-apiserver"
     "ectobase-controller-manager"
     "ectobase-broker"
+    "ectobase-cell-scheduler"
+    "ectobase-cell-controller-manager"
     "ectobase-computelet"
     "ectobase-volumeprovider"
     "ectobase-networkprovider"
