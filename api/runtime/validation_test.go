@@ -905,6 +905,21 @@ func TestFrozenWhileBound(t *testing.T) {
 		if errs := cur.ValidateUpdate(ctx, unbound()); len(errs) > 0 {
 			t.Errorf("unbound, %s: %v", tc.name, errs)
 		}
+		// The bind and the unbind themselves change nothing frozen (review
+		// minor 1): the bind is checked against the reservation of the
+		// stored demand, the unbind releases the entry of it.
+		for name, write := range map[string]struct{ cur, old *MachineInstance }{
+			"a bind": {bound(), unbound()}, "an unbind": {unbound(), bound()},
+		} {
+			tc.change(write.cur)
+			errs := write.cur.ValidateUpdate(ctx, write.old)
+			switch {
+			case tc.frozen == "" && len(errs) > 0:
+				t.Errorf("%s with %s: %v", name, tc.name, errs)
+			case tc.frozen != "" && !strings.Contains(fmt.Sprint(errs), tc.frozen):
+				t.Errorf("%s with %s: %v, want %s frozen", name, tc.name, errs, tc.frozen)
+			}
+		}
 	}
 	// The binding is unbound, not moved.
 	cur := bound()

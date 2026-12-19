@@ -46,20 +46,24 @@ func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object)
 		// backdate it.
 		errs = append(errs, field.Forbidden(placedAt, "is set only in the update that sets spec.poolRef"))
 	}
-	if prev.Spec.HostRef != nil {
+	// Whenever the stored or the written instance is bound (review minor
+	// 1): the bind itself is checked against the reservation of the stored
+	// demand, so it changes none of it.
+	if prev.Spec.HostRef != nil || o.Spec.HostRef != nil {
 		errs = append(errs, validateFrozenWhileBound(o, prev)...)
 	}
 	return errs
 }
 
 // validateFrozenWhileBound: B-frozen (cell allocation and fencing design
-// §4.16). While the stored instance is bound, the fields its host's
-// allocation entry keys on and counts never change, whoever writes: the
-// epoch, the Machine's UID and its label (sibling exclusion), the class's
-// resources, an existing interface's attachment, and the binding itself
-// (it is unbound, never moved). Interfaces may be added (a NIC grow reserves
-// their slots) or removed. A resize is a future explicit delta
-// reservation; until then the freeze stands.
+// §4.16). While the stored instance is bound, and in the write that binds
+// it, the fields its host's allocation entry keys on and counts never
+// change, whoever writes: the epoch, the Machine's UID and its label
+// (sibling exclusion), the class's resources, an existing interface's
+// attachment, and the binding itself (it is unbound, never moved).
+// Interfaces may be added (a NIC grow reserves their slots) or removed. A
+// resize is a future explicit delta reservation; until then the freeze
+// stands.
 func validateFrozenWhileBound(cur, prev *MachineInstance) field.ErrorList {
 	var errs field.ErrorList
 	const why = "frozen while the instance is bound; a resize reserves its delta first"
@@ -87,7 +91,7 @@ func validateFrozenWhileBound(cur, prev *MachineInstance) field.ErrorList {
 			errs = append(errs, field.Forbidden(spec.Child("interfaces").Index(i), why+": an existing interface keeps its name and attachment"))
 		}
 	}
-	if cur.Spec.HostRef != nil && *cur.Spec.HostRef != *prev.Spec.HostRef {
+	if cur.Spec.HostRef != nil && prev.Spec.HostRef != nil && *cur.Spec.HostRef != *prev.Spec.HostRef {
 		errs = append(errs, field.Forbidden(spec.Child("hostRef"), "a bound instance is unbound, never moved to another host or incarnation"))
 	}
 	return errs
