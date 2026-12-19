@@ -51,6 +51,7 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
@@ -169,10 +170,14 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		RetryDelay:         retryDelay,
 		DrainConcurrency:   1,
 	}).SetupWithManager(centralMgr)).To(Succeed())
-	Expect((&lifecycle.PoolReconciler{
-		Client:         centralMgr.GetClient(),
-		LeaseNamespace: runtimev1alpha1.DefaultPoolLeaseNamespace,
-		Grace:          poolGrace,
+	// The pools' Lost condition is the CellReconciler's now; this suite's
+	// pools get their cells and brokers in A5.6 (plan A).
+	testenv.CreateCellNamespaces(ctx, central, "ectobase-cell")
+	Expect((&cell.Reconciler{
+		Client:      centralMgr.GetClient(),
+		APIReader:   centralMgr.GetAPIReader(),
+		ClusterRole: "ectobase-cell",
+		PoolGrace:   poolGrace,
 	}).SetupWithManager(centralMgr)).To(Succeed())
 	testenv.RunManager(centralMgr)
 
