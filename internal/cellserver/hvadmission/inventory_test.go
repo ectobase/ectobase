@@ -1,0 +1,82 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package hvadmission
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/admission"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+)
+
+// TestInventory: a host reports its runtime inventory on its Host's status
+// (cell allocation and fencing design §4.19; the minimal evidence path of
+// B7.4b.16 Step 4): of its Host's current incarnation, of the session its
+// Lease names, its sequence increasing within the session, with the
+// InventoryComplete and ForeignMachines conditions.
+func TestInventory(t *testing.T) {
+	session := "0f6c1e2a-8a3b-4c5d-9e7f-102030405060"
+	lease := func(holder string, err error) func(context.Context, string, string) (*coordinationv1.Lease, error) {
+		return func(context.Context, string, string) (*coordinationv1.Lease, error) {
+			if err != nil || holder == "" {
+				return nil, err
+			}
+			return &coordinationv1.Lease{Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder}}, nil
+		}
+	}
+	inv := func(session string, seq int64) *runtimeapi.HostInventory {
+		return &runtimeapi.HostInventory{HostUID: "host-uid", SessionUID: session, Sequence: seq, Machines: 1, Explained: 1}
+	}
+	report := func(old, cur *runtimeapi.HostInventory, conds ...metav1.Condition) admission.Attributes {
+		o := storedHost()
+		o.Status.Inventory = old
+		c := o.DeepCopy()
+		c.Status.Inventory = cur
+		c.Status.Conditions = append(c.Status.Conditions, conds...)
+		return attrs(hypervisor("a"), admission.Update, "status", c, o)
+	}
+	other := func() *runtimeapi.HostInventory { i := inv(session, 1); i.HostUID = "old-uid"; return i }()
+	for _, tc := range []struct {
+		name  string
+		lease func(context.Context, string, string) (*coordinationv1.Lease, error)
+		a     admission.Attributes
+		want  string
+	}{
+		{"a first report", lease("host-uid/"+session, nil), report(nil, inv(session, 1),
+			metav1.Condition{Type: "InventoryComplete", Status: metav1.ConditionTrue, Reason: "Complete"},
+			metav1.Condition{Type: "ForeignMachines", Status: metav1.ConditionFalse, Reason: "None"}), ""},
+		{"the next report of the session", lease("host-uid/"+session, nil), report(inv(session, 1), inv(session, 2)), ""},
+		{"a new session's first report", lease("host-uid/"+session, nil), report(inv("s0", 9), inv(session, 1)), ""},
+		{"a report of another incarnation", lease("host-uid/"+session, nil), report(nil, other), "incarnation"},
+		{"a report of a session the Lease does not name", lease("host-uid/"+session, nil), report(nil, inv("s9", 1)), "session"},
+		{"a Lease of another incarnation", lease("old-uid/"+session, nil), report(nil, inv(session, 1)), "session"},
+		{"no Lease", lease("", nil), report(nil, inv(session, 1)), "Lease"},
+		{"a sequence that does not increase", lease("host-uid/"+session, nil), report(inv(session, 5), func() *runtimeapi.HostInventory {
+			i := inv(session, 5)
+			i.Machines, i.Explained = 2, 2
+			return i
+		}()), "sequence"},
+		{"a Lease read error", lease("", errors.New("etcd down")), report(nil, inv(session, 1)), "could not read"},
+		{"the inventory kept as it is, the Lease gone", lease("", nil), report(inv(session, 1), inv(session, 1)), ""},
+	} {
+		p := testPlugin()
+		p.o.Lease = tc.lease
+		err := validate(p, tc.a)
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v", tc.name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: %v, want a refusal with %q", tc.name, err, tc.want)
+		case tc.want == "could not read" && !apierrors.IsServiceUnavailable(err):
+			t.Errorf("%s: %v, want 503", tc.name, err)
+		}
+	}
+}

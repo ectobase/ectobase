@@ -4,6 +4,7 @@
 package hvadmission
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
@@ -18,7 +20,9 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/fieldallow"
+	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
 // host admits a host's write to its own Host (spec §4.6): on the main
@@ -28,7 +32,7 @@ import (
 // its certificate names (see storageAddresses) and the network plugins.
 // spec.drain, Lost, Drained, lostAt and everything else are protected, and
 // the pool label can be neither changed nor removed.
-func (p *Plugin) host(host string, a admission.Attributes, cur *runtimeapi.Host) error {
+func (p *Plugin) host(ctx context.Context, host string, a admission.Attributes, cur *runtimeapi.Host) error {
 	if cur.Name != host {
 		return fmt.Errorf("host %s writes only its own Host", host)
 	}
@@ -57,15 +61,21 @@ func (p *Plugin) host(host string, a admission.Attributes, cur *runtimeapi.Host)
 		if err := storageAddresses(a.GetUserInfo(), cur.Status.Addresses); err != nil {
 			return err
 		}
+		if err := p.inventory(ctx, old, cur); err != nil {
+			return err
+		}
 		want.Status.Addresses = cur.Status.Addresses
 		want.Status.NetworkPlugins = cur.Status.NetworkPlugins
+		want.Status.Inventory = cur.Status.Inventory
 		want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions,
-			runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady)
+			runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady,
+			runtimev1alpha1.ConditionInventoryComplete, runtimev1alpha1.ConditionForeignMachines)
 		if !fieldallow.SameAfter(want, cur) {
-			return errors.New("a host reports only its Ready and NetworkPluginsReady conditions, addresses and network plugins")
+			return errors.New("a host reports only its Ready, NetworkPluginsReady, InventoryComplete and ForeignMachines conditions, addresses, network plugins and inventory")
 		}
-		return ownership(old, cur, append(fieldallow.ConditionPaths(runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady),
-			fieldallow.Path("status", "addresses"), fieldallow.Path("status", "networkPlugins")))
+		return ownership(old, cur, append(fieldallow.ConditionPaths(runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady,
+			runtimev1alpha1.ConditionInventoryComplete, runtimev1alpha1.ConditionForeignMachines),
+			fieldallow.Path("status", "addresses"), fieldallow.Path("status", "networkPlugins"), fieldallow.Path("status", "inventory")))
 	default:
 		return fmt.Errorf("hosts write no hosts/%s", a.GetSubresource())
 	}
@@ -112,6 +122,40 @@ func storageAddresses(u user.Info, addresses []string) error {
 		if err != nil || !slices.Contains(sans, addr.Unmap().String()) {
 			return fmt.Errorf("a host reports only the storage addresses its certificate names (%s), not %s", strings.Join(sans, ", "), s)
 		}
+	}
+	return nil
+}
+
+// inventory admits a host's inventory report on its Host's status (cell
+// allocation and fencing design §4.19; the minimal evidence path of
+// B7.4b.16): a report changed (an unchanged one is not judged again) is of
+// the Host's current incarnation and of the computelet session its Lease
+// names now (a quorum read), and its sequence increases within a session.
+// Journal and quiescence are B7.4b.16's.
+func (p *Plugin) inventory(ctx context.Context, old, cur *runtimeapi.Host) error {
+	inv, was := cur.Status.Inventory, old.Status.Inventory
+	if inv == nil || apiequality.Semantic.DeepEqual(inv, was) {
+		return nil
+	}
+	if inv.HostUID != cur.UID {
+		return fmt.Errorf("an inventory is of the Host's current incarnation %s, not %s", cur.UID, inv.HostUID)
+	}
+	if p.o.Lease == nil {
+		return errors.New("the cell cannot read host Leases: no inventory is admitted")
+	}
+	l, err := p.o.Lease(ctx, p.o.HostLeaseNamespace, cur.Name)
+	if err != nil {
+		return refusal.ReadFailed("the Lease of host "+cur.Name, err)
+	}
+	if l == nil || l.Spec.HolderIdentity == nil {
+		return fmt.Errorf("host %s has no Lease: an inventory is of the session its Lease names", cur.Name)
+	}
+	uid, session, ok := hostlease.Parse(*l.Spec.HolderIdentity)
+	if !ok || uid != cur.UID || session != inv.SessionUID {
+		return fmt.Errorf("the inventory is of session %q, not the one host %s's Lease names for its current incarnation (%q)", inv.SessionUID, cur.Name, *l.Spec.HolderIdentity)
+	}
+	if was != nil && was.SessionUID == inv.SessionUID && inv.Sequence <= was.Sequence {
+		return fmt.Errorf("an inventory's sequence increases within its session: %d after %d", inv.Sequence, was.Sequence)
 	}
 	return nil
 }
