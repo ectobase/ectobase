@@ -71,6 +71,8 @@ func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Runtime().V1alpha1().MachineInstances().Informer()}, nil
 	case runtimev1alpha1.SchemeGroupVersion.WithResource("networkattachments"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Runtime().V1alpha1().NetworkAttachments().Informer()}, nil
+	case runtimev1alpha1.SchemeGroupVersion.WithResource("revokedhostcredentials"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Runtime().V1alpha1().RevokedHostCredentials().Informer()}, nil
 	case runtimev1alpha1.SchemeGroupVersion.WithResource("volumeattachments"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Runtime().V1alpha1().VolumeAttachments().Informer()}, nil
 

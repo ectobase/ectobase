@@ -25,6 +25,8 @@ type Interface interface {
 	MachineInstances() TypedMachineInstanceInformer
 	// NetworkAttachments returns a NetworkAttachmentInformer.
 	NetworkAttachments() TypedNetworkAttachmentInformer
+	// RevokedHostCredentials returns a RevokedHostCredentialInformer.
+	RevokedHostCredentials() TypedRevokedHostCredentialInformer
 	// VolumeAttachments returns a VolumeAttachmentInformer.
 	VolumeAttachments() TypedVolumeAttachmentInformer
 }
@@ -73,6 +75,11 @@ func (v *version) MachineInstances() TypedMachineInstanceInformer {
 // NetworkAttachments returns a TypedNetworkAttachmentInformer.
 func (v *version) NetworkAttachments() TypedNetworkAttachmentInformer {
 	return &networkAttachmentInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// RevokedHostCredentials returns a TypedRevokedHostCredentialInformer.
+func (v *version) RevokedHostCredentials() TypedRevokedHostCredentialInformer {
+	return &revokedHostCredentialInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // VolumeAttachments returns a TypedVolumeAttachmentInformer.

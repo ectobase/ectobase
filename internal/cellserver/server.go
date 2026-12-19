@@ -135,7 +135,7 @@ func (o *Options) standalone() apiserver.Standalone {
 			if err := c.Authentication.ApplyClientCert(ca, c.SecureServing); err != nil {
 				return nil, err
 			}
-			return authn.New(ca), nil
+			return authn.New(ca, o.boundary.Revoked), nil
 		},
 		Authorization: func(c *genericapiserver.RecommendedConfig) (authorizer.Authorizer, authorizer.RuleResolver, error) {
 			// /readyz waits for the revocation watch (spec §3.5), which
@@ -146,7 +146,7 @@ func (o *Options) standalone() apiserver.Standalone {
 			// copies itself).
 			c.RESTOptionsGetter = noGarbageCollector{c.RESTOptionsGetter}
 			o.boundary.SetRESTOptionsGetter(c.RESTOptionsGetter)
-			c.AddReadyzChecks(o.boundary.ReadyzCheck())
+			c.AddReadyzChecks(o.boundary.ReadyzCheck(), o.boundary.FenceCheck())
 			// A degraded replica closes its hypervisor connections, and a
 			// controller's fencing token goes into the request context: both
 			// inside authentication (they need the user).
@@ -198,7 +198,7 @@ func (o *Options) admissionReading(owner func(ctx context.Context, namespace, na
 		hvadmission.New(hvadmission.Options{
 			Pool: o.Pool, HostLabelKeys: o.HostLabelKeys, HostLeaseNamespace: o.HostLeaseNamespace,
 			LeaseDurationMin: o.HostLeaseDurationMin, LeaseDurationMax: o.HostLeaseDurationMax,
-			Owner: owner, Host: host, Lease: leases,
+			Owner: owner, Host: host, Lease: leases, CredentialRevoked: o.boundary.CredentialRevoked,
 		}),
 		allocadmission.New(alloc),
 		cellcontrollers.NewOwnership(cc),

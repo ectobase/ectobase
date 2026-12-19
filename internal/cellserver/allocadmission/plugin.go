@@ -16,6 +16,7 @@ package allocadmission
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -97,8 +98,15 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 			err = p.recordCreate(ctx, a, cur)
 		}
 	case nil:
-		if old, ok := a.GetOldObject().(*runtimeapi.HostAllocation); ok && a.GetOperation() == admission.Delete {
-			err = p.recordDelete(ctx, a, old)
+		switch old := a.GetOldObject().(type) {
+		case *runtimeapi.HostAllocation:
+			if a.GetOperation() == admission.Delete {
+				err = p.recordDelete(ctx, a, old)
+			}
+		case *runtimeapi.RevokedHostCredential:
+			if a.GetOperation() == admission.Delete {
+				err = p.credentialDelete(ctx, old)
+			}
 		}
 	}
 	return refusal.Answer(a, err)
@@ -113,6 +121,26 @@ func boundCreate(inst *runtimeapi.MachineInstance) error {
 	if inst.Spec.HostRef != nil || inst.Labels[runtimeapi.LabelHost] != "" {
 		return fmt.Errorf("an instance is never created bound (spec.hostRef or the %s label): create it unbound, reserve, then bind",
 			runtimeapi.LabelHost)
+	}
+	return nil
+}
+
+// credentialDelete: a RevokedHostCredential (cell allocation and fencing
+// design §4.20) is deleted only once its certificate has expired by the
+// cell's clock, past spec.notAfter and the cell's clock skew bound: until
+// then the object is what refuses the certificate. Only a cell admin has
+// any verb on it (the authorizer).
+func (p *Plugin) credentialDelete(ctx context.Context, cred *runtimeapi.RevokedHostCredential) error {
+	cfg, err := p.config(ctx)
+	if err != nil {
+		return err
+	}
+	if cfg == nil {
+		return errors.New("the cell has no configuration to tell its clock skew bound: no retired credential is deleted")
+	}
+	if until := cred.Spec.NotAfter.Add(cfg.Spec.MaxClockSkew.Duration); p.now().Before(until) {
+		return fmt.Errorf("a retired credential is deleted only once its certificate expired: after spec.notAfter and the clock skew bound (%s)",
+			until.UTC().Format(time.RFC3339))
 	}
 	return nil
 }

@@ -119,6 +119,12 @@ const HypervisorPrefix = "system:hypervisor:"
 // its storage addresses, the only ones it may report (spec §4.2).
 const ExtraIPSANs = "ectobase.dev/ip-sans"
 
+// ExtraCredentialFingerprint is the user's extra attribute that carries its
+// client certificate's fingerprint: "sha256-" and the lowercase hex SHA-256
+// of its DER encoding, the name of the RevokedHostCredential that retires
+// it (cell allocation and fencing design §4.20).
+const ExtraCredentialFingerprint = "ectobase.dev/credential-fingerprint"
+
 // Hypervisor returns the host of a hypervisor identity: user
 // system:hypervisor:<host> in GroupHypervisors. Authentication has already
 // rejected every malformed hypervisor identity (ValidateIdentity).

@@ -205,6 +205,10 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.NetworkPluginAttributeApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkPluginSelector"):
 		return &applyconfigurationsruntimev1alpha1.NetworkPluginSelectorApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("RevokedHostCredential"):
+		return &applyconfigurationsruntimev1alpha1.RevokedHostCredentialApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("RevokedHostCredentialSpec"):
+		return &applyconfigurationsruntimev1alpha1.RevokedHostCredentialSpecApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("TypedObjectReference"):
 		return &applyconfigurationsruntimev1alpha1.TypedObjectReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("UnresolvedOperation"):

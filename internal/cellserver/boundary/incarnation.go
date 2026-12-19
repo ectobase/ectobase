@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"strconv"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/fence"
 )
 
@@ -109,4 +112,29 @@ func listRevision(list runtime.Object) uint64 {
 		return 0
 	}
 	return rv
+}
+
+// Revoked reports whether the replica's table holds the certificate
+// fingerprint retired (a RevokedHostCredential): the fast path of
+// authentication. A request is checked again at its own freshness
+// (revokedFenced; admission's quorum read for writes).
+func (b *Boundary) Revoked(fingerprint string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.revoked[fingerprint]
+}
+
+// revokedFenced refuses a hypervisor request whose certificate the table,
+// at the freshness the request was proven current at, holds retired.
+func revokedFenced(ctx context.Context, b *Boundary) error {
+	u, ok := genericapirequest.UserFrom(ctx)
+	if !ok {
+		return nil
+	}
+	for _, fp := range u.GetExtra()[policy.ExtraCredentialFingerprint] {
+		if b.Revoked(fp) {
+			return apierrors.NewUnauthorized("the certificate is retired")
+		}
+	}
+	return nil
 }

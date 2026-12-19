@@ -719,6 +719,31 @@ Known limitations:
   interface at its next epoch, whose placement checks every interface.
   Hot-plug of interfaces, like that of volumes, is a follow-up.
 
+### Host incarnations and retiring a host's credential
+
+A host sees only the instance copies and grant copies bound to its Host's
+**current incarnation** (its UID). Deleting a Host retires everything
+bound to it: the computelet registers the Host again as a new incarnation,
+which sees none of its predecessor's copies, and every open watch of the
+host ends at the deletion.
+
+The host's certificate authenticates only its name. Two machines holding
+valid certificates for one name are indistinguishable to the cell. To
+replace or decommission a host's machine:
+
+1. Issue the new machine's certificate.
+2. Retire the old one: `hack/cell-retire-credential.sh <old-cert.pem>
+   "<reason>"`, as a cell admin. It creates the `RevokedHostCredential`
+   named after the certificate's fingerprint, then waits until every ready
+   cell-apiserver replica answers `/readyz/fence?revision=<its revision>`
+   with OK. From then on every replica refuses the old certificate and has
+   ended its watches.
+3. Only then delete or replace the Host.
+
+A renewed certificate has another fingerprint and is unaffected. A
+`RevokedHostCredential` can be deleted once its certificate has expired
+(`spec.notAfter` plus the cell's clock skew bound).
+
 ## RBAC
 
 In central, the controller manager gets the four ectobase API groups (all

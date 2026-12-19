@@ -149,3 +149,30 @@ func TestHostRevocations(t *testing.T) {
 		t.Errorf("after a reset without host a: %q", got)
 	}
 }
+
+// TestCredentialRevocations (B7.4b.15 Step 3): a RevokedHostCredential
+// created revokes its host at its revision and its fingerprint is retired
+// from then on; deleted (past its certificate's expiry), it is forgotten.
+func TestCredentialRevocations(t *testing.T) {
+	b := &Boundary{}
+	r := &credentialRevocations{b: b}
+	cred := &runtimeapi.RevokedHostCredential{ObjectMeta: metav1.ObjectMeta{Name: "sha256-aa", ResourceVersion: "30"},
+		Spec: runtimeapi.RevokedHostCredentialSpec{Host: "a"}}
+	if err := r.reset(&runtimeapi.RevokedHostCredentialList{}); err != nil {
+		t.Fatal(err)
+	}
+	revs, err := r.apply(watch.Event{Type: watch.Added, Object: cred})
+	if err != nil || !reflect.DeepEqual(revs, []fence.Revocation{{Subject: "a", Revision: 30}}) || !b.Revoked("sha256-aa") {
+		t.Fatalf("created: %v %v, revoked %v", revs, err, b.Revoked("sha256-aa"))
+	}
+	if b.Revoked("sha256-bb") {
+		t.Error("another fingerprint is retired")
+	}
+	if revs, _ := r.apply(watch.Event{Type: watch.Deleted, Object: cred}); revs != nil || b.Revoked("sha256-aa") {
+		t.Errorf("deleted: %v, revoked %v", revs, b.Revoked("sha256-aa"))
+	}
+	_ = r.reset(&runtimeapi.RevokedHostCredentialList{Items: []runtimeapi.RevokedHostCredential{*cred}})
+	if !b.Revoked("sha256-aa") {
+		t.Error("a reset forgot a listed credential")
+	}
+}

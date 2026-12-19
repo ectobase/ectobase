@@ -34,6 +34,10 @@ func (b *Boundary) StartRevoker(hc genericapiserver.PostStartHookContext) error 
 	}
 	rev := &instanceRevocations{}
 	hosts := &hostRevocations{b: b}
+	creds := b.stores["revokedhostcredentials"]
+	if creds == nil {
+		return errors.New("the boundary has no RevokedHostCredential storage")
+	}
 	return b.follower.Start(hc, b.optsGetter, fence.Source{
 		GroupResource: runtimev1alpha1.SchemeGroupVersion.WithResource("machineinstances").GroupResource(),
 		New:           b.instances.NewFunc,
@@ -51,6 +55,14 @@ func (b *Boundary) StartRevoker(hc genericapiserver.PostStartHookContext) error 
 		Prefix:        b.hosts.KeyRootFunc(genericapirequest.NewContext()),
 		Reset:         hosts.reset,
 		Apply:         hosts.apply,
+	}, fence.Source{
+		// The retired hypervisor credentials (design §4.20, T3).
+		GroupResource: runtimev1alpha1.SchemeGroupVersion.WithResource("revokedhostcredentials").GroupResource(),
+		New:           creds.NewFunc,
+		NewList:       creds.NewListFunc,
+		Prefix:        creds.KeyRootFunc(genericapirequest.NewContext()),
+		Reset:         (&credentialRevocations{b: b}).reset,
+		Apply:         (&credentialRevocations{b: b}).apply,
 	})
 }
 
@@ -154,5 +166,51 @@ func (r *hostRevocations) apply(ev watch.Event) ([]fence.Revocation, error) {
 	if was != h.UID {
 		return revoke, nil
 	}
+	return nil, nil
+}
+
+// credentialRevocations turns RevokedHostCredential events into
+// revocations and keeps the replica's table of retired fingerprints (cell
+// allocation and fencing design §4.20, T3): a creation revokes its host at
+// its revision, so every open watch of the host ends there and no resume
+// crosses it, and its fingerprint is refused from then on.
+type credentialRevocations struct {
+	b *Boundary
+}
+
+func (r *credentialRevocations) reset(list runtime.Object) error {
+	l, ok := list.(*runtimeapi.RevokedHostCredentialList)
+	if !ok {
+		return fmt.Errorf("the credential list is a %T", list)
+	}
+	revoked := make(map[string]bool, len(l.Items))
+	for i := range l.Items {
+		revoked[l.Items[i].Name] = true
+	}
+	r.b.mu.Lock()
+	r.b.revoked = revoked
+	r.b.mu.Unlock()
+	return nil
+}
+
+func (r *credentialRevocations) apply(ev watch.Event) ([]fence.Revocation, error) {
+	c, ok := ev.Object.(*runtimeapi.RevokedHostCredential)
+	if !ok {
+		return nil, fmt.Errorf("the credential watch sent a %T", ev.Object)
+	}
+	r.b.mu.Lock()
+	defer r.b.mu.Unlock()
+	if r.b.revoked == nil {
+		r.b.revoked = map[string]bool{}
+	}
+	switch ev.Type {
+	case watch.Deleted:
+		delete(r.b.revoked, c.Name)
+		return nil, nil
+	case watch.Added:
+		r.b.revoked[c.Name] = true
+		return []fence.Revocation{{Subject: c.Spec.Host, Revision: fence.ResourceVersion(c)}}, nil
+	}
+	r.b.revoked[c.Name] = true
 	return nil, nil
 }

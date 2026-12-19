@@ -19,4 +19,6 @@ type MachineInstanceExpansion interface{}
 
 type NetworkAttachmentExpansion interface{}
 
+type RevokedHostCredentialExpansion interface{}
+
 type VolumeAttachmentExpansion interface{}

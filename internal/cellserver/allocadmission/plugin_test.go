@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,7 +37,7 @@ var (
 
 func resourceOf(obj runtime.Object) schema.GroupVersionResource {
 	res := map[string]string{"MachineInstance": "machineinstances", "HostAllocation": "hostallocations",
-		"NetworkAttachment": "networkattachments", "VolumeAttachment": "volumeattachments", "Host": "hosts"}[typeName(obj)]
+		"NetworkAttachment": "networkattachments", "VolumeAttachment": "volumeattachments", "Host": "hosts", "RevokedHostCredential": "revokedhostcredentials"}[typeName(obj)]
 	return runtimev1alpha1.SchemeGroupVersion.WithResource(res)
 }
 
@@ -52,6 +53,8 @@ func typeName(obj runtime.Object) string {
 		return "VolumeAttachment"
 	case *runtimeapi.Host:
 		return "Host"
+	case *runtimeapi.RevokedHostCredential:
+		return "RevokedHostCredential"
 	}
 	return ""
 }
@@ -134,4 +137,21 @@ func TestReadFailureIsRetryable(t *testing.T) {
 	if !apierrors.IsServiceUnavailable(err) || !errors.As(err, &s) || s.Status().Details == nil || s.Status().Details.RetryAfterSeconds != 1 {
 		t.Fatalf("a read failure: %#v", err)
 	}
+}
+
+// TestCredentialDelete (B7.4b.15 Step 6; design §4.20): a retired
+// credential is deleted only once the certificate has expired by the cell's
+// clock, its skew bound included: until then the record is what refuses
+// it.
+func TestCredentialDelete(t *testing.T) {
+	cred := func(notAfter time.Time) *runtimeapi.RevokedHostCredential {
+		return &runtimeapi.RevokedHostCredential{ObjectMeta: metav1.ObjectMeta{Name: "sha256-" + strings.Repeat("ab", 32)},
+			Spec: runtimeapi.RevokedHostCredentialSpec{Host: "h1", NotAfter: metav1.NewTime(notAfter)}}
+	}
+	// testConfig's clock skew bound is 2 s.
+	check(t, "before the certificate's expiry", testCell(), del(admin, cred(testNow.Add(time.Hour))), "notAfter")
+	check(t, "within the skew bound after it", testCell(), del(admin, cred(testNow.Add(-time.Second))), "notAfter")
+	check(t, "past it and the skew bound", testCell(), del(admin, cred(testNow.Add(-3*time.Second))), "")
+	check(t, "no configuration to tell the skew", func() *cell { c := testCell(); c.config = nil; return c }(),
+		del(admin, cred(testNow.Add(-time.Hour))), "configuration")
 }
