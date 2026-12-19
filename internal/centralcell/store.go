@@ -362,9 +362,13 @@ func (s *Store) disagreement(name string) error {
 		errors.New("the object's pool label and spec.poolRef (or its instance's) disagree: central must reconcile it"))
 }
 
-// readable reports whether the principal may read this subresource:
-// the main resource, and status except of a VolumeAttachment (whose
-// status carries credentials) or a MachineClass.
+// readable reports whether the principal may read this subresource: the
+// main resource, and status except of a VolumeAttachment or a
+// MachineClass, which have no status path in the scope table. This
+// withholds nothing: the main resource carries the status, and a
+// VolumeAttachment's status.context (the ERI VolumeConnection, which may
+// carry credentials) is what the cell's broker reads and copies to its
+// pool, by design. Isolation keeps it to the cell of its pool.
 func (s *Store) readable() bool {
 	return s.sub == "" || (s.sub == "status" && s.kind != kindVolume && s.kind != kindClass)
 }

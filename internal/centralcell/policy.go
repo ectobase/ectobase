@@ -110,7 +110,7 @@ func scopeRule(s Scope, a authorizer.Attributes) bool {
 			case sub == "" && collection:
 				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelPool, s.Pool)
 			}
-		case "volumeattachments": // no status, which carries credentials the cell reads from its own copy
+		case "volumeattachments": // no status path (no status to write); get, list and watch of the main resource return status.context, which the cell needs
 			switch {
 			case sub == "" && (read || write):
 				return true
