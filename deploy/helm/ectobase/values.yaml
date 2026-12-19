@@ -75,6 +75,8 @@ controllerManager:
   # The flags of ectobase-controller-manager, by name, with its defaults.
   flags:
     advance-backoff: 10s
+    cell-cluster-role: ectobase-cell   # the cells' shared ClusterRole (plan A D-A3)
+    cell-health-deadline: 100s
     drain-concurrency: 1
     health-probe-bind-address: ":8081"
     leader-elect: true
@@ -84,8 +86,8 @@ controllerManager:
     migration-prepare-timeout: 5m
     migration-timeout: 30m
     offline-stop-timeout: 2m
-    pool-grace: 5m
-    pool-lease-namespace: ectobase-system
+    pool-grace: 5m                  # a cell's heartbeat Lease expired this long: its pool is Lost
+    pool-lease-namespace: ectobase-system   # the networkproviders' provider Leases
   extraArgs: []
   resources:
     requests: {cpu: 100m, memory: 128Mi}
@@ -116,7 +118,7 @@ broker:
     lost-host-quarantine: 3h
     metrics-bind-address: ":8080"
     pool-lease-duration: 40s
-    pool-lease-namespace: ectobase-system
+    pool-lease-namespace: ectobase-system   # the networkproviders' provider Leases
   extraArgs: []
   resources:
     requests: {cpu: 100m, memory: 128Mi}

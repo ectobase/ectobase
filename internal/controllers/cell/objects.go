@@ -24,8 +24,8 @@ import (
 const (
 	// LabelCell names the cell a per-cell object belongs to.
 	LabelCell = "compute.ectobase.dev/cell"
-	// managedBy is the app.kubernetes.io/managed-by of every per-cell object.
-	managedBy = "ectobase-cell"
+	// ManagedBy is the app.kubernetes.io/managed-by of every per-cell object.
+	ManagedBy = "ectobase-cell"
 )
 
 // HeartbeatRoleName and TokenRoleName name the cell's Roles (and their
@@ -46,7 +46,7 @@ func Objects(cell, clusterRole string) []client.Object {
 	ns, agents := computev1alpha1.CellNamespace, computev1alpha1.CellAgentNamespace
 	meta := func(namespace, name string) metav1.ObjectMeta {
 		return metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: map[string]string{
-			LabelCell: cell, "app.kubernetes.io/managed-by": managedBy,
+			LabelCell: cell, "app.kubernetes.io/managed-by": ManagedBy,
 		}}
 	}
 	principal := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: ns, Name: cell}
