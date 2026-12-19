@@ -600,29 +600,67 @@ var _ = Describe("hostwatch", func() {
 			"a copy being deleted is released, and not asked to recover")
 	})
 
-	It("leaves another writer's recovery request as it is, and still releases a deleted Host's copies", func() {
+	// requestedBy has the computelet set inst's RecoveryRequested with
+	// status and reason, as it does when a guest terminates or its network
+	// must be rebound (or, status False, to hold a recovery back).
+	requestedBy := func(inst *runtimev1alpha1.MachineInstance, status metav1.ConditionStatus, reason string) {
+		requested := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(status).
+				WithReason(reason).WithMessage("the computelet's").WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())))
+		Expect(pool.Status().Apply(ctx, requested, client.FieldOwner(computelet.FieldManager), client.ForceOwnership)).To(Succeed())
+	}
+	// hostLostNow: name's RecoveryRequested is True/HostLost at its current
+	// generation.
+	hostLostNow := func(g Gomega, name string) {
+		r, generation := recoveryOf(g, name)
+		g.Expect(r).NotTo(BeNil())
+		g.Expect(r.Status).To(Equal(metav1.ConditionTrue))
+		g.Expect(r.Reason).To(Equal(runtimev1alpha1.ReasonHostLost))
+		g.Expect(r.ObservedGeneration).To(Equal(generation))
+	}
+
+	// Central fences a host's storage-network addresses only for HostLost
+	// (or PoolLost): a Terminated or NetworkRebind request of a copy on a
+	// lost host would leave them unfenced, so the hostwatch upgrades it.
+	It("upgrades another writer's recovery request to HostLost and releases a deleted Host's copies", func() {
 		h := newHost("q")
 		renew(h, 0, 40)
 		terminated := newCopy("dead.e1", h)
+		rebind := newCopy("net.e1", h)
+		heldBack := newCopy("held.e1", h)
 		inst := newCopy("web.e1", h)
-		By("the computelet asking for the recovery of a guest that terminated")
-		requested := runtimeac.MachineInstance(terminated.Name, ns.Name).WithUID(terminated.UID).WithStatus(runtimeac.MachineInstanceStatus().
-			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
-				WithReason(runtimev1alpha1.ReasonTerminated).WithMessage("the guest terminated").WithLastTransitionTime(metav1.Now())))
-		Expect(pool.Status().Apply(ctx, requested, client.FieldOwner(computelet.FieldManager), client.ForceOwnership)).To(Succeed())
+		requestedBy(terminated, metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated)
+		requestedBy(rebind, metav1.ConditionTrue, runtimev1alpha1.ReasonNetworkRebind)
+		requestedBy(heldBack, metav1.ConditionFalse, runtimev1alpha1.ReasonTerminated)
 
 		By("deleting the Host")
 		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
 		Eventually(func(g Gomega) {
-			r, _ := recoveryOf(g, inst.Name)
-			g.Expect(r).NotTo(BeNil())
-			g.Expect(r.Reason).To(Equal(runtimev1alpha1.ReasonHostLost))
-			g.Expect(finalizersOf(g, inst)).To(BeEmpty())
-			g.Expect(finalizersOf(g, terminated)).To(BeEmpty(), "released as well")
+			for _, c := range []*runtimev1alpha1.MachineInstance{terminated, rebind, heldBack, inst} {
+				hostLostNow(g, c.Name)
+				g.Expect(finalizersOf(g, c)).To(BeEmpty(), "%s released", c.Name)
+			}
 		}).Should(Succeed())
-		r, _ := recoveryOf(Default, terminated.Name)
-		Expect(r).NotTo(BeNil())
-		Expect(r.Reason).To(Equal(runtimev1alpha1.ReasonTerminated), "the cell controller manager does not overwrite another writer's request (§5.4)")
+	})
+
+	It("upgrades a stale-generation Terminated request to HostLost when the host is Lost", func() {
+		h := newHost("r")
+		inst := newCopy("web.e1", h)
+		requestedBy(inst, metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated)
+		By("moving the copy's generation on, so the computelet's request is stale")
+		live := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key(inst.Name), live)).To(Succeed())
+		patch := client.MergeFrom(live.DeepCopy())
+		live.Spec.Power = runtimev1alpha1.PowerOff
+		Expect(pool.Patch(ctx, live, patch)).To(Succeed())
+		Expect(live.Generation).To(BeNumerically(">", inst.Generation))
+
+		renew(h, 10*time.Second, 5)
+		Eventually(func(g Gomega) {
+			g.Expect(isLost(g, h)).To(BeTrue())
+			hostLostNow(g, inst.Name)
+		}).Should(Succeed())
+		Expect(finalizersOf(Default, inst)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet), "a Lost Host's copies stay held until it is deleted")
 	})
 
 	It("asks for recovery before it releases a deleted Host's copies, by what the apiserver shows", func() {

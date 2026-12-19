@@ -144,7 +144,21 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 				WithLostAt(at).WithQuarantineUntil(end)),
 				client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)
 		}
+		requestRecovery := func(c client.Client, owner string, status metav1.ConditionStatus, reason string) error {
+			return c.Status().Apply(ctx, runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
+				WithConditions(cond(runtimev1alpha1.ConditionRecoveryRequested, status, reason))),
+				client.FieldOwner(owner), client.ForceOwnership)
+		}
+		By("the computelet asking for a Terminated recovery; the controller manager's HostLost upgrade waits for the host's loss")
+		_, err := hostClient(h).RuntimeV1alpha1().MachineInstances(ns).ApplyStatus(ctx, runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).
+			WithStatus(runtimeac.MachineInstanceStatus().WithConditions(cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated))),
+			computeletApply)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(refusedByAdmission(requestRecovery(manager, "ectobase-hostwatch", metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost))).To(BeTrue(), "the host is live")
 		Expect(declare(lostAt, until)).To(Succeed())
+		Expect(requestRecovery(manager, "ectobase-hostwatch", metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost)).To(Succeed(), "the upgrade on a Lost host")
+		Expect(refusedByAdmission(requestRecovery(manager, "ectobase-hostwatch", metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated))).To(BeTrue(), "HostLost turned back")
+		Expect(refusedByAdmission(requestRecovery(manager, "ectobase-hostwatch", metav1.ConditionFalse, runtimev1alpha1.ReasonHostLost))).To(BeTrue(), "HostLost turned False")
 
 		By("refusing its release while the Lost Host is there: it declared Lost itself")
 		Expect(refusedByAdmission(release(ctx, na.DeepCopy()))).To(BeTrue(), "the grant copy")
@@ -154,7 +168,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		By("refusing to move its stamps back or to clear Lost")
 		Expect(refusedByAdmission(declare(lostAt, metav1.NewTime(until.Add(-time.Hour))))).To(BeTrue(), "a shorter quarantine")
 		Expect(refusedByAdmission(declare(metav1.NewTime(lostAt.Add(-time.Hour)), until))).To(BeTrue(), "an earlier lostAt")
-		err := manager.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().
+		err = manager.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().
 			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionFalse, "Returned")).
 			WithLostAt(lostAt).WithQuarantineUntil(until)),
 			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)
