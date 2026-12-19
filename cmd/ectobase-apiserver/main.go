@@ -43,6 +43,7 @@ import (
 	"github.com/ectobase/ectobase/internal/admission/centralinstance"
 	"github.com/ectobase/ectobase/internal/admission/grantassignment"
 	"github.com/ectobase/ectobase/internal/admission/networkclass"
+	"github.com/ectobase/ectobase/internal/admission/poolreferences"
 	"github.com/ectobase/ectobase/internal/cellserver"
 	"github.com/ectobase/ectobase/internal/centralcell"
 )
@@ -108,6 +109,9 @@ func main() {
 			// A grant names its instance by UID and is assigned only to that
 			// instance's committed pool (cell-controllers spec §3.4, §12).
 			WithAdmissionPlugin(grantassignment.PluginName, grantassignment.Register).
+			// A pool is deleted only once no instance or grant is assigned to
+			// it: one recreated under its name inherits nothing (spec §3.4).
+			WithAdmissionPlugin(poolreferences.PluginName, poolreferences.Register).
 			// A cell principal writes only the fields its broker owns
 			// (cell-controllers spec §3.4, §5.4).
 			WithAdmissionPlugin(cellprincipal.PluginName, cellprincipal.Register).
@@ -269,6 +273,47 @@ func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.Share
 	return externalversions.NewSharedInformerFactory(cs, 0), []admission.PluginInitializer{
 		networkclass.Initializer{Exists: exists},
 		grantassignment.Initializer{Instance: instance},
+		poolreferences.Initializer{Referrer: assignedTo(cs)},
 		cellprincipal.Initializer{Classify: central.Classify},
 	}, nil
+}
+
+// assignedTo is PoolReferences' lookup: it lists every instance and grant
+// from etcd (a list without a resourceVersion bypasses the watch cache) and
+// names one assigned to the pool. Pools are deleted rarely; the lists are
+// whole, as spec.poolRef has no field selector and the pool label may be
+// missing.
+func assignedTo(cs versioned.Interface) poolreferences.Referrer {
+	return func(ctx context.Context, pool string) (string, error) {
+		rt := cs.RuntimeV1alpha1()
+		on := func(ref *runtimev1alpha1.LocalObjectReference) bool { return ref != nil && ref.Name == pool }
+		insts, err := rt.MachineInstances("").List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return "", err
+		}
+		for _, i := range insts.Items {
+			if on(i.Spec.PoolRef) {
+				return "machineinstance " + i.Namespace + "/" + i.Name, nil
+			}
+		}
+		nets, err := rt.NetworkAttachments("").List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return "", err
+		}
+		for _, g := range nets.Items {
+			if on(g.Spec.PoolRef) {
+				return "networkattachment " + g.Namespace + "/" + g.Name, nil
+			}
+		}
+		vols, err := rt.VolumeAttachments("").List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return "", err
+		}
+		for _, g := range vols.Items {
+			if on(g.Spec.PoolRef) {
+				return "volumeattachment " + g.Namespace + "/" + g.Name, nil
+			}
+		}
+		return "", nil
+	}
 }

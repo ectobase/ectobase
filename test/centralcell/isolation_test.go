@@ -352,6 +352,22 @@ var _ = Describe("central isolation of cell principals", func() {
 		}
 	})
 
+	It("deletes a pool only once nothing is assigned to it, so a pool recreated under its name inherits nothing", func(ctx SpecContext) {
+		a := newCell(ctx, "a")
+		inst := placed(ctx, a.Pool, uniq("web"))
+		g := volumeGrant(ctx, inst, uniq("va"))
+		pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: a.Pool}}
+		err := central.Delete(ctx, pool)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a pool with an instance and a grant on it: %v", err)
+
+		By("once its instance and grant are gone")
+		Expect(central.Delete(ctx, g)).To(Succeed())
+		err = central.Delete(ctx, pool)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a pool with an instance on it: %v", err)
+		Expect(central.Delete(ctx, inst)).To(Succeed())
+		Eventually(func() error { return central.Delete(ctx, pool) }).Should(Succeed(), "an empty pool")
+	})
+
 	It("sees the principal's UID through kube-apiserver", func(ctx SpecContext) {
 		a := newCell(ctx, "a")
 		// The same user name with the registered UID is allowed, with any
