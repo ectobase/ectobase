@@ -75,7 +75,7 @@ var _ = Describe("capacity reporter", func() {
 	renewOnceFor := func(host string, ago time.Duration, seconds int32) {
 		lease := coordinationv1ac.Lease(host, runtimev1alpha1.DefaultHostLeaseNamespace).
 			WithSpec(coordinationv1ac.LeaseSpec().
-				WithHolderIdentity(host).
+				WithHolderIdentity(testenv.HostLeaseHolder(ctx, pool, host)).
 				WithLeaseDurationSeconds(seconds).
 				WithRenewTime(metav1.NewMicroTime(time.Now().Add(-ago))))
 		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
@@ -260,14 +260,17 @@ var _ = Describe("capacity reporter", func() {
 	})
 
 	It("reports a host added after its Lease", func() {
-		// The Lease comes first, so only the Host's own creation can say
-		// there is capacity now.
+		// A Lease written before its Host names no incarnation of it: it is
+		// no evidence, and the capacity comes only once the computelet
+		// renews for the Host it registered.
 		renew(ns.Name + "-h")
 		newCopy("queued", "small", resources("1", "1Gi"), "")
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 1)))
 		Consistently(capacity).WithArguments("small").WithTimeout(time.Second).Should(Equal(report("small", 0, 1)))
 
 		newHost("2", "2Gi")
+		Consistently(capacity).WithArguments("small").WithTimeout(time.Second).Should(Equal(report("small", 0, 1)))
+		renew(ns.Name + "-h")
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 1, 1)))
 	})
 

@@ -294,6 +294,10 @@ spec:
 EOF
 cellk patch hosts.runtime.ectobase.dev smoke-host --subresource=status --type=merge -p \
   "{\"status\":{\"conditions\":[{\"type\":\"Ready\",\"status\":\"True\",\"reason\":\"Smoke\",\"message\":\"the smoke test's host\",\"lastTransitionTime\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}]}}"
+# The Lease is held by the Host's incarnation and a computelet session
+# (<hostUID>/<sessionUID>): a Lease is evidence only for the incarnation it
+# names.
+smoke_holder="$(cellk get hosts.runtime.ectobase.dev smoke-host -o jsonpath='{.metadata.uid}')/0f6c1e2a-8a3b-4c5d-9e7f-102030405060"
 renew_smoke_host() {
   while true; do
     cellk apply -f - >/dev/null 2>&1 <<EOF || true
@@ -301,7 +305,7 @@ apiVersion: coordination.k8s.io/v1
 kind: Lease
 metadata: {name: smoke-host, namespace: ectobase-system}
 spec:
-  holderIdentity: smoke-host
+  holderIdentity: $smoke_holder
   leaseDurationSeconds: 40
   renewTime: "$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)"
 EOF

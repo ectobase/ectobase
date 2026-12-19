@@ -51,6 +51,10 @@ type Options struct {
 	// finalizer acquisition that commits after the binding left Bound is
 	// judged on the binding as it is then.
 	Owner func(ctx context.Context, namespace, name string) (*runtimeapi.MachineInstance, error)
+	// Host reads a Host as stored, from etcd and never from a cache
+	// (boundary.Boundary.Host): (nil, nil) if there is none. A host Lease's
+	// holder names the Host's current incarnation, read on every validation.
+	Host func(ctx context.Context, name string) (*runtimeapi.Host, error)
 }
 
 // Plugin is the validating admission plugin.
@@ -86,7 +90,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		case *runtimeapi.Host:
 			err = p.host(host, a, cur)
 		case *coordinationv1.Lease:
-			err = p.lease(host, a, cur)
+			err = p.lease(ctx, host, a, cur)
 		case *runtimeapi.MachineInstance:
 			err = p.instance(host, a, cur)
 		case *runtimeapi.NetworkAttachment:

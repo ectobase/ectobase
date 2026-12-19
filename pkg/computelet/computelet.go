@@ -23,6 +23,7 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
 // FieldManager is the server-side-apply field manager of every computelet.
@@ -72,7 +73,7 @@ func New(opts Options) (*Computelet, error) {
 	for _, ep := range opts.NetworkPlugins {
 		clients[ep.Endpoint] = networkpluginv1alpha1.NewNetworkPluginClient(ep.Conn)
 	}
-	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), opts: opts, eps: eps, clients: clients}); err != nil {
+	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), opts: opts, eps: eps, clients: clients, session: hostlease.NewSession()}); err != nil {
 		return nil, fmt.Errorf("adding the heartbeat: %w", err)
 	}
 	var volumePlugin volumepluginv1alpha1.VolumePluginClient

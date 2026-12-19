@@ -21,6 +21,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/pkg/computelet"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -36,7 +37,7 @@ var _ = Describe("host registration", func() {
 
 	It("registers its Host Ready with the pool label and its resources, and keeps renewing its Lease", func() {
 		h := newFakeHost()
-		h.start()
+		stop := h.start()
 
 		Eventually(func(g Gomega) {
 			host := &runtimev1alpha1.Host{}
@@ -54,7 +55,21 @@ var _ = Describe("host registration", func() {
 		lease := &coordinationv1.Lease{}
 		Eventually(pool.Get).WithArguments(ctx, leaseKey(h.name), lease).Should(Succeed())
 		Expect(*lease.Spec.LeaseDurationSeconds).To(Equal(int32(4)))
-		Expect(*lease.Spec.HolderIdentity).To(Equal(h.name))
+		// Held by the Host's incarnation and the computelet's session (cell
+		// allocation and fencing design §4.21).
+		host := &runtimev1alpha1.Host{}
+		Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+		uid, session, ok := hostlease.Parse(*lease.Spec.HolderIdentity)
+		Expect(ok).To(BeTrue(), *lease.Spec.HolderIdentity)
+		Expect(uid).To(Equal(host.UID))
+		By("a restarted computelet renews under a new session")
+		stop()
+		h.start()
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, leaseKey(h.name), lease)).To(Succeed())
+			_, s, _ := hostlease.Parse(*lease.Spec.HolderIdentity)
+			g.Expect(s).NotTo(Equal(session))
+		}).Should(Succeed())
 		first := lease.Spec.RenewTime.Time
 		Eventually(func(g Gomega) {
 			g.Expect(pool.Get(ctx, leaseKey(h.name), lease)).To(Succeed())

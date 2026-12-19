@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
@@ -35,14 +36,15 @@ func lease(name string, renewed time.Time, seconds int32) coordinationv1.Lease {
 	t := metav1.NewMicroTime(renewed)
 	return coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       coordinationv1.LeaseSpec{RenewTime: &t, LeaseDurationSeconds: &seconds},
+		Spec: coordinationv1.LeaseSpec{HolderIdentity: new(hostlease.Holder(apitypes.UID("hu-"+name), "0f6c1e2a-8a3b-4c5d-9e7f-102030405060")),
+			RenewTime: &t, LeaseDurationSeconds: &seconds},
 	}
 }
 
 // host is a Ready host of pool.
 func host(name, pool string, capacity corev1.ResourceList) runtimev1alpha1.Host {
 	return runtimev1alpha1.Host{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: apitypes.UID("hu-" + name), Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
 		Spec:       runtimev1alpha1.HostSpec{Resources: capacity},
 		Status:     runtimev1alpha1.HostStatus{Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Test"}}},
 	}

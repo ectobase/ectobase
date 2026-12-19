@@ -49,7 +49,7 @@ var _ = Describe("host scheduler and migration", func() {
 		// renewal happen.
 		for range 2 {
 			lease := coordinationv1ac.Lease(h.Name, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
-				WithHolderIdentity(h.Name).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
+				WithHolderIdentity(testenv.HostLeaseHolder(ctx, pool, h.Name)).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
 			Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		}
 		markReady(ctx, h.Name, metav1.ConditionTrue)

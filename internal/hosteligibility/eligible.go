@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
 // Eligible reports whether h may take new work at now: its Lease was seen
@@ -23,11 +24,18 @@ import (
 // that is gone; a Lease that is missing is not renewed) and h is not Lost,
 // not in its lost-host quarantine, not draining, and Ready. A Ready
 // condition never compensates for an expired Lease: the computelet that
-// wrote it may be gone.
-func Eligible(h *runtimev1alpha1.Host, lease *coordinationv1.Lease, renewed func(*coordinationv1.Lease) bool, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) bool {
+// wrote it may be gone. The Lease counts only when its holder names h's
+// current incarnation (hostlease.Of, cell allocation and fencing design
+// §4.21), and the lost-host quarantine is the later of h's own and the
+// one its allocation record rec carries across incarnations
+// (lostQuarantineUntil); rec may be nil.
+func Eligible(h *runtimev1alpha1.Host, lease *coordinationv1.Lease, rec *runtimev1alpha1.HostAllocation, renewed func(*coordinationv1.Lease) bool,
+	now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) bool {
+	lease = hostlease.Of(h.UID, lease)
 	return lease != nil && renewed(lease) &&
 		!Lost(h) &&
 		!Quarantined(h, now, cfg) &&
+		!(rec != nil && rec.Spec.LostQuarantineUntil != nil && now.Before(rec.Spec.LostQuarantineUntil.Time)) &&
 		!h.Spec.Drain &&
 		meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady)
 }

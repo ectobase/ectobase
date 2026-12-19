@@ -198,7 +198,7 @@ var _ = Describe("the cell split", Ordered, func() {
 			for {
 				for _, name := range hostNames {
 					lease := coordinationv1ac.Lease(name, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
-						WithHolderIdentity(name).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
+						WithHolderIdentity(testenv.HostLeaseHolder(rctx, admin, name)).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
 					if err := admin.Apply(rctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership); err != nil && rctx.Err() == nil {
 						GinkgoWriter.Printf("renewing %s: %v\n", name, err)
 					}

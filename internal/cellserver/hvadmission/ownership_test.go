@@ -149,7 +149,7 @@ func TestOwnershipOfAHostAndALease(t *testing.T) {
 		return &coordinationv1.Lease{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "ectobase-system", Name: "a",
 				ManagedFields: []metav1.ManagedFieldsEntry{managed("ectobase-computelet", metav1.ManagedFieldsOperationApply, "", fields)}},
-			Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("a"), LeaseDurationSeconds: ptr.To(int32(40))},
+			Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To(string(hostUID("a")) + "/0f6c1e2a-8a3b-4c5d-9e7f-102030405060"), LeaseDurationSeconds: ptr.To(int32(40))},
 		}
 	}
 	if err := validate(p, attrs(hypervisor("a"), admission.Create, "", lease(`{"f:spec":{"f:holderIdentity":{},"f:leaseDurationSeconds":{}}}`), nil)); err != nil {
