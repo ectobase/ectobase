@@ -13,7 +13,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
@@ -94,13 +96,20 @@ func bindInstanceIn(ctx context.Context, admin client.Client, ns, name, host str
 	return inst
 }
 
-// hostUIDIn is the UID of Host host as admin reads it, or, if there is no
-// such Host, a UID no Host has.
+// hostUIDIn is the UID of Host host as admin reads it, admin creating it
+// first if there is none: a copy is bound to a Host
+// incarnation, and only that incarnation's hypervisor holds it (F-add).
 func hostUIDIn(ctx context.Context, admin client.Client, host string) types.UID {
 	h := &runtimev1alpha1.Host{}
 	if err := admin.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
-		return types.UID("absent-" + host)
+		h = &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host, Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}}}
+		if err := admin.Create(ctx, h); apierrors.IsAlreadyExists(err) {
+			Expect(admin.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
+		} else {
+			Expect(err).NotTo(HaveOccurred())
+		}
 	}
 	return h.UID
 }
