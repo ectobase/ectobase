@@ -35,7 +35,8 @@ func init() {
 				MaxWatchesPerHost: envInt("ECTOBASE_CELL_MAX_WATCHES_PER_HOST"),
 			},
 		},
-		FailOwnerReads: os.Getenv("ECTOBASE_CELL_FAIL_OWNER_READS"),
+		FailOwnerReads:     os.Getenv("ECTOBASE_CELL_FAIL_OWNER_READS"),
+		FailAdmissionReads: os.Getenv("ECTOBASE_CELL_FAIL_ADMISSION_READS"),
 	}
 	// Central's cell boundary (cell-controllers spec §12; test/centralcell):
 	// a replica whose fence lags, stalls or is interrupted.

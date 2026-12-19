@@ -51,7 +51,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/cellconfig"
-	"github.com/ectobase/ectobase/internal/fencingtoken"
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/liveness"
@@ -311,12 +311,12 @@ func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, 
 // for a grant copy's change, so a hold the cache does not show yet would
 // never be released.
 //
-// A grant copy the cell refuses to release (Forbidden: one that names no
-// host or another one, so it is not this Host's to release) is logged and
-// skipped: it does not keep the rest of the Host's copies held. A fencing
-// refusal (fencingtoken.IsRefusal: a write of a tenure that is over, which
-// ends the process) is no such refusal. Any other failure (a retryable
-// answer among them: the cell could not check the token now) is returned,
+// A grant copy the cell refuses to release because it is not this Host's
+// loss to release (the cause refusal.CauseHoldNotReleasable: it records no
+// incarnation, or the current one) is logged and skipped: it does not keep
+// the rest of the Host's copies held. Only that positively identified
+// cause is skipped (B7.4b review, I3). Any other refusal or failure (a
+// fencing refusal, a 503 of a read the cell could not make) is returned,
 // once every other copy was tried, so the Host is looked at again; and the
 // instance whose grant copy failed keeps its own hold until then, since its
 // grant copies are found through it.
@@ -329,7 +329,7 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string, current typ
 	grant := func(obj client.Object) bool {
 		err := r.dropComputeletHold(ctx, obj)
 		switch {
-		case apierrors.IsForbidden(err) && !fencingtoken.IsRefusal(err):
+		case refusal.HasCause(err, refusal.CauseHoldNotReleasable):
 			ctrl.LoggerFrom(ctx).Error(err, "leaving a grant copy the cell refuses to release", "host", host,
 				"namespace", obj.GetNamespace(), "grant", obj.GetName())
 		case err != nil:

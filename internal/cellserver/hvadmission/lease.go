@@ -10,10 +10,10 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apiserver/pkg/admission"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/fieldallow"
 	"github.com/ectobase/ectobase/internal/hostlease"
 )
@@ -70,8 +70,7 @@ func (p *Plugin) holder(ctx context.Context, host, holder string) error {
 	}
 	h, err := p.o.Host(ctx, host)
 	if err != nil {
-		utilruntime.HandleError(fmt.Errorf("host %s's Lease: reading its Host: %w", host, err))
-		return errors.New("the cell could not read the Host: retry later")
+		return refusal.ReadFailed("the Host of host "+host+"'s Lease", err)
 	}
 	if h == nil || h.UID != uid {
 		return fmt.Errorf("host %s's Lease names incarnation %s, not its Host's current one", host, uid)

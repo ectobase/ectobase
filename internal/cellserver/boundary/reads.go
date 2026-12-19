@@ -6,6 +6,7 @@ package boundary
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
@@ -36,6 +37,9 @@ func (b *Boundary) capture(resource string, s rest.Storage) {
 // cache (a Get without a resourceVersion bypasses the watch cache, as
 // Owner): (nil, nil) if there is none.
 func (b *Boundary) get(ctx context.Context, resource, namespace, name string) (any, error) {
+	if err := b.failRead(name); err != nil {
+		return nil, err
+	}
 	store := b.stores[resource]
 	if store == nil {
 		return nil, fmt.Errorf("the %s storage is not installed", resource)
@@ -107,4 +111,12 @@ func (b *Boundary) InstancesOnHost(ctx context.Context, host string) ([]runtimea
 		return nil, err
 	}
 	return obj.(*runtimeapi.MachineInstanceList).Items, nil
+}
+
+// failRead is the injected failure of a read of name (Hooks.FailAdmissionReads).
+func (b *Boundary) failRead(name string) error {
+	if p := b.hooks.FailAdmissionReads; p != "" && strings.HasPrefix(name, p) {
+		return fmt.Errorf("injected: the read of %s fails", name)
+	}
+	return nil
 }

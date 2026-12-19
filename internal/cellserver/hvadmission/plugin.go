@@ -27,6 +27,7 @@ import (
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
@@ -76,10 +77,7 @@ func New(o Options) *Plugin {
 func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
 	host, ok := policy.Hypervisor(a.GetUserInfo())
 	if !ok {
-		if err := p.bindingTransitions(ctx, a); err != nil {
-			return admission.NewForbidden(a, err)
-		}
-		return nil
+		return refusal.Answer(a, p.bindingTransitions(ctx, a))
 	}
 	var err error
 	switch a.GetOperation() {
@@ -101,10 +99,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 			err = fmt.Errorf("hosts write no %s", a.GetResource().Resource)
 		}
 	}
-	if err != nil {
-		return admission.NewForbidden(a, err)
-	}
-	return nil
+	return refusal.Answer(a, err)
 }
 
 // ownership is fieldallow.Ownership for a host's write.

@@ -32,6 +32,7 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
 	"github.com/ectobase/ectobase/internal/fieldallow"
 )
@@ -142,10 +143,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	default:
 		return nil
 	}
-	if err != nil {
-		return admission.NewForbidden(a, err)
-	}
-	return nil
+	return refusal.Answer(a, err)
 }
 
 // what names the resource a request writes.

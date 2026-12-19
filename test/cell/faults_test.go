@@ -4,13 +4,17 @@
 package cell_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -163,5 +167,41 @@ var _ = Describe("a cell whose owner reads fail", Ordered, func() {
 		Expect(apierrors.IsInternalError(err)).To(BeTrue(), "List: %v", err)
 		_, err = a.Get(ctx, "ok-1.eth0", metav1.GetOptions{})
 		Expect(err).NotTo(HaveOccurred(), "another owner's grant")
+	})
+})
+
+// B7.4b review, I3: a write whose admission could not read what it decides
+// on is answered 503 with Retry-After on the wire, which client-go
+// retries, never a 403 a writer takes for a decision.
+var _ = Describe("a cell whose admission reads fail", Ordered, func() {
+	var failing *testenv.Cell
+	BeforeAll(func() {
+		failing = testenv.StartCell(testenv.WithFaults("ECTOBASE_CELL_FAIL_ADMISSION_READS=failread-"))
+	})
+
+	It("answers 503 with Retry-After, and stores nothing", func(ctx SpecContext) {
+		name := "failread-" + uuidShort()
+		body, err := json.Marshal(map[string]any{"apiVersion": runtimev1alpha1.SchemeGroupVersion.String(), "kind": "HostAllocation",
+			"metadata": map[string]any{"name": name},
+			"spec": map[string]any{"hostUID": "u", "capacity": map[string]any{"cpu": "1", "memory": "1Gi", "hostResourceVersion": "1"},
+				"quarantine": map[string]any{"reason": "InventoryPending", "inventoryNonce": "n"}}})
+		Expect(err).NotTo(HaveOccurred())
+		cfg := failing.AdminConfig()
+		hc, err := rest.HTTPClientFor(cfg)
+		Expect(err).NotTo(HaveOccurred())
+		// A plain HTTP client: client-go would retry the 503 itself.
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Host+"/apis/runtime.ectobase.dev/v1alpha1/hostallocations", bytes.NewReader(body))
+		Expect(err).NotTo(HaveOccurred())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := hc.Do(req)
+		Expect(err).NotTo(HaveOccurred())
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		Expect(resp.StatusCode).To(Equal(http.StatusServiceUnavailable), "%s", raw)
+		Expect(resp.Header.Get("Retry-After")).To(Equal("1"))
+		Expect(string(raw)).To(ContainSubstring("could not read host " + name))
+		Expect(string(raw)).NotTo(ContainSubstring("injected"), "the cause stays in the server's log")
+		got := &runtimev1alpha1.HostAllocation{}
+		Expect(apierrors.IsNotFound(cellAdmin(failing).Get(ctx, client.ObjectKey{Name: name}, got))).To(BeTrue())
 	})
 })
