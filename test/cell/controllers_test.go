@@ -1,0 +1,169 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cell_test
+
+import (
+	"context"
+	"strings"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/testenv"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// refusedByAdmission: a write the authorizer let through and the cell's
+// admission refused.
+func refusedByAdmission(err error) bool {
+	return apierrors.IsForbidden(err) && !strings.Contains(err.Error(), " may not ")
+}
+
+func clientFor(cfg *rest.Config) client.Client {
+	GinkgoHelper()
+	c, err := client.New(cfg, client.Options{Scheme: testenv.CellScheme()})
+	Expect(err).NotTo(HaveOccurred())
+	return c
+}
+
+var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)", func() {
+	var broker, scheduler, manager client.Client
+	BeforeEach(func() {
+		broker, scheduler, manager = clientFor(cell.BrokerConfig()), clientFor(cell.SchedulerConfig()), clientFor(cell.ControllerManagerConfig())
+	})
+
+	// deliver has the broker deliver the unbound instance copy ns/name and
+	// its network grant copy, and the cell scheduler bind both to host, as
+	// they do; the host's computelet then holds both.
+	deliver := func(ctx context.Context, ns, name, host string) (*runtimev1alpha1.MachineInstance, *runtimev1alpha1.NetworkAttachment) {
+		GinkgoHelper()
+		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
+				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"}}}
+		Expect(broker.Create(ctx, inst, client.FieldOwner("ectobase-broker"))).To(Succeed())
+		na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name + ".eth0",
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
+				Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: "c1", Interface: "eth0",
+				Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
+		Expect(broker.Create(ctx, na, client.FieldOwner("ectobase-broker"))).To(Succeed())
+
+		Expect(scheduler.Apply(ctx, runtimeac.MachineInstance(name, ns).WithUID(inst.UID).WithResourceVersion(inst.ResourceVersion).
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
+			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(host))),
+			client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)).To(Succeed())
+		Expect(scheduler.Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns).WithUID(na.UID).
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}),
+			client.FieldOwner("ectobase-host-binding"), client.ForceOwnership)).To(Succeed())
+
+		_, err := hostClient(host).RuntimeV1alpha1().MachineInstances(ns).Apply(ctx, runtimeac.MachineInstance(name, ns).WithUID(inst.UID).
+			WithFinalizers(runtimev1alpha1.FinalizerComputelet), computeletApply)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = hostClient(host).RuntimeV1alpha1().NetworkAttachments(ns).Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns).WithUID(na.UID).
+			WithFinalizers(runtimev1alpha1.FinalizerComputelet), computeletApply)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(admin.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+		Expect(admin.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
+		return inst, na
+	}
+	// release has the cell controller manager drop the computelet's
+	// finalizer from obj, as the hostwatch does.
+	release := func(ctx context.Context, obj client.Object) error {
+		return applyutil.DropFinalizer(ctx, manager, manager, obj, runtimev1alpha1.FinalizerComputelet)
+	}
+
+	It("refuses a broker's bound copy, a scheduler's spec change, a controller manager's forced release on a live host", func(ctx SpecContext) {
+		ns, h := "ecto-"+uuidShort(), "h-"+uuidShort()
+		registerHost(ctx, h)
+
+		By("the broker delivering a bound instance copy, even under the host scheduler's field manager")
+		bound := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bound.e1",
+			Labels: map[string]string{runtimev1alpha1.LabelHost: h}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
+				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"},
+				HostRef: &runtimev1alpha1.LocalObjectReference{Name: h}}}
+		err := broker.Create(ctx, bound, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))
+		Expect(refusedByAdmission(err)).To(BeTrue(), "a bound copy: %v", err)
+		Expect(err.Error()).To(ContainSubstring("unbound"))
+
+		inst, na := deliver(ctx, ns, "web.e1", h)
+
+		By("the broker taking the binding back")
+		err = broker.Patch(ctx, inst.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"hostRef":null},"metadata":{"labels":{"runtime.ectobase.dev/host":null}}}`)))
+		Expect(refusedByAdmission(err)).To(BeTrue(), "the broker's unbind: %v", err)
+
+		By("the cell scheduler changing the instance's spec, a status condition other than HostScheduled, a grant copy's status")
+		err = scheduler.Patch(ctx, inst.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"class":{"name":"large"}}}`)))
+		Expect(refusedByAdmission(err)).To(BeTrue(), "spec.class: %v", err)
+		err = scheduler.Status().Apply(ctx, runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			WithConditions(cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost))),
+			client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)
+		Expect(refusedByAdmission(err)).To(BeTrue(), "RecoveryRequested: %v", err)
+		Expect(scheduler.Status().Apply(ctx, runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			WithConditions(cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionTrue, "Scheduled"))),
+			client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)).To(Succeed())
+
+		By("the cell controller manager releasing the computelet's hold while the host lives")
+		Expect(refusedByAdmission(release(ctx, inst.DeepCopy()))).To(BeTrue(), "the instance")
+		Expect(refusedByAdmission(release(ctx, na.DeepCopy()))).To(BeTrue(), "the grant copy")
+		Expect(finalizersOf(ctx, inst)).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
+
+		By("the cell controller manager asking for another writer's recovery, or reporting the host Ready")
+		err = manager.Status().Apply(ctx, runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			WithConditions(cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated))),
+			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)
+		Expect(refusedByAdmission(err)).To(BeTrue(), "RecoveryRequested/Terminated: %v", err)
+		err = manager.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().
+			WithConditions(cond(runtimev1alpha1.ConditionReady, metav1.ConditionFalse, "Down"))),
+			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)
+		Expect(refusedByAdmission(err)).To(BeTrue(), "Ready: %v", err)
+	})
+
+	It("admits the controller manager's forced release once the Host is Lost, or deleted", func(ctx SpecContext) {
+		ns, lost, gone := "ecto-"+uuidShort(), "h-"+uuidShort(), "h-"+uuidShort()
+		registerHost(ctx, lost)
+		registerHost(ctx, gone)
+		onLost, onLostNA := deliver(ctx, ns, "web.e1", lost)
+		onGone, onGoneNA := deliver(ctx, ns, "db.e1", gone)
+
+		By("the cell controller manager declaring a host Lost, then releasing its copies")
+		Expect(manager.Status().Apply(ctx, runtimeac.Host(lost).WithStatus(runtimeac.HostStatus().
+			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)).
+			WithLostAt(metav1.Now())), client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
+		Expect(manager.Status().Apply(ctx, runtimeac.MachineInstance(onLost.Name, ns).WithUID(onLost.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			WithConditions(cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost))),
+			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
+		Expect(release(ctx, onLostNA.DeepCopy())).To(Succeed())
+		Expect(release(ctx, onLost.DeepCopy())).To(Succeed())
+		Expect(finalizersOf(ctx, onLost)).To(BeEmpty())
+
+		By("the operator deleting the other Host, the trusted trigger")
+		Expect(refusedByAdmission(release(ctx, onGone.DeepCopy()))).To(BeTrue(), "while it is there")
+		Expect(admin.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: gone}})).To(Succeed())
+		Expect(release(ctx, onGoneNA.DeepCopy())).To(Succeed())
+		Expect(release(ctx, onGone.DeepCopy())).To(Succeed())
+		Expect(finalizersOf(ctx, onGone)).To(BeEmpty())
+		got := &runtimev1alpha1.NetworkAttachment{}
+		Expect(admin.Get(ctx, client.ObjectKeyFromObject(onGoneNA), got)).To(Succeed())
+		Expect(got.Finalizers).To(BeEmpty())
+		Expect(got.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, gone), "the release changes nothing else")
+	})
+})
+
+// finalizersOf reads obj's finalizers as the cell admin.
+func finalizersOf(ctx context.Context, obj client.Object) []string {
+	GinkgoHelper()
+	fresh := obj.DeepCopyObject().(client.Object)
+	Expect(admin.Get(ctx, client.ObjectKeyFromObject(obj), fresh)).To(Succeed())
+	return fresh.GetFinalizers()
+}

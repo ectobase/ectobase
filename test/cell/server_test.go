@@ -102,6 +102,22 @@ var _ = Describe("a cell-apiserver's identities", func() {
 		Entry("CN=system:apiserver", "system:apiserver", "ectobase:cell-admins"),
 	)
 
+	DescribeTable("rejects controller certificates that mix or misname identities (cell-controllers spec §5.2)",
+		func(cn string, o ...string) {
+			Expect(testenv.HTTPStatus(cell.Config(cn, o...), http.MethodGet, "/apis")).To(Equal(http.StatusUnauthorized))
+		},
+		Entry("two controller groups", "ectobase:cell-broker", "ectobase:cell-broker", "ectobase:cell-scheduler"),
+		Entry("a controller and the admin group", "ectobase:cell-broker", "ectobase:cell-broker", "ectobase:cell-admins"),
+		Entry("the retired group", "ectobase:broker", "ectobase:cell-controllers"),
+		Entry("a CN other than its controller group", "ectobase:cell-scheduler", "ectobase:cell-controller-manager"),
+	)
+
+	It("authenticates the three controller identities", func() {
+		for _, cfg := range []*rest.Config{cell.BrokerConfig(), cell.SchedulerConfig(), cell.ControllerManagerConfig()} {
+			Expect(testenv.HTTPStatus(cfg, http.MethodGet, "/apis")).To(Equal(http.StatusOK))
+		}
+	})
+
 	It("gives a hypervisor discovery, its own Host and Lease paths, and 403 elsewhere", func(ctx SpecContext) {
 		cfg := cell.Config("system:hypervisor:a", "ectobase:hypervisors")
 		Expect(testenv.HTTPStatus(cfg, http.MethodGet, "/apis")).To(Equal(http.StatusOK))
