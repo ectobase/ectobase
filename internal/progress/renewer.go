@@ -36,7 +36,8 @@ const (
 // observation) then sees it expire after Duration.
 //
 // It is a leader-elected runnable: a process that does not lead renews
-// nothing. Add it to the manager whose reconcilers Tracker wraps.
+// nothing. Add it to the manager whose reconcilers Tracker wraps, and its
+// Check to the manager's readiness checks.
 type Renewer struct {
 	// Client reads and writes the Lease; its identity must be allowed to
 	// create and update it (the cell's permission matrix pins each
@@ -63,6 +64,8 @@ type Renewer struct {
 	// Now is the local clock; nil means time.Now. Wrap must be given the
 	// same clock.
 	Now func() time.Time
+
+	state renewState
 }
 
 // Start renews the Lease at once, then every Interval, until ctx is done.
@@ -79,6 +82,8 @@ func (r *Renewer) Start(ctx context.Context) error {
 		}
 		holder = host
 	}
+	r.state.lead()
+	defer r.state.unlead()
 	log := ctrl.LoggerFrom(ctx).WithValues("lease", r.Namespace+"/"+r.Name)
 	ticker := time.NewTicker(r.interval())
 	defer ticker.Stop()
@@ -103,6 +108,8 @@ func (r *Renewer) Start(ctx context.Context) error {
 			stalled, waiting = false, false
 			if err := r.renew(ctx, holder, now); err != nil {
 				log.Error(err, "renewing the progress Lease")
+			} else {
+				r.state.renewed(now)
 			}
 		}
 		select {
