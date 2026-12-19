@@ -27,10 +27,11 @@ type HostStatusApplyConfiguration struct {
 	NetworkPlugins []NetworkPluginApplyConfiguration `json:"networkPlugins,omitempty"`
 	// LostAt is when the hostwatch last declared the host Lost, by its clock.
 	// It outlives the Lost condition: the host scheduler binds nothing to the
-	// host until LostAt plus the lost-host quarantine (the broker's
-	// --lost-host-quarantine), even once an operator cleared Lost and the
-	// host is Ready again. A storage backend may still blocklist the lost
-	// host's addresses until then, and fencing does not lift that.
+	// host until LostAt plus the lost-host quarantine (the cell's
+	// CellConfiguration spec.lostHostQuarantine), even once an operator
+	// cleared Lost and the host is Ready again. A storage backend may still
+	// blocklist the lost host's addresses until then, and fencing does not
+	// lift that.
 	LostAt     *v1.Time                             `json:"lostAt,omitempty"`
 	Conditions []metav1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }

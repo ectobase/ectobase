@@ -3,14 +3,15 @@
 
 // Package hostwatch detects host loss inside a pool (recovery spec §3). It
 // runs in ectobase-broker, against the pool cluster:
-//   - a Host whose Lease stayed expired longer than the host grace period is
-//     Lost, and every instance copy bound to it asks central for recovery
+//   - a Host whose Lease stayed expired longer than the host grace period
+//     (CellConfiguration.spec.hostGracePeriod) is Lost, and every instance
+//     copy bound to it asks central for recovery
 //     (RecoveryRequested=True/HostLost), which the broker reflects up
 //   - a Lost Host stays Lost when it returns: its instances may have moved.
 //     An operator clears the condition to put it back in service.
 //     Its status.lostAt records when it was declared Lost; the host
 //     scheduler keeps it in quarantine until a while after that, cleared or
-//     not (see hostscheduler.Quarantined).
+//     not (see hosteligibility.Quarantined).
 //   - deleting a Host is the operator's "this host is gone": every instance
 //     copy bound to it asks for recovery as if it were Lost, then the computelet
 //     finalizers of the copies are released, since their computelet can never
@@ -23,6 +24,7 @@ package hostwatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -42,7 +44,8 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
-	"github.com/ectobase/ectobase/internal/hostscheduler"
+	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
@@ -58,17 +61,16 @@ const FieldManager = "ectobase-hostwatch"
 // from removing them.
 const DrainFieldManager = "ectobase-hostwatch-drain"
 
-// DefaultGrace is how long a host's Lease must stay expired before the host
-// is Lost, unless configured otherwise (--host-grace).
-const DefaultGrace = 2 * time.Minute
-
 // Reconciler watches the Hosts of a pool cluster, keyed by the Host's name.
 type Reconciler struct {
 	client.Client
 	// LeaseNamespace holds the hosts' Leases.
 	LeaseNamespace string
-	// Grace is the host grace period. Zero means DefaultGrace.
-	Grace time.Duration
+	// Config reads the cell's configuration (cellconfig.Reader.Get), whose
+	// hostGracePeriod is the host grace period; every pass reads it anew.
+	// While the cell has none (cellconfig.ErrMissing) nothing is done: the
+	// Host is looked at again every cellconfig.Retry.
+	Config func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error)
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
 	// APIReader reads past the cache; nil means Client. A Host is taken for
@@ -90,6 +92,17 @@ type Reconciler struct {
 // would be Lost; a Lost Host asks for the recovery of the instance copies
 // bound to it.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	if r.Config == nil {
+		return ctrl.Result{}, errors.New("the hostwatch has no configuration reader")
+	}
+	cfg, err := r.Config(ctx)
+	if errors.Is(err, cellconfig.ErrMissing) {
+		return ctrl.Result{RequeueAfter: cellconfig.Retry}, nil
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	grace := cfg.HostGracePeriod.Duration
 	host := &runtimev1alpha1.Host{}
 	if err := r.Get(ctx, req.NamespacedName, host); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -107,7 +120,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.drain(ctx, host); err != nil {
 		return ctrl.Result{}, err
 	}
-	if !hostscheduler.HostLost(host) {
+	if !hosteligibility.Lost(host) {
 		lease := &coordinationv1.Lease{}
 		leaseKey := types.NamespacedName{Namespace: r.LeaseNamespace, Name: host.Name}
 		if err := r.Get(ctx, leaseKey, lease); err != nil {
@@ -118,11 +131,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 		now := r.now()
-		if !r.leases.Lost(lease, now, r.grace()) {
+		if !r.leases.Lost(lease, now, grace) {
 			// A Lease lapsing makes no event: look again when it would be Lost.
-			return ctrl.Result{RequeueAfter: r.leases.Next(lease, now, r.grace())}, nil
+			return ctrl.Result{RequeueAfter: r.leases.Next(lease, now, grace)}, nil
 		}
-		if err := r.setLost(ctx, host, lease, now); err != nil {
+		if err := r.setLost(ctx, host, lease, now, grace); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -149,13 +162,13 @@ func (r *Reconciler) hostGone(ctx context.Context, name string) (bool, error) {
 // its UID. lostAt outlives the condition, so the host scheduler keeps the
 // host in quarantine after an operator cleared Lost. A Host gone meanwhile is
 // done: its deletion is reconciled on its own.
-func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease, now time.Time) error {
+func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease, now time.Time, grace time.Duration) error {
 	expiry, _ := r.leases.Expiry(lease, now)
 	lost := metav1ac.Condition().
 		WithType(runtimev1alpha1.ConditionLost).
 		WithStatus(metav1.ConditionTrue).
 		WithReason(runtimev1alpha1.ReasonLeaseExpired).
-		WithMessage(fmt.Sprintf("the host's Lease expired at %s, by this clock, and was not renewed within %s", expiry.UTC().Format(time.RFC3339), r.grace())).
+		WithMessage(fmt.Sprintf("the host's Lease expired at %s, by this clock, and was not renewed within %s", expiry.UTC().Format(time.RFC3339), grace)).
 		WithObservedGeneration(host.Generation).
 		WithLastTransitionTime(metav1.Now())
 	obj := runtimeac.Host(host.Name).WithUID(host.UID).WithStatus(runtimeac.HostStatus().WithConditions(lost).WithLostAt(metav1.NewTime(now)))
@@ -274,13 +287,6 @@ func (r *Reconciler) reader() client.Reader {
 	return r.Client
 }
 
-func (r *Reconciler) grace() time.Duration {
-	if r.Grace > 0 {
-		return r.Grace
-	}
-	return DefaultGrace
-}
-
 func (r *Reconciler) now() time.Time {
 	if r.Now != nil {
 		return r.Now()
@@ -296,6 +302,9 @@ func (r *Reconciler) now() time.Time {
 // grace has passed under it (Frozen, see liveness.Observer). Unless one is
 // set, it reads past the cache through the manager's APIReader.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.Config == nil {
+		return errors.New("no configuration reader (Config)")
+	}
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}

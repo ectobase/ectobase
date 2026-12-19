@@ -23,6 +23,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -76,6 +77,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		Pool:           mgr.GetClient(),
 		PoolName:       reportedPool,
 		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+		Config:         cellconfig.NewReader(mgr.GetClient()).Get,
 	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
 	testenv.RunManager(mgr)
 })

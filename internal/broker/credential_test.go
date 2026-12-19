@@ -83,7 +83,7 @@ func TestCredentialRenewalIsReported(t *testing.T) {
 		t.Fatal("CredentialRenewal is not a cell-owned condition: central's admission refuses the broker's write")
 	}
 	now := time.Now()
-	rep := broker.Report(nil, nil, now, time.Hour, true)
+	rep := report(nil, nil, now, time.Hour, true)
 	if rep.Credential.Type != computev1alpha1.ConditionCredentialRenewal || rep.Credential.Reason != computev1alpha1.ReasonNoCredentialStatus {
 		t.Fatalf("a report without a status file: %+v", rep.Credential)
 	}

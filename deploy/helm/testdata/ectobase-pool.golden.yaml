@@ -410,11 +410,9 @@ spec:
             - "--health-jitter=10s"
             - "--health-probe-bind-address=:8081"
             - "--heartbeat-duration=40s"
-            - "--host-grace=2m"
             - "--leader-elect=true"
             - "--leader-election-namespace=ectobase-election"
             - "--lease-namespace=ectobase-system"
-            - "--lost-host-quarantine=3h"
             - "--metrics-bind-address=:8080"
             - "--pool=pool-a"
           ports:

@@ -30,7 +30,7 @@ var _ = Describe("host scheduler and migration", func() {
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 	hostName := func(suffix string) string { return ns.Name + "-" + suffix }
 
-	// newHost creates a live 2 cpu / 2Gi host of this spec's pool (named after
+	// newHost creates a live, Ready 2 cpu / 2Gi host of this spec's pool (named after
 	// its namespace) with labels, draining or not.
 	newHost := func(suffix string, labels map[string]string, drain bool) string {
 		h := &runtimev1alpha1.Host{
@@ -47,6 +47,7 @@ var _ = Describe("host scheduler and migration", func() {
 		lease := coordinationv1ac.Lease(h.Name, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
 			WithHolderIdentity(h.Name).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
 		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
+		markReady(ctx, h.Name, metav1.ConditionTrue)
 		return h.Name
 	}
 	group := func(g string) map[string]string {

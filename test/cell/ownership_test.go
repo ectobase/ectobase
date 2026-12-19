@@ -16,6 +16,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -39,6 +40,7 @@ func runHostScheduler(ns string) {
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
 		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+		Config:         cellconfig.NewReader(mgr.GetClient()).Get,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 }

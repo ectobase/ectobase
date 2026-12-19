@@ -14,13 +14,13 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/binding"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/pkg/netclass"
 )
 
@@ -124,18 +124,14 @@ func AddUsage(used map[string]corev1.ResourceList, host string, resources corev1
 	}
 }
 
-// LiveHosts returns the hosts labelled with pool whose Lease (the Lease named
-// after the host) live reports live and that are neither Lost nor in
-// quarantine at now (see Quarantined), with their usage from used. A host
-// without a Lease is not live. A Lost host stays out until an operator clears
-// its condition, even once its Lease is live again: its instances may have
-// moved on. It then stays out until its quarantine ends. live is a
-// liveness.Observer's Live at the local time, now: a Lease's renewTime is
-// never compared with the local clock.
-// A draining host stays out too: it binds nothing new, and its room leaves
-// the pool's capacity.
+// LiveHosts returns the hosts labelled with pool that are eligible at now
+// (hosteligibility.Eligible: Lease live, not Lost, not quarantined, not
+// draining, Ready), each with its Lease the Lease named after it, and with
+// their usage from used. live is a liveness.Observer's Live at the local
+// time, now: a Lease's renewTime is never compared with the local clock.
+// cfg is the cell's configuration.
 func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool,
-	now time.Time, quarantine time.Duration) []HostInfo {
+	now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) []HostInfo {
 	byName := make(map[string]*coordinationv1.Lease, len(leases))
 	for i := range leases {
 		byName[leases[i].Name] = &leases[i]
@@ -143,8 +139,7 @@ func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv
 	var infos []HostInfo
 	for i := range hosts {
 		h := &hosts[i]
-		lease, ok := byName[h.Name]
-		if h.Labels[runtimev1alpha1.LabelPool] != pool || HostLost(h) || Quarantined(h, now, quarantine) || h.Spec.Drain || !ok || !live(lease) {
+		if h.Labels[runtimev1alpha1.LabelPool] != pool || !hosteligibility.Eligible(h, byName[h.Name], live, now, cfg) {
 			continue
 		}
 		info := HostInfo{Name: h.Name, Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels}
@@ -154,44 +149,6 @@ func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv
 		infos = append(infos, info)
 	}
 	return infos
-}
-
-// HostLost reports whether the hostwatch declared h lost (Lost=True). The
-// host scheduler binds nothing to a lost host, and the capacity reporter
-// counts none of its room.
-func HostLost(h *runtimev1alpha1.Host) bool {
-	return meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost)
-}
-
-// DefaultLostHostQuarantine is how long after it was declared Lost a host
-// binds nothing, unless configured otherwise (--lost-host-quarantine). It
-// must be at least the longest a storage backend blocklists a lost host's
-// addresses: an instance bound to the host before then could not reach its
-// volumes.
-const DefaultLostHostQuarantine = 3 * time.Hour
-
-// Quarantined reports whether h is in quarantine at now: the hostwatch
-// declared it Lost (status.lostAt) less than quarantine ago. A host in
-// quarantine binds nothing, even once an operator cleared Lost and it is
-// Ready again: fencing its storage addresses (a lost host's Fence) may have
-// blocklisted them for that long, and unfencing does not lift that.
-func Quarantined(h *runtimev1alpha1.Host, now time.Time, quarantine time.Duration) bool {
-	return h.Status.LostAt != nil && now.Before(h.Status.LostAt.Add(quarantine))
-}
-
-// NextQuarantineEnd returns how long after now the first of hosts in
-// quarantine leaves it, so a controller can look again then without any
-// event; 0 when none is in quarantine.
-func NextQuarantineEnd(hosts []runtimev1alpha1.Host, now time.Time, quarantine time.Duration) time.Duration {
-	var next time.Duration
-	for i := range hosts {
-		if h := &hosts[i]; Quarantined(h, now, quarantine) {
-			if left := h.Status.LostAt.Add(quarantine).Sub(now); next == 0 || left < next {
-				next = left
-			}
-		}
-	}
-	return next
 }
 
 // Bindable reports whether inst may be bound to a host. It must be unbound,

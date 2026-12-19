@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -62,7 +63,7 @@ func TestCountsAndExecutionHealthy(t *testing.T) {
 		host("h4", lost(now.Add(-time.Hour)), ready(false)), // lost, quarantined
 	}
 	live := map[string]bool{"h1": true, "h2": true, "h3": true}
-	r := broker.Report(hosts, live, now, 3*time.Hour, true)
+	r := report(hosts, live, now, 3*time.Hour, true)
 	want := computev1alpha1.CellHostCounts{Total: 4, Ready: 2, Lost: 1, Unavailable: 1, Draining: 1, Quarantined: 1, Schedulable: 1}
 	if r.Hosts != want {
 		t.Fatalf("counts %+v, want %+v", r.Hosts, want)
@@ -73,19 +74,19 @@ func TestCountsAndExecutionHealthy(t *testing.T) {
 	if r.SchedulingReady.Status != metav1.ConditionTrue || r.RecoveryControllerReady.Status != metav1.ConditionTrue {
 		t.Fatalf("a leading broker with a schedulable host: %s, %s", r.SchedulingReady.Status, r.RecoveryControllerReady.Status)
 	}
-	r = broker.Report(hosts[:2], live, now, 3*time.Hour, true)
+	r = report(hosts[:2], live, now, 3*time.Hour, true)
 	if r.ExecutionHealthy.Status != metav1.ConditionTrue {
 		t.Fatalf("every in-service host healthy: %s", r.ExecutionHealthy.Status)
 	}
-	if r = broker.Report(hosts, live, now, 3*time.Hour, false); r.ExecutionHealthy.Status != metav1.ConditionUnknown {
+	if r = report(hosts, live, now, 3*time.Hour, false); r.ExecutionHealthy.Status != metav1.ConditionUnknown {
 		t.Fatalf("insufficient observation: %s", r.ExecutionHealthy.Status)
 	}
-	r = broker.Report(hosts[1:2], live, now, 3*time.Hour, true)
+	r = report(hosts[1:2], live, now, 3*time.Hour, true)
 	if r.ExecutionHealthy.Status != metav1.ConditionFalse || r.SchedulingReady.Status != metav1.ConditionFalse {
 		t.Fatalf("no host in service, none schedulable: %s, %s", r.ExecutionHealthy.Status, r.SchedulingReady.Status)
 	}
 	// A stale Ready never compensates for an expired host Lease.
-	if r = broker.Report(hosts[:1], map[string]bool{}, now, 3*time.Hour, true); r.Hosts.Schedulable != 0 || r.Hosts.Unavailable != 1 ||
+	if r = report(hosts[:1], map[string]bool{}, now, 3*time.Hour, true); r.Hosts.Schedulable != 0 || r.Hosts.Unavailable != 1 ||
 		r.ExecutionHealthy.Status != metav1.ConditionFalse {
 		t.Fatalf("a Ready host whose Lease expired: %+v, %s", r.Hosts, r.ExecutionHealthy.Status)
 	}
@@ -163,7 +164,7 @@ func TestSequenceNeverRegresses(t *testing.T) {
 		return &broker.HealthReporter{Central: central, Reader: central, CellName: regCell}
 	}
 	a, b := reporter(), reporter()
-	rep := broker.Report(nil, nil, time.Now(), time.Hour, true)
+	rep := report(nil, nil, time.Now(), time.Hour, true)
 	errs := make([]error, 2)
 	var done sync.WaitGroup
 	for i, r := range []*broker.HealthReporter{a, b} {
@@ -268,7 +269,7 @@ func TestHealthWriteKeepsUnknownFields(t *testing.T) {
 		},
 	})
 	r := &broker.HealthReporter{Central: central, Reader: central, CellName: regCell}
-	if err := r.Write(ctx, broker.Report(nil, nil, time.Now(), time.Hour, true)); err != nil {
+	if err := r.Write(ctx, report(nil, nil, time.Now(), time.Hour, true)); err != nil {
 		t.Fatal(err)
 	}
 	if v, _, _ := unstructured.NestedInt64(sent.Object, "status", "future", "epoch"); v != 7 {
@@ -290,5 +291,43 @@ func TestHealthWriteKeepsUnknownFields(t *testing.T) {
 		if types[typ] == nil {
 			t.Fatalf("the report writes %s: %v", typ, conditions)
 		}
+	}
+}
+
+// report is broker.Report with each host of live holding a Lease that is
+// live as live says, and a lost-host quarantine of quarantine.
+func report(hosts []runtimev1alpha1.Host, live map[string]bool, now time.Time, quarantine time.Duration, observed bool) broker.HealthReport {
+	leases := map[string]*coordinationv1.Lease{}
+	for name := range live {
+		leases[name] = &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	}
+	isLive := func(l *coordinationv1.Lease) bool { return live[l.Name] }
+	return broker.Report(hosts, leases, isLive, now, runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: quarantine}}, observed)
+}
+
+// TestSchedulableIsEligible: the health report's schedulable count is the
+// shared predicate's (cell-controllers spec §4): a live host that is not
+// Ready, and a Ready host whose Lease expired, are not schedulable.
+func TestSchedulableIsEligible(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	hosts := []runtimev1alpha1.Host{
+		host("ready", ready(true)),
+		host("not-ready", ready(false)),
+		host("stale", ready(true)),
+		host("no-lease", ready(true)),
+		host("draining", ready(true), draining()),
+		host("quarantined", ready(true), func(h *runtimev1alpha1.Host) { h.Status.LostAt = &metav1.Time{Time: now.Add(-time.Hour)} }),
+	}
+	live := map[string]bool{"ready": true, "not-ready": true, "stale": false, "draining": true, "quarantined": true}
+	r := report(hosts, live, now, 3*time.Hour, true)
+	if r.Hosts.Schedulable != 1 {
+		t.Fatalf("schedulable = %d, want only the live, Ready host", r.Hosts.Schedulable)
+	}
+	if r.SchedulingReady.Status != metav1.ConditionTrue {
+		t.Fatalf("SchedulingReady %s with a schedulable host", r.SchedulingReady.Status)
+	}
+	r = report(hosts[1:], live, now, 3*time.Hour, true)
+	if r.Hosts.Schedulable != 0 || r.SchedulingReady.Status != metav1.ConditionFalse {
+		t.Fatalf("without the live, Ready host: schedulable %d, SchedulingReady %s", r.Hosts.Schedulable, r.SchedulingReady.Status)
 	}
 }

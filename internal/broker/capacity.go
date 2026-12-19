@@ -5,6 +5,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -23,6 +24,8 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
@@ -44,10 +47,11 @@ type CapacityReporter struct {
 	LeaseNamespace string
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
-	// LostHostQuarantine is how long after it was declared Lost a host's room
-	// is left out (see hostscheduler.Quarantined). Zero means
-	// hostscheduler.DefaultLostHostQuarantine.
-	LostHostQuarantine time.Duration
+	// Config reads the cell's configuration (cellconfig.Reader.Get): a host
+	// counts only while hosteligibility.Eligible. While the cell has none
+	// (cellconfig.ErrMissing) nothing is reported: the pool is looked at
+	// again every cellconfig.Retry.
+	Config func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error)
 
 	// leases times the hosts' Lease renewals by the local clock.
 	leases liveness.Observer
@@ -65,6 +69,16 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
+	if r.Config == nil {
+		return ctrl.Result{}, errors.New("the capacity reporter has no configuration reader")
+	}
+	cfg, err := r.Config(ctx)
+	if errors.Is(err, cellconfig.ErrMissing) {
+		return ctrl.Result{RequeueAfter: cellconfig.Retry}, nil
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	classes, err := r.classes(ctx)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -97,18 +111,14 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	now := r.now()
 	r.leases.Retain(r.LeaseNamespace, leases.Items)
 	isLive := func(lease *coordinationv1.Lease) bool { return r.leases.Live(lease, now) }
-	quarantine := r.LostHostQuarantine
-	if quarantine <= 0 {
-		quarantine = hostscheduler.DefaultLostHostQuarantine
-	}
-	live := hostscheduler.LiveHosts(name, hosts.Items, leases.Items, hostscheduler.Usage(instances.Items), isLive, now, quarantine)
+	live := hostscheduler.LiveHosts(name, hosts.Items, leases.Items, hostscheduler.Usage(instances.Items), isLive, now, cfg)
 	report := hostscheduler.Capacity(live, onPool, classes)
 	profiles := NetworkProfiles(live)
 
 	// A host going stale, or leaving quarantine, makes no event; look again
 	// when the next live Lease expires or the next quarantine ends.
 	result := ctrl.Result{RequeueAfter: r.nextExpiry(hosts.Items, leases.Items, now)}
-	if end := hostscheduler.NextQuarantineEnd(hosts.Items, now, quarantine); end > 0 && (result.RequeueAfter == 0 || end < result.RequeueAfter) {
+	if end := hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg); end > 0 && (result.RequeueAfter == 0 || end < result.RequeueAfter) {
 		result.RequeueAfter = end
 	}
 	if sameCapacity(mp.Status.Classes, report) && apiequality.Semantic.DeepEqual(mp.Status.NetworkProfiles, profiles) {

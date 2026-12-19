@@ -17,8 +17,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
-	"github.com/ectobase/ectobase/internal/hostscheduler"
-	"github.com/ectobase/ectobase/internal/hostwatch"
 )
 
 // config is the parsed command line.
@@ -32,8 +30,6 @@ type config struct {
 	probeAddr               string
 	leaderElect             bool
 	leaderElectionNamespace string
-	hostGrace               time.Duration
-	lostHostQuarantine      time.Duration
 	heartbeatDuration       time.Duration
 	healthInterval          time.Duration
 	healthJitter            time.Duration
@@ -58,12 +54,15 @@ func parseFlags(args []string) (*config, error) {
 }
 
 // removed are flags of earlier brokers, rejected by name with what
-// replaced them (a hard cutover; cell-controllers plan A D-A10, D-A13).
+// replaced them (a hard cutover; cell-controllers plan A D-A10, D-A13,
+// plan B D-B8).
 var removed = map[string]string{
 	"pools":                     "--pools was replaced by --cell and --pool: a broker serves one cell and its one pool",
 	"pool-lease-duration":       "--pool-lease-duration was removed: the heartbeat Lease is ectobase-cells/cell-<cell>, see --heartbeat-duration",
 	"pool-lease-namespace":      "--pool-lease-namespace was removed: the heartbeat Lease is ectobase-cells/cell-<cell>",
 	"central-credential-status": "--central-credential-status was removed: the credential status is read beside the token file of --central-kubeconfig (<tokenFile>.status.json)",
+	"host-grace":                "--host-grace moved to CellConfiguration: a cell admin sets spec.hostGracePeriod of the cell's CellConfiguration local",
+	"lost-host-quarantine":      "--lost-host-quarantine moved to CellConfiguration: a cell admin sets spec.lostHostQuarantine of the cell's CellConfiguration local",
 }
 
 // newFlagSet returns the binary's flags, and a function that checks them
@@ -83,8 +82,6 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	// process, so two running brokers could double-book a host.
 	fs.BoolVar(&c.leaderElect, "leader-elect", true, "Enable leader election in the cell, so only one broker runs.")
 	fs.StringVar(&c.leaderElectionNamespace, "leader-election-namespace", runtimev1alpha1.DefaultElectionNamespace, "Namespace of the leader-election Lease.")
-	fs.DurationVar(&c.hostGrace, "host-grace", hostwatch.DefaultGrace, "How long a host's Lease must stay expired before the host is Lost.")
-	fs.DurationVar(&c.lostHostQuarantine, "lost-host-quarantine", hostscheduler.DefaultLostHostQuarantine, "How long after it was declared Lost a host binds nothing, even once it is back in service; at least the storage backends' address-blocklist duration.")
 	fs.DurationVar(&c.heartbeatDuration, "heartbeat-duration", broker.DefaultHeartbeatDuration, "Duration of the cell's heartbeat Lease in central (ectobase-cells/cell-<cell>); it is renewed every quarter of it.")
 	fs.DurationVar(&c.healthInterval, "health-interval", broker.DefaultHealthInterval, "How often the cell's health is reported to its ComputeCell when nothing meaningful changed (a change is reported at once).")
 	fs.DurationVar(&c.healthJitter, "health-jitter", broker.DefaultHealthJitter, "Bound of the per-cell jitter added to --health-interval.")
@@ -102,10 +99,6 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 			}
 		}
 		switch {
-		case c.hostGrace <= 0:
-			return nil, errors.New("--host-grace must be positive")
-		case c.lostHostQuarantine <= 0:
-			return nil, errors.New("--lost-host-quarantine must be positive")
 		case c.heartbeatDuration < time.Second:
 			return nil, errors.New("--heartbeat-duration must be at least 1s")
 		// Central counts a longer Lease as only this long: the cell would

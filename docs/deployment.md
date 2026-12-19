@@ -191,6 +191,32 @@ terminates (a pod deleted directly) waits for the host lock, an `flock` on
 `--host-lock-file` (`/run/ectobase/computelet.lock`, on the host path the
 providers' sockets share), before it reconciles anything.
 
+**The cell's configuration** is the cluster-scoped `CellConfiguration`
+`local` in the cell-apiserver (cell-controllers spec §5.5). The chart
+cannot create objects in the cell-apiserver: the installer creates it, as
+a cell admin, once the cell-apiserver is ready. A cell admin is its only
+writer; the broker reads it. Without it the broker binds nothing, declares
+no host Lost, reports no capacity and no health (the cell turns
+`HealthReported=False` in central), logs that it is missing once a
+minute, and fails its readiness check `cell-configuration`.
+
+```yaml
+apiVersion: runtime.ectobase.dev/v1alpha1
+kind: CellConfiguration
+metadata: {name: local}
+spec:
+  lostHostQuarantine: 3h   # > 0; must exceed the storage backends' address-blocklist duration
+  hostGracePeriod: 2m      # > 0; a host's Lease stays expired this long before it is Lost
+  maxClockSkew: 2s         # > 0 and at most 1m
+  activationMargin: 10s    # >= 0
+```
+
+A change applies at the next pass of each reader. A host takes new
+instances, and counts as capacity and as `schedulable`, only while its
+Lease is live (as the reader observes it), it is not Lost, not in its
+quarantine, not draining, and `Ready=True`: a stale `Ready` never makes up
+for an expired Lease.
+
 **The broker** (`<release>-broker`, one per cell) reaches the cell with
 `cell.brokerSecret` through the ConfigMap `<release>-cell-kubeconfig` and
 central as the cell's principal ([The broker and its
@@ -372,8 +398,10 @@ The broker's flags (`broker.flags`; the chart sets the first four):
 | `--heartbeat-duration` | `40s` | the heartbeat Lease's duration, at most 2m (the longest central trusts); renewed every quarter of it |
 | `--health-interval`, `--health-jitter` | `30s`, `10s` | how often the health report is written when nothing changed; their sum must stay below central's health deadline (100s) |
 
-`--pools`, `--pool-lease-duration`, `--pool-lease-namespace` and
-`--central-credential-status` were removed and are refused by name. The
+`--pools`, `--pool-lease-duration`, `--pool-lease-namespace`,
+`--central-credential-status`, `--host-grace` and `--lost-host-quarantine`
+were removed and are refused by name (the last two are the cell's
+`CellConfiguration`). The
 broker reads the credential agent's status file beside the central
 kubeconfig's `tokenFile` (`<tokenFile>.status.json`).
 

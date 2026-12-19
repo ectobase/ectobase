@@ -53,7 +53,7 @@ import (
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
-	"github.com/ectobase/ectobase/internal/hostscheduler"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/testnetwork"
 	"github.com/ectobase/ectobase/internal/teststorage"
@@ -222,23 +222,34 @@ func startGoldenBroker() { stopGoldenBroker = startBroker(poolCell, goldenPool) 
 // cellOf names the cell whose designated pool is pool.
 func cellOf(pool string) string { return "cell-" + pool }
 
+// cellConfiguration is every suite cell's CellConfiguration: the default
+// with the suite's host grace period and lost-host quarantine.
+func cellConfiguration() runtimev1alpha1.CellConfigurationSpec {
+	spec := testenv.DefaultCellConfiguration()
+	spec.HostGracePeriod.Duration = hostGrace
+	spec.LostHostQuarantine.Duration = lostHostQuarantine
+	return spec
+}
+
 // startBroker runs, against cell with the broker's certificate and against
 // central as the registered principal of cellOf(name), what
 // cmd/ectobase-broker runs for pool name (broker.Assemble): the
 // registration, the heartbeat, the health report, the broker, the
 // capacity reporter, the host scheduler and the hostwatch, until the
-// returned func is called. Every call builds a new manager and mints a new
+// returned func is called. It first sets the cell's
+// configuration (cellConfiguration), as its installer would. Every call builds a new manager and mints a new
 // token, so a spec can stop a pool's broker and start it again. opts
 // adjust the broker's configuration.
 func startBroker(cell *testenv.Cell, name string, opts ...func(*broker.Config)) func() {
+	admin, err := client.New(cell.AdminConfig(), client.Options{Scheme: scheme})
+	Expect(err).NotTo(HaveOccurred())
+	testenv.SetCellConfiguration(context.Background(), admin, cellConfiguration())
 	c := broker.Config{
-		Cell:               cellOf(name),
-		Pool:               name,
-		CentralConfig:      testenv.ReconciledCellPrincipal(context.Background(), central, cellOf(name)),
-		HostGrace:          hostGrace,
-		LostHostQuarantine: lostHostQuarantine,
-		HeartbeatDuration:  poolLease,
-		Health:             broker.Cadence{Interval: healthInterval},
+		Cell:              cellOf(name),
+		Pool:              name,
+		CentralConfig:     testenv.ReconciledCellPrincipal(context.Background(), central, cellOf(name)),
+		HeartbeatDuration: poolLease,
+		Health:            broker.Cadence{Interval: healthInterval},
 	}
 	for _, o := range opts {
 		o(&c)
@@ -334,7 +345,7 @@ func (h *fakeHost) returnToService() {
 	Eventually(func(g Gomega) {
 		host := &runtimev1alpha1.Host{}
 		g.Expect(h.client.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
-		g.Expect(hostscheduler.Quarantined(host, time.Now(), lostHostQuarantine)).To(BeFalse())
+		g.Expect(hosteligibility.Quarantined(host, time.Now(), cellConfiguration())).To(BeFalse())
 	}).WithTimeout(lostHostQuarantine+5*time.Second).Should(Succeed(), "a returned lost host binds nothing until its quarantine ended")
 }
 
@@ -342,7 +353,7 @@ func (h *fakeHost) returnToService() {
 func hostLost(g Gomega, h *fakeHost) bool {
 	host := &runtimev1alpha1.Host{}
 	g.Expect(h.client.Get(context.Background(), client.ObjectKey{Name: h.name}, host)).To(Succeed())
-	return hostscheduler.HostLost(host)
+	return hosteligibility.Lost(host)
 }
 
 // returned is the Lost=False an operator applies to put a host or pool back

@@ -17,8 +17,9 @@
 #   the standalone cell-apiserver on a NodePort, a computelet Deployment for
 #   the node, cell-a's broker with its credential agent, bootstrapped with
 #   a token of ectobase-cell-agents/cell-a): waits until the cell-apiserver
-#   is ready, checks that its health paths answer anonymously and nothing
-#   else does, sees the broker register the cell (its CellIdentity's UID in
+#   is ready, creates its CellConfiguration as the cell admin (the
+#   installer's step), checks that its health paths answer anonymously and
+#   nothing else does, sees the broker register the cell (its CellIdentity's UID in
 #   central), renew the cell's heartbeat Lease as that identity, turn
 #   Connected and HealthReported True and hold its election Lease in the
 #   cell, the principal kept from another pool's objects, and the
@@ -210,6 +211,18 @@ cellk() { kubectl --kubeconfig "$cell_dir/admin.kubeconfig" "$@"; }
 for _ in $(seq 60); do cellk get --raw /readyz >/dev/null 2>&1 && break; sleep 5; done
 cellk get --raw /readyz || fail "the cell-apiserver is not ready"
 echo
+# The installer configures the cell as its admin (cell-controllers spec
+# §5.5): without it the broker binds nothing and reports no health.
+cellk apply -f - <<EOF
+apiVersion: runtime.ectobase.dev/v1alpha1
+kind: CellConfiguration
+metadata: {name: local}
+spec:
+  lostHostQuarantine: 3h
+  hostGracePeriod: 2m
+  maxClockSkew: 2s
+  activationMargin: 10s
+EOF
 # The health paths answer anonymously; everything else needs a certificate.
 curl -fsS --cacert "$cell_dir/ca.crt" "$cell_server/livez" >/dev/null || fail "the cell's /livez refuses an anonymous probe"
 if curl -fsS --cacert "$cell_dir/ca.crt" "$cell_server/apis/runtime.ectobase.dev/v1alpha1/hosts" >/dev/null; then

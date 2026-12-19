@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -17,6 +19,8 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -52,11 +56,14 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	late.Reader = mgr.GetAPIReader()
+	cfg := testenv.DefaultCellConfiguration()
+	cfg.LostHostQuarantine.Duration = lostHostQuarantine
+	testenv.SetCellConfiguration(ctx, pool, cfg)
 	Expect((&hostscheduler.Reconciler{
-		Client:             mgr.GetClient(),
-		APIReader:          late,
-		LeaseNamespace:     runtimev1alpha1.DefaultHostLeaseNamespace,
-		LostHostQuarantine: lostHostQuarantine,
+		Client:         mgr.GetClient(),
+		APIReader:      late,
+		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+		Config:         cellconfig.NewReader(mgr.GetClient()).Get,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 })
@@ -149,4 +156,14 @@ func (l *lateReader) List(ctx context.Context, list client.ObjectList, opts ...c
 		l.run(afterGrants, (&client.ListOptions{}).ApplyOptions(opts).Namespace)
 	}
 	return nil
+}
+
+// markReady writes host's Ready condition as its computelet would, under a
+// field manager of its own (so advertising plugins keeps it): the host
+// scheduler binds only to Ready hosts (hosteligibility.Eligible).
+func markReady(ctx context.Context, host string, status metav1.ConditionStatus) {
+	ready := metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(status).
+		WithReason("Test").WithMessage("test").WithLastTransitionTime(metav1.Now())
+	ExpectWithOffset(1, pool.Status().Apply(ctx, runtimeac.Host(host).WithStatus(runtimeac.HostStatus().WithConditions(ready)),
+		client.FieldOwner("test-computelet-ready"), client.ForceOwnership)).To(Succeed())
 }

@@ -5,6 +5,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"slices"
@@ -21,7 +22,8 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/hostscheduler"
+	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
@@ -58,21 +60,26 @@ func (r HealthReport) conditions() []metav1.Condition {
 }
 
 // Report computes the health of a cell's hosts (plan A D-A15): hosts are
-// the Hosts labelled with its pool, live says which of them hold a live
-// Lease by the local clock, quarantine is the lost-host quarantine, and
+// the Hosts labelled with its pool, leases their Leases by host name, live
+// whether a Lease is live by the local clock, cfg the cell's configuration,
+// and
 // observed is false while the broker has not watched its hosts' Leases for
-// long enough to tell (ExecutionHealthy Unknown). The counts overlap.
+// long enough to tell (ExecutionHealthy Unknown). The counts overlap;
+// schedulable counts the hosts hosteligibility.Eligible admits, the one
+// predicate the host scheduler and the capacity reporter use too.
 // Plan A's broker runs the host scheduler and the hostwatch, and only the
 // leading broker reports: SchedulingReady is "a host is schedulable",
 // RecoveryControllerReady "this broker leads" (plan B derives both from the
 // cell's own processes).
-func Report(hosts []runtimev1alpha1.Host, live map[string]bool, now time.Time, quarantine time.Duration, observed bool) HealthReport {
+func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Lease, live func(*coordinationv1.Lease) bool,
+	now time.Time, cfg runtimev1alpha1.CellConfigurationSpec, observed bool) HealthReport {
 	var c computev1alpha1.CellHostCounts
 	inService, healthy := 0, 0
 	for i := range hosts {
 		h := &hosts[i]
-		isLost, isReady := hostscheduler.HostLost(h), meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady)
-		isQuarantined, isLive := hostscheduler.Quarantined(h, now, quarantine), live[h.Name]
+		lease := leases[h.Name]
+		isLost, isReady := hosteligibility.Lost(h), meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady)
+		isQuarantined, isLive := hosteligibility.Quarantined(h, now, cfg), lease != nil && live(lease)
 		c.Total++
 		if isReady {
 			c.Ready++
@@ -89,7 +96,7 @@ func Report(hosts []runtimev1alpha1.Host, live map[string]bool, now time.Time, q
 		if isQuarantined {
 			c.Quarantined++
 		}
-		if isLive && !isLost && !isQuarantined && !h.Spec.Drain && isReady {
+		if hosteligibility.Eligible(h, lease, live, now, cfg) {
 			c.Schedulable++
 		}
 		if !h.Spec.Drain && !isLost {
@@ -199,10 +206,10 @@ type HealthReporter struct {
 	// CellName is the ComputeCell; Pool its pool, whose label the cell's
 	// Hosts carry; LeaseNamespace holds the hosts' Leases.
 	CellName, Pool, LeaseNamespace string
-	// Quarantine is the lost-host quarantine; zero means
-	// hostscheduler.DefaultLostHostQuarantine.
-	Quarantine time.Duration
-	Cadence    Cadence
+	// Config reads the cell's configuration (cellconfig.Reader.Get); while
+	// the cell has none (cellconfig.ErrMissing) nothing is reported.
+	Config  func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error)
+	Cadence Cadence
 	// CredentialToken is the broker's central token file, which the
 	// credential agent keeps and writes its status beside; empty: none
 	// (CredentialRenewal Unknown).
@@ -252,6 +259,10 @@ func (r *HealthReporter) pass(ctx context.Context) error {
 		return nil
 	}
 	rep, err := r.observe(ctx)
+	if errors.Is(err, cellconfig.ErrMissing) {
+		// The reader logs it once a minute.
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -268,6 +279,13 @@ func (r *HealthReporter) pass(ctx context.Context) error {
 
 // observe computes the report from the cell's cache.
 func (r *HealthReporter) observe(ctx context.Context) (HealthReport, error) {
+	if r.Config == nil {
+		return HealthReport{}, errors.New("the health reporter has no configuration reader")
+	}
+	cfg, err := r.Config(ctx)
+	if err != nil {
+		return HealthReport{}, err
+	}
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.Cell.List(ctx, hosts, client.MatchingLabels{runtimev1alpha1.LabelPool: r.Pool}); err != nil {
 		return HealthReport{}, fmt.Errorf("listing hosts: %w", err)
@@ -287,17 +305,12 @@ func (r *HealthReporter) observe(ctx context.Context) (HealthReport, error) {
 			longest = max(longest, time.Duration(*l.Spec.LeaseDurationSeconds)*time.Second)
 		}
 	}
-	live := make(map[string]bool, len(hosts.Items))
-	for _, h := range hosts.Items {
-		if l, ok := byName[h.Name]; ok {
-			live[h.Name] = r.leases.Live(l, now)
-		}
-	}
 	// A Lease first seen renewed may be one written long ago: until a whole
 	// Lease duration has passed since the reporter started, liveness is
 	// not established (Frozen).
 	observed := !now.Before(r.started.Add(longest))
-	rep := Report(hosts.Items, live, now, r.quarantine(), observed)
+	live := func(l *coordinationv1.Lease) bool { return r.leases.Live(l, now) }
+	rep := Report(hosts.Items, byName, live, now, cfg, observed)
 	st, err := ReadCredentialStatus(r.CredentialToken)
 	if err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "reading the credential agent's status")
@@ -374,13 +387,6 @@ func setCondition(conditions []any, c metav1.Condition) ([]any, error) {
 		return conditions, nil
 	}
 	return append(conditions, m), nil
-}
-
-func (r *HealthReporter) quarantine() time.Duration {
-	if r.Quarantine > 0 {
-		return r.Quarantine
-	}
-	return hostscheduler.DefaultLostHostQuarantine
 }
 
 func (r *HealthReporter) now() time.Time {

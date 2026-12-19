@@ -4,6 +4,7 @@
 package hostwatch_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -47,10 +49,27 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
+	testenv.SetCellConfiguration(ctx, pool, cellConfiguration(grace))
 	Expect((&hostwatch.Reconciler{
 		Client:         mgr.GetClient(),
 		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
-		Grace:          grace,
+		Config:         cellconfig.NewReader(mgr.GetClient()).Get,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 })
+
+// cellConfiguration is the cell's default configuration with the host
+// grace period grace.
+func cellConfiguration(grace time.Duration) runtimev1alpha1.CellConfigurationSpec {
+	spec := testenv.DefaultCellConfiguration()
+	spec.HostGracePeriod.Duration = grace
+	return spec
+}
+
+// graceOf is a configuration reader that reads the default configuration
+// with the host grace period grace, for a spec's own hostwatch.
+func graceOf(grace time.Duration) func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
+	return func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
+		return cellConfiguration(grace), nil
+	}
+}

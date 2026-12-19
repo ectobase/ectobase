@@ -32,7 +32,7 @@ import (
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --cell-kubeconfig=PATH --cell=CELL --pool=POOL [--leader-elect=false] [--leader-election-namespace=ectobase-election] [--host-grace=2m] [--heartbeat-duration=40s] [--health-interval=30s] [--health-jitter=10s]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --cell-kubeconfig=PATH --cell=CELL --pool=POOL [--leader-elect=false] [--leader-election-namespace=ectobase-election] [--heartbeat-duration=40s] [--health-interval=30s] [--health-jitter=10s]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -102,15 +102,13 @@ func main() {
 	// need central's ectobase API are attached once it confirms the
 	// registration (Assemble).
 	if _, err := broker.Assemble(mgr, broker.Config{
-		Cell:               c.cell,
-		Pool:               c.pool,
-		CentralConfig:      centralCfg,
-		CentralEndpoint:    endpoint,
-		LeaseNamespace:     c.leaseNamespace,
-		HostGrace:          c.hostGrace,
-		LostHostQuarantine: c.lostHostQuarantine,
-		HeartbeatDuration:  c.heartbeatDuration,
-		Health:             broker.Cadence{Interval: c.healthInterval, Jitter: c.healthJitter},
+		Cell:              c.cell,
+		Pool:              c.pool,
+		CentralConfig:     centralCfg,
+		CentralEndpoint:   endpoint,
+		LeaseNamespace:    c.leaseNamespace,
+		HeartbeatDuration: c.heartbeatDuration,
+		Health:            broker.Cadence{Interval: c.healthInterval, Jitter: c.healthJitter},
 		// The credential agent writes its status beside the token file.
 		CredentialToken: centralCfg.BearerTokenFile,
 	}); err != nil {

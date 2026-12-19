@@ -27,6 +27,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -64,7 +65,11 @@ var _ = Describe("host scheduler", func() {
 		Expect(pool.Status().Apply(ctx, runtimeac.Host(host).WithStatus(status), client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 	}
 
-	// newHost creates a host of this spec's pool that advertises evpnPlugin.
+	// setReady writes the host's Ready condition as its computelet would
+	// (under a field manager of its own, so advertising plugins keeps it).
+	setReady := func(host string, status metav1.ConditionStatus) { markReady(ctx, host, status) }
+
+	// newHost creates a Ready host of this spec's pool that advertises evpnPlugin.
 	newHost := func(suffix, cpu, mem string) string {
 		h := &runtimev1alpha1.Host{
 			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{runtimev1alpha1.LabelPool: poolName()}},
@@ -73,6 +78,7 @@ var _ = Describe("host scheduler", func() {
 		Expect(pool.Create(ctx, h)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) error { return client.IgnoreNotFound(pool.Delete(ctx, h)) }, ctx)
 		advertise(h.Name, evpnPlugin)
+		setReady(h.Name, metav1.ConditionTrue)
 		return h.Name
 	}
 
@@ -170,6 +176,18 @@ var _ = Describe("host scheduler", func() {
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonHostScheduled))
 			g.Expect(c.ObservedGeneration).To(Equal(inst.Generation))
 		}).Should(Succeed())
+	})
+
+	It("binds nothing to a live host that is not Ready, and binds once it is", func() {
+		h := newHost("a", "2", "2Gi")
+		setReady(h, metav1.ConditionFalse)
+		renew(h)
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Consistently(hostOf).WithArguments("web").WithTimeout(3*time.Second).Should(BeEmpty(), "its Lease is live, but it is not Ready")
+
+		By("its computelet reporting it Ready")
+		setReady(h, metav1.ConditionTrue)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 	})
 
 	It("waits while a grant copy is missing, not Ready, or of another epoch", func() {
@@ -415,6 +433,7 @@ var _ = Describe("host scheduler", func() {
 		r := &hostscheduler.Reconciler{
 			Client:         hostRefHidingClient{pool},
 			LeaseNamespace: hiddenLeases,
+			Config:         cellconfig.NewReader(pool).Get,
 		}
 		reconcile := func(inst *runtimev1alpha1.MachineInstance) {
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)})
@@ -452,6 +471,7 @@ var _ = Describe("host scheduler", func() {
 		r := &hostscheduler.Reconciler{
 			Client:         hostRefHidingClient{pool},
 			LeaseNamespace: hiddenLeases,
+			Config:         cellconfig.NewReader(pool).Get,
 		}
 		reconcile := func(inst *runtimev1alpha1.MachineInstance) {
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)})
@@ -472,7 +492,7 @@ var _ = Describe("host scheduler", func() {
 		Expect(pool.Update(ctx, inst)).To(Succeed())
 
 		applies := &applyCountingClient{Client: pool}
-		r := &hostscheduler.Reconciler{Client: applies, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}
+		r := &hostscheduler.Reconciler{Client: applies, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: cellconfig.NewReader(pool).Get}
 		for range 2 {
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)})
 			Expect(err).NotTo(HaveOccurred())
@@ -728,7 +748,7 @@ var _ = Describe("host scheduler", func() {
 
 		By("a reconcile whose cache still shows the old binding")
 		r := &hostscheduler.Reconciler{Client: staleInstanceClient{Client: pool, inst: stale}, APIReader: pool,
-			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}
+			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: cellconfig.NewReader(pool).Get}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
 		Expect(err).NotTo(HaveOccurred())
 		Consistently(labelOf).WithArguments(na.Name).WithTimeout(time.Second).Should(BeEmpty(),
@@ -901,7 +921,8 @@ var _ = Describe("host scheduler", func() {
 		Expect(pool.Delete(ctx, inst)).To(Succeed())
 		reject("web", h)
 
-		r := &hostscheduler.Reconciler{Client: deletionHidingClient{pool}, APIReader: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}
+		r := &hostscheduler.Reconciler{Client: deletionHidingClient{pool}, APIReader: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+			Config: cellconfig.NewReader(pool).Get}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(hostOf("web")).To(Equal(h), "a deleting instance is never unbound")

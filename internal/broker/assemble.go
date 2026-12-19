@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/hostwatch"
 )
@@ -41,10 +42,8 @@ type Config struct {
 	// CentralEndpoint is CentralConfig's endpoint (CentralEndpointOf).
 	CentralEndpoint runtimev1alpha1.CentralEndpoint
 	// LeaseNamespace holds the hosts' Leases, in the cell.
-	LeaseNamespace     string
-	HostGrace          time.Duration
-	LostHostQuarantine time.Duration
-	HeartbeatDuration  time.Duration
+	LeaseNamespace    string
+	HeartbeatDuration time.Duration
 	// Health is the health report's cadence; its Cell is set to Cell.
 	Health Cadence
 	// RegistrationInterval and RevalidationInterval pace the registration
@@ -71,6 +70,9 @@ type Config struct {
 // heartbeat, the health reporter, and — once registration is confirmed —
 // the central attacher with delivery, reflection and capacity; the host
 // scheduler and hostwatch run on the cell until plan B moves them out.
+// The host scheduler, the hostwatch, the capacity and the health reports
+// read the cell's CellConfiguration; while it is missing they do nothing,
+// and the readiness check "cell-configuration" fails.
 // cmd/ectobase-broker and every suite that runs a broker use it; it
 // returns the registration loop, whose State the suites read.
 func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
@@ -90,6 +92,10 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 	local, err := client.New(mgr.GetConfig(), client.Options{Scheme: scheme})
 	if err != nil {
 		return nil, fmt.Errorf("the cell's uncached client: %w", err)
+	}
+	cellConfig := cellconfig.NewReader(mgr.GetClient())
+	if err := mgr.AddReadyzCheck("cell-configuration", cellConfig.Check); err != nil {
+		return nil, err
 	}
 	loop := &RegistrationLoop{
 		Registration: &Registration{
@@ -111,7 +117,7 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 		if err := mgr.Add(&HealthReporter{
 			Central: central, Reader: central, Cell: mgr.GetClient(),
 			CellName: c.Cell, Pool: c.Pool, LeaseNamespace: c.LeaseNamespace,
-			Quarantine: c.LostHostQuarantine, Cadence: cadence, Registered: loop.Confirmed, CredentialToken: c.CredentialToken,
+			Config: cellConfig.Get, Cadence: cadence, Registered: loop.Confirmed, CredentialToken: c.CredentialToken,
 		}); err != nil {
 			return nil, err
 		}
@@ -141,11 +147,11 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 				return fmt.Errorf("setting up the broker: %w", err)
 			}
 			if err := (&CapacityReporter{
-				Central:            cc.GetClient(),
-				Pool:               mgr.GetClient(),
-				PoolName:           c.Pool,
-				LeaseNamespace:     c.LeaseNamespace,
-				LostHostQuarantine: c.LostHostQuarantine,
+				Central:        cc.GetClient(),
+				Pool:           mgr.GetClient(),
+				PoolName:       c.Pool,
+				LeaseNamespace: c.LeaseNamespace,
+				Config:         cellConfig.Get,
 			}).SetupWithManager(mgr, cc); err != nil {
 				return fmt.Errorf("setting up the capacity reporter: %w", err)
 			}
@@ -155,16 +161,16 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 		return nil, err
 	}
 	if err := (&hostscheduler.Reconciler{
-		Client:             mgr.GetClient(),
-		LeaseNamespace:     c.LeaseNamespace,
-		LostHostQuarantine: c.LostHostQuarantine,
+		Client:         mgr.GetClient(),
+		LeaseNamespace: c.LeaseNamespace,
+		Config:         cellConfig.Get,
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the host scheduler: %w", err)
 	}
 	if err := (&hostwatch.Reconciler{
 		Client:         mgr.GetClient(),
 		LeaseNamespace: c.LeaseNamespace,
-		Grace:          c.HostGrace,
+		Config:         cellConfig.Get,
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the hostwatch: %w", err)
 	}

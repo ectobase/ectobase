@@ -6,6 +6,7 @@ package hostscheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -34,6 +35,8 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/binding"
+	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
@@ -58,9 +61,11 @@ type Reconciler struct {
 	LeaseNamespace string
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
-	// LostHostQuarantine is how long after it was declared Lost a host binds
-	// nothing (see Quarantined). Zero means DefaultLostHostQuarantine.
-	LostHostQuarantine time.Duration
+	// Config reads the cell's configuration (cellconfig.Reader.Get); every
+	// placement reads it anew. While the cell has none
+	// (cellconfig.ErrMissing) nothing is placed: the instance is looked at
+	// again every cellconfig.Retry.
+	Config func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error)
 
 	// leases times the hosts' Lease renewals by the local clock.
 	leases liveness.Observer
@@ -120,8 +125,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 
+	cfg, err := r.config(ctx)
+	if errors.Is(err, cellconfig.ErrMissing) {
+		return ctrl.Result{RequeueAfter: cellconfig.Retry}, nil
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	pool := inst.Spec.PoolRef.Name
-	hosts, instances, quarantineEnd, err := r.liveHosts(ctx, pool)
+	hosts, instances, quarantineEnd, err := r.liveHosts(ctx, pool, cfg)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -198,8 +210,8 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 // yet folded into their spec.hostRef: SiblingHosts then sees a copy this
 // scheduler bound moments ago, so two copies of one Machine bound within one
 // cache lag never share a host. It also returns how long until the first of
-// pool's hosts in quarantine leaves it (see NextQuarantineEnd).
-func (r *Reconciler) liveHosts(ctx context.Context, pool string) ([]HostInfo, []runtimev1alpha1.MachineInstance, time.Duration, error) {
+// pool's hosts in quarantine leaves it (see hosteligibility.NextQuarantineEnd).
+func (r *Reconciler) liveHosts(ctx context.Context, pool string, cfg runtimev1alpha1.CellConfigurationSpec) ([]HostInfo, []runtimev1alpha1.MachineInstance, time.Duration, error) {
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.List(ctx, hosts, client.MatchingLabels{runtimev1alpha1.LabelPool: pool}); err != nil {
 		return nil, nil, 0, fmt.Errorf("listing hosts: %w", err)
@@ -217,9 +229,8 @@ func (r *Reconciler) liveHosts(ctx context.Context, pool string) ([]HostInfo, []
 	live := func(lease *coordinationv1.Lease) bool { return r.leases.Live(lease, now) }
 	used := r.usage(instances.Items)
 	r.foldAssumed(instances.Items)
-	quarantine := r.lostHostQuarantine()
-	return LiveHosts(pool, hosts.Items, leases.Items, used, live, now, quarantine), instances.Items,
-		NextQuarantineEnd(hosts.Items, now, quarantine), nil
+	return LiveHosts(pool, hosts.Items, leases.Items, used, live, now, cfg), instances.Items,
+		hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg), nil
 }
 
 // pluginUsage is PluginUsage over the pool cluster's network grant copies,
@@ -515,11 +526,12 @@ func (r *Reconciler) unbind(ctx context.Context, inst *runtimev1alpha1.MachineIn
 	return nil
 }
 
-func (r *Reconciler) lostHostQuarantine() time.Duration {
-	if r.LostHostQuarantine > 0 {
-		return r.LostHostQuarantine
+// config reads the cell's configuration; without a Config, none.
+func (r *Reconciler) config(ctx context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
+	if r.Config == nil {
+		return runtimev1alpha1.CellConfigurationSpec{}, errors.New("the host scheduler has no configuration reader")
 	}
-	return DefaultLostHostQuarantine
+	return r.Config(ctx)
 }
 
 func (r *Reconciler) now() time.Time {
@@ -605,6 +617,9 @@ func (r *Reconciler) poolOfHost(ctx context.Context, host string) string {
 
 // SetupWithManager registers the host scheduler with a single worker.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.Config == nil {
+		return errors.New("no configuration reader (Config)")
+	}
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}

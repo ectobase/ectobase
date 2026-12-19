@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/storage/names"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -48,6 +49,15 @@ var _ = Describe("capacity reporter", func() {
 		return computev1alpha1.MachinePoolClassStatus{Name: class, Allocatable: allocatable, Allocated: allocated}
 	}
 
+	// setReady writes the host's Ready condition as its computelet would
+	// (under a field manager of its own, so advertising plugins keeps it).
+	setReady := func(host string, status metav1.ConditionStatus) {
+		ready := metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(status).
+			WithReason("Test").WithMessage("test").WithLastTransitionTime(metav1.Now())
+		Expect(pool.Status().Apply(ctx, runtimeac.Host(host).WithStatus(runtimeac.HostStatus().WithConditions(ready)),
+			client.FieldOwner("test-computelet-ready"), client.ForceOwnership)).To(Succeed())
+	}
+
 	newHost := func(cpu, mem string) string {
 		h := &runtimev1alpha1.Host{
 			ObjectMeta: metav1.ObjectMeta{Name: ns.Name + "-h", Labels: map[string]string{runtimev1alpha1.LabelPool: reportedPool}},
@@ -55,6 +65,7 @@ var _ = Describe("capacity reporter", func() {
 		}
 		Expect(pool.Create(ctx, h)).To(Succeed())
 		DeferCleanup(pool.Delete, ctx, h)
+		setReady(h.Name, metav1.ConditionTrue)
 		return h.Name
 	}
 
@@ -140,6 +151,7 @@ var _ = Describe("capacity reporter", func() {
 		}
 		Expect(pool.Create(ctx, other)).To(Succeed())
 		DeferCleanup(pool.Delete, ctx, other)
+		setReady(other.Name, metav1.ConditionTrue)
 		advertise := func(host string, plugins ...*runtimeac.NetworkPluginApplyConfiguration) {
 			status := runtimeac.HostStatus().WithNetworkPlugins(plugins...)
 			Expect(pool.Status().Apply(ctx, runtimeac.Host(host).WithStatus(status), client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
@@ -176,6 +188,20 @@ var _ = Describe("capacity reporter", func() {
 		advertise(h)
 		advertise(other.Name)
 		Eventually(func(g Gomega) { g.Expect(profiles(g)).To(BeEmpty()) }).Should(Succeed())
+	})
+
+	It("reports no room on a host that is not Ready", func() {
+		h := newHost("2", "2Gi")
+		renew(h)
+		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 2, 0)))
+
+		By("its computelet reporting it not Ready, while its Lease stays live")
+		setReady(h, metav1.ConditionFalse)
+		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 0)))
+
+		By("Ready again")
+		setReady(h, metav1.ConditionTrue)
+		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 2, 0)))
 	})
 
 	It("reports a class only instance copies name, with their resources", func() {

@@ -21,6 +21,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/pkg/computelet"
 
@@ -227,6 +228,19 @@ var _ = Describe("hostwatch", func() {
 		Eventually(pool.Get).WithArguments(ctx, key(va.Name), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 	})
 
+	It("declares nothing while the cell has no CellConfiguration, and looks again", func() {
+		h := newHost("nc")
+		renewIn(frozenLeases, h, time.Hour, 5)
+		missing := func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
+			return runtimev1alpha1.CellConfigurationSpec{}, cellconfig.ErrMissing
+		}
+		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: missing}
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(Equal(cellconfig.Retry))
+		Expect(isLost(Default, h)).To(BeFalse())
+	})
+
 	It("declares nothing Lost before a whole Lease duration plus grace has passed since it first saw the Lease", func() {
 		h := newHost("f")
 		// Renewed an hour ago by the local clock: by the renewTime alone it
@@ -234,7 +248,7 @@ var _ = Describe("hostwatch", func() {
 		renewIn(frozenLeases, h, time.Hour, 5)
 		started := time.Now()
 		now := started
-		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Grace: time.Minute, Now: func() time.Time { return now }}
+		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: graceOf(time.Minute), Now: func() time.Time { return now }}
 		reconcile := func() ctrl.Result {
 			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 			Expect(err).NotTo(HaveOccurred())
@@ -469,7 +483,7 @@ var _ = Describe("hostwatch", func() {
 			Client:         emptyCache{Client: pool, goneHost: h},
 			APIReader:      pool,
 			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
-			Grace:          grace,
+			Config:         graceOf(grace),
 		}
 		By("taking no Host for deleted that the apiserver still has")
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
@@ -500,7 +514,7 @@ var _ = Describe("hostwatch", func() {
 			Client:         staleCache{Client: pool, goneHost: h},
 			APIReader:      pool,
 			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
-			Grace:          grace,
+			Config:         graceOf(grace),
 		}
 		By("releasing nothing while the apiserver still has the Host")
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
