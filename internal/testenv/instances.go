@@ -57,7 +57,9 @@ func EnsureInstance(ctx context.Context, c client.Client, namespace, name, pool 
 // Bind binds the existing instance copy inst to the current incarnation of
 // Host host, as the cell scheduler would: it applies spec.hostRef {host,
 // HostUID(host)} and the host label, under the host scheduler's field
-// manager, guarded by inst's UID. c is the cell client the write goes
+// manager, guarded by inst's UID, after reserving inst on the Host's record
+// (BindReserved; a binding to a Host that does not exist is sent as it is,
+// for the cell to refuse). c is the cell client the write goes
 // through (a cell admin's, in most specs). inst is updated from the
 // answer. Instances are never created bound (cell allocation and fencing
 // design §4.12, B-create): a fixture creates the copy unbound, then binds
@@ -66,6 +68,9 @@ func Bind(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineIns
 	uid, err := HostUID(ctx, c, host)
 	if err != nil {
 		return err
+	}
+	if !strings.HasPrefix(string(uid), "absent-") {
+		return BindReserved(ctx, c, inst, host)
 	}
 	apply := runtimeac.MachineInstance(inst.Name, inst.Namespace).
 		WithUID(inst.UID).
@@ -103,6 +108,16 @@ func CreateBound(ctx context.Context, c client.Client, inst *runtimev1alpha1.Mac
 	if err != nil {
 		return err
 	}
+	labels, spec := inst.Labels, inst.Spec
+	if !strings.HasPrefix(string(uid), "absent-") {
+		if err := Reserve(ctx, c, inst, host); err != nil {
+			return fmt.Errorf("reserving instance %s/%s on host %s: %w", inst.Namespace, inst.Name, host, err)
+		}
+		// What Reserve gave the instance to be reservable stays.
+		labels = inst.Labels
+		spec.MachineRef, spec.Class = inst.Spec.MachineRef, inst.Spec.Class
+	}
+	inst.Labels, inst.Spec = labels, spec
 	if inst.Labels == nil {
 		inst.Labels = map[string]string{}
 	}
@@ -115,7 +130,10 @@ func CreateBound(ctx context.Context, c client.Client, inst *runtimev1alpha1.Mac
 	if err := c.Update(ctx, inst); err != nil {
 		return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
 	}
-	return nil
+	if strings.HasPrefix(string(uid), "absent-") {
+		return nil
+	}
+	return confirm(ctx, c, inst, host)
 }
 
 // HostUID is the UID of the current incarnation of Host host as c reads

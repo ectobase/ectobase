@@ -53,6 +53,7 @@ var _ = Describe("host scheduler and migration", func() {
 			Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		}
 		markReady(ctx, h.Name, metav1.ConditionTrue)
+		Expect(testenv.ReadyHost(ctx, pool, h.Name)).To(Succeed())
 		return h.Name
 	}
 	group := func(g string) map[string]string {

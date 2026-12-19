@@ -10,11 +10,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
-	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/binding"
@@ -73,16 +73,11 @@ type Reconciler struct {
 
 	// leases times the hosts' Lease renewals by the local clock.
 	leases liveness.Observer
-
-	mu      sync.Mutex
-	assumed map[types.UID]assumption
 }
 
-// assumption is a binding the scheduler made that its cache may not show yet.
-type assumption struct {
-	host      runtimev1alpha1.HostReference
-	resources corev1.ResourceList
-}
+// placeAttempts bounds the hosts one reconcile tries in turn: a host whose
+// record refused the reservation is left out for the pass.
+const placeAttempts = 8
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	inst := &runtimev1alpha1.MachineInstance{}
@@ -98,23 +93,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, r.takeBack(ctx, req.NamespacedName)
 	}
 
-	// Binding is sticky: a set hostRef, or one this scheduler assumed, is
-	// never changed. Once the cache shows the binding, with its host label,
-	// it is not applied again; only a lost label, or a binding the cache
-	// does not show yet, is. The one exception, a copy its host rejected for
-	// want of room, is taken back above (see takeBack).
-	if host, ok := r.binding(inst); ok {
-		if inst.Spec.HostRef == nil || inst.Labels[runtimev1alpha1.LabelHost] != host.Name {
-			if err := r.bind(ctx, inst, host); err != nil {
-				return ctrl.Result{}, ignoreGone(err)
-			}
-		}
-		// The binding is persisted (bind succeeded, or the cache shows it):
-		// its grant copies follow it (spec §4.4 sequencing, step 3).
-		if err := r.labelGrants(ctx, inst, host); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, "bound to host "+host.Name)
+	// Binding is sticky: a set hostRef is never changed. A lost host label
+	// is applied again; a Reserved entry of the binding is confirmed. The
+	// one exception, a copy its host rejected for want of room, is taken
+	// back above (see takeBack).
+	if inst.Spec.HostRef != nil {
+		return ctrl.Result{}, r.bound(ctx, inst, *inst.Spec.HostRef)
 	}
 	if inst.Spec.PoolRef == nil {
 		return ctrl.Result{}, nil
@@ -128,6 +112,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// Grant copy changes re-enqueue the instance.
 		return ctrl.Result{}, nil
 	}
+	if m := inst.Labels[runtimev1alpha1.LabelMachineUID]; m == "" || m != string(inst.Spec.MachineRef.UID) {
+		// A reservation keys sibling exclusion on it (design §4.1): the
+		// broker sets it on every copy it delivers.
+		return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit,
+			fmt.Sprintf("the copy carries no %s label equal to its spec.machineRef.uid: it is reserved on no host", runtimev1alpha1.LabelMachineUID))
+	}
 
 	cfg, err := r.config(ctx)
 	if errors.Is(err, cellconfig.ErrMissing) {
@@ -137,51 +127,244 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	pool := inst.Spec.PoolRef.Name
-	hosts, instances, quarantineEnd, err := r.liveHosts(ctx, pool, cfg)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	// Every NIC must fit a plugin of the host, within its capacity
-	// (network-plugins spec §4.2), migration targets included. Only the
-	// hosts the instance may go to otherwise are checked, so a misfit
-	// message names none it could never take. This decides a new binding
-	// only: a bound instance stays where it is whatever its host's plugins
-	// do later, as its computelet keeps its interfaces.
-	used, err := r.pluginUsage(ctx, instances)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	siblings := SiblingHosts(inst, instances)
-	fit, misfits := NetworkFit(Eligible(hosts, inst, siblings), NICs(inst, nets), used)
-	name, ok := Place(fit, inst, siblings)
-	if !ok {
-		// Host changes, a Lease going live, instance deletions on the pool and
-		// configuration changes re-enqueue its bindable unbound instances. A
-		// quarantine ending makes no event: look again when the first ends.
-		reason := runtimev1alpha1.ReasonNoFit
-		if RejectedHosts(inst).Len() > 0 {
-			// Hosts that rejected it never take it at this epoch: the
-			// operator is told (see UnplacedMessage), and central shows it.
-			reason = runtimev1alpha1.ReasonRejected
+	excluded := sets.New[string]()
+	for range placeAttempts {
+		hosts, records, misfits, quarantineEnd, err := r.candidates(ctx, pool, cfg, inst.UID)
+		if err != nil {
+			return ctrl.Result{}, err
 		}
-		return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, UnplacedMessage(inst, pool, misfits))
+		hosts = slices.DeleteFunc(hosts, func(h HostInfo) bool { return excluded.Has(h.Name) })
+		// Every NIC must fit a plugin of the host, within its capacity
+		// (network-plugins spec §4.2), migration targets included. Only the
+		// hosts the instance may go to otherwise are checked, so a misfit
+		// message names none it could never take. This decides a new
+		// binding only: a bound instance stays where it is whatever its
+		// host's plugins do later, as its computelet keeps its interfaces.
+		siblings := RecordSiblings(records, inst.Labels[runtimev1alpha1.LabelMachineUID], inst.UID)
+		fit, netMisfits := NetworkFit(Eligible(hosts, inst, siblings), NICs(inst, nets), PluginUsageOf(records))
+		name, ok := Place(fit, inst, siblings)
+		if held := reservedOn(records, inst); held != "" && slices.ContainsFunc(fit, func(h HostInfo) bool { return h.Name == held }) {
+			// A reservation of an earlier pass is bound against, not
+			// duplicated (design §4.6 step 3, Adopt).
+			name, ok = held, true
+		}
+		if !ok {
+			// Host and record changes, a Lease going live, instance
+			// deletions on the pool and configuration changes re-enqueue its
+			// bindable unbound instances. A quarantine ending makes no event:
+			// look again when the first ends.
+			reason := runtimev1alpha1.ReasonNoFit
+			if RejectedHosts(inst).Len() > 0 {
+				// Hosts that rejected it never take it at this epoch: the
+				// operator is told (see UnplacedMessage), and central shows it.
+				reason = runtimev1alpha1.ReasonRejected
+			}
+			return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason,
+				UnplacedMessage(inst, pool, append(netMisfits, misfits...)))
+		}
+		placed, err := r.place(ctx, inst, name, nets)
+		switch {
+		case err != nil:
+			return ctrl.Result{}, err
+		case placed:
+			return ctrl.Result{}, nil
+		}
+		excluded.Insert(name)
 	}
-	// The binding names the Host incarnation, read past the cache: a Host
-	// the cache shows under an old UID is never bound to (allocation and
-	// fencing design §4.9, §4.14).
-	h := &runtimev1alpha1.Host{}
-	if err := r.reader().Get(ctx, client.ObjectKey{Name: name}, h); err != nil {
-		return ctrl.Result{}, fmt.Errorf("reading host %s: %w", name, err)
+	// Every host tried refused: the records' changes enqueue it again.
+	return ctrl.Result{RequeueAfter: time.Second}, nil
+}
+
+// bound keeps inst's binding to host: its host label (bind, applied again
+// only when the cache shows it lost), its entry confirmed (Reserved to
+// Bound, design §4.4 step 7), its grant copies labelled (step 8) and
+// HostScheduled True.
+func (r *Reconciler) bound(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference) error {
+	if inst.Labels[runtimev1alpha1.LabelHost] != host.Name {
+		if err := r.bind(ctx, inst, host); err != nil {
+			return ignoreGone(err)
+		}
 	}
-	host := runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}
-	if err := r.bind(ctx, inst, host); err != nil {
-		return ctrl.Result{}, ignoreGone(err)
+	if err := r.confirm(ctx, inst, host); err != nil {
+		return err
 	}
-	r.assume(inst.UID, host, inst.Spec.Class.Resources)
+	// The binding is persisted: its grant copies follow it (spec §4.4
+	// sequencing, step 3).
 	if err := r.labelGrants(ctx, inst, host); err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
-	return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, "bound to host "+host.Name)
+	return r.setHostScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, "bound to host "+host.Name)
+}
+
+// place reserves inst on host's record and binds it there (design §4.4
+// steps 3 to 8). It reports false when host is to be left out for the
+// pass: its record or Host, read uncached, do not take the reservation, or
+// the cell refused it (403). A changed instance, or a bind the cell
+// refused for its revision (409), ends the pass without an error: the
+// instance is enqueued again by its change, and its entry stays Reserved
+// for the next pass to refresh or the record's reconcile to release.
+func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string, nets map[string]*runtimev1alpha1.NetworkAttachment) (bool, error) {
+	fresh := &runtimev1alpha1.MachineInstance{}
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(inst), fresh); err != nil {
+		return true, client.IgnoreNotFound(err)
+	}
+	if fresh.UID != inst.UID || fresh.Spec.HostRef != nil || !fresh.DeletionTimestamp.IsZero() {
+		return true, nil // gone, or bound: the sticky path takes it from here
+	}
+	entry, ok := r.entryOf(fresh, nets)
+	if !ok {
+		return true, nil // its grants changed: their events enqueue it again
+	}
+	ref, err := r.reserve(ctx, host, entry)
+	switch {
+	case apierrors.IsForbidden(err):
+		now := &runtimev1alpha1.MachineInstance{}
+		if gerr := r.reader().Get(ctx, client.ObjectKeyFromObject(inst), now); gerr == nil && now.ResourceVersion != fresh.ResourceVersion {
+			// The instance changed since it was read: its event enqueues it
+			// again, and that pass reserves it as it is then.
+			return true, nil
+		}
+		logf.FromContext(ctx).Info("the cell refused the reservation; leaving the host out for this pass", "host", host, "reason", err.Error())
+		return false, nil
+	case err != nil:
+		return false, err
+	case ref == nil:
+		return false, nil
+	}
+	if err := r.bind(ctx, fresh, *ref); err != nil {
+		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+			return true, nil // the entry stays Reserved; the change enqueues inst again
+		}
+		return true, err
+	}
+	if fresh.Labels == nil {
+		fresh.Labels = map[string]string{}
+	}
+	fresh.Labels[runtimev1alpha1.LabelHost], fresh.Spec.HostRef = ref.Name, ref
+	return true, r.bound(ctx, fresh, *ref)
+}
+
+// entryOf is inst's Reserved entry as read now: its demand, its
+// interfaces on its grant copies' plugins. ok is false if a grant copy is
+// missing.
+func (r *Reconciler) entryOf(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment) (runtimev1alpha1.AllocationEntry, bool) {
+	e := runtimev1alpha1.AllocationEntry{InstanceUID: inst.UID, Epoch: inst.Spec.Epoch,
+		Instance:   runtimev1alpha1.AllocationInstance{Namespace: inst.Namespace, Name: inst.Name},
+		MachineUID: types.UID(inst.Labels[runtimev1alpha1.LabelMachineUID]), Resources: inst.Spec.Class.Resources.DeepCopy(),
+		State: runtimev1alpha1.AllocationReserved, InstanceResourceVersion: inst.ResourceVersion, ReservedAt: new(metav1.NewTime(r.now()))}
+	for _, f := range inst.Spec.Interfaces {
+		na, ok := nets[f.AttachmentName]
+		if !ok {
+			return e, false
+		}
+		e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: na.Spec.Plugin})
+	}
+	return e, true
+}
+
+// reserve writes entry into host's record (design §4.4 steps 4 and 5),
+// read uncached, conditional on its revision, and returns the Host
+// incarnation it reserved on; nil if the record or the Host do not take
+// it. An entry of the instance already there is refreshed (Re-reserve) if
+// it holds the same demand, else released first (N3). A conflict reads
+// the record again.
+func (r *Reconciler) reserve(ctx context.Context, host string, entry runtimev1alpha1.AllocationEntry) (*runtimev1alpha1.HostReference, error) {
+	for range placeAttempts {
+		h := &runtimev1alpha1.Host{}
+		if err := r.reader().Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
+			return nil, client.IgnoreNotFound(err)
+		}
+		rec := &runtimev1alpha1.HostAllocation{}
+		if err := r.reader().Get(ctx, client.ObjectKey{Name: host}, rec); err != nil {
+			return nil, client.IgnoreNotFound(err)
+		}
+		if unplaceable(h.UID, rec) != "" {
+			return nil, nil
+		}
+		i := slices.IndexFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool {
+			return e.InstanceUID == entry.InstanceUID && e.Epoch == entry.Epoch
+		})
+		switch {
+		case i < 0:
+			rec.Spec.Entries = append(rec.Spec.Entries, entry)
+		case rec.Spec.Entries[i].State != runtimev1alpha1.AllocationReserved:
+			return nil, nil // bound there already: the sticky path confirms it
+		case sameDemand(rec.Spec.Entries[i], entry):
+			if rec.Spec.Entries[i].InstanceResourceVersion == entry.InstanceResourceVersion {
+				return &runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}, nil
+			}
+			rec.Spec.Entries[i].InstanceResourceVersion = entry.InstanceResourceVersion
+		default:
+			// A changed demand is a release, then a fresh, checked
+			// reservation (N3): the release is written first.
+			rec.Spec.Entries = slices.Delete(rec.Spec.Entries, i, i+1)
+			if err := r.Update(ctx, rec, client.FieldOwner(FieldManager)); err != nil && !apierrors.IsConflict(err) {
+				return nil, fmt.Errorf("releasing the changed reservation on host %s: %w", host, err)
+			}
+			continue
+		}
+		if fits(rec) != nil {
+			return nil, nil
+		}
+		err := r.Update(ctx, rec, client.FieldOwner(FieldManager))
+		switch {
+		case err == nil:
+			return &runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}, nil
+		case apierrors.IsConflict(err):
+			continue
+		default:
+			return nil, fmt.Errorf("reserving on host %s: %w", host, err)
+		}
+	}
+	return nil, nil
+}
+
+// sameDemand: a and b hold the same demand (resources, Machine,
+// interfaces).
+func sameDemand(a, b runtimev1alpha1.AllocationEntry) bool {
+	return apiequality.Semantic.DeepEqual(a.Resources, b.Resources) && a.MachineUID == b.MachineUID &&
+		apiequality.Semantic.DeepEqual(sorted(a.Interfaces), sorted(b.Interfaces))
+}
+
+func sorted(f []runtimev1alpha1.AllocationInterface) []runtimev1alpha1.AllocationInterface {
+	f = slices.Clone(f)
+	slices.SortFunc(f, func(a, b runtimev1alpha1.AllocationInterface) int { return strings.Compare(a.Name, b.Name) })
+	return f
+}
+
+// fits: rec as it would be written is within its capacity, its entry limit
+// and its size budget (the cell checks again, design §4.5 Reserve).
+func fits(rec *runtimev1alpha1.HostAllocation) error {
+	if len(overcommitted(rec)) > 0 || len(rec.Spec.Entries) > runtimev1alpha1.MaxAllocationEntries ||
+		runtimeapi.AllocationBytes(rec) > runtimev1alpha1.MaxAllocationBytes {
+		return errors.New("no room")
+	}
+	return nil
+}
+
+// confirm turns inst's Reserved entry on host's record Bound (design §4.4
+// step 7), read uncached, conditional on the record's revision; a
+// conflict reads it again. A record of another incarnation, or without the
+// entry, is the sweep's (B7.4b.12).
+func (r *Reconciler) confirm(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference) error {
+	for range placeAttempts {
+		rec := &runtimev1alpha1.HostAllocation{}
+		if err := r.reader().Get(ctx, client.ObjectKey{Name: host.Name}, rec); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		i := slices.IndexFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool {
+			return e.InstanceUID == inst.UID && e.Epoch == inst.Spec.Epoch
+		})
+		if rec.Spec.HostUID != host.UID || i < 0 || rec.Spec.Entries[i].State == runtimev1alpha1.AllocationBound {
+			return nil
+		}
+		rec.Spec.Entries[i].State = runtimev1alpha1.AllocationBound
+		err := r.Update(ctx, rec, client.FieldOwner(FieldManager))
+		if !apierrors.IsConflict(err) {
+			return ignoreGone(err)
+		}
+	}
+	return nil
 }
 
 // grants loads the grant copies inst names, by name. A missing copy is left out.
@@ -216,109 +399,57 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 	return nets, vols, nil
 }
 
-// liveHosts returns pool's eligible hosts (LiveHosts, a Lease seen
-// renewed) with their usage (the instances the
-// cache shows bound, plus the bindings this scheduler assumed), and every
-// instance copy the cache shows, with the assumed bindings it does not show
-// yet folded into their spec.hostRef: SiblingHosts then sees a copy this
-// scheduler bound moments ago, so two copies of one Machine bound within one
-// cache lag never share a host. It also returns how long until the first of
-// pool's hosts in quarantine leaves it (see hosteligibility.NextQuarantineEnd).
-func (r *Reconciler) liveHosts(ctx context.Context, pool string, cfg runtimev1alpha1.CellConfigurationSpec) ([]HostInfo, []runtimev1alpha1.MachineInstance, time.Duration, error) {
+// candidates returns pool's eligible hosts (LiveRecordedHosts: a Lease seen
+// renewed) that their allocation records, as the cache shows them, give
+// room (FromRecords), with each record's capacity and usage; the records by
+// host name; why the others were left out; and how long until the first of
+// pool's hosts in quarantine leaves it (see
+// hosteligibility.NextQuarantineEnd). The cache only proposes: each
+// placement reads its host's record and Host again (place).
+func (r *Reconciler) candidates(ctx context.Context, pool string, cfg runtimev1alpha1.CellConfigurationSpec, self types.UID) ([]HostInfo, map[string]*runtimev1alpha1.HostAllocation, []HostMisfit, time.Duration, error) {
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.List(ctx, hosts, client.MatchingLabels{runtimev1alpha1.LabelPool: pool}); err != nil {
-		return nil, nil, 0, fmt.Errorf("listing hosts: %w", err)
+		return nil, nil, nil, 0, fmt.Errorf("listing hosts: %w", err)
 	}
 	leases := &coordinationv1.LeaseList{}
 	if err := r.List(ctx, leases, client.InNamespace(r.LeaseNamespace)); err != nil {
-		return nil, nil, 0, fmt.Errorf("listing host leases: %w", err)
+		return nil, nil, nil, 0, fmt.Errorf("listing host leases: %w", err)
 	}
-	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, instances); err != nil {
-		return nil, nil, 0, fmt.Errorf("listing instances: %w", err)
+	list := &runtimev1alpha1.HostAllocationList{}
+	if err := r.List(ctx, list); err != nil {
+		return nil, nil, nil, 0, fmt.Errorf("listing allocation records: %w", err)
+	}
+	records := make(map[string]*runtimev1alpha1.HostAllocation, len(list.Items))
+	for i := range list.Items {
+		records[list.Items[i].Name] = &list.Items[i]
 	}
 	r.leases.Retain(r.LeaseNamespace, leases.Items)
 	now := r.now()
 	// A host counts once a renewal of its Lease was seen: a renewTime only
 	// found (at a start) may have been written by a computelet long gone.
 	live := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
-	used := r.usage(instances.Items)
-	r.foldAssumed(instances.Items)
-	return LiveHosts(pool, hosts.Items, leases.Items, used, live, now, cfg), instances.Items,
-		hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg), nil
+	eligible := LiveRecordedHosts(pool, hosts.Items, leases.Items, records, nil, live, now, cfg)
+	roomy, misfits := FromRecords(eligible, records, self)
+	return roomy, records, misfits, hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg), nil
 }
 
-// pluginUsage is PluginUsage over the pool cluster's network grant copies,
-// for instances as liveHosts returned them (bindings the cache does not
-// show yet folded in).
-func (r *Reconciler) pluginUsage(ctx context.Context, instances []runtimev1alpha1.MachineInstance) (map[string]map[string]int64, error) {
-	list := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.List(ctx, list); err != nil {
-		return nil, fmt.Errorf("listing network attachment copies: %w", err)
-	}
-	nets := make(map[types.NamespacedName]*runtimev1alpha1.NetworkAttachment, len(list.Items))
-	for i := range list.Items {
-		nets[client.ObjectKeyFromObject(&list.Items[i])] = &list.Items[i]
-	}
-	return PluginUsage(instances, nets), nil
-}
-
-// usage is Usage plus the assumed bindings the cache does not show yet. An
-// assumption is dropped once the cache shows the binding or the instance is gone.
-func (r *Reconciler) usage(instances []runtimev1alpha1.MachineInstance) map[string]corev1.ResourceList {
-	used := Usage(instances)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	present := make(map[types.UID]bool, len(instances))
-	for i := range instances {
-		present[instances[i].UID] = true
-		if instances[i].Spec.HostRef != nil {
-			delete(r.assumed, instances[i].UID) // the cache has caught up
+// PluginUsageOf is, per host, the NIC slots its record holds per plugin:
+// its entries' and its foreign usage.
+func PluginUsageOf(records map[string]*runtimev1alpha1.HostAllocation) map[string]map[string]int64 {
+	used := map[string]map[string]int64{}
+	for name, rec := range records {
+		u := map[string]int64{}
+		for p, n := range rec.Spec.ForeignUsage.NICs {
+			u[p] += n
 		}
-	}
-	for uid, a := range r.assumed {
-		if !present[uid] {
-			delete(r.assumed, uid) // the instance is gone
-			continue
+		for _, e := range rec.Spec.Entries {
+			for _, f := range e.Interfaces {
+				u[f.Plugin]++
+			}
 		}
-		AddUsage(used, a.host.Name, a.resources)
+		used[name] = u
 	}
 	return used
-}
-
-// foldAssumed sets, on each instance the cache shows unbound, the hostRef
-// this scheduler assumed for it. instances are the scheduler's own copies,
-// as listed; usage must have read them first, or it would take every
-// assumption as caught up.
-func (r *Reconciler) foldAssumed(instances []runtimev1alpha1.MachineInstance) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for i := range instances {
-		if a, ok := r.assumed[instances[i].UID]; ok && instances[i].Spec.HostRef == nil {
-			instances[i].Spec.HostRef = new(a.host)
-		}
-	}
-}
-
-// binding returns the host incarnation inst is bound to: its hostRef, or
-// else the one this scheduler assumed for it.
-func (r *Reconciler) binding(inst *runtimev1alpha1.MachineInstance) (runtimev1alpha1.HostReference, bool) {
-	if inst.Spec.HostRef != nil {
-		return *inst.Spec.HostRef, true
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	a, ok := r.assumed[inst.UID]
-	return a.host, ok
-}
-
-func (r *Reconciler) assume(uid types.UID, host runtimev1alpha1.HostReference, resources corev1.ResourceList) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.assumed == nil {
-		r.assumed = map[types.UID]assumption{}
-	}
-	r.assumed[uid] = assumption{host: host, resources: resources.DeepCopy()}
 }
 
 // bind applies inst's binding to host: spec.hostRef and the host label,
@@ -518,8 +649,8 @@ const RejectedFieldManager = "ectobase-hostscheduler-rejected"
 // it is), which then lists every host that rejected it, none of which binds
 // it again (see Eligible); the record is durable before the binding goes.
 // Then a patch removes spec.hostRef and the host label, whoever co-owns them
-// (see removal), guarded by the resourceVersion the record left, and any
-// binding assumed for inst is forgotten. This is the one exception to
+// (see removal), guarded by the resourceVersion the record left, and its
+// entry is released from the record (release). This is the one exception to
 // sticky bindings: the rejecting host never created the machine, and its
 // computelet released what it acquired before it let go of the copy.
 func (r *Reconciler) unbind(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
@@ -539,9 +670,31 @@ func (r *Reconciler) unbind(ctx context.Context, inst *runtimev1alpha1.MachineIn
 	if err := r.Patch(ctx, inst.DeepCopy(), removal(inst.UID, *record.ResourceVersion, true), client.FieldOwner(FieldManager)); err != nil {
 		return fmt.Errorf("taking back the binding of an instance host %s rejected: %w", host, err)
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.assumed, inst.UID)
+	// Unbound and released, its entry goes (Remove Bound, design §4.7
+	// "Unbind").
+	return r.release(ctx, inst, host)
+}
+
+// release removes inst's entry from host's record, read uncached,
+// conditional on its revision; a conflict reads it again.
+func (r *Reconciler) release(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string) error {
+	for range placeAttempts {
+		rec := &runtimev1alpha1.HostAllocation{}
+		if err := r.reader().Get(ctx, client.ObjectKey{Name: host}, rec); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		n := len(rec.Spec.Entries)
+		rec.Spec.Entries = slices.DeleteFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool {
+			return e.InstanceUID == inst.UID && e.Epoch == inst.Spec.Epoch
+		})
+		if len(rec.Spec.Entries) == n {
+			return nil
+		}
+		err := r.Update(ctx, rec, client.FieldOwner(FieldManager))
+		if !apierrors.IsConflict(err) {
+			return ignoreGone(err)
+		}
+	}
 	return nil
 }
 
@@ -719,6 +872,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&coordinationv1.Lease{}, byLeaseHost, builder.WithPredicates(leaseWentLive)).
 		Watches(&runtimev1alpha1.MachineInstance{}, byInstancePool, builder.WithPredicates(deleted)).
 		Watches(&runtimev1alpha1.CellConfiguration{}, byConfiguration).
+		// A record that changes (cleared, released, its capacity) may make
+		// room on its host.
+		Watches(&runtimev1alpha1.HostAllocation{}, byLeaseHost).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r.tracked())
 }
