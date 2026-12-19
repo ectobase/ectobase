@@ -141,6 +141,8 @@ cell:
   service: {type: NodePort, nodePort: 30443}
   tlsSecret: ectobase-cell-tls      # tls.crt, tls.key: serving; ca.crt: the cell CA
   brokerSecret: ectobase-cell-broker
+  schedulerSecret: ectobase-cell-scheduler
+  controllerManagerSecret: ectobase-cell-controller-manager
   hosts:
     - name: host-1                  # the Host's name: a DNS-1123 label
       node: worker-1                # the node its computelet runs on
@@ -165,7 +167,9 @@ CA never authenticates, even for a host of the same name. Each Secret holds
 | Secret | Certificate | CN | O |
 |---|---|---|---|
 | `cell.tlsSecret` (`ectobase-cell-tls`) | serving: a SAN for `cell.server`'s host | any | — |
-| `cell.brokerSecret` (`ectobase-cell-broker`) | the broker | `ectobase:broker` | `ectobase:cell-controllers` |
+| `cell.brokerSecret` (`ectobase-cell-broker`) | the broker | `ectobase:cell-broker` | exactly `ectobase:cell-broker` |
+| `cell.schedulerSecret` (`ectobase-cell-scheduler`) | the cell scheduler | `ectobase:cell-scheduler` | exactly `ectobase:cell-scheduler` |
+| `cell.controllerManagerSecret` (`ectobase-cell-controller-manager`) | the cell controller manager | `ectobase:cell-controller-manager` | exactly `ectobase:cell-controller-manager` |
 | `ectobase-hypervisor-<host>`, per `cell.hosts` entry | the host's computelet; one IP SAN per storage address | `system:hypervisor:<host>` | exactly `ectobase:hypervisors` |
 | (kept by the operator) | a cell admin | any | `ectobase:cell-admins` |
 
@@ -179,9 +183,18 @@ issues a cell's certificates for the kind smoke test (`go run
 production installers issue their own with the same rules
 (`internal/cellpki`).
 
-The certificates are read at start: rotating one means replacing its
-Secret and restarting the pods that use it. The cell CA bundle
-(`--client-ca-file`) is reloaded without a restart.
+A controller identity's CN is its one group (cell-controllers spec §5.2):
+authentication refuses a certificate with two controller groups, a
+controller group together with `ectobase:hypervisors` or
+`ectobase:cell-admins`, a CN that is not its group, and the retired group
+`ectobase:cell-controllers`.
+
+The serving certificate is read at start: rotating it means replacing its
+Secret and restarting the cell-apiserver. The cell CA bundle
+(`--client-ca-file`) is reloaded without a restart, and so are the
+client certificates of the broker, the cell scheduler and the cell
+controller manager: the cell kubeconfig names them as files of the
+mounted Secret, which client-go reads anew when they change.
 
 **The computelets.** One Deployment per `cell.hosts` entry,
 `<release>-computelet-<host>`: one replica, `strategy: Recreate`, pinned to
@@ -195,9 +208,11 @@ providers' sockets share), before it reconciles anything.
 `local` in the cell-apiserver (cell-controllers spec §5.5). The chart
 cannot create objects in the cell-apiserver: the installer creates it, as
 a cell admin, once the cell-apiserver is ready. A cell admin is its only
-writer; the broker reads it. Without it the broker fails its readiness
-check `cell-configuration`, logs that it is missing once a minute, binds
-nothing and declares no host Lost. It reports zero capacity for its pool,
+writer; the broker, the cell scheduler and the cell controller manager
+read it. Without it each fails its readiness check `cell-configuration`
+and logs that it is missing once a minute; the cell scheduler binds
+nothing and the cell controller manager declares no host Lost. The broker
+reports zero capacity for its pool,
 and its health report says `SchedulingReady=False` and
 `ExecutionHealthy=Unknown`, both with reason `CellConfigurationMissing`,
 with no host schedulable, so central places nothing in the cell.
@@ -217,6 +232,11 @@ spec:
   maxClockSkew: 2s         # > 0 and at most 1m
   activationMargin: 10s    # >= 0
 ```
+
+The lost-host quarantine must exceed the storage backends' address
+blocklist duration: a host Lost and fenced at its storage addresses must
+not take instances again before the backends could let it reach their
+volumes. The cell cannot check this; the installer must.
 
 The host scheduler and the capacity report apply a change at once: they
 watch the configuration, so every instance waiting for a host is looked
@@ -244,6 +264,77 @@ central as the cell's principal ([The broker and its
 credentials](#the-broker-and-its-credentials)). It elects its leader on a
 Lease in the cell's `ectobase-election`, creates no Namespaces (a cell has
 none) and emits no Events.
+
+### The cell's processes
+
+A cell runs three controller processes, each its own Deployment under its
+own certificate (cell-controllers spec §5.1), each reaching only the
+cell-apiserver through `<release>-cell-kubeconfig` with its own Secret
+mounted at `/etc/ectobase/cell`:
+
+| Process | Deployment | Identity | Does | Election Lease |
+|---|---|---|---|---|
+| broker | `<release>-broker` | `ectobase:cell-broker` | registration, heartbeat, delivery, reflection, capacity, health | `ectobase-broker.ectobase.dev` |
+| cell scheduler | `<release>-cell-scheduler` | `ectobase:cell-scheduler` | the host scheduler and the binding controller | `ectobase-cell-scheduler.ectobase.dev` |
+| cell controller manager | `<release>-cell-controller-manager` | `ectobase:cell-controller-manager` | the hostwatch: host loss, recovery requests, the release of a deleted Host's copies, the drain | `ectobase-cell-controller-manager.ectobase.dev` |
+
+The cell's permission matrix and field ownership (spec §5.3, §5.4) give
+each identity only its own writes: the broker delivers copies unbound and
+never binds; only the cell scheduler binds (spec.hostRef, the host label,
+`HostScheduled`); only the cell controller manager declares a host Lost,
+asks for recovery with reason `HostLost` or migration with reason
+`Drain`, and releases the holds of a deleted Host's copies.
+
+All Leases are in the cell's `ectobase-election`, which is the only
+namespace the cell admits them in: each binary refuses another
+`--leader-election-namespace`, and the two new ones refuse
+`--leader-elect=false` (two replicas without election would both bind).
+`replicas` (`cellScheduler.replicas`, `cellControllerManager.replicas`, 1
+by default) adds standbys; a standby is Ready (it has no progress to
+report). The pods stop within 30 s (`terminationGracePeriodSeconds`; the
+processes shut down within 15 s and hand their lead back). The chart
+renders no PodDisruptionBudget: with one replica `minAvailable: 1` would
+block every node drain.
+
+The flags of both (`cellScheduler.flags`, `cellControllerManager.flags`;
+the chart sets `--cell-kubeconfig`):
+
+| Flag | Default | |
+|---|---|---|
+| `--cell-kubeconfig` | `/etc/ectobase/cell-kubeconfig/kubeconfig` | the cell-apiserver, with the process's certificate |
+| `--lease-namespace` | `ectobase-system` | the hosts' Leases |
+| `--leader-elect` | `true` | must stay true |
+| `--leader-election-namespace` | `ectobase-election` | must stay `ectobase-election` |
+| `--progress-stall-bound` | `2m` | how long one reconcile may run before the progress Lease stops being renewed |
+| `--metrics-bind-address`, `--health-probe-bind-address` | `:8080`, `:8081` | |
+
+Neither takes `--pool`: the scheduler binds each instance copy by its own
+`spec.poolRef`.
+
+**Progress Leases.** The leading cell scheduler and cell controller
+manager each renew a progress Lease, `ectobase-cell-scheduler-progress`
+and `ectobase-cell-controller-manager-progress`, every 5 s for 20 s, held
+as their election identity, but only while their caches are synced and no
+reconcile has run longer than `--progress-stall-bound`. Idle is progress.
+A leader stalled for the bound plus the Lease's duration exits, so a
+standby takes over (the pod restarts). Their readiness check `progress`
+fails while the leader has not renewed within the Lease's duration. A
+fresh progress Lease is evidence of liveness and progress, not of correct
+reconciliation.
+
+**The two readiness conditions.** The broker writes, into its
+`ComputeCell`'s status, `SchedulingReady` (True: the cell scheduler's
+election and progress Leases are fresh and at least one host is
+schedulable; else `SchedulerUnavailable`, `SchedulerStalled`,
+`CellConfigurationMissing` or `NoEligibleHosts`) and
+`RecoveryControllerReady` (True: the cell controller manager's are fresh;
+else `ControllerManagerUnavailable` or `ControllerManagerStalled`). Fresh
+means renewed as the broker saw it, by the election Lease's holder for a
+progress Lease: a Lease the broker only found at its start, or one handed
+back without a holder, is not. Central places nothing while
+`SchedulingReady` is False; `RecoveryControllerReady` is reported for
+operators and does not gate placement. Guests on the cell's hosts run on
+while either process is down.
 
 ## Central requirements
 
