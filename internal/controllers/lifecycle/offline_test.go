@@ -130,8 +130,10 @@ var _ = Describe("lifecycle controller: a stopped Machine", func() {
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
+		// The new epoch's copy is created after the epoch advanced, by
+		// another write.
 		target := &runtimev1alpha1.MachineInstance{}
-		Expect(k8sClient.Get(ctx, key("off.e2"), target)).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("off.e2"), target).Should(Succeed())
 		Expect(target.Spec.Role).To(Equal(runtimev1alpha1.RoleActive), "no live target was made")
 		Expect(target.Spec.Power).To(Equal(runtimev1alpha1.PowerOff), "the new epoch keeps the Machine's power")
 
