@@ -865,8 +865,6 @@ var _ = Describe("instance reconciler", func() {
 			},
 		}
 		Expect(pool.Create(ctx, na)).To(Succeed())
-		Expect(pool.Apply(ctx, runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).
-			WithFinalizers(runtimev1alpha1.FinalizerComputelet), client.FieldOwner(computelet.FieldManager))).To(Succeed())
 		Expect(pool.Get(ctx, key(na.Name), na)).To(Succeed())
 		na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("fake-net-context")}
 		Expect(pool.Status().Update(ctx, na)).To(Succeed())
@@ -880,6 +878,10 @@ var _ = Describe("instance reconciler", func() {
 		owned.Labels = map[string]string{runtimev1alpha1.LabelHost: h.name}
 		owned.Annotations = testenv.HostUIDAnnotation(inst)
 		Expect(pool.Patch(ctx, owned, client.MergeFrom(na))).To(Succeed())
+		// Only its host's hypervisor holds a copy, and only one recorded for
+		// its current incarnation (F-add, cell allocation and fencing design
+		// §4.5): the hold goes on once the copy is labelled for it.
+		Expect(cell.Hold(ctx, pool, testenv.Scheme(), owned)).To(Succeed())
 		expectReason("web", runtimev1alpha1.ReasonInvalid)
 
 		Expect(pool.Delete(ctx, inst)).To(Succeed())

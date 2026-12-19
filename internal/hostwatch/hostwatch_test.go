@@ -664,9 +664,10 @@ var _ = Describe("hostwatch", func() {
 		renew(h, 0, 40)
 		inst := newCopy("web.e1", h)
 		na, va := newGrantCopies(inst)
-		By("a held network grant copy that names no host, which the cell refuses to release")
+		By("a held network grant copy the cell refuses to release (Forbidden, no fencing refusal)")
 		stray := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth1",
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth1", Labels: map[string]string{runtimev1alpha1.LabelHost: h},
+				Annotations: testenv.HostUIDAnnotation(inst),
 				OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 					Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
@@ -676,12 +677,17 @@ var _ = Describe("hostwatch", func() {
 		Expect(pool.Create(ctx, stray)).To(Succeed())
 		hold(stray)
 
-		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
-		Eventually(func(g Gomega) {
-			for _, obj := range []client.Object{inst, na, va} {
-				g.Expect(finalizersOf(g, obj)).To(BeEmpty(), "%s released", obj.GetName())
-			}
-		}).Should(Succeed())
+		// A hostwatch that sees the Host gone (the suite's own does not: the
+		// Host is there; a copy can no longer be held without naming its host,
+		// F-add) and to which the cell refuses every release of the stray.
+		refuse := &failingRelease{Client: pool, goneHost: h, grant: stray.Name, times: 1000,
+			answer: apierrors.NewForbidden(runtimev1alpha1.Resource("networkattachments"), stray.Name, errors.New("not this Host's to release"))}
+		r := &hostwatch.Reconciler{Client: refuse, APIReader: refuse, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+		Expect(err).NotTo(HaveOccurred(), "a copy the cell will not release is skipped")
+		for _, obj := range []client.Object{inst, na, va} {
+			Expect(finalizersOf(Default, obj)).To(BeEmpty(), "%s released", obj.GetName())
+		}
 		Expect(finalizersOf(Default, stray)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet), "left for the operator")
 	})
 

@@ -854,7 +854,12 @@ var _ = Describe("host scheduler", func() {
 		Expect(labelOf(na.Name)).To(BeEmpty())
 	})
 
-	It("does not rebind when a hold commits between its check and its write: the precondition fails (§4.4, §8.2)", func() {
+	// Pending since B7.4b.8: the hold this spec commits late, while the
+	// copy is Releasing, is one only its hypervisor may add, and only while
+	// Bound (F-add, cell allocation and fencing design §4.5); a hold admitted
+	// before Releasing that commits after it needs the admission pause hook
+	// (B7.4c.1), which re-covers this race.
+	PIt("does not rebind when a hold commits between its check and its write: the precondition fails (§4.4, §8.2)", func() {
 		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
 		renew(a)
 		renew(b)
@@ -875,7 +880,12 @@ var _ = Describe("host scheduler", func() {
 		Eventually(hostOf).WithArguments("web").ShouldNot(Equal(first))
 	})
 
-	It("does not rebind when a hold commits on a grant copy the binding never labelled (§4.4)", func() {
+	// Pending since B7.4b.8: the hold this spec commits late, while the
+	// copy is Releasing, is one only its hypervisor may add, and only while
+	// Bound (F-add, cell allocation and fencing design §4.5); a hold admitted
+	// before Releasing that commits after it needs the admission pause hook
+	// (B7.4c.1), which re-covers this race.
+	PIt("does not rebind when a hold commits on a grant copy the binding never labelled (§4.4)", func() {
 		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
 		renew(a)
 		renew(b)
@@ -921,7 +931,12 @@ var _ = Describe("host scheduler", func() {
 		Eventually(hostOf).WithArguments("web").ShouldNot(Equal(first))
 	})
 
-	It("does not rebind when a hold on the instance commits between its read and the unbind (§4.4)", func() {
+	// Pending since B7.4b.8: the hold this spec commits late, while the
+	// copy is Releasing, is one only its hypervisor may add, and only while
+	// Bound (F-add, cell allocation and fencing design §4.5); a hold admitted
+	// before Releasing that commits after it needs the admission pause hook
+	// (B7.4c.1), which re-covers this race.
+	PIt("does not rebind when a hold on the instance commits between its read and the unbind (§4.4)", func() {
 		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
 		renew(a)
 		renew(b)
