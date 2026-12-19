@@ -98,7 +98,7 @@ var _ = Describe("a cell without its CellConfiguration", func() {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "idle.e1", Labels: map[string]string{runtimev1alpha1.LabelPool: name}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: "idle"},
+				MachineRef: runtimev1alpha1.MachineReference{Name: "idle", UID: "m-idle"}, // a copy is reserved by its Machine
 				Epoch:      1,
 				Role:       runtimev1alpha1.RoleActive,
 				Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{

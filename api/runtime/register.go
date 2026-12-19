@@ -45,6 +45,8 @@ func addKnownTypes(scheme *kruntime.Scheme) error {
 		&CellConfigurationList{},
 		&HostAllocation{},
 		&HostAllocationList{},
+		&RevokedHostCredential{},
+		&RevokedHostCredentialList{},
 	)
 	return nil
 }
