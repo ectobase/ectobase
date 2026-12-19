@@ -4,7 +4,8 @@
 // Package cellserver makes ectobase-apiserver a cell-apiserver (--mode=cell):
 // the runtime group and coordination.k8s.io/v1 Leases served standalone, with
 // the cell's own authentication, authorization, resource boundary and
-// hypervisor admission (cell-apiserver spec §3, §4).
+// admission: the hypervisor admission and the controllers' field ownership
+// (cell-apiserver spec §3, §4; cell-controllers spec §5).
 package cellserver
 
 import (
@@ -31,6 +32,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/authn"
 	"github.com/ectobase/ectobase/internal/cellserver/boundary"
+	"github.com/ectobase/ectobase/internal/cellserver/cellcontrollers"
 	"github.com/ectobase/ectobase/internal/cellserver/hvadmission"
 	"github.com/ectobase/ectobase/internal/cellserver/lease"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
@@ -147,13 +149,23 @@ func (o *Options) standalone() apiserver.Standalone {
 			return policy.Authorizer(policy.Options{HostLeaseNamespace: o.HostLeaseNamespace}), nil, nil
 		},
 		Admission: func(*genericapiserver.RecommendedConfig) (admission.Interface, error) {
-			return admission.NewChainHandler(hvadmission.New(hvadmission.Options{
-				Pool: o.Pool, HostLabelKeys: o.HostLabelKeys, HostLeaseNamespace: o.HostLeaseNamespace,
-				LeaseDurationMin: o.HostLeaseDurationMin, LeaseDurationMax: o.HostLeaseDurationMax,
-				Owner: o.boundary.Owner,
-			})), nil
+			return o.admission(), nil
 		},
 	}
+}
+
+// admission is the cell's admission chain: the hypervisor admission, whose
+// binding transitions (I1–I4) hold for every writer, then the controllers'
+// field ownership (cell-controllers spec §5.4).
+func (o *Options) admission() admission.Interface {
+	return admission.NewChainHandler(
+		hvadmission.New(hvadmission.Options{
+			Pool: o.Pool, HostLabelKeys: o.HostLabelKeys, HostLeaseNamespace: o.HostLeaseNamespace,
+			LeaseDurationMin: o.HostLeaseDurationMin, LeaseDurationMax: o.HostLeaseDurationMax,
+			Owner: o.boundary.Owner,
+		}),
+		cellcontrollers.New(cellcontrollers.Options{Host: o.boundary.Host}),
+	)
 }
 
 // noGarbageCollector gives every store of the cell its storage options
