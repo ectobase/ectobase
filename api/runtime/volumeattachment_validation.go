@@ -28,6 +28,7 @@ func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Epoch, prev.Spec.Epoch, spec.Child("epoch"))...)
 	errs = append(errs, validatePoolRefSetOnce(o.Spec.PoolRef, prev.Spec.PoolRef, spec.Child("poolRef"))...)
 	errs = append(errs, validateInstanceImmutable(o.Spec.InstanceName, prev.Spec.InstanceName, o.Spec.InstanceUID, prev.Spec.InstanceUID)...)
+	errs = append(errs, validateHostUIDFrozen(o.Annotations, prev.Annotations, o.Labels, prev.Labels)...)
 	return append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.VolumeRef, prev.Spec.VolumeRef, spec.Child("volumeRef"))...)
 }
 

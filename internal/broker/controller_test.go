@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -157,6 +158,77 @@ var _ = Describe("broker", func() {
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(c.ObservedGeneration).To(Equal(centralInst.Generation))
 		}).Should(Succeed())
+	})
+
+	// B-frozen (cell allocation and fencing design §4.16, N5): central
+	// changing a bound copy's class is a delivery the cell refuses. The
+	// broker reports it (DeliveryHealthy on the CellIdentity), counts it,
+	// backs the copy off, and goes on reflecting its status; the copy's
+	// deletion is never held back.
+	It("reports, counts and backs off a delivery the cell refuses for a bound copy's frozen fields, and still reflects and deletes it", func() {
+		m := newMachine("web", servedPool)
+		Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue())
+		// Delivered whole: its grant copies too, so central's change is what the
+		// broker delivers next.
+		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key("web.e1.root"), &runtimev1alpha1.VolumeAttachment{}).Should(Succeed())
+		bindCopy("web.e1", "h-frozen")
+		delivery := func(g Gomega) *metav1.Condition {
+			local := &runtimev1alpha1.CellIdentity{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, local)).To(Succeed())
+			c := meta.FindStatusCondition(local.Status.Conditions, computev1alpha1.ConditionDeliveryHealthy)
+			g.Expect(c).NotTo(BeNil())
+			return c
+		}
+
+		By("central changing the bound copy's class resources")
+		before := testutil.ToFloat64(broker.DeliveryRefusedCounter())
+		resize := func(cpu string) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			Expect(central.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			patch := client.MergeFrom(inst.DeepCopy())
+			inst.Spec.Class.Resources[corev1.ResourceCPU] = resource.MustParse(cpu)
+			Expect(central.Patch(ctx, inst, patch)).To(Succeed())
+		}
+		resize("3")
+		Eventually(func(g Gomega) {
+			c := delivery(g)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFrozenFieldChange))
+			g.Expect(c.Message).To(And(ContainSubstring(ns.Name+"/web.e1"), ContainSubstring("spec.class.resources")))
+		}).Should(Succeed())
+		refused := testutil.ToFloat64(broker.DeliveryRefusedCounter()) - before
+		Expect(refused).To(BeNumerically(">=", 1))
+		copied := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key("web.e1"), copied)).To(Succeed())
+		Expect(copied.Spec.Class.Resources.Cpu().String()).To(Equal("1"), "the copy keeps the class it was bound with")
+
+		By("no hot loop: central's own writes do not bring the copy back before its back-off")
+		Consistently(func() float64 { return testutil.ToFloat64(broker.DeliveryRefusedCounter()) - before }).
+			WithTimeout(3 * time.Second).Should(BeNumerically("<=", refused+1))
+
+		By("the copy's status is still reflected")
+		Expect(pool.Status().Patch(ctx, copied, client.RawPatch(types.MergePatchType, []byte(`{"status":{"state":"Running"}}`)))).To(Succeed())
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(central.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			g.Expect(inst.Status.State).To(Equal(runtimev1alpha1.InstanceStateRunning))
+		}).Should(Succeed())
+
+		By("central taking the change back: the delivery goes through, and DeliveryHealthy turns True")
+		resize("1")
+		Eventually(func(g Gomega) {
+			c := delivery(g)
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		}).WithTimeout(broker.DeliveryBackoffBase + 20*time.Second).Should(Succeed())
+
+		By("a refused copy is still deleted with its Machine")
+		resize("4")
+		Eventually(func(g Gomega) { g.Expect(delivery(g).Status).To(Equal(metav1.ConditionFalse)) }).Should(Succeed())
+		Expect(central.Delete(ctx, m)).To(Succeed())
+		Expect(central.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
+		Eventually(replicaExists).WithArguments("web.e1").Should(BeFalse())
+		Eventually(func(g Gomega) { g.Expect(delivery(g).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
 	})
 
 	It("keeps the cell's host label on a grant copy across a re-sync, whatever central labels (§4.4)", func() {

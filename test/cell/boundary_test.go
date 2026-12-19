@@ -436,7 +436,9 @@ var _ = Describe("the resource boundary", func() {
 		a := hostClient("a").RuntimeV1alpha1()
 		for _, patch := range []string{`{"spec":{"hostRef":{"name":"b"}}}`, `{"spec":{"hostRef":null}}`} {
 			_, err := a.MachineInstances(ns).Patch(ctx, mine.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{})
-			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%s: %v", patch, err)
+			// A move of a bound instance is invalid for every writer (B-frozen);
+			// an unbind is the host's to make for no instance.
+			Expect(apierrors.IsForbidden(err) || apierrors.IsInvalid(err)).To(BeTrue(), "%s: %v", patch, err)
 		}
 		_, err := a.NetworkAttachments(ns).Patch(ctx, "mine.e1.eth0", types.MergePatchType,
 			[]byte(`{"metadata":{"labels":{"`+runtimev1alpha1.LabelHost+`":"b"}}}`), metav1.PatchOptions{})

@@ -7,7 +7,7 @@ import runtimeapi "github.com/ectobase/ectobase/api/runtime"
 
 const (
 	// LabelMachineUID carries the UID of the Machine a runtime object realizes.
-	LabelMachineUID = "runtime.ectobase.dev/machine-uid"
+	LabelMachineUID = runtimeapi.LabelMachineUID
 	// LabelMachine carries the name of that Machine (same namespace).
 	LabelMachine = "runtime.ectobase.dev/machine"
 	// LabelEpoch carries the realization epoch.
@@ -21,7 +21,7 @@ const (
 	LabelCentralUID = "runtime.ectobase.dev/central-uid"
 	// LabelHost, on a pool-cluster instance copy, carries the host the host
 	// scheduler bound it to; computelets select their instances by it.
-	LabelHost = "runtime.ectobase.dev/host"
+	LabelHost = runtimeapi.LabelHost
 )
 
 // FinalizerBroker holds a central grant the broker delivered until its copy
@@ -81,10 +81,9 @@ const DefaultProviderLeaseNamespace = "ectobase-system"
 func ProviderLeaseName(plugin string) string { return "network-plugin." + plugin }
 
 // FieldManagerHostScheduler is the server-side-apply field manager of a
-// cell's host scheduler. A cell admits an instance created bound (with
-// spec.hostRef or LabelHost) only under it: placement is the host
-// scheduler's. It names a writer, it does not authenticate one: the cell's
-// controllers share one identity.
+// cell's host scheduler. It names a writer, it authenticates none: no
+// instance is created bound under it or any other (cell allocation and
+// fencing design §4.5, B-create).
 const FieldManagerHostScheduler = "ectobase-hostscheduler"
 
 // AnnotationPlacedAt is when central's scheduler committed an instance to
@@ -98,4 +97,4 @@ const AnnotationPlacedAt = runtimeapi.AnnotationPlacedAt
 // Host incarnation its host label names. The cell scheduler sets and
 // removes it in the same write as the label, and it never changes while
 // the label is set (cell allocation and fencing design §4.14).
-const AnnotationHostUID = "runtime.ectobase.dev/host-uid"
+const AnnotationHostUID = runtimeapi.AnnotationHostUID

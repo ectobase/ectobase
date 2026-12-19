@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -58,33 +59,41 @@ type Reconciler struct {
 	PoolReader client.Reader
 	// PoolName is the pool this broker serves, its cell's.
 	PoolName string
+	// Refusals are the copies whose delivery the cell refused for changing a
+	// bound copy's frozen fields: each is backed off, reported
+	// (DeliveryHealthy) and counted, and its deletion, its grant copies and
+	// its status reflection go on. Nil: none is tracked, each is retried as
+	// any failure is.
+	Refusals *DeliveryRefusals
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	if err := r.deliver(ctx, req); err != nil {
+	wait, err := r.deliver(ctx, req)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, r.releaseCentralGrants(ctx, req.Namespace, req.Name)
+	return ctrl.Result{RequeueAfter: wait}, r.releaseCentralGrants(ctx, req.Namespace, req.Name)
 }
 
 // deliver delivers the central instance named by req, keeps its copy in
-// sync, or deletes the copy (see Decide).
-func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) error {
+// sync, or deletes the copy (see Decide). It returns how long a copy whose
+// delivery the cell refused is backed off (Refusals), 0 otherwise.
+func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Duration, error) {
 	// A central that cannot be read is an error, never absence.
 	central, err := getOrNil(ctx, r.Central, req.NamespacedName, &runtimev1alpha1.MachineInstance{})
 	if err != nil {
-		return fmt.Errorf("reading central instance: %w", err)
+		return 0, fmt.Errorf("reading central instance: %w", err)
 	}
 	replica, err := getOrNil(ctx, r.Pool, req.NamespacedName, &runtimev1alpha1.MachineInstance{})
 	if err != nil {
-		return fmt.Errorf("reading pool copy: %w", err)
+		return 0, fmt.Errorf("reading pool copy: %w", err)
 	}
 
 	var grants Grants
 	deliverable := false
 	if central != nil {
 		if grants, err = r.centralGrants(ctx, central); err != nil {
-			return err
+			return 0, err
 		}
 		deliverable = Deliverable(central, grants, r.PoolName)
 	}
@@ -94,7 +103,7 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) error {
 		// The cache only suggests the original is gone; a live read decides.
 		gone, err := r.originalGone(ctx, replica, &runtimev1alpha1.MachineInstance{})
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if !gone {
 			// Placement is sticky, so a live original the cache does not show
@@ -102,15 +111,17 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) error {
 			// Either is misconfiguration, never a reason to delete or update.
 			log.FromContext(ctx).Info("keeping the copy: its central original is live but not on the served pool",
 				"pool", r.PoolName)
-			return nil
+			return 0, nil
 		}
 		// The deletion re-enqueues the instance, so a new incarnation is
-		// delivered on the next reconcile.
-		return r.deleteReplica(ctx, replica)
+		// delivered on the next reconcile. A refused delivery of the copy
+		// never holds its deletion back.
+		r.Refusals.Delivered(req.NamespacedName)
+		return 0, r.deleteReplica(ctx, replica)
 	case Sync:
 		return r.sync(ctx, central, replica, grants)
 	default:
-		return nil
+		return 0, nil
 	}
 }
 
@@ -149,19 +160,46 @@ func (r *Reconciler) centralGrants(ctx context.Context, inst *runtimev1alpha1.Ma
 // sync delivers inst and its grants into the pool cluster, or brings their
 // copies up to date, then writes the broker's status on central: Delivered,
 // plus what the pool copy reports. copied is the copy as read before this
-// sync, or nil on a first delivery.
-func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance, grants Grants) error {
+// sync, or nil on a first delivery. A delivery of the instance that the
+// cell refuses for changing a bound copy's frozen fields (B-frozen, cell
+// allocation and fencing design §4.16) is recorded in Refusals and backed
+// off: the copy stays as it is, and its grant copies and its status
+// reflection go on. It returns how long the copy is backed off.
+func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance, grants Grants) (time.Duration, error) {
 	replica, err := InstanceReplica(inst)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if err := r.Pool.Apply(ctx, replica, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return fmt.Errorf("delivering instance: %w", err)
+	key := client.ObjectKeyFromObject(inst)
+	wait, backingOff := r.Refusals.BackingOff(key, inst.Generation)
+	var replicaUID types.UID
+	switch {
+	case backingOff && copied != nil:
+		replicaUID = copied.UID
+	default:
+		err := r.Pool.Apply(ctx, replica, client.FieldOwner(FieldManager), client.ForceOwnership)
+		if fields, frozen := FrozenFields(err); frozen && copied != nil {
+			wait = r.Refusals.Refused(key, inst.Generation, fields)
+			log.FromContext(ctx).Error(err, "the cell refuses the delivery: it changes a bound copy's frozen fields; backing off", "fields", fields, "retryIn", wait)
+			replicaUID = copied.UID
+			break
+		}
+		if err != nil {
+			return 0, fmt.Errorf("delivering instance: %w", err)
+		}
+		r.Refusals.Delivered(key)
+		wait = 0
+		// Apply decodes the response, so the copy's pool-cluster UID is known.
+		replicaUID = *replica.UID
+		copied = reflectedCopy(copied, replica)
 	}
-	// Apply decodes the response, so the copy's pool-cluster UID is known.
-	replicaUID := *replica.UID
-	copied = reflectedCopy(copied, replica)
+	return wait, r.deliverGrants(ctx, inst, copied, grants, replicaUID)
+}
 
+// deliverGrants delivers inst's grants for its copy replicaUID, prunes the
+// copies of grants it no longer names, and writes the broker's status on
+// central (copied is the copy as read, or as just delivered).
+func (r *Reconciler) deliverGrants(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance, grants Grants, replicaUID types.UID) error {
 	keepNets, keepVols := sets.New[string](), sets.New[string]()
 	for _, na := range grants.Network {
 		keepNets.Insert(na.Name)

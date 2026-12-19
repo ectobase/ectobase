@@ -56,11 +56,15 @@ type HealthReport struct {
 	RecoveryControllerReady metav1.Condition
 	// Credential is CredentialRenewal (spec §12).
 	Credential metav1.Condition
+	// Delivery is DeliveryHealthy (cell allocation and fencing design §4.16):
+	// the copies whose delivery the cell refuses, reflected from the
+	// broker's own report on its CellIdentity.
+	Delivery metav1.Condition
 }
 
 // conditions are the report's conditions, in the order they are written.
 func (r HealthReport) conditions() []metav1.Condition {
-	return []metav1.Condition{r.SchedulingReady, r.ExecutionHealthy, r.RecoveryControllerReady, r.Credential}
+	return []metav1.Condition{r.SchedulingReady, r.ExecutionHealthy, r.RecoveryControllerReady, r.Credential, r.Delivery}
 }
 
 // Controllers is what the broker observes of the cell's other processes
@@ -307,6 +311,9 @@ type HealthReporter struct {
 	CredentialToken string
 	// Registered reports whether the registration is confirmed now.
 	Registered func() bool
+	// Refusals are the copies whose delivery the cell refuses (Reconciler),
+	// reported as DeliveryHealthy; nil reports none.
+	Refusals *DeliveryRefusals
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
 
@@ -435,6 +442,7 @@ func (r *HealthReporter) observe(ctx context.Context, cfg *runtimev1alpha1.CellC
 		ctrl.LoggerFrom(ctx).Error(err, "reading the credential agent's status")
 	}
 	rep.Credential = CredentialCondition(st, now)
+	rep.Delivery = r.Refusals.Condition()
 	observeCredential(st, rep.Credential)
 	return rep, nil
 }
@@ -469,6 +477,9 @@ func (r *HealthReporter) Write(ctx context.Context, rep HealthReport) error {
 		return fmt.Errorf("the stored conditions: %w", err)
 	}
 	for _, c := range rep.conditions() {
+		if c.Type == "" {
+			continue // a report that does not carry it
+		}
 		c.ObservedGeneration = u.GetGeneration()
 		if conditions, err = setCondition(conditions, c); err != nil {
 			return err

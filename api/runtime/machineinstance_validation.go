@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -44,6 +45,50 @@ func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object)
 		// Only the commit carries its time: a placed-at added later could
 		// backdate it.
 		errs = append(errs, field.Forbidden(placedAt, "is set only in the update that sets spec.poolRef"))
+	}
+	if prev.Spec.HostRef != nil {
+		errs = append(errs, validateFrozenWhileBound(o, prev)...)
+	}
+	return errs
+}
+
+// validateFrozenWhileBound: B-frozen (cell allocation and fencing design
+// §4.16). While the stored instance is bound, the fields its host's
+// allocation entry keys on and counts never change, whoever writes: the
+// epoch, the Machine's UID and its label (sibling exclusion), the class's
+// resources, an existing interface's attachment, and the binding itself
+// (it is unbound, never moved). Interfaces may be added (a NIC grow reserves
+// their slots) or removed. A resize is a future explicit delta
+// reservation; until then the freeze stands.
+func validateFrozenWhileBound(cur, prev *MachineInstance) field.ErrorList {
+	var errs field.ErrorList
+	const why = "frozen while the instance is bound; a resize reserves its delta first"
+	spec := field.NewPath("spec")
+	if cur.Spec.Epoch != prev.Spec.Epoch {
+		errs = append(errs, field.Forbidden(spec.Child("epoch"), why))
+	}
+	if cur.Spec.MachineRef.UID != prev.Spec.MachineRef.UID {
+		errs = append(errs, field.Forbidden(spec.Child("machineRef", "uid"), why))
+	}
+	if cur.Labels[LabelMachineUID] != prev.Labels[LabelMachineUID] {
+		errs = append(errs, field.Forbidden(field.NewPath("metadata", "labels").Key(LabelMachineUID), why))
+	}
+	if !apiequality.Semantic.DeepEqual(cur.Spec.Class.Resources, prev.Spec.Class.Resources) {
+		errs = append(errs, field.Forbidden(spec.Child("class", "resources"), why))
+	}
+	byName, byAttachment := map[string]string{}, map[string]string{}
+	for _, f := range prev.Spec.Interfaces {
+		byName[f.Name], byAttachment[f.AttachmentName] = f.AttachmentName, f.Name
+	}
+	for i, f := range cur.Spec.Interfaces {
+		a, named := byName[f.Name]
+		n, attached := byAttachment[f.AttachmentName]
+		if (named && a != f.AttachmentName) || (attached && n != f.Name) {
+			errs = append(errs, field.Forbidden(spec.Child("interfaces").Index(i), why+": an existing interface keeps its name and attachment"))
+		}
+	}
+	if cur.Spec.HostRef != nil && *cur.Spec.HostRef != *prev.Spec.HostRef {
+		errs = append(errs, field.Forbidden(spec.Child("hostRef"), "a bound instance is unbound, never moved to another host or incarnation"))
 	}
 	return errs
 }

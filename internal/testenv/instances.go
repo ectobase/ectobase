@@ -77,21 +77,43 @@ func Bind(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineIns
 
 // CreateBound creates inst, which names the host it is to be bound to in
 // spec.hostRef.name (or, without one, in its host label), unbound, then
-// binds it there (Bind). Any other field of inst is created as given.
+// binds it there in one update, with HostUID(host). Any other field of inst
+// is created as given. So that no scheduler binds the copy in between, it
+// is created without its pool (spec.poolRef and the pool label), which the
+// binding update sets (a pool is set once: from none to its own).
 func CreateBound(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, opts ...client.CreateOption) error {
 	host := inst.Labels[runtimev1alpha1.LabelHost]
 	if inst.Spec.HostRef != nil {
 		host = inst.Spec.HostRef.Name
 	}
-	inst.Spec.HostRef = nil
+	if host == "" {
+		return c.Create(ctx, inst, opts...)
+	}
+	pool := inst.Spec.PoolRef
+	poolLabel, labelled := inst.Labels[runtimev1alpha1.LabelPool]
+	inst.Spec.HostRef, inst.Spec.PoolRef = nil, nil
 	delete(inst.Labels, runtimev1alpha1.LabelHost)
+	delete(inst.Labels, runtimev1alpha1.LabelPool)
 	if err := c.Create(ctx, inst, opts...); err != nil {
 		return err
 	}
-	if host == "" {
-		return nil
+	uid, err := HostUID(ctx, c, host)
+	if err != nil {
+		return err
 	}
-	return Bind(ctx, c, inst, host)
+	if inst.Labels == nil {
+		inst.Labels = map[string]string{}
+	}
+	inst.Labels[runtimev1alpha1.LabelHost] = host
+	if labelled {
+		inst.Labels[runtimev1alpha1.LabelPool] = poolLabel
+	}
+	inst.Spec.PoolRef = pool
+	inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: uid}
+	if err := c.Update(ctx, inst); err != nil {
+		return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
+	}
+	return nil
 }
 
 // HostUID is the UID of the current incarnation of Host host as c reads
