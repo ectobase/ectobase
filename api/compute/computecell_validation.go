@@ -5,7 +5,9 @@ package compute
 
 import (
 	"context"
+	"slices"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -18,11 +20,38 @@ const MaxCellNameLength = validation.DNS1123LabelMaxLength - len("cell-")
 var cellLifecycles = []CellLifecycle{CellActive, CellCordoned, CellDraining, CellRetired}
 
 // cellTransitions are the lifecycle changes an update may make (plan A
-// D-A6): Active ↔ Cordoned ↔ Draining → Retired; Retired is final.
+// D-A6): Active ↔ Cordoned ↔ Draining → Retired. Retired goes back to
+// Draining only while the cell is not empty (retiredFinal): a cell retired
+// too early keeps its broker's scope to clean up, and Retired is final once
+// the CellReconciler found it empty.
 var cellTransitions = map[CellLifecycle][]CellLifecycle{
 	CellActive:   {CellCordoned},
 	CellCordoned: {CellActive, CellDraining},
 	CellDraining: {CellCordoned, CellRetired},
+	CellRetired:  {CellDraining},
+}
+
+// conditionRetired is the CellReconciler's Retired condition
+// (computev1alpha1.ConditionRetired): True once a Retired cell is empty.
+const conditionRetired = "Retired"
+
+// ReservedCellNames are no cell names: default is the ServiceAccount every
+// namespace has, so the cells' namespace has it too, and it must never be a
+// cell's principal.
+var ReservedCellNames = []string{"default"}
+
+// retiredFinal reports whether c is Retired and empty: its Retired
+// condition is True.
+func retiredFinal(c *ComputeCell) bool {
+	if c.Spec.Lifecycle != CellRetired {
+		return false
+	}
+	for _, cond := range c.Status.Conditions {
+		if cond.Type == conditionRetired {
+			return cond.Status == metav1.ConditionTrue
+		}
+	}
+	return false
 }
 
 // Validate implements apiserver-kit's Validater (create): a cell starts
@@ -54,8 +83,11 @@ func (o *ComputeCell) ValidateUpdate(_ context.Context, old runtime.Object) fiel
 		for _, l := range cellTransitions[from] {
 			allowed = allowed || l == to
 		}
-		if !allowed {
+		switch {
+		case !allowed:
 			errs = append(errs, field.Forbidden(spec.Child("lifecycle"), "cannot change from "+string(from)+" to "+string(to)))
+		case retiredFinal(prev):
+			errs = append(errs, field.Forbidden(spec.Child("lifecycle"), "the cell is Retired and empty: Retired is final"))
 		}
 	}
 	return errs
@@ -69,6 +101,9 @@ func validateComputeCell(c *ComputeCell) field.ErrorList {
 	}
 	for _, msg := range validation.IsDNS1123Label(c.Name) {
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), c.Name, msg))
+	}
+	if slices.Contains(ReservedCellNames, c.Name) {
+		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), c.Name, "is reserved"))
 	}
 	if c.Spec.Pool == "" {
 		errs = append(errs, field.Required(spec.Child("pool"), ""))

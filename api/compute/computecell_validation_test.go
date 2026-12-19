@@ -41,7 +41,8 @@ func TestComputeCellValidation(t *testing.T) {
 		{CellActive, CellCordoned, true}, {CellCordoned, CellActive, true},
 		{CellCordoned, CellDraining, true}, {CellDraining, CellCordoned, true},
 		{CellDraining, CellRetired, true}, {CellActive, CellRetired, false},
-		{CellActive, CellDraining, false}, {CellRetired, CellDraining, false},
+		{CellActive, CellDraining, false}, {CellRetired, CellDraining, true}, // not empty yet: see TestRetiredReturnsToDrainingWhileNotEmpty
+		{CellRetired, CellCordoned, false}, {CellRetired, CellActive, false},
 		{CellRetired, CellRetired, true}, {CellActive, CellActive, true},
 	} {
 		old, cur := ok(), ok()
@@ -89,5 +90,44 @@ func TestMachinePoolCellRefIsSetOnce(t *testing.T) {
 	}
 	if errs := (&MachinePool{Spec: MachinePoolSpec{CellRef: ref("cell-a", "")}}).Validate(context.Background()); len(errs) == 0 {
 		t.Fatal("a cellRef names its cell's UID")
+	}
+}
+
+// A Retired cell that is not empty yet (its Retired condition is not True)
+// may go back to Draining: Retired is final only once the cell is empty.
+func TestRetiredReturnsToDrainingWhileNotEmpty(t *testing.T) {
+	cell := func(l CellLifecycle, retired metav1.ConditionStatus) *ComputeCell {
+		c := &ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a"}, Spec: ComputeCellSpec{Pool: "pool-a", Lifecycle: l}}
+		if retired != "" {
+			c.Status.Conditions = []metav1.Condition{{Type: "Retired", Status: retired}}
+		}
+		return c
+	}
+	for _, tc := range []struct {
+		name    string
+		retired metav1.ConditionStatus
+		ok      bool
+	}{
+		{"no Retired condition", "", true},
+		{"Retired=False (not empty)", metav1.ConditionFalse, true},
+		{"Retired=Unknown", metav1.ConditionUnknown, true},
+		{"Retired=True (empty)", metav1.ConditionTrue, false},
+	} {
+		errs := cell(CellDraining, tc.retired).ValidateUpdate(context.Background(), cell(CellRetired, tc.retired))
+		if (len(errs) == 0) != tc.ok {
+			t.Errorf("%s: Retired → Draining: %v", tc.name, errs)
+		}
+		if errs := cell(CellCordoned, tc.retired).ValidateUpdate(context.Background(), cell(CellRetired, tc.retired)); len(errs) == 0 {
+			t.Errorf("%s: Retired → Cordoned is admitted", tc.name)
+		}
+	}
+}
+
+// "default" is no cell name: the ServiceAccount default of the cells'
+// namespace, which every namespace has, must never be a cell's principal.
+func TestDefaultIsNoCellName(t *testing.T) {
+	c := &ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: ComputeCellSpec{Pool: "pool-a", Lifecycle: CellActive}}
+	if errs := c.Validate(context.Background()); len(errs) == 0 {
+		t.Error("a cell named default is admitted")
 	}
 }
