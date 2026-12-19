@@ -135,6 +135,7 @@ type Table struct {
 	subjectRelists map[string]int          // relists in flight per subject
 	subjectWatches map[subjectResource]int // open watches per subject and resource
 	kick           chan struct{}           // asks the revocation watch for a progress notification
+	barrier        barrier                 // coalesces the barrier's reads (Barrier)
 }
 
 // waiter keys one waiter in Table.waiting. It is not zero-size: pointers to
