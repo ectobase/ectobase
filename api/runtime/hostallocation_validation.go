@@ -107,6 +107,12 @@ func validateHostAllocation(o *HostAllocation) field.ErrorList {
 	for _, msg := range ValidateHostName(o.Name) {
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, msg))
 	}
+	if len(o.Finalizers) > 0 {
+		// Nothing holds a record's deletion (review minor 5): a record is
+		// deleted only once it is empty, and a record being deleted would
+		// otherwise linger, taking new entries.
+		errs = append(errs, field.Forbidden(field.NewPath("metadata", "finalizers"), "a HostAllocation carries no finalizers"))
+	}
 	spec := field.NewPath("spec")
 	if o.Spec.HostUID == "" {
 		errs = append(errs, field.Required(spec.Child("hostUID"), "a record allocates one Host incarnation"))

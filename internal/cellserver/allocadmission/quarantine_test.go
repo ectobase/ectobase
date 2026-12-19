@@ -100,6 +100,11 @@ func TestQuarantineClear(t *testing.T) {
 			c.hosts["h1"].Status.Conditions[0] = metav1.Condition{Type: "InventoryComplete", Status: metav1.ConditionFalse, Reason: "RuntimeUnavailable"}
 		}), stored, "complete"},
 		{"no InventoryComplete", clearCell(func(c *cell) { c.hosts["h1"].Status.Conditions = c.hosts["h1"].Status.Conditions[1:] }), stored, "complete"},
+		// Review minor 10: no foreign machine is said explicitly.
+		{"no ForeignMachines condition", clearCell(func(c *cell) { c.hosts["h1"].Status.Conditions = c.hosts["h1"].Status.Conditions[:1] }),
+			stored, "ForeignMachines"},
+		{"ForeignMachines Unknown", clearCell(func(c *cell) { c.hosts["h1"].Status.Conditions[1].Status = metav1.ConditionUnknown }),
+			stored, "ForeignMachines"},
 		{"foreign machines", clearCell(func(c *cell) {
 			c.hosts["h1"].Status.Conditions[1].Status = metav1.ConditionTrue
 		}), stored, "foreign machine"},

@@ -43,6 +43,8 @@ func (p *Plugin) entries(ctx context.Context, a admission.Attributes, old, cur *
 		was, ok := stored[e.Key()]
 		var err error
 		switch {
+		case !ok && old.DeletionTimestamp != nil:
+			err = errors.New("the record is being deleted: it takes no new entry (review minor 5)")
 		case !ok && e.Adopted:
 			err = p.adopt(ctx, a, old, cur, e)
 		case !ok && e.State != runtimeapi.AllocationReserved:
@@ -98,9 +100,10 @@ func fits(cur *runtimeapi.HostAllocation) error {
 	return nil
 }
 
-// reserve: the Reserve and Re-reserve rows. The record is placeable and was
-// not Overcommitted, the reservation fits with every other entry, it is
-// the only entry of its Machine, its interfaces' plugins are the host's;
+// reserve: the Reserve and Re-reserve rows. The record is placeable and,
+// as it would be stored, Overcommitted in no dimension (a reservation adds
+// only, so that covers the stored record too); the entry is the only one
+// of its Machine, and its interfaces' plugins are the host's;
 // the Host is the record's incarnation and not Lost; and the instance, read
 // now, has the entry's UID and epoch, is unbound, at the entry's
 // instanceResourceVersion, with exactly the entry's demand. A changed
@@ -196,7 +199,7 @@ func (p *Plugin) nicDelta(ctx context.Context, old, cur *runtimeapi.HostAllocati
 	}
 	for _, f := range was.Interfaces {
 		if b := after[f.Name]; !b || slices.ContainsFunc(added, func(a runtimeapi.AllocationInterface) bool { return a.Name == f.Name }) {
-			if err := p.shrinkable(ctx, inst, f, !b); err != nil {
+			if err := p.shrinkable(ctx, e.Instance.Namespace, inst, f, !b); err != nil {
 				return false, err
 			}
 		}
@@ -207,11 +210,20 @@ func (p *Plugin) nicDelta(ctx context.Context, old, cur *runtimeapi.HostAllocati
 	if err := placeable(old, cur); err != nil {
 		return false, err
 	}
-	if dims := old.Spec.Overcommitted(); len(dims) > 0 {
-		return false, fmt.Errorf("the record is Overcommitted (over in %s): it takes no new NIC", strings.Join(dims, ", "))
-	}
+	// The record as it would be stored must not be Overcommitted in any
+	// dimension (§4.15, N2): a grow adds only, so that also covers the
+	// stored record.
 	if err := fits(cur); err != nil {
 		return false, fmt.Errorf("no NIC slot: %w", err)
+	}
+	// A retired record takes no new NIC (review minor 2): the instance
+	// may still name the dead incarnation.
+	h, err := p.host(ctx, cur.Name)
+	if err != nil {
+		return false, err
+	}
+	if h == nil || h.UID != cur.Spec.HostUID {
+		return false, fmt.Errorf("the record's incarnation %s of host %s is gone: it takes no new NIC", cur.Spec.HostUID, cur.Name)
 	}
 	if inst == nil || !boundTo(inst, cur) {
 		return false, fmt.Errorf("a NIC slot is added only for an instance bound to host %s (%s)", cur.Name, cur.Spec.HostUID)
@@ -239,17 +251,16 @@ func (p *Plugin) nicDelta(ctx context.Context, old, cur *runtimeapi.HostAllocati
 // lists the interface, or its grant copy is gone or not the instance's;
 // and the grant, if it is there, carries neither the host label nor the
 // computelet's finalizer. A re-added interface needs a NIC grow on this
-// record before its label and its Attach, so the release is stable.
-func (p *Plugin) shrinkable(ctx context.Context, inst *runtimeapi.MachineInstance, f runtimeapi.AllocationInterface, removed bool) error {
-	var g *runtimeapi.NetworkAttachment
-	if inst != nil {
-		var err error
-		if g, err = p.networkAttachment(ctx, inst.Namespace, f.Attachment); err != nil {
-			return err
-		}
+// record before its label and its Attach, so the release is stable. The
+// grant is read in the entry's namespace, also once the instance is gone
+// (review minor 3): a grant the computelet still holds keeps its slot.
+func (p *Plugin) shrinkable(ctx context.Context, namespace string, inst *runtimeapi.MachineInstance, f runtimeapi.AllocationInterface, removed bool) error {
+	g, err := p.networkAttachment(ctx, namespace, f.Attachment)
+	if err != nil {
+		return err
 	}
 	listed := inst != nil && slices.ContainsFunc(inst.Spec.Interfaces, func(i runtimeapi.InstanceInterface) bool { return i.Name == f.Name })
-	owned := g != nil && controlledBy(g, inst)
+	owned := g != nil && inst != nil && controlledBy(g, inst)
 	switch {
 	case removed && listed && owned:
 		return fmt.Errorf("interface %s's slot is released only once the instance no longer lists it, or its grant copy is gone", f.Name)
