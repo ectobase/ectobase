@@ -106,6 +106,9 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 		}
 	}
 
+	if n := len(inst.Spec.Interfaces); n > MaxInstanceInterfaces {
+		errs = append(errs, field.TooMany(spec.Child("interfaces"), n, MaxInstanceInterfaces))
+	}
 	switch inst.Spec.Power {
 	case "", PowerOn, PowerOff:
 	default:

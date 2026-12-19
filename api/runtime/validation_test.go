@@ -199,6 +199,16 @@ func TestValidateMachineInstance(t *testing.T) {
 		wantErr string
 	}{
 		{name: "valid", mutate: func(*MachineInstance) {}},
+		// B7.4b review, I6: an instance's NICs are bounded, so is its allocation entry.
+		{
+			name: "17 interfaces",
+			mutate: func(i *MachineInstance) {
+				for n := range MaxInstanceInterfaces + 1 {
+					i.Spec.Interfaces = append(i.Spec.Interfaces, InstanceInterface{Name: fmt.Sprintf("eth%d", n), AttachmentName: fmt.Sprintf("web.e1.eth%d", n)})
+				}
+			},
+			wantErr: "spec.interfaces: Too many",
+		},
 		{name: "power off", mutate: func(i *MachineInstance) { i.Spec.Power = PowerOff }},
 		{name: "no power", mutate: func(i *MachineInstance) { i.Spec.Power = "" }},
 		{

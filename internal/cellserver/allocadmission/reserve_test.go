@@ -5,6 +5,7 @@ package allocadmission
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -382,4 +383,28 @@ func TestRemove(t *testing.T) {
 		old := plus(newRecord(), tc.entry)
 		check(t, tc.name, c, update(scheduler, "", newRecord(), old), tc.want)
 	}
+}
+
+// TestByteBudget (B7.4b review, I6): a record whose stored size, its
+// managedFields included, reaches the byte budget takes no new
+// reservation or NIC slot, well below etcd's request limit; it can still
+// release, be quarantined and change its capacity.
+func TestByteBudget(t *testing.T) {
+	big := func(r *runtimeapi.HostAllocation) *runtimeapi.HostAllocation {
+		r = r.DeepCopy()
+		r.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "repair", Operation: metav1.ManagedFieldsOperationApply,
+			FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:x":"` + strings.Repeat("y", runtimeapi.MaxAllocationBytes) + `"}}`)}}}
+		return r
+	}
+	inst := boundInstance("1", "", "")
+	stored := big(clearedRecord())
+	check(t, "a reservation on a record at its byte budget", reserveCell(), update(scheduler, "", plus(stored, entryOf(inst, runtimeapi.AllocationReserved, "evpn")), stored), "size")
+	check(t, "a reservation just under it", reserveCell(), update(scheduler, "", plus(clearedRecord(), entryOf(inst, runtimeapi.AllocationReserved, "evpn")), clearedRecord()), "")
+
+	held := plus(big(clearedRecord()), entryOf(boundInstance("1", "", ""), runtimeapi.AllocationReserved, "evpn"))
+	moved := reserveCell(func(c *cell) { c.instances[0].ResourceVersion = "501" })
+	check(t, "a release on a record at its byte budget", moved, update(scheduler, "", big(clearedRecord()), held), "")
+	q := held.DeepCopy()
+	q.Spec.Quarantine = &runtimeapi.AllocationQuarantine{Reason: runtimeapi.QuarantineMissingReservation, InventoryNonce: "n9"}
+	check(t, "a quarantine on a record at its byte budget", moved, update(scheduler, "", q, held), "")
 }

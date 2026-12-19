@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apiserver/pkg/admission"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
 // finalizerComputelet is the computelet's hold on a copy.
@@ -88,11 +90,16 @@ func placeable(old, cur *runtimeapi.HostAllocation) error {
 
 // fits: the record as it would be stored holds no more than its capacity
 // in any dimension (cpu, memory, each finite plugin's slots with its
-// foreign usage, no slot on a plugin the host lacks), and no more than
-// MaxAllocationEntries entries.
+// foreign usage, no slot on a plugin the host lacks), no more than
+// MaxAllocationEntries entries, and no more than MaxAllocationBytes as
+// written, managedFields included. Only new consumption (Reserve, NIC grow)
+// is held to it: a record near its budget still shrinks.
 func fits(cur *runtimeapi.HostAllocation) error {
 	if n := len(cur.Spec.Entries); n > runtimeapi.MaxAllocationEntries {
 		return fmt.Errorf("the record holds at most %d entries", runtimeapi.MaxAllocationEntries)
+	}
+	if n := servedBytes(cur); n > runtimeapi.MaxAllocationBytes {
+		return fmt.Errorf("the record would be %d bytes with its managedFields, over its size budget of %d (review I6)", n, runtimeapi.MaxAllocationBytes)
 	}
 	if dims := cur.Spec.Overcommitted(); len(dims) > 0 {
 		return fmt.Errorf("it does not fit the record's capacity: the record would be Overcommitted in %s", strings.Join(dims, ", "))
@@ -319,4 +326,14 @@ func (p *Plugin) release(ctx context.Context, cur *runtimeapi.HostAllocation, e 
 func boundTo(inst *runtimeapi.MachineInstance, rec *runtimeapi.HostAllocation) bool {
 	ref := inst.Spec.HostRef
 	return ref != nil && ref.Name == rec.Name && ref.UID == rec.Spec.HostUID
+}
+
+// servedBytes is rec's size as it is stored and served (v1alpha1), its
+// managedFields included: what runtimev1alpha1.AllocationFull measures.
+func servedBytes(rec *runtimeapi.HostAllocation) int {
+	out := &runtimev1alpha1.HostAllocation{}
+	if err := runtimev1alpha1.Convert_runtime_HostAllocation_To_v1alpha1_HostAllocation(rec, out, nil); err != nil {
+		return math.MaxInt
+	}
+	return runtimeapi.AllocationBytes(out)
 }
