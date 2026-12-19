@@ -360,3 +360,26 @@ func TestInstanceReplicaNeverCarriesTheHostRef(t *testing.T) {
 		t.Errorf("the replica lost the migration hint: %+v", replica.Spec.TargetHostRef)
 	}
 }
+
+// TestInstanceReplicaCarriesItsMachineUID: every instance copy carries the
+// machine-uid label, equal to its spec.machineRef.uid, whatever central's
+// labels say: the cell's sibling exclusion keys a host's allocation on it
+// (cell allocation and fencing design §10 A6).
+func TestInstanceReplicaCarriesItsMachineUID(t *testing.T) {
+	for name, labels := range map[string]map[string]string{
+		"none":    nil,
+		"another": {runtimev1alpha1.LabelMachineUID: "someone-else"},
+		"its own": {runtimev1alpha1.LabelMachineUID: "m-uid"},
+	} {
+		inst := instance("pool-a")
+		inst.Spec.MachineRef.UID = "m-uid"
+		inst.Labels = labels
+		replica, err := InstanceReplica(inst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := replica.Labels[runtimev1alpha1.LabelMachineUID]; got != "m-uid" {
+			t.Errorf("%s: the copy's machine-uid label is %q", name, got)
+		}
+	}
+}
