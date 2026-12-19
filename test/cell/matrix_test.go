@@ -155,6 +155,8 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 		},
 		Entry("the broker", policy.GroupCellBroker,
 			[]request{
+				{verb: "list", resource: "hostallocations"},
+				{verb: "get", resource: "hostallocations", name: "x"},
 				{verb: "get", resource: "machineinstances", ns: ns, name: "x"},
 				{verb: "list", resource: "machineinstances"},
 				{verb: "watch", resource: "networkattachments"},
@@ -182,6 +184,8 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "patch", resource: "cellidentities", sub: "status", name: runtimev1alpha1.CellIdentityName},
 			},
 			[]request{
+				{verb: "patch", resource: "hostallocations", name: "x"},
+				{verb: "delete", resource: "hostallocations", name: "x"},
 				{verb: "deletecollection", resource: "machineinstances", ns: ns},
 				{verb: "patch", resource: "hosts", sub: "status", name: "x"},
 				{verb: "patch", resource: "hosts", name: "x"},
@@ -198,6 +202,12 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 			}),
 		Entry("the cell scheduler", policy.GroupCellScheduler,
 			[]request{
+				{verb: "get", resource: "hostallocations", name: "x"},
+				{verb: "list", resource: "hostallocations"},
+				{verb: "watch", resource: "hostallocations"},
+				{verb: "create", resource: "hostallocations", body: obj(runtimeGroup.String(), "HostAllocation", "", "x", map[string]any{"spec": map[string]any{"hostUID": "u"}})},
+				{verb: "patch", resource: "hostallocations", name: "x"},
+				{verb: "delete", resource: "hostallocations", name: "x"},
 				{verb: "list", resource: "machineinstances"},
 				{verb: "patch", resource: "machineinstances", ns: ns, name: "x"},
 				{verb: "patch", resource: "machineinstances", sub: "status", ns: ns, name: "x"},
@@ -225,10 +235,13 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "create", resource: "leases", ns: el, body: leaseBody(policy.LeaseBroker)},
 				{verb: "patch", resource: "leases", ns: el, name: policy.LeaseControllerManagerProgress},
 				{verb: "patch", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
+				{verb: "deletecollection", resource: "hostallocations"},
 				{verb: "get", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
 			}),
 		Entry("the cell controller manager", policy.GroupCellControllerManager,
 			[]request{
+				{verb: "list", resource: "hostallocations"},
+				{verb: "watch", resource: "hostallocations"},
 				{verb: "list", resource: "hosts"},
 				{verb: "patch", resource: "hosts", sub: "status", name: "x"},
 				{verb: "update", resource: "hosts", sub: "status", name: "x"},
@@ -247,6 +260,8 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 			[]request{
 				{verb: "patch", resource: "hosts", name: "x"},
 				{verb: "delete", resource: "hosts", name: "x"},
+				{verb: "patch", resource: "hostallocations", name: "x"},
+				{verb: "create", resource: "hostallocations", body: obj(runtimeGroup.String(), "HostAllocation", "", "x", map[string]any{"spec": map[string]any{"hostUID": "u"}})},
 				{verb: "create", resource: "machineinstances", ns: ns, body: instanceBody(ns, "web.e1")},
 				{verb: "delete", resource: "machineinstances", ns: ns, name: "x"},
 				{verb: "patch", resource: "networkattachments", sub: "status", ns: ns, name: "x"},
