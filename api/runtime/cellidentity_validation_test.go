@@ -72,3 +72,22 @@ func TestCellIdentityValidation(t *testing.T) {
 		t.Errorf("confirming: %v", errs)
 	}
 }
+
+// A confirmed registration stays confirmed: Registered never goes back to
+// Pending (which would let the broker register anew).
+func TestCellIdentityStaysRegistered(t *testing.T) {
+	ctx := context.Background()
+	now := metav1.Now()
+	registered := validCellIdentity()
+	registered.Status = CellIdentityStatus{Registration: CellRegistrationRegistered, ConfirmedAt: &now}
+	if errs := validCellIdentity().ValidateUpdate(ctx, registered); len(errs) == 0 {
+		t.Error("Registered → Pending is admitted")
+	}
+	if errs := registered.ValidateUpdate(ctx, validCellIdentity()); len(errs) > 0 {
+		t.Errorf("Pending → Registered: %v", errs)
+	}
+	later := registered.DeepCopy()
+	if errs := later.ValidateUpdate(ctx, registered); len(errs) > 0 {
+		t.Errorf("Registered unchanged: %v", errs)
+	}
+}
