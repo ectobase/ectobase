@@ -130,6 +130,10 @@ func TestWatchWithholdsAndTerminates(t *testing.T) {
 		"owner lookup fails":                        {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) }, at20(Show, errors.New("etcd unavailable")), false, http.StatusInternalServerError},
 		"owner lookup fails after a revocation":     {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) }, at20(Show, errors.New("etcd unavailable")), true, 0},
 		"added, owner lookup fails (no revocation)": {func(in *watch.FakeWatcher) { in.Add(at("20", grant("a", owner))) }, at20(Show, errors.New("etcd unavailable")), false, http.StatusInternalServerError},
+		"modified, forbidden":                       {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) }, at20(Forbid, nil), false, http.StatusForbidden},
+		"added, forbidden":                          {func(in *watch.FakeWatcher) { in.Add(at("20", grant("a", owner))) }, at20(Forbid, nil), false, http.StatusForbidden},
+		"deleted, forbidden":                        {func(in *watch.FakeWatcher) { in.Delete(at("20", grant("a", owner))) }, at20(Forbid, nil), false, http.StatusForbidden},
+		"forbidden after a revocation":              {func(in *watch.FakeWatcher) { in.Modify(at("20", grant("a", owner))) }, at20(Forbid, nil), true, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reg := synced(100)

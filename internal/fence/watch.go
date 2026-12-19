@@ -55,6 +55,11 @@ const (
 	// Phase 4), so the client's resume is refused; without one (an object
 	// that breaks the invariant) the watch ends with an in-stream 410.
 	Withhold
+	// Forbid: the object breaks the subject's assignment (central's pool
+	// label and poolRef disagree): the watch ends, with an in-stream 403
+	// unless its subject was revoked since its start. It is never filtered:
+	// a disagreement fails closed and is reported.
+	Forbid
 )
 
 // Judge decides on an event's object for the watch's subject; an error fails
@@ -151,6 +156,14 @@ func (w *fencedWatch) releaseRelist() {
 // client relists (410), and the list leaves the object out.
 func expired() *metav1.Status {
 	return &apierrors.NewResourceExpired("this watch cannot continue: list afresh").ErrStatus
+}
+
+// forbidden is the in-stream end of a watch that was about to deliver an
+// object the subject may not see while it had no revocation since the
+// watch's start (Forbid): the client's relist is refused too.
+func forbidden() *metav1.Status {
+	return &metav1.Status{Status: metav1.StatusFailure, Code: http.StatusForbidden,
+		Reason: metav1.StatusReasonForbidden, Message: "this watch reaches an object outside its subject's scope"}
 }
 
 // internalError is the in-stream end of a watch whose decision on an event
@@ -277,6 +290,9 @@ func (w *fencedWatch) run(ctx context.Context) {
 			if !w.send(ev) {
 				return
 			}
+		case err == nil && v == Forbid:
+			failClosed(closeWithheld, forbidden())
+			return
 		case err == nil && (v == Skip || ev.Type == watch.Added):
 			// Nothing the client's cache must lose.
 		case err != nil:
