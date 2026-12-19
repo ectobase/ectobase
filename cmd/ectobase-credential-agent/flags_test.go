@@ -20,11 +20,12 @@ func TestParseFlags(t *testing.T) {
 	if c.bootstrapKubeconfig != "/etc/bootstrap/kubeconfig" || c.serviceAccount != "cell-a" || c.tokenFile != "/var/run/ectobase/central/token" {
 		t.Errorf("%+v", c)
 	}
-	if c.namespace != "ectobase-cells" || c.lifetime != 10*time.Minute || c.metricsAddr != ":8082" {
-		t.Errorf("defaults: namespace %q, lifetime %v, metrics %q", c.namespace, c.lifetime, c.metricsAddr)
+	// The audience is the central kube-apiserver's default, explicitly.
+	if c.namespace != "ectobase-cells" || c.lifetime != 10*time.Minute || c.metricsAddr != ":8082" || c.audience != "" || audiences(c.audience) != nil {
+		t.Errorf("defaults: namespace %q, lifetime %v, metrics %q, audience %q", c.namespace, c.lifetime, c.metricsAddr, c.audience)
 	}
-	c, err = parseFlags(append(required, "--namespace=cells", "--lifetime=1h", "--metrics-bind-address=0"))
-	if err != nil || c.namespace != "cells" || c.lifetime != time.Hour || c.metricsAddr != "0" {
+	c, err = parseFlags(append(required, "--namespace=cells", "--lifetime=1h", "--metrics-bind-address=0", "--audience=central"))
+	if err != nil || c.namespace != "cells" || c.lifetime != time.Hour || c.metricsAddr != "0" || len(audiences(c.audience)) != 1 {
 		t.Errorf("set: %+v, %v", c, err)
 	}
 }

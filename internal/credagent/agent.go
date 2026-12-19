@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"time"
@@ -108,8 +109,11 @@ type Agent struct {
 	Namespace      string
 	ServiceAccount string
 	// Lifetime is the requested token lifetime; a token is requested again
-	// after half of it.
+	// after half of its actual lifetime (central may cap it).
 	Lifetime time.Duration
+	// Audiences are the requested token audiences; empty: the central
+	// kube-apiserver's default, which it accepts itself.
+	Audiences []string
 	// Path is the token file; its status is written next to it
 	// (StatusPath).
 	Path string
@@ -122,26 +126,32 @@ type Agent struct {
 	Now func() time.Time
 	// After waits; nil means time.After.
 	After func(time.Duration) <-chan time.Time
+	// Jitter spreads a wait; nil means ±10% at random, so the cells' agents
+	// do not renew, or retry, in step.
+	Jitter func(time.Duration) time.Duration
 
 	status *Status
 }
 
-// Run writes a token at once, then before half its lifetime has passed,
-// until ctx ends. Failures are retried with backoff from 1 s to 1 min;
-// they never stop the agent.
+// Run writes a token at once, then again once half of its actual lifetime
+// has passed (the shorter of the requested lifetime and the time left until
+// the expiry central gave it), until ctx ends. Failures are retried with
+// backoff from 1 s to 1 min; they never stop the agent. Every wait is
+// jittered.
 func (a *Agent) Run(ctx context.Context) error {
 	log := ctrl.LoggerFrom(ctx)
 	backoff := minBackoff
 	for ctx.Err() == nil {
-		wait := a.Lifetime / 2
+		var wait time.Duration
 		if err := a.RefreshOnce(ctx); err != nil {
 			if ctx.Err() != nil {
 				break
 			}
-			log.Error(err, "requesting the cell's token", "retryIn", backoff)
-			wait, backoff = backoff, min(2*backoff, maxBackoff)
+			wait, backoff = a.jitter(backoff), min(2*backoff, maxBackoff)
+			log.Error(err, "requesting the cell's token", "retryIn", wait)
 		} else {
 			backoff = minBackoff
+			wait = a.jitter(max(min(a.Lifetime, a.status.ExpiresAt.Sub(a.now()))/2, minBackoff))
 		}
 		select {
 		case <-ctx.Done():
@@ -152,7 +162,8 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 // RefreshOnce requests a token and writes it, then records the attempt in
-// the status file and the metrics; it returns the attempt's error.
+// the status file and the metrics; it returns the attempt's error. A status
+// file that cannot be written is logged: it fails no renewal.
 func (a *Agent) RefreshOnce(ctx context.Context) error {
 	if a.status == nil {
 		// A restarted agent continues the status it left: the token in
@@ -191,7 +202,10 @@ func (a *Agent) RefreshOnce(ctx context.Context) error {
 	if merr == nil {
 		merr = WriteAtomic(StatusPath(a.Path), b)
 	}
-	return errors.Join(err, merr)
+	if merr != nil {
+		ctrl.LoggerFrom(ctx).Error(merr, "writing the token's status for the broker", "path", StatusPath(a.Path))
+	}
+	return err
 }
 
 // request is Request, or a TokenRequest for the principal through
@@ -209,7 +223,7 @@ func (a *Agent) request(ctx context.Context) (string, time.Time, error) {
 		return "", time.Time{}, err
 	}
 	tok, err := cs.CoreV1().ServiceAccounts(a.Namespace).CreateToken(ctx, a.ServiceAccount, &authenticationv1.TokenRequest{
-		Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: ptr.To(int64(a.Lifetime / time.Second))},
+		Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: ptr.To(int64(a.Lifetime / time.Second)), Audiences: a.Audiences},
 	}, metav1.CreateOptions{})
 	if err != nil {
 		return "", time.Time{}, err
@@ -231,9 +245,18 @@ func (a *Agent) after(d time.Duration) <-chan time.Time {
 	return time.After(d)
 }
 
+// jitter is Jitter(d), or d ±10% at random.
+func (a *Agent) jitter(d time.Duration) time.Duration {
+	if a.Jitter != nil {
+		return a.Jitter(d)
+	}
+	return d + time.Duration((rand.Float64()*0.2-0.1)*float64(d)) //nolint:gosec // spreading, not secrecy
+}
+
 // WriteAtomic replaces path with data, readable by the owner only: a
 // temporary file in the same directory, written, synced and renamed over
-// path, so a reader sees the old content or the new, never a part.
+// path, so a reader sees the old content or the new, never a part; the
+// directory is synced after the rename, so the new content survives a crash.
 func WriteAtomic(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
 	if err != nil {
@@ -255,5 +278,13 @@ func WriteAtomic(path string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	if err := os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.Sync()
 }

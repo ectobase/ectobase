@@ -48,6 +48,7 @@ func main() {
 		Namespace:      c.namespace,
 		ServiceAccount: c.serviceAccount,
 		Lifetime:       c.lifetime,
+		Audiences:      audiences(c.audience),
 		Path:           c.tokenFile,
 		Metrics:        credagent.NewMetrics(reg),
 	}
@@ -66,9 +67,17 @@ func main() {
 			_ = srv.Shutdown(sctx)
 		}()
 	}
-	log.Info("keeping the cell principal's token fresh", "serviceAccount", c.namespace+"/"+c.serviceAccount, "tokenFile", c.tokenFile, "lifetime", c.lifetime)
+	log.Info("keeping the cell principal's token fresh", "serviceAccount", c.namespace+"/"+c.serviceAccount, "tokenFile", c.tokenFile, "lifetime", c.lifetime, "audience", c.audience)
 	if err := a.Run(ctx); err != nil {
 		log.Error(err, "running")
 		os.Exit(1)
 	}
+}
+
+// audiences is --audience as TokenRequest audiences: none for the default.
+func audiences(a string) []string {
+	if a == "" {
+		return nil
+	}
+	return []string{a}
 }

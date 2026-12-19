@@ -132,6 +132,7 @@ func TestRenewsAtHalfLifeAndRecoversAfterExpiry(t *testing.T) {
 		ServiceAccount: "cell-a",
 		Lifetime:       10 * time.Minute,
 		Path:           path,
+		Jitter:         func(d time.Duration) time.Duration { return d },
 		After: func(d time.Duration) <-chan time.Time {
 			if srv.requests() >= failures+3 {
 				cancel()
@@ -147,8 +148,14 @@ func TestRenewsAtHalfLifeAndRecoversAfterExpiry(t *testing.T) {
 		want = append(want, time.Minute)
 	}
 	want = append(want, 5*time.Minute, 5*time.Minute)
-	if fmt.Sprint(clock.waits) != fmt.Sprint(want) {
-		t.Fatalf("waits %v, want %v", clock.waits, want)
+	// A renewal waits half of the time left until the expiry central gave,
+	// which is a little less than the lifetime by the time it is computed.
+	got := make([]time.Duration, len(clock.waits))
+	for i, w := range clock.waits {
+		got[i] = w.Round(time.Second)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("waits %v, want %v", got, want)
 	}
 	var past time.Duration
 	for _, w := range clock.waits[1 : 1+failures] {
@@ -304,4 +311,102 @@ func gauge(t *testing.T, reg *prometheus.Registry, name string) float64 {
 
 func counter(t *testing.T, reg *prometheus.Registry, name, label, value string) float64 {
 	return metric(t, reg, name, label, value).GetCounter().GetValue()
+}
+
+// Central may cap a token's lifetime below the one requested: the agent
+// renews after half of the token's actual lifetime, not of the requested
+// one, and every wait is jittered by about ±10%.
+func TestRenewsAtHalfOfACappedExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	run := func(jitter func(time.Duration) time.Duration, fail bool) []time.Duration {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var waits []time.Duration
+		a := &credagent.Agent{
+			Path: filepath.Join(t.TempDir(), "token"), Lifetime: time.Hour, Now: func() time.Time { return now }, Jitter: jitter,
+			Request: func(context.Context) (string, time.Time, error) {
+				if fail {
+					return "", time.Time{}, errors.New("refused")
+				}
+				return "tok", now.Add(10 * time.Minute), nil // capped from an hour to ten minutes
+			},
+			After: func(d time.Duration) <-chan time.Time {
+				if waits = append(waits, d); len(waits) == 20 {
+					cancel()
+				}
+				c := make(chan time.Time, 1)
+				c <- time.Time{}
+				return c
+			},
+		}
+		if err := a.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return waits
+	}
+	if w := run(func(d time.Duration) time.Duration { return d }, false); w[0] != 5*time.Minute {
+		t.Fatalf("first wait %v, want half of the capped 10m", w[0])
+	}
+	for name, fail := range map[string]bool{"renewal": false, "backoff": true} {
+		base := run(func(d time.Duration) time.Duration { return d }, fail)
+		jittered := run(nil, fail)
+		differ := false
+		for i := range base {
+			if lo, hi := 0.89*float64(base[i]), 1.11*float64(base[i]); float64(jittered[i]) < lo || float64(jittered[i]) > hi {
+				t.Fatalf("%s wait %d: %v is not %v ±10%%", name, i, jittered[i], base[i])
+			}
+			differ = differ || jittered[i] != base[i]
+		}
+		if !differ {
+			t.Fatalf("%s waits are not jittered: %v", name, jittered)
+		}
+	}
+}
+
+// The status file is the broker's view of the token: failing to write it
+// fails no renewal (the token was written; the next attempt writes the
+// status again).
+func TestAStatusWriteFailureIsNoFailedRenewal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "token")
+	if err := os.Mkdir(credagent.StatusPath(path), 0o700); err != nil { // a status file that cannot be replaced
+		t.Fatal(err)
+	}
+	reg := prometheus.NewRegistry()
+	a := &credagent.Agent{Path: path, Lifetime: 10 * time.Minute, Metrics: credagent.NewMetrics(reg),
+		Request: func(context.Context) (string, time.Time, error) { return "tok", time.Now().Add(10 * time.Minute), nil }}
+	if err := a.RefreshOnce(context.Background()); err != nil {
+		t.Fatalf("a renewal whose status could not be written: %v", err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "tok" {
+		t.Fatalf("token %q", b)
+	}
+	if got := counter(t, reg, "ectobase_credential_agent_renewals_total", "result", "failure"); got != 0 {
+		t.Fatalf("failures %v", got)
+	}
+}
+
+// The audience is the central kube-apiserver's default unless one is set.
+func TestRequestsTheConfiguredAudience(t *testing.T) {
+	var got [][]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tr := &authenticationv1.TokenRequest{}
+		_ = json.NewDecoder(r.Body).Decode(tr)
+		got = append(got, tr.Spec.Audiences)
+		tr.Status = authenticationv1.TokenRequestStatus{Token: "tok", ExpirationTimestamp: metav1.NewTime(time.Now().Add(10 * time.Minute))}
+		tr.Kind, tr.APIVersion = "TokenRequest", "authentication.k8s.io/v1"
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(tr)
+	}))
+	t.Cleanup(srv.Close)
+	for _, aud := range [][]string{nil, {"central"}} {
+		a := &credagent.Agent{Bootstrap: func() (*rest.Config, error) { return jsonConfig(srv.URL, "boot"), nil },
+			Namespace: "ectobase-cells", ServiceAccount: "cell-a", Lifetime: 10 * time.Minute, Audiences: aud, Path: filepath.Join(t.TempDir(), "token")}
+		if err := a.RefreshOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(got) != 2 || len(got[0]) != 0 || fmt.Sprint(got[1]) != "[central]" {
+		t.Fatalf("audiences requested: %v", got)
+	}
 }
