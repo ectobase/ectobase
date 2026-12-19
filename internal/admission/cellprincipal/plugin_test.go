@@ -1,0 +1,343 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cellprincipal_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
+
+	"github.com/ectobase/ectobase/api/compute"
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/admission/cellprincipal"
+	"github.com/ectobase/ectobase/internal/centralcell"
+)
+
+var (
+	cellA = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1"}
+	admin = &user.DefaultInfo{Name: "kubernetes-admin", Groups: []string{"system:masters"}}
+)
+
+func plugin(classify func(context.Context, string, types.UID) (centralcell.Scope, error)) *cellprincipal.Plugin {
+	p := cellprincipal.New()
+	cellprincipal.Initializer{Classify: classify}.Initialize(p)
+	if err := p.ValidateInitialization(); err != nil {
+		panic(err)
+	}
+	return p
+}
+
+func valid(context.Context, string, types.UID) (centralcell.Scope, error) {
+	return centralcell.Scope{Cell: "cell-a", Pool: "pool-a", Registered: true}, nil
+}
+
+func attrs(u user.Info, sub string, cur, old runtime.Object) admission.Attributes {
+	m := cur.(metav1.Object)
+	gvk := cur.GetObjectKind().GroupVersionKind()
+	return admission.NewAttributesRecord(cur, old, gvk, m.GetNamespace(), m.GetName(), gvkResource(cur), sub, admission.Update, &metav1.UpdateOptions{}, false, u)
+}
+
+func validate(p *cellprincipal.Plugin, a admission.Attributes) error {
+	return p.Validate(context.Background(), a, nil)
+}
+
+func cell() *compute.ComputeCell {
+	c := &compute.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1", ResourceVersion: "5"},
+		Spec: compute.ComputeCellSpec{Pool: "pool-a", Lifecycle: compute.CellActive}}
+	c.Status.Registration = &compute.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1", RegisteredAt: metav1.Unix(100, 0)}
+	c.Status.Health = &compute.CellHealth{Sequence: 4, Hosts: compute.CellHostCounts{Total: 3}}
+	c.Status.Conditions = []metav1.Condition{
+		{Type: computev1alpha1.ConditionRegistered, Status: metav1.ConditionTrue},
+		{Type: computev1alpha1.ConditionSchedulingReady, Status: metav1.ConditionFalse},
+	}
+	return c
+}
+
+func TestComputeCellStatus(t *testing.T) {
+	p := plugin(valid)
+	empty := func() *compute.ComputeCell { c := cell(); c.Status = compute.ComputeCellStatus{}; return c }
+	for _, tc := range []struct {
+		name  string
+		old   func() *compute.ComputeCell
+		mut   func(*compute.ComputeCell)
+		admit bool
+	}{
+		{"register naming the caller", empty, func(c *compute.ComputeCell) {
+			c.Status.Registration = &compute.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1", RegisteredAt: metav1.Now()}
+		}, true},
+		{"register naming another principal", empty, func(c *compute.ComputeCell) {
+			c.Status.Registration = &compute.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p2", RegisteredAt: metav1.Now()}
+		}, false},
+		{"register without an identity", empty, func(c *compute.ComputeCell) {
+			c.Status.Registration = &compute.CellRegistration{PrincipalUID: "p1", RegisteredAt: metav1.Now()}
+		}, false},
+		{"register with a health report before registration", empty, func(c *compute.ComputeCell) {
+			c.Status.Registration = &compute.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1", RegisteredAt: metav1.Now()}
+			c.Status.Health = &compute.CellHealth{Sequence: 1}
+		}, false},
+		{"a condition before registration", empty, func(c *compute.ComputeCell) {
+			c.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionSchedulingReady, Status: metav1.ConditionTrue}}
+		}, false},
+		{"replace a registration (another identity)", cell, func(c *compute.ComputeCell) { c.Status.Registration.CellIdentityUID = "i0" }, false},
+		{"reset the registration", cell, func(c *compute.ComputeCell) { c.Status.Registration = nil }, false},
+		{"change registeredAt", cell, func(c *compute.ComputeCell) { c.Status.Registration.RegisteredAt = metav1.Unix(200, 0) }, false},
+		{"health 4 → 5 with new counts", cell, func(c *compute.ComputeCell) {
+			c.Status.Health = &compute.CellHealth{Sequence: 5, Hosts: compute.CellHostCounts{Total: 4, Ready: 4}}
+		}, true},
+		{"health 4 → 6", cell, func(c *compute.ComputeCell) { c.Status.Health.Sequence = 6 }, false},
+		{"health 4 → 3", cell, func(c *compute.ComputeCell) { c.Status.Health.Sequence = 3 }, false},
+		{"health 4 → 4 with changed counts", cell, func(c *compute.ComputeCell) { c.Status.Health.Hosts.Ready = 2 }, false},
+		{"health dropped", cell, func(c *compute.ComputeCell) { c.Status.Health = nil }, false},
+		{"first health report", func() *compute.ComputeCell { c := cell(); c.Status.Health = nil; return c }, func(c *compute.ComputeCell) {
+			c.Status.Health = &compute.CellHealth{Sequence: 1}
+		}, true},
+		{"set SchedulingReady", cell, func(c *compute.ComputeCell) { c.Status.Conditions[1].Status = metav1.ConditionTrue }, true},
+		{"add ExecutionHealthy", cell, func(c *compute.ComputeCell) {
+			c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionExecutionHealthy, Status: metav1.ConditionTrue})
+		}, true},
+		{"set Registered", cell, func(c *compute.ComputeCell) { c.Status.Conditions[0].Status = metav1.ConditionFalse }, false},
+		{"add Connected", cell, func(c *compute.ComputeCell) {
+			c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionConnected, Status: metav1.ConditionTrue})
+		}, false},
+		{"add Retired", cell, func(c *compute.ComputeCell) {
+			c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionRetired, Status: metav1.ConditionTrue})
+		}, false},
+		{"a condition type twice", cell, func(c *compute.ComputeCell) {
+			c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionSchedulingReady, Status: metav1.ConditionTrue})
+		}, false},
+		{"a label", cell, func(c *compute.ComputeCell) { c.Labels = map[string]string{"x": "y"} }, false},
+		{"the spec", cell, func(c *compute.ComputeCell) { c.Spec.Revoked = true }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := tc.old()
+			cur := old.DeepCopy()
+			tc.mut(cur)
+			err := validate(p, attrs(cellA, "status", cur, old))
+			if (err == nil) != tc.admit {
+				t.Fatalf("err %v, admit %v", err, tc.admit)
+			}
+			if err := validate(p, attrs(admin, "status", cur, old)); err != nil {
+				t.Fatalf("an operator is refused: %v", err)
+			}
+		})
+	}
+	// The main resource: nothing.
+	old := cell()
+	cur := old.DeepCopy()
+	cur.Status.Health.Sequence = 5
+	if err := validate(p, attrs(cellA, "", cur, old)); err == nil {
+		t.Fatal("a write of the ComputeCell's main resource is admitted")
+	}
+}
+
+func TestMachinePoolStatus(t *testing.T) {
+	p := plugin(valid)
+	pool := func() *compute.MachinePool {
+		return &compute.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "pool-a"},
+			Spec:   compute.MachinePoolSpec{CellRef: &compute.CellReference{Name: "cell-a", UID: "c1"}},
+			Status: compute.MachinePoolStatus{Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionFalse}}}}
+	}
+	for _, tc := range []struct {
+		name  string
+		sub   string
+		mut   func(*compute.MachinePool)
+		admit bool
+	}{
+		{"classes", "status", func(p *compute.MachinePool) { p.Status.Classes = []compute.MachinePoolClassStatus{{Name: "c"}} }, true},
+		{"network profiles", "status", func(p *compute.MachinePool) {
+			p.Status.NetworkProfiles = []compute.MachinePoolNetworkProfile{{Plugins: []compute.MachinePoolNetworkPlugin{{Name: "evpn"}}}}
+		}, true},
+		{"Lost", "status", func(p *compute.MachinePool) { p.Status.Conditions[0].Status = metav1.ConditionTrue }, false},
+		{"main", "", func(p *compute.MachinePool) { p.Labels = map[string]string{"x": "y"} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := pool()
+			cur := old.DeepCopy()
+			tc.mut(cur)
+			if err := validate(p, attrs(cellA, tc.sub, cur, old)); (err == nil) != tc.admit {
+				t.Fatalf("err %v", err)
+			}
+		})
+	}
+}
+
+func instance() *runtimeapi.MachineInstance {
+	return &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web", UID: "i1",
+		Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}, Finalizers: []string{"runtime.ectobase.dev/networkprovider"}},
+		Spec: runtimeapi.MachineInstanceSpec{PoolRef: &runtimeapi.LocalObjectReference{Name: "pool-a"}},
+		Status: runtimeapi.MachineInstanceStatus{Conditions: []metav1.Condition{
+			{Type: runtimev1alpha1.ConditionScheduled, Status: metav1.ConditionTrue},
+			{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse}}}}
+}
+
+func TestMachineInstance(t *testing.T) {
+	p := plugin(valid)
+	cond := func(t string) func(*runtimeapi.MachineInstance) {
+		return func(i *runtimeapi.MachineInstance) {
+			i.Status.Conditions = append(i.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue})
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		sub   string
+		mut   func(*runtimeapi.MachineInstance)
+		admit bool
+	}{
+		{"host", "status", func(i *runtimeapi.MachineInstance) { i.Status.Host = "h1" }, true},
+		{"state", "status", func(i *runtimeapi.MachineInstance) { i.Status.State = "Running" }, true},
+		{"migration", "status", func(i *runtimeapi.MachineInstance) { i.Status.Migration = &runtimeapi.InstanceMigrationStatus{} }, true},
+		{"host facts", "status", func(i *runtimeapi.MachineInstance) {
+			i.Status.HostCapabilities, i.Status.HostMigrationGroup, i.Status.HostDraining, i.Status.HostAddresses = []string{"x"}, "g", true, []string{"10.0.0.1"}
+		}, true},
+		{"Ready", "status", func(i *runtimeapi.MachineInstance) { i.Status.Conditions[1].Status = metav1.ConditionTrue }, true},
+		{"Delivered", "status", cond(runtimev1alpha1.ConditionDelivered), true},
+		{"HostScheduled", "status", cond(runtimev1alpha1.ConditionHostScheduled), true},
+		{"RecoveryRequested", "status", cond(runtimev1alpha1.ConditionRecoveryRequested), true},
+		{"MigrationRequested", "status", cond(runtimev1alpha1.ConditionMigrationRequested), true},
+		{"Promoted", "status", cond(runtimev1alpha1.ConditionPromoted), true},
+		{"Scheduled", "status", func(i *runtimeapi.MachineInstance) { i.Status.Conditions[0].Status = metav1.ConditionFalse }, false},
+		{"Lost", "status", cond(runtimev1alpha1.ConditionLost), false},
+		{"a spec change through status", "status", func(i *runtimeapi.MachineInstance) { i.Spec.Epoch = 3 }, false},
+		{"add the broker finalizer", "", func(i *runtimeapi.MachineInstance) {
+			i.Finalizers = append(i.Finalizers, runtimev1alpha1.FinalizerBroker)
+		}, true},
+		{"another finalizer", "", func(i *runtimeapi.MachineInstance) { i.Finalizers = append(i.Finalizers, "x/y") }, false},
+		{"drop another's finalizer", "", func(i *runtimeapi.MachineInstance) { i.Finalizers = nil }, false},
+		{"the broker finalizer twice", "", func(i *runtimeapi.MachineInstance) {
+			i.Finalizers = append(i.Finalizers, runtimev1alpha1.FinalizerBroker, runtimev1alpha1.FinalizerBroker)
+		}, false},
+		{"a label", "", func(i *runtimeapi.MachineInstance) { i.Labels[runtimev1alpha1.LabelPool] = "pool-b" }, false},
+		{"an annotation", "", func(i *runtimeapi.MachineInstance) { i.Annotations = map[string]string{"x": "y"} }, false},
+		{"the spec", "", func(i *runtimeapi.MachineInstance) { i.Spec.Epoch = 3 }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := instance()
+			cur := old.DeepCopy()
+			tc.mut(cur)
+			if err := validate(p, attrs(cellA, tc.sub, cur, old)); (err == nil) != tc.admit {
+				t.Fatalf("err %v", err)
+			}
+		})
+	}
+	// Removing the broker's own finalizer.
+	old := instance()
+	old.Finalizers = append(old.Finalizers, runtimev1alpha1.FinalizerBroker)
+	if err := validate(p, attrs(cellA, "", instance(), old)); err != nil {
+		t.Fatalf("dropping the broker finalizer: %v", err)
+	}
+}
+
+func TestGrants(t *testing.T) {
+	p := plugin(valid)
+	na := func() *runtimeapi.NetworkAttachment {
+		return &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "na", Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+			Spec: runtimeapi.NetworkAttachmentSpec{PoolRef: &runtimeapi.LocalObjectReference{Name: "pool-a"}, InstanceName: "web", InstanceUID: "i1"}}
+	}
+	va := func() *runtimeapi.VolumeAttachment {
+		return &runtimeapi.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "va", Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+			Spec: runtimeapi.VolumeAttachmentSpec{PoolRef: &runtimeapi.LocalObjectReference{Name: "pool-a"}, InstanceName: "web", InstanceUID: "i1"}}
+	}
+	for _, tc := range []struct {
+		name     string
+		sub      string
+		old, cur runtime.Object
+		admit    bool
+	}{
+		{"network binding", "status", na(), func() runtime.Object {
+			g := na()
+			g.Status.Binding = &runtimeapi.NetworkBinding{}
+			return g
+		}(), true},
+		{"network phase", "status", na(), func() runtime.Object { g := na(); g.Status.Phase = "Ready"; return g }(), false},
+		{"network context", "status", na(), func() runtime.Object { g := na(); g.Status.Context = []byte("x"); return g }(), false},
+		{"network finalizer", "", na(), func() runtime.Object {
+			g := na()
+			g.Finalizers = []string{runtimev1alpha1.FinalizerBroker}
+			return g
+		}(), true},
+		{"network label", "", na(), func() runtime.Object { g := na(); g.Labels["x"] = "y"; return g }(), false},
+		{"volume finalizer", "", va(), func() runtime.Object {
+			g := va()
+			g.Finalizers = []string{runtimev1alpha1.FinalizerBroker}
+			return g
+		}(), true},
+		{"volume spec", "", va(), func() runtime.Object { g := va(); g.Spec.InstanceName = "x"; return g }(), false},
+		{"volume status", "status", va(), func() runtime.Object { g := va(); g.Status.Phase = "Ready"; return g }(), false},
+		{"volume status unchanged", "status", va(), va(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validate(p, attrs(cellA, tc.sub, tc.cur, tc.old)); (err == nil) != tc.admit {
+				t.Fatalf("err %v", err)
+			}
+		})
+	}
+}
+
+func TestManagedFields(t *testing.T) {
+	p := plugin(valid)
+	entry := func(manager, sub, fields string) metav1.ManagedFieldsEntry {
+		return metav1.ManagedFieldsEntry{Manager: manager, Operation: metav1.ManagedFieldsOperationApply, Subresource: sub,
+			APIVersion: "runtime.ectobase.dev/v1alpha1", FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(fields)}
+	}
+	old := instance()
+	old.ManagedFields = []metav1.ManagedFieldsEntry{entry("ectobase-scheduler", "status", `{"f:status":{"f:conditions":{"k:{\"type\":\"Scheduled\"}":{".":{},"f:status":{}}}}}`)}
+	coOwn := old.DeepCopy()
+	coOwn.ManagedFields = append(coOwn.ManagedFields, entry("ectobase-broker", "status", `{"f:status":{"f:conditions":{"k:{\"type\":\"Scheduled\"}":{".":{},"f:status":{}}}}}`))
+	if err := validate(p, attrs(cellA, "status", coOwn, old)); err == nil {
+		t.Fatal("co-owning Scheduled by an apply that leaves its value is admitted")
+	}
+	reflect := old.DeepCopy()
+	reflect.Status.Host = "h1"
+	reflect.ManagedFields = append(reflect.ManagedFields, entry("ectobase-broker", "status", `{"f:status":{"f:host":{},"f:conditions":{"k:{\"type\":\"Ready\"}":{".":{},"f:status":{}}}}}`))
+	if err := validate(p, attrs(cellA, "status", reflect, old)); err != nil {
+		t.Fatalf("owning what it reflects: %v", err)
+	}
+}
+
+func TestClassificationAndOthers(t *testing.T) {
+	denied := plugin(func(context.Context, string, types.UID) (centralcell.Scope, error) {
+		return centralcell.Scope{}, centralcell.ErrRevoked
+	})
+	old := instance()
+	cur := old.DeepCopy()
+	cur.Status.Host = "h1"
+	if err := validate(denied, attrs(cellA, "status", cur, old)); err == nil {
+		t.Fatal("a revoked principal's write is admitted")
+	}
+	if err := validate(denied, attrs(admin, "status", cur, old)); err != nil {
+		t.Fatalf("not a principal: %v", err)
+	}
+	failing := plugin(func(context.Context, string, types.UID) (centralcell.Scope, error) {
+		return centralcell.Scope{}, errors.New("barrier timeout")
+	})
+	if err := validate(failing, attrs(cellA, "status", cur, old)); err == nil {
+		t.Fatal("a failed classification admits")
+	}
+	unregistered := plugin(func(context.Context, string, types.UID) (centralcell.Scope, error) {
+		return centralcell.Scope{Cell: "cell-a", Pool: "pool-a"}, nil
+	})
+	if err := validate(unregistered, attrs(cellA, "status", cur, old)); err == nil {
+		t.Fatal("an unregistered principal writes an instance")
+	}
+	// Creates and deletes: nothing.
+	p := plugin(valid)
+	create := admission.NewAttributesRecord(instance(), nil, runtimeapi.SchemeGroupVersion.WithKind("MachineInstance"), "t", "web",
+		runtimeapi.SchemeGroupVersion.WithResource("machineinstances"), "", admission.Create, &metav1.CreateOptions{}, false, cellA)
+	if err := p.Validate(context.Background(), create, nil); err == nil {
+		t.Fatal("a principal's create is admitted")
+	}
+	del := admission.NewAttributesRecord(nil, instance(), runtimeapi.SchemeGroupVersion.WithKind("MachineInstance"), "t", "web",
+		runtimeapi.SchemeGroupVersion.WithResource("machineinstances"), "", admission.Delete, &metav1.DeleteOptions{}, false, cellA)
+	if err := p.Validate(context.Background(), del, nil); err == nil {
+		t.Fatal("a principal's delete is admitted")
+	}
+}

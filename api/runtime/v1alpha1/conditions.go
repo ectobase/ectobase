@@ -154,3 +154,17 @@ const (
 // found central's record of the cell, or the central endpoint, disagreeing
 // with this identity and stopped synchronizing (cell-controllers spec §3.5).
 const ConditionIdentityConflict = "IdentityConflict"
+
+// BrokerReflectedConditions are the pool copy's conditions the broker
+// reflects to central: its host scheduler's and computelet's (Ready,
+// Promoted), and the hostwatch's requests to recover the instance from a
+// lost host and to migrate it away from a draining one. A cell principal
+// writes these (and Delivered) of a central instance, no other (the
+// CellPrincipalWrites admission plugin).
+var BrokerReflectedConditions = []string{
+	ConditionHostScheduled,
+	ConditionReady,
+	ConditionRecoveryRequested,
+	ConditionMigrationRequested,
+	ConditionPromoted,
+}

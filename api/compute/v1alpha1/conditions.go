@@ -71,3 +71,9 @@ const (
 
 // CellLeaseName is a cell's heartbeat Lease in CellNamespace.
 func CellLeaseName(cell string) string { return "cell-" + cell }
+
+// CellOwnedConditions are the ComputeCell conditions its cell's broker
+// writes (spec §5.4: cell-owned conditions); every other condition has a
+// central writer (the CellReconciler), and a cell principal may not touch
+// it (the CellPrincipalWrites admission plugin).
+var CellOwnedConditions = []string{ConditionSchedulingReady, ConditionExecutionHealthy, ConditionRecoveryControllerReady}

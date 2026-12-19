@@ -1,0 +1,254 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package cellprincipal is central's CellPrincipalWrites admission plugin
+// (cell-controllers spec §3.4, §5.4; plan A D-A12, D-A17): a cell's
+// principal writes only the fields its broker owns. The storage boundary
+// (internal/centralcell) has already decided that the object is the
+// cell's; this plugin decides which of its fields the cell may change.
+// Every rule is an allowlist: a write is admitted iff the stored object,
+// with the allowed fields taken from the new one, equals the new one
+// (fieldallow.SameAfter), and the write changes the ownership of no field
+// outside the allowed paths (fieldallow.Ownership).
+//
+//   - ComputeCell status: before registration only status.registration, set
+//     once, naming the caller's own UID and an identity; once registered,
+//     status.health, each report the next of the sequence, and the
+//     cell-owned conditions. The registration never changes.
+//   - MachinePool status: status.classes and status.networkProfiles.
+//   - MachineInstance status: the reflected fields and conditions;
+//     NetworkAttachment status: status.binding; no VolumeAttachment status.
+//   - Instances and grants: the broker's finalizer, added or removed.
+//   - Nothing else: no create, no delete, no spec, label or annotation.
+package cellprincipal
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/admission"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
+
+	"github.com/ectobase/ectobase/api/compute"
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/centralcell"
+	"github.com/ectobase/ectobase/internal/fieldallow"
+)
+
+// PluginName is the admission plugin's name.
+const PluginName = "CellPrincipalWrites"
+
+// Classify is the fenced classification of a cell's principal
+// (centralcell.Index.Classify): decided after the barrier.
+type Classify func(ctx context.Context, cell string, uid types.UID) (centralcell.Scope, error)
+
+// Plugin is the admission plugin.
+type Plugin struct {
+	*admission.Handler
+	classify Classify
+}
+
+var (
+	_ admission.ValidationInterface     = &Plugin{}
+	_ admission.InitializationValidator = &Plugin{}
+)
+
+// New returns the plugin, without its classification: Initializer gives it.
+func New() *Plugin {
+	return &Plugin{Handler: admission.NewHandler(admission.Create, admission.Update, admission.Delete, admission.Connect)}
+}
+
+// Register registers the plugin (for the builder's WithAdmissionPlugin).
+func Register(plugins *admission.Plugins) {
+	plugins.Register(PluginName, func(io.Reader) (admission.Interface, error) { return New(), nil })
+}
+
+// ValidateInitialization fails while the plugin has no classification.
+func (p *Plugin) ValidateInitialization() error {
+	if p.classify == nil {
+		return errors.New(PluginName + " has no classification")
+	}
+	return nil
+}
+
+// Initializer gives the plugin its classification.
+type Initializer struct{ Classify Classify }
+
+// Initialize sets p's classification if p is the plugin.
+func (i Initializer) Initialize(p admission.Interface) {
+	if c, ok := p.(*Plugin); ok {
+		c.classify = i.Classify
+	}
+}
+
+// Validate decides a cell principal's write; anyone else's passes.
+func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
+	cell, ok := centralcell.CellOf(a.GetUserInfo())
+	if !ok {
+		return nil
+	}
+	uid := centralcell.UIDOf(a.GetUserInfo())
+	scope, err := p.classify(ctx, cell, uid)
+	if err != nil {
+		if _, ok := err.(apierrors.APIStatus); ok {
+			return err
+		}
+		return admission.NewForbidden(a, fmt.Errorf("cell %s: %w", cell, err))
+	}
+	if a.GetOperation() != admission.Update {
+		return admission.NewForbidden(a, fmt.Errorf("cell %s may only update its objects in central", cell))
+	}
+	err = p.update(scope, uid, a.GetSubresource(), a.GetObject(), a.GetOldObject())
+	if err != nil {
+		return admission.NewForbidden(a, fmt.Errorf("cell %s: %w", cell, err))
+	}
+	return nil
+}
+
+func (p *Plugin) update(scope centralcell.Scope, uid types.UID, sub string, cur, old runtime.Object) error {
+	if _, ok := cur.(*compute.ComputeCell); !ok && !scope.Registered {
+		return errors.New("an unregistered cell writes only its ComputeCell's registration")
+	}
+	switch c := cur.(type) {
+	case *compute.ComputeCell:
+		o, ok := old.(*compute.ComputeCell)
+		if !ok || sub != "status" {
+			return errors.New("writes only its ComputeCell's status")
+		}
+		return cellStatus(uid, o, c)
+	case *compute.MachinePool:
+		o, ok := old.(*compute.MachinePool)
+		if !ok || sub != "status" {
+			return errors.New("writes only its MachinePool's status")
+		}
+		want := o.DeepCopy()
+		want.Status.Classes, want.Status.NetworkProfiles = c.Status.Classes, c.Status.NetworkProfiles
+		return same(want, c, o, fieldallow.Path("status", "classes"), fieldallow.Path("status", "networkProfiles"))
+	case *runtimeapi.MachineInstance:
+		o, ok := old.(*runtimeapi.MachineInstance)
+		if !ok {
+			return errors.New("the stored object is no MachineInstance")
+		}
+		switch sub {
+		case "":
+			return brokerFinalizer(o, c)
+		case "status":
+			return instanceStatus(o, c)
+		}
+	case *runtimeapi.NetworkAttachment:
+		o, ok := old.(*runtimeapi.NetworkAttachment)
+		if !ok {
+			return errors.New("the stored object is no NetworkAttachment")
+		}
+		switch sub {
+		case "":
+			return brokerFinalizer(o, c)
+		case "status":
+			want := o.DeepCopy()
+			want.Status.Binding = c.Status.Binding
+			return same(want, c, o, fieldallow.Path("status", "binding"))
+		}
+	case *runtimeapi.VolumeAttachment:
+		o, ok := old.(*runtimeapi.VolumeAttachment)
+		if ok && sub == "" {
+			return brokerFinalizer(o, c)
+		}
+	}
+	return fmt.Errorf("may not write this %T", cur)
+}
+
+// object is what the rules compare: a runtime object with metadata.
+type object interface {
+	runtime.Object
+	metav1.Object
+}
+
+// same admits cur iff it equals want (the stored object old with the
+// allowed fields taken from cur), and its managed fields change ownership
+// only on allowed.
+func same(want, cur, old object, allowed ...fieldpath.Path) error {
+	if !fieldallow.SameAfter(want, cur) {
+		return errors.New("changes a field it does not own")
+	}
+	return fieldallow.Ownership(old, cur, allowed)
+}
+
+// brokerFinalizer admits a main-resource write that adds or removes the
+// broker's finalizer, and changes nothing else.
+func brokerFinalizer[T object](old, cur T) error {
+	if f, ok := fieldallow.Twice(cur.GetFinalizers()); ok {
+		return fmt.Errorf("finalizer %s given twice", f)
+	}
+	if _, ok := fieldallow.OnlyFinalizer(old.GetFinalizers(), cur.GetFinalizers(), runtimev1alpha1.FinalizerBroker); !ok {
+		return fmt.Errorf("changes a finalizer other than %s", runtimev1alpha1.FinalizerBroker)
+	}
+	want := old.DeepCopyObject().(T)
+	want.SetFinalizers(cur.GetFinalizers())
+	return same(want, cur, old, fieldallow.FinalizerPath(runtimev1alpha1.FinalizerBroker))
+}
+
+// instanceConditions are the instance conditions a cell reflects.
+var instanceConditions = append([]string{runtimev1alpha1.ConditionDelivered}, runtimev1alpha1.BrokerReflectedConditions...)
+
+// instanceStatus admits the reflected fields of an instance's status.
+func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
+	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
+		return err
+	}
+	want := old.DeepCopy()
+	s := cur.Status.DeepCopy() // field by field: a status field added later is protected
+	want.Status.Host, want.Status.State, want.Status.Migration = s.Host, s.State, s.Migration
+	want.Status.HostCapabilities, want.Status.HostMigrationGroup = s.HostCapabilities, s.HostMigrationGroup
+	want.Status.HostDraining, want.Status.HostAddresses = s.HostDraining, s.HostAddresses
+	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, s.Conditions, instanceConditions...)
+	return same(want, cur, old, append(fieldallow.ConditionPaths(instanceConditions...),
+		fieldallow.Path("status", "host"), fieldallow.Path("status", "state"), fieldallow.Path("status", "migration"),
+		fieldallow.Path("status", "hostCapabilities"), fieldallow.Path("status", "hostMigrationGroup"),
+		fieldallow.Path("status", "hostDraining"), fieldallow.Path("status", "hostAddresses"))...)
+}
+
+// cellStatus admits a write of the cell's own status: the registration,
+// set once by the principal it names (D-A12); then the health report, each
+// the next of its sequence; and the cell-owned conditions.
+func cellStatus(uid types.UID, old, cur *compute.ComputeCell) error {
+	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
+		return err
+	}
+	want := old.DeepCopy()
+	if old.Status.Registration == nil {
+		// Registration scope (D-A5): the registration, nothing else.
+		if r := cur.Status.Registration; r != nil {
+			switch {
+			case r.PrincipalUID != uid:
+				return fmt.Errorf("the registration names principal %s, the caller is %s", r.PrincipalUID, uid)
+			case r.CellIdentityUID == "":
+				return errors.New("the registration names no cell identity")
+			}
+		}
+		want.Status.Registration = cur.Status.Registration
+		return same(want, cur, old, fieldallow.Path("status", "registration"))
+	}
+	if !equality.Semantic.DeepEqual(old.Status.Registration, cur.Status.Registration) {
+		return errors.New("the cell is registered: its registration does not change (an operator resets it)")
+	}
+	if h := cur.Status.Health; !equality.Semantic.DeepEqual(old.Status.Health, h) {
+		switch {
+		case h == nil:
+			return errors.New("removes the health report")
+		case old.Status.Health != nil && h.Sequence != old.Status.Health.Sequence+1:
+			return fmt.Errorf("health report %d follows %d: each report is the next of its sequence", h.Sequence, old.Status.Health.Sequence)
+		}
+	}
+	want.Status.Health = cur.Status.Health
+	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, computev1alpha1.CellOwnedConditions...)
+	return same(want, cur, old, append(fieldallow.ConditionPaths(computev1alpha1.CellOwnedConditions...), fieldallow.Path("status", "health"))...)
+}

@@ -17,16 +17,9 @@ import (
 )
 
 // reflectedConditions are the pool copy's conditions the broker reflects to
-// central: its host scheduler's and computelet's (Ready, Promoted), and the
-// hostwatch's requests to recover the instance from a lost host and to
-// migrate it away from a draining one.
-var reflectedConditions = []string{
-	runtimev1alpha1.ConditionHostScheduled,
-	runtimev1alpha1.ConditionReady,
-	runtimev1alpha1.ConditionRecoveryRequested,
-	runtimev1alpha1.ConditionMigrationRequested,
-	runtimev1alpha1.ConditionPromoted,
-}
+// central (runtimev1alpha1.BrokerReflectedConditions, which central's
+// admission lets a cell principal write).
+var reflectedConditions = runtimev1alpha1.BrokerReflectedConditions
 
 // withdrawnConditions are reflected conditions that go from central once
 // the copy, known, no longer has them: a drain that ends stops asking for a
