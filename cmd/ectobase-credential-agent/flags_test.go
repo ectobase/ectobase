@@ -20,11 +20,11 @@ func TestParseFlags(t *testing.T) {
 	if c.bootstrapKubeconfig != "/etc/bootstrap/kubeconfig" || c.serviceAccount != "cell-a" || c.tokenFile != "/var/run/ectobase/central/token" {
 		t.Errorf("%+v", c)
 	}
-	if c.namespace != "ectobase-cells" || c.lifetime != 10*time.Minute {
-		t.Errorf("defaults: namespace %q, lifetime %v", c.namespace, c.lifetime)
+	if c.namespace != "ectobase-cells" || c.lifetime != 10*time.Minute || c.metricsAddr != ":8082" {
+		t.Errorf("defaults: namespace %q, lifetime %v, metrics %q", c.namespace, c.lifetime, c.metricsAddr)
 	}
-	c, err = parseFlags(append(required, "--namespace=cells", "--lifetime=1h"))
-	if err != nil || c.namespace != "cells" || c.lifetime != time.Hour {
+	c, err = parseFlags(append(required, "--namespace=cells", "--lifetime=1h", "--metrics-bind-address=0"))
+	if err != nil || c.namespace != "cells" || c.lifetime != time.Hour || c.metricsAddr != "0" {
 		t.Errorf("set: %+v, %v", c, err)
 	}
 }

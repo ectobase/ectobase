@@ -2,15 +2,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command ectobase-credential-agent keeps a cell principal's central token
-// fresh: a sidecar of the cell's broker (cell-controllers plan A D-A16).
+// fresh: a sidecar of the cell's broker (cell-controllers plan A D-A16). It
+// exports the token's expiry and its renewals, and writes their status
+// next to the token file for the broker (spec §12).
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
+	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -33,6 +40,7 @@ func main() {
 	log := ctrl.Log.WithName("credential-agent")
 	ctx := ctrl.LoggerInto(ctrl.SetupSignalHandler(), log)
 
+	reg := prometheus.NewRegistry()
 	a := &credagent.Agent{
 		// Read anew for every request: a rotated bootstrap Secret applies
 		// without a restart.
@@ -41,6 +49,22 @@ func main() {
 		ServiceAccount: c.serviceAccount,
 		Lifetime:       c.lifetime,
 		Path:           c.tokenFile,
+		Metrics:        credagent.NewMetrics(reg),
+	}
+	if c.metricsAddr != "0" {
+		srv := &http.Server{Addr: c.metricsAddr, Handler: promhttp.HandlerFor(reg, promhttp.HandlerOpts{}), ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error(err, "serving metrics")
+				os.Exit(1)
+			}
+		}()
+		go func() {
+			<-ctx.Done()
+			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(sctx)
+		}()
 	}
 	log.Info("keeping the cell principal's token fresh", "serviceAccount", c.namespace+"/"+c.serviceAccount, "tokenFile", c.tokenFile, "lifetime", c.lifetime)
 	if err := a.Run(ctx); err != nil {

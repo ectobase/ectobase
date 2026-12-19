@@ -25,6 +25,7 @@ type config struct {
 	serviceAccount      string
 	tokenFile           string
 	lifetime            time.Duration
+	metricsAddr         string
 	zap                 zap.Options
 }
 
@@ -57,6 +58,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.StringVar(&c.serviceAccount, "service-account", "", "The cell principal's ServiceAccount: the cell's name (required).")
 	fs.StringVar(&c.tokenFile, "token-file", "", "File the principal's token is written to, replaced atomically (required).")
 	fs.DurationVar(&c.lifetime, "lifetime", minLifetime, "Lifetime of each requested token, at least 10m; a new one is requested after half of it.")
+	fs.StringVar(&c.metricsAddr, "metrics-bind-address", ":8082", "Address the metrics endpoint binds to; 0 disables it. The token's status is also written next to --token-file (<token-file>.status.json).")
 	c.zap.BindFlags(fs)
 	return fs, func() (*config, error) {
 		switch {

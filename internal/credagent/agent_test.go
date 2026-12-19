@@ -6,6 +6,7 @@ package credagent_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
@@ -197,4 +200,108 @@ func TestRereadsTheBootstrapCredential(t *testing.T) {
 // jsonConfig reaches host with token, in JSON (the fake server's).
 func jsonConfig(host, token string) *rest.Config {
 	return &rest.Config{Host: host, BearerToken: token, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
+}
+
+func TestAgentStatusAndMetrics(t *testing.T) {
+	dir := t.TempDir()
+	reg := prometheus.NewRegistry()
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	fail := false
+	a := &credagent.Agent{
+		Path: filepath.Join(dir, "token"), Lifetime: 10 * time.Minute, Now: func() time.Time { return now },
+		Request: func(context.Context) (string, time.Time, error) { // the TokenRequest, injectable
+			if fail {
+				return "", time.Time{}, errors.New("bootstrap token expired")
+			}
+			return "tok", now.Add(10 * time.Minute), nil
+		},
+		Metrics: credagent.NewMetrics(reg),
+	}
+	if err := a.RefreshOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	st := readStatus(t, filepath.Join(dir, "token.status.json"))
+	if !st.ExpiresAt.Equal(now.Add(10*time.Minute)) || !st.LastSuccess.Equal(now) || st.LastError != "" || st.Lifetime != "10m0s" {
+		t.Fatalf("status after success: %+v", st)
+	}
+	if got := gauge(t, reg, "ectobase_credential_agent_token_expiry_timestamp_seconds"); got != float64(now.Add(10*time.Minute).Unix()) {
+		t.Fatalf("expiry gauge %v", got)
+	}
+	if got := gauge(t, reg, "ectobase_credential_agent_last_success_timestamp_seconds"); got != float64(now.Unix()) {
+		t.Fatalf("last success gauge %v", got)
+	}
+	fail = true
+	now = now.Add(5 * time.Minute)
+	if err := a.RefreshOnce(context.Background()); err == nil {
+		t.Fatal("a failed request is an error")
+	}
+	st = readStatus(t, filepath.Join(dir, "token.status.json"))
+	if st.LastError == "" || !st.LastAttempt.Equal(now) || !st.LastSuccess.Equal(now.Add(-5*time.Minute)) || !st.ExpiresAt.Equal(now.Add(5*time.Minute)) {
+		t.Fatalf("status after a failure keeps the last success and the token's expiry, and names the error: %+v", st)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "token")); string(b) != "tok" {
+		t.Fatalf("a failure keeps the token: %q", b)
+	}
+	if got := counter(t, reg, "ectobase_credential_agent_renewals_total", "result", "failure"); got != 1 {
+		t.Fatalf("failures %v", got)
+	}
+	if got := counter(t, reg, "ectobase_credential_agent_renewals_total", "result", "success"); got != 1 {
+		t.Fatalf("successes %v", got)
+	}
+
+	// A restarted agent knows the token it left (the status file).
+	b := &credagent.Agent{Path: a.Path, Lifetime: a.Lifetime, Now: a.Now, Request: a.Request, Metrics: credagent.NewMetrics(prometheus.NewRegistry())}
+	now = now.Add(time.Minute)
+	_ = b.RefreshOnce(context.Background())
+	if st = readStatus(t, filepath.Join(dir, "token.status.json")); !st.LastSuccess.Equal(now.Add(-6*time.Minute)) || !st.LastAttempt.Equal(now) {
+		t.Fatalf("a restarted agent keeps the last success: %+v", st)
+	}
+}
+
+func readStatus(t *testing.T, path string) credagent.Status {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st credagent.Status
+	if err := json.Unmarshal(b, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// metric finds name's metric whose labels include label=value (any if
+// label is "").
+func metric(t *testing.T, reg *prometheus.Registry, name, label, value string) *dto.Metric {
+	t.Helper()
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range families {
+		if f.GetName() != name {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			if label == "" {
+				return m
+			}
+			for _, l := range m.GetLabel() {
+				if l.GetName() == label && l.GetValue() == value {
+					return m
+				}
+			}
+		}
+	}
+	t.Fatalf("no metric %s{%s=%q}", name, label, value)
+	return nil
+}
+
+func gauge(t *testing.T, reg *prometheus.Registry, name string) float64 {
+	return metric(t, reg, name, "", "").GetGauge().GetValue()
+}
+
+func counter(t *testing.T, reg *prometheus.Registry, name, label, value string) float64 {
+	return metric(t, reg, name, label, value).GetCounter().GetValue()
 }

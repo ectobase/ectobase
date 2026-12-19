@@ -5,15 +5,19 @@
 // D-A16): the credential agent, a sidecar of the cell's broker, requests
 // short-lived TokenRequest tokens for the principal ectobase-cells/<cell>
 // with a bootstrap credential that may do nothing else, and replaces the
-// broker's token file atomically.
+// broker's token file atomically. It makes the credential's expiry
+// observable (spec §12): metrics, and a status file the broker reads.
 package credagent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -26,7 +30,73 @@ const (
 	// minBackoff and maxBackoff bound the wait after a failed request.
 	minBackoff = time.Second
 	maxBackoff = time.Minute
+	// StatusSuffix names the status file next to the token file.
+	StatusSuffix = ".status.json"
 )
+
+// Status is what the agent knows of the token it keeps (spec §12): the
+// broker reads it to report CredentialRenewal.
+type Status struct {
+	// ExpiresAt is the expiry of the token in the file; zero: none yet.
+	ExpiresAt time.Time `json:"expiresAt"`
+	// Lifetime is the requested lifetime.
+	Lifetime string `json:"lifetime"`
+	// LastSuccess is the last request that wrote a token; zero: never.
+	LastSuccess time.Time `json:"lastSuccess"`
+	// LastAttempt is the last request.
+	LastAttempt time.Time `json:"lastAttempt"`
+	// LastError is the last attempt's error; empty after a success.
+	LastError string `json:"lastError,omitempty"`
+}
+
+// StatusPath is the status file of the token file path.
+func StatusPath(path string) string { return path + StatusSuffix }
+
+// ReadStatus reads the status file of the token file path; nil, nil if
+// there is none.
+func ReadStatus(path string) (*Status, error) {
+	b, err := os.ReadFile(StatusPath(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	st := &Status{}
+	if err := json.Unmarshal(b, st); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// Metrics are the agent's metrics (spec §12).
+type Metrics struct {
+	expiry      prometheus.Gauge
+	lastSuccess prometheus.Gauge
+	renewals    *prometheus.CounterVec
+}
+
+// NewMetrics registers the agent's metrics with reg.
+func NewMetrics(reg prometheus.Registerer) *Metrics {
+	m := &Metrics{
+		expiry: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "ectobase_credential_agent_token_expiry_timestamp_seconds",
+			Help: "When the token in the token file expires, in seconds since the epoch.",
+		}),
+		lastSuccess: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "ectobase_credential_agent_last_success_timestamp_seconds",
+			Help: "When a token was last requested and written, in seconds since the epoch.",
+		}),
+		renewals: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "ectobase_credential_agent_renewals_total",
+			Help: "Token requests, by result (success, failure).",
+		}, []string{"result"}),
+	}
+	m.renewals.WithLabelValues("success")
+	m.renewals.WithLabelValues("failure")
+	reg.MustRegister(m.expiry, m.lastSuccess, m.renewals)
+	return m
+}
 
 // Agent keeps the cell principal's token file fresh (plan A D-A16).
 type Agent struct {
@@ -40,10 +110,20 @@ type Agent struct {
 	// Lifetime is the requested token lifetime; a token is requested again
 	// after half of it.
 	Lifetime time.Duration
-	// Path is the token file.
+	// Path is the token file; its status is written next to it
+	// (StatusPath).
 	Path string
+	// Request requests a token and returns it with its expiry; nil means
+	// a TokenRequest for the principal through Bootstrap.
+	Request func(ctx context.Context) (token string, expiresAt time.Time, err error)
+	// Metrics, if set, are updated after every attempt.
+	Metrics *Metrics
+	// Now returns the current time; nil means time.Now.
+	Now func() time.Time
 	// After waits; nil means time.After.
 	After func(time.Duration) <-chan time.Time
+
+	status *Status
 }
 
 // Run writes a token at once, then before half its lifetime has passed,
@@ -54,7 +134,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	backoff := minBackoff
 	for ctx.Err() == nil {
 		wait := a.Lifetime / 2
-		if err := a.refresh(ctx); err != nil {
+		if err := a.RefreshOnce(ctx); err != nil {
 			if ctx.Err() != nil {
 				break
 			}
@@ -71,23 +151,77 @@ func (a *Agent) Run(ctx context.Context) error {
 	return nil
 }
 
-// refresh requests a token and writes it.
-func (a *Agent) refresh(ctx context.Context) error {
+// RefreshOnce requests a token and writes it, then records the attempt in
+// the status file and the metrics; it returns the attempt's error.
+func (a *Agent) RefreshOnce(ctx context.Context) error {
+	if a.status == nil {
+		// A restarted agent continues the status it left: the token in
+		// the file is still the one it describes.
+		st, err := ReadStatus(a.Path)
+		if err != nil || st == nil {
+			st = &Status{}
+		}
+		a.status = st
+	}
+	st := a.status
+	st.LastAttempt, st.Lifetime = a.now(), a.Lifetime.String()
+	tok, expires, err := a.request(ctx)
+	if err == nil {
+		err = WriteAtomic(a.Path, []byte(tok))
+	}
+	if err != nil {
+		st.LastError = err.Error()
+	} else {
+		st.ExpiresAt, st.LastSuccess, st.LastError = expires, st.LastAttempt, ""
+	}
+	if a.Metrics != nil {
+		if err != nil {
+			a.Metrics.renewals.WithLabelValues("failure").Inc()
+		} else {
+			a.Metrics.renewals.WithLabelValues("success").Inc()
+		}
+		if !st.ExpiresAt.IsZero() {
+			a.Metrics.expiry.Set(float64(st.ExpiresAt.Unix()))
+		}
+		if !st.LastSuccess.IsZero() {
+			a.Metrics.lastSuccess.Set(float64(st.LastSuccess.Unix()))
+		}
+	}
+	b, merr := json.Marshal(st)
+	if merr == nil {
+		merr = WriteAtomic(StatusPath(a.Path), b)
+	}
+	return errors.Join(err, merr)
+}
+
+// request is Request, or a TokenRequest for the principal through
+// Bootstrap.
+func (a *Agent) request(ctx context.Context) (string, time.Time, error) {
+	if a.Request != nil {
+		return a.Request(ctx)
+	}
 	cfg, err := a.Bootstrap()
 	if err != nil {
-		return err
+		return "", time.Time{}, err
 	}
 	cs, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
-		return err
+		return "", time.Time{}, err
 	}
 	tok, err := cs.CoreV1().ServiceAccounts(a.Namespace).CreateToken(ctx, a.ServiceAccount, &authenticationv1.TokenRequest{
 		Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: ptr.To(int64(a.Lifetime / time.Second))},
 	}, metav1.CreateOptions{})
 	if err != nil {
-		return err
+		return "", time.Time{}, err
 	}
-	return WriteAtomic(a.Path, []byte(tok.Status.Token))
+	return tok.Status.Token, tok.Status.ExpirationTimestamp.Time, nil
+}
+
+func (a *Agent) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
 }
 
 func (a *Agent) after(d time.Duration) <-chan time.Time {
