@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,6 +33,7 @@ func lostHost(name string) *runtimeapi.Host {
 	h := storedHost(name)
 	h.Status.Conditions = append(h.Status.Conditions, cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired))
 	h.Status.LostAt = &metav1.Time{}
+	h.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(3*3600, 0)}
 	return h
 }
 
@@ -79,9 +81,12 @@ func TestControllerManager(t *testing.T) {
 	check(t, p, []row{
 		// Hosts: Lost, lostAt, Drained.
 		{"declare a Host Lost, with lostAt", update(controllerManager, "status", lostHost("live"), h), true},
+		{"extend the quarantine", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
+			x.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(4*3600, 0)}
+		}), lostHost("lost")), true},
 		{"declare it Lost, owning the fields", update(controllerManager, "status", with(lostHost("live"), func(x *runtimeapi.Host) {
 			x.ManagedFields = []metav1.ManagedFieldsEntry{managed("ectobase-hostwatch", "status",
-				`{"f:status":{"f:conditions":{"k:{\"type\":\"Lost\"}":{".":{},"f:status":{}}},"f:lostAt":{}}}`)}
+				`{"f:status":{"f:conditions":{"k:{\"type\":\"Lost\"}":{".":{},"f:status":{}}},"f:lostAt":{},"f:quarantineUntil":{}}}`)}
 		}), h), true},
 		{"Drained", update(controllerManager, "status", with(h, func(x *runtimeapi.Host) {
 			x.Status.Conditions = append(x.Status.Conditions, cond(runtimev1alpha1.ConditionDrained, metav1.ConditionFalse, runtimev1alpha1.ReasonDraining))

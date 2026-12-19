@@ -6,6 +6,7 @@ package cell_test
 import (
 	"context"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -139,7 +140,8 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		By("the cell controller manager declaring a host Lost, then releasing its copies")
 		Expect(manager.Status().Apply(ctx, runtimeac.Host(lost).WithStatus(runtimeac.HostStatus().
 			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)).
-			WithLostAt(metav1.Now())), client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
+			WithLostAt(metav1.Now()).WithQuarantineUntil(metav1.NewTime(time.Now().Add(3*time.Hour)))),
+			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
 		Expect(manager.Status().Apply(ctx, runtimeac.MachineInstance(onLost.Name, ns).WithUID(onLost.UID).WithStatus(runtimeac.MachineInstanceStatus().
 			WithConditions(cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost))),
 			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
