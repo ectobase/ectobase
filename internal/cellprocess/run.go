@@ -108,12 +108,15 @@ func StartManager(ctx context.Context, mgr manager.Manager, tenure *election.Ten
 
 // startUntil runs mgr until ctx ends (it then waits for mgr, which shuts
 // down gracefully) or until ended is closed: it then stops mgr and returns
-// why() at once, whatever mgr answers, without waiting for its runnables, as
+// why() at once, without waiting for its runnables, as
 // controller-runtime gives a lost lead no graceful shutdown either: a
 // process whose tenure is over must not go on running its reconcilers. The
 // process exits right after. A tenure that ends once ctx has ended is the
 // process's own release of its Lease as it stops (the manager releases
-// it on the way out): that stop goes on as it was asked.
+// it on the way out): that stop goes on as it was asked. So does a
+// manager that failed on its own: its answer, not a tenure change, is
+// returned, also when the release of its Lease ended the tenure first
+// (election.ErrReleased).
 func startUntil(parent context.Context, mgr interface{ Start(context.Context) error }, ended <-chan struct{}, why func() error) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -124,7 +127,24 @@ func startUntil(parent context.Context, mgr interface{ Start(context.Context) er
 		if parent.Err() != nil {
 			return <-result
 		}
+		// A manager that failed on its own is reported as it failed (B7.4b
+		// review, minor 12): it may have answered already, or be stopping
+		// with the release of its Lease, which ends the tenure first.
+		select {
+		case err := <-result:
+			if err != nil {
+				return err
+			}
+			return why()
+		default:
+		}
 		cancel()
+		if err := why(); !errors.Is(err, election.ErrReleased) {
+			return err
+		}
+		if err := <-result; err != nil {
+			return err
+		}
 		return why()
 	case err := <-result:
 		return err

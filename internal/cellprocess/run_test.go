@@ -6,6 +6,7 @@ package cellprocess
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -223,5 +224,32 @@ func TestOwnReleaseIsNoTenureChange(t *testing.T) {
 	go stop()
 	if err := startUntil(ctx, releasing, ended, func() error { return errors.New("the tenure changed") }); err != nil {
 		t.Errorf("a stop by signal: %v", err)
+	}
+}
+
+// TestManagerFailureIsNoTenureChange (B7.4b review, minor 12): a manager
+// that fails on its own releases its Lease as it stops, and the release's
+// answer ends the tenure; the process reports the manager's failure, not a
+// tenure change. A manager that had already failed when the tenure ended
+// is reported likewise.
+func TestManagerFailureIsNoTenureChange(t *testing.T) {
+	failed := errors.New("a runnable failed")
+	released := fmt.Errorf("%w: %w", election.ErrTenureChanged, election.ErrReleased)
+	ended := make(chan struct{})
+	failing := runnable(func(context.Context) error {
+		close(ended) // the release on the way out ends the tenure
+		time.Sleep(50 * time.Millisecond)
+		return failed
+	})
+	if err := startUntil(context.Background(), failing, ended, func() error { return released }); !errors.Is(err, failed) {
+		t.Errorf("a manager failing on its own: %v, want its failure", err)
+	}
+
+	done := make(chan struct{})
+	result := make(chan struct{})
+	already := runnable(func(context.Context) error { defer close(result); return failed })
+	go func() { <-result; time.Sleep(20 * time.Millisecond); close(done) }()
+	if err := startUntil(context.Background(), already, done, func() error { return election.ErrTenureChanged }); !errors.Is(err, failed) {
+		t.Errorf("a manager that failed before the tenure ended: %v, want its failure", err)
 	}
 }
