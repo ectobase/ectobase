@@ -109,6 +109,9 @@ func TestComputeCellStatus(t *testing.T) {
 		{"add CredentialRenewal (the broker's only)", cell, func(c *compute.ComputeCell) {
 			c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionCredentialRenewal, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonRenewalFailing})
 		}, true},
+		{"add DeliveryHealthy (the broker's only)", cell, func(c *compute.ComputeCell) {
+			c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionDeliveryHealthy, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonFrozenFieldChange})
+		}, true},
 		{"set Registered", cell, func(c *compute.ComputeCell) { c.Status.Conditions[0].Status = metav1.ConditionFalse }, false},
 		{"add Connected", cell, func(c *compute.ComputeCell) {
 			c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionConnected, Status: metav1.ConditionTrue})

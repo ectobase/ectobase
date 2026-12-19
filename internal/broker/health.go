@@ -224,6 +224,9 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 			fmt.Sprintf("all %d hosts in service are live and Ready", inService)
 	}
 	rep.ExecutionHealthy = eh
+	// No refused delivery is known to Report: the reporter, which tracks them,
+	// replaces it (DeliveryRefusals).
+	rep.Delivery = (*DeliveryRefusals)(nil).Condition()
 	return rep
 }
 

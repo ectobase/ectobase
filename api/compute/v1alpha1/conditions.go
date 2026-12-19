@@ -164,4 +164,5 @@ const (
 // writes (spec §5.4: cell-owned conditions); every other condition has a
 // central writer (the CellReconciler), and a cell principal may not touch
 // it (the CellPrincipalWrites admission plugin).
-var CellOwnedConditions = []string{ConditionSchedulingReady, ConditionExecutionHealthy, ConditionRecoveryControllerReady, ConditionCredentialRenewal}
+var CellOwnedConditions = []string{ConditionSchedulingReady, ConditionExecutionHealthy, ConditionRecoveryControllerReady, ConditionCredentialRenewal,
+	ConditionDeliveryHealthy}
