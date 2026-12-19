@@ -139,7 +139,7 @@ func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv
 	var infos []HostInfo
 	for i := range hosts {
 		h := &hosts[i]
-		if h.Labels[runtimev1alpha1.LabelPool] != pool || !hosteligibility.Eligible(h, byName[h.Name], live, now, cfg) {
+		if h.Labels[runtimev1alpha1.LabelPool] != pool || !hosteligibility.Eligible(h, byName[h.Name], nil, live, now, cfg) {
 			continue
 		}
 		info := HostInfo{Name: h.Name, Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels}

@@ -17,6 +17,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
 // EnsureInstance returns the UID of the instance namespace/name on central,
@@ -176,3 +177,16 @@ func (c *Cell) Hold(ctx context.Context, reader client.Reader, scheme *runtime.S
 // FieldManagerComputelet is the computelet's field manager
 // (pkg/computelet.FieldManager).
 const FieldManagerComputelet = "ectobase-computelet"
+
+// testSession is the computelet session of the host Leases fixtures write.
+const testSession = "0f6c1e2a-8a3b-4c5d-9e7f-102030405060"
+
+// HostLeaseHolder is the holder a computelet of the current incarnation of
+// Host host gives its Lease, as c reads the Host (cell allocation and
+// fencing design §4.21): <hostUID>/<session>. A host without a Host gets
+// an incarnation no Host has.
+func HostLeaseHolder(ctx context.Context, c client.Reader, host string) string {
+	uid, err := HostUID(ctx, c, host)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	return hostlease.Holder(uid, testSession)
+}

@@ -41,6 +41,8 @@ type Observer struct {
 
 type observation struct {
 	uid types.UID
+	// holder is the Lease's holder: another holder is observed anew.
+	holder string
 	// renew is the renewTime value seen, only ever compared for change.
 	renew time.Time
 	// at is the local time renew was first seen.
@@ -64,6 +66,10 @@ func (o *Observer) observe(lease *coordinationv1.Lease, now time.Time) (observat
 	}
 	key := types.NamespacedName{Namespace: lease.Namespace, Name: lease.Name}
 	renew := lease.Spec.RenewTime.Time
+	var holder string
+	if lease.Spec.HolderIdentity != nil {
+		holder = *lease.Spec.HolderIdentity
+	}
 	duration := time.Duration(*lease.Spec.LeaseDurationSeconds) * time.Second
 
 	o.mu.Lock()
@@ -72,10 +78,10 @@ func (o *Observer) observe(lease *coordinationv1.Lease, now time.Time) (observat
 		o.seen = map[types.NamespacedName]observation{}
 	}
 	prev, ok := o.seen[key]
-	if !ok || prev.uid != lease.UID || !prev.renew.Equal(renew) {
-		changed := ok && prev.uid == lease.UID
+	if !ok || prev.uid != lease.UID || prev.holder != holder || !prev.renew.Equal(renew) {
+		changed := ok && prev.uid == lease.UID && prev.holder == holder
 		revived := !changed || !prev.changed || !now.Before(prev.at.Add(prev.duration))
-		prev = observation{uid: lease.UID, renew: renew, at: now, revived: revived, changed: changed}
+		prev = observation{uid: lease.UID, holder: holder, renew: renew, at: now, revived: revived, changed: changed}
 	}
 	prev.duration = duration
 	o.seen[key] = prev

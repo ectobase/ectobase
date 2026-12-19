@@ -31,6 +31,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -52,6 +53,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
+	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/liveness"
 	"github.com/ectobase/ectobase/internal/progress"
 )
@@ -119,10 +121,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err != nil || !gone {
 			return ctrl.Result{}, err
 		}
-		if err := r.requestRecovery(ctx, r.reader(), req.Name, fmt.Sprintf("host %s is gone", req.Name)); err != nil {
+		goneMsg := func(*runtimev1alpha1.MachineInstance) string {
+			return fmt.Sprintf("host %s is gone (Host absent)", req.Name)
+		}
+		if err := r.requestRecovery(ctx, r.reader(), req.Name, goneMsg, nil); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, r.releaseCopies(ctx, req.Name)
+		return ctrl.Result{}, r.releaseCopies(ctx, req.Name, "")
+	}
+	if err := r.lostIncarnations(ctx, host); err != nil {
+		return ctrl.Result{}, err
 	}
 	if err := r.drain(ctx, host); err != nil {
 		return ctrl.Result{}, err
@@ -136,6 +144,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				r.leases.Forget(leaseKey)
 			}
 			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+		// A Lease is evidence only for the incarnation its holder names (cell
+		// allocation and fencing design §4.21): one another incarnation renews,
+		// or renewed, says nothing of this one, which has not renewed yet.
+		if hostlease.Of(host.UID, lease) == nil {
+			return ctrl.Result{}, nil
 		}
 		// The loss decision, and only it, needs the configuration.
 		cfg, err := r.Config(ctx)
@@ -155,7 +169,39 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	return ctrl.Result{}, r.requestRecovery(ctx, r.Client, host.Name, fmt.Sprintf("host %s is lost", host.Name))
+	lostMsg := func(*runtimev1alpha1.MachineInstance) string { return fmt.Sprintf("host %s is lost", host.Name) }
+	return ctrl.Result{}, r.requestRecovery(ctx, r.Client, host.Name, lostMsg, nil)
+}
+
+// lostIncarnations: a copy bound to an incarnation of host other than its
+// current one is bound to a lost incarnation (cell allocation and fencing
+// design §4.21), whether or not the hostwatch ever saw the Host absent (a
+// Host deleted and recreated while it was down shows only a new UID): only
+// a cell admin deletes Hosts, so the incarnation is gone by construction.
+// Its recovery is requested at once, with no grace period, and its holds
+// are released (the forced release admits a copy whose recorded
+// incarnation is not the Host's). The cache only suggests such copies;
+// the release reads past it.
+func (r *Reconciler) lostIncarnations(ctx context.Context, host *runtimev1alpha1.Host) error {
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host.Name}); err != nil {
+		return fmt.Errorf("listing the instances bound to host %s: %w", host.Name, err)
+	}
+	if !slices.ContainsFunc(instances.Items, func(i runtimev1alpha1.MachineInstance) bool { return staleIncarnation(&i, host) }) {
+		return nil
+	}
+	msg := func(inst *runtimev1alpha1.MachineInstance) string {
+		return fmt.Sprintf("host %s's incarnation %s was replaced by %s", host.Name, inst.Spec.HostRef.UID, host.UID)
+	}
+	if err := r.requestRecovery(ctx, r.reader(), host.Name, msg, func(i *runtimev1alpha1.MachineInstance) bool { return staleIncarnation(i, host) }); err != nil {
+		return err
+	}
+	return r.releaseCopies(ctx, host.Name, host.UID)
+}
+
+// staleIncarnation: inst is bound to host's name, but to another incarnation.
+func staleIncarnation(inst *runtimev1alpha1.MachineInstance, host *runtimev1alpha1.Host) bool {
+	return inst.Spec.HostRef != nil && inst.Spec.HostRef.Name == host.Name && inst.Spec.HostRef.UID != host.UID
 }
 
 // hostGone reports whether the apiserver has no Host named name. The cache
@@ -220,14 +266,14 @@ func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, le
 // a False holding recovery back, and a stale generation is stamped anew.
 // The cell admits the upgrade only for a Host that is gone or Lost
 // (cell-controllers spec §5.4).
-func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, host, msg string) error {
+func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, host string, msg func(*runtimev1alpha1.MachineInstance) string, only func(*runtimev1alpha1.MachineInstance) bool) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := reader.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
 		return fmt.Errorf("listing the instances bound to host %s: %w", host, err)
 	}
 	for i := range instances.Items {
 		inst := &instances.Items[i]
-		if !inst.DeletionTimestamp.IsZero() {
+		if !inst.DeletionTimestamp.IsZero() || (only != nil && !only(inst)) {
 			continue
 		}
 		transition := metav1.Now()
@@ -242,7 +288,7 @@ func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, 
 			WithType(runtimev1alpha1.ConditionRecoveryRequested).
 			WithStatus(metav1.ConditionTrue).
 			WithReason(runtimev1alpha1.ReasonHostLost).
-			WithMessage(msg).
+			WithMessage(msg(inst)).
 			WithObservedGeneration(inst.Generation).
 			WithLastTransitionTime(transition)
 		obj := runtimeac.MachineInstance(inst.Name, inst.Namespace).
@@ -274,7 +320,7 @@ func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, 
 // once every other copy was tried, so the Host is looked at again; and the
 // instance whose grant copy failed keeps its own hold until then, since its
 // grant copies are found through it.
-func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
+func (r *Reconciler) releaseCopies(ctx context.Context, host string, current types.UID) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.reader().List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
 		return fmt.Errorf("listing the instances bound to host %s: %w", host, err)
@@ -294,13 +340,16 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
 	}
 	for i := range instances.Items {
 		inst := &instances.Items[i]
+		if current != "" && (inst.Spec.HostRef == nil || inst.Spec.HostRef.UID == current) {
+			continue // the current incarnation's
+		}
 		released := true
 		nets := &runtimev1alpha1.NetworkAttachmentList{}
 		if err := r.reader().List(ctx, nets, client.InNamespace(inst.Namespace)); err != nil {
 			return fmt.Errorf("listing network attachment copies: %w", err)
 		}
 		for j := range nets.Items {
-			if na := &nets.Items[j]; na.Spec.InstanceName == inst.Name {
+			if na := &nets.Items[j]; na.Spec.InstanceName == inst.Name && !ofIncarnation(na, current) {
 				released = grant(na) && released
 			}
 		}
@@ -309,7 +358,7 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
 			return fmt.Errorf("listing volume attachment copies: %w", err)
 		}
 		for j := range vols.Items {
-			if va := &vols.Items[j]; va.Spec.InstanceName == inst.Name {
+			if va := &vols.Items[j]; va.Spec.InstanceName == inst.Name && !ofIncarnation(va, current) {
 				released = grant(va) && released
 			}
 		}
@@ -321,6 +370,12 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// ofIncarnation: grant g is labelled for the incarnation current (its
+// host-uid annotation); never for "".
+func ofIncarnation(g metav1.Object, current types.UID) bool {
+	return current != "" && g.GetAnnotations()[runtimev1alpha1.AnnotationHostUID] == string(current)
 }
 
 // dropComputeletHold drops the computelet's finalizer from obj, standing in for
@@ -405,14 +460,21 @@ func (r *Reconciler) drain(ctx context.Context, host *runtimev1alpha1.Host) erro
 	if err := r.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host.Name}); err != nil {
 		return fmt.Errorf("listing the instances bound to host %s: %w", host.Name, err)
 	}
+	// Only the copies of the Host's current incarnation drain from it; one
+	// of an earlier incarnation is lost (lostIncarnations), not draining.
+	bound := 0
 	for i := range instances.Items {
 		inst := &instances.Items[i]
+		if staleIncarnation(inst, host) {
+			continue
+		}
+		bound++
 		want := host.Spec.Drain && inst.DeletionTimestamp.IsZero() && inst.Spec.Role == runtimev1alpha1.RoleActive
 		if err := r.requestMigration(ctx, inst, want, host.Name); err != nil {
 			return err
 		}
 	}
-	return r.setDrained(ctx, host, len(instances.Items))
+	return r.setDrained(ctx, host, bound)
 }
 
 // requestMigration applies MigrationRequested=True/Drain to inst (want),

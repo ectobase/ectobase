@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/admission"
@@ -37,6 +38,9 @@ func attrs(u user.Info, op admission.Operation, sub string, cur, old runtime.Obj
 func testPlugin(owners ...*runtimeapi.MachineInstance) *Plugin {
 	return New(Options{Pool: "pool-a", HostLabelKeys: []string{"zone"}, HostLeaseNamespace: "ectobase-system",
 		LeaseDurationMin: 10 * time.Second, LeaseDurationMax: time.Minute,
+		Host: func(_ context.Context, name string) (*runtimeapi.Host, error) {
+			return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: name, UID: hostUID(name)}}, nil
+		},
 		Owner: func(_ context.Context, ns, name string) (*runtimeapi.MachineInstance, error) {
 			for _, o := range owners {
 				if o.Namespace == ns && o.Name == name {

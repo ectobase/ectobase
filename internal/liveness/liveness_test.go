@@ -101,9 +101,16 @@ func TestOnlyAChangeOfTheRenewTimeRenews(t *testing.T) {
 	l := lease(start, 40)
 	o.Live(l, start)
 	same := l.DeepCopy()
-	same.Spec.HolderIdentity = new("someone-else")
+	same.Spec.LeaseTransitions = new(int32(1))
 	if !o.Lost(same, start.Add(time.Minute), grace) {
 		t.Fatal("an update that leaves renewTime alone is no renewal")
+	}
+	// Another holder is observed anew (TestAHolderChangeRestartsTheObservation):
+	// first seen now, but no renewal seen to happen.
+	other := l.DeepCopy()
+	other.Spec.HolderIdentity = new("someone-else")
+	if o.Lost(other, start.Add(time.Minute), grace) || o.Renewed(other, start.Add(time.Minute)) {
+		t.Fatal("another holder's Lease is observed anew, and not renewed")
 	}
 	renewed := lease(start.Add(time.Second), 40)
 	if o.Lost(renewed, start.Add(time.Minute), grace) || !o.Live(renewed, start.Add(time.Minute)) {
@@ -235,5 +242,29 @@ func TestRenewed(t *testing.T) {
 	}
 	if o.Renewed(nil, start) {
 		t.Fatal("no Lease")
+	}
+}
+
+// TestAHolderChangeRestartsTheObservation: a Lease renewed by another
+// holder (a Host recreated: a new incarnation, or a new computelet
+// session) is observed anew, as a Lease made anew is: its first renewal by
+// the new holder is only found, never a renewal seen to happen (cell
+// allocation and fencing design §4.21).
+func TestAHolderChangeRestartsTheObservation(t *testing.T) {
+	held := func(renew time.Time, holder string) *coordinationv1.Lease {
+		l := lease(renew, 10)
+		l.Spec.HolderIdentity = &holder
+		return l
+	}
+	var o Observer
+	o.Renewed(held(start, "u1/s1"), start)
+	if !o.Renewed(held(start.Add(time.Second), "u1/s1"), start.Add(time.Second)) {
+		t.Fatal("a renewal by the same holder")
+	}
+	if o.Renewed(held(start.Add(2*time.Second), "u2/s2"), start.Add(2*time.Second)) {
+		t.Fatal("the first renewal by a new holder is a renewal seen")
+	}
+	if !o.Renewed(held(start.Add(3*time.Second), "u2/s2"), start.Add(3*time.Second)) {
+		t.Fatal("the new holder's next renewal")
 	}
 }

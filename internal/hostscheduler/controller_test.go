@@ -88,7 +88,7 @@ var _ = Describe("host scheduler", func() {
 	renewIn := func(namespace, host string, renewTime time.Time, seconds int32) {
 		lease := coordinationv1ac.Lease(host, namespace).
 			WithSpec(coordinationv1ac.LeaseSpec().
-				WithHolderIdentity(host).
+				WithHolderIdentity(testenv.HostLeaseHolder(ctx, pool, host)).
 				WithLeaseDurationSeconds(seconds).
 				WithRenewTime(metav1.NewMicroTime(renewTime)))
 		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
@@ -333,14 +333,17 @@ var _ = Describe("host scheduler", func() {
 	})
 
 	It("binds a waiting instance once a host is added", func() {
-		// The Lease comes first, so only the Host's own creation can say
-		// there is room now.
+		// A Lease written before its Host names no incarnation of it: it is
+		// no evidence, and the room comes only once the computelet renews
+		// for the Host it registered.
 		renew(hostName("late"))
 		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
 		Consistently(hostScheduledReason).WithArguments("web").WithTimeout(time.Second).Should(Equal(runtimev1alpha1.ReasonNoFit))
 
 		h := newHost("late", "2", "2Gi")
+		Consistently(hostOf).WithArguments("web").WithTimeout(time.Second).Should(BeEmpty())
+		renew(h)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 	})
 

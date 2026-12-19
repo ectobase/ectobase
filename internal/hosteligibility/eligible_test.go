@@ -10,6 +10,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
@@ -18,7 +19,7 @@ import (
 func TestEligible(t *testing.T) {
 	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	cfg := runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: 3 * time.Hour}}
-	lease := &coordinationv1.Lease{}
+	lease := &coordinationv1.Lease{Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("hu/0f6c1e2a-8a3b-4c5d-9e7f-102030405060")}}
 	live := func(*coordinationv1.Lease) bool { return true }
 	dead := func(*coordinationv1.Lease) bool { return false }
 	ready := func(h *runtimev1alpha1.Host, s metav1.ConditionStatus) *runtimev1alpha1.Host {
@@ -31,31 +32,44 @@ func TestEligible(t *testing.T) {
 		lease *coordinationv1.Lease
 		live  func(*coordinationv1.Lease) bool
 		want  bool
+		rec   *runtimev1alpha1.HostAllocation
 	}{
-		{"live and ready", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), lease, live, true},
-		{"no lease", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), nil, live, false},
-		{"expired lease, stale Ready", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), lease, dead, false},
-		{"not ready", ready(&runtimev1alpha1.Host{}, metav1.ConditionFalse), lease, live, false},
-		{"no Ready condition", &runtimev1alpha1.Host{}, lease, live, false},
-		{"draining", ready(&runtimev1alpha1.Host{Spec: runtimev1alpha1.HostSpec{Drain: true}}, metav1.ConditionTrue), lease, live, false},
+		{"live and ready", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), lease, live, true, nil},
+		{"no lease", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), nil, live, false, nil},
+		{"expired lease, stale Ready", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), lease, dead, false, nil},
+		{"not ready", ready(&runtimev1alpha1.Host{}, metav1.ConditionFalse), lease, live, false, nil},
+		{"no Ready condition", &runtimev1alpha1.Host{}, lease, live, false, nil},
+		{"draining", ready(&runtimev1alpha1.Host{Spec: runtimev1alpha1.HostSpec{Drain: true}}, metav1.ConditionTrue), lease, live, false, nil},
 		{"lost", func() *runtimev1alpha1.Host {
 			h := ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue)
 			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: "x"})
 			return h
-		}(), lease, live, false},
+		}(), lease, live, false, nil},
 		{"quarantined", func() *runtimev1alpha1.Host {
 			h := ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue)
 			h.Status.LostAt = &metav1.Time{Time: now.Add(-time.Hour)}
 			return h
-		}(), lease, live, false},
+		}(), lease, live, false, nil},
 		{"quarantine over", func() *runtimev1alpha1.Host {
 			h := ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue)
 			h.Status.LostAt = &metav1.Time{Time: now.Add(-4 * time.Hour)}
 			return h
-		}(), lease, live, true},
+		}(), lease, live, true, nil},
+		// A Lease is evidence only for the incarnation its holder names
+		// (cell allocation and fencing design §4.21).
+		{"a live Lease of another incarnation", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue),
+			&coordinationv1.Lease{Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("hu-old/0f6c1e2a-8a3b-4c5d-9e7f-102030405060")}}, live, false, nil},
+		{"a live Lease naming the host only", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue),
+			&coordinationv1.Lease{Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("h")}}, live, false, nil},
+		// The lost-host quarantine the record carries across incarnations.
+		{"the record's lost-host quarantine", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), lease, live, false,
+			&runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{LostQuarantineUntil: &metav1.Time{Time: now.Add(time.Minute)}}}},
+		{"the record's lost-host quarantine over", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), lease, live, true,
+			&runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{LostQuarantineUntil: &metav1.Time{Time: now}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := hosteligibility.Eligible(tc.host, tc.lease, tc.live, now, cfg); got != tc.want {
+			tc.host.UID = "hu"
+			if got := hosteligibility.Eligible(tc.host, tc.lease, tc.rec, tc.live, now, cfg); got != tc.want {
 				t.Fatalf("got %v", got)
 			}
 		})
@@ -125,9 +139,10 @@ func TestQuarantineNeverShortens(t *testing.T) {
 				t.Fatalf("NextQuarantineEnd = %v, want %v", got, tc.next)
 			}
 			ready := stamped.DeepCopy()
+			ready.UID = "hu"
 			meta.SetStatusCondition(&ready.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "x"})
 			live := func(*coordinationv1.Lease) bool { return true }
-			if got := hosteligibility.Eligible(ready, &coordinationv1.Lease{}, live, at, quarantine(tc.quarantine)); got == tc.want {
+			if got := hosteligibility.Eligible(ready, &coordinationv1.Lease{Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("hu/0f6c1e2a-8a3b-4c5d-9e7f-102030405060")}}, nil, live, at, quarantine(tc.quarantine)); got == tc.want {
 				t.Fatalf("eligible %v while quarantined %v", got, tc.want)
 			}
 		})

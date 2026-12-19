@@ -25,6 +25,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
+	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
@@ -170,7 +171,8 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 	inService, healthy := 0, 0
 	for i := range hosts {
 		h := &hosts[i]
-		lease := leases[h.Name]
+		// A Lease is evidence only for the incarnation its holder names.
+		lease := hostlease.Of(h.UID, leases[h.Name])
 		isLost, isReady := hosteligibility.Lost(h), meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady)
 		isQuarantined, isLive := hosteligibility.Quarantined(h, now, spec), lease != nil && live(lease)
 		c.Total++
@@ -189,7 +191,7 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 		if isQuarantined {
 			c.Quarantined++
 		}
-		if cfg != nil && hosteligibility.Eligible(h, lease, live, now, spec) {
+		if cfg != nil && hosteligibility.Eligible(h, lease, nil, live, now, spec) {
 			c.Schedulable++
 		}
 		if !h.Spec.Drain && !isLost {

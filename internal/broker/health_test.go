@@ -29,13 +29,14 @@ import (
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
 type hostOpt func(*runtimev1alpha1.Host)
 
 func host(name string, opts ...hostOpt) runtimev1alpha1.Host {
-	h := runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: regPool}}}
+	h := runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name), Labels: map[string]string{runtimev1alpha1.LabelPool: regPool}}}
 	for _, o := range opts {
 		o(&h)
 	}
@@ -306,7 +307,7 @@ func TestHealthWriteKeepsUnknownFields(t *testing.T) {
 func report(hosts []runtimev1alpha1.Host, live map[string]bool, now time.Time, quarantine time.Duration, observed bool) broker.HealthReport {
 	leases := map[string]*coordinationv1.Lease{}
 	for name := range live {
-		leases[name] = &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		leases[name] = heldLease(name)
 	}
 	isLive := func(l *coordinationv1.Lease) bool { return live[l.Name] }
 	return broker.Report(hosts, leases, isLive, now, &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: quarantine}}, observed, allLive)
@@ -347,8 +348,8 @@ func TestReportWithoutConfiguration(t *testing.T) {
 	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	hosts := []runtimev1alpha1.Host{host("h1", ready(true)), host("h2", ready(true))}
 	leases := map[string]*coordinationv1.Lease{
-		"h1": {ObjectMeta: metav1.ObjectMeta{Name: "h1"}},
-		"h2": {ObjectMeta: metav1.ObjectMeta{Name: "h2"}},
+		"h1": heldLease("h1"),
+		"h2": heldLease("h2"),
 	}
 	live := func(*coordinationv1.Lease) bool { return true }
 	r := broker.Report(hosts, leases, live, now, nil, true, allLive)
@@ -378,7 +379,7 @@ func TestReporterCountsHostsSeenRenewed(t *testing.T) {
 	leaseAt := func(at time.Time) *coordinationv1.Lease {
 		return &coordinationv1.Lease{
 			ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: "h1"},
-			Spec:       coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: at}, LeaseDurationSeconds: ptr.To[int32](40)},
+			Spec:       coordinationv1.LeaseSpec{HolderIdentity: heldLease("h1").Spec.HolderIdentity, RenewTime: &metav1.MicroTime{Time: at}, LeaseDurationSeconds: ptr.To[int32](40)},
 		}
 	}
 	// The cell scheduler's election and progress Leases, found as the host's.
@@ -474,7 +475,7 @@ func TestControllerConditions(t *testing.T) {
 	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	cfg := &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: time.Hour}}
 	one := []runtimev1alpha1.Host{host("h1", ready(true))}
-	leases := map[string]*coordinationv1.Lease{"h1": {ObjectMeta: metav1.ObjectMeta{Name: "h1"}}}
+	leases := map[string]*coordinationv1.Lease{"h1": heldLease("h1")}
 	live := func(*coordinationv1.Lease) bool { return true }
 	with := func(f func(*broker.Controllers)) broker.Controllers {
 		c := allLive
@@ -595,7 +596,33 @@ func TestControllerLivenessProgressOfTheLeader(t *testing.T) {
 	if c := at(time.Second, "old"); !c.SchedulerElected || c.SchedulerProgressing {
 		t.Fatalf("progress renewed by another than the leader: %+v", c)
 	}
-	if c := at(2*time.Second, "new"); !c.SchedulerElected || !c.SchedulerProgressing {
+	// A new holder's Lease is observed anew (liveness): its first renewal
+	// is only found, its next one seen to happen.
+	at(2*time.Second, "new")
+	if c := at(3*time.Second, "new"); !c.SchedulerElected || !c.SchedulerProgressing {
 		t.Fatalf("progress renewed by the leader: %+v", c)
+	}
+}
+
+// heldLease is host name's Lease, held by its incarnation (host's UID) and
+// a computelet session.
+func heldLease(name string) *coordinationv1.Lease {
+	return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To(hostlease.Holder(types.UID("uid-"+name), "0f6c1e2a-8a3b-4c5d-9e7f-102030405060"))}}
+}
+
+// TestLeaseOfAnotherIncarnation: a live Lease is evidence only for the
+// incarnation its holder names (cell allocation and fencing design §4.21):
+// a host whose Lease another incarnation renews is unavailable, and not
+// schedulable.
+func TestLeaseOfAnotherIncarnation(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	h := host("h1", ready(true))
+	old := heldLease("h1")
+	old.Spec.HolderIdentity = ptr.To(hostlease.Holder("uid-h1-old", "0f6c1e2a-8a3b-4c5d-9e7f-102030405060"))
+	r := broker.Report([]runtimev1alpha1.Host{h}, map[string]*coordinationv1.Lease{"h1": old}, func(*coordinationv1.Lease) bool { return true },
+		now, &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: time.Hour}}, true, allLive)
+	if r.Hosts.Schedulable != 0 || r.Hosts.Unavailable != 1 {
+		t.Fatalf("counts %+v, want the host unavailable and not schedulable", r.Hosts)
 	}
 }

@@ -5,6 +5,7 @@ package computelet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -15,6 +16,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -27,6 +29,7 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
 // stalledAfter is how many ERI calls of the instance reconciler must time out
@@ -175,6 +178,13 @@ type heartbeat struct {
 	client client.Client
 	opts   Options
 	eps    *endpoints
+
+	// session is this process's computelet session, chosen at start, and
+	// hostUID the Host incarnation its last apply answered with: the host
+	// Lease is held by <hostUID>/<session> (cell allocation and fencing
+	// design §4.21), evidence only for that incarnation.
+	session string
+	hostUID types.UID
 
 	// readyStatus is the Host's Ready status, and readySince when it took it.
 	readyStatus metav1.ConditionStatus
@@ -366,6 +376,9 @@ func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migra
 	if err := h.client.Apply(ctx, host, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("applying host: %w", err)
 	}
+	if host.UID != nil {
+		h.hostUID = *host.UID
+	}
 	if ready.Status != h.readyStatus {
 		h.readyStatus, h.readySince = ready.Status, metav1.Now()
 	}
@@ -405,12 +418,19 @@ func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migra
 	return nil
 }
 
-// renew applies the Host's Lease, renewed now. The computelet owns the Lease and
-// creates it by apply.
+// renew applies the Host's Lease, renewed now, held by the Host's current
+// incarnation and this session. The computelet owns the Lease and creates
+// it by apply.
 func (h *heartbeat) renew(ctx context.Context) error {
+	if h.hostUID == "" {
+		return errors.New("the Host's UID is not known yet")
+	}
+	if h.session == "" {
+		h.session = hostlease.NewSession()
+	}
 	lease := coordinationv1ac.Lease(h.opts.HostName, h.opts.LeaseNamespace).
 		WithSpec(coordinationv1ac.LeaseSpec().
-			WithHolderIdentity(h.opts.HostName).
+			WithHolderIdentity(hostlease.Holder(h.hostUID, h.session)).
 			WithLeaseDurationSeconds(leaseSeconds(h.opts.LeaseDuration)).
 			WithRenewTime(metav1.NewMicroTime(time.Now())))
 	return h.client.Apply(ctx, lease, client.FieldOwner(FieldManager), client.ForceOwnership)

@@ -191,13 +191,14 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 
 	It("renews a host's Lease applied repeatedly by server-side apply, one field manager owning it (§8.2)", func(ctx SpecContext) {
 		h := "h-" + uuidShort()
+		registerHost(ctx, h)
 		leases := kubernetes.NewForConfigOrDie(cell.HostConfig(h)).CoordinationV1().Leases(runtimev1alpha1.DefaultHostLeaseNamespace)
 		var last *coordinationv1.Lease
 		for range 3 {
 			renew := metav1.NewMicroTime(time.Now())
 			var err error
 			last, err = leases.Apply(ctx, coordinationv1ac.Lease(h, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
-				WithHolderIdentity(h).WithLeaseDurationSeconds(40).WithRenewTime(renew)), computeletApply)
+				WithHolderIdentity(testenv.HostLeaseHolder(ctx, admin, h)).WithLeaseDurationSeconds(40).WithRenewTime(renew)), computeletApply)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(last.Spec.RenewTime.Time).To(BeTemporally("~", renew.Time, time.Microsecond))
 			time.Sleep(10 * time.Millisecond)
@@ -208,7 +209,7 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 		}
 		Expect(managers).To(ConsistOf("ectobase-computelet"))
 		_, err := leases.Apply(ctx, coordinationv1ac.Lease(h, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
-			WithHolderIdentity(h).WithLeaseDurationSeconds(3600).WithRenewTime(metav1.NewMicroTime(time.Now()))), computeletApply)
+			WithHolderIdentity(testenv.HostLeaseHolder(ctx, admin, h)).WithLeaseDurationSeconds(3600).WithRenewTime(metav1.NewMicroTime(time.Now()))), computeletApply)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a duration outside the installer's range: %v", err)
 	})
 

@@ -116,6 +116,26 @@ var _ = Describe("drain", func() {
 		}).Should(Succeed())
 	})
 
+	It("counts only the copies of the Host's current incarnation toward Drained", func() {
+		h := newHost(true)
+		newCopy("web.e1", h, runtimev1alpha1.RoleActive)
+		Eventually(func(g Gomega) {
+			c := drained(g, h)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		}).Should(Succeed())
+		By("the Host recreated under its name: web.e1 is bound to a lost incarnation")
+		old := &runtimev1alpha1.Host{}
+		Expect(pool.Get(ctx, client.ObjectKey{Name: h}, old)).To(Succeed())
+		Expect(pool.Delete(ctx, old)).To(Succeed())
+		Expect(pool.Create(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h, Labels: old.Labels}, Spec: old.Spec})).To(Succeed())
+		Eventually(func(g Gomega) {
+			c := drained(g, h)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		}).Should(Succeed())
+	})
+
 	It("takes the request and Drained back once the drain is unset, under its own field manager", func() {
 		h := newHost(false)
 		newCopy("web.e1", h, runtimev1alpha1.RoleActive)

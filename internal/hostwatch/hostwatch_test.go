@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/storage/names"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -27,6 +28,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
+	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/computelet"
@@ -59,7 +61,7 @@ var _ = Describe("hostwatch", func() {
 	// ago before now, for seconds.
 	renewIn := func(namespace, host string, ago time.Duration, seconds int32) {
 		lease := coordinationv1ac.Lease(host, namespace).WithSpec(coordinationv1ac.LeaseSpec().
-			WithHolderIdentity(host).
+			WithHolderIdentity(testenv.HostLeaseHolder(ctx, pool, host)).
 			WithLeaseDurationSeconds(seconds).
 			WithRenewTime(metav1.NewMicroTime(time.Now().Add(-ago))))
 		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
@@ -227,6 +229,76 @@ var _ = Describe("hostwatch", func() {
 			g.Expect(isLost(g, h)).To(BeFalse())
 			g.Expect(lostAtOf(g, h)).To(Equal(lostAt), "clearing Lost keeps when it was declared, for the quarantine")
 		}).WithTimeout(2 * grace).Should(Succeed())
+	})
+
+	// recreate deletes Host h and creates it anew under the same name, at
+	// once, as a computelet's heartbeat does after an operator's delete: the
+	// apiserver never shows the name absent for long. It returns the new UID.
+	recreate := func(h string) types.UID {
+		old := &runtimev1alpha1.Host{}
+		Expect(pool.Get(ctx, client.ObjectKey{Name: h}, old)).To(Succeed())
+		Expect(pool.Delete(ctx, old)).To(Succeed())
+		fresh := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h, Labels: old.Labels}, Spec: old.Spec}
+		Expect(pool.Create(ctx, fresh)).To(Succeed())
+		Expect(fresh.UID).NotTo(Equal(old.UID))
+		return fresh.UID
+	}
+
+	// Per incarnation (cell allocation and fencing design §4.21): a copy
+	// bound to an incarnation the Host no longer has is a lost incarnation,
+	// at once and whether or not the hostwatch saw the Host absent.
+	It("asks to recover, and releases, a copy bound to a recreated Host's old incarnation, and leaves the new one alone", func() {
+		h := newHost("r")
+		renew(h, 0, 40)
+		old := newCopy("web.e1", h)
+		na, va := newGrantCopies(old)
+		oldUID := old.Spec.HostRef.UID
+		newUID := recreate(h)
+		renew(h, 0, 40)
+		current := newCopy("db.e1", h)
+
+		Eventually(func(g Gomega) {
+			c, _ := recoveryOf(g, "web.e1")
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonHostLost))
+			// The suite's hostwatch may see the name absent between the delete
+			// and the create: either message names what was lost.
+			g.Expect(c.Message).To(Or(And(ContainSubstring(string(oldUID)), ContainSubstring(string(newUID))), ContainSubstring("Host absent")))
+			for _, obj := range []client.Object{old, na, va} {
+				g.Expect(finalizersOf(g, obj)).To(BeEmpty(), "%s released", obj.GetName())
+			}
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			c, _ := recoveryOf(g, "db.e1")
+			g.Expect(c).To(BeNil(), "the new incarnation's copy")
+			g.Expect(finalizersOf(g, current)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet))
+			g.Expect(isLost(g, h)).To(BeFalse())
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+	})
+
+	It("finds a copy of an old incarnation when it starts with the Host already recreated", func() {
+		h := newHost("s2")
+		old := newCopy("web.e1", h)
+		recreate(h)
+		r := &hostwatch.Reconciler{Client: pool, APIReader: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+		Expect(err).NotTo(HaveOccurred())
+		c, _ := recoveryOf(Default, "web.e1")
+		Expect(c).NotTo(BeNil())
+		Expect(finalizersOf(Default, old)).To(BeEmpty())
+	})
+
+	It("decides Lost only from a Lease of the Host's current incarnation", func() {
+		h := newHost("t")
+		newCopy("web.e1", h)
+		recreate(h)
+		By("the old incarnation's Lease, long expired: no evidence for the new one")
+		Expect(pool.Apply(ctx, coordinationv1ac.Lease(h, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
+			WithHolderIdentity(hostlease.Holder("old-incarnation", "0f6c1e2a-8a3b-4c5d-9e7f-102030405060")).
+			WithLeaseDurationSeconds(1).WithRenewTime(metav1.NewMicroTime(time.Now().Add(-time.Hour)))),
+			client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
+		Consistently(func(g Gomega) { g.Expect(isLost(g, h)).To(BeFalse()) }).WithTimeout(2 * grace).Should(Succeed())
 	})
 
 	It("releases the computelet's hold on every copy bound to a deleted Host", func() {
