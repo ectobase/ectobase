@@ -70,6 +70,10 @@ type Reconciler struct {
 	// Tracker, when set, records every Reconcile in flight, by the local
 	// wall clock, for the process's progress Lease (progress.Renewer).
 	Tracker *progress.Tracker
+	// Classified, when set, says whether the allocation sweep's first
+	// classification of this tenure has completed (Sweep.Classified):
+	// until then nothing is placed (design §4.17).
+	Classified func() bool
 
 	// leases times the hosts' Lease renewals by the local clock.
 	leases liveness.Observer
@@ -78,6 +82,10 @@ type Reconciler struct {
 // placeAttempts bounds the hosts one reconcile tries in turn: a host whose
 // record refused the reservation is left out for the pass.
 const placeAttempts = 8
+
+// classifyWait is how soon an instance is looked at again while the
+// allocation sweep has not classified the cell yet.
+const classifyWait = time.Second
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	inst := &runtimev1alpha1.MachineInstance{}
@@ -102,6 +110,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if inst.Spec.PoolRef == nil {
 		return ctrl.Result{}, nil
+	}
+	if r.Classified != nil && !r.Classified() {
+		return ctrl.Result{RequeueAfter: classifyWait}, nil
 	}
 
 	nets, vols, err := r.grants(ctx, inst)

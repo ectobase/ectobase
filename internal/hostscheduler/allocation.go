@@ -165,10 +165,16 @@ func (r *AllocationReconciler) keep(ctx context.Context, h *runtimev1alpha1.Host
 	}
 	want.Spec.Entries = entries
 	clearing := false
-	if q := rec.Spec.Quarantine; q != nil && clearsByInventory(q.Reason) {
+	if q := rec.Spec.Quarantine; q != nil {
 		ok, err := r.evidence(ctx, h, q)
 		if err != nil {
 			return ctrl.Result{}, err
+		}
+		if ok && HostClass(q.Reason).Inconsistent() {
+			ok, err = r.consistent(ctx, h, rec)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 		if ok {
 			want.Spec.Quarantine, clearing = nil, true
@@ -201,10 +207,39 @@ func (r *AllocationReconciler) keep(ctx context.Context, h *runtimev1alpha1.Host
 // clearRetry is how soon a refused clear is tried again without an event.
 const clearRetry = 5 * time.Second
 
-// clearsByInventory: a quarantine an inventory of the incarnation clears
-// here (the others are the sweep's, B7.4b.12).
-func clearsByInventory(reason runtimev1alpha1.QuarantineReason) bool {
-	return reason == runtimev1alpha1.QuarantineInventoryPending || reason == runtimev1alpha1.QuarantineMissingRecord
+// consistent says whether host h is Consistent by the cache (design
+// §4.17): every instance bound to its incarnation has a matching entry in
+// rec. The scheduler proposes to clear an allocation quarantine only then,
+// and never adopts: the inconsistency must have gone away (an admin's
+// repair, or the unexplained instance deleted). The cell decides again,
+// by quorum reads.
+func (r *AllocationReconciler) consistent(ctx context.Context, h *runtimev1alpha1.Host, rec *runtimev1alpha1.HostAllocation) (bool, error) {
+	list := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, list, client.MatchingLabels{runtimev1alpha1.LabelHost: h.Name}); err != nil {
+		return false, err
+	}
+	instances := map[types.UID]*runtimev1alpha1.MachineInstance{}
+	grants := map[types.NamespacedName]*runtimev1alpha1.NetworkAttachment{}
+	var bound []*runtimev1alpha1.MachineInstance
+	for i := range list.Items {
+		inst := &list.Items[i]
+		instances[inst.UID] = inst
+		if inst.Spec.HostRef == nil || inst.Spec.HostRef.Name != h.Name {
+			continue
+		}
+		bound = append(bound, inst)
+		for _, iface := range inst.Spec.Interfaces {
+			g := &runtimev1alpha1.NetworkAttachment{}
+			key := types.NamespacedName{Namespace: inst.Namespace, Name: iface.AttachmentName}
+			if err := r.Get(ctx, key, g); apierrors.IsNotFound(err) {
+				continue
+			} else if err != nil {
+				return false, err
+			}
+			grants[key] = g
+		}
+	}
+	return classifyHost(h.Name, h, rec, bound, instances, grants, true).Class == ClassConsistent, nil
 }
 
 // evidence reports whether h's inventory would clear q (design §4.19):
