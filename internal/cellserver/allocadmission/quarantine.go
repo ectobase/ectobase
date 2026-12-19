@@ -49,9 +49,20 @@ func (p *Plugin) quarantine(ctx context.Context, a admission.Attributes, old, cu
 			return fmt.Errorf("the quarantine (%s) does not clear: %w", was.Reason, err)
 		}
 	}
-	if old.Spec.RestorePending && !cur.Spec.RestorePending && is != nil {
-		if err := p.clearable(ctx, cur, is); err != nil {
-			return fmt.Errorf("the restore barrier is lowered only once the record's quarantine (%s) could clear: %w", is.Reason, err)
+	if old.Spec.RestorePending && !cur.Spec.RestorePending {
+		// Restore clear (review I2): a restored record may claim to be
+		// consistent while missing entries, so the barrier is lowered only
+		// under the quarantine the restore procedure set with it, and only
+		// once that quarantine could clear: allocation consistency and the
+		// inventory evidence always run.
+		if was == nil {
+			return errors.New("the restore barrier is lowered only under a quarantine (the restore procedure sets InventoryPending with it): set one, with a new nonce, first")
+		}
+		// A quarantine cleared in this same write was checked above.
+		if is != nil {
+			if err := p.clearable(ctx, cur, is); err != nil {
+				return fmt.Errorf("the restore barrier is lowered only once the record's quarantine (%s) could clear: %w", is.Reason, err)
+			}
 		}
 	}
 	return nil
