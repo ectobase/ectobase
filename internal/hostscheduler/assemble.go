@@ -32,6 +32,12 @@ type Options struct {
 	// identity (the lock's), which the broker requires of it; empty means
 	// the hostname.
 	Holder string
+	// SweepPeriod is the time between the allocation sweep's snapshots;
+	// zero means DefaultSweepPeriod.
+	SweepPeriod time.Duration
+	// SweepGate, when set, holds each sweep until it receives (a test
+	// seam: placement waits for the first).
+	SweepGate <-chan struct{}
 }
 
 // Assemble adds to mgr, the cell scheduler's manager on the cell
@@ -56,12 +62,23 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 	if err := progress.Add(mgr, renewer); err != nil {
 		return fmt.Errorf("adding the progress Lease: %w", err)
 	}
+	reader := o.APIReader
+	if reader == nil {
+		reader = mgr.GetAPIReader()
+	}
+	// The allocation sweep (design §4.11, §4.17): placement waits for
+	// its first classification.
+	sweep := &Sweep{Reader: reader, Client: mgr.GetClient(), Period: o.SweepPeriod, Gate: o.SweepGate}
+	if err := mgr.Add(sweep); err != nil {
+		return fmt.Errorf("adding the allocation sweep: %w", err)
+	}
 	if err := (&Reconciler{
 		Client:         mgr.GetClient(),
 		APIReader:      o.APIReader,
 		LeaseNamespace: o.LeaseNamespace,
 		Config:         cellConfig.Get,
 		Tracker:        renewer.Tracker,
+		Classified:     sweep.Classified,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the host scheduler: %w", err)
 	}
