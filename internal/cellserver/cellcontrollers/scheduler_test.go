@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -132,8 +133,9 @@ func TestScheduler(t *testing.T) {
 func TestBindReadFailsClosed(t *testing.T) {
 	p := New(Options{Host: func(context.Context, string) (*runtimeapi.Host, error) {
 		return nil, errors.New("etcd: secret detail")
-	}})
-	err := p.Validate(context.Background(), update(scheduler, "", bound("a"), instance()), nil)
+	}, Lease: (&electionLeases{renewed: testNow}).get, Now: func() time.Time { return testNow }})
+	a := update(scheduler, "", bound("a"), instance())
+	err := p.Validate(current(a), a, nil)
 	if err == nil {
 		t.Fatal("admitted")
 	}

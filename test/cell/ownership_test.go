@@ -4,6 +4,7 @@
 package cell_test
 
 import (
+	"context"
 	"encoding/json"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -18,6 +19,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -29,7 +31,7 @@ import (
 // scheduler does, over namespace ns only, until the spec ends.
 func runHostScheduler(ns string) {
 	GinkgoHelper()
-	mgr, err := ctrl.NewManager(cell.SchedulerConfig(), ctrl.Options{
+	mgr, err := ctrl.NewManager(cell.Fenced(context.Background(), cell.SchedulerConfig(), policy.GroupCellScheduler), ctrl.Options{
 		Scheme:  testenv.CellScheme(),
 		Metrics: metricsserver.Options{BindAddress: "0"},
 		// Leases are listed in the host Lease namespace only (§5.3).

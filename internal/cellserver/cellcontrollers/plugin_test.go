@@ -85,13 +85,21 @@ func (h hosts) get(_ context.Context, name string) (*runtimeapi.Host, error) {
 	return nil, nil
 }
 
-func testPlugin(h hosts) *Plugin { return New(Options{Host: h.get}) }
+// testPlugin is a plugin whose Hosts are h, and whose fenced roles hold their
+// election Leases (electionLeases) at testNow.
+func testPlugin(h hosts) *Plugin { return fencedPlugin(h, &electionLeases{renewed: testNow}) }
+
+// current is the context of a, presenting the current token of its user's
+// role (TestFencing checks the token; the other tests the rules).
+func current(a admission.Attributes) context.Context {
+	return fenced(tenureOf(a.GetUserInfo().GetName()))
+}
 
 // admitted reports whether p admits a; anything but a Forbidden refusal
 // fails t.
 func admitted(t *testing.T, p *Plugin, a admission.Attributes) bool {
 	t.Helper()
-	err := p.Validate(context.Background(), a, nil)
+	err := p.Validate(current(a), a, nil)
 	if err != nil && !apierrors.IsForbidden(err) {
 		t.Fatalf("not a Forbidden refusal: %v", err)
 	}
@@ -108,7 +116,7 @@ func check(t *testing.T, p *Plugin, rows []row) {
 	t.Helper()
 	for _, r := range rows {
 		if got := admitted(t, p, r.a); got != r.admit {
-			t.Errorf("%s: admitted=%v, want %v (%v)", r.name, got, r.admit, p.Validate(context.Background(), r.a, nil))
+			t.Errorf("%s: admitted=%v, want %v (%v)", r.name, got, r.admit, p.Validate(current(r.a), r.a, nil))
 		}
 	}
 }

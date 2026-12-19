@@ -18,6 +18,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -40,7 +41,9 @@ func clientFor(cfg *rest.Config) client.Client {
 var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)", func() {
 	var broker, scheduler, manager client.Client
 	BeforeEach(func() {
-		broker, scheduler, manager = clientFor(cell.BrokerConfig()), clientFor(cell.SchedulerConfig()), clientFor(cell.ControllerManagerConfig())
+		broker = clientFor(cell.BrokerConfig())
+		scheduler = clientFor(cell.Fenced(context.Background(), cell.SchedulerConfig(), policy.GroupCellScheduler))
+		manager = clientFor(cell.Fenced(context.Background(), cell.ControllerManagerConfig(), policy.GroupCellControllerManager))
 	})
 
 	// deliver has the broker deliver the unbound instance copy ns/name and

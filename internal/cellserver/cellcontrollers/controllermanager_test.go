@@ -258,7 +258,7 @@ func TestControllerManager(t *testing.T) {
 func TestReleaseReadFailsClosed(t *testing.T) {
 	p := New(Options{Host: func(context.Context, string) (*runtimeapi.Host, error) {
 		return nil, errors.New("etcd: secret detail")
-	}})
+	}, Lease: (&electionLeases{renewed: testNow}).get, Now: func() time.Time { return testNow }})
 	requested := with(bound("gone"), func(i *runtimeapi.MachineInstance) {
 		i.Status.Conditions = []metav1.Condition{cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost)}
 	})
@@ -266,7 +266,7 @@ func TestReleaseReadFailsClosed(t *testing.T) {
 		"release":            update(controllerManager, "", with(bound("gone"), released), with(bound("gone"), holding)),
 		"HostLost requested": update(controllerManager, "status", requested, bound("gone")),
 	} {
-		err := p.Validate(context.Background(), a, nil)
+		err := p.Validate(current(a), a, nil)
 		if err == nil {
 			t.Fatalf("%s: admitted", name)
 		}
