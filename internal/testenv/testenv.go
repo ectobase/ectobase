@@ -50,8 +50,12 @@ func Scheme() *runtime.Scheme {
 }
 
 // Start boots central's aggregated apiserver (all API groups), waits until its
-// API groups are served, and registers its shutdown with Ginkgo.
-func Start(scheme *runtime.Scheme) (client.Client, *rest.Config) {
+// API groups are served, and registers its shutdown with Ginkgo. opts apply
+// first (WithCentralFaults).
+func Start(scheme *runtime.Scheme, opts ...CentralOption) (client.Client, *rest.Config) {
+	for _, o := range opts {
+		o()
+	}
 	env, c, cfg := start(scheme, filepath.Join(repoRoot(), "config", "apiservice"), envtest.ProcessArgs{"mode": {"central"}})
 	centralEnv = env
 	centralConfig = cfg

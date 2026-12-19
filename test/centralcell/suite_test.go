@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package centralcell_test runs central's ectobase-apiserver under envtest
-// for the cell-principal specs (cell-controllers spec §3.2–§3.5, §12).
+// for the cell-principal specs (cell-controllers spec §3.2–§3.5, §12):
+// isolation through kube-apiserver, and central's fence on one replica and
+// on two, the second started with fault hooks (the cellfaults build).
 package centralcell_test
 
 import (
@@ -27,6 +29,9 @@ var (
 	centralCfg *rest.Config
 )
 
+// ns holds the suite's instances and grants.
+const ns = "t"
+
 func TestCentralCell(t *testing.T) {
 	SetDefaultEventuallyTimeout(10 * time.Second)
 	SetDefaultEventuallyPollingInterval(100 * time.Millisecond)
@@ -36,6 +41,9 @@ func TestCentralCell(t *testing.T) {
 
 var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
-	central, centralCfg = testenv.Start(testenv.Scheme())
-	Expect(central.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ectobase-cells"}})).To(Succeed())
+	central, centralCfg = testenv.Start(testenv.Scheme(), testenv.WithCentralFaults())
+	for _, n := range []string{"ectobase-cells", ns} {
+		Expect(central.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: n}})).To(Succeed())
+	}
+	testenv.CellClusterRole(ctx, central)
 })

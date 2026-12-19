@@ -1,0 +1,316 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package centralcell_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	clientv3 "go.etcd.io/etcd/client/v3"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"go.opendefense.cloud/kit/envtest"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/client-go/clientset/versioned"
+	"github.com/ectobase/ectobase/internal/fence"
+	"github.com/ectobase/ectobase/internal/testenv"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var seq atomic.Int64
+
+// uniq is base made unique in the suite: every spec has cells, pools and
+// objects of its own, so one spec's revocations touch no other's.
+func uniq(base string) string { return fmt.Sprintf("%s-%d", base, seq.Add(1)) }
+
+// cellFixture is a registered cell bound to its pool, and its principal.
+type cellFixture struct {
+	Name, Pool string
+	CellUID    types.UID
+	UID        types.UID     // the principal's ServiceAccount UID
+	Cfg        *rest.Config  // the principal, through kube-apiserver
+	C          client.Client // the principal's client, through kube-apiserver
+}
+
+// User is the principal's user name.
+func (f *cellFixture) User() string { return "system:serviceaccount:ectobase-cells:" + f.Name }
+
+// On is the principal on replica r, reached directly with its user, UID
+// and groups (as kube-apiserver's aggregator forwards them).
+func (f *cellFixture) On(r *envtest.Replica) *rest.Config {
+	return r.Config(f.User(), string(f.UID), testenv.PrincipalGroups...)
+}
+
+// newCell creates a registered cell bound to its pool, and its principal.
+func newCell(ctx context.Context, base string) *cellFixture {
+	f := &cellFixture{Name: uniq("cell-" + base), Pool: uniq("pool-" + base)}
+	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: f.Name},
+		Spec: computev1alpha1.ComputeCellSpec{Pool: f.Pool, Lifecycle: computev1alpha1.CellActive}}
+	Expect(central.Create(ctx, cell)).To(Succeed())
+	f.CellUID = cell.UID
+	pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: f.Pool},
+		Spec: computev1alpha1.MachinePoolSpec{CellRef: &computev1alpha1.CellReference{Name: f.Name, UID: cell.UID}}}
+	Expect(central.Create(ctx, pool)).To(Succeed())
+	DeferCleanup(func(ctx context.Context) {
+		_ = central.Delete(ctx, pool)
+		_ = central.Delete(ctx, &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: f.Name}})
+	})
+	f.Cfg, f.UID = testenv.CellPrincipal(ctx, f.Name)
+	register(ctx, f.Name, f.UID, "id-"+f.Name)
+	var err error
+	f.C, err = client.New(f.Cfg, client.Options{Scheme: central.Scheme()})
+	Expect(err).NotTo(HaveOccurred())
+	return f
+}
+
+// register writes cell's registration as an operator: identity and principal.
+func register(ctx context.Context, cell string, principal types.UID, identity string) uint64 {
+	var rv uint64
+	updateCell(ctx, cell, func(c *computev1alpha1.ComputeCell) {
+		c.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: types.UID(identity), PrincipalUID: principal, RegisteredAt: metav1.Now()}
+	}, true, &rv)
+	return rv
+}
+
+// updateCell changes cell as an operator (status: its status), returning
+// the revision of the write in rv.
+func updateCell(ctx context.Context, cell string, mut func(*computev1alpha1.ComputeCell), status bool, rv *uint64) {
+	Eventually(func() error {
+		c := &computev1alpha1.ComputeCell{}
+		if err := central.Get(ctx, client.ObjectKey{Name: cell}, c); err != nil {
+			return err
+		}
+		mut(c)
+		var err error
+		if status {
+			err = central.Status().Update(ctx, c)
+		} else {
+			err = central.Update(ctx, c)
+		}
+		if err == nil && rv != nil {
+			*rv = fence.ResourceVersion(c)
+		}
+		return err
+	}).Should(Succeed())
+}
+
+// revoke sets cell's spec.revoked and returns the revision of the change.
+func revoke(ctx context.Context, cell string) uint64 {
+	var rv uint64
+	updateCell(ctx, cell, func(c *computev1alpha1.ComputeCell) { c.Spec.Revoked = true }, false, &rv)
+	return rv
+}
+
+// cordon moves cell to Cordoned: a change of an authorization input that
+// leaves the principal its scope.
+func cordon(ctx context.Context, cell string) uint64 {
+	var rv uint64
+	updateCell(ctx, cell, func(c *computev1alpha1.ComputeCell) { c.Spec.Lifecycle = computev1alpha1.CellCordoned }, false, &rv)
+	return rv
+}
+
+// placed creates the instance name committed to pool (poolRef and label).
+func placed(ctx context.Context, pool, name string) *runtimev1alpha1.MachineInstance {
+	inst := &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
+		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: name}, Epoch: 1,
+			Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"},
+			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: pool}},
+	}
+	Expect(central.Create(ctx, inst)).To(Succeed())
+	return inst
+}
+
+// volumeGrant creates a VolumeAttachment of inst on inst's pool.
+func volumeGrant(ctx context.Context, inst *runtimev1alpha1.MachineInstance, name string) *runtimev1alpha1.VolumeAttachment {
+	pool := inst.Spec.PoolRef.Name
+	g := &runtimev1alpha1.VolumeAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
+		Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "vol-" + name},
+			InstanceName: inst.Name, InstanceUID: inst.UID, Volume: "vol-" + name, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: pool}},
+	}
+	Expect(central.Create(ctx, g)).To(Succeed())
+	return g
+}
+
+// touch changes an annotation of obj as an operator, a write at a later
+// revision, and returns that revision.
+func touch(ctx context.Context, obj client.Object) uint64 {
+	Eventually(func() error {
+		if err := central.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			return err
+		}
+		a := obj.GetAnnotations()
+		if a == nil {
+			a = map[string]string{}
+		}
+		a["test.ectobase.dev/touched"] = time.Now().Format(time.RFC3339Nano)
+		obj.SetAnnotations(a)
+		return central.Update(ctx, obj)
+	}).Should(Succeed())
+	return fence.ResourceVersion(obj)
+}
+
+// clientFor is a client of cfg.
+func clientFor(cfg *rest.Config) client.Client {
+	c, err := client.New(cfg, client.Options{Scheme: central.Scheme()})
+	Expect(err).NotTo(HaveOccurred())
+	return c
+}
+
+// poolSelector selects pool's objects.
+func poolSelector(pool string) string { return runtimev1alpha1.LabelPool + "=" + pool }
+
+// grantsOf lists pool's VolumeAttachments with cfg; it returns the list's
+// resourceVersion.
+func grantsOf(ctx context.Context, cfg *rest.Config, pool string) (*runtimev1alpha1.VolumeAttachmentList, error) {
+	return versioned.NewForConfigOrDie(cfg).RuntimeV1alpha1().VolumeAttachments(ns).List(ctx, metav1.ListOptions{LabelSelector: poolSelector(pool)})
+}
+
+// watchGrants watches pool's VolumeAttachments with cfg from rv ("": from
+// current state), with bookmarks.
+func watchGrants(ctx context.Context, cfg *rest.Config, pool, rv string) (watch.Interface, error) {
+	return versioned.NewForConfigOrDie(cfg).RuntimeV1alpha1().VolumeAttachments(ns).Watch(ctx,
+		metav1.ListOptions{LabelSelector: poolSelector(pool), ResourceVersion: rv, AllowWatchBookmarks: true})
+}
+
+// recorder collects a watch's events until it closes.
+type recorder struct {
+	mu     sync.Mutex
+	events []watch.Event
+	closed bool
+}
+
+func record(w watch.Interface) *recorder {
+	r := &recorder{}
+	go func() {
+		for ev := range w.ResultChan() {
+			r.mu.Lock()
+			r.events = append(r.events, ev)
+			r.mu.Unlock()
+		}
+		r.mu.Lock()
+		r.closed = true
+		r.mu.Unlock()
+	}()
+	DeferCleanup(w.Stop)
+	return r
+}
+
+// Closed reports whether the watch closed.
+func (r *recorder) Closed() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.closed }
+
+// AtOrPast returns the events (bookmarks included) at revision rv or later,
+// and every error event.
+func (r *recorder) AtOrPast(rv uint64) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, ev := range r.events {
+		if ev.Type == watch.Error || fence.ResourceVersion(ev.Object) >= rv {
+			out = append(out, fmt.Sprintf("%s@%d", ev.Type, fence.ResourceVersion(ev.Object)))
+		}
+	}
+	return out
+}
+
+// Last is the revision of the last event delivered (0: none).
+func (r *recorder) Last() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var last uint64
+	for _, ev := range r.events {
+		if ev.Type != watch.Error {
+			last = max(last, fence.ResourceVersion(ev.Object))
+		}
+	}
+	return last
+}
+
+// isRetryable503 reports a retryable 503 (Retry-After set).
+func isRetryable503(err error) bool {
+	s, ok := err.(apierrors.APIStatus)
+	return ok && apierrors.IsServiceUnavailable(err) && s.Status().Details != nil && s.Status().Details.RetryAfterSeconds > 0
+}
+
+// etcd is a client of the etcd central's replicas share.
+func etcd() *clientv3.Client {
+	c, err := clientv3.New(clientv3.Config{Endpoints: []string{testenv.CentralEtcdURL()}, DialTimeout: 5 * time.Second})
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(c.Close)
+	return c
+}
+
+// restore rewrites the stored object whose etcd key ends in suffix, as a
+// restore of etcd would, bypassing validation and admission: mut changes
+// its JSON. It returns the revision of the write.
+func restore(ctx context.Context, suffix string, mut func(map[string]any)) uint64 {
+	e := etcd()
+	resp, err := e.Get(ctx, "/", clientv3.WithPrefix(), clientv3.WithKeysOnly())
+	Expect(err).NotTo(HaveOccurred())
+	var key string
+	for _, kv := range resp.Kvs {
+		if strings.HasSuffix(string(kv.Key), suffix) {
+			key = string(kv.Key)
+		}
+	}
+	Expect(key).NotTo(BeEmpty(), "no etcd key ends in %s", suffix)
+	got, err := e.Get(ctx, key)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(got.Kvs).To(HaveLen(1))
+	var obj map[string]any
+	Expect(json.Unmarshal(got.Kvs[0].Value, &obj)).To(Succeed(), "central stores JSON: %q", got.Kvs[0].Value[:min(16, len(got.Kvs[0].Value))])
+	mut(obj)
+	raw, err := json.Marshal(obj)
+	Expect(err).NotTo(HaveOccurred())
+	put, err := e.Txn(ctx).If(clientv3.Compare(clientv3.ModRevision(key), "=", got.Kvs[0].ModRevision)).Then(clientv3.OpPut(key, string(raw))).Commit()
+	Expect(err).NotTo(HaveOccurred())
+	Expect(put.Succeeded).To(BeTrue())
+	return uint64(put.Header.Revision)
+}
+
+// rawGet is a GET of path with cfg that is never retried (client-go
+// retries a 503 with Retry-After): its status and Retry-After. The body
+// is not read: a watch that opens is closed at once.
+func rawGet(ctx context.Context, cfg *rest.Config, path string) (int, string) {
+	c, err := rest.HTTPClientFor(cfg)
+	Expect(err).NotTo(HaveOccurred())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(cfg.Host, "/")+path, nil)
+	Expect(err).NotTo(HaveOccurred())
+	resp, err := c.Do(req)
+	Expect(err).NotTo(HaveOccurred())
+	_ = resp.Body.Close()
+	return resp.StatusCode, resp.Header.Get("Retry-After")
+}
+
+// grantPath is the path of pool's VolumeAttachments (name: one of them),
+// watch: a watch of them.
+func grantPath(pool, name string, watch bool) string {
+	p := "/apis/runtime.ectobase.dev/v1alpha1/namespaces/" + ns + "/volumeattachments"
+	if name != "" {
+		return p + "/" + name
+	}
+	p += "?labelSelector=" + url.QueryEscape(poolSelector(pool))
+	if watch {
+		p += "&watch=1"
+	}
+	return p
+}
