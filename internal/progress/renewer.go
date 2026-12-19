@@ -36,7 +36,12 @@ const (
 // observation) then sees it expire after Duration.
 //
 // It is a leader-elected runnable: a process that does not lead renews
-// nothing. Add it to the manager whose reconcilers Tracker wraps, and its
+// nothing. A leader stalled for Bound plus Duration gives up its lead: Start
+// returns an error, which stops the manager. Caches that never sync stop
+// nothing (a slow first sync is no stall), and once they synced the
+// manager's cache never reports them unsynced again: Synced is a one-shot
+// latch in practice. That is accepted: the progress Lease is evidence of
+// liveness and progress, not of correct reconciliation (spec §4). Add it to the manager whose reconcilers Tracker wraps, and its
 // Check to the manager's readiness checks.
 type Renewer struct {
 	// Client reads and writes the Lease; its identity must be allowed to
@@ -96,6 +101,12 @@ func (r *Renewer) Start(ctx context.Context) error {
 				log.Info("caches not synced: not renewing the progress Lease")
 			}
 			waiting = true
+		// Stalled past the bound and a whole Lease duration on top: whoever
+		// reads the Lease has seen it expire. Give up the lead, so a standby
+		// takes over: the manager exits on the error and the pod restarts. A
+		// hung reconcile must not hold the lead forever.
+		case r.Tracker.Stalled(now, r.bound()+r.duration()):
+			return fmt.Errorf("progress: a reconcile has been in flight longer than %s plus the progress Lease's duration %s: giving up the lead", r.bound(), r.duration())
 		case r.Tracker.Stalled(now, r.bound()):
 			if !stalled {
 				log.Info("a reconcile has been in flight longer than the stall bound: not renewing the progress Lease", "bound", r.bound())
