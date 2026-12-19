@@ -32,9 +32,6 @@ func TestFlagsDefaults(t *testing.T) {
 	if f.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace {
 		t.Errorf("--lease-namespace defaults to %q", f.LeaseNamespace)
 	}
-	if !f.LeaderElect {
-		t.Error("leader election is off by default")
-	}
 	if f.LeaderElectionNamespace != runtimev1alpha1.DefaultElectionNamespace {
 		t.Errorf("--leader-election-namespace defaults to %q", f.LeaderElectionNamespace)
 	}
@@ -47,11 +44,11 @@ func TestFlagsDefaults(t *testing.T) {
 }
 
 func TestFlagsSet(t *testing.T) {
-	f, err := parse("--cell-kubeconfig=/etc/cell", "--leader-elect=false", "--progress-stall-bound=30s", "--lease-namespace=leases")
+	f, err := parse("--cell-kubeconfig=/etc/cell", "--leader-elect=true", "--progress-stall-bound=30s", "--lease-namespace=leases")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.LeaderElect || f.ProgressStallBound != 30*time.Second || f.LeaseNamespace != "leases" {
+	if f.ProgressStallBound != 30*time.Second || f.LeaseNamespace != "leases" {
 		t.Errorf("%+v", f)
 	}
 }
@@ -66,8 +63,10 @@ func TestFlagsReject(t *testing.T) {
 		"no election namespace": {"--cell-kubeconfig=/etc/cell", "--leader-election-namespace="},
 		// The cell's permission matrix lets the controllers write their
 		// Leases in ectobase-election only (cell-controllers spec §5.3).
-		"another election namespace":                  {"--cell-kubeconfig=/etc/cell", "--leader-election-namespace=kube-system"},
-		"another election namespace without election": {"--cell-kubeconfig=/etc/cell", "--leader-elect=false", "--leader-election-namespace=kube-system"},
+		"another election namespace": {"--cell-kubeconfig=/etc/cell", "--leader-election-namespace=kube-system"},
+		// The cell requires election: two replicas without it would both
+		// bind, and renew one progress Lease.
+		"no election": {"--cell-kubeconfig=/etc/cell", "--leader-elect=false"},
 	} {
 		if _, err := parse(args...); err == nil {
 			t.Errorf("%s: accepted %v", name, args)
@@ -89,5 +88,12 @@ func TestFlagsNameWhatIsMissing(t *testing.T) {
 func TestFlagsHelp(t *testing.T) {
 	if _, err := parse("--help"); !errors.Is(err, flag.ErrHelp) {
 		t.Errorf("--help: %v", err)
+	}
+}
+
+func TestFlagsNameWhyElectionIsRequired(t *testing.T) {
+	_, err := parse("--cell-kubeconfig=/etc/cell", "--leader-elect=false")
+	if err == nil || !strings.Contains(err.Error(), "--leader-elect") {
+		t.Errorf("--leader-elect=false: %v", err)
 	}
 }

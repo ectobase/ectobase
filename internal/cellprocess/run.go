@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -37,6 +38,17 @@ func Scheme() *runtime.Scheme {
 	return scheme
 }
 
+// GracefulShutdownTimeout is how long a stopping process waits for its
+// runnables (controller-runtime's default, set explicitly): the pod's
+// terminationGracePeriodSeconds must exceed it (cell-controllers plan B7).
+const GracefulShutdownTimeout = 15 * time.Second
+
+// ClientTimeout bounds every request of the manager's client (not the
+// cache's watches): a write that hangs is given up within half the renew
+// deadline, so a deposed leader's write is not sent long after it lost the
+// lead.
+const ClientTimeout = election.RenewDeadline / 2
+
 // ManagerOptions are the manager options of a process with flags f that
 // elects on the Lease electionID, through cfg: Leases cached in the host
 // Lease namespace and the election namespace only (the cell lets a
@@ -48,22 +60,26 @@ func ManagerOptions(f *Flags, cfg *rest.Config, scheme *runtime.Scheme, election
 		Scheme:                        scheme,
 		Metrics:                       metricsserver.Options{BindAddress: f.MetricsAddr},
 		HealthProbeBindAddress:        f.ProbeAddr,
-		LeaderElection:                f.LeaderElect,
+		LeaderElection:                true,
 		LeaderElectionID:              electionID,
 		LeaderElectionNamespace:       f.LeaderElectionNamespace,
 		LeaderElectionReleaseOnCancel: true,
 		RenewDeadline:                 ptr.To(election.RenewDeadline),
+		GracefulShutdownTimeout:       ptr.To(GracefulShutdownTimeout),
+		NewClient: func(cfg *rest.Config, options client.Options) (client.Client, error) {
+			cfg = rest.CopyConfig(cfg)
+			cfg.Timeout = ClientTimeout
+			return client.New(cfg, options)
+		},
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
 			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{f.LeaseNamespace: {}, f.LeaderElectionNamespace: {}}},
 		}},
 	}
-	if f.LeaderElect {
-		lock, err := election.Lock(rest.CopyConfig(cfg), f.LeaderElectionNamespace, electionID, election.RenewDeadline)
-		if err != nil {
-			return ctrl.Options{}, fmt.Errorf("the leader-election lock: %w", err)
-		}
-		o.LeaderElectionResourceLockInterface = lock
+	lock, err := election.Lock(rest.CopyConfig(cfg), f.LeaderElectionNamespace, electionID, election.RenewDeadline)
+	if err != nil {
+		return ctrl.Options{}, fmt.Errorf("the leader-election lock: %w", err)
 	}
+	o.LeaderElectionResourceLockInterface = lock
 	return o, nil
 }
 

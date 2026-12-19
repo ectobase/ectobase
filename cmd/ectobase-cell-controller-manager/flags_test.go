@@ -16,11 +16,14 @@ func TestParseFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	if f.CellKubeconfig != "/etc/cell" || f.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace ||
-		!f.LeaderElect || f.LeaderElectionNamespace != runtimev1alpha1.DefaultElectionNamespace || f.ProgressStallBound != 2*time.Minute {
+		f.LeaderElectionNamespace != runtimev1alpha1.DefaultElectionNamespace || f.ProgressStallBound != 2*time.Minute {
 		t.Errorf("defaults: %+v", f)
 	}
 	if _, err := parseFlags(nil); err == nil {
 		t.Error("accepted no --cell-kubeconfig")
+	}
+	if _, err := parseFlags([]string{"--cell-kubeconfig=/etc/cell", "--leader-elect=false"}); err == nil {
+		t.Error("accepted --leader-elect=false")
 	}
 	if _, err := parseFlags([]string{"--cell-kubeconfig=/etc/cell", "--pool=pool-a"}); err == nil {
 		t.Error("accepted --pool: the process serves every pool of its cell")

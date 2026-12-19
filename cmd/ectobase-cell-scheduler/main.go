@@ -18,7 +18,7 @@ import (
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 )
 
-const usage = "usage: ectobase-cell-scheduler --cell-kubeconfig=PATH [--lease-namespace=ectobase-system] [--leader-elect=false] [--progress-stall-bound=2m] [--metrics-bind-address=:8080] [--health-probe-bind-address=:8081]"
+const usage = "usage: ectobase-cell-scheduler --cell-kubeconfig=PATH [--lease-namespace=ectobase-system] [--leader-election-namespace=ectobase-election] [--progress-stall-bound=2m] [--metrics-bind-address=:8080] [--health-probe-bind-address=:8081] [--zap-log-level=info] [--zap-devel] [--zap-encoder=json|console] [--zap-stacktrace-level=error] [--zap-time-encoding=epoch]"
 
 func main() {
 	cellprocess.Main(name, usage, policy.LeaseScheduler, os.Args[1:], func(mgr ctrl.Manager, f *cellprocess.Flags) error {

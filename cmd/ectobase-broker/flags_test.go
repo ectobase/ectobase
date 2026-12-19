@@ -115,9 +115,19 @@ func TestParseFlagsRecovery(t *testing.T) {
 	}
 }
 
-func TestParseFlagsEmptyElectionNamespaceWithoutLeaderElection(t *testing.T) {
-	if _, err := parseFlags(with("--leader-elect=false", "--leader-election-namespace=")); err != nil {
-		t.Fatalf("an unused empty namespace: %v", err)
+// The broker caches the cell processes' Leases in ectobase-election
+// (CellCacheOptions), and the cell admits its election Lease only there: any
+// other namespace is refused, with or without election.
+func TestParseFlagsElectionNamespaceIsTheCells(t *testing.T) {
+	for _, args := range [][]string{
+		with("--leader-election-namespace=kube-system"),
+		with("--leader-elect=false", "--leader-election-namespace="),
+		with("--leader-elect=false", "--leader-election-namespace=kube-system"),
+	} {
+		_, err := parseFlags(args)
+		if err == nil || !strings.Contains(err.Error(), runtimev1alpha1.DefaultElectionNamespace) {
+			t.Errorf("%v: %v", args, err)
+		}
 	}
 }
 

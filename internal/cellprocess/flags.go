@@ -27,7 +27,6 @@ import (
 type Flags struct {
 	CellKubeconfig          string
 	LeaseNamespace          string
-	LeaderElect             bool
 	LeaderElectionNamespace string
 	ProgressStallBound      time.Duration
 	MetricsAddr             string
@@ -43,8 +42,10 @@ func NewFlagSet(name string) (*flag.FlagSet, func() (*Flags, error)) {
 	f := &Flags{}
 	fs.StringVar(&f.CellKubeconfig, "cell-kubeconfig", "", "Kubeconfig of the cell-apiserver, with this process's certificate (required). It reaches no other API.")
 	fs.StringVar(&f.LeaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the hosts' Leases, which computelets renew.")
-	// On by default: a second replica waits for the lead.
-	fs.BoolVar(&f.LeaderElect, "leader-elect", true, "Enable leader election in the cell, so only one replica runs.")
+	// Always on: two replicas without it would both bind, and renew one
+	// progress Lease. The flag stays so a command line may say so.
+	leaderElect := true
+	fs.BoolVar(&leaderElect, "leader-elect", true, "Leader election in the cell; it cannot be turned off.")
 	fs.StringVar(&f.LeaderElectionNamespace, "leader-election-namespace", runtimev1alpha1.DefaultElectionNamespace, "Namespace of the leader-election and progress Leases; the cell allows only "+runtimev1alpha1.DefaultElectionNamespace+".")
 	fs.DurationVar(&f.ProgressStallBound, "progress-stall-bound", progress.DefaultStallBound, "How long one reconcile may be in flight before the process stops renewing its progress Lease.")
 	fs.StringVar(&f.MetricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
@@ -52,6 +53,8 @@ func NewFlagSet(name string) (*flag.FlagSet, func() (*Flags, error)) {
 	f.Zap.BindFlags(fs)
 	return fs, func() (*Flags, error) {
 		switch {
+		case !leaderElect:
+			return nil, errors.New("--leader-elect=false is refused: the cell requires leader election, so only one replica of a process runs")
 		case f.CellKubeconfig == "":
 			return nil, errors.New("--cell-kubeconfig is required")
 		case f.LeaseNamespace == "":
