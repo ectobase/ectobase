@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package hvadmission is the cell's hypervisor admission (cell-apiserver spec
-// §4.6), the cell-apiserver's only admission plugin. The resource boundary
+// §4.6), the cell-apiserver's first admission plugin (the controllers' field
+// ownership, cellcontrollers, follows it). The resource boundary
 // has already decided, in storage and before anything of the request was
 // applied, that the object is the host's; this plugin decides which of its
 // fields the host may change. Every rule is an allowlist: a write is

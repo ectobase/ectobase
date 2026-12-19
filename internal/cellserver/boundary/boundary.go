@@ -79,6 +79,7 @@ type Boundary struct {
 	follower   *fence.Follower
 	hooks      Hooks
 	instances  *genericregistry.Store // the undecorated instance store, for owner reads
+	hosts      *genericregistry.Store // the undecorated Host store, for the forced release
 	optsGetter generic.RESTOptionsGetter
 	owners     *fence.Reads
 }
@@ -110,6 +111,9 @@ func (b *Boundary) Decorate(group, path string, s rest.Storage) (rest.Storage, e
 		return s, nil
 	}
 	store := kitrest.Unwrap(s)
+	if k == KindHost && sub == "" {
+		b.hosts = store
+	}
 	if k == KindMachineInstance && sub == "" {
 		b.instances = store
 	}
@@ -183,4 +187,23 @@ func (b *Boundary) WithConnectionClose(h http.Handler) http.Handler {
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// Host reads the Host name as stored, from etcd, never from a cache (as
+// Owner): the cellcontrollers admission's read for the forced release
+// (cell-controllers spec §5.4). It returns (nil, nil) if there is none;
+// callers fail closed on an error.
+func (b *Boundary) Host(ctx context.Context, name string) (*runtimeapi.Host, error) {
+	if b.hosts == nil {
+		return nil, errors.New("the Host storage is not installed")
+	}
+	// The request may be one in a namespace (an instance's); a Host has none.
+	obj, err := b.hosts.Get(genericapirequest.WithNamespace(ctx, metav1.NamespaceNone), name, &metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	return obj.(*runtimeapi.Host), nil
 }
