@@ -13,7 +13,7 @@ import (
 )
 
 func bound(host string) *runtimev1alpha1.MachineInstance {
-	return &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{HostRef: &runtimev1alpha1.LocalObjectReference{Name: host}}}
+	return &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{HostRef: &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"}}}
 }
 
 func noFit(inst *runtimev1alpha1.MachineInstance, reporter string) {
@@ -55,7 +55,7 @@ func TestStates(t *testing.T) {
 }
 
 func TestInternalMatchesExternal(t *testing.T) {
-	i := &runtimeapi.MachineInstance{Spec: runtimeapi.MachineInstanceSpec{HostRef: &runtimeapi.LocalObjectReference{Name: "a"}}}
+	i := &runtimeapi.MachineInstance{Spec: runtimeapi.MachineInstanceSpec{HostRef: &runtimeapi.HostReference{Name: "a", UID: "host-uid"}}}
 	i.Status.Host = "a"
 	i.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit}}
 	if f := OfInternal(i, true); f.State() != Releasing || f.Host != "a" || !f.Leaving() {

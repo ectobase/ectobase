@@ -206,7 +206,7 @@ var _ = Describe("two replicas of a cell, one of them late", Ordered, func() {
 			ws = append(ws, w)
 		}
 		// The label goes, with a change a never had; the copy goes at once.
-		patch := []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:null},"annotations":{"after":"relabel"}}}`, runtimev1alpha1.LabelHost))
+		patch := []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:null},"annotations":{%q:null,"after":"relabel"}}}`, runtimev1alpha1.LabelHost, runtimev1alpha1.AnnotationHostUID))
 		Expect(adm.Patch(ctx, g, client.RawPatch(types.MergePatchType, patch))).To(Succeed())
 		Expect(adm.Delete(ctx, g)).To(Succeed())
 
@@ -268,7 +268,7 @@ var _ = Describe("two replicas of a cell, one of them late", Ordered, func() {
 		Expect(ok).To(BeTrue())
 
 		By("the takeback removing the label, then crashing")
-		patch := []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:null}}}`, runtimev1alpha1.LabelHost))
+		patch := []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:null},"annotations":{%q:null}}}`, runtimev1alpha1.LabelHost, runtimev1alpha1.AnnotationHostUID))
 		Expect(adm.Patch(ctx, g, client.RawPatch(types.MergePatchType, patch))).To(Succeed())
 		ev, ok := nextEvent(w, 10*time.Second)
 		Expect(ok).To(BeTrue())

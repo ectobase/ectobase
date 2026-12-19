@@ -347,7 +347,7 @@ func TestReplicasNeverCarryTheHostLabel(t *testing.T) {
 // hint spec.targetHostRef is central's and is copied.
 func TestInstanceReplicaNeverCarriesTheHostRef(t *testing.T) {
 	inst := instance("pool-a")
-	inst.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: "mallory"}
+	inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "mallory", UID: "host-uid"}
 	inst.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "host-9"}
 	replica, err := InstanceReplica(inst)
 	if err != nil {

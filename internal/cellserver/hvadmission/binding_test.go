@@ -21,12 +21,15 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
-// boundTo is instance ns/web (UID u1) bound to host with its host label;
-// unbound for "".
+// hostUID is the UID of host's current incarnation in these tests.
+func hostUID(host string) types.UID { return types.UID("hu-" + host) }
+
+// boundTo is instance ns/web (UID u1) bound to host's current incarnation
+// with its host label; unbound for "".
 func boundTo(host string) *runtimeapi.MachineInstance {
 	i := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web", UID: "u1"}}
 	if host != "" {
-		i.Spec.HostRef = &runtimeapi.LocalObjectReference{Name: host}
+		i.Spec.HostRef = &runtimeapi.HostReference{Name: host, UID: hostUID(host)}
 		i.Labels = map[string]string{runtimev1alpha1.LabelHost: host}
 	}
 	return i
@@ -36,6 +39,7 @@ func labelled(host string, owner types.UID) *runtimeapi.NetworkAttachment {
 	g := &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.eth0", Labels: map[string]string{}}}
 	if host != "" {
 		g.Labels[runtimev1alpha1.LabelHost] = host
+		g.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: string(hostUID(host))}
 	}
 	if owner != "" {
 		g.OwnerReferences = []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
@@ -69,6 +73,31 @@ func TestBindingTransitions(t *testing.T) {
 		{"unbind", boundTo("a"), boundTo(""), true},
 		{"unchanged", boundTo("a"), boundTo("a"), true},
 		{"rebind in one write", boundTo("a"), boundTo("b"), false},
+		{"rebind to another incarnation of the host in one write", boundTo("a"), func() *runtimeapi.MachineInstance {
+			i := boundTo("a")
+			i.Spec.HostRef.UID = "hu-a-2"
+			return i
+		}(), false},
+		{"label a grant without host-uid", labelled("", "u1"), func() *runtimeapi.NetworkAttachment {
+			g := labelled("a", "u1")
+			g.Annotations = nil
+			return g
+		}(), false},
+		{"host-uid without the label", labelled("", "u1"), func() *runtimeapi.NetworkAttachment {
+			g := labelled("", "u1")
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: "hu-a"}
+			return g
+		}(), false},
+		{"change host-uid while labelled", labelled("a", "u1"), func() *runtimeapi.NetworkAttachment {
+			g := labelled("a", "u1")
+			g.Annotations[runtimev1alpha1.AnnotationHostUID] = "hu-a-2"
+			return g
+		}(), false},
+		{"remove the label, leaving host-uid", labelled("a", "u1"), func() *runtimeapi.NetworkAttachment {
+			g := labelled("", "u1")
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: "hu-a"}
+			return g
+		}(), false},
 		{"label a grant", labelled("", "u1"), labelled("a", "u1"), true},
 		{"unlabel a grant", labelled("a", "u1"), labelled("", "u1"), true},
 		{"relabel a grant in one write", labelled("a", "u1"), labelled("b", "u1"), false},
@@ -116,6 +145,11 @@ func TestGrantLabelOnlyForTheOwnersBinding(t *testing.T) {
 		{"owner bound to a", testPlugin(boundTo("a")), true},
 		{"owner unbound (a stale leader after the unbind)", testPlugin(boundTo("")), false},
 		{"owner bound to b (a stale leader after a rebind)", testPlugin(boundTo("b")), false},
+		{"owner bound to another incarnation of a", testPlugin(func() *runtimeapi.MachineInstance {
+			i := boundTo("a")
+			i.Spec.HostRef.UID = "hu-a-2"
+			return i
+		}()), false},
 		{"owner rejected by a", testPlugin(rejected), false},
 		{"owner being deleted", testPlugin(beingDeleted), false},
 		{"no owner", testPlugin(), false},

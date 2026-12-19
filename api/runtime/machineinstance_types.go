@@ -23,9 +23,9 @@ type MachineInstanceSpec struct {
 	// PreviousPoolRef is the pool the previous epoch's instance was placed
 	// on. The scheduler prefers it among the pools that fit.
 	PreviousPoolRef *LocalObjectReference
-	// HostRef is the host the host scheduler bound the instance to. It is
-	// set only on a pool-cluster copy.
-	HostRef *LocalObjectReference
+	// HostRef is the host incarnation the host scheduler bound the instance
+	// to: the Host's name and UID. It is set only on a pool-cluster copy.
+	HostRef *HostReference
 	// Migration, on a live migration's source, carries the target's endpoint.
 	Migration *InstanceMigration
 	// MigrationGroup, on a live migration's target, is the source host's

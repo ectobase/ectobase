@@ -30,9 +30,9 @@ type MachineInstanceSpecApplyConfiguration struct {
 	// on, set by the instance controller when it expands the next epoch. The
 	// scheduler prefers it among the pools that fit.
 	PreviousPoolRef *LocalObjectReferenceApplyConfiguration `json:"previousPoolRef,omitempty"`
-	// HostRef is the host the host scheduler bound the instance to. It is
-	// set only on a pool-cluster copy.
-	HostRef *LocalObjectReferenceApplyConfiguration `json:"hostRef,omitempty"`
+	// HostRef is the host incarnation the host scheduler bound the instance
+	// to: the Host's name and UID. It is set only on a pool-cluster copy.
+	HostRef *HostReferenceApplyConfiguration `json:"hostRef,omitempty"`
 	// Migration, on a live migration's source, carries the target's endpoint.
 	Migration *InstanceMigrationApplyConfiguration `json:"migration,omitempty"`
 	// MigrationGroup, on a live migration's target, is the source host's
@@ -121,7 +121,7 @@ func (b *MachineInstanceSpecApplyConfiguration) WithPreviousPoolRef(value *Local
 // WithHostRef sets the HostRef field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the HostRef field is set to the value of the last call.
-func (b *MachineInstanceSpecApplyConfiguration) WithHostRef(value *LocalObjectReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
+func (b *MachineInstanceSpecApplyConfiguration) WithHostRef(value *HostReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
 	b.HostRef = value
 	return b
 }

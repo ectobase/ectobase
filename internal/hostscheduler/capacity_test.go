@@ -58,7 +58,7 @@ func instance(name, class string, resources corev1.ResourceList, hostName string
 		},
 	}
 	if hostName != "" {
-		inst.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: hostName}
+		inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostName, UID: "host-uid"}
 	}
 	return inst
 }
@@ -292,7 +292,7 @@ func TestBindable(t *testing.T) {
 		}), false},
 		{"a volume grant being deleted", nil, na(ready, 1), va(ready, "web", deleting), false},
 		{"already bound", func(i *runtimev1alpha1.MachineInstance) {
-			i.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: "h"}
+			i.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "h", UID: "host-uid"}
 		}, na(ready, 1), va(ready, "web"), false},
 		{"a migration target", func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget

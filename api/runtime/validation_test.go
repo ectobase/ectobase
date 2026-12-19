@@ -185,7 +185,7 @@ func validMachineInstance() *MachineInstance {
 			Role:       RoleActive,
 			Power:      PowerOn,
 			Class:      InstanceClass{Name: "small"},
-			HostRef:    &LocalObjectReference{Name: "host-1"},
+			HostRef:    &HostReference{Name: "host-1", UID: "h-uid"},
 		},
 		Status: MachineInstanceStatus{Host: "host-1", State: InstanceStateRunning},
 	}
@@ -362,6 +362,12 @@ func TestValidateMachineInstance(t *testing.T) {
 			wantErr: "status.migration.phase: Unsupported value",
 		},
 		{name: "unbound", mutate: func(i *MachineInstance) { i.Spec.HostRef = nil }},
+		{name: "hostRef with uid", mutate: func(i *MachineInstance) { i.Spec.HostRef.UID = "h-uid-2" }},
+		{
+			name:    "hostRef without uid",
+			mutate:  func(i *MachineInstance) { i.Spec.HostRef.UID = "" },
+			wantErr: "spec.hostRef.uid: Required value",
+		},
 		{
 			name:    "hostRef without a name",
 			mutate:  func(i *MachineInstance) { i.Spec.HostRef.Name = "" },

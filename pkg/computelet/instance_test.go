@@ -32,6 +32,7 @@ import (
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/fakes"
+	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/computelet"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -66,7 +67,7 @@ var _ = Describe("instance reconciler", func() {
 				Power:      runtimev1alpha1.PowerOn,
 				Class:      runtimev1alpha1.InstanceClass{Name: "small", Resources: resources("1", "1Gi")},
 				PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: testPool},
-				HostRef:    &runtimev1alpha1.LocalObjectReference{Name: host},
+				HostRef:    &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"},
 				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
 				Volumes: []runtimev1alpha1.InstanceVolume{
 					{Name: "root", AttachmentName: name + ".root"},
@@ -77,7 +78,7 @@ var _ = Describe("instance reconciler", func() {
 		for _, m := range mutate {
 			m(inst)
 		}
-		Expect(pool.Create(ctx, inst, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))).To(Succeed())
+		Expect(testenv.CreateBound(ctx, pool, inst)).To(Succeed())
 		return inst
 	}
 
@@ -104,7 +105,7 @@ var _ = Describe("instance reconciler", func() {
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: iface.AttachmentName, Labels: map[string]string{
 					runtimev1alpha1.LabelCentralUID: "cn-" + inst.Name + "-" + iface.Name,
 					runtimev1alpha1.LabelHost:       inst.Spec.HostRef.Name,
-				}, OwnerReferences: grantOwner(inst)},
+				}, Annotations: testenv.HostUIDAnnotation(inst), OwnerReferences: grantOwner(inst)},
 				Spec: runtimev1alpha1.NetworkAttachmentSpec{
 					ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface.Name, Plugin: plugin,
 					PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool},
@@ -127,6 +128,7 @@ var _ = Describe("instance reconciler", func() {
 					storagev1alpha1.LabelVolumeUID:  "vu-" + volume,
 					runtimev1alpha1.LabelHost:       inst.Spec.HostRef.Name,
 				},
+					Annotations:     testenv.HostUIDAnnotation(inst),
 					OwnerReferences: grantOwner(inst),
 				},
 				Spec: runtimev1alpha1.VolumeAttachmentSpec{
@@ -240,7 +242,7 @@ var _ = Describe("instance reconciler", func() {
 		Expect(pool.Get(ctx, key("web.root"), va)).To(Succeed())
 		Expect(pool.Delete(ctx, va)).To(Succeed())
 		replaced := &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: va.Namespace, Name: va.Name, Labels: va.Labels, OwnerReferences: va.OwnerReferences},
+			ObjectMeta: metav1.ObjectMeta{Namespace: va.Namespace, Name: va.Name, Labels: va.Labels, Annotations: va.Annotations, OwnerReferences: va.OwnerReferences},
 			Spec:       va.Spec,
 		}
 		replaced.Spec.Epoch = 7
@@ -264,8 +266,11 @@ var _ = Describe("instance reconciler", func() {
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
 		delete(na.Labels, runtimev1alpha1.LabelHost)
+		uid := na.Annotations[runtimev1alpha1.AnnotationHostUID]
+		delete(na.Annotations, runtimev1alpha1.AnnotationHostUID)
 		Expect(pool.Update(ctx, na)).To(Succeed())
 		na.Labels[runtimev1alpha1.LabelHost] = "someone-else"
+		na.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: uid}
 		err := pool.Update(ctx, na)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "labelling it for a host its owner is not bound to: %v", err)
 		By("starting the computelet only now, so it never saw the copy labelled for its host")
@@ -873,6 +878,7 @@ var _ = Describe("instance reconciler", func() {
 		owned := na.DeepCopy()
 		owned.OwnerReferences = grantOwner(inst)
 		owned.Labels = map[string]string{runtimev1alpha1.LabelHost: h.name}
+		owned.Annotations = testenv.HostUIDAnnotation(inst)
 		Expect(pool.Patch(ctx, owned, client.MergeFrom(na))).To(Succeed())
 		expectReason("web", runtimev1alpha1.ReasonInvalid)
 

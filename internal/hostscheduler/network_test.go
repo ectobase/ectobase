@@ -130,7 +130,7 @@ func TestPluginUsageAndNICs(t *testing.T) {
 	inst := func(name, host string, ifaces ...string) runtimev1alpha1.MachineInstance {
 		i := runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: name, UID: types.UID("uid-" + name)}}
 		if host != "" {
-			i.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: host}
+			i.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"}
 		}
 		for _, f := range ifaces {
 			i.Spec.Interfaces = append(i.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: f, AttachmentName: name + "." + f})

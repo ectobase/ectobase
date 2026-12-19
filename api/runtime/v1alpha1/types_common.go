@@ -33,6 +33,14 @@ type MachineReference struct {
 	UID  types.UID `json:"uid"`
 }
 
+// HostReference names a Host incarnation: its name and the UID it had when
+// the cell scheduler bound to it. A Host recreated under the same name is
+// another incarnation (cell allocation and fencing design §4.14).
+type HostReference struct {
+	Name string    `json:"name"`
+	UID  types.UID `json:"uid"`
+}
+
 // LocalObjectReference references an object by name in the same namespace.
 type LocalObjectReference struct {
 	Name string `json:"name"`

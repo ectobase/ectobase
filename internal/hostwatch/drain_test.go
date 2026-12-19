@@ -18,6 +18,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/hostwatch"
+	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/computelet"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -52,10 +53,10 @@ var _ = Describe("drain", func() {
 				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"},
 				Epoch:      1, Role: role,
 				Class:   runtimev1alpha1.InstanceClass{Name: "small"},
-				HostRef: &runtimev1alpha1.LocalObjectReference{Name: host},
+				HostRef: &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"},
 			},
 		}
-		Expect(pool.Create(ctx, inst, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))).To(Succeed())
+		Expect(testenv.CreateBound(ctx, pool, inst)).To(Succeed())
 		return inst
 	}
 	requested := func(g Gomega, name string) (*metav1.Condition, int64) {

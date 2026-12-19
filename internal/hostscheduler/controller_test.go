@@ -549,7 +549,7 @@ var _ = Describe("host scheduler", func() {
 	It("does not re-apply the binding of an instance its cache shows bound", func() {
 		inst := newInstance("web", "1", "1Gi")
 		inst.Labels[runtimev1alpha1.LabelHost] = hostName("a")
-		inst.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: hostName("a")}
+		inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostName("a"), UID: "host-uid"}
 		Expect(pool.Update(ctx, inst)).To(Succeed())
 
 		applies := &applyCountingClient{Client: pool}
@@ -567,7 +567,7 @@ var _ = Describe("host scheduler", func() {
 	// spec.hostRef, cell-apiserver spec §4.4).
 	It("cannot be given a binding without its host label", func() {
 		inst := newInstance("web", "1", "1Gi")
-		inst.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: hostName("a")}
+		inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostName("a"), UID: "host-uid"}
 		err := pool.Update(ctx, inst)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
 	})
@@ -581,7 +581,7 @@ var _ = Describe("host scheduler", func() {
 		newGrant(bound, 1, runtimev1alpha1.GrantPhaseReady)
 		// Patches, not updates: the suite's scheduler writes these instances' status.
 		patch := client.MergeFrom(bound.DeepCopy())
-		bound.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: hostName("a")}
+		bound.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostName("a"), UID: "host-uid"}
 		bound.Labels[runtimev1alpha1.LabelHost] = hostName("a")
 		Expect(pool.Patch(ctx, bound, patch)).To(Succeed())
 
@@ -851,7 +851,7 @@ var _ = Describe("host scheduler", func() {
 		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
 		Expect(pool.Apply(ctx, runtimeac.MachineInstance("web", ns.Name).WithUID(inst.UID).
 			WithLabels(map[string]string{runtimev1alpha1.LabelHost: a}).
-			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(a))),
+			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(a).WithUID(inst.Spec.HostRef.UID))),
 			client.FieldOwner("intruder"))).To(Succeed())
 		Expect(pool.Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).
 			WithLabels(map[string]string{runtimev1alpha1.LabelHost: a}), client.FieldOwner("intruder"))).To(Succeed())

@@ -59,7 +59,7 @@ func boundInstance(mutate ...func(*runtimev1alpha1.MachineInstance)) *runtimev1a
 			Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
 			}},
-			HostRef:    &runtimev1alpha1.LocalObjectReference{Name: testHost},
+			HostRef:    &runtimev1alpha1.HostReference{Name: testHost, UID: "host-uid"},
 			Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.eth0"}},
 		},
 	}

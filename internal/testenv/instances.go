@@ -5,6 +5,7 @@ package testenv
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/onsi/gomega"
@@ -14,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 )
 
 // EnsureInstance returns the UID of the instance namespace/name on central,
@@ -48,4 +50,66 @@ func EnsureInstance(ctx context.Context, c client.Client, namespace, name, pool 
 		gomega.Expect(c.Update(ctx, inst)).To(gomega.Succeed())
 	}
 	return inst.UID
+}
+
+// Bind binds the existing instance copy inst to the current incarnation of
+// Host host, as the cell scheduler would: it applies spec.hostRef {host,
+// HostUID(host)} and the host label, under the host scheduler's field
+// manager, guarded by inst's UID. c is the cell client the write goes
+// through (a cell admin's, in most specs). inst is updated from the
+// answer. Instances are never created bound (cell allocation and fencing
+// design §4.12, B-create): a fixture creates the copy unbound, then binds
+// it (CreateBound).
+func Bind(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string) error {
+	uid, err := HostUID(ctx, c, host)
+	if err != nil {
+		return err
+	}
+	apply := runtimeac.MachineInstance(inst.Name, inst.Namespace).
+		WithUID(inst.UID).
+		WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
+		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid)))
+	if err := c.Apply(ctx, apply, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership); err != nil {
+		return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
+	}
+	return c.Get(ctx, client.ObjectKeyFromObject(inst), inst)
+}
+
+// CreateBound creates inst, which names the host it is to be bound to in
+// spec.hostRef.name (or, without one, in its host label), unbound, then
+// binds it there (Bind). Any other field of inst is created as given.
+func CreateBound(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, opts ...client.CreateOption) error {
+	host := inst.Labels[runtimev1alpha1.LabelHost]
+	if inst.Spec.HostRef != nil {
+		host = inst.Spec.HostRef.Name
+	}
+	inst.Spec.HostRef = nil
+	delete(inst.Labels, runtimev1alpha1.LabelHost)
+	if err := c.Create(ctx, inst, opts...); err != nil {
+		return err
+	}
+	if host == "" {
+		return nil
+	}
+	return Bind(ctx, c, inst, host)
+}
+
+// HostUID is the UID of the current incarnation of Host host as c reads
+// it, or, if there is no such Host, a UID no Host has ("absent-<host>").
+func HostUID(ctx context.Context, c client.Reader, host string) (types.UID, error) {
+	h := &runtimev1alpha1.Host{}
+	err := c.Get(ctx, client.ObjectKey{Name: host}, h)
+	switch {
+	case apierrors.IsNotFound(err):
+		return types.UID("absent-" + host), nil
+	case err != nil:
+		return "", fmt.Errorf("reading host %s: %w", host, err)
+	}
+	return h.UID, nil
+}
+
+// HostUIDAnnotation is the host-uid annotation of a grant copy labelled
+// for inst's binding: the Host incarnation inst is bound to.
+func HostUIDAnnotation(inst *runtimev1alpha1.MachineInstance) map[string]string {
+	return map[string]string{runtimev1alpha1.AnnotationHostUID: string(inst.Spec.HostRef.UID)}
 }

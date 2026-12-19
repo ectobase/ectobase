@@ -72,27 +72,55 @@ func bindInstanceIn(ctx context.Context, admin client.Client, ns, name, host str
 		inst.Spec.HostRef = nil
 		delete(inst.Labels, runtimev1alpha1.LabelHost)
 	} else {
-		inst.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: host}
+		inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: hostUIDIn(ctx, admin, host)}
 		inst.Labels[runtimev1alpha1.LabelHost] = host
 	}
 	if inst.ResourceVersion == "" {
-		Expect(admin.Create(ctx, inst, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))).To(Succeed()) // placement is the host scheduler's
-	} else {
-		Expect(admin.Update(ctx, inst)).To(Succeed())
+		// Instances are never created bound: create it unbound, then bind.
+		bound := inst.Spec.HostRef
+		inst.Spec.HostRef = nil
+		delete(inst.Labels, runtimev1alpha1.LabelHost)
+		Expect(admin.Create(ctx, inst)).To(Succeed())
+		if bound == nil {
+			return inst
+		}
+		inst.Spec.HostRef = bound
+		if inst.Labels == nil {
+			inst.Labels = map[string]string{}
+		}
+		inst.Labels[runtimev1alpha1.LabelHost] = bound.Name
 	}
+	Expect(admin.Update(ctx, inst)).To(Succeed())
 	return inst
 }
 
+// hostUIDIn is the UID of Host host as admin reads it, or, if there is no
+// such Host, a UID no Host has.
+func hostUIDIn(ctx context.Context, admin client.Client, host string) types.UID {
+	h := &runtimev1alpha1.Host{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+		return types.UID("absent-" + host)
+	}
+	return h.UID
+}
+
 // grantFor creates the NetworkAttachment <inst>.<iface>, owned (controller)
-// by inst and labelled host.
+// by inst and labelled host, with the host-uid annotation inst'"'"'s binding
+// names (or, if inst is not bound to host, host'"'"'s current UID).
 func grantFor(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host, iface string) *runtimev1alpha1.NetworkAttachment {
 	return grantForIn(ctx, admin, inst, host, iface)
 }
 
 // grantForIn is grantFor with the cell admin client admin.
 func grantForIn(ctx context.Context, admin client.Client, inst *runtimev1alpha1.MachineInstance, host, iface string) *runtimev1alpha1.NetworkAttachment {
+	uid := hostUIDIn(ctx, admin, host)
+	if ref := inst.Spec.HostRef; ref != nil && ref.Name == host {
+		uid = ref.UID
+	}
 	na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: inst.Namespace, Name: inst.Name + "." + iface,
-		Labels: map[string]string{runtimev1alpha1.LabelHost: host},
+		Labels:      map[string]string{runtimev1alpha1.LabelHost: host},
+		Annotations: map[string]string{runtimev1alpha1.AnnotationHostUID: string(uid)},
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 			Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
@@ -183,7 +211,7 @@ var _ = Describe("the resource boundary", func() {
 		bindInstance(ctx, ns, "web.e1", "b") // rebound; the grant is unchanged
 		g := &runtimev1alpha1.NetworkAttachment{}
 		Expect(admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web.e1.eth0"}, g)).To(Succeed())
-		g.Annotations = map[string]string{"touched": "after-rebind"} // a later change the old host must not see
+		g.Annotations["touched"] = "after-rebind" // a later change the old host must not see
 		Expect(admin.Update(ctx, g)).To(Succeed())
 
 		var seen []watch.Event
