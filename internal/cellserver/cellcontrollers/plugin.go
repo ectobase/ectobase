@@ -59,6 +59,10 @@ type Options struct {
 	// HostLeaseNamespace holds the hosts' Leases, which a Lost declaration is
 	// revalidated against (Lease, a quorum read).
 	HostLeaseNamespace string
+	// HostLeaseDurationMax is the longest duration a host may give its
+	// Lease: a Host that never took a Lease is Lost only once it is older
+	// than that, the grace period and the clock skew bound; 0 refuses it.
+	HostLeaseDurationMax time.Duration
 	// CellConfiguration reads the cell's configuration as stored: (nil, nil)
 	// while it has none.
 	CellConfiguration func(ctx context.Context) (*runtimeapi.CellConfiguration, error)

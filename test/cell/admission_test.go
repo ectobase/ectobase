@@ -322,3 +322,14 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 		})
 	})
 })
+
+// expireLease gives host a Lease of its current incarnation that expired
+// an hour ago: a Host is declared Lost only from an expired Lease, or long
+// after its creation without one (review minor 7).
+func expireLease(ctx context.Context, host string) {
+	GinkgoHelper()
+	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host},
+		Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To(testenv.HostLeaseHolder(ctx, admin, host)), LeaseDurationSeconds: ptr.To(int32(40)),
+			RenewTime: &metav1.MicroTime{Time: time.Now().Add(-time.Hour)}}}
+	Expect(admin.Create(ctx, lease)).To(Succeed())
+}
