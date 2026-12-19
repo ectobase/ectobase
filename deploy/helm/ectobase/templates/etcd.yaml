@@ -107,6 +107,8 @@ spec:
       labels:
         {{- include "ectobase.labels" (list . "etcd") | nindent 8 }}
     spec:
+      # etcd uses no Kubernetes API.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
