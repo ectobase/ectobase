@@ -36,6 +36,14 @@ func (p *Plugin) quarantine(ctx context.Context, a admission.Attributes, old, cu
 	switch {
 	case is != nil && was != nil && is.Reason != was.Reason && is.InventoryNonce == was.InventoryNonce:
 		return errors.New("a quarantine set anew carries a new nonce (inventoryNonce): an inventory taken before it must not clear it")
+	case is != nil && (was == nil || is.InventoryNonce != was.InventoryNonce):
+		h, err := p.host(ctx, cur.Name)
+		if err != nil {
+			return err
+		}
+		if err := freshNonce(h, is); err != nil {
+			return err
+		}
 	case is == nil && was != nil:
 		if err := p.clearable(ctx, cur, was); err != nil {
 			return fmt.Errorf("the quarantine (%s) does not clear: %w", was.Reason, err)
@@ -206,4 +214,16 @@ func (p *Plugin) adopt(ctx context.Context, a admission.Attributes, old, cur *ru
 		return errors.New("an entry is adopted only into a quarantined record")
 	}
 	return p.adoptable(ctx, cur, e)
+}
+
+// freshNonce: a quarantine set anew (created, set on a clear record, or
+// given a new reason) carries a nonce the Host's inventory does not already
+// echo (review I1). An inventory echoing it was taken before the
+// quarantine, so it must never be the one that clears it. Any inventory
+// counts, of whatever incarnation: a nonce is never reused.
+func freshNonce(h *runtimeapi.Host, q *runtimeapi.AllocationQuarantine) error {
+	if h != nil && h.Status.Inventory != nil && h.Status.Inventory.AllocationNonce == q.InventoryNonce {
+		return fmt.Errorf("the quarantine's nonce %q is one host %s's inventory already echoes: set it with a new nonce", q.InventoryNonce, h.Name)
+	}
+	return nil
 }

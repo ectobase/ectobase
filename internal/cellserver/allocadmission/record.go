@@ -47,6 +47,9 @@ func (p *Plugin) recordCreate(ctx context.Context, a admission.Attributes, rec *
 	if q == nil {
 		return errors.New("a record is created quarantined: it admits nothing until an inventory of its incarnation clears it")
 	}
+	if err := freshNonce(h, q); err != nil {
+		return err
+	}
 	bound, err := p.instancesOnHost(ctx, h.Name)
 	if err != nil {
 		return err
