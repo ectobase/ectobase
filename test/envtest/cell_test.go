@@ -154,9 +154,16 @@ var _ = Describe("a registered cell", Ordered, func() {
 		Eventually(func(g Gomega) {
 			g.Expect(heartbeat(g).Spec.RenewTime.After(seen.Time)).To(BeTrue())
 		}).WithTimeout(poolLease).Should(Succeed(), "renewed every quarter of the Lease, by the restarted broker")
+		// Renewed throughout the outage: the renewTime keeps advancing, never
+		// standing still for a whole Lease duration.
+		last, advancedAt := seen.Time, time.Now()
 		Consistently(func(g Gomega) {
 			l := heartbeat(g)
 			g.Expect(l.Spec.HolderIdentity).To(HaveValue(Equal(string(id.UID))))
+			if l.Spec.RenewTime.After(last) {
+				last, advancedAt = l.Spec.RenewTime.Time, time.Now()
+			}
+			g.Expect(time.Since(advancedAt)).To(BeNumerically("<", poolLease), "the renewTime stood still since %s", last)
 		}).WithTimeout(poolLease + poolGrace).Should(Succeed())
 		Expect(pool.Get(ctx, client.ObjectKeyFromObject(id), id)).To(Succeed())
 		Expect(id.Status.Registration).To(Equal(runtimev1alpha1.CellRegistrationRegistered))

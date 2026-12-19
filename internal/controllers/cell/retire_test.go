@@ -25,17 +25,7 @@ var _ = Describe("retirement", func() {
 	// placedInstance creates an instance committed to pool (its poolRef
 	// and its pool label), in a namespace of its own.
 	placedInstance := func(ctx context.Context, pool string) *runtimev1alpha1.MachineInstance {
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "retire-"}}
-		Expect(central.Create(ctx, ns)).To(Succeed())
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1, Role: runtimev1alpha1.RoleActive,
-				Class: runtimev1alpha1.InstanceClass{Name: "small"}, PoolRef: &runtimev1alpha1.LocalObjectReference{Name: pool},
-			},
-		}
-		Expect(central.Create(ctx, inst)).To(Succeed())
-		return inst
+		return placedWith(ctx, pool, map[string]string{runtimev1alpha1.LabelPool: pool})
 	}
 	exists := func(ctx context.Context, obj client.Object) func() bool {
 		return func() bool {
@@ -43,6 +33,10 @@ var _ = Describe("retirement", func() {
 			Expect(client.IgnoreNotFound(err)).To(Succeed())
 			return !apierrors.IsNotFound(err)
 		}
+	}
+	// The label is derived and may be removed; the poolRef alone assigns.
+	unlabelled := func(ctx context.Context, pool string) *runtimev1alpha1.MachineInstance {
+		return placedWith(ctx, pool, nil)
 	}
 	setLifecycle := func(ctx context.Context, cc *computev1alpha1.ComputeCell, l computev1alpha1.CellLifecycle) {
 		patch := []byte(`{"spec":{"lifecycle":"` + string(l) + `"}}`)
@@ -99,7 +93,32 @@ var _ = Describe("retirement", func() {
 		Eventually(exists(ctx, cc)).Should(BeFalse())
 	})
 
+	// The pool label is an index only (validation keeps it equal to the
+	// poolRef, or absent): a workload that names its pool by its poolRef
+	// alone still keeps a Retired cell.
+	It("frees a Retired cell once its last workload, assigned by poolRef only, is deleted", func(ctx SpecContext) {
+		cc, _ := newCell(ctx, "cell-r5", "pool-r5")
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+			g.Expect(cc.Finalizers).To(ContainElement(computev1alpha1.FinalizerCellProtection))
+		}).Should(Succeed())
+		inst := unlabelled(ctx, "pool-r5")
+		setLifecycle(ctx, cc, computev1alpha1.CellCordoned)
+		setLifecycle(ctx, cc, computev1alpha1.CellDraining)
+		setLifecycle(ctx, cc, computev1alpha1.CellRetired)
+		Eventually(reason(ctx, cc, computev1alpha1.ConditionRetired)).Should(Equal(computev1alpha1.ReasonNotEmpty), "the poolRef alone keeps it")
+		Expect(central.Delete(ctx, cc)).To(Succeed())
+		Consistently(exists(ctx, cc), "2s").Should(BeTrue(), "Retired but not empty")
+		Expect(central.Delete(ctx, inst)).To(Succeed())
+		Eventually(exists(ctx, cc)).Should(BeFalse())
+	})
+
 	It("counts a cell bound to no pool as empty", func(ctx SpecContext) {
+		// This relies on the A4 review's M6 residual: PoolReferences blocks
+		// deleting a pool something is assigned to, but nothing yet stops a
+		// commit to a pool that no longer exists, which is how the instance
+		// below names a deleted pool. Once commits check their pool (or carry
+		// its UID), this spec has to make that state another way.
 		// Central refuses to delete a pool an instance is assigned to
 		// (PoolReferences): the pool goes while empty, and an instance
 		// named after it afterwards is no workload of the unbound cell.
@@ -124,3 +143,19 @@ var _ = Describe("retirement", func() {
 		Expect(condition(ctx, cc, computev1alpha1.ConditionRetired)()).To(BeEmpty(), "Retired is written only for a Retired cell")
 	})
 })
+
+// placedWith creates an instance committed to pool (its poolRef) with
+// labels, in a namespace of its own.
+func placedWith(ctx context.Context, pool string, labels map[string]string) *runtimev1alpha1.MachineInstance {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "retire-"}}
+	Expect(central.Create(ctx, ns)).To(Succeed())
+	inst := &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: labels},
+		Spec: runtimev1alpha1.MachineInstanceSpec{
+			MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1, Role: runtimev1alpha1.RoleActive,
+			Class: runtimev1alpha1.InstanceClass{Name: "small"}, PoolRef: &runtimev1alpha1.LocalObjectReference{Name: pool},
+		},
+	}
+	Expect(central.Create(ctx, inst)).To(Succeed())
+	return inst
+}
