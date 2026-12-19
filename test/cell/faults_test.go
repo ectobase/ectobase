@@ -127,11 +127,10 @@ var _ = Describe("a cell whose revocation watch is late", Ordered, func() {
 		list, err := a.List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(list.Items).To(BeEmpty(), "List during the delay")
-		evs, closed = changes(w, time.Second)
-		Expect(evs).To(BeEmpty(), "no event during the delay")
-		Expect(closed).To(BeFalse(), "the watch is still open during the delay")
-
-		By("the revocation, once it comes, ends the watch")
+		// A GET and a LIST pass the barrier (B7.4b.15, design §4.20 T4): they
+		// wait for the late revocation watch, so by their answers the
+		// revocation has come.
+		By("the revocation, once it comes, ends the watch, delivering nothing")
 		evs, closed = changes(w, 10*time.Second)
 		Expect(closed).To(BeTrue())
 		Expect(evs).To(BeEmpty())
