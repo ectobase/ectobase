@@ -171,3 +171,38 @@ func TestHoldAcquisition(t *testing.T) {
 		check(t, tc.name, tc.c, update(tc.u, "", tc.cur, tc.old), tc.want)
 	}
 }
+
+// TestCopyCreate: the create path of instances and grants (review I4). No
+// copy is created holding the computelet's finalizer, by any identity (F-add
+// is a hypervisor's update of a bound copy), and a network grant created
+// labelled passes G-label's slot check as a label added by an update does.
+func TestCopyCreate(t *testing.T) {
+	inst := boundInstance("1", "h1", "hu1")
+	unboundHeld := boundInstance("1", "", "")
+	unboundHeld.Finalizers = []string{finalizerComputelet}
+	netHeld := grantOf(inst, "eth0", "evpn", false)
+	netHeld.Finalizers = []string{finalizerComputelet}
+	volHeld := volumeGrant(inst, false)
+	volHeld.Finalizers = []string{finalizerComputelet}
+	for _, u := range everyone {
+		for name, obj := range map[string]runtime.Object{"an instance": unboundHeld, "a network grant": netHeld, "a volume grant": volHeld} {
+			check(t, u.GetName()+" creates "+name+" holding the computelet's finalizer", testCell(), create(u, obj, ""), "finalizer")
+		}
+		check(t, u.GetName()+" creates an unlabelled grant", testCell(), create(u, grantOf(inst, "eth0", "evpn", false), ""), "")
+	}
+
+	withEntry := func(ifaces bool) *cell {
+		c := testCell()
+		c.instances = []*runtimeapi.MachineInstance{inst}
+		e := entryOf(inst, runtimeapi.AllocationBound, "evpn")
+		if !ifaces {
+			e.Interfaces = nil
+		}
+		c.records = map[string]*runtimeapi.HostAllocation{"h1": plus(clearedRecord(), e)}
+		return c
+	}
+	labelled := grantOf(inst, "eth0", "evpn", true)
+	check(t, "an admin creates a labelled grant its owner holds a slot for", withEntry(true), create(admin, labelled, ""), "")
+	check(t, "an admin creates a labelled grant its owner holds no slot for", withEntry(false), create(admin, labelled, ""), "slot")
+	check(t, "an admin creates a labelled volume grant", withEntry(false), create(admin, volumeGrant(inst, true), ""), "")
+}

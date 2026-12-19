@@ -17,6 +17,22 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
+// copyCreate admits the create of an instance or grant copy (design §4.5,
+// "Instance and grant writes"; review I4), for every writer: B-create for
+// an instance, no computelet finalizer on any copy (F-add is a hypervisor's
+// update of a copy already bound), and G-label's slot for a network grant
+// created labelled.
+func (p *Plugin) copyCreate(ctx context.Context, cur runtime.Object) error {
+	obj := cur.(metav1.Object)
+	if slices.Contains(obj.GetFinalizers(), finalizerComputelet) {
+		return fmt.Errorf("no copy is created holding the finalizer %s: only the hypervisor of its host adds it, to a bound copy", finalizerComputelet)
+	}
+	if inst, ok := cur.(*runtimeapi.MachineInstance); ok {
+		return boundCreate(inst)
+	}
+	return p.grantSlot(ctx, nil, cur)
+}
+
 // copyUpdate admits an update of an instance or grant copy (design §4.5,
 // "Instance and grant writes"): F-add, for every writer.
 func (p *Plugin) copyUpdate(ctx context.Context, a admission.Attributes, old, cur metav1.Object) error {
@@ -124,7 +140,8 @@ func (p *Plugin) bind(ctx context.Context, old, cur *runtimeapi.MachineInstance)
 // owner's entry in record H lists the interface this grant attaches, on the
 // grant's plugin: the NIC slot is reserved before the provider spends
 // anything. A volume grant needs no slot. (The owner bound to {H, u} is
-// hvadmission's I1.) Not in the plugin's chain yet, as bind.
+// hvadmission's I1.) In the chain for a grant created labelled
+// (copyCreate); for a label an update adds, not yet, as bind.
 func (p *Plugin) grantSlot(ctx context.Context, old, cur runtime.Object) error {
 	g, ok := cur.(*runtimeapi.NetworkAttachment)
 	if !ok {
