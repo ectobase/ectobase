@@ -2244,6 +2244,32 @@ func schema_ectobase_api_runtime_v1alpha1_CellIdentityStatus(ref common.Referenc
 							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
 						},
 					},
+					"principalUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PrincipalUID is the UID of the principal central's registration was confirmed for: set once, at the first confirmation.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"trustAnchors": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "TrustAnchors is the pinned set of central's trust anchors (SPKI SHA-256 fingerprints, sorted): the spec's initial set, rolled forward by the broker to the configured CA bundle's only after a verified connection confirmed the registered ComputeCell. A configured bundle none of whose anchors is pinned is an identity conflict.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -2305,27 +2331,38 @@ func schema_ectobase_api_runtime_v1alpha1_CentralEndpoint(ref common.ReferenceCa
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "CentralEndpoint is the central kube-apiserver a cell belongs to.",
+				Description: "CentralEndpoint is the central kube-apiserver a cell belongs to: its normalized URL and the trust anchors the broker verifies it with.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"server": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Server is the central kube-apiserver URL.",
+							Description: "Server is the central kube-apiserver URL, normalized: scheme https, lower-case host, explicit port, no trailing slash.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
-					"caSHA256": {
+					"trustAnchors": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
 						SchemaProps: spec.SchemaProps{
-							Description: "CASHA256 is the SHA-256 (lower-case hex) of the CA bundle the broker verifies central with.",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
+							Description: "TrustAnchors are the SHA-256 fingerprints (lower-case hex) of the SubjectPublicKeyInfo of each CA certificate the broker verifies central with, sorted and without duplicates. In the spec it is the initial set; the pinned set the broker rolls forward is the status's.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
 						},
 					},
 				},
-				Required: []string{"server", "caSHA256"},
+				Required: []string{"server", "trustAnchors"},
 			},
 		},
 	}

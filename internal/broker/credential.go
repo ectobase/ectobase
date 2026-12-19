@@ -4,11 +4,15 @@
 package broker
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -17,10 +21,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/credagent"
 )
-
-// DefaultCredentialStatus is where the credential agent writes the status
-// of the broker's central token (--central-credential-status).
-const DefaultCredentialStatus = "/var/run/ectobase/central/token" + credagent.StatusSuffix
 
 var (
 	centralTokenExpiry = prometheus.NewGauge(prometheus.GaugeOpts{
@@ -37,12 +37,15 @@ var (
 
 func init() { metrics.Registry.MustRegister(centralTokenExpiry, credentialRenewal) }
 
-// ReadCredentialStatus reads the credential agent's status file at path;
-// nil, nil if there is none.
-func ReadCredentialStatus(path string) (*credagent.Status, error) {
-	if path == "" {
+// ReadCredentialStatus reads the credential agent's status of the central
+// token file token (credagent.StatusPath); nil, nil if there is none. The
+// token's own expiry (its unverified exp claim) cross-checks the status:
+// an earlier one is the expiry reported.
+func ReadCredentialStatus(token string) (*credagent.Status, error) {
+	if token == "" {
 		return nil, nil
 	}
+	path := credagent.StatusPath(token)
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -54,7 +57,35 @@ func ReadCredentialStatus(path string) (*credagent.Status, error) {
 	if err := json.Unmarshal(b, st); err != nil {
 		return nil, fmt.Errorf("the credential status %s: %w", path, err)
 	}
+	if exp, ok := TokenExpiry(token); ok && (st.ExpiresAt.IsZero() || exp.Before(st.ExpiresAt)) {
+		st.ExpiresAt = exp
+	}
 	return st, nil
+}
+
+// TokenExpiry is the exp claim of the JWT in the file token, read without
+// verifying it (central verifies it; the broker only cross-checks the
+// credential agent's status); false if there is none.
+func TokenExpiry(token string) (time.Time, bool) {
+	b, err := os.ReadFile(token)
+	if err != nil {
+		return time.Time{}, false
+	}
+	parts := strings.Split(strings.TrimSpace(string(b)), ".")
+	if len(parts) != 3 {
+		return time.Time{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return time.Time{}, false
+	}
+	var claims struct {
+		Exp *int64 `json:"exp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.Exp == nil {
+		return time.Time{}, false
+	}
+	return time.Unix(*claims.Exp, 0), true
 }
 
 // CredentialCondition is the broker's CredentialRenewal condition from the
@@ -80,7 +111,7 @@ func CredentialCondition(st *credagent.Status, now time.Time) metav1.Condition {
 			"the broker reads no status from its credential agent"
 	case st.LastError != "" && st.LastAttempt.After(st.LastSuccess):
 		c.Status, c.Reason, c.Message = metav1.ConditionFalse, computev1alpha1.ReasonRenewalFailing,
-			fmt.Sprintf("renewing the central token fails: %s; %s", st.LastError, expiry())
+			fmt.Sprintf("renewing the central token fails: %s; %s", sanitize(st.LastError), expiry())
 	case !now.Before(st.ExpiresAt):
 		c.Status, c.Reason, c.Message = metav1.ConditionFalse, computev1alpha1.ReasonCredentialExpired, expiry()
 	case st.ExpiresAt.Sub(now) < lifetime(st)/4:
@@ -92,13 +123,29 @@ func CredentialCondition(st *credagent.Status, now time.Time) metav1.Condition {
 	return c
 }
 
-// lifetime is the token's requested lifetime, or, if the status names
-// none, the time from its last success to its expiry.
+// lifetime is the token's actual lifetime: from the request that wrote it
+// to its expiry. Central may cap a token below the lifetime requested.
 func lifetime(st *credagent.Status) time.Duration {
-	if d, err := time.ParseDuration(st.Lifetime); err == nil && d > 0 {
-		return d
-	}
 	return st.ExpiresAt.Sub(st.LastSuccess)
+}
+
+// maxErrorMessage bounds the agent's error in the condition's message.
+const maxErrorMessage = 256
+
+// sanitize is the agent's error s as a condition message may carry it:
+// control characters (a line break, say) as spaces, and at most
+// maxErrorMessage characters.
+func sanitize(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			return ' '
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > maxErrorMessage {
+		return string(r[:maxErrorMessage]) + "…"
+	}
+	return s
 }
 
 // observeCredential exports st and c as the broker's credential metrics.

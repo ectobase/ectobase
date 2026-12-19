@@ -54,9 +54,14 @@ type Config struct {
 	// AttachInterval paces the central attacher; zero means
 	// DefaultAttachInterval.
 	AttachInterval time.Duration
-	// CredentialStatus is the credential agent's status file of the
-	// central token; empty: none (CredentialRenewal Unknown).
-	CredentialStatus string
+	// DenialGrace bounds how long central's 401s and 403s count as a
+	// moment's once the registration was confirmed; zero means
+	// DefaultDenialGrace.
+	DenialGrace time.Duration
+	// CredentialToken is the central token file the credential agent keeps
+	// (CentralConfig's BearerTokenFile): its status file is beside it
+	// (credagent.StatusPath); empty: none (CredentialRenewal Unknown).
+	CredentialToken string
 	// DisableHealthReports runs no health reporter: a test seam for a
 	// broker that renews its heartbeat but cannot report.
 	DisableHealthReports bool
@@ -66,8 +71,9 @@ type Config struct {
 // heartbeat, the health reporter, and — once registration is confirmed —
 // the central attacher with delivery, reflection and capacity; the host
 // scheduler and hostwatch run on the cell until plan B moves them out.
-// cmd/ectobase-broker and every suite that runs a broker use it.
-func Assemble(mgr ctrl.Manager, c Config) error {
+// cmd/ectobase-broker and every suite that runs a broker use it; it
+// returns the registration loop, whose State the suites read.
+func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 	scheme := mgr.GetScheme()
 	// Uncached: the registration and the health report read central's
 	// stored state, and a plain client asks central's ectobase API for its
@@ -75,29 +81,29 @@ func Assemble(mgr ctrl.Manager, c Config) error {
 	// down.
 	central, err := client.New(c.CentralConfig, client.Options{Scheme: scheme})
 	if err != nil {
-		return fmt.Errorf("central's client: %w", err)
+		return nil, fmt.Errorf("central's client: %w", err)
 	}
 	cs, err := kubernetes.NewForConfig(c.CentralConfig)
 	if err != nil {
-		return fmt.Errorf("central's Kubernetes client: %w", err)
+		return nil, fmt.Errorf("central's Kubernetes client: %w", err)
 	}
 	local, err := client.New(mgr.GetConfig(), client.Options{Scheme: scheme})
 	if err != nil {
-		return fmt.Errorf("the cell's uncached client: %w", err)
+		return nil, fmt.Errorf("the cell's uncached client: %w", err)
 	}
 	loop := &RegistrationLoop{
 		Registration: &Registration{
-			Cell: c.Cell, Central: central, Local: local, Endpoint: c.CentralEndpoint,
+			Cell: c.Cell, Pool: c.Pool, Central: central, Local: local, Endpoint: c.CentralEndpoint, DenialGrace: c.DenialGrace,
 			Principal: func(ctx context.Context) (types.UID, error) { return Principal(ctx, cs, c.Cell) },
 		},
 		Interval:   c.RegistrationInterval,
 		Revalidate: c.RevalidationInterval,
 	}
 	if err := mgr.Add(loop); err != nil {
-		return err
+		return nil, err
 	}
 	if err := mgr.Add(&Heartbeat{Kube: central, Cell: c.Cell, Duration: c.HeartbeatDuration, Holder: loop.Holder}); err != nil {
-		return err
+		return nil, err
 	}
 	if !c.DisableHealthReports {
 		cadence := c.Health
@@ -105,9 +111,9 @@ func Assemble(mgr ctrl.Manager, c Config) error {
 		if err := mgr.Add(&HealthReporter{
 			Central: central, Reader: central, Cell: mgr.GetClient(),
 			CellName: c.Cell, Pool: c.Pool, LeaseNamespace: c.LeaseNamespace,
-			Quarantine: c.LostHostQuarantine, Cadence: cadence, Registered: loop.Confirmed, CredentialStatus: c.CredentialStatus,
+			Quarantine: c.LostHostQuarantine, Cadence: cadence, Registered: loop.Confirmed, CredentialToken: c.CredentialToken,
 		}); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := mgr.Add(&CentralAttacher{
@@ -115,6 +121,8 @@ func Assemble(mgr ctrl.Manager, c Config) error {
 		// confirmed at this start (spec §3.5: every (re)start
 		// revalidates).
 		Attach: func() (cluster.Cluster, error) {
+			// A conflict found later ends the process (RegistrationLoop), so
+			// what is attached here never outlives the registration.
 			if !loop.Confirmed() {
 				return nil, errors.New("the cell's registration with central is not confirmed yet")
 			}
@@ -144,46 +152,76 @@ func Assemble(mgr ctrl.Manager, c Config) error {
 			return nil
 		},
 	}); err != nil {
-		return err
+		return nil, err
 	}
 	if err := (&hostscheduler.Reconciler{
 		Client:             mgr.GetClient(),
 		LeaseNamespace:     c.LeaseNamespace,
 		LostHostQuarantine: c.LostHostQuarantine,
 	}).SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("setting up the host scheduler: %w", err)
+		return nil, fmt.Errorf("setting up the host scheduler: %w", err)
 	}
 	if err := (&hostwatch.Reconciler{
 		Client:         mgr.GetClient(),
 		LeaseNamespace: c.LeaseNamespace,
 		Grace:          c.HostGrace,
 	}).SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("setting up the hostwatch: %w", err)
+		return nil, fmt.Errorf("setting up the hostwatch: %w", err)
 	}
-	return nil
+	return loop, nil
 }
 
 // RegistrationLoop runs a Registration while the broker leads: every
-// Interval until it is confirmed, then every Revalidate. A conflict or a
-// blocked registration is logged and retried at Interval: it never
-// adopts, and an operator resolves it. It tells the heartbeat its holder
-// and the rest of the broker whether the registration is confirmed now.
+// Interval until it is confirmed, then every Revalidate. It tells the
+// heartbeat its holder and the rest of the broker whether the
+// registration is confirmed now.
+//
+// A conflict or a blocked registration never adopts and is retried only
+// every ConflictRetry, logged once when the state changes; an operator
+// resolves it. Once the cell's identity was confirmed in this process
+// (Registered or RegisteredUnconfirmed), a conflict or a blocked
+// registration ends the process instead: Start returns the error, which
+// stops the manager, so delivery, reflection and capacity reports stop
+// with the heartbeat and the health reports. A restarted broker finds the
+// conflict at its first pass and stays detached (the attach gate waits for
+// Confirmed).
 type RegistrationLoop struct {
 	Registration *Registration
 	// Interval and Revalidate: zero means DefaultRegistrationInterval and
-	// DefaultRevalidationInterval.
-	Interval, Revalidate time.Duration
+	// DefaultRevalidationInterval. ConflictRetry paces the passes after a
+	// conflict or a blocked registration; zero means DefaultConflictRetry.
+	Interval, Revalidate, ConflictRetry time.Duration
 
 	mu       sync.Mutex
 	state    RegistrationState
 	identity types.UID
+	err      error
+	// confirmed: the identity was confirmed at a pass of this process.
+	confirmed bool
 }
 
-// Start runs the loop until ctx ends.
+// DefaultConflictRetry is how often a conflict or a blocked registration is
+// tried again.
+const DefaultConflictRetry = 30 * time.Second
+
+// errLogEvery is how often the same registration error is logged again.
+const errLogEvery = time.Minute
+
+// Start runs the loop until ctx ends, or until a conflict or a blocked
+// registration follows a confirmation in this process: then it returns
+// the error, and the manager stops.
 func (l *RegistrationLoop) Start(ctx context.Context) error {
 	log := ctrl.LoggerFrom(ctx).WithName("registration")
+	var (
+		lastKind   string
+		lastErr    string
+		lastLogged time.Time
+	)
 	for {
 		state, err := l.Registration.Ensure(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
 		var identity types.UID
 		if state != Unregistered {
 			if id, ierr := l.Registration.localIdentity(ctx); ierr == nil && id != nil {
@@ -192,20 +230,49 @@ func (l *RegistrationLoop) Start(ctx context.Context) error {
 				err = errors.Join(err, ierr)
 			}
 		}
+		halted := errors.Is(err, ErrIdentityConflict) || errors.Is(err, ErrRegistrationBlocked)
 		l.mu.Lock()
-		changed := l.state != state
-		l.state, l.identity = state, identity
-		l.mu.Unlock()
-		if err != nil && ctx.Err() == nil {
-			log.Error(err, "registering with central", "state", state.String())
-		} else if changed {
-			log.Info("registration", "state", state.String(), "identity", identity)
+		l.state, l.identity, l.err = state, identity, err
+		if state != Unregistered {
+			l.confirmed = true
 		}
+		terminal := halted && l.confirmed
+		l.mu.Unlock()
+
+		kind := state.String()
+		switch {
+		case errors.Is(err, ErrIdentityConflict):
+			kind = "IdentityConflict"
+		case errors.Is(err, ErrRegistrationBlocked):
+			kind = "RegistrationBlocked"
+		}
+		if terminal {
+			log.Error(err, "the cell's registration was confirmed and no longer is: stopping the broker", "state", kind)
+			return fmt.Errorf("the cell's registration with central: %w", err)
+		}
+		// Once per state change; an error of the same state again only if it
+		// changed or errLogEvery passed.
+		if kind != lastKind || (err != nil && !halted && (err.Error() != lastErr || time.Since(lastLogged) >= errLogEvery)) {
+			if err != nil {
+				log.Error(err, "registration", "state", kind, "identity", identity)
+				lastErr = err.Error()
+			} else {
+				log.Info("registration", "state", kind, "identity", identity)
+			}
+			lastLogged = time.Now()
+		}
+		lastKind = kind
+
 		wait := l.Interval
 		if wait <= 0 {
 			wait = DefaultRegistrationInterval
 		}
-		if state == Registered {
+		switch {
+		case halted:
+			if wait = l.ConflictRetry; wait <= 0 {
+				wait = DefaultConflictRetry
+			}
+		case state == Registered:
 			if wait = l.Revalidate; wait <= 0 {
 				wait = DefaultRevalidationInterval
 			}
@@ -236,4 +303,12 @@ func (l *RegistrationLoop) Confirmed() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.state == Registered
+}
+
+// State returns the last pass's state and error (ErrIdentityConflict,
+// ErrRegistrationBlocked, or why central could not confirm).
+func (l *RegistrationLoop) State() (RegistrationState, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.state, l.err
 }

@@ -237,7 +237,7 @@ var _ = Describe("the central credential", func() {
 		now := time.Now()
 		write(credagent.Status{ExpiresAt: now.Add(9 * time.Minute), Lifetime: "10m0s", LastSuccess: now, LastAttempt: now})
 		stopGoldenBroker()
-		stopGoldenBroker = startBroker(poolCell, goldenPool, func(c *broker.Config) { c.CredentialStatus = token + credagent.StatusSuffix })
+		stopGoldenBroker = startBroker(poolCell, goldenPool, func(c *broker.Config) { c.CredentialToken = token })
 		DeferCleanup(func() {
 			stopGoldenBroker()
 			startGoldenBroker()

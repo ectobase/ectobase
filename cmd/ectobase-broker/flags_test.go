@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/hostwatch"
@@ -64,7 +65,11 @@ func TestParseFlagsRejects(t *testing.T) {
 		"a sub-second heartbeat":  with("--heartbeat-duration=500ms"),
 		"no health interval":      with("--health-interval=0s"),
 		"a negative jitter":       with("--health-jitter=-1s"),
-		"no election namespace":   with("--leader-election-namespace="),
+		// Central trusts a heartbeat Lease up to 2m and a health report
+		// within 100s (the API's defaults).
+		"a heartbeat longer than central trusts": with("--heartbeat-duration=2m1s"),
+		"health reports past the deadline":       with("--health-interval=90s", "--health-jitter=10s"),
+		"no election namespace":                  with("--leader-election-namespace="),
 		// A pool is a MachinePool name and a label value, a cell a
 		// ComputeCell name and part of a ServiceAccount's: DNS-1123 labels.
 		"a 64-character pool": {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a", "--pool=" + strings.Repeat("p", 64)},
@@ -85,6 +90,7 @@ func TestParseFlagsNamesWhatReplacedTheRemovedFlags(t *testing.T) {
 		"--pools=pool-a":                     "was replaced by --cell and --pool",
 		"--pool-lease-duration=40s":          "the heartbeat Lease is ectobase-cells/cell-<cell>",
 		"--pool-lease-namespace=ectobase-ns": "the heartbeat Lease is ectobase-cells/cell-<cell>",
+		"--central-credential-status=/x":     "beside the token file of --central-kubeconfig",
 	} {
 		_, err := parseFlags(with(flag))
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -99,7 +105,7 @@ func TestParseFlagsRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.hostGrace != hostwatch.DefaultGrace || c.heartbeatDuration != broker.DefaultHeartbeatDuration || c.lostHostQuarantine != 3*time.Hour ||
-		c.healthInterval != 30*time.Second || c.healthJitter != 10*time.Second || c.credentialStatus != "/var/run/ectobase/central/token.status.json" {
+		c.healthInterval != 30*time.Second || c.healthJitter != 10*time.Second {
 		t.Errorf("defaults: host grace %v, heartbeat %v, lost-host quarantine %v, health %v ± %v",
 			c.hostGrace, c.heartbeatDuration, c.lostHostQuarantine, c.healthInterval, c.healthJitter)
 	}
@@ -124,5 +130,13 @@ func TestParseFlagsNamesWhatIsRequired(t *testing.T) {
 	_, err := parseFlags([]string{"--central-kubeconfig=/etc/central", "--cell=cell-a", "--pool=pool-a"})
 	if err == nil || err.Error() != "--central-kubeconfig, --cell-kubeconfig, --cell and --pool are required" {
 		t.Errorf("parseFlags without --cell-kubeconfig: %v", err)
+	}
+}
+
+// The limits are the API's: a heartbeat of exactly the longest trusted
+// Lease, and health reports just within the deadline, are accepted.
+func TestParseFlagsAtTheLimits(t *testing.T) {
+	if _, err := parseFlags(with("--heartbeat-duration="+computev1alpha1.CellLeaseDurationMax.String(), "--health-interval=89s", "--health-jitter=10s")); err != nil {
+		t.Fatal(err)
 	}
 }

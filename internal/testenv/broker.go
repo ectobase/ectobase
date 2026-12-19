@@ -50,15 +50,57 @@ func ReconciledCellPrincipal(ctx context.Context, c client.Client, cellName stri
 // StartBroker runs what cmd/ectobase-broker runs (broker.Assemble) against
 // the cell cellEnv with the broker's certificate, and against central with
 // c.CentralConfig, a cell principal's (CellPrincipal if nil), until the
-// returned func is called. Every call builds a new
-// manager, so a spec can stop a cell's broker and start it again. Unset
-// timings are short: registration every 500ms, attachment every 200ms.
+// returned func is called; the broker stopping by itself (a registration
+// conflict) fails the spec. Every call builds a new manager, so a spec can
+// stop a cell's broker and start it again. Unset timings are short:
+// registration every 500ms, attachment every 200ms.
 func StartBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) (stop func()) {
+	b := RunBroker(cellEnv, scheme, c)
+	go func() {
+		defer ginkgo.GinkgoRecover()
+		<-b.Exited()
+		gomega.Expect(b.Err()).To(gomega.Succeed(), "the broker stopped by itself")
+	}()
+	return b.Stop
+}
+
+// Broker is a broker RunBroker runs.
+type Broker struct {
+	// Registration is its registration loop.
+	Registration *broker.RegistrationLoop
+
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error
+	once   sync.Once
+}
+
+// Stop stops the broker and waits until it has.
+func (b *Broker) Stop() {
+	b.once.Do(func() {
+		b.cancel()
+		<-b.done
+	})
+}
+
+// Exited is closed once the broker stopped, by Stop or by itself.
+func (b *Broker) Exited() <-chan struct{} { return b.done }
+
+// Err is why the broker stopped: nil after Stop, the manager's error if it
+// stopped by itself. Read it once Exited is closed.
+func (b *Broker) Err() error {
+	<-b.done
+	return b.err
+}
+
+// RunBroker is StartBroker for a spec that expects the broker may stop by
+// itself: it returns the running broker.
+func RunBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) *Broker {
 	ctx := context.Background()
 	if c.CentralConfig == nil {
 		c.CentralConfig, _ = CellPrincipal(ctx, c.Cell)
 	}
-	if c.CentralEndpoint == (runtimev1alpha1.CentralEndpoint{}) {
+	if c.CentralEndpoint.Server == "" {
 		e, err := broker.CentralEndpointOf(c.CentralConfig)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		c.CentralEndpoint = e
@@ -85,21 +127,14 @@ func StartBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) (stop f
 		}},
 	})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Expect(broker.Assemble(mgr, c)).To(gomega.Succeed())
+	loop, err := broker.Assemble(mgr, c)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 	mctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
+	b := &Broker{Registration: loop, cancel: cancel, done: make(chan struct{})}
 	go func() {
-		defer ginkgo.GinkgoRecover()
-		defer close(done)
-		gomega.Expect(mgr.Start(mctx)).To(gomega.Succeed())
+		defer close(b.done)
+		b.err = mgr.Start(mctx)
 	}()
-	var once sync.Once
-	stop = func() {
-		once.Do(func() {
-			cancel()
-			<-done
-		})
-	}
-	return stop
+	return b
 }

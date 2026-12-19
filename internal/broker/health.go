@@ -7,11 +7,15 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -28,6 +32,10 @@ const (
 	// DefaultHealthJitter bounds the per-cell jitter added to the interval
 	// (--health-jitter).
 	DefaultHealthJitter = 10 * time.Second
+	// DefaultHealthMinSpacing is the least time between two health writes,
+	// even of meaningful changes, unless configured otherwise: a flapping
+	// host costs central a write per spacing at most.
+	DefaultHealthMinSpacing = 5 * time.Second
 	// healthPoll is how often the reporter looks at its cell's hosts: a
 	// meaningful change reaches central within it.
 	healthPoll = time.Second
@@ -127,6 +135,10 @@ type Cadence struct {
 	Interval time.Duration
 	// Jitter bounds the per-cell jitter; zero means none.
 	Jitter time.Duration
+	// MinSpacing is the least time between two writes, even of a
+	// meaningful change; zero means DefaultHealthMinSpacing. It never
+	// exceeds Interval.
+	MinSpacing time.Duration
 	// Cell names the cell the jitter is derived from.
 	Cell string
 }
@@ -141,11 +153,14 @@ func (c Cadence) JitterOf() time.Duration {
 	return time.Duration(uint64(h.Sum32()) % uint64(c.Jitter))
 }
 
-// Due reports whether cur is written, sinceLast after last was: at once
-// when the counts or a condition's status or reason changed (a message
-// alone is not meaningful), otherwise once the interval and the jitter
-// passed.
+// Due reports whether cur is written, sinceLast after last was: never
+// within the minimum spacing; after it, when the counts or a condition's
+// status or reason changed (a message alone is not meaningful), otherwise
+// once the interval and the jitter passed.
 func (c Cadence) Due(last, cur HealthReport, sinceLast time.Duration) bool {
+	if sinceLast < c.minSpacing() {
+		return false
+	}
 	if last.Hosts != cur.Hosts {
 		return true
 	}
@@ -156,6 +171,15 @@ func (c Cadence) Due(last, cur HealthReport, sinceLast time.Duration) bool {
 		}
 	}
 	return sinceLast >= c.Interval+c.JitterOf()
+}
+
+// minSpacing is MinSpacing, or DefaultHealthMinSpacing, at most Interval.
+func (c Cadence) minSpacing() time.Duration {
+	s := c.MinSpacing
+	if s <= 0 {
+		s = DefaultHealthMinSpacing
+	}
+	return min(s, c.Interval)
 }
 
 // HealthReporter writes the cell's health into ComputeCell.status (spec
@@ -179,9 +203,10 @@ type HealthReporter struct {
 	// hostscheduler.DefaultLostHostQuarantine.
 	Quarantine time.Duration
 	Cadence    Cadence
-	// CredentialStatus is the credential agent's status file of the
-	// broker's central token; empty: none (CredentialRenewal Unknown).
-	CredentialStatus string
+	// CredentialToken is the broker's central token file, which the
+	// credential agent keeps and writes its status beside; empty: none
+	// (CredentialRenewal Unknown).
+	CredentialToken string
 	// Registered reports whether the registration is confirmed now.
 	Registered func() bool
 	// Now returns the current time; nil means time.Now.
@@ -200,7 +225,14 @@ func (r *HealthReporter) Start(ctx context.Context) error {
 	ticker := time.NewTicker(healthPoll)
 	defer ticker.Stop()
 	for {
-		if err := r.pass(ctx); err != nil && ctx.Err() == nil {
+		err := r.pass(ctx)
+		switch {
+		case err == nil || ctx.Err() != nil:
+		case apierrors.IsConflict(err):
+			// Another reporter (a leadership change) or another writer of
+			// the status: the next look re-reads the stored sequence.
+			ctrl.LoggerFrom(ctx).V(1).Info("the health report conflicted; it is written again", "error", err.Error())
+		default:
 			ctrl.LoggerFrom(ctx).Error(err, "reporting the cell's health")
 		}
 		select {
@@ -266,7 +298,7 @@ func (r *HealthReporter) observe(ctx context.Context) (HealthReport, error) {
 	// not established (Frozen).
 	observed := !now.Before(r.started.Add(longest))
 	rep := Report(hosts.Items, live, now, r.quarantine(), observed)
-	st, err := ReadCredentialStatus(r.CredentialStatus)
+	st, err := ReadCredentialStatus(r.CredentialToken)
 	if err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "reading the credential agent's status")
 	}
@@ -277,22 +309,71 @@ func (r *HealthReporter) observe(ctx context.Context) (HealthReport, error) {
 
 // Write writes rep as the next report: sequence+1 of the stored one, with
 // the resourceVersion it read (a compare-and-swap), and the broker-owned
-// conditions.
+// conditions. ComputeCell's status is updated whole (central admits no
+// patch of it), so the object is read and written unstructured: only
+// status.health and the broker's conditions change, and every other field,
+// including fields of a newer central this broker does not know, is
+// written back as read.
 func (r *HealthReporter) Write(ctx context.Context, rep HealthReport) error {
-	cc := &computev1alpha1.ComputeCell{}
-	if err := r.Reader.Get(ctx, client.ObjectKey{Name: r.CellName}, cc); err != nil {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(computev1alpha1.SchemeGroupVersion.WithKind("ComputeCell"))
+	if err := r.Reader.Get(ctx, client.ObjectKey{Name: r.CellName}, u); err != nil {
 		return err
 	}
-	seq := int64(1)
-	if cc.Status.Health != nil {
-		seq = cc.Status.Health.Sequence + 1
+	seq, _, err := unstructured.NestedInt64(u.Object, "status", "health", "sequence")
+	if err != nil {
+		return fmt.Errorf("the stored health sequence: %w", err)
 	}
-	cc.Status.Health = &computev1alpha1.CellHealth{Sequence: seq, ReportedAt: metav1.NewTime(r.now()), Hosts: rep.Hosts}
+	health, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&computev1alpha1.CellHealth{
+		Sequence: seq + 1, ReportedAt: metav1.NewTime(r.now()), Hosts: rep.Hosts})
+	if err != nil {
+		return err
+	}
+	if err := unstructured.SetNestedField(u.Object, health, "status", "health"); err != nil {
+		return err
+	}
+	conditions, _, err := unstructured.NestedSlice(u.Object, "status", "conditions")
+	if err != nil {
+		return fmt.Errorf("the stored conditions: %w", err)
+	}
 	for _, c := range rep.conditions() {
-		c.ObservedGeneration = cc.Generation
-		meta.SetStatusCondition(&cc.Status.Conditions, c)
+		c.ObservedGeneration = u.GetGeneration()
+		if conditions, err = setCondition(conditions, c); err != nil {
+			return err
+		}
 	}
-	return r.Central.Status().Update(ctx, cc)
+	if err := unstructured.SetNestedSlice(u.Object, conditions, "status", "conditions"); err != nil {
+		return err
+	}
+	return r.Central.Status().Update(ctx, u)
+}
+
+// setCondition sets c in the unstructured conditions as
+// meta.SetStatusCondition would (its lastTransitionTime kept while its
+// status stays), leaving every other condition as it is.
+func setCondition(conditions []any, c metav1.Condition) ([]any, error) {
+	i := slices.IndexFunc(conditions, func(o any) bool {
+		m, ok := o.(map[string]any)
+		return ok && m["type"] == c.Type
+	})
+	have := []metav1.Condition{}
+	if i >= 0 {
+		var old metav1.Condition
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(conditions[i].(map[string]any), &old); err != nil {
+			return nil, fmt.Errorf("the stored condition %s: %w", c.Type, err)
+		}
+		have = append(have, old)
+	}
+	meta.SetStatusCondition(&have, c)
+	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&have[0])
+	if err != nil {
+		return nil, err
+	}
+	if i >= 0 {
+		conditions[i] = m
+		return conditions, nil
+	}
+	return append(conditions, m), nil
 }
 
 func (r *HealthReporter) quarantine() time.Duration {

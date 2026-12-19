@@ -8,13 +8,17 @@ package v1alpha1
 // CentralEndpointApplyConfiguration represents a declarative configuration of the CentralEndpoint type for use
 // with apply.
 //
-// CentralEndpoint is the central kube-apiserver a cell belongs to.
+// CentralEndpoint is the central kube-apiserver a cell belongs to: its
+// normalized URL and the trust anchors the broker verifies it with.
 type CentralEndpointApplyConfiguration struct {
-	// Server is the central kube-apiserver URL.
+	// Server is the central kube-apiserver URL, normalized: scheme https,
+	// lower-case host, explicit port, no trailing slash.
 	Server *string `json:"server,omitempty"`
-	// CASHA256 is the SHA-256 (lower-case hex) of the CA bundle the broker
-	// verifies central with.
-	CASHA256 *string `json:"caSHA256,omitempty"`
+	// TrustAnchors are the SHA-256 fingerprints (lower-case hex) of the
+	// SubjectPublicKeyInfo of each CA certificate the broker verifies
+	// central with, sorted and without duplicates. In the spec it is the
+	// initial set; the pinned set the broker rolls forward is the status's.
+	TrustAnchors []string `json:"trustAnchors,omitempty"`
 }
 
 // CentralEndpointApplyConfiguration constructs a declarative configuration of the CentralEndpoint type for use with
@@ -31,10 +35,12 @@ func (b *CentralEndpointApplyConfiguration) WithServer(value string) *CentralEnd
 	return b
 }
 
-// WithCASHA256 sets the CASHA256 field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the CASHA256 field is set to the value of the last call.
-func (b *CentralEndpointApplyConfiguration) WithCASHA256(value string) *CentralEndpointApplyConfiguration {
-	b.CASHA256 = &value
+// WithTrustAnchors adds the given value to the TrustAnchors field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the TrustAnchors field.
+func (b *CentralEndpointApplyConfiguration) WithTrustAnchors(values ...string) *CentralEndpointApplyConfiguration {
+	for i := range values {
+		b.TrustAnchors = append(b.TrustAnchors, values[i])
+	}
 	return b
 }

@@ -8,6 +8,7 @@ package v1alpha1
 import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	types "k8s.io/apimachinery/pkg/types"
 	metav1 "k8s.io/client-go/applyconfigurations/meta/v1"
 )
 
@@ -21,6 +22,15 @@ type CellIdentityStatusApplyConfiguration struct {
 	// ConfirmedAt is when the registration was confirmed: set iff
 	// Registered.
 	ConfirmedAt *v1.Time `json:"confirmedAt,omitempty"`
+	// PrincipalUID is the UID of the principal central's registration was
+	// confirmed for: set once, at the first confirmation.
+	PrincipalUID *types.UID `json:"principalUID,omitempty"`
+	// TrustAnchors is the pinned set of central's trust anchors (SPKI
+	// SHA-256 fingerprints, sorted): the spec's initial set, rolled forward
+	// by the broker to the configured CA bundle's only after a verified
+	// connection confirmed the registered ComputeCell. A configured bundle
+	// none of whose anchors is pinned is an identity conflict.
+	TrustAnchors []string `json:"trustAnchors,omitempty"`
 	// Conditions: IdentityConflict (the broker stopped synchronizing).
 	Conditions []metav1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
@@ -44,6 +54,24 @@ func (b *CellIdentityStatusApplyConfiguration) WithRegistration(value runtimev1a
 // If called multiple times, the ConfirmedAt field is set to the value of the last call.
 func (b *CellIdentityStatusApplyConfiguration) WithConfirmedAt(value v1.Time) *CellIdentityStatusApplyConfiguration {
 	b.ConfirmedAt = &value
+	return b
+}
+
+// WithPrincipalUID sets the PrincipalUID field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the PrincipalUID field is set to the value of the last call.
+func (b *CellIdentityStatusApplyConfiguration) WithPrincipalUID(value types.UID) *CellIdentityStatusApplyConfiguration {
+	b.PrincipalUID = &value
+	return b
+}
+
+// WithTrustAnchors adds the given value to the TrustAnchors field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the TrustAnchors field.
+func (b *CellIdentityStatusApplyConfiguration) WithTrustAnchors(values ...string) *CellIdentityStatusApplyConfiguration {
+	for i := range values {
+		b.TrustAnchors = append(b.TrustAnchors, values[i])
+	}
 	return b
 }
 

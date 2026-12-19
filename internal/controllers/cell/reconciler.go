@@ -43,7 +43,7 @@ const (
 	DefaultPoolGrace = 5 * time.Minute
 	// DefaultLeaseDurationMax is the longest heartbeat Lease duration
 	// trusted unless configured otherwise (--cell-lease-duration-max).
-	DefaultLeaseDurationMax = 2 * time.Minute
+	DefaultLeaseDurationMax = computev1alpha1.CellLeaseDurationMax
 )
 
 // Reconciler is the CellReconciler (cell-controllers spec §3, §4): per

@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
@@ -36,7 +37,6 @@ type config struct {
 	heartbeatDuration       time.Duration
 	healthInterval          time.Duration
 	healthJitter            time.Duration
-	credentialStatus        string
 	zap                     zap.Options
 }
 
@@ -60,9 +60,10 @@ func parseFlags(args []string) (*config, error) {
 // removed are flags of earlier brokers, rejected by name with what
 // replaced them (a hard cutover; cell-controllers plan A D-A10, D-A13).
 var removed = map[string]string{
-	"pools":                "--pools was replaced by --cell and --pool: a broker serves one cell and its one pool",
-	"pool-lease-duration":  "--pool-lease-duration was removed: the heartbeat Lease is ectobase-cells/cell-<cell>, see --heartbeat-duration",
-	"pool-lease-namespace": "--pool-lease-namespace was removed: the heartbeat Lease is ectobase-cells/cell-<cell>",
+	"pools":                     "--pools was replaced by --cell and --pool: a broker serves one cell and its one pool",
+	"pool-lease-duration":       "--pool-lease-duration was removed: the heartbeat Lease is ectobase-cells/cell-<cell>, see --heartbeat-duration",
+	"pool-lease-namespace":      "--pool-lease-namespace was removed: the heartbeat Lease is ectobase-cells/cell-<cell>",
+	"central-credential-status": "--central-credential-status was removed: the credential status is read beside the token file of --central-kubeconfig (<tokenFile>.status.json)",
 }
 
 // newFlagSet returns the binary's flags, and a function that checks them
@@ -87,7 +88,6 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.DurationVar(&c.heartbeatDuration, "heartbeat-duration", broker.DefaultHeartbeatDuration, "Duration of the cell's heartbeat Lease in central (ectobase-cells/cell-<cell>); it is renewed every quarter of it.")
 	fs.DurationVar(&c.healthInterval, "health-interval", broker.DefaultHealthInterval, "How often the cell's health is reported to its ComputeCell when nothing meaningful changed (a change is reported at once).")
 	fs.DurationVar(&c.healthJitter, "health-jitter", broker.DefaultHealthJitter, "Bound of the per-cell jitter added to --health-interval.")
-	fs.StringVar(&c.credentialStatus, "central-credential-status", broker.DefaultCredentialStatus, "Status file the credential agent writes next to the central token: the broker reports it as its ComputeCell's CredentialRenewal.")
 	c.zap.BindFlags(fs)
 	return fs, func() (*config, error) {
 		if c.centralKubeconfig == "" || c.cellKubeconfig == "" || c.cell == "" || c.pool == "" {
@@ -108,10 +108,18 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 			return nil, errors.New("--lost-host-quarantine must be positive")
 		case c.heartbeatDuration < time.Second:
 			return nil, errors.New("--heartbeat-duration must be at least 1s")
+		// Central counts a longer Lease as only this long: the cell would
+		// renew it too rarely to stay Connected.
+		case c.heartbeatDuration > computev1alpha1.CellLeaseDurationMax:
+			return nil, fmt.Errorf("--heartbeat-duration must be at most %s, the longest heartbeat Lease central trusts", computev1alpha1.CellLeaseDurationMax)
 		case c.healthInterval <= 0:
 			return nil, errors.New("--health-interval must be positive")
 		case c.healthJitter < 0:
 			return nil, errors.New("--health-jitter must not be negative")
+		// A report that comes later than central's deadline turns
+		// HealthReported False between two reports.
+		case c.healthInterval+c.healthJitter >= computev1alpha1.CellHealthDeadline:
+			return nil, fmt.Errorf("--health-interval plus --health-jitter must stay below %s, central's health deadline", computev1alpha1.CellHealthDeadline)
 		// controller-runtime would fall back to the in-cluster namespace,
 		// which a cell has no notion of.
 		case c.leaderElect && c.leaderElectionNamespace == "":

@@ -44,6 +44,14 @@ var _ = Describe("registration", func() {
 		DeferCleanup(stop)
 		return stop
 	}
+	// run is start for a broker that may stop by itself; it revalidates a
+	// confirmed registration every 500ms.
+	run := func(c *testenv.Cell, cell, pool string, cfg *rest.Config) *testenv.Broker {
+		b := testenv.RunBroker(c, central.Scheme(), broker.Config{Cell: cell, Pool: pool, CentralConfig: cfg, DisableHealthReports: true,
+			RevalidationInterval: 500 * time.Millisecond})
+		DeferCleanup(b.Stop)
+		return b
+	}
 	identityOf := func(g Gomega, local client.Client) *runtimev1alpha1.CellIdentity {
 		id := &runtimev1alpha1.CellIdentity{}
 		g.Expect(local.Get(context.Background(), client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)).To(Succeed())
@@ -89,7 +97,12 @@ var _ = Describe("registration", func() {
 		}).WithTimeout(30 * time.Second).Should(Succeed())
 
 		second, localSecond := localCell()
-		start(second, cell, pool, cfg)
+		secondBroker := run(second, cell, pool, cfg)
+		Eventually(func(g Gomega) {
+			state, err := secondBroker.Registration.State()
+			g.Expect(state).To(Equal(broker.Unregistered))
+			g.Expect(err).To(MatchError(broker.ErrRegistrationBlocked))
+		}).WithTimeout(30 * time.Second).Should(Succeed(), "the second cell is blocked")
 		// §3.5 "Missing / Present": blocked, no automatic adoption. The
 		// second cell creates no identity of its own (it would only be
 		// another identity central does not record).
@@ -107,6 +120,10 @@ var _ = Describe("registration", func() {
 		}).WithTimeout(3 * time.Second).Should(BeTrue())
 		Expect(noIdentity()).To(BeTrue())
 		Expect(registration(Default, cell).CellIdentityUID).To(Equal(identityOf(Default, localFirst).UID))
+		state, err := secondBroker.Registration.State()
+		Expect(state).To(Equal(broker.Unregistered))
+		Expect(err).To(MatchError(broker.ErrRegistrationBlocked), "still blocked")
+		Expect(secondBroker.Exited()).NotTo(BeClosed(), "a cell never confirmed waits for an operator: it does not stop")
 	})
 
 	It("rejects the old cell after its ComputeCell is recreated", func(ctx SpecContext) {
@@ -160,6 +177,92 @@ var _ = Describe("registration", func() {
 			g.Expect(reg.CellIdentityUID).To(Equal(id.UID), "central records the identity made before the crash")
 			g.Expect(identityOf(g, localClient).Status.Registration).To(Equal(runtimev1alpha1.CellRegistrationRegistered))
 		}).WithTimeout(30 * time.Second).Should(Succeed())
+	})
+
+	// A registration confirmed and lost later ends the broker (spec §3.5:
+	// a conflict stops synchronization): what it attached to central —
+	// delivery, reflection, capacity — stops with it, and a restarted
+	// broker stays detached. lost runs the scenario; lose loses the
+	// registration of cell, whose cell local serves.
+	lost := func(ctx SpecContext, base string, want error, lose func(cell string, local client.Client)) {
+		cell, pool, cfg := unregistered(ctx, base)
+		local, localClient := localCell()
+		b := run(local, cell, pool, cfg)
+		Eventually(func(g Gomega) {
+			g.Expect(identityOf(g, localClient).Status.Registration).To(Equal(runtimev1alpha1.CellRegistrationRegistered))
+		}).WithTimeout(30 * time.Second).Should(Succeed())
+
+		// reflect sets the cell copy's Ready to reason; reflected reports
+		// whether central's instance carries it.
+		reflect := func(inst *runtimev1alpha1.MachineInstance, reason string) {
+			Eventually(func() error {
+				cp := &runtimev1alpha1.MachineInstance{}
+				if err := localClient.Get(ctx, client.ObjectKeyFromObject(inst), cp); err != nil {
+					return err
+				}
+				meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: "a spec", ObservedGeneration: cp.Generation})
+				return localClient.Status().Update(ctx, cp)
+			}).Should(Succeed())
+		}
+		reflected := func(inst *runtimev1alpha1.MachineInstance, reason string) func(g Gomega) bool {
+			return func(g Gomega) bool {
+				cur := &runtimev1alpha1.MachineInstance{}
+				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(inst), cur)).To(Succeed())
+				c := meta.FindStatusCondition(cur.Status.Conditions, runtimev1alpha1.ConditionReady)
+				return c != nil && c.Reason == reason
+			}
+		}
+
+		By("delivering and reflecting while the registration holds")
+		inst := placed(ctx, pool, uniq(base))
+		Eventually(localClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(inst), &runtimev1alpha1.MachineInstance{}).
+			WithTimeout(30 * time.Second).Should(Succeed())
+		reflect(inst, "BeforeTheLoss")
+		Eventually(reflected(inst, "BeforeTheLoss")).WithTimeout(30 * time.Second).Should(BeTrue())
+
+		By("losing the registration")
+		lose(cell, localClient)
+
+		By("the broker stops by itself")
+		Eventually(b.Exited()).WithTimeout(30 * time.Second).Should(BeClosed())
+		Expect(b.Err()).To(MatchError(want))
+
+		By("nothing is delivered or reflected any more")
+		later := placed(ctx, pool, uniq(base))
+		reflect(inst, "AfterTheLoss")
+		Consistently(func(g Gomega) {
+			g.Expect(apierrors.IsNotFound(localClient.Get(ctx, client.ObjectKeyFromObject(later), &runtimev1alpha1.MachineInstance{}))).To(BeTrue(), "delivered")
+			g.Expect(reflected(inst, "AfterTheLoss")(g)).To(BeFalse(), "reflected")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		By("a restarted broker stays detached")
+		again := run(local, cell, pool, cfg)
+		Eventually(func(g Gomega) {
+			_, err := again.Registration.State()
+			g.Expect(err).To(MatchError(want))
+		}).WithTimeout(30 * time.Second).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(apierrors.IsNotFound(localClient.Get(ctx, client.ObjectKeyFromObject(later), &runtimev1alpha1.MachineInstance{}))).To(BeTrue(), "delivered")
+			g.Expect(reflected(inst, "AfterTheLoss")(g)).To(BeFalse(), "reflected")
+			g.Expect(again.Exited()).NotTo(BeClosed(), "a broker that never confirmed waits for an operator")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+	}
+
+	It("stops an attached broker whose registration is replaced under the same principal", func(ctx SpecContext) {
+		lost(ctx, "replaced", broker.ErrIdentityConflict, func(cell string, _ client.Client) {
+			// What an operator's reset and another cell's registration
+			// leave: the same principal, another identity. Central still
+			// authorizes the principal, so only the broker can stop.
+			updateCell(ctx, cell, func(c *computev1alpha1.ComputeCell) {
+				c.Status.Registration.CellIdentityUID = "another-identity"
+			}, true, nil)
+		})
+	})
+
+	It("stops an attached broker whose CellIdentity is deleted", func(ctx SpecContext) {
+		lost(ctx, "deleted", broker.ErrRegistrationBlocked, func(_ string, local client.Client) {
+			Expect(local.Delete(ctx, &runtimev1alpha1.CellIdentity{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellIdentityName}})).To(Succeed())
+		})
 	})
 })
 

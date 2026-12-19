@@ -3,6 +3,8 @@
 
 package v1alpha1
 
+import "time"
+
 const (
 	// ConditionVolumesReady reports whether every volumeRef volume of the
 	// Machine has its VolumeAttachment at the current epoch.
@@ -119,6 +121,19 @@ const (
 
 // CellLeaseName is a cell's heartbeat Lease in CellNamespace.
 func CellLeaseName(cell string) string { return "cell-" + cell }
+
+const (
+	// CellLeaseDurationMax is the longest heartbeat Lease duration central
+	// trusts by default (the controller manager's --cell-lease-duration-max):
+	// a broker's --heartbeat-duration stays within it.
+	CellLeaseDurationMax = 2 * time.Minute
+	// CellHealthDeadline is how long a cell's health sequence may stand
+	// still before HealthReported turns False, by default (the controller
+	// manager's --cell-health-deadline): three report intervals of 30 s
+	// plus the broker's 10 s of jitter. A broker's --health-interval plus
+	// its --health-jitter stays below it.
+	CellHealthDeadline = 100 * time.Second
+)
 
 // CellOwnedConditions are the ComputeCell conditions its cell's broker
 // writes (spec §5.4: cell-owned conditions); every other condition has a

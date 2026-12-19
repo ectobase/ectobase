@@ -302,7 +302,6 @@ spec:
           args:
             - "--cell=pool-a"
             - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
-            - "--central-credential-status=/var/run/ectobase/central/token.status.json"
             - "--central-kubeconfig=/etc/ectobase/central/kubeconfig"
             - "--health-interval=30s"
             - "--health-jitter=10s"

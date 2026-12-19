@@ -54,8 +54,9 @@ func main() {
 		os.Exit(1)
 	}
 	// The cell verifies central against the configured CA; which central
-	// it is (server and CA hash) is recorded in its CellIdentity and
-	// compared at every registration pass (spec §3.5).
+	// it is (the normalized server and the CA bundle's trust anchors) is
+	// recorded in its CellIdentity and compared at every registration pass
+	// (spec §3.5).
 	endpoint, err := broker.CentralEndpointOf(centralCfg)
 	if err != nil {
 		log.Error(err, "checking the central endpoint")
@@ -100,7 +101,7 @@ func main() {
 	// from a previously confirmed registration, and the controllers that
 	// need central's ectobase API are attached once it confirms the
 	// registration (Assemble).
-	if err := broker.Assemble(mgr, broker.Config{
+	if _, err := broker.Assemble(mgr, broker.Config{
 		Cell:               c.cell,
 		Pool:               c.pool,
 		CentralConfig:      centralCfg,
@@ -110,7 +111,8 @@ func main() {
 		LostHostQuarantine: c.lostHostQuarantine,
 		HeartbeatDuration:  c.heartbeatDuration,
 		Health:             broker.Cadence{Interval: c.healthInterval, Jitter: c.healthJitter},
-		CredentialStatus:   c.credentialStatus,
+		// The credential agent writes its status beside the token file.
+		CredentialToken: centralCfg.BearerTokenFile,
 	}); err != nil {
 		log.Error(err, "assembling the broker")
 		os.Exit(1)
@@ -123,6 +125,8 @@ func main() {
 		log.Error(err, "adding ready check")
 		os.Exit(1)
 	}
+	// A registration that was confirmed and then conflicts stops the
+	// manager (broker.RegistrationLoop): the process exits.
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		log.Error(err, "running manager")
 		os.Exit(1)

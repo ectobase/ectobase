@@ -5,6 +5,7 @@ package broker_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -104,20 +107,31 @@ func TestCadence(t *testing.T) {
 		t.Fatal("the jitter differs between cells")
 	}
 	last := broker.HealthReport{Hosts: computev1alpha1.CellHostCounts{Total: 1}}
-	if c.Due(last, last, time.Second) {
+	after := broker.DefaultHealthMinSpacing // the least time between two writes
+	if c.Due(last, last, after) {
 		t.Fatal("nothing changed, interval not reached: no write")
 	}
-	if !c.Due(last, broker.HealthReport{Hosts: computev1alpha1.CellHostCounts{Total: 2}}, time.Second) {
-		t.Fatal("a meaningful change is written at once")
+	if !c.Due(last, broker.HealthReport{Hosts: computev1alpha1.CellHostCounts{Total: 2}}, after) {
+		t.Fatal("a meaningful change is written once the minimum spacing passed")
+	}
+	if c.Due(last, broker.HealthReport{Hosts: computev1alpha1.CellHostCounts{Total: 2}}, after-time.Millisecond) {
+		t.Fatal("a meaningful change within the minimum spacing waits")
+	}
+	if spaced := (broker.Cadence{Interval: 30 * time.Second, MinSpacing: 2 * time.Second}); spaced.Due(last, broker.HealthReport{Hosts: computev1alpha1.CellHostCounts{Total: 2}}, time.Second) ||
+		!spaced.Due(last, broker.HealthReport{Hosts: computev1alpha1.CellHostCounts{Total: 2}}, 2*time.Second) {
+		t.Fatal("the minimum spacing is configurable")
+	}
+	if short := (broker.Cadence{Interval: time.Second}); !short.Due(last, last, time.Second) {
+		t.Fatal("the minimum spacing never exceeds the interval")
 	}
 	reason := last
 	reason.ExecutionHealthy.Reason = "Other"
-	if !c.Due(last, reason, time.Second) {
+	if !c.Due(last, reason, after) {
 		t.Fatal("a condition's reason changing is meaningful")
 	}
 	message := last
 	message.ExecutionHealthy.Message = "other words"
-	if c.Due(last, message, time.Second) {
+	if c.Due(last, message, after) {
 		t.Fatal("a message alone is not meaningful")
 	}
 	if !c.Due(last, last, 30*time.Second+j) {
@@ -143,6 +157,7 @@ func TestSequenceNeverRegresses(t *testing.T) {
 			}
 			return err
 		},
+		SubResourceUpdate: casStatus(),
 	})
 	reporter := func() *broker.HealthReporter {
 		return &broker.HealthReporter{Central: central, Reader: central, CellName: regCell}
@@ -196,6 +211,84 @@ func TestSequenceNeverRegresses(t *testing.T) {
 	for _, typ := range computev1alpha1.CellOwnedConditions {
 		if meta.FindStatusCondition(cc.Status.Conditions, typ) == nil {
 			t.Fatalf("the report writes %s", typ)
+		}
+	}
+}
+
+// casStatus makes a fake central's status updates compare-and-swap on the
+// resourceVersion, as kube-apiserver does for every update: the fake
+// client does not for an unstructured object.
+func casStatus() func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+	var mu sync.Mutex
+	return func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+		mu.Lock()
+		defer mu.Unlock()
+		cur := &computev1alpha1.ComputeCell{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), cur); err != nil {
+			return err
+		}
+		if cur.ResourceVersion != obj.GetResourceVersion() {
+			return apierrors.NewConflict(schema.GroupResource{Group: computev1alpha1.SchemeGroupVersion.Group, Resource: "computecells"}, obj.GetName(), errors.New("the object was modified"))
+		}
+		return c.SubResource(sub).Update(ctx, obj, opts...)
+	}
+}
+
+// A newer central's ComputeCell may carry status fields this broker does
+// not know: its health report writes them back as read, and changes only
+// status.health and its own conditions (an update of the whole status,
+// central admits no patch of it).
+func TestHealthWriteKeepsUnknownFields(t *testing.T) {
+	ctx := context.Background()
+	var sent *unstructured.Unstructured
+	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, nil, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			u, ok := obj.(*unstructured.Unstructured)
+			if !ok {
+				return nil
+			}
+			// What a newer central stores and this broker's types lack.
+			_ = unstructured.SetNestedField(u.Object, map[string]any{"epoch": int64(7)}, "status", "future")
+			_ = unstructured.SetNestedField(u.Object, int64(4), "status", "health", "sequence")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": computev1alpha1.ConditionConnected, "status": "True", "reason": "Renewed", "message": "", "lastTransitionTime": "2026-12-18T10:00:00Z", "futureDetail": "kept"},
+			}, "status", "conditions")
+			return nil
+		},
+		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			u, ok := obj.(*unstructured.Unstructured)
+			if !ok {
+				t.Fatalf("the status is written typed (%T): fields this broker does not know are dropped", obj)
+			}
+			sent = u.DeepCopy()
+			return c.SubResource(sub).Update(ctx, obj, opts...)
+		},
+	})
+	r := &broker.HealthReporter{Central: central, Reader: central, CellName: regCell}
+	if err := r.Write(ctx, broker.Report(nil, nil, time.Now(), time.Hour, true)); err != nil {
+		t.Fatal(err)
+	}
+	if v, _, _ := unstructured.NestedInt64(sent.Object, "status", "future", "epoch"); v != 7 {
+		t.Fatalf("an unknown status field is dropped: %v", sent.Object["status"])
+	}
+	if v, _, _ := unstructured.NestedInt64(sent.Object, "status", "health", "sequence"); v != 5 {
+		t.Fatalf("sequence %d, want the stored 4 + 1", v)
+	}
+	conditions, _, _ := unstructured.NestedSlice(sent.Object, "status", "conditions")
+	types := map[string]map[string]any{}
+	for _, c := range conditions {
+		m := c.(map[string]any)
+		types[m["type"].(string)] = m
+	}
+	if c := types[computev1alpha1.ConditionConnected]; c == nil || c["futureDetail"] != "kept" || c["reason"] != "Renewed" {
+		t.Fatalf("a central condition is changed: %v", c)
+	}
+	for _, typ := range computev1alpha1.CellOwnedConditions {
+		if types[typ] == nil {
+			t.Fatalf("the report writes %s: %v", typ, conditions)
 		}
 	}
 }

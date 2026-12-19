@@ -51,13 +51,17 @@ type CellObjectReference struct {
 	UID  types.UID
 }
 
-// CentralEndpoint is the central kube-apiserver a cell belongs to.
+// CentralEndpoint is the central kube-apiserver a cell belongs to: its
+// normalized URL and the trust anchors the broker verifies it with.
 type CentralEndpoint struct {
-	// Server is the central kube-apiserver URL.
+	// Server is the central kube-apiserver URL, normalized: scheme https,
+	// lower-case host, explicit port, no trailing slash.
 	Server string
-	// CASHA256 is the SHA-256 (lower-case hex) of the CA bundle the broker
-	// verifies central with.
-	CASHA256 string
+	// TrustAnchors are the SHA-256 fingerprints (lower-case hex) of the
+	// SubjectPublicKeyInfo of each CA certificate the broker verifies
+	// central with, sorted and without duplicates. In the spec it is the
+	// initial set; the pinned set the broker rolls forward is the status's.
+	TrustAnchors []string
 }
 
 // CellRegistrationState is how far a cell's registration with central got.
@@ -78,6 +82,15 @@ type CellIdentityStatus struct {
 	// ConfirmedAt is when the registration was confirmed: set iff
 	// Registered.
 	ConfirmedAt *metav1.Time
+	// PrincipalUID is the UID of the principal central's registration was
+	// confirmed for: set once, at the first confirmation.
+	PrincipalUID types.UID
+	// TrustAnchors is the pinned set of central's trust anchors (SPKI
+	// SHA-256 fingerprints, sorted): the spec's initial set, rolled forward
+	// by the broker to the configured CA bundle's only after a verified
+	// connection confirmed the registered ComputeCell. A configured bundle
+	// none of whose anchors is pinned is an identity conflict.
+	TrustAnchors []string
 	// Conditions: IdentityConflict (the broker stopped synchronizing).
 	Conditions []metav1.Condition
 }

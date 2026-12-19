@@ -15,7 +15,7 @@ import (
 // DefaultHealthDeadline is how long a cell's health sequence may stand
 // still before HealthReported turns False: three report intervals of 30 s
 // plus the broker's 10 s of jitter (plan A D-A15).
-const DefaultHealthDeadline = 100 * time.Second
+const DefaultHealthDeadline = computev1alpha1.CellHealthDeadline
 
 // SequenceObserver times the progress of the cells' health sequences by
 // the local clock, as liveness.Observer times Lease renewals: per cell, the
