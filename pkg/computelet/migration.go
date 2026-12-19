@@ -682,8 +682,67 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 			return fmt.Errorf("promoting volume %s: %w", p.name, err)
 		}
 	}
-	if _, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Promote, &machinev1alpha1.PromoteRequest{Ref: ref}); err != nil {
+	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Promote, &machinev1alpha1.PromoteRequest{Ref: ref})
+	if eristatus.Reason(err) == eristatus.ReasonExecutionStateLost {
+		return fmt.Errorf("%w: %v", errExecutionStateLost, err)
+	}
+	if err != nil {
 		return fmt.Errorf("promoting the machine: %w", err)
 	}
+	switch PromoteEvidence(ref, resp.GetMachine()) {
+	case PromoteLost:
+		return fmt.Errorf("%w: the promoted machine is %v", errExecutionStateLost, resp.GetMachine().GetState())
+	case PromoteUncertain:
+		return fmt.Errorf("%w: the promoted machine is %v", errPromoteUnconfirmed, resp.GetMachine().GetState())
+	}
 	return r.setMigration(ctx, inst, inst.Status.Migration, true)
+}
+
+// errExecutionStateLost: the target's execution state is definitively gone
+// (its VMM ended after the transfer): it is never promoted, and central is
+// asked to recover it (see executionLost).
+var errExecutionStateLost = errors.New("the machine's execution state is lost")
+
+// errPromoteUnconfirmed: the Promote was answered, but the machine it
+// observed proves neither the promotion nor the loss; the promotion is
+// repeated later.
+var errPromoteUnconfirmed = errors.New("the promotion is not confirmed by the machine observed")
+
+// PromoteOutcome is what the machine a Promote returned proves.
+type PromoteOutcome int
+
+const (
+	// PromoteUncertain: nothing; the Promote is repeated.
+	PromoteUncertain PromoteOutcome = iota
+	// PromoteConfirmed: the instance's own machine exists and runs (or is
+	// stopped) on this host: promoted.
+	PromoteConfirmed
+	// PromoteLost: its execution state is gone.
+	PromoteLost
+)
+
+func (o PromoteOutcome) String() string {
+	return [...]string{"Uncertain", "Confirmed", "Lost"}[o]
+}
+
+// PromoteEvidence is what m, the machine a Promote of ref returned, proves.
+// Only the machine ref names (its id, Machine UID and epoch) counts. One
+// TERMINATED, or whose execution state is lost, lost it; one RUNNING or
+// STOPPED is promoted; anything else (no machine, PENDING while its VMM
+// does not answer) proves nothing: a timeout or a failed inspection is
+// never evidence of the loss.
+func PromoteEvidence(ref *machinev1alpha1.MachineRef, m *machinev1alpha1.Machine) PromoteOutcome {
+	got := m.GetRef()
+	if m == nil || got.GetId() != ref.GetId() || got.GetMachineId() != ref.GetMachineId() || got.GetEpoch() != ref.GetEpoch() {
+		return PromoteUncertain
+	}
+	switch {
+	case m.GetExecutionState() == machinev1alpha1.ExecutionState_EXECUTION_STATE_LOST,
+		m.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED:
+		return PromoteLost
+	case m.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_RUNNING,
+		m.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_STOPPED:
+		return PromoteConfirmed
+	}
+	return PromoteUncertain
 }

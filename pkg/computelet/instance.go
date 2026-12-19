@@ -168,8 +168,14 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 			return ctrl.Result{}, r.waitForGrants(ctx, inst)
 		}
 		err = r.promote(ctx, inst, nets, vols)
-		if errors.Is(err, errGone) {
+		switch {
+		case errors.Is(err, errGone):
 			return ctrl.Result{}, nil
+		case errors.Is(err, errExecutionStateLost):
+			return r.executionLost(ctx, inst, err)
+		case errors.Is(err, errPromoteUnconfirmed):
+			ctrl.LoggerFrom(ctx).Info("the promotion is not confirmed yet; promoting again later", "reason", err.Error())
+			return ctrl.Result{RequeueAfter: min(r.migrationPoll, r.resync)}, nil
 		}
 		if err != nil {
 			return r.fail(ctx, inst, err)
@@ -1288,4 +1294,19 @@ func (r *instanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&runtimev1alpha1.NetworkAttachment{}, toInstance).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, toInstance).
 		Complete(r)
+}
+
+// executionLost handles a target whose execution state its host reports
+// lost before its promotion (errExecutionStateLost): it is never recorded
+// promoted; it reports Terminated, and asks central to recover it at once
+// (see ExecutionLostRequest), which fences and replaces its epoch as for a
+// machine that terminated.
+func (r *instanceReconciler) executionLost(ctx context.Context, inst *runtimev1alpha1.MachineInstance, lost error) (ctrl.Result, error) {
+	if obj := ExecutionLostRequest(inst, r.host, lost.Error(), metav1.Now()); obj != nil {
+		if err := r.Status().Apply(ctx, obj, client.FieldOwner(RecoveryFieldManager), client.ForceOwnership); err != nil {
+			return ctrl.Result{}, ignoreGone(fmt.Errorf("asking for the recovery of a lost execution state: %w", err))
+		}
+	}
+	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, runtimev1alpha1.InstanceStateTerminated,
+		ReadyFor(inst.Spec.Power, runtimev1alpha1.InstanceStateTerminated))
 }

@@ -121,3 +121,31 @@ func RebindRequest(inst *runtimev1alpha1.MachineInstance, message string, now me
 			WithObservedGeneration(inst.Generation).
 			WithLastTransitionTime(now)))
 }
+
+// ExecutionStateLostMessage begins the message of the recovery request of a
+// target whose execution state was lost before its promotion (see
+// ExecutionLostRequest). Its reason stays Terminated, which central
+// recovers as a machine that terminated.
+const ExecutionStateLostMessage = "ExecutionStateLost"
+
+// ExecutionLostRequest returns the apply, under RecoveryFieldManager, that
+// asks central to recover inst, a promoted target whose execution state its
+// host on host reports lost (detail says how): RecoveryRequested=True/
+// Terminated with a message that begins with ExecutionStateLostMessage, at
+// once (the loss is definite: no grace), stamped with inst's generation and
+// guarded by its UID. It returns nil as RecoveryRequest does.
+func ExecutionLostRequest(inst *runtimev1alpha1.MachineInstance, host, detail string, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
+	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil &&
+		c.Status == metav1.ConditionTrue && (c.Reason != runtimev1alpha1.ReasonTerminated || c.ObservedGeneration == inst.Generation) {
+		return nil
+	}
+	return runtimeac.MachineInstance(inst.Name, inst.Namespace).
+		WithUID(inst.UID).
+		WithStatus(runtimeac.MachineInstanceStatus().WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionRecoveryRequested).
+			WithStatus(metav1.ConditionTrue).
+			WithReason(runtimev1alpha1.ReasonTerminated).
+			WithMessage(fmt.Sprintf("%s: the machine's execution state is lost on host %s before its promotion: %s", ExecutionStateLostMessage, host, detail)).
+			WithObservedGeneration(inst.Generation).
+			WithLastTransitionTime(now)))
+}
