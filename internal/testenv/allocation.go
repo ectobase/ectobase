@@ -516,11 +516,14 @@ func CreateBoundReserved(ctx context.Context, c client.Client, inst *runtimev1al
 	if inst.Spec.HostRef != nil {
 		host = inst.Spec.HostRef.Name
 	}
+	if host == "" {
+		return CreateBound(ctx, c, inst)
+	}
 	uid, err := HostUID(ctx, c, host)
 	if err != nil {
 		return err
 	}
-	if host == "" || strings.HasPrefix(string(uid), "absent-") {
+	if strings.HasPrefix(string(uid), "absent-") {
 		return CreateBound(ctx, c, inst)
 	}
 	pool := inst.Spec.PoolRef
@@ -544,4 +547,24 @@ func CreateBoundReserved(ctx context.Context, c client.Client, inst *runtimev1al
 		return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
 	}
 	return confirm(ctx, c, inst, host)
+}
+
+// Release removes inst's entry from host's record, as the scheduler's
+// record reconcile does once inst is gone (Remove Reserved, Remove Bound),
+// for suites that run no scheduler.
+func Release(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string) error {
+	return retry(ctx, func(ctx context.Context) error {
+		rec := &runtimev1alpha1.HostAllocation{}
+		if err := c.Get(ctx, client.ObjectKey{Name: host}, rec); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		n := len(rec.Spec.Entries)
+		rec.Spec.Entries = slices.DeleteFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool {
+			return e.InstanceUID == inst.UID && e.Epoch == inst.Spec.Epoch
+		})
+		if len(rec.Spec.Entries) == n {
+			return nil
+		}
+		return c.Update(ctx, rec)
+	})
 }

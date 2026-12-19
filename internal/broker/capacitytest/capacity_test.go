@@ -87,8 +87,16 @@ var _ = Describe("capacity reporter", func() {
 		renewOnceFor(host, ago, seconds)
 		renewOnceFor(host, ago, seconds)
 	}
-	// renew renews the host's Lease now for 40 seconds.
-	renew := func(host string) { renewFor(host, 0, 40) }
+	// renew renews the host's Lease now for 40 seconds, and clears its
+	// allocation record as its computelet's inventory would: a host offers
+	// room only through a cleared record (cell allocation and fencing design
+	// §4.13).
+	renew := func(host string) {
+		renewFor(host, 0, 40)
+		if pool.Get(ctx, client.ObjectKey{Name: host}, &runtimev1alpha1.Host{}) == nil {
+			Expect(testenv.ReadyHost(ctx, pool, host)).To(Succeed())
+		}
+	}
 
 	// newCopy creates an instance copy on the reported pool, of class with
 	// the given resources, bound to host unless host is empty.
@@ -107,7 +115,8 @@ var _ = Describe("capacity reporter", func() {
 			inst.Labels[runtimev1alpha1.LabelHost] = host
 			inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"}
 		}
-		Expect(testenv.CreateBound(ctx, pool, inst)).To(Succeed())
+		// Bound through a reservation: the record holds its room.
+		Expect(testenv.CreateBoundReserved(ctx, pool, inst)).To(Succeed())
 		return inst
 	}
 
@@ -144,6 +153,9 @@ var _ = Describe("capacity reporter", func() {
 		By("deleting both instances")
 		Expect(pool.Delete(ctx, bound)).To(Succeed())
 		Expect(pool.Delete(ctx, queued)).To(Succeed())
+		// Its entry goes with it, as the scheduler's record reconcile releases
+		// it (this suite runs no scheduler).
+		Expect(testenv.Release(ctx, pool, bound, h)).To(Succeed())
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 2, 0)))
 
 		By("renewing the host's Lease for a second only, and letting it lapse")
@@ -254,9 +266,57 @@ var _ = Describe("capacity reporter", func() {
 		// Renewed for 3 seconds, after which nothing writes the Lease or the
 		// Host again.
 		renewFor(h, 0, 3)
+		Expect(testenv.ReadyHost(ctx, pool, h)).To(Succeed())
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 2, 0)))
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 0)),
 			"the reporter looks again when the Lease expires")
+	})
+
+	// B7.4b.12 Step 6 (cell allocation and fencing design §4.13): a host
+	// offers what its record has room for, and nothing without a cleared
+	// record of its incarnation, quarantined or behind the restore
+	// barrier; what is allocated is still reported.
+	It("reports the room of each host's record, and none on a host without a cleared one", func() {
+		allocatable := func() int64 { return capacity("small").Allocatable }
+		Eventually(allocatable).Should(BeZero())
+		h := newHost("2", "2Gi")
+		By("a live host without a record")
+		renewFor(h, 0, 40)
+		Consistently(allocatable).WithTimeout(2 * time.Second).Should(BeZero())
+
+		By("its record cleared")
+		Expect(testenv.ReadyHost(ctx, pool, h)).To(Succeed())
+		Eventually(allocatable).Should(Equal(int64(2)))
+		bound := newCopy("bound", "small", resources("1", "1Gi"), h)
+		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 1, 1)))
+
+		setRecord := func(f func(*runtimev1alpha1.HostAllocation)) {
+			Eventually(func() error {
+				rec := &runtimev1alpha1.HostAllocation{}
+				if err := pool.Get(ctx, client.ObjectKey{Name: h}, rec); err != nil {
+					return err
+				}
+				f(rec)
+				return pool.Update(ctx, rec)
+			}).Should(Succeed())
+		}
+		By("its record quarantined: no room, the bound instance still counted")
+		setRecord(func(r *runtimev1alpha1.HostAllocation) {
+			r.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineMissingReservation,
+				InventoryNonce: "n-" + h, Since: metav1.Now()}
+		})
+		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 1)))
+
+		By("cleared again, then behind the restore barrier: no room")
+		Expect(testenv.ReadyHost(ctx, pool, h)).To(Succeed())
+		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 1, 1)))
+		setRecord(func(r *runtimev1alpha1.HostAllocation) {
+			r.Spec.RestorePending = true
+			r.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineInventoryPending,
+				InventoryNonce: "n2-" + h, Since: metav1.Now()}
+		})
+		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 1)))
+		Expect(pool.Delete(ctx, bound)).To(Succeed())
 	})
 
 	It("reports a host added after its Lease", func() {
@@ -280,6 +340,9 @@ var _ = Describe("capacity reporter", func() {
 		// passes on that report.
 		Eventually(func() int64 { return capacity("small").Allocatable }).Should(BeZero())
 		h := newHost("2", "2Gi")
+		// Its record cleared while its clock was right (a clear reads the
+		// Lease live by the cell's clock).
+		renew(h)
 		// Renewed every 200ms for two seconds each, by a clock three hours
 		// behind: every renewTime is long past by the local clock.
 		rctx, stop := context.WithCancel(ctx)
@@ -317,6 +380,8 @@ var _ = Describe("capacity reporter", func() {
 		h := newHost("2", "2Gi")
 		By("a Lease written once, as fresh by its renewTime as any, and not renewed: its computelet may be gone")
 		renewOnceFor(h, 0, 40)
+		// Its record cleared under that Lease, which stays as it was found.
+		Expect(testenv.ReadyHost(ctx, pool, h)).To(Succeed())
 		Consistently(allocatable).WithTimeout(2 * time.Second).Should(BeZero())
 
 		By("a renewal")
