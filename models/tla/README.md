@@ -4,205 +4,339 @@ Two TLA+ models of the cell protocols in
 `docs/specs/2026-12-19-ectobase-cell-allocation-fencing-design.md` (cited as
 **[af]**), checked with TLC. They are the first step of the verification track
 for B7.4b.10–.16. The randomized envtest simulator comes later and is not here.
+[af] §4.23 makes them permanent core artifacts.
 
 | Model | Protocol | Source of truth |
 |---|---|---|
 | `Allocation.tla` | fencing tokens, `HostAllocation` reserve / bind / confirm / void / remove, capacity, Host incarnations, quarantine and inventory, the computelet's activation gate | [af] §3, §4.4–4.8, §4.14–4.19 |
-| `Migration.tla` | live migration hand-off, the point of no return, switch-over, promotion, rollback, the destination's eligibility | [af] §4.8 (T1), plan B B7.4b.13, and the code (below) |
+| `Migration.tla` | live migration: two attempts, hand-off, cancellation, the point of no return, switch-over, paused receive and promotion, rollback, recovery, the destination's eligibility, and the approved fixes M1–M3 as switches | [af] §4.8 (T1), §4.22, the decision "paused receive mode", plan B B7.4b.13, and the code (below) |
 
 ## Running
 
 ```
-make models              # every configuration (about 18 minutes on 16 cores)
-make models MODELS=quick # the short set (about 2 minutes)
+make models-quick      # the quick set (about 3 minutes on 16 cores)
+make models            # every configuration (about 45 minutes on 16 cores)
+make models-mutations  # the mutation checks (about 1 minute)
 ```
 
-`make models` runs `check.sh` inside `nix shell nixpkgs#tlaplus18` (TLC 2.18).
-`check.sh` knows the expected outcome of each configuration: `pass`, or the
-property a configuration exists to show failing (a finding below). It exits
-non-zero when an outcome differs. One configuration by hand:
+The targets run `check.sh quick|full|mutations` inside
+`nix shell nixpkgs#tlaplus18` (TLC 2.18). `check.sh` knows the expected
+outcome of each configuration: `pass`, or the property a configuration exists
+to show failing (a finding or a counterexample scenario). It exits non-zero
+when an outcome differs. One configuration by hand:
 
 ```
-nix shell nixpkgs#tlaplus18 -c models/tla/run.sh MCMigration MCMigrationLive -difftrace
+nix shell nixpkgs#tlaplus18 -c models/tla/run.sh MCMigration ScnDeathBeforeCommit -difftrace
 ```
 
 `MCAllocation.tla` and `MCMigration.tla` are the model-checking modules; each
 `.cfg` is one configuration.
 
+### CI policy ([af] §4.23)
+
+| When | What runs |
+|---|---|
+| a PR that touches a modelled protocol (allocation admission; the scheduler's reserve, bind and confirm; the gate; the inventory and journal; migration in central's lifecycle, the computelet or the ERI) | `make models-quick` |
+| nightly, and before an architectural cutover (B7.5, plan C's merge) | `make models` (the full set) |
+| a change to a safety mechanism (an admission check, the gate, quarantine, tombstones, the pause, the promotion state) | `make models-mutations`: each mutation must still make its property fail |
+| a counterexample found | kept as a regression fixture: a `Scn*.cfg` that must keep failing on the unfixed variant and a `Scn*Fixed.cfg` that must pass, written up under "Counterexample scenarios" below |
+
+When a fix lands in the code, its finding's configuration moves from "fails"
+to "pass" in `check.sh` in the same commit.
+
 ## Results
 
 TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 
-| Configuration | What it covers | Outcome | Distinct | Time |
-|---|---|---|---|---|
-| `MCAllocation` | 2 hosts × capacity 1, 2 copies, 2 scheduler processes, one leader change, one client time-out or broker spec change | pass | 3,391,478 | 34 s |
-| `MCAllocationOneHost` | 1 host × capacity 1 contended by 2 copies, two leader changes, two faults | pass | 11,096,815 | 1 min 33 s |
-| `MCAllocationIncarnation` | Host deleted and recreated, stalled requests, ERI time-outs, one leader change | pass | 33,090,780 | 4 min 08 s |
-| `MCAllocationShrink` | capacity 2 → 1 under 2 copies, stalls, user deletes, one leader change | pass | 27,075,626 | 3 min 51 s |
-| `MCAllocationBoot` | from no records: create quarantined, inventory, clear; user deletes | pass | 7,473,608 | 1 min 13 s |
-| `MCAllocationRogue` | 1 host, a cell admin writing anything under the same admission | pass | 1,084,217 | 10 s |
-| `MCAllocationIncSmall` | incarnations with one scheduler process (mutation runs) | pass | 393,783 | 4 s |
-| `MCAllocationLive` | liveness (`EventuallySettled`, `OrphansReleased`): 1 host × capacity 2, 2 copies, one leader change, one fault | pass | 2,232,707 | 4 min 42 s |
-| `MCAllocationLiveIncarnation` | the same liveness across a Host recreation (2 hosts, 1 scheduler) | pass | 435,495 | 1 min 21 s |
-| `MCAllocationNoHoldAddedAfterRetirement` | [af] §4.5 F-add "stable" claim | fails (P1) | 3,672 | < 1 s |
-| `MCAllocationNoEntryRemovedUnderHold` | [af] §4.8 "Stability" claim | fails (P1) | 20,280 | 1 s |
-| `MCMigration` | safety with recovery, 3 faults | pass | 37,820 | < 1 s |
-| `MCMigrationStrict` | strict "one executing copy", no recovery | pass | 11,862 | < 1 s |
-| `MCMigrationLive` | liveness | fails (M1, M3) | 37,820 | 3 s |
-| `MCMigrationQuar` | the Promote gate as an execution gate | fails (M2) | 3,154 (to the violation) | < 1 s |
-| `MCMigrationRB` | a rolled-back attempt never transferred | fails (M3) | 6,235 (to the violation) | < 1 s |
-| `MigrationFixed` | all properties, with the three proposed fixes | pass | 23,410 | 2 s |
+| Configuration | Set | What it covers | Outcome | Distinct | Time |
+|---|---|---|---|---|---|
+| `MCAllocation` | full | 2 hosts × capacity 1, 2 copies, 2 scheduler processes, one leader change, one client time-out or broker spec change | pass | 3,391,478 | 39 s |
+| `MCAllocationOneHost` | full | 1 host × capacity 1 contended by 2 copies, two leader changes, two faults | pass | 11,096,815 | 1 min 59 s |
+| `MCAllocationIncarnation` | full | Host deleted and recreated, stalled requests, ERI time-outs, one leader change | pass | 33,090,780 | 5 min 40 s |
+| `MCAllocationShrink` | full | capacity 2 → 1 under 2 copies, stalls, user deletes, one leader change | pass | 27,075,626 | 4 min 20 s |
+| `MCAllocationBoot` | full | from no records: create quarantined, inventory, clear; user deletes | pass | 7,473,608 | 1 min 28 s |
+| `MCAllocationRogue` | quick | 1 host, a cell admin writing anything under the same admission | pass | 1,084,217 | 12 s |
+| `MCAllocationIncSmall` | quick | incarnations with one scheduler process (mutation runs) | pass | 393,783 | 4 s |
+| `MCAllocationLive` | full | liveness (`EventuallySettled`, `OrphansReleased`): 1 host × capacity 2, 2 copies, one leader change, one fault | pass | 2,232,707 | 7 min 21 s |
+| `MCAllocationLiveIncarnation` | quick | the same liveness across a Host recreation (2 hosts, 1 scheduler) | pass | 435,495 | 1 min 33 s |
+| `MCAllocationNoHoldAddedAfterRetirement` | quick | [af] §4.5 F-add "stable" claim | fails (P1) | 4,361 | < 1 s |
+| `MCAllocationNoEntryRemovedUnderHold` | quick | [af] §4.8 "Stability" claim | fails (P1) | 26,730 | 1 s |
+| `MCMigration` | quick | before the fixes: safety with recovery, 3 faults | pass | 269,303 | 3 s |
+| `MCMigrationStrict` | quick | before the fixes, no recovery: strictly one executing copy | pass | 101,209 | 1 s |
+| `MCMigrationLive` | quick | before the fixes: liveness | fails (M1) | 600 | < 1 s |
+| `MCMigrationQuar` | quick | before the fixes: execution only via an issued `Promote` | fails (M2) | 355 (to the violation) | < 1 s |
+| `MCMigrationRB` | quick | before the fixes: a rolled-back attempt never transferred | fails (M3) | 1,110 (to the violation) | < 1 s |
+| `MigrationFixed` | quick | the fixes, one attempt, 3 of 7 faults (time-out, lost Complete / OK / Promote answer, foreign machine, overcommit, recovery): safety, G1, G3, liveness | pass | 198,398 | 16 s |
+| `MigrationFixedStrict` | quick | the fixes, no recovery and no VMM death: strictly one executing copy | pass | 103,280 | 1 s |
+| `MigrationFixedPaused` | full | the fixes under destination faults: VMM death, target provider restart, lost answers, foreign machine, recovery; the three death scenarios | pass | 490,653 | 1 min 34 s |
+| `MigrationFixedTwo` | full | the fixes, two attempts, cancel and provider faults (time-out, duplicate Migrate, target lost, lost cancel answer, provider restart) | pass | 3,941,894 | 11 min 03 s |
+| `Scn*` | quick (`ScnLateOldRequestFixed`: full) | the counterexample scenarios, below | as listed | ≤ 71,029 (`ScnLateOldRequestFixed`: 3,209,814) | ≤ 8 s (`ScnLateOldRequestFixed`: 9 min 02 s) |
 
 ### Model validation by mutation
 
 Each row drops one check, as [af] §7 #10 does for the specs, and must make a
-property fail. A mutation that still passes means the check is not
-load-bearing for the modelled invariants (stated as a finding where it
-matters).
+property fail (`make models-mutations` runs every row). A mutation that still
+passes means the check is not load-bearing for the modelled invariants
+(stated as a finding where it matters). For a liveness failure TLC does not
+name the property; the table names the one the configuration checks.
 
-| Mutation (`Mutation = …`) | [af] §7 #10 | Configuration | Result |
+| Mutation (`Mutation = …`) | Mechanism | Configuration | Result |
 |---|---|---|---|
-| `removeIgnoresRv`: Remove Reserved without the rv condition | (d) | `MCAllocationRogue` | `NoPrematureRelease` fails |
+| `removeIgnoresRv`: Remove Reserved without the rv condition | [af] §7 #10 (d) | `MCAllocationRogue` | `NoPrematureRelease` fails |
 | `bindIgnoresEntry`: B-bind without the reservation | (b) | `MCAllocationRogue` | `NoPrematureRelease` fails |
 | `reserveIgnoresCapacity` | (c) | `MCAllocationRogue` | `CapacityHolds` fails |
 | `clearIgnoresUnresolved` | (p)-like | `MCAllocationIncSmall` | `StrictNoUnaccountedExecution` fails |
-| `noQuiescence`: a session ends while its CreateMachine is in flight, unjournalled | ([af] §4.19) | `MCAllocationIncSmall` | `StrictNoUnaccountedExecution` fails |
+| `noQuiescence`: a session ends while its CreateMachine is in flight, unjournalled | [af] §4.19 | `MCAllocationIncSmall` | `StrictNoUnaccountedExecution` fails |
 | `createUnquarantined` | (o) | `MCAllocationIncSmall` | `StrictNoUnaccountedExecution` fails (passes on `MCAllocationBoot`: a new host has no foreign VM) |
-| `bindIgnoresHostUID` | (f) | `MCAllocationIncSmall` | passes (note N2) |
-| `fAddIgnoresUID` | (g), half | `MCAllocationIncSmall` | passes (note N2) |
-| `clearIgnoresNonce` | (u) | `MCAllocationIncSmall` | passes (note N3) |
+| `bindIgnoresHostUID` | (f) | `MCAllocationIncSmall` | passes (note N2; not in `make models-mutations`) |
+| `fAddIgnoresUID` | (g), half | `MCAllocationIncSmall` | passes (note N2; not in `make models-mutations`) |
+| `clearIgnoresNonce` | (u) | `MCAllocationIncSmall` | passes (note N3; not in `make models-mutations`) |
+| `powerOnBypasses`: an ordinary power-on resumes a received copy | M2: received ≠ stopped | `MigrationFixed` | `StartsOnlyViaIssuedPromote` fails |
+| `relayFallback`: the relay forwards a plain Complete | M2: fail closed, no fallback | `MigrationFixed` | `StartsOnlyViaIssuedPromote` fails |
+| `restartResumes`: a restarted provider derives "running" from receive-finished | M2: restart never resumes | `MigrationFixedPaused` | `StartsOnlyViaIssuedPromote` fails |
+| `absentIsSuccess`: `Promote` with no VMM answers success | M2/M4: absent is loss | `ScnDeathBeforePromoteFixed` | `PromotedOnlyIfResumed` fails |
+| `resumeNotIdempotent`: a repeated `Promote` calls `vm.resume` again | M2: durable promotion state | `ScnDeathAfterResumeFixed` | liveness (`CommittedDestinationExecutes`) fails: the `Promote` errors forever |
+| `gateIgnoresQuarantine`: an open completion skips the quarantine check | M1: only its own quarantine is waived | `MigrationFixed` | `IssuesOnlyWithPermission` fails |
+| `noTombstone`: a cancel of an unknown attempt writes nothing | M3: tombstones | `ScnCancelRespLostFixed` | `NoTransferAfterRollback` fails |
+| `cancelNotPersisted`: a tombstone is acknowledged before it is written | M3: persist, then acknowledge | `ScnRestartAfterCancelFixed` | `ScnRestartAfterCancel` fails |
 
 Without the rogue writer, `bindIgnoresEntry` and `reserveIgnoresCapacity` pass
 too: an honest scheduler never sends such a write, and the record CAS stops
 the races. Those checks are what make admission universal ([af] §4.18).
 
+## The fixes as modelled
+
+`Migration.tla` has one switch per approved fix ([af] §4.22) and one for
+Stage 4. The pre-fix configurations (`MCMigration*`, the `Scn*` without
+`Fixed`) model the code and design as they were; `MigrationFixed*` and
+`Scn*Fixed` turn the fixes on.
+
+- **`FixM1`, `CompletionPending`.** An open `Promote` of an assignment whose
+  epoch central has committed, on the current incarnation, not deleted or
+  lost, is not reported as unresolved: it does not quarantine the host by
+  itself. Every independent restriction still blocks the next `Promote`: the
+  gate (`Permitted`) still needs no inventory quarantine (a foreign machine,
+  `restorePending`), the current incarnation, the committed epoch and an
+  unsuperseded assignment.
+- **`FixM2`, paused receive in rewrite mode.** The relay rewrites Complete
+  into `CompletePaused`; the target provider persists `ReceivedPaused`, then
+  acknowledges; the source exits on the acknowledgement. The point of no
+  return is unchanged: Complete forwarded (the source frozen for good), then
+  the source's success, then central's epoch advance. Promotion is split:
+  - `IssuePromote`: the computelet's gate passes, the journal records the
+    intent, the call is sent;
+  - `ApplyPromote`: the runtime persists `PromotionPending`;
+  - `Resume`: `vm.resume`;
+  - `Observe`: the runtime sees the guest running, persists `Promoted`,
+    answers.
+
+  A quarantine, an incarnation change or a loss of authority can happen
+  between any two of these steps. The runtime answers a `Promote` from its
+  durable state: `Promoted` → success without a second resume;
+  `PromotionPending` with the guest running → observe, persist, success
+  (CH's `vm.resume` is not idempotent, so it is not called again); no VMM →
+  `lost`, never success. An ordinary power-on of a received copy is refused,
+  and a provider restart neither resumes nor forgets the state (both are
+  mutations). `CloseLost` and `ReportLoss`: a copy without a VMM is reported
+  as an execution-state loss, the open `Promote` is closed as a definite
+  failure, and the loss is a recovery trigger.
+- **`FixM3`, attempts and durable cancellation.** Each attempt (A, B) is its
+  own identity: in the model, the attempt ID bound to the Machine, source
+  epoch 1 and the attempt's target endpoint. The source provider keeps a
+  durable state per attempt (`Unknown`, `Running`, `CancelRequested`,
+  `Cancelled`, `Succeeded`, `Failed`). `CancelMigration` names the attempt,
+  runs under the machine's lock (serialized with start and with Forward), and
+  persists before it answers. A cancel of an unknown attempt writes a
+  tombstone, and a later `Migrate` of it is refused. Central rolls back only on
+  `Cancelled` or a definitive pre-transfer `Failed`; it rolls forward on
+  `Succeeded`, waits on `CancelRequested`, and holds on no answer.
+- **`AuthorityEnvelope`** (Stage 4). The runtime refuses to resume unless the
+  copy is permitted at that moment. It is checked in the `Resume` step itself:
+  a check at `ApplyPromote` only would leave the window between persisting
+  `PromotionPending` and the resume open (finding M6).
+
 ## Findings
 
-### Design bugs
+### Design bugs (all approved fixes now modelled)
 
 #### M1. An uncertain `Promote` deadlocks a committed migration (liveness)
 
-[af] §4.19 makes an unanswered `Promote` `Uncertain` "until a repeated `Promote`
-succeeds", and reports every unresolved `Uncertain` entry, so the scheduler
-quarantines the destination `UnresolvedOperations` (an inventory quarantine,
-§4.17). §4.8 then refuses every gated operation under an inventory quarantine,
-"including those remaining `Promote` calls". The only thing that resolves the
-entry is the call the gate forbids.
+[af] §4.19 made an unanswered `Promote` `Uncertain`; the inventory quarantines
+the destination `UnresolvedOperations`, and §4.8 then refuses every gated
+operation, including the `Promote` that alone would resolve it.
 
-Trace (`MCMigrationLive`, `CommittedDestinationExecutes`):
+Trace (`MCMigrationLive`, `CommittedDestinationExecutes`): `Prepare`,
+`ReportTargetReady`, `HandOff`, `DeliverHandOff`, `SrcCallMigrate`, the
+provider starts, `Forward`, `CompleteArrives`, `OkArrives`, the source reports
+`Succeeded`, `SwitchOver`, `Advance`, `RoleActive`, `PruneSource`,
+`DeleteSourceMachine`, `PromoteNV`, `IssuePromote`, `ApplyPromote`,
+`LosePromoteResp`, `PromoteTimeout`, `Requarantine`, then stuttering.
 
-1. `Prepare`, `ReportTargetReady` (True), `HandOff`, `DeliverHandOff`.
-2. `CallMigrate`, the provider starts sending; the relay freezes the source and
-   forwards Complete; `CompleteArrives` (the target runs the guest);
-   `OkArrives` (source `done`); the source reports `Succeeded`.
-3. `SwitchOver`, `Advance` (epoch 2), `RoleActive`, `PruneSource`,
-   `DeleteSourceMachine`.
-4. `PromoteUncertain`: a network `Promote` times out; the journal holds it
-   Uncertain.
-5. `Requarantine`: the next inventory reports it; the record turns
-   `UnresolvedOperations`.
-6. Stuttering: `CanPromote` is false under an inventory quarantine; the
-   quarantine clear needs no unresolved operations. `Promoted=True` never
-   comes, and the attempt never ends (`switchedOver` waits for `Reached`).
+**Fix** ([af] §4.22.3): `CompletionPending` (`FixM1`). `MigrationFixed`,
+`ScnResumeRespLostFixed` pass.
 
-Only an operator's `journal resolve` breaks it, and that command needs the
-computelet stopped. A transient plugin outage (`UNAVAILABLE` past the
-deadline) is enough to trigger it.
+#### M2. The `Promote` gate did not gate execution on Cloud Hypervisor
 
-**Proposed fix.** An unanswered `Promote` of a migration whose epoch central
-has advanced is open completion, not an unresolved operation: the journal
-keeps it open (it is still repeated and closed by a successful repeat), but the
-inventory does not report it in `unresolvedOperations`, because it cannot
-introduce an unaccounted machine (its machine and entry exist). Modelled as
-`PromoteExemptFromUnresolved`; `MigrationFixed` passes.
+On receive-finished the CH target runs the guest (`pkg/runtime/migrate_target.go`
+`recordReceive`); `MachineRuntime.Promote` only flips the record to `ACTIVE`.
 
-#### M2. The `Promote` gate does not gate execution on Cloud Hypervisor
+Trace (`MCMigrationQuar`, `StartsOnlyViaIssuedPromote`): `Prepare`,
+`ReportTargetReady`, `HandOff`, `DeliverHandOff`, `SrcCallMigrate`, the
+provider starts, `Forward`, `CompleteArrives`: the guest runs on the target
+with no `Promote`, before central has committed.
 
-[af] §4.8 separates ownership from permission to execute: under an inventory
-quarantine "the remaining `Promote` calls are not issued … An unresolved
-inventory must not let a promotion activate I/O next to an unexplained
-machine". The provider does not work that way. On receive-finished the target
-VM is Created and runs the guest, with its memory and disks
-(`pkg/runtime/migrate_target.go` `recordReceive`: "a received VM is Created and
-runs"; `docs/operations.md`: "The target runs the guest, with its memory and
-its disks"). `MachineRuntime.Promote` only flips the record to `ACTIVE`. The
-guest runs on the destination from Complete on, whatever the gate says, and
-before central has advanced the epoch.
-
-Trace (`MCMigrationQuar`, `NoExecutionUnderInventoryQuarantine`):
-
-1. `Prepare`, `ReportTargetReady` (True).
-2. `ForeignAppears`, `Requarantine`: the destination turns `ForeignMachines`.
-   `MigrationTargetReady` is still True: the target re-evaluates only at its
-   next resync.
-3. `HandOff` (central reads the stale True), `DeliverHandOff`, `CallMigrate`,
-   provider starts, `Forward`.
-4. `CompleteArrives`: the guest runs on a destination under an inventory
-   quarantine.
-
-Step 2's staleness is not needed: a quarantine that arrives after the
-hand-off gives the same result, and [af] accepts rolling forward then.
-
-**Proposed fix**, either:
-
-- (a) make it true: the ERI requires a target to stay paused after receiving
-  until `MachineRuntime.Promote`, and CH receives paused (its protocol already
-  has `CompletePaused`; `relay.go` handles `cmdCompletePaused`) and resumes in
-  `Promote`. This lengthens the downtime by the network and volume `Promote`
-  calls. It depends on M1's fix: without it, M1 leaves the guest paused
-  forever. Modelled as `FixPausedReceive`; `MigrationFixed` checks the action
-  property `StartsExecutingOnlyWithPermission`.
-- (b) or correct [af] §4.8: the destination's eligibility is enforced only
-  before the hand-off (`PrepareMigration` and `MigrationTargetReady`); after
-  it, the guest may run on an ineligible destination, and holding `Promote`
-  back only keeps network routes and the volume holder in target mode.
+**Fix** ([af] §4.22.2, decision "paused receive mode"): paused receive,
+rewrite mode (`FixM2`). `MigrationFixed`, `MigrationFixedPaused` pass,
+including `StartsOnlyViaIssuedPromote`.
 
 #### M3. A late `Migrate` can transfer the guest after the rollback (existing code)
 
-`answerWithdrawn` reports `Cancelled` with `NotStartedMessage` when the machine
-shows no migration to the withdrawn endpoint, "after which no `Migrate` to it
-is ever called". A `Migrate` already called, whose answer the computelet did
-not get (deadline, `UNAVAILABLE`), is not covered: if the provider runs it after
-that `GetMachine`, it starts a transfer central has already written off.
+`answerWithdrawn` reported `Cancelled` (`NotStartedMessage`) when the machine
+showed no migration; a `Migrate` whose answer was lost could still run.
 
-Trace (`MCMigrationRB`, `RolledBackMeansNoTransfer`):
+Trace (`MCMigrationRB`, `NoTransferAfterRollback`): `Prepare`,
+`ReportTargetReady`, `HandOff`, `DeliverHandOff`, `StartRollback`,
+`SrcCallMigrate`, `SrcTimeoutEarly`, `WithdrawNamed`, `SrcWithdraw` (no
+migration shown: `Cancelled`), `OutcomeNone`, `DeleteTarget`, the provider
+runs the old `Migrate`, `WithdrawPlain`, `Forward`, `DeleteTargetMachine`,
+`EndRolledBack`. The source is frozen for good after a "rolled back" attempt.
 
-1. `Prepare`, `ReportTargetReady`, `HandOff`, `DeliverHandOff`.
-2. `StartRollback` (time-out or cancel).
-3. `CallMigrate`; `MigrateTimeout`: the computelet gives up; the provider has
-   not run the call yet.
-4. `WithdrawNamed`; `ReportSource`: `GetMachine` shows no migration, so the
-   report is `Cancelled` (NotStarted).
-5. `OutcomeNone`, `WithdrawPlain`, `DeleteTarget`.
-6. `ProviderMigrate`: the provider runs the old call; the target's receiver
-   still exists, so the send starts.
-7. `DeleteTargetMachine`, `EndRolledBack`: the attempt ends `RolledBack`.
-8. `Forward`: the relay freezes the source and forwards Complete.
+**Fix** ([af] §4.22.1): attempts, durable tombstones, positive evidence
+(`FixM3`). `MigrationFixed`, `MigrationFixedTwo` pass.
 
-The source is now frozen for good (Complete may have left, so CH never thaws
-it), the target is deleted, and central believes the source holds the
-Machine. If Complete reaches the target before step 7, the target runs the
-guest until `DeleteMachine` kills it. Either way the guest stops; two copies
-never run at once (the safety invariants hold). `MCMigrationLive` also fails
-`RollbackLeavesSourceRunning` this way.
+#### M4. A dead destination VMM is reported as a successful promotion (new)
 
-How likely it is depends on the provider. CH's `Migrate` takes the machine's
-lock and uses its context in `checkRunning` and `startRelay`, so a call that
-reaches the handler after its deadline mostly fails. No contract says so.
+Before the fix, CH's `Promote` succeeds when the runtime record is absent, and
+nothing else reports a destination VMM that died after the receive (the
+decision says not to assume the termination reconciler reaches it). The
+migration ends `Succeeded`, `Promoted=True`, and the Machine has no guest and
+no recovery.
 
-**Proposed fix.** Before answering NotStarted, the computelet calls
-`CancelMigration` naming the endpoint, and the ERI makes that a tombstone: a
-later `Migrate` to a cancelled endpoint is refused. Alternatively, journal
-`Migrate` as an intent (§4.19 does not list it) and answer NotStarted only when
-no `Migrate` to the endpoint is open. Modelled as `FixTombstone`;
-`MigrationFixed` passes.
+Trace (`ScnDeathBeforePromote`, liveness `ScnDeathBeforePromote`): the usual
+hand-off and transfer, `CompleteArrives`, `OkArrives`, `SrcReport`,
+`SwitchOver`, `Advance`, `VmmDies` (death2), `PruneSource`,
+`DeleteSourceMachine`, `RoleActive`, `PromoteNV`, `IssuePromote`,
+`ApplyPromote` (no VMM: success), `PromoteResp` (`Promoted`), `EndSucceeded`,
+stuttering. `ScnDeathBeforeCommit` and `ScnDeathAfterResume` end the same way.
+
+**Proposed fix (modelled in `FixM2`, part of the approved provider
+promotion state):** "VMM absent" is answered `lost`; the computelet reports
+the copy's execution state as lost (`ReportLoss`), which **central must treat
+as a recovery trigger for the committed epoch** (in the model, `TgtTrigger`,
+like a lost or replaced host; [af] §4.21's hostwatch does not cover a dead
+VMM on a live host today), and closes the open `Promote` as a definite
+failure (`CloseLost`). The three `ScnDeath*Fixed` configurations pass.
+
+#### M5. The stranded-Complete procedure misses a target that died after the receive (new)
+
+`docs/operations.md` resolves a stranded Complete by rolling forward when the
+target received, and recovering when Complete never arrived. If Complete
+arrived, the target's acknowledgement was lost, and the target VMM then died,
+neither applies as written: roll-forward needs a live received target, and
+Complete was not lost. The source stays frozen; central waits on the source's
+`Running` (a cancel only gets `CancelRequested`, since the relay has forwarded
+Complete), so the migration never ends.
+
+**Proposed fix (modelled):** the procedure, and any automation of it, also
+recovers when the target VMM is gone after a receive (`OperatorRecover`
+covers `relay = fwd /\ (cmpl = lost \/ target died)`).
+`ScnDeathBeforeCommitFixed` (with `lossOk`) passes with it. The roll-forward
+evidence must be the live paused target, not the durable `ReceivedPaused`
+marker alone (a marker without a VMM rolls forward to nothing; recovery then
+follows via M4, which is safe but slower).
+
+#### M6. The authority envelope must be checked at the resume (new, Stage 4)
+
+With paused receive, a `Promote` passes through `PromotionPending` before the
+resume. An envelope checked when the runtime accepts the `Promote` leaves a
+window until `vm.resume`. The model checks it in the `Resume` step, which is
+what Stage 4 must implement: the resume itself is conditional on authority
+that is revoked before a restriction takes effect.
+
+### Counterexample scenarios (regression fixtures)
+
+Each scenario has an event recorded in `ev` when it happens, and a property
+gated on it, so its counterexample must contain the scenario. The unfixed
+variant must fail, the fixed variant must pass (with every safety property,
+G1, G3 and liveness).
+
+| Scenario | Unfixed: fails | Fixed: passes | Counterexample (unfixed) |
+|---|---|---|---|
+| a cancellation committed, its response lost | `ScnCancelRespLost` (pre-fix) | `ScnCancelRespLostFixed` | the provider acknowledges the cancel (`Cancelled`) before the relay applies it; the answer is lost; the repeated cancel is acknowledged the same way; central rolls back and ends `RolledBack`; the relay forwards Complete before the acknowledged abort takes effect |
+| a cancellation committed, then the provider restarts | `ScnRestartAfterCancel` (pre-fix) | `ScnRestartAfterCancelFixed` | the acknowledged cancel was not persisted; `ProvRestart` loses it; the rolled-back attempt transfers |
+| attempt A cancelled, attempt B started, a delayed A request arrives | `ScnLateOldRequest` (pre-fix) | `ScnLateOldRequestFixed` | A's target is lost, A is withdrawn as NotStarted, A ends `RolledBack`, `Retry` starts B; A's old `Migrate` reaches the provider, A's receiver still listens on the lost host, the relay forwards A's Complete |
+| a `Promote` admitted (issued) before a quarantine, applied after it | `ScnPromoteWindow` (2c, no envelope) | `ScnPromoteWindowEnvelope` (Stage 4); `ScnPromoteWindowFixed` (2c: safety, G1, G3, liveness) | `ForeignAppears`, the migration commits, `IssuePromote`, `ApplyPromote`, `Requarantine`, `Resume`: the guest resumes on a quarantined host |
+| the runtime resumes, the response and the journal's completion are lost | `ScnResumeRespLost` (pre-fix: M1) | `ScnResumeRespLostFixed` | M1's trace |
+| the Host UID replaced while a promotion is pending | `ScnUidReplaced` (2c, no envelope) | `ScnUidReplacedEnvelope` (Stage 4); `ScnUidReplacedFixed` (2c) | the migration commits, `IssuePromote`, `ApplyPromote`, `ReplaceDest`, `Resume`: the guest resumes for an incarnation that no longer exists (central then recovers the epoch under a Fence) |
+| destination VMM death after the paused receive, before central's commit | `ScnDeathBeforeCommit` (pre-fix) | `ScnDeathBeforeCommitFixed` | M4 (death1) |
+| destination VMM death after the commit, before the runtime promotion | `ScnDeathBeforePromote` (pre-fix) | `ScnDeathBeforePromoteFixed` | M4 (death2) |
+| destination VMM death after the runtime resume, before the ack | `ScnDeathAfterResume` (pre-fix) | `ScnDeathAfterResumeFixed` | M4 (death3): the resume's success reaches the journal, the guest is dead, nothing recovers |
+
+For the two window scenarios the "unfixed" variant is 2c (every fix in,
+no envelope): the window is closed only by Stage 4 (below).
+
+**The recovery contract for a dead destination VMM** (`ScnDeath*Fixed`,
+`MigrationFixedPaused`): never two copies executing with unfenced I/O
+(`AtMostOneUnfencedExecuting`), never a resumed source
+(`SourceNeverResumedAfterPNR`), ownership kept at the source epoch (the
+stranded case, M5) or rolled forward to the target epoch, and then recovery
+(`Recovered`: the recovery epoch, its copy booted under the Fence). After the
+resume (death3), completion is idempotent: a repeated `Promote` answers `lost`
+or the earlier success, never resumes twice, and the journal entry closes
+without an operator (`ScnDeathAfterResume` requires `~pj`). Live migration
+preserves execution state through a successful transfer, not through a
+later destination failure: the recovered copy boots from its disks.
+
+### What 2c guarantees, and what needs Stage 4
+
+Checked with every fix in and no envelope (`MigrationFixed`,
+`MigrationFixedPaused`, `MigrationFixedTwo`, `Scn*Fixed`):
+
+| Guarantee | Property | 2c | Stage 4 |
+|---|---|---|---|
+| G1: the guest does not execute on the destination before a `Promote` the computelet issued after a passing gate (no power-on, restart or relay fallback starts it) | `StartsOnlyViaIssuedPromote` | holds | holds |
+| G3: a `Promote` is issued only for a committed epoch, the current incarnation, no inventory quarantine, an unsuperseded assignment | `IssuesOnlyWithPermission` | holds | holds |
+| at most one copy executes with unfenced I/O; strictly one without recovery | `AtMostOneUnfencedExecuting`, `AtMostOneExecuting` | holds | holds |
+| the source never resumes after the point of no return | `SourceNeverResumedAfterPNR` | holds | holds |
+| the destination owns the Machine iff central advanced the epoch | `DestOwnsIffAdvanced` | holds | holds |
+| a rolled-back attempt never transferred | `NoTransferAfterRollback` | holds | holds |
+| `Promoted` only after a runtime resume ("VMM absent" never success) | `PromotedOnlyIfResumed` | holds | holds |
+| a committed migration completes, rolls back, or is recovered | `CompletesOrRollsBack`, `CommittedDestinationExecutes`, `ScnDeath*` | holds | holds |
+| G2: the destination is still permitted at the instant the runtime resumes the guest | `StartsOnlyWithCurrentPermission`, `ScnPromoteWindow`, `ScnUidReplaced` | **fails** (both window scenarios) | holds, with the envelope checked at the resume (M6) |
+
+What G2's failure means in 2c: a `Promote` issued just before a quarantine or
+an incarnation replacement can still resume the guest. It resumes the copy
+that owns the committed epoch, so exclusion holds. After an incarnation
+replacement central recovers the epoch under a Fence. What 2c does not give
+is §4.8's "an unresolved inventory must not let a promotion activate I/O next
+to an unexplained machine" at the instant of the resume.
+
+### Paused receive is a provider contract
+
+Paused receive is an ERI guarantee (`eri.ectobase.dev/migration-paused-receive`),
+not a model fact. The model assumes the provider keeps it. For Cloud
+Hypervisor 55 a spike established it:
+
+- `CompletePaused` keeps the target parked: no guest instruction runs;
+- the parked target survives a provider daemon restart while the VMM lives
+  (modelled: `TgtProvRestart` keeps it paused and keeps the durable state);
+- the VMM's death loses the state (modelled: `VmmDies`, M4);
+- a repeated `vm.resume` is not idempotent at the CH API (it fails on a
+  running VM), so the provider must answer a repeated `Promote` from its
+  durable promotion state (modelled: `resumeNotIdempotent` breaks liveness).
+
+The integration tests must keep proving this for every supported CH version
+(the decision's list: provider restart, destination VMM death, lost resume
+response, crash between resume and journal completion, power-on of an
+unpromoted target refused, unsupported runtime version excluded, and the
+rest).
 
 ### Precision of the design's statements (harmless, but stated wrongly)
 
 #### P1. F-add can commit after the Host's UID changed; an entry can go while a hold is on
 
-[af] §4.5 calls F-add "stable in the needed direction: once H's UID ≠ `u`, no
-hold on a `u` copy can ever be added again", and §4.6 item 5 says "a retired
+[af] §4.5 called F-add "stable in the needed direction: once H's UID ≠ `u`, no
+hold on a `u` copy can ever be added again", and §4.6 item 5 said "a retired
 record therefore never gains a hold". F-add's admission reads the Host
 (another key), so the check-to-commit gap applies.
 
@@ -217,10 +351,8 @@ removal commits on the record key.
 
 It is harmless: the computelet re-reads its Host before every gated operation,
 the gate compares the record's `hostUID`, and F-release removes the late hold.
-The safety invariants hold in every configuration. Suggested wording: "no hold
-on a `u` copy is added after H's UID ≠ `u` was observed by admission; a hold
-whose admission preceded the change can still commit, and F-release removes
-it".
+The safety invariants hold in every configuration. [af] §4.22.4 has the
+corrected wording.
 
 ### Notes (explicit assumptions and non-load-bearing checks)
 
@@ -244,13 +376,21 @@ it".
   is in flight without journalling it, the new incarnation's record can clear
   and then a machine appears that nothing counts (mutation `noQuiescence`).
 - **N5. `MigrationTargetReady` is read stale.** Central hands off on a True the
-  target wrote before its destination turned ineligible (M2's trace). [af]
-  accepts the consequence (roll forward), but "Central does not hand off while
-  the condition is False" holds only for the condition as central sees it.
-- **N6. A recovery's Fence does not stop execution.** With recovery, a lost
-  source may still run, and a kept target may run the guest; the Fence cuts
-  their I/O. The model checks "at most one copy executes with unfenced I/O"
-  with recovery, and the strict "at most one executes" without it.
+  target wrote before its destination turned ineligible. [af] accepts the
+  consequence (roll forward), but "Central does not hand off while the
+  condition is False" holds only for the condition as central sees it.
+- **N6. With recovery, the model checks at most one executing copy with
+  unfenced I/O, not one physical guest.** A lost source may still be running
+  when its epoch is recovered elsewhere, and a kept target may hold a received
+  guest; the Fence cuts their I/O. `AtMostOneUnfencedExecuting` is checked
+  with recovery; the strict `AtMostOneExecuting` (one executing copy) without
+  it (`MCMigrationStrict`). Network, storage and execution exclusion are
+  separate mechanisms ([af] §4.22.5).
+- **N7. Closing a dead VMM's `Promote` is not load-bearing in the model.**
+  Without `CloseLost`, the entry stops being `CompletionPending` once recovery
+  supersedes the epoch, quarantines the host as `Uncertain`, and the
+  operator's `journal resolve` (fair in the model) clears it. In practice it
+  saves an operator action on every destination VMM death.
 
 ## What the models abstract away
 
@@ -279,18 +419,27 @@ it".
 
 **Migration.tla**
 
-- One attempt, live only; no retry after a rollback, no offline mode, no drain
-  concurrency.
+- At most two live attempts (A, B) of one Machine from one source; no
+  offline mode, no drain concurrency. An attempt's identity (its ID, bound to
+  the Machine UID, source epoch 1 and its endpoint) is the attempt's name; a
+  request naming one attempt with another's endpoint is not modelled (the
+  provider refuses it, [af] §4.22.1). Each attempt has its own target and
+  receiver; endpoint reuse across attempts is not modelled.
 - Central reads the API's current state; staleness comes from the target's
   asynchronous `MigrationTargetReady` report.
-- The destination's eligibility is one of `ok`, `overcommit`, `invquar`;
-  `restorePending` behaves like `invquar`.
-- Recovery is abstract: source host loss or the operator's recover annotation
-  starts it; the Fence is created and enforced in one step; the next epoch
-  boots elsewhere.
+- The destination's eligibility is `ok` or `overcommit` plus the inventory
+  quarantine flag; a foreign machine and `restorePending` are one flag.
+- Recovery is abstract: a source host loss, the operator's recover annotation,
+  or (after commit) a lost, replaced or VMM-dead target starts it; the Fence
+  is created and enforced in one step; the next epoch boots elsewhere from
+  the disks.
 - Time-outs and cancellation can start a rollback at any moment.
 - The relay's freeze, marker and Complete are one step; a failed freeze is
-  `SendFails`.
+  `SendFails`. `CompletePaused`'s "persist `ReceivedPaused`, then acknowledge"
+  is one step (`CompleteArrives`).
+- The network and volume `Promote` calls are one step (`PromoteNV`), not
+  journalled separately; the journal holds the runtime `Promote`.
+- Before `FixM2`, nothing is assumed to report a dead destination VMM.
 
 **Neither model covers** the boundary and credentials (§4.20), the snapshot
 sweep (§4.11), the restore procedure (§4.17), the journal's durability states,
@@ -331,31 +480,41 @@ or central's Reserve/Commit (Stage 3).
 
 ### Migration.tla
 
-| Model action | Code |
+| Model action | Code or design |
 |---|---|
 | `HandOff` | `lifecycle/migrate.go` `driveLive` (handedOff recorded with the move to Migrating); new: needs `MigrationTargetReady=True` (B7.4b.13 step 3c) |
-| `DeliverHandOff` | `handOff`, `handOffAgain` |
-| `StartRollback`, `RollbackCause` | `startRollback`, `lifecycle/migration.go` `RollbackCause`; new cause `TargetRefused` |
+| `DeliverHandOff` | `handOff`, `handOffAgain`; with `FixM3` it carries the attempt ID |
+| `StartRollback`, `CauseRollback`, `RealCause` | `startRollback`, `lifecycle/migration.go` `RollbackCause`; new cause `TargetRefused` |
 | `SwitchOver`, `Advance` | `switchOver`, `advanceTo`; `awaitOutcome` OutcomeSucceeded |
 | `RoleActive`, `PruneSource` | the instance controller after the advance |
 | `EndSucceeded` | `switchedOver` (`Reached`) |
 | `WithdrawPlain`, `DeleteTarget`, `EndRolledBack` | `finishRollback` without hand-off, `withdraw(source, "")`, `epochLeft` |
-| `WithdrawNamed`, `OutcomeNone` | `awaitOutcome`, `withdraw(source, handedOff)`, `HandOffOutcome` |
-| `FenceBeforeEnd`, `EndByRecovery`, `Recovery*`, `OperatorRecover` | `fenceBeforeEnd`; recovery; `docs/operations.md` resolution of a stranded Complete |
-| `CallMigrate`, `MigrateTimeout` | `pkg/computelet/migration.go` `migrateSource` (Migrate, Transient retry) |
-| `ProviderMigrate` | CH `pkg/runtime/migrate_source.go` `Migrate` |
-| `ReportSource` | `migrateSource`, `answerWithdrawn` (NotStarted), `MigrationOf` |
-| `CancelMigration` | `migrateSource` (no endpoint / withdrawn, Running) |
-| `Forward` | CH `pkg/migration/relay.go` `runSource`: `freezeBounded`, `complete-forwarded`, Complete |
+| `WithdrawNamed`, `OutcomeNone` | `awaitOutcome`, `withdraw(source, handedOff)`, `HandOffOutcome` (with `FixM3`: positive evidence only, [af] §4.22.1) |
+| `Retry` | a new attempt (a new attempt ID) after a rollback |
+| `FenceBeforeEnd`, `EndByRecovery`, `Recovery*`, `OperatorRecover` | `fenceBeforeEnd`; recovery; `docs/operations.md` resolution of a stranded Complete (widened, M5) |
+| `SrcCallMigrate`, `SrcTimeout`, `SrcTimeoutEarly` | `pkg/computelet/migration.go` `migrateSource` (Migrate, Transient retry, deadline) |
+| `SrcWithdraw` | `answerWithdrawn` (pre-fix: NotStarted from GetMachine; `FixM3`: `CancelMigration(attempt, endpoint)` and its durable answer) |
+| `SrcReport`, `SrcRecv`, `LoseResp` | `MigrationOf`, the call's answer, a lost answer |
+| `ProvMigrate` | CH `pkg/runtime/migrate_source.go` `Migrate` (`FixM3`: tombstone and attempt checks under the machine's lock) |
+| `ProvCancel`, `ProvAbort` | CH `CancelMigration` (pre-fix: acknowledged, applied later; `FixM3`: persisted, then answered) |
+| `ProvRestart` | the source provider daemon restarts |
+| `Forward` | CH `pkg/migration/relay.go` `runSource`: `freezeBounded`, `complete-forwarded`, Complete (`FixM2`: rewritten into `CompletePaused`) |
 | `SendFails` | relay ends without `complete-forwarded` (`sendOutcome`: Failed, VMM thawed) |
-| `CompleteArrives` | CH target receive-finished (`migrate_target.go` `recordReceive`) |
-| `OkArrives` | `complete-acked`, `complete-delivered`, thaw to finish |
+| `CompleteArrives` | CH target receive-finished (`migrate_target.go` `recordReceive`; `FixM2`: paused, `ReceivedPaused` persisted, then acknowledged) |
+| `OkArrives` | `complete-acked`, `complete-delivered`; the source exits |
 | `LoseComplete`, `LoseOk` | stranded relay (`res.Stranded`), `unanswered` |
 | `RollForward` | CH `pkg/runtime/rollforward.go` |
 | `DeleteSourceMachine`, `DeleteTargetMachine` | `DeleteMachine` on the pruned or released copy |
 | `Prepare` | `reconcileTarget`, `prepare` (once); new: the `PrepareMigration` gate |
 | `ReportTargetReady` | new: `MigrationTargetReady` ([af] §4.8 Rules) |
-| `PromoteNet`, `PromoteVol`, `PromoteMachine`, `SetPromoted` | `promote` (network, volume, machine, Promoted); CH `Promote` needs receive-finished |
-| `PromoteUncertain` | an unanswered `Promote`, journal Uncertain ([af] §4.19) |
+| `PromoteNV` | `promote`: network, then volume |
+| `IssuePromote`, `Gate` | `promote`: the §4.8 gate, journal intent, the runtime `Promote` call |
+| `ApplyPromote`, `Resume`, `Observe` | the runtime `Promote` ([af] §4.22.2, the decision's promotion state machine) |
+| `PromoteResp`, `PromoteRespLate`, `LosePromoteResp`, `PromoteTimeout`, `PromoteTimeoutEarly` | the call's answer, `Promoted`; an unanswered `Promote` stays open in the journal |
+| `CompletionPending`, `Unresolved` | [af] §4.22.3 |
+| `VmmDies`, `ReportLoss`, `CloseLost` | destination VMM death (the decision), M4 |
+| `TgtProvRestart` | the target provider daemon restarts (the CH spike) |
+| `PowerOn` | an ordinary power-on of a received copy (mutation only; refused by the fixed ERI) |
 | `Requarantine`, `ClearQuarantine` | the scheduler's quarantine set and clear ([af] §4.17) |
-| `ForeignAppears`, `Overcommit`, `OperatorRemovesForeign` | destination eligibility changes |
+| `ForeignAppears`, `Overcommit`, `OperatorRemovesForeign`, `OperatorResolvesJournal` | destination eligibility changes; `journal resolve` |
+| `ReplaceDest`, `TargetLost` | the destination Host deleted and recreated ([af] §4.14); the destination host lost |

@@ -1,43 +1,103 @@
 #!/usr/bin/env bash
-# Runs every model configuration and compares the outcome with the expected
-# one: "pass", or the name of the property the configuration demonstrates
-# failing (a design finding, see README.md). Needs tlc on PATH
-# (`nix shell nixpkgs#tlaplus18`). Usage: ./check.sh [quick]
+# Runs model configurations and compares each outcome with the expected one:
+# "pass", or the name of the property the configuration demonstrates failing
+# (a design finding or a counterexample scenario, see README.md). Needs tlc on
+# PATH (`nix shell nixpkgs#tlaplus18`).
+#
+#   ./check.sh            the full set (nightly, before a cutover)
+#   ./check.sh quick      the quick set (PRs that touch a modelled protocol)
+#   ./check.sh mutations  the mutation checks (a change to a safety mechanism):
+#                         each drops one check and must make its property fail
 set -uo pipefail
 cd "$(dirname "$0")"
+mode=${1:-full}
 
 # spec config expected
-runs=(
+quick=(
   "MCMigration MCMigration pass"
   "MCMigration MCMigrationStrict pass"
   "MCMigration MCMigrationLive CommittedDestinationExecutes"
-  "MCMigration MCMigrationQuar NoExecutionUnderInventoryQuarantine"
-  "MCMigration MCMigrationRB RolledBackMeansNoTransfer"
+  "MCMigration MCMigrationQuar StartsOnlyViaIssuedPromote"
+  "MCMigration MCMigrationRB NoTransferAfterRollback"
   "MCMigration MigrationFixed pass"
+  "MCMigration MigrationFixedStrict pass"
+  "MCMigration ScnCancelRespLost ScnCancelRespLost"
+  "MCMigration ScnCancelRespLostFixed pass"
+  "MCMigration ScnRestartAfterCancel ScnRestartAfterCancel"
+  "MCMigration ScnRestartAfterCancelFixed pass"
+  "MCMigration ScnLateOldRequest ScnLateOldRequest"
+  "MCMigration ScnPromoteWindow ScnPromoteWindow"
+  "MCMigration ScnPromoteWindowFixed pass"
+  "MCMigration ScnPromoteWindowEnvelope pass"
+  "MCMigration ScnResumeRespLost ScnResumeRespLost"
+  "MCMigration ScnResumeRespLostFixed pass"
+  "MCMigration ScnUidReplaced ScnUidReplaced"
+  "MCMigration ScnUidReplacedFixed pass"
+  "MCMigration ScnUidReplacedEnvelope pass"
+  "MCMigration ScnDeathBeforeCommit ScnDeathBeforeCommit"
+  "MCMigration ScnDeathBeforeCommitFixed pass"
+  "MCMigration ScnDeathBeforePromote ScnDeathBeforePromote"
+  "MCMigration ScnDeathBeforePromoteFixed pass"
+  "MCMigration ScnDeathAfterResume ScnDeathAfterResume"
+  "MCMigration ScnDeathAfterResumeFixed pass"
   "MCAllocation MCAllocationRogue pass"
   "MCAllocation MCAllocationIncSmall pass"
   "MCAllocation MCAllocationNoHoldAddedAfterRetirement NoHoldAddedAfterRetirement"
   "MCAllocation MCAllocationNoEntryRemovedUnderHold NoEntryRemovedUnderHold"
   "MCAllocation MCAllocationLiveIncarnation pass"
 )
-if [[ "${1:-}" != quick ]]; then
-  runs+=(
-    "MCAllocation MCAllocation pass"
-    "MCAllocation MCAllocationOneHost pass"
-    "MCAllocation MCAllocationIncarnation pass"
-    "MCAllocation MCAllocationShrink pass"
-    "MCAllocation MCAllocationBoot pass"
-    "MCAllocation MCAllocationLive pass"
-  )
-fi
+full=(
+  "MCMigration MigrationFixedPaused pass"
+  "MCMigration MigrationFixedTwo pass"
+  "MCMigration ScnLateOldRequestFixed pass"
+  "MCAllocation MCAllocation pass"
+  "MCAllocation MCAllocationOneHost pass"
+  "MCAllocation MCAllocationIncarnation pass"
+  "MCAllocation MCAllocationShrink pass"
+  "MCAllocation MCAllocationBoot pass"
+  "MCAllocation MCAllocationLive pass"
+)
+# spec config expected mutation: the configuration is run with
+# Mutation = <mutation>. Temporal (liveness) failures are reported as the
+# expected name, because TLC does not name the violated temporal property.
+mutations=(
+  "MCAllocation MCAllocationRogue NoPrematureRelease removeIgnoresRv"
+  "MCAllocation MCAllocationRogue NoPrematureRelease bindIgnoresEntry"
+  "MCAllocation MCAllocationRogue CapacityHolds reserveIgnoresCapacity"
+  "MCAllocation MCAllocationIncSmall StrictNoUnaccountedExecution clearIgnoresUnresolved"
+  "MCAllocation MCAllocationIncSmall StrictNoUnaccountedExecution noQuiescence"
+  "MCAllocation MCAllocationIncSmall StrictNoUnaccountedExecution createUnquarantined"
+  "MCMigration MigrationFixed StartsOnlyViaIssuedPromote powerOnBypasses"
+  "MCMigration MigrationFixed StartsOnlyViaIssuedPromote relayFallback"
+  "MCMigration MigrationFixed IssuesOnlyWithPermission gateIgnoresQuarantine"
+  "MCMigration MigrationFixedPaused StartsOnlyViaIssuedPromote restartResumes"
+  "MCMigration ScnDeathBeforePromoteFixed PromotedOnlyIfResumed absentIsSuccess"
+  "MCMigration ScnDeathAfterResumeFixed CommittedDestinationExecutes resumeNotIdempotent"
+  "MCMigration ScnCancelRespLostFixed NoTransferAfterRollback noTombstone"
+  "MCMigration ScnRestartAfterCancelFixed ScnRestartAfterCancel cancelNotPersisted"
+)
+
+case $mode in
+  quick) runs=("${quick[@]}") ;;
+  full) runs=("${quick[@]}" "${full[@]}") ;;
+  mutations) runs=("${mutations[@]}") ;;
+  *) echo "usage: $0 [quick|full|mutations]" >&2; exit 2 ;;
+esac
 
 fail=0
 for r in "${runs[@]}"; do
-  read -r spec cfg want <<<"$r"
+  read -r spec cfg want mut <<<"$r"
+  name=$cfg
+  if [[ -n "${mut:-}" ]]; then
+    name="$cfg/$mut"
+    sed "s/Mutation = \"none\"/Mutation = \"$mut\"/" "$cfg.cfg" > "Mut_$cfg.cfg"
+    cfg="Mut_$cfg"
+  fi
   out=$(tlc -workers auto -noGenerateSpecTE -cleanup -metadir "${TMPDIR:-/tmp}/tlc-$cfg-$$" \
         -config "$cfg.cfg" "$spec.tla" 2>&1)
+  [[ -n "${mut:-}" ]] && rm -f "$cfg.cfg"
   states=$(grep -oE '[0-9,]+ distinct states found' <<<"$out" | tail -1)
-  took=$(grep -oE 'Finished in [^ ]+( [^ ]+)?' <<<"$out" | tail -1)
+  took=$(grep -oE 'Finished in ([0-9]+min )?[0-9]+s' <<<"$out" | tail -1)
   if grep -q "No error has been found" <<<"$out"; then
     got=pass
   else
@@ -46,6 +106,7 @@ for r in "${runs[@]}"; do
     [[ -z "$got" ]] && got=error
   fi
   if [[ "$got" == "$want" ]]; then res=ok; else res=UNEXPECTED; fail=1; fi
-  printf '%-11s %-40s want=%-38s got=%-38s %s; %s\n' "$res" "$cfg" "$want" "$got" "${states:-?}" "${took:-?}"
+  printf '%-11s %-46s want=%-30s got=%-30s %s; %s\n' "$res" "$name" "$want" "$got" "${states:-?}" "${took:-?}"
+  [[ "$got" == error ]] && grep -iE 'error|exception' <<<"$out" | head -5
 done
 exit $fail

@@ -53,9 +53,15 @@ test: ## Run tests in every module (under envtest)
 # The package whose vendor directory nix/vendor-hash pins.
 VENDOR_PACKAGE := ectobase
 
-.PHONY: models
-models: ## Model-check the TLA+ protocol models (models/tla; MODELS=quick for the short set)
-	nix shell nixpkgs#tlaplus18 -c models/tla/check.sh $(MODELS)
+.PHONY: models models-quick models-mutations
+models: ## Model-check every TLA+ configuration (models/tla; nightly and before a cutover)
+	nix shell nixpkgs#tlaplus18 -c models/tla/check.sh $(or $(MODELS),full)
+
+models-quick: ## Model-check the quick set (a PR that touches a modelled protocol)
+	nix shell nixpkgs#tlaplus18 -c models/tla/check.sh quick
+
+models-mutations: ## Run the model mutation checks (a change to a safety mechanism)
+	nix shell nixpkgs#tlaplus18 -c models/tla/check.sh mutations
 
 .PHONY: vendor-hash
 vendor-hash: ## Set nix/vendor-hash to the Go modules of go.mod and go.sum (after every change of them)
