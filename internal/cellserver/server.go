@@ -156,6 +156,9 @@ func (o *Options) standalone() apiserver.Standalone {
 			if err := c.AddPostStartHook("cell-revocations", o.boundary.StartRevoker); err != nil {
 				return nil, nil, err
 			}
+			if err := c.AddPostStartHook("cell-fencing-leases", o.leaseStoreInstalled); err != nil {
+				return nil, nil, err
+			}
 			return policy.Authorizer(policy.Options{HostLeaseNamespace: o.HostLeaseNamespace}), nil, nil
 		},
 		Admission: func(*genericapiserver.RecommendedConfig) (admission.Interface, error) {
@@ -205,6 +208,16 @@ func (o *Options) leaseGroup(scheme *runtime.Scheme, codecs serializer.CodecFact
 	return info
 }
 
+// leaseStoreInstalled is a post-start hook: a cell whose Lease storage is not
+// the generic registry store (leaseGroup), whose Get the fencing token's
+// quorum read is, does not start, rather than refusing every fenced write.
+func (o *Options) leaseStoreInstalled(genericapiserver.PostStartHookContext) error {
+	if o.leases == nil {
+		return errors.New("the Lease storage is not the generic registry store the fencing token's Lease reads need")
+	}
+	return nil
+}
+
 // lease reads the Lease namespace/name as stored, from etcd, never from the
 // watch cache (a Get without a resourceVersion goes to etcd: k8s.io/apiserver
 // pkg/storage/cacher/delegator.go, CacheDelegator.Get): the fencing token's
@@ -225,9 +238,10 @@ func (o *Options) lease(ctx context.Context, namespace, name string) (*coordinat
 }
 
 // withFencingToken wraps the API handler (inside authentication): the
-// Ectobase-Fencing-Token header goes into the request context for a
-// controller identity (fencingtoken.WithPresented), whose admission checks
-// it against its own role's election Lease; it is dropped from every
+// Ectobase-Fencing-Token header goes into the request context for the two
+// fenced identities, the cell scheduler and the cell controller manager
+// (fencingtoken.WithPresented), whose admission checks it against its own
+// role's election Lease (the broker is not fenced: plan C); it is dropped from every
 // request, so nothing after this filter sees it (cell allocation and
 // fencing design §3.4). The context carries it to admission for every
 // write verb: create, update, patch, apply, delete, and the subresources.
@@ -241,7 +255,7 @@ func withFencingToken(h http.Handler) http.Handler {
 		r = r.Clone(r.Context())
 		r.Header.Del(fencingtoken.Header)
 		if u, ok := genericapirequest.UserFrom(r.Context()); ok {
-			if id, _ := policy.ControllerIdentity(u); id != "" {
+			if id, _ := policy.ControllerIdentity(u); id == policy.GroupCellScheduler || id == policy.GroupCellControllerManager {
 				r = r.WithContext(fencingtoken.WithPresented(r.Context(), values))
 			}
 		}
