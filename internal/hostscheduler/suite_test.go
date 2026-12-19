@@ -54,7 +54,9 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	c, cell := testenv.StartPool(scheme, "pool-a")
 	pool = c
 
-	mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
+	// The host scheduler runs as the cell scheduler (cell-controllers spec §5.1).
+	mgr, err := ctrl.NewManager(cell.SchedulerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
+		Cache: testenv.LeaseCache(runtimev1alpha1.DefaultHostLeaseNamespace)})
 	Expect(err).NotTo(HaveOccurred())
 	late.Reader = mgr.GetAPIReader()
 	testenv.SetCellConfiguration(ctx, pool, suiteConfiguration())

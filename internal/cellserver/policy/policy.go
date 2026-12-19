@@ -10,18 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
-
-	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-)
-
-// The cell's identity groups (spec §4.1).
-const (
-	GroupHypervisors     = "ectobase:hypervisors"
-	GroupCellControllers = "ectobase:cell-controllers"
-	GroupCellAdmins      = "ectobase:cell-admins"
 )
 
 // healthPaths are the only paths anonymous requests reach (spec §3.5).
@@ -40,9 +30,11 @@ type Options struct {
 // Authorizer returns the cell's authorization chain (spec §4.3): the
 // impersonation denial, anonymous health checks, discovery for every
 // authenticated identity, the Host authorizer for hypervisors (static
-// rules, hypervisor.go), then the group policy; anything else is denied. A
-// certificate that is both a hypervisor and anything else is no cell admin
-// or controller (authentication rejects it; the policy denies it too).
+// rules, hypervisor.go), the permission matrix for the three controller
+// identities (cell-controllers spec §5.3, controllers.go), then the cell
+// admins; anything else is denied. A certificate that is both a hypervisor
+// or controller and anything else is no cell admin or controller
+// (authentication rejects it; the policy denies it too).
 func Authorizer(o Options) authorizer.Authorizer {
 	return authorizer.AuthorizerFunc(func(_ context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
 		return authorize(o, a)
@@ -75,19 +67,16 @@ func authorize(o Options, a authorizer.Attributes) (authorizer.Decision, string,
 			return authorizer.DecisionDeny, "not a well-formed hypervisor identity", nil
 		}
 		return hypervisor(o, host, a)
-	case slices.Contains(groups, GroupCellAdmins):
-		return authorizer.DecisionAllow, "", nil
-	case slices.Contains(groups, GroupCellControllers) && a.IsResourceRequest() &&
-		a.GetAPIGroup() == runtimev1alpha1.SchemeGroupVersion.Group && a.GetResource() == "cellconfigurations":
-		// A cell admin is the configuration's only writer (cell-controllers
-		// spec §5.4); the controllers read it.
-		if a.GetVerb() == "get" || a.GetVerb() == "list" || a.GetVerb() == "watch" {
-			return authorizer.DecisionAllow, "", nil
+	case Controller(u) != "":
+		// The permission matrix (cell-controllers spec §5.3, controllers.go).
+		// A controller certificate with any other group is rejected at
+		// authentication; the policy denies it too.
+		id := Controller(u)
+		if slices.ContainsFunc(groups, func(g string) bool { return g != id && g != user.AllAuthenticated }) {
+			return authorizer.DecisionDeny, "not a well-formed controller identity", nil
 		}
-		return authorizer.DecisionNoOpinion, "", nil
-	case slices.Contains(groups, GroupCellControllers) && a.IsResourceRequest() &&
-		(a.GetAPIGroup() == runtimev1alpha1.SchemeGroupVersion.Group ||
-			(a.GetAPIGroup() == coordinationv1.GroupName && a.GetResource() == "leases")):
+		return controllers(o, id, a)
+	case slices.Contains(groups, GroupCellAdmins):
 		return authorizer.DecisionAllow, "", nil
 	}
 	return authorizer.DecisionNoOpinion, "", nil

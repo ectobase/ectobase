@@ -50,7 +50,9 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	c, cell := testenv.StartPool(scheme, "pool-a")
 	pool = c
 
-	mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
+	// The hostwatch runs as the cell controller manager (cell-controllers spec §5.1).
+	mgr, err := ctrl.NewManager(cell.ControllerManagerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
+		Cache: testenv.LeaseCache(runtimev1alpha1.DefaultHostLeaseNamespace)})
 	Expect(err).NotTo(HaveOccurred())
 	suiteCache = mgr.GetClient()
 	testenv.SetCellConfiguration(ctx, pool, cellConfiguration(grace))

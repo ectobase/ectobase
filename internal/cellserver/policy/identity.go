@@ -14,6 +14,64 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 )
 
+// The cell's identity groups (cell-apiserver spec §4.1, cell-controllers
+// spec §5.2).
+const (
+	GroupHypervisors = "ectobase:hypervisors"
+	GroupCellAdmins  = "ectobase:cell-admins"
+	// The cell's controller identities: each certificate's CN is its one
+	// group.
+	GroupCellBroker            = "ectobase:cell-broker"
+	GroupCellScheduler         = "ectobase:cell-scheduler"
+	GroupCellControllerManager = "ectobase:cell-controller-manager"
+	// GroupRetiredCellControllers was 2b's shared controller identity;
+	// authentication rejects it.
+	GroupRetiredCellControllers = "ectobase:cell-controllers"
+)
+
+// controllerGroups are the cell's controller identities.
+var controllerGroups = []string{GroupCellBroker, GroupCellScheduler, GroupCellControllerManager}
+
+// The controllers' Leases in runtimev1alpha1.DefaultElectionNamespace
+// (cell-controllers spec §5.1, §5.3): each identity's election Lease and,
+// for the cell scheduler and the cell controller manager, its progress
+// Lease. An identity writes no other Lease.
+const (
+	LeaseBroker                    = "ectobase-broker.ectobase.dev"
+	LeaseScheduler                 = "ectobase-cell-scheduler.ectobase.dev"
+	LeaseSchedulerProgress         = "ectobase-cell-scheduler-progress"
+	LeaseControllerManager         = "ectobase-cell-controller-manager.ectobase.dev"
+	LeaseControllerManagerProgress = "ectobase-cell-controller-manager-progress"
+)
+
+// ControllerLeases returns the Leases the controller identity writes.
+func ControllerLeases(identity string) []string {
+	switch identity {
+	case GroupCellBroker:
+		return []string{LeaseBroker}
+	case GroupCellScheduler:
+		return []string{LeaseScheduler, LeaseSchedulerProgress}
+	case GroupCellControllerManager:
+		return []string{LeaseControllerManager, LeaseControllerManagerProgress}
+	}
+	return nil
+}
+
+// Controller returns the controller identity u is (GroupCellBroker,
+// GroupCellScheduler or GroupCellControllerManager: user name and group
+// alike), or "".
+func Controller(u user.Info) string {
+	if u == nil {
+		return ""
+	}
+	for _, g := range controllerGroups {
+		if u.GetName() == g && slices.Contains(u.GetGroups(), g) {
+			return g
+		}
+	}
+	return ""
+}
+
 // HypervisorPrefix starts a hypervisor's user name: system:hypervisor:<host>.
 const HypervisorPrefix = "system:hypervisor:"
 
@@ -41,8 +99,29 @@ func Hypervisor(u user.Info) (string, bool) {
 //   - a system:hypervisor:<host> CN whose host fails runtime.ValidateHostName;
 //   - GroupHypervisors together with any other group (or twice);
 //   - a system:hypervisor: CN without GroupHypervisors, or the group
-//     without such a CN.
+//     without such a CN;
+//   - the retired GroupRetiredCellControllers;
+//   - more than one controller group (or one twice), a controller group
+//     with GroupHypervisors or GroupCellAdmins, or a controller group whose
+//     CN is not that group (cell-controllers spec §5.2).
 func ValidateIdentity(name string, groups []string) error {
+	if slices.Contains(groups, GroupRetiredCellControllers) {
+		return fmt.Errorf("%s is retired: a cell controller is one of %s", GroupRetiredCellControllers, strings.Join(controllerGroups, ", "))
+	}
+	var ctrls []string
+	for _, g := range groups {
+		if slices.Contains(controllerGroups, g) {
+			ctrls = append(ctrls, g)
+		}
+	}
+	switch {
+	case len(ctrls) > 1:
+		return fmt.Errorf("a certificate has at most one controller group, not %v", ctrls)
+	case len(ctrls) == 1 && (slices.Contains(groups, GroupHypervisors) || slices.Contains(groups, GroupCellAdmins)):
+		return fmt.Errorf("a controller certificate (%s) has no hypervisor or admin group", ctrls[0])
+	case len(ctrls) == 1 && name != ctrls[0]:
+		return fmt.Errorf("a controller certificate's CN is its group %s, not %s", ctrls[0], name)
+	}
 	host, hypervisorName := strings.CutPrefix(name, HypervisorPrefix)
 	hypervisorGroup := slices.Contains(groups, GroupHypervisors)
 	switch {

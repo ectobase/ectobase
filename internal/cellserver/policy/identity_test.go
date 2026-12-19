@@ -18,10 +18,20 @@ func TestValidateIdentity(t *testing.T) {
 		ok     bool
 	}{
 		{"hypervisor", "system:hypervisor:host-1", []string{GroupHypervisors}, true},
-		{"broker", "ectobase:broker", []string{GroupCellControllers}, true},
 		{"admin", "alice", []string{GroupCellAdmins}, true},
 		{"no groups", "alice", nil, true},
-		{"hypervisor and controller groups", "system:hypervisor:host-1", []string{GroupHypervisors, GroupCellControllers}, false},
+		{"hypervisor and controller groups", "system:hypervisor:host-1", []string{GroupHypervisors, GroupCellBroker}, false},
+		{"broker", "ectobase:cell-broker", []string{"ectobase:cell-broker"}, true},
+		{"scheduler", "ectobase:cell-scheduler", []string{"ectobase:cell-scheduler"}, true},
+		{"controller manager", "ectobase:cell-controller-manager", []string{"ectobase:cell-controller-manager"}, true},
+		{"CN differs from its controller group", "ectobase:cell-broker", []string{"ectobase:cell-scheduler"}, false},
+		{"two controller groups", "ectobase:cell-broker", []string{"ectobase:cell-broker", "ectobase:cell-scheduler"}, false},
+		{"a controller group twice", "ectobase:cell-broker", []string{"ectobase:cell-broker", "ectobase:cell-broker"}, false},
+		{"controller and admin", "ectobase:cell-broker", []string{"ectobase:cell-broker", "ectobase:cell-admins"}, false},
+		{"controller and hypervisor", "system:hypervisor:h1", []string{"ectobase:cell-controller-manager", "ectobase:hypervisors"}, false},
+		{"the retired group", "ectobase:broker", []string{"ectobase:cell-controllers"}, false},
+		{"the retired group with an admin", "alice", []string{"ectobase:cell-admins", "ectobase:cell-controllers"}, false},
+		{"an admin", "alice", []string{"ectobase:cell-admins"}, true},
 		{"hypervisor and admin groups", "system:hypervisor:host-1", []string{GroupCellAdmins, GroupHypervisors}, false},
 		{"hypervisor group twice", "system:hypervisor:host-1", []string{GroupHypervisors, GroupHypervisors}, false},
 		{"hypervisor CN without the group", "system:hypervisor:host-1", []string{GroupCellAdmins}, false},
@@ -47,11 +57,32 @@ func TestHypervisor(t *testing.T) {
 	}{
 		{&user.DefaultInfo{Name: "system:hypervisor:h", Groups: []string{GroupHypervisors, user.AllAuthenticated}}, "h", true},
 		{&user.DefaultInfo{Name: "system:hypervisor:h", Groups: []string{GroupCellAdmins}}, "", false},
-		{&user.DefaultInfo{Name: "ectobase:broker", Groups: []string{GroupHypervisors}}, "", false},
+		{&user.DefaultInfo{Name: "ectobase:cell-broker", Groups: []string{GroupHypervisors}}, "", false},
 		{nil, "", false},
 	} {
 		if host, ok := Hypervisor(tt.u); host != tt.host || ok != tt.ok {
 			t.Errorf("Hypervisor(%v) = %q, %v", tt.u, host, ok)
+		}
+	}
+}
+
+func TestController(t *testing.T) {
+	for _, tt := range []struct {
+		u    user.Info
+		want string
+	}{
+		{&user.DefaultInfo{Name: GroupCellBroker, Groups: []string{GroupCellBroker, user.AllAuthenticated}}, GroupCellBroker},
+		{&user.DefaultInfo{Name: GroupCellScheduler, Groups: []string{GroupCellScheduler, user.AllAuthenticated}}, GroupCellScheduler},
+		{&user.DefaultInfo{Name: GroupCellControllerManager, Groups: []string{GroupCellControllerManager}}, GroupCellControllerManager},
+		// The CN alone, or the group alone, is no controller.
+		{&user.DefaultInfo{Name: GroupCellBroker, Groups: []string{user.AllAuthenticated}}, ""},
+		{&user.DefaultInfo{Name: "alice", Groups: []string{GroupCellBroker}}, ""},
+		{&user.DefaultInfo{Name: GroupCellBroker, Groups: []string{GroupCellScheduler}}, ""},
+		{&user.DefaultInfo{Name: "ectobase:broker", Groups: []string{GroupRetiredCellControllers}}, ""},
+		{nil, ""},
+	} {
+		if got := Controller(tt.u); got != tt.want {
+			t.Errorf("Controller(%v) = %q, want %q", tt.u, got, tt.want)
 		}
 	}
 }

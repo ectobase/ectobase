@@ -44,7 +44,7 @@ func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { r
 
 var _ = Describe("the broker's leader election", func() {
 	It("takes leadership on a cell Lease without Events and without Kubernetes (§8.2)", func(ctx SpecContext) {
-		cfg := cell.Config("ectobase:broker", "ectobase:cell-controllers")
+		cfg := cell.BrokerConfig()
 		seen := &paths{}
 		cfg.Wrap(seen.wrap)
 		lock, err := broker.LeaderElectionLock(rest.CopyConfig(cfg), runtimev1alpha1.DefaultElectionNamespace, broker.LeaderElectionID, broker.LeaderElectionRenewDeadline)

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
 func parse(t *testing.T, certPEM []byte) *x509.Certificate {
@@ -63,7 +65,7 @@ func TestIdentities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := parse(t, b); c.Subject.CommonName != "ectobase:broker" || !slices.Equal(c.Subject.Organization, []string{"ectobase:cell-controllers"}) {
+	if c := parse(t, b); c.Subject.CommonName != "ectobase:cell-broker" || !slices.Equal(c.Subject.Organization, []string{"ectobase:cell-broker"}) {
 		t.Errorf("broker subject %v", c.Subject)
 	}
 	a, _, err := ca.Admin("alice")
@@ -126,5 +128,54 @@ func TestCALimits(t *testing.T) {
 	}
 	if c := parse(t, crt); c.NotAfter.After(ca.cert.NotAfter) {
 		t.Errorf("a certificate until %v outlives its CA (until %v)", c.NotAfter, ca.cert.NotAfter)
+	}
+}
+
+// TestIssuersValidate: every identity the CA issues passes the cell's
+// authentication (policy.ValidateIdentity), the controllers with CN = O
+// (cell-controllers plan B D-B1); the retired controller identity does not.
+func TestIssuersValidate(t *testing.T) {
+	ca, err := NewCA("cell-a", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tt := range map[string]struct {
+		issue func() ([]byte, []byte, error)
+		cn    string
+	}{
+		"broker":             {ca.Broker, "ectobase:cell-broker"},
+		"scheduler":          {ca.Scheduler, "ectobase:cell-scheduler"},
+		"controller manager": {ca.ControllerManager, "ectobase:cell-controller-manager"},
+	} {
+		crt, _, err := tt.issue()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		c := parse(t, crt)
+		if c.Subject.CommonName != tt.cn || !slices.Equal(c.Subject.Organization, []string{tt.cn}) {
+			t.Errorf("%s: subject %v, want CN = O = %s", name, c.Subject, tt.cn)
+		}
+		if err := policy.ValidateIdentity(c.Subject.CommonName, c.Subject.Organization); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, f := range []func() ([]byte, []byte, error){
+		func() ([]byte, []byte, error) { return ca.Admin("alice") },
+		func() ([]byte, []byte, error) { return ca.Hypervisor("host-1") },
+	} {
+		crt, _, err := f()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := parse(t, crt); policy.ValidateIdentity(c.Subject.CommonName, c.Subject.Organization) != nil {
+			t.Errorf("%v does not validate", c.Subject)
+		}
+	}
+	crt, _, err := ca.Client("ectobase:broker", "ectobase:cell-controllers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := parse(t, crt); policy.ValidateIdentity(c.Subject.CommonName, c.Subject.Organization) == nil {
+		t.Error("the retired controller identity validates")
 	}
 }

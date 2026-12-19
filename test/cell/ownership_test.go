@@ -6,6 +6,7 @@ package cell_test
 import (
 	"encoding/json"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -24,15 +25,18 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// runHostScheduler runs the host scheduler on the cell, as the broker does,
-// over namespace ns only, until the spec ends.
+// runHostScheduler runs the host scheduler on the cell, as the cell
+// scheduler does, over namespace ns only, until the spec ends.
 func runHostScheduler(ns string) {
 	GinkgoHelper()
-	mgr, err := ctrl.NewManager(cell.Config("ectobase:broker", "ectobase:cell-controllers"), ctrl.Options{
+	mgr, err := ctrl.NewManager(cell.SchedulerConfig(), ctrl.Options{
 		Scheme:  testenv.CellScheme(),
 		Metrics: metricsserver.Options{BindAddress: "0"},
+		// Leases are listed in the host Lease namespace only (§5.3).
 		Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{
 			ns: {}, runtimev1alpha1.DefaultHostLeaseNamespace: {},
+		}, ByObject: map[client.Object]cache.ByObject{
+			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{runtimev1alpha1.DefaultHostLeaseNamespace: {}}},
 		}},
 	})
 	Expect(err).NotTo(HaveOccurred())
