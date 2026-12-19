@@ -655,10 +655,12 @@ var _ = Describe("host scheduler", func() {
 	})
 
 	It("does not re-apply the binding of an instance its cache shows bound", func() {
+		// A bind names a Host that exists, through a reservation in its
+		// record (B-bind); its Lease is never renewed, so the suite's
+		// scheduler places nothing there.
+		h := newHost("a", "2", "2Gi")
 		inst := newInstance("web", "1", "1Gi")
-		inst.Labels[runtimev1alpha1.LabelHost] = hostName("a")
-		inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostName("a"), UID: "host-uid"}
-		Expect(pool.Update(ctx, inst)).To(Succeed())
+		Expect(testenv.Bind(ctx, pool, inst, h)).To(Succeed())
 
 		applies := &applyCountingClient{Client: pool}
 		r := &hostscheduler.Reconciler{Client: applies, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: cellconfig.NewReader(pool).Get}
@@ -685,17 +687,18 @@ var _ = Describe("host scheduler", func() {
 		newGrant(ready, 1, runtimev1alpha1.GrantPhaseReady)
 		newInstance("waiting", "1", "1Gi") // its grant copy is missing
 
+		// Bound through a reservation on a Host that exists (B-bind); its
+		// Lease is never renewed, so the suite's scheduler binds nothing
+		// else there.
+		h := newHost("a", "2", "2Gi")
 		bound := newInstance("bound", "1", "1Gi")
 		newGrant(bound, 1, runtimev1alpha1.GrantPhaseReady)
-		// Patches, not updates: the suite's scheduler writes these instances' status.
-		patch := client.MergeFrom(bound.DeepCopy())
-		bound.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostName("a"), UID: "host-uid"}
-		bound.Labels[runtimev1alpha1.LabelHost] = hostName("a")
-		Expect(pool.Patch(ctx, bound, patch)).To(Succeed())
+		Expect(testenv.Bind(ctx, pool, bound, h)).To(Succeed())
 
 		terminating := newInstance("terminating", "1", "1Gi")
 		newGrant(terminating, 1, runtimev1alpha1.GrantPhaseReady)
-		patch = client.MergeFrom(terminating.DeepCopy())
+		// Patches, not updates: the suite's scheduler writes these instances' status.
+		patch := client.MergeFrom(terminating.DeepCopy())
 		terminating.Finalizers = []string{"test.ectobase.dev/hold"}
 		Expect(pool.Patch(ctx, terminating, patch)).To(Succeed())
 		Expect(pool.Delete(ctx, terminating)).To(Succeed())

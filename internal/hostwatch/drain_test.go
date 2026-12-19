@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/storage/names"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -49,7 +50,7 @@ var _ = Describe("drain", func() {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelHost: host}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"},
+				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: types.UID("m-" + name)},
 				Epoch:      1, Role: role,
 				Class:   runtimev1alpha1.InstanceClass{Name: "small"},
 				HostRef: &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"},

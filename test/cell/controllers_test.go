@@ -53,14 +53,18 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		GinkgoHelper()
 		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
 			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
-				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"}}}
+				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"},
+				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}}}}
 		Expect(broker.Create(ctx, inst, client.FieldOwner("ectobase-broker"))).To(Succeed())
 		na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name + ".eth0",
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 				Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: "c1", Interface: "eth0",
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: "c1", Interface: "eth0", Plugin: "evpn",
 				Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
 		Expect(broker.Create(ctx, na, client.FieldOwner("ectobase-broker"))).To(Succeed())
+		// The scheduler binds a reservation of the instance (B-bind), whose
+		// entry holds eth0's slot (G-label).
+		Expect(testenv.Reserve(ctx, admin, inst, host)).To(Succeed())
 
 		h := &runtimev1alpha1.Host{}
 		Expect(admin.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
@@ -182,6 +186,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 			err := bind(host)
 			Expect(refusedByAdmission(err)).To(BeTrue(), "a bind to %s: %v", host, err)
 		}
+		Expect(testenv.Reserve(ctx, admin, inst, h)).To(Succeed(), "reserved again at the unbound revision")
 		Expect(bind(h)).To(Succeed(), "to the live host again")
 	})
 

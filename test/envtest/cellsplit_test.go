@@ -220,7 +220,7 @@ var _ = Describe("the cell split", Ordered, func() {
 		filler := failoverInstance("failover-filler", "filler", failoverPool)
 		filler.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostNames[1], UID: "host-uid"}
 		filler.Labels[runtimev1alpha1.LabelHost] = hostNames[1]
-		Expect(testenv.CreateBoundReserved(ctx, admin, filler)).To(Succeed())
+		Expect(testenv.CreateBound(ctx, admin, filler)).To(Succeed())
 	})
 
 	// §8: no double binding across a cell scheduler failover, and no late

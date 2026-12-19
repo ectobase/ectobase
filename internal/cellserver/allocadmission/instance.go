@@ -17,20 +17,11 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
-// placementWired says whether B-bind and G-label's slot check are in the
-// plugin's chain. They are not until the cell's scheduler places through
-// reservations and records can be cleared by an inventory (plan B,
-// B7.4b.11; Deviations, "Phase B7.4b (1–9)" and "Phase B7.4b (1–9)
-// review"): wired, they would refuse every bind and every labelled grant
-// in the cell. Tests set it to exercise the wired chain; B7.4b.11 removes
-// it.
-var placementWired bool
-
 // copyCreate admits the create of an instance or grant copy (design §4.5,
 // "Instance and grant writes"; review I4), for every writer: B-create for
 // an instance, no computelet finalizer on any copy (F-add is a hypervisor's
 // update of a copy already bound), and G-label's slot for a network grant
-// created labelled (once placementWired).
+// created labelled.
 func (p *Plugin) copyCreate(ctx context.Context, cur runtime.Object) error {
 	obj := cur.(metav1.Object)
 	if slices.Contains(obj.GetFinalizers(), finalizerComputelet) {
@@ -39,21 +30,15 @@ func (p *Plugin) copyCreate(ctx context.Context, cur runtime.Object) error {
 	if inst, ok := cur.(*runtimeapi.MachineInstance); ok {
 		return boundCreate(inst)
 	}
-	if !placementWired {
-		return nil
-	}
 	return p.grantSlot(ctx, nil, cur)
 }
 
 // copyUpdate admits an update of an instance or grant copy (design §4.5,
-// "Instance and grant writes"), for every writer: F-add, and once
-// placementWired, B-bind and G-label's slot.
+// "Instance and grant writes"), for every writer: F-add, B-bind and
+// G-label's slot.
 func (p *Plugin) copyUpdate(ctx context.Context, a admission.Attributes, old, cur metav1.Object) error {
 	if err := p.holdAcquisition(ctx, a, old, cur); err != nil {
 		return err
-	}
-	if !placementWired {
-		return nil
 	}
 	if inst, ok := cur.(*runtimeapi.MachineInstance); ok {
 		return p.bind(ctx, old.(*runtimeapi.MachineInstance), inst)
@@ -113,8 +98,6 @@ func recorded(obj metav1.Object) runtimeapi.HostReference {
 // revision), with the instance's resources and Machine. Every writer, admins
 // included. An unbind, or a write that keeps the binding, is not this
 // rule's.
-//
-// In the plugin's chain once placementWired.
 func (p *Plugin) bind(ctx context.Context, old, cur *runtimeapi.MachineInstance) error {
 	if old.Spec.HostRef != nil || cur.Spec.HostRef == nil {
 		return nil
@@ -159,8 +142,8 @@ func (p *Plugin) bind(ctx context.Context, old, cur *runtimeapi.MachineInstance)
 // owner's entry in record H lists the interface this grant attaches, on the
 // grant's plugin: the NIC slot is reserved before the provider spends
 // anything. A volume grant needs no slot. (The owner bound to {H, u} is
-// hvadmission's I1.) In the chain for a grant created labelled
-// (copyCreate); for a label an update adds, not yet, as bind.
+// hvadmission's I1.) For a grant created labelled (copyCreate) and a
+// label an update adds (copyUpdate).
 func (p *Plugin) grantSlot(ctx context.Context, old, cur runtime.Object) error {
 	g, ok := cur.(*runtimeapi.NetworkAttachment)
 	if !ok {

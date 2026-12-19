@@ -78,16 +78,19 @@ var _ = Describe("hostwatch", func() {
 	}
 
 	// newCopy creates an instance copy named name bound to host, held by the
-	// computelet's finalizer.
+	// computelet's finalizer. Each copy is of its own Machine (m-<name>):
+	// two copies of a Machine never share a host. Its interface eth0 takes
+	// its slot once its grant copy exists (newGrantCopies).
 	newCopy := func(name, host string) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelHost: host}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"},
+				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: types.UID("m-" + name)},
 				Epoch:      1,
 				Role:       runtimev1alpha1.RoleActive,
 				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
 				HostRef:    &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"},
+				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
 			},
 		}
 		Expect(testenv.CreateBound(ctx, pool, inst)).To(Succeed())
@@ -111,7 +114,7 @@ var _ = Describe("hostwatch", func() {
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: copyMeta(inst.Name + ".eth0"),
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
 		va := &runtimev1alpha1.VolumeAttachment{
@@ -121,7 +124,7 @@ var _ = Describe("hostwatch", func() {
 				Volume: "data", Epoch: 3, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
-		Expect(pool.Create(ctx, na)).To(Succeed())
+		Expect(testenv.CreateGrant(ctx, pool, na)).To(Succeed())
 		Expect(pool.Create(ctx, va)).To(Succeed())
 		hold(na)
 		hold(va)
@@ -256,7 +259,6 @@ var _ = Describe("hostwatch", func() {
 		oldUID := old.Spec.HostRef.UID
 		newUID := recreate(h)
 		renew(h, 0, 40)
-		current := newCopy("db.e1", h)
 
 		Eventually(func(g Gomega) {
 			c, _ := recoveryOf(g, "web.e1")
@@ -270,6 +272,19 @@ var _ = Describe("hostwatch", func() {
 				g.Expect(finalizersOf(g, obj)).To(BeEmpty(), "%s released", obj.GetName())
 			}
 		}).Should(Succeed())
+
+		By("the new incarnation taking a copy while the old one's is still bound")
+		// No placement reaches the name while a binding to the old
+		// incarnation exists (the lost-host quarantine, design §4.21): the
+		// old record is retired, and a cell admin releases the new record's
+		// quarantine, as an operator who verified the old incarnation fenced.
+		Expect(testenv.RetireRecord(ctx, pool, h)).To(Succeed())
+		host := &runtimev1alpha1.Host{}
+		Expect(pool.Get(ctx, client.ObjectKey{Name: h}, host)).To(Succeed())
+		_, err := testenv.EnsureRecord(ctx, pool, host)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(testenv.ReleaseLostQuarantine(ctx, pool, h, "testenv: the old incarnation is gone")).To(Succeed())
+		current := newCopy("db.e1", h)
 		Consistently(func(g Gomega) {
 			c, _ := recoveryOf(g, "db.e1")
 			g.Expect(c).To(BeNil(), "the new incarnation's copy")
@@ -366,17 +381,18 @@ var _ = Describe("hostwatch", func() {
 
 		By("a Host the hostwatch declared Lost, which still holds a copy bound to it")
 		lostHost := newHost("ncl")
+		// Bound before the Host is Lost: a Lost Host takes no reservation.
+		onLost := newCopy("db.e1", lostHost)
 		lost := runtimeac.Host(lostHost).WithStatus(runtimeac.HostStatus().WithConditions(metav1ac.Condition().
 			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonLeaseExpired).
 			WithMessage("lost").WithLastTransitionTime(metav1.Now())))
 		Expect(pool.Status().Apply(ctx, lost, client.FieldOwner(hostwatch.FieldManager), client.ForceOwnership)).To(Succeed())
-		onLost := newCopy("db.e1", lostHost)
 		Eventually(func(g Gomega) {
 			c, generation := recoveryOf(g, onLost.Name)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(c.ObservedGeneration).To(Equal(generation))
-		}).Should(Succeed(), "a copy newly bound to a Lost host asks for recovery")
+		}).Should(Succeed(), "a copy bound to a Lost host asks for recovery")
 
 		By("deleting a Host whose copies the computelet holds")
 		gone := newHost("ncd")
@@ -744,10 +760,11 @@ var _ = Describe("hostwatch", func() {
 				OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 					Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth1", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth1", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
-		Expect(pool.Create(ctx, stray)).To(Succeed())
+		// Labelled once its owner's entry holds its slot (G-label).
+		Expect(testenv.CreateGrant(ctx, pool, stray)).To(Succeed())
 		hold(stray)
 
 		// A hostwatch that sees the Host gone (the suite's own does not: the

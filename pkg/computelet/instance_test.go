@@ -112,7 +112,7 @@ var _ = Describe("instance reconciler", func() {
 					Epoch:   inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive,
 				},
 			}
-			Expect(pool.Create(ctx, na)).To(Succeed())
+			Expect(testenv.CreateGrant(ctx, pool, na)).To(Succeed())
 			na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("fake-net-context")}
 			Expect(pool.Status().Update(ctx, na)).To(Succeed())
 		}
@@ -294,8 +294,25 @@ var _ = Describe("instance reconciler", func() {
 		h := newFakeHost()
 		h.start()
 		inst := newInstance("web", h.name)
-		inst.Spec.Epoch = 2 // the grant copies are created at epoch 2
-		newGrants(inst, fakes.VolumeContext)
+		// A network grant copy at another epoch than its instance's is never
+		// labelled for the host: its slot is the entry of its own epoch,
+		// which the owner bound at epoch 1 has not (G-label). It exists
+		// unlabelled, out of the host's sight; the computelet's own epoch
+		// check is TestReadyAt's.
+		iface := inst.Spec.Interfaces[0]
+		na := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: iface.AttachmentName, Labels: map[string]string{runtimev1alpha1.LabelHost: h.name},
+				Annotations: testenv.HostUIDAnnotation(inst), OwnerReferences: grantOwner(inst)},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface.Name, Plugin: "evpn",
+				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool}, Epoch: 2, Mode: runtimev1alpha1.GrantModeActive},
+		}
+		err := pool.Create(ctx, na.DeepCopy())
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "labelled at another epoch: %v", err)
+		na.Labels, na.Annotations = nil, nil
+		Expect(pool.Create(ctx, na)).To(Succeed())
+		volumes := inst.DeepCopy()
+		volumes.Spec.Interfaces = nil
+		newGrants(volumes, fakes.VolumeContext)
 
 		expectReason("web", runtimev1alpha1.ReasonWaitingForGrants)
 		Consistently(h.calls.all).WithTimeout(2 * time.Second).Should(BeEmpty())
@@ -875,9 +892,14 @@ var _ = Describe("instance reconciler", func() {
 		By("owning the grant copy by its instance copy, as the broker does, and labelling it for its host")
 		owned := na.DeepCopy()
 		owned.OwnerReferences = grantOwner(inst)
-		owned.Labels = map[string]string{runtimev1alpha1.LabelHost: h.name}
-		owned.Annotations = testenv.HostUIDAnnotation(inst)
 		Expect(pool.Patch(ctx, owned, client.MergeFrom(na))).To(Succeed())
+		// It is labelled once its interface's slot is held (G-label).
+		Expect(testenv.GrowNICs(ctx, pool, inst)).To(Succeed())
+		labelled := owned.DeepCopy()
+		labelled.Labels = map[string]string{runtimev1alpha1.LabelHost: h.name}
+		labelled.Annotations = testenv.HostUIDAnnotation(inst)
+		Expect(pool.Patch(ctx, labelled, client.MergeFrom(owned))).To(Succeed())
+		owned = labelled
 		// Only its host's hypervisor holds a copy, and only one recorded for
 		// its current incarnation (F-add, cell allocation and fencing design
 		// §4.5): the hold goes on once the copy is labelled for it.
@@ -891,10 +913,14 @@ var _ = Describe("instance reconciler", func() {
 		Expect(h.calls.methods()).NotTo(ContainElement(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName))
 	})
 
-	// supersededHost is a fake host on which a newer epoch of the Machine
-	// m-web already holds the machine, so instance web is superseded.
+	// supersededHost is a started fake host on which a newer epoch of the
+	// Machine m-web already holds the machine, so instance web is
+	// superseded. Its record is cleared first: once the machine runs there,
+	// no inventory clears it (a foreign machine).
 	supersededHost := func() *fakeHost {
 		h := newFakeHost()
+		h.start()
+		Expect(testenv.ReadyHost(ctx, pool, h.name)).To(Succeed())
 		_, err := h.rawMachines.CreateMachine(ctx, &machinev1alpha1.CreateMachineRequest{
 			Ref:  &machinev1alpha1.MachineRef{Id: "newer", MachineId: "m-web", Epoch: 2},
 			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
@@ -915,7 +941,6 @@ var _ = Describe("instance reconciler", func() {
 
 	It("stops calling the host once it reports a stale epoch, whatever changes then", func() {
 		h := supersededHost()
-		h.start()
 		newGrants(newInstance("web", h.name), fakes.VolumeContext)
 
 		expectReason("web", runtimev1alpha1.ReasonSuperseded)
@@ -940,7 +965,6 @@ var _ = Describe("instance reconciler", func() {
 
 	It("releases a superseded instance on delete", func() {
 		h := supersededHost()
-		h.start()
 		inst := newInstance("web", h.name)
 		newGrants(inst, fakes.VolumeContext)
 		expectReason("web", runtimev1alpha1.ReasonSuperseded)
@@ -958,13 +982,16 @@ var _ = Describe("instance reconciler", func() {
 
 	It("reports Conflict, and keeps retrying, when the host holds a different machine under the instance's id", func() {
 		h := newFakeHost()
+		h.start()
+		// The record clears before the machine runs: a foreign machine keeps it
+		// quarantined.
+		Expect(testenv.ReadyHost(ctx, pool, h.name)).To(Succeed())
 		_, err := h.rawMachines.CreateMachine(ctx, &machinev1alpha1.CreateMachineRequest{
 			Ref:  &machinev1alpha1.MachineRef{Id: "ci-web", MachineId: "m-web", Epoch: 1},
 			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
 			Spec: &machinev1alpha1.MachineSpec{Resources: &machinev1alpha1.Resources{CpuMillis: 2000, MemoryBytes: 1 << 30}, Power: machinev1alpha1.Power_POWER_ON},
 		})
 		Expect(err).NotTo(HaveOccurred())
-		h.start()
 		newGrants(newInstance("web", h.name), fakes.VolumeContext)
 
 		expectReason("web", runtimev1alpha1.ReasonConflict)
@@ -985,14 +1012,19 @@ var _ = Describe("instance reconciler", func() {
 		Consistently(h.calls.all).WithTimeout(2 * time.Second).Should(BeEmpty())
 	})
 
-	It("reports a class without cpu Invalid, without attaching anything", func() {
+	It("is never given an instance of a class without cpu: its reservation is refused, so the host is not called", func() {
 		h := newFakeHost()
 		h.start()
-		newGrants(newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
-			i.Spec.Class.Resources = resources("0", "1Gi")
-		}), fakes.VolumeContext)
-
-		expectReason("web", runtimev1alpha1.ReasonInvalid)
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web", Labels: map[string]string{runtimev1alpha1.LabelHost: h.name}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"}, Epoch: 1,
+				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: resources("0", "1Gi")},
+				HostRef: &runtimev1alpha1.HostReference{Name: h.name}},
+		}
+		// An allocation entry holds a positive cpu and memory (design §4.2):
+		// no such instance is bound, and the computelet's own Invalid check
+		// stays a defence only.
+		Expect(testenv.CreateBound(ctx, pool, inst)).To(MatchError(ContainSubstring("must be present and positive")))
 		Consistently(h.calls.all).WithTimeout(2 * time.Second).Should(BeEmpty())
 	})
 
@@ -1015,7 +1047,10 @@ var _ = Describe("instance reconciler", func() {
 	It("ignores instances bound to another host", func() {
 		h := newFakeHost()
 		h.start()
-		newGrants(newInstance("web", "some-other-host"), fakes.VolumeContext)
+		// Another registered host, whose computelet does not run here: a copy
+		// is bound only to a Host that exists (B-bind).
+		other := newFakeHost()
+		newGrants(newInstance("web", other.name), fakes.VolumeContext)
 
 		Consistently(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}

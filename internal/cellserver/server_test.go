@@ -69,7 +69,8 @@ func TestChainOrder(t *testing.T) {
 		return &user.DefaultInfo{Name: g, Groups: []string{g, user.AllAuthenticated}}
 	}
 	bound := func(h string) *runtimeapi.MachineInstance {
-		i := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1", UID: "u1"}}
+		i := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1", UID: "u1", ResourceVersion: "5"},
+			Spec: runtimeapi.MachineInstanceSpec{Epoch: 1}}
 		if h != "" {
 			i.Spec.HostRef = &runtimeapi.HostReference{Name: h, UID: "host-uid"}
 			i.Labels = map[string]string{runtimev1alpha1.LabelHost: h}
@@ -86,7 +87,7 @@ func TestChainOrder(t *testing.T) {
 		g := &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1.eth0", UID: "g1",
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 				Name: "web.e1", UID: "u1", Controller: ptr.To(true)}}},
-			Spec: runtimeapi.NetworkAttachmentSpec{InstanceName: "web.e1", Interface: "eth0", Epoch: 1}}
+			Spec: runtimeapi.NetworkAttachmentSpec{InstanceName: "web.e1", InstanceUID: "u1", Interface: "eth0", Epoch: 1}}
 		if h != "" {
 			g.Labels = map[string]string{runtimev1alpha1.LabelHost: h}
 			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: "host-uid"}
@@ -110,7 +111,23 @@ func TestChainOrder(t *testing.T) {
 			return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: tok.LeaseUID},
 				Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To(tok.Holder), LeaseTransitions: ptr.To(tok.Transitions),
 					LeaseDurationSeconds: ptr.To[int32](15), RenewTime: ptr.To(metav1.NowMicro())}}, nil
-		}, allocadmission.Options{})
+		}, allocadmission.Options{
+			Host: func(_ context.Context, name string) (*runtimeapi.Host, error) {
+				if name == "a" {
+					return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "host-uid"}}, nil
+				}
+				return nil, nil
+			},
+			// Host a's record holds web.e1's reservation, with eth0's slot.
+			Record: func(_ context.Context, name string) (*runtimeapi.HostAllocation, error) {
+				if name != "a" {
+					return nil, nil
+				}
+				return &runtimeapi.HostAllocation{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: runtimeapi.HostAllocationSpec{HostUID: "host-uid",
+					Entries: []runtimeapi.AllocationEntry{{InstanceUID: "u1", Epoch: 1, State: runtimeapi.AllocationReserved, InstanceResourceVersion: "5",
+						Interfaces: []runtimeapi.AllocationInterface{{Name: "eth0", Attachment: "web.e1.eth0"}}}}}}, nil
+			},
+		})
 	validate := func(u user.Info, op admission.Operation, opts runtime.Object, cur, old runtime.Object) error {
 		m := cur
 		if m == nil {
@@ -144,10 +161,11 @@ func TestChainOrder(t *testing.T) {
 			bound("a"), nil, "never created bound"},
 		{"a bound create by the scheduler", sched, admission.Create, &metav1.CreateOptions{FieldManager: runtimev1alpha1.FieldManagerHostScheduler},
 			bound("a"), nil, "never created bound"},
-		// The scheduler's bind passes both; to a gone Host the scheduler's
-		// ownership refuses it.
+		// The scheduler's bind of a reservation passes all three; to a gone
+		// Host the allocation admission (B-bind) refuses it, before the
+		// scheduler's ownership would.
 		{"a bind by the scheduler", sched, admission.Update, upd, bound("a"), bound(""), ""},
-		{"a bind to a gone Host", sched, admission.Update, upd, bound("b"), bound(""), "exists and is not Lost"},
+		{"a bind to a gone Host", sched, admission.Update, upd, bound("b"), bound(""), "current incarnation"},
 		// The scheduler may unbind, but not a copy its host holds.
 		{"an unbind by the scheduler", sched, admission.Update, upd, bound(""), bound("a"), ""},
 		{"an unbind of a held copy", sched, admission.Update, upd, with(bound(""), held), with(bound("a"), held), "releases it first"},
@@ -159,9 +177,8 @@ func TestChainOrder(t *testing.T) {
 		{"the scheduler labels a grant for another host", sched, admission.Update, upd, grant("b"), grant(""), "only while the grant copy's owner is bound"},
 		{"the scheduler unlabels a grant", sched, admission.Update, upd, grant(""), grant("a"), ""},
 		{"the scheduler unlabels a held grant", sched, admission.Update, upd, with(grant(""), held), with(grant("a"), held), "releases it first"},
-		// A labelled create I1 admits (its owner is bound to a): the
-		// broker's ownership refuses it. (The allocation admission's G-label
-		// slot check on a create waits for its wiring, B7.4b.11.)
+		// A labelled create I1 and G-label's slot admit (its owner is bound
+		// to a, and holds the slot): the broker's ownership refuses it.
 		{"the broker delivers a labelled grant", brk, admission.Create, &metav1.CreateOptions{}, grant("a"), nil, "host label"},
 		// A broker's unlabel: refused by both, hvadmission first while held.
 		{"the broker unlabels a held grant", brk, admission.Update, upd, with(grant(""), held), with(grant("a"), held), "releases it first"},

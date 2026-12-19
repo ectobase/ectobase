@@ -40,7 +40,8 @@ const fixtureTimeout = 30 * time.Second
 
 // retry runs f until it returns nil or an error other than a conflict, an
 // object created meanwhile, a retryable answer, or errNotYet, at most
-// fixtureTimeout. A refusal is returned at once.
+// fixtureTimeout. A refusal is returned at once, but for a capacity read from
+// an older Host revision (the computelet changes its Host every beat).
 func retry(ctx context.Context, f func(context.Context) error) error {
 	var last error
 	err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, fixtureTimeout, true, func(ctx context.Context) (bool, error) {
@@ -50,6 +51,8 @@ func retry(ctx context.Context, f func(context.Context) error) error {
 			return true, nil
 		case apierrors.IsConflict(last), apierrors.IsAlreadyExists(last),
 			apierrors.IsServiceUnavailable(last), apierrors.IsTooManyRequests(last), errors.Is(last, errNotYet):
+			return false, nil
+		case apierrors.IsForbidden(last) && strings.Contains(last.Error(), "read it again"):
 			return false, nil
 		}
 		return false, last
@@ -447,7 +450,9 @@ func GrowNICs(ctx context.Context, c client.Client, inst *runtimev1alpha1.Machin
 // demandable reads inst and gives it, while it is unbound, what a
 // reservation keys on if a fixture left it out: a Machine UID
 // (spec.machineRef.uid and its machine-uid label, the same) and a class of
-// cpu and memory (1 and 1Gi). A bound instance's are frozen.
+// cpu and memory (10m and 16Mi: small, so that the hosts a suite shares
+// fill up only with what its specs put there), each where it is absent.
+// A bound instance's are frozen.
 func demandable(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance) error {
 	return retry(ctx, func(ctx context.Context) error {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
@@ -466,8 +471,8 @@ func demandable(ctx context.Context, c client.Client, inst *runtimev1alpha1.Mach
 			}
 			inst.Labels[runtimev1alpha1.LabelMachineUID], changed = string(inst.Spec.MachineRef.UID), true
 		}
-		for name, q := range map[corev1.ResourceName]string{corev1.ResourceCPU: "1", corev1.ResourceMemory: "1Gi"} {
-			if v, ok := inst.Spec.Class.Resources[name]; !ok || v.Sign() <= 0 {
+		for name, q := range map[corev1.ResourceName]string{corev1.ResourceCPU: "10m", corev1.ResourceMemory: "16Mi"} {
+			if _, ok := inst.Spec.Class.Resources[name]; !ok {
 				if inst.Spec.Class.Resources == nil {
 					inst.Spec.Class.Resources = corev1.ResourceList{}
 				}
@@ -506,47 +511,51 @@ func BindReserved(ctx context.Context, c client.Client, inst *runtimev1alpha1.Ma
 	return confirm(ctx, c, inst, host)
 }
 
-// CreateBoundReserved is CreateBound through a reservation: inst is
-// created unbound and without its pool, reserved on the record of the Host
-// its binding names (Reserve), then bound, with its pool, at the reserved
-// revision, and its entry confirmed. A Host that does not exist is bound
-// to as CreateBound does, for the cell to judge.
-func CreateBoundReserved(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance) error {
-	host := inst.Labels[runtimev1alpha1.LabelHost]
-	if inst.Spec.HostRef != nil {
-		host = inst.Spec.HostRef.Name
+// CreateGrant creates the grant copy obj. A NetworkAttachment labelled for
+// a host is created unlabelled; its owning instance lists its interface
+// (added if missing), whose slot is added to the instance's entry
+// (GrowNICs); only then is it labelled, with its host-uid annotation, as
+// the scheduler labels a grant once its slot is held (G-label, design
+// §4.5). Any other grant copy is created as given (a volume grant needs no
+// slot). obj is updated from the answers.
+func CreateGrant(ctx context.Context, c client.Client, obj client.Object) error {
+	na, ok := obj.(*runtimev1alpha1.NetworkAttachment)
+	host := ""
+	if ok {
+		host = na.Labels[runtimev1alpha1.LabelHost]
 	}
 	if host == "" {
-		return CreateBound(ctx, c, inst)
+		return c.Create(ctx, obj)
 	}
-	uid, err := HostUID(ctx, c, host)
-	if err != nil {
+	annotation, annotated := na.Annotations[runtimev1alpha1.AnnotationHostUID]
+	delete(na.Labels, runtimev1alpha1.LabelHost)
+	delete(na.Annotations, runtimev1alpha1.AnnotationHostUID)
+	if err := c.Create(ctx, na); err != nil {
 		return err
 	}
-	if strings.HasPrefix(string(uid), "absent-") {
-		return CreateBound(ctx, c, inst)
-	}
-	pool := inst.Spec.PoolRef
-	poolLabel, labelled := inst.Labels[runtimev1alpha1.LabelPool]
-	inst.Spec.HostRef, inst.Spec.PoolRef = nil, nil
-	delete(inst.Labels, runtimev1alpha1.LabelHost)
-	delete(inst.Labels, runtimev1alpha1.LabelPool)
-	if err := c.Create(ctx, inst); err != nil {
+	inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: na.Namespace, Name: na.Spec.InstanceName}}
+	if err := listInterface(ctx, c, inst, na); err != nil {
 		return err
 	}
-	if err := Reserve(ctx, c, inst, host); err != nil {
-		return fmt.Errorf("reserving instance %s/%s on host %s: %w", inst.Namespace, inst.Name, host, err)
+	if err := GrowNICs(ctx, c, inst); err != nil {
+		return fmt.Errorf("growing instance %s/%s's NICs for grant %s: %w", inst.Namespace, inst.Name, na.Name, err)
 	}
-	inst.Labels[runtimev1alpha1.LabelHost] = host
-	if labelled {
-		inst.Labels[runtimev1alpha1.LabelPool] = poolLabel
-	}
-	inst.Spec.PoolRef = pool
-	inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: uid}
-	if err := c.Update(ctx, inst); err != nil {
-		return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
-	}
-	return confirm(ctx, c, inst, host)
+	return retry(ctx, func(ctx context.Context) error {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(na), na); err != nil {
+			return err
+		}
+		if na.Labels == nil {
+			na.Labels = map[string]string{}
+		}
+		na.Labels[runtimev1alpha1.LabelHost] = host
+		if annotated {
+			if na.Annotations == nil {
+				na.Annotations = map[string]string{}
+			}
+			na.Annotations[runtimev1alpha1.AnnotationHostUID] = annotation
+		}
+		return c.Update(ctx, na)
+	})
 }
 
 // Release removes inst's entry from host's record, as the scheduler's
@@ -566,5 +575,72 @@ func Release(ctx context.Context, c client.Client, inst *runtimev1alpha1.Machine
 			return nil
 		}
 		return c.Update(ctx, rec)
+	})
+}
+
+// RetireRecord does, as a cell admin through c, what the scheduler's
+// retire does for a suite that runs no scheduler (design §4.14): host's
+// record, of an incarnation the Host no longer has, loses its entries (the
+// cell admits each removal only once its copy is released) and is deleted
+// (only once its lost-host quarantine has passed). A record of the current
+// incarnation is an error.
+func RetireRecord(ctx context.Context, c client.Client, host string) error {
+	return retry(ctx, func(ctx context.Context) error {
+		rec := &runtimev1alpha1.HostAllocation{}
+		if err := c.Get(ctx, client.ObjectKey{Name: host}, rec); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		uid, err := HostUID(ctx, c, host)
+		if err != nil {
+			return err
+		}
+		if uid == rec.Spec.HostUID {
+			return fmt.Errorf("host %s's record is of its current incarnation %s: it is not retired", host, uid)
+		}
+		if len(rec.Spec.Entries) > 0 {
+			rec.Spec.Entries = nil
+			if err := c.Update(ctx, rec); err != nil {
+				return err
+			}
+		}
+		return c.Delete(ctx, rec, client.Preconditions{UID: &rec.UID, ResourceVersion: &rec.ResourceVersion})
+	})
+}
+
+// ReleaseLostQuarantine lowers host's record's lost-host quarantine
+// (spec.lostQuarantineUntil) to none, as a cell admin through c who verified
+// that the previous incarnation's effects are fenced (design §4.21,
+// "Explicit operator release"), with reason as the audit annotation.
+func ReleaseLostQuarantine(ctx context.Context, c client.Client, host, reason string) error {
+	return retry(ctx, func(ctx context.Context) error {
+		rec := &runtimev1alpha1.HostAllocation{}
+		if err := c.Get(ctx, client.ObjectKey{Name: host}, rec); err != nil {
+			return err
+		}
+		if rec.Spec.LostQuarantineUntil == nil {
+			return nil
+		}
+		if rec.Annotations == nil {
+			rec.Annotations = map[string]string{}
+		}
+		rec.Annotations[runtimev1alpha1.AnnotationQuarantineReleaseReason] = reason
+		rec.Spec.LostQuarantineUntil = nil
+		return c.Update(ctx, rec)
+	})
+}
+
+// listInterface lists the interface the grant copy na attaches on its bound
+// instance inst, if inst does not list it yet (a bound instance may add
+// interfaces; their slots come by a NIC grow).
+func listInterface(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, na *runtimev1alpha1.NetworkAttachment) error {
+	return retry(ctx, func(ctx context.Context) error {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+			return err
+		}
+		if slices.ContainsFunc(inst.Spec.Interfaces, func(f runtimev1alpha1.InstanceInterface) bool { return f.Name == na.Spec.Interface }) {
+			return nil
+		}
+		inst.Spec.Interfaces = append(inst.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: na.Spec.Interface, AttachmentName: na.Name})
+		return c.Update(ctx, inst)
 	})
 }
