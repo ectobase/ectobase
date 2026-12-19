@@ -6,6 +6,7 @@ package cellcontrollers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
@@ -203,5 +205,38 @@ func TestFencingExemptions(t *testing.T) {
 	// The broker is not fenced (plan C): its writes need no token.
 	if err := validate(p, ctx, create(broker, instance())); err != nil && strings.Contains(err.Error(), "fencing token") {
 		t.Errorf("the broker: %v", err)
+	}
+}
+
+// TestFencingIsGeneric: the token check does not list writes. A write of a
+// fenced role to a resource no rule knows (a kind added later, as
+// HostAllocation is in B7.4b) is checked for its token first; only a
+// current token lets it reach the role's rules, which refuse what they do
+// not know.
+func TestFencingIsGeneric(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: runtimev1alpha1.SchemeGroupVersion.Group, Version: "v1alpha1", Resource: "hostallocations"}
+	obj := &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a"}} // any object: the resource is what is new
+	for _, u := range []user.Info{scheduler, controllerManager} {
+		for _, op := range []admission.Operation{admission.Create, admission.Update, admission.Delete} {
+			for _, sub := range []string{"", "status"} {
+				a := admission.NewAttributesRecord(obj, obj, schema.GroupVersionKind{}, "", "a", gvr, sub, op, nil, false, u)
+				p := fencedPlugin(nil, &electionLeases{renewed: testNow})
+				name := fmt.Sprintf("%s %s %s/%s", u.GetName(), op, gvr.Resource, sub)
+				for _, tc := range []struct {
+					ctx    context.Context
+					reason string
+				}{
+					{context.Background(), "missing fencing token"},
+					{fenced(fencingtoken.Token{LeaseUID: "old", Transitions: 1, Holder: "old_z"}), "stale fencing token"},
+				} {
+					if err := validate(p, tc.ctx, a); err == nil || !strings.Contains(err.Error(), tc.reason) {
+						t.Errorf("%s: %v, want a refusal with %q", name, err, tc.reason)
+					}
+				}
+				if err := validate(p, fenced(tenureOf(u.GetName())), a); err != nil && strings.Contains(err.Error(), "fencing token") {
+					t.Errorf("%s with the current token: refused for its token: %v", name, err)
+				}
+			}
+		}
 	}
 }
