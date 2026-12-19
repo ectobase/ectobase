@@ -32,6 +32,8 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/election"
+	"github.com/ectobase/ectobase/internal/fencingtoken"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -51,7 +53,7 @@ type gate struct {
 	holding  atomic.Int64
 
 	mu      sync.Mutex
-	answers []string // "<method> <path> <status or error>"
+	answers []string // "<method> <path> <status or error> <body>"
 }
 
 func newGate(match func(*http.Request) bool) *gate {
@@ -67,7 +69,11 @@ func (g *gate) record(r *http.Request, resp *http.Response, err error) {
 	if err != nil {
 		answer += err.Error()
 	} else {
-		answer += strconv.Itoa(resp.StatusCode)
+		// The body says why a write was refused; the caller reads it all the same.
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		answer += strconv.Itoa(resp.StatusCode) + " " + string(body)
 	}
 	g.answers = append(g.answers, answer)
 }
@@ -213,27 +219,187 @@ var _ = Describe("the cell split", Ordered, func() {
 		Expect(admin.Create(ctx, filler, client.FieldOwner(hostscheduler.FieldManager))).To(Succeed())
 	})
 
-	// §8: no double binding across a cell scheduler failover. The leader's
-	// bind of a is held on its way while it loses the lead; the follower
-	// takes over and binds; then the held write arrives.
-	It("refuses a deposed scheduler's late bind once the follower bound the instance", func(ctx SpecContext) {
+	// §8: no double binding across a cell scheduler failover, and no late
+	// write of a deposed leader (cell allocation and fencing design §7 #1).
+	// The leader's bind of a is held on its way while it loses the lead; the
+	// follower takes over, its own bind of a held; then the leader's held
+	// write arrives, and only its fencing token refuses it.
+	It("refuses a deposed scheduler's late bind for its fencing token after a leadership change", func(ctx SpecContext) {
 		for round := range 3 {
 			By(fmt.Sprintf("failover %d of 3", round+1))
 			failover(ctx, admin, cellEnv, failoverPool, hostNames[0], false)
 		}
 	})
 
-	// Pending: it fails. The late bind of a is admitted (PATCH 200): the
-	// follower never wrote a, so the resourceVersion the deposed leader read
-	// still matches, the Host exists and is not Lost, and admission does not
-	// check capacity, so the free host holds a and b. The binding CAS holds
-	// (each instance bound once, never rebound); capacity is over-booked
-	// until the host's computelet rejects one and the scheduler takes it
-	// back (plan B, Deviations, Phase B4/B5 review, I2): a design decision.
+	// Pending until B7.4b. This transport-gate form, a late bind arriving
+	// after the leadership change, is refused by the fencing token now. The
+	// race it stands for is not: a bind admitted while its tenure was still
+	// current can commit after the follower filled the host, since the token
+	// is checked at admission time only (design §1, §3.5). Capacity needs
+	// B7.4b's HostAllocation reservations; B7.4c turns this spec into §7 #2,
+	// pausing the bind after admission, and makes it an It.
 	PIt("refuses a deposed scheduler's late bind once the follower filled the host with another instance", func(ctx SpecContext) {
 		for round := range 2 {
 			By(fmt.Sprintf("failover %d of 2", round+1))
 			failover(ctx, admin, cellEnv, failoverPool, hostNames[0], true)
+		}
+	})
+
+	// presenting is a client of the cell scheduler's identity that presents
+	// values in the fencing token header on every request.
+	presenting := func(values ...string) client.Client {
+		cfg := cellEnv.SchedulerConfig()
+		cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
+			return roundTripper(func(r *http.Request) (*http.Response, error) {
+				r = r.Clone(r.Context())
+				for _, v := range values {
+					r.Header.Add(fencingtoken.Header, v)
+				}
+				return rt.RoundTrip(r)
+			})
+		})
+		c, err := client.New(cfg, client.Options{Scheme: scheme})
+		Expect(err).NotTo(HaveOccurred())
+		return c
+	}
+	schedulerLease := func(ctx context.Context, g ...Gomega) *coordinationv1.Lease {
+		expect := Expect
+		if len(g) > 0 {
+			expect = g[0].Expect
+		}
+		l := &coordinationv1.Lease{}
+		expect(admin.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: policy.LeaseScheduler}, l)).To(Succeed())
+		return l
+	}
+	fillerKey := client.ObjectKey{Namespace: "failover-filler", Name: "filler"}
+	// noop writes the filler instance unchanged as c: a merge patch of
+	// nothing, which every check but the token's admits.
+	noop := func(ctx context.Context, c client.Client) error {
+		return c.Patch(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: fillerKey.Namespace, Name: fillerKey.Name}},
+			client.RawPatch(types.MergePatchType, []byte(`{}`)))
+	}
+
+	// §7 #7: a recreated election Lease is another tenure.
+	It("refuses the previous token once the election Lease was deleted and recreated, and stops the process that held it", func(ctx SpecContext) {
+		short := testenv.CellProcessOptions{LeaseDuration: 2 * time.Second, RenewDeadline: time.Second, RetryPeriod: 200 * time.Millisecond}
+		before := electionHolder(ctx, admin)
+		first := testenv.RunCellScheduler(cellEnv, scheme, short)
+		DeferCleanup(first.Stop)
+		Eventually(func() string { return electionHolder(ctx, admin) }).ShouldNot(BeElementOf(before, ""), "the scheduler leads")
+		old := schedulerLease(ctx)
+		oldToken := fencingtoken.Of(old)
+		Expect(noop(ctx, presenting(oldToken.String()))).To(Succeed(), "the current token")
+
+		By("a cell admin deletes the election Lease")
+		Expect(admin.Delete(ctx, old)).To(Succeed())
+		Eventually(first.Exited()).Should(BeClosed(), "the process whose tenure ended stops")
+		Expect(first.Err()).To(MatchError(election.ErrTenureChanged))
+
+		By("a new scheduler leads on a new Lease")
+		second := testenv.RunCellScheduler(cellEnv, scheme, short)
+		DeferCleanup(second.Stop)
+		var cur *coordinationv1.Lease
+		Eventually(func(g Gomega) {
+			cur = schedulerLease(ctx, g)
+			g.Expect(cur.UID).NotTo(Equal(old.UID))
+			g.Expect(cur.Spec.HolderIdentity).NotTo(BeNil())
+			g.Expect(*cur.Spec.HolderIdentity).NotTo(BeElementOf("", oldToken.Holder))
+		}).Should(Succeed())
+
+		err := noop(ctx, presenting(oldToken.String()))
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "the previous token: %v", err)
+		Expect(err.Error()).To(ContainSubstring("stale fencing token: the election Lease was recreated"))
+		Expect(noop(ctx, presenting(fencingtoken.Of(cur).String()))).To(Succeed(), "the new holder's token")
+		Consistently(second.Exited()).WithTimeout(time.Second).ShouldNot(BeClosed())
+	})
+
+	// Design §3.4: the header reaches admission for every write verb the
+	// cell scheduler may send (the authorizer refuses its creates and
+	// deletes first; the admission's unit specs cover them).
+	It("checks the fencing token on an update, a merge and a JSON patch, an apply, and on the status subresource alike", func(ctx SpecContext) {
+		cellEnv.Fenced(ctx, cellEnv.SchedulerConfig(), policy.GroupCellScheduler)
+		cur := fencingtoken.Of(schedulerLease(ctx))
+		stale := fencingtoken.Token{LeaseUID: cur.LeaseUID, Transitions: cur.Transitions, Holder: "deposed_x"}
+		apply := []byte(`{"apiVersion":"runtime.ectobase.dev/v1alpha1","kind":"MachineInstance","metadata":{"namespace":"` +
+			fillerKey.Namespace + `","name":"` + fillerKey.Name + `"}}`)
+		filler := func() *runtimev1alpha1.MachineInstance {
+			return &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: fillerKey.Namespace, Name: fillerKey.Name}}
+		}
+		for _, w := range []struct {
+			verb  string
+			write func(context.Context, client.Client) error
+		}{
+			{"update", func(ctx context.Context, c client.Client) error {
+				inst := &runtimev1alpha1.MachineInstance{}
+				Expect(admin.Get(ctx, fillerKey, inst)).To(Succeed())
+				return c.Update(ctx, inst)
+			}},
+			{"merge patch", noop},
+			{"JSON patch", func(ctx context.Context, c client.Client) error {
+				return c.Patch(ctx, filler(), client.RawPatch(types.JSONPatchType, []byte(`[{"op":"test","path":"/metadata/name","value":"filler"}]`)))
+			}},
+			{"apply", func(ctx context.Context, c client.Client) error {
+				return c.Patch(ctx, filler(), client.RawPatch(types.ApplyPatchType, apply), client.FieldOwner("test-fencing"))
+			}},
+			{"status update", func(ctx context.Context, c client.Client) error {
+				inst := &runtimev1alpha1.MachineInstance{}
+				Expect(admin.Get(ctx, fillerKey, inst)).To(Succeed())
+				return c.Status().Update(ctx, inst)
+			}},
+			{"status merge patch", func(ctx context.Context, c client.Client) error {
+				return c.Status().Patch(ctx, filler(), client.RawPatch(types.MergePatchType, []byte(`{}`)))
+			}},
+			{"status apply", func(ctx context.Context, c client.Client) error {
+				return c.Status().Patch(ctx, filler(), client.RawPatch(types.ApplyPatchType, apply), client.FieldOwner("test-fencing"))
+			}},
+		} {
+			By(w.verb)
+			for _, tc := range []struct {
+				name   string
+				c      client.Client
+				reason string
+			}{
+				{"no token", presenting(), "missing fencing token"},
+				{"a stale token", presenting(stale.String()), "stale fencing token"},
+				{"a malformed token", presenting("v1;" + string(cur.LeaseUID)), "malformed fencing token"},
+				{"two tokens", presenting(cur.String(), cur.String()), "malformed fencing token"},
+			} {
+				err := w.write(ctx, tc.c)
+				Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%s, %s: %v", w.verb, tc.name, err)
+				Expect(err.Error()).To(ContainSubstring(tc.reason), "%s, %s", w.verb, tc.name)
+			}
+			Expect(w.write(ctx, presenting(cur.String()))).To(Succeed(), "%s with the current token", w.verb)
+		}
+
+		By("a cell admin's write needs none, and a token it presents is ignored")
+		Expect(noop(ctx, admin)).To(Succeed())
+		adminCfg := cellEnv.AdminConfig()
+		adminCfg.Wrap(fencingtoken.Transport(func() (fencingtoken.Token, error) { return stale, nil }))
+		staleAdmin, err := client.New(adminCfg, client.Options{Scheme: scheme})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(noop(ctx, staleAdmin)).To(Succeed())
+	})
+
+	// Design §3.1 rests on it: a Lease created anew gets a UID of the
+	// server's, so a recreated election Lease never takes the UID of a
+	// previous tenure, whatever its creator sends.
+	It("assigns every object's UID itself, ignoring one the client sent", func(ctx SpecContext) {
+		chosen := types.UID("8f0e6a4e-0000-4000-8000-000000000001")
+		l := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultElectionNamespace,
+			Name: "uid-check", UID: chosen}}
+		Expect(admin.Create(ctx, l)).To(Succeed())
+		DeferCleanup(func(ctx context.Context) { Expect(admin.Delete(ctx, l)).To(Succeed()) })
+		inst := failoverInstance("uid-check", "uid-check", "pool-elsewhere")
+		inst.UID = chosen
+		Expect(admin.Create(ctx, inst)).To(Succeed())
+		DeferCleanup(func(ctx context.Context) { Expect(admin.Delete(ctx, inst)).To(Succeed()) })
+		for _, obj := range []client.Object{&coordinationv1.Lease{}, &runtimev1alpha1.MachineInstance{}} {
+			key := client.ObjectKeyFromObject(l)
+			if _, ok := obj.(*runtimev1alpha1.MachineInstance); ok {
+				key = client.ObjectKeyFromObject(inst)
+			}
+			Expect(admin.Get(ctx, key, obj)).To(Succeed())
+			Expect(obj.GetUID()).NotTo(Or(BeEmpty(), Equal(chosen)), "%T", obj)
 		}
 	})
 })
@@ -269,11 +435,13 @@ func electionHolder(ctx context.Context, c client.Client) string {
 // failover runs one contended failover on cellEnv, whose pool has exactly
 // one free slot, on host free. A leading cell scheduler's bind of instance
 // a is held on its way (a gate in its transport); then its election Lease
-// requests are held too, so it loses the lead after its renew deadline;
-// the follower takes over. Without bFirst the follower binds a to free;
-// with bFirst it cannot write a at all (its writes to a fail) and binds a
-// later instance b to free instead. Then the gate opens and the deposed
-// leader's held bind arrives: it must be refused, every instance bound at
+// requests are held too, so it loses the lead after its renew deadline and
+// exits; the follower takes over. Without bFirst the follower's bind of a
+// to free is held in turn; with bFirst it cannot write a at all (its writes
+// to a fail) and binds a later instance b to free instead. Then the gate
+// opens and the deposed leader's held bind arrives: it must be refused
+// (without bFirst, by its fencing token: nothing else could, a being
+// unwritten; then the follower's bind goes on), every instance bound at
 // most once and never rebound, and free hold at most one instance.
 func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell, pool, free string, bFirst bool) {
 	ns := names.SimpleNameGenerator.GenerateName("failover-")
@@ -341,9 +509,17 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 	leaderOpts.KeepLeadOnStop = true
 	leaderOpts.Config = cellEnv.SchedulerConfig()
 	leaderOpts.Config.Wrap(leaderGate.wrap)
+	// Without bFirst the follower's binds of a are held too, until the
+	// deposed leader's bind was answered: a is then still unwritten, its
+	// resourceVersion matches, the Host is there, and only the fencing token
+	// can refuse the late bind.
+	followerGate := newGate(writeTo("a"))
+	cleanups = append(cleanups, followerGate.release)
+	followerOpts.Config = cellEnv.SchedulerConfig()
 	if bFirst {
-		followerOpts.Config = cellEnv.SchedulerConfig()
 		followerOpts.Config.Wrap(refuse(writeToAny("a")))
+	} else {
+		followerOpts.Config.Wrap(followerGate.wrap)
 	}
 	before := electionHolder(ctx, admin)
 	leader := testenv.RunCellScheduler(cellEnv, scheme, leaderOpts)
@@ -363,18 +539,29 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 	By("the leader's election Lease requests are held: it loses the lead, the follower takes over")
 	leaseHeld.Store(true)
 	Eventually(func() string { return electionHolder(ctx, admin) }).ShouldNot(BeElementOf(leaderHolder, ""), "the follower leads")
+	Eventually(leader.Exited()).Should(BeClosed(), "the deposed leader exits")
 	if bFirst {
 		newInstance("b")
 		Eventually(hostOf("b")).WithTimeout(30*time.Second).Should(Equal(free), "the follower binds b to the free slot")
 	} else {
-		Eventually(hostOf("a")).WithTimeout(30*time.Second).Should(Equal(free), "the follower binds a to the free slot")
+		Eventually(followerGate.holding.Load).WithTimeout(30*time.Second).Should(BeNumerically(">=", 1), "the follower binds a: its write is held")
 	}
 
 	By("the gate opens: the deposed leader's held bind of a arrives")
 	leaderGate.release()
 	Eventually(func() []string { return leaderGate.answersTo("/machineinstances/a") }).ShouldNot(BeEmpty())
 	for _, answer := range leaderGate.answersTo("/machineinstances/a") {
-		Expect(answer).To(Or(HaveSuffix(" 409"), HaveSuffix(" 403"), HaveSuffix(" 422")), "the deposed leader's late bind is refused")
+		if bFirst {
+			Expect(answer).To(MatchRegexp(`^\S+ \S+ (409|403|422) `), "the deposed leader's late bind is refused")
+		} else {
+			Expect(answer).To(MatchRegexp(`^\S+ \S+ 403 .*stale fencing token: the election Lease is held by`),
+				"the deposed leader's late bind is refused for its fencing token")
+		}
+	}
+	if !bFirst {
+		By("the follower's held bind of a goes on")
+		followerGate.release()
+		Eventually(hostOf("a")).WithTimeout(30*time.Second).Should(Equal(free), "the follower binds a to the free slot")
 	}
 
 	Consistently(func(g Gomega) {
