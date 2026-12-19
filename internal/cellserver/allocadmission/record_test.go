@@ -418,6 +418,13 @@ func TestRecordDelete(t *testing.T) {
 		{"empty, the Host gone", withCell(func(c *cell) { delete(c.hosts, "h1") }), scheduler, empty, ""},
 		{"empty, the Host recreated", withCell(func(c *cell) { c.hosts["h1"].UID = "hu2" }), scheduler, empty, ""},
 		{"a Host read error", withCell(func(c *cell) { c.err = errors.New("etcd down") }), admin, empty, "could not read"},
+		// The record is the one place the lost-host quarantine lives, and
+		// its replacement has the same name: it is not deleted while the
+		// quarantine runs (review minor 4).
+		{"empty, the Host gone, a lost-host quarantine running", withCell(func(c *cell) { delete(c.hosts, "h1") }), scheduler, quarantinedUntil(empty, time.Minute), "lostQuarantineUntil"},
+		{"empty, the Host recreated, a lost-host quarantine running", withCell(func(c *cell) { c.hosts["h1"].UID = "hu2" }), admin, quarantinedUntil(empty, time.Minute), "lostQuarantineUntil"},
+		{"empty, the Host there, by an admin, a lost-host quarantine running", testCell(), admin, quarantinedUntil(empty, time.Minute), "lostQuarantineUntil"},
+		{"empty, the Host gone, a lost-host quarantine over", withCell(func(c *cell) { delete(c.hosts, "h1") }), scheduler, quarantinedUntil(empty, -time.Second), ""},
 	} {
 		check(t, tc.name, tc.c, del(tc.u, tc.old), tc.want)
 	}
@@ -437,4 +444,11 @@ func TestLostQuarantineRelease(t *testing.T) {
 	check(t, "lowered by the scheduler", testCell(), update(scheduler, "", lowered, stored), "cell admin")
 	check(t, "lowered by an admin", testCell(), update(admin, "", lowered, stored), "")
 	check(t, "raised by the scheduler", testCell(), update(scheduler, "", raised, stored), "")
+}
+
+// quarantinedUntil is rec with a lost-host quarantine until testNow + d.
+func quarantinedUntil(rec *runtimeapi.HostAllocation, d time.Duration) *runtimeapi.HostAllocation {
+	r := rec.DeepCopy()
+	r.Spec.LostQuarantineUntil = &metav1.Time{Time: testNow.Add(d)}
+	return r
 }
