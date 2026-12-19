@@ -572,3 +572,30 @@ func TestControllerLivenessReleased(t *testing.T) {
 		t.Fatal("released: elected")
 	}
 }
+
+// TestControllerLivenessProgressOfTheLeader: a progress Lease counts only
+// while its holder is the election Lease's: a deposed leader's late
+// renewal, or a process that renews without leading, is no progress of
+// the cell's process.
+func TestControllerLivenessProgressOfTheLeader(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	lease := func(name, holder string, at time.Time) coordinationv1.Lease {
+		return coordinationv1.Lease{
+			ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: name, UID: "u-" + types.UID(name)},
+			Spec:       coordinationv1.LeaseSpec{HolderIdentity: ptr.To(holder), RenewTime: &metav1.MicroTime{Time: at}, LeaseDurationSeconds: ptr.To[int32](15)},
+		}
+	}
+	var obs liveness.Observer
+	at := func(d time.Duration, progressHolder string) broker.Controllers {
+		return broker.ControllerLiveness([]coordinationv1.Lease{
+			lease(policy.LeaseScheduler, "new", now.Add(d)), lease(policy.LeaseSchedulerProgress, progressHolder, now.Add(d)),
+		}, &obs, now.Add(d))
+	}
+	at(0, "old")
+	if c := at(time.Second, "old"); !c.SchedulerElected || c.SchedulerProgressing {
+		t.Fatalf("progress renewed by another than the leader: %+v", c)
+	}
+	if c := at(2*time.Second, "new"); !c.SchedulerElected || !c.SchedulerProgressing {
+		t.Fatalf("progress renewed by the leader: %+v", c)
+	}
+}

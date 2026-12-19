@@ -28,6 +28,10 @@ type Options struct {
 	// APIReader reads past the cache; nil means the manager's (a test
 	// seam).
 	APIReader client.Reader
+	// Holder is the progress Lease's holder: the process's election
+	// identity (the lock's), which the broker requires of it; empty means
+	// the hostname.
+	Holder string
 }
 
 // Assemble adds to mgr, the cell scheduler's manager on the cell
@@ -47,6 +51,7 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 		Namespace: runtimev1alpha1.DefaultElectionNamespace,
 		Name:      policy.LeaseSchedulerProgress,
 		Bound:     o.StallBound,
+		Holder:    o.Holder,
 	}
 	if err := progress.Add(mgr, renewer); err != nil {
 		return fmt.Errorf("adding the progress Lease: %w", err)

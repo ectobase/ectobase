@@ -84,10 +84,12 @@ func ManagerOptions(f *Flags, cfg *rest.Config, scheme *runtime.Scheme, election
 }
 
 // Main runs the process name: it parses args, makes a manager on the cell
-// (ManagerOptions), lets assemble add the process's controllers, adds a
+// (ManagerOptions), lets assemble add the process's controllers (given
+// the manager, the flags and the election identity, which the progress
+// Lease is held as), adds a
 // liveness check, and runs the manager until a signal stops it. It exits
 // with 0 on --help, 2 on bad flags, 1 on any other failure.
-func Main(name, usage, electionID string, args []string, assemble func(ctrl.Manager, *Flags) error) {
+func Main(name, usage, electionID string, args []string, assemble func(ctrl.Manager, *Flags, string) error) {
 	fs, finish := NewFlagSet(name)
 	err := fs.Parse(args)
 	var f *Flags
@@ -109,7 +111,7 @@ func Main(name, usage, electionID string, args []string, assemble func(ctrl.Mana
 	}
 }
 
-func run(ctx context.Context, f *Flags, electionID string, assemble func(ctrl.Manager, *Flags) error) error {
+func run(ctx context.Context, f *Flags, electionID string, assemble func(ctrl.Manager, *Flags, string) error) error {
 	cfg, err := clientcmd.BuildConfigFromFlags("", f.CellKubeconfig)
 	if err != nil {
 		return fmt.Errorf("loading the cell kubeconfig: %w", err)
@@ -122,7 +124,7 @@ func run(ctx context.Context, f *Flags, electionID string, assemble func(ctrl.Ma
 	if err != nil {
 		return fmt.Errorf("creating the manager: %w", err)
 	}
-	if err := assemble(mgr, f); err != nil {
+	if err := assemble(mgr, f, opts.LeaderElectionResourceLockInterface.Identity()); err != nil {
 		return err
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
