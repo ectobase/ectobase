@@ -263,19 +263,19 @@ func TestCellRejects(t *testing.T) {
 		args []string
 		want string
 	}{
-		"no server":                         {cell("--set", "cell.server="), "cell.server is required in cell mode"},
-		"no pool":                           {cell("--set", "cell.pool="), "cell.pool is required in cell mode"},
-		"cert-manager":                      {cell("--set", "certManager.enabled=true"), "certManager.enabled needs apiserver.mode central"},
-		"a supplied serving secret":         {cell("--set", "apiserver.tls.existingSecret=mine"), "apiserver.tls.existingSecret needs apiserver.mode central"},
-		"a host name that is no label":      {cell("--set-json", `cell.hosts=[{"name":"Host_1","node":"n","storageAddresses":["10.0.0.1"]}]`), `"Host_1" is not a host name`},
-		"a host without a node":             {cell("--set-json", `cell.hosts=[{"name":"host-1","storageAddresses":["10.0.0.1"]}]`), "cell.hosts[].node is required"},
-		"a host without storage":            {cell("--set-json", `cell.hosts=[{"name":"host-1","node":"n"}]`), "cell.hosts[].storageAddresses is required"},
-		"a host twice":                      {cell("--set-json", `cell.hosts=[{"name":"h","node":"n","storageAddresses":["10.0.0.1"]},{"name":"h","node":"m","storageAddresses":["10.0.0.2"]}]`), `cell.hosts: "h" twice`},
-		"the controller manager":            {cell("--set", "controllerManager.enabled=true"), "controllerManager.enabled needs apiserver.mode central"},
-		"brokers in a cell":                 {cell("--set-json", `brokers=[{"name":"pool-a","pool":"pool-a"}]`), "one broker per cell: set cell.name"},
-		"no cell name":                      {cell("--set", "cell.name="), "cell.name is required in cell mode"},
-		"no central":                        {cell("--set", "cell.central.server="), "cell.central.server is required in cell mode"},
-		"a computelet in central":           {[]string{"--set", "computelet.enabled=true"}, "computelet.enabled needs apiserver.mode cell"},
+		"no server":                    {cell("--set", "cell.server="), "cell.server is required in cell mode"},
+		"no pool":                      {cell("--set", "cell.pool="), "cell.pool is required in cell mode"},
+		"cert-manager":                 {cell("--set", "certManager.enabled=true"), "certManager.enabled needs apiserver.mode central"},
+		"a supplied serving secret":    {cell("--set", "apiserver.tls.existingSecret=mine"), "apiserver.tls.existingSecret needs apiserver.mode central"},
+		"a host name that is no label": {cell("--set-json", `cell.hosts=[{"name":"Host_1","node":"n","storageAddresses":["10.0.0.1"]}]`), `"Host_1" is not a host name`},
+		"a host without a node":        {cell("--set-json", `cell.hosts=[{"name":"host-1","storageAddresses":["10.0.0.1"]}]`), "cell.hosts[].node is required"},
+		"a host without storage":       {cell("--set-json", `cell.hosts=[{"name":"host-1","node":"n"}]`), "cell.hosts[].storageAddresses is required"},
+		"a host twice":                 {cell("--set-json", `cell.hosts=[{"name":"h","node":"n","storageAddresses":["10.0.0.1"]},{"name":"h","node":"m","storageAddresses":["10.0.0.2"]}]`), `cell.hosts: "h" twice`},
+		"the controller manager":       {cell("--set", "controllerManager.enabled=true"), "controllerManager.enabled needs apiserver.mode central"},
+		"brokers in a cell":            {cell("--set-json", `brokers=[{"name":"pool-a","pool":"pool-a"}]`), "one broker per cell: set cell.name"},
+		"no cell name":                 {cell("--set", "cell.name="), "cell.name is required in cell mode"},
+		"no central":                   {cell("--set", "cell.central.server="), "cell.central.server is required in cell mode"},
+		"a computelet in central":      {[]string{"--set", "computelet.enabled=true"}, "computelet.enabled needs apiserver.mode cell"},
 	} {
 		if msg := charttest.RenderError(t, chart, tt.args...); !strings.Contains(msg, tt.want) {
 			t.Errorf("%s: render error %q lacks %q", name, msg, tt.want)
