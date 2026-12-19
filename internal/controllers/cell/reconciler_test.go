@@ -241,7 +241,10 @@ var _ = Describe("a recreated cell", func() {
 		Expect(sa.Labels["compute.ectobase.dev/cell-uid"]).To(Equal(string(cc.UID)))
 
 		// The cell goes without its finalizer's cleanup (an operator forced
-		// it): its objects stay behind.
+		// it): its objects stay behind. Deleted first, then stripped of its
+		// finalizer: a live cell without it gets it back from the
+		// reconciler, and its deletion would wait for retirement.
+		Expect(central.Delete(ctx, cc)).To(Succeed())
 		Eventually(func() error {
 			if err := central.Get(ctx, client.ObjectKeyFromObject(cc), cc); err != nil {
 				return err
@@ -249,7 +252,6 @@ var _ = Describe("a recreated cell", func() {
 			cc.Finalizers = nil
 			return central.Update(ctx, cc)
 		}).Should(Succeed())
-		Expect(central.Delete(ctx, cc)).To(Succeed())
 		Eventually(func() bool { return apierrors.IsNotFound(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)) }).Should(BeTrue())
 		Expect(central.Get(ctx, key, sa)).To(Succeed())
 		Expect(sa.UID).To(Equal(oldUID), "the earlier principal survived")
