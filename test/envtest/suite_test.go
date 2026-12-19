@@ -140,6 +140,10 @@ var (
 	// stopGoldenBroker stops the golden pool's broker; startGoldenBroker
 	// runs a new one.
 	stopGoldenBroker func()
+	// goldenScheduler and goldenControllerManager are the golden cell's
+	// other two processes; startGoldenScheduler and
+	// startGoldenControllerManager run new ones.
+	goldenScheduler, goldenControllerManager *testenv.Process
 )
 
 func TestGoldenPath(t *testing.T) {
@@ -208,7 +212,12 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	pool, poolCell = testenv.StartPool(scheme, goldenPool)
 	startGoldenBroker()
 	DeferCleanup(func() { stopGoldenBroker() })
-	DeferCleanup(testenv.StartCellControllers(poolCell, scheme))
+	startGoldenScheduler()
+	startGoldenControllerManager()
+	DeferCleanup(func() {
+		goldenScheduler.Stop()
+		goldenControllerManager.Stop()
+	})
 
 	By("starting two computelets on fake hosts of 2 cpu and 2Gi each")
 	for _, name := range []string{"host-1", "host-2"} {
@@ -221,6 +230,17 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 // startGoldenBroker runs a new broker for the golden pool.
 func startGoldenBroker() { stopGoldenBroker = startBroker(poolCell, goldenPool) }
+
+// startGoldenScheduler runs a new cell scheduler in the golden cell.
+func startGoldenScheduler() {
+	goldenScheduler = testenv.RunCellScheduler(poolCell, scheme, testenv.CellProcessOptions{})
+}
+
+// startGoldenControllerManager runs a new cell controller manager in the
+// golden cell.
+func startGoldenControllerManager() {
+	goldenControllerManager = testenv.RunCellControllerManager(poolCell, scheme, testenv.CellProcessOptions{})
+}
 
 // cellOf names the cell whose designated pool is pool.
 func cellOf(pool string) string { return "cell-" + pool }

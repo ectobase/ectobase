@@ -15,6 +15,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -24,6 +25,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
@@ -230,3 +232,121 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 	}).WithTimeout(3 * time.Second).Should(Succeed())
 	GinkgoWriter.Printf("409s on instance a: leader %d, follower %d\n", leaderConflicts.n.Load(), followerConflicts.n.Load())
 }
+
+// cellCondition is the golden cell's condition t.
+func cellCondition(g Gomega, t string) *metav1.Condition {
+	c := meta.FindStatusCondition(goldenCell(g).Status.Conditions, t)
+	g.Expect(c).NotTo(BeNil(), "%s", t)
+	return c
+}
+
+var _ = Describe("the golden cell's processes", Ordered, func() {
+	ctx := context.Background()
+	var ns *corev1.Namespace
+
+	BeforeAll(func() {
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "cellsplit-"}}
+		Expect(central.Create(ctx, ns)).To(Succeed())
+	})
+
+	// guestRunsOn holds that m runs on as it did: Running at epoch 1, its
+	// machine on the host it was placed on.
+	guestRunsOn := func(m *computev1alpha1.Machine) {
+		got := waitRunning(m, 1)
+		h := hostNamed(hosts, got.Status.Host)
+		Expect(h).NotTo(BeNil())
+		Consistently(func(g Gomega) {
+			cur := &computev1alpha1.Machine{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), cur)).To(Succeed())
+			g.Expect(cur.Status.Epoch).To(Equal(int64(1)))
+			g.Expect(cur.Status.Host).To(Equal(got.Status.Host))
+			g.Expect(machineOn(g, h, m)).To(BeTrue(), "the guest runs on its host")
+		}).WithTimeout(5 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
+	}
+	unschedulable := func(name string) {
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(central.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: name + ".e1"}, inst)).To(Succeed())
+			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonUnschedulable))
+			g.Expect(c.Message).To(ContainSubstring("whose cell takes no placement"))
+			g.Expect(inst.Spec.PoolRef).To(BeNil())
+		}).Should(Succeed())
+	}
+	// stopWithin is how soon a stopped process's condition turns False: its
+	// election Lease is handed back at once (or expires within its 15 s),
+	// the broker looks every second and reports within its health interval.
+	const stopWithin = 15*time.Second + healthInterval + 10*time.Second
+	golden := &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenPool}}
+
+	It("turns SchedulingReady False while the cell scheduler is down, and guests run on (§8)", func() {
+		expectPlaceable()
+		m := createMachine(ns.Name, "steady", "small", golden)
+		DeferCleanup(func() { releaseMachine(m, 1, pool, hosts) })
+		waitRunning(m, 1)
+
+		By("stopping the cell scheduler")
+		goldenScheduler.Stop()
+		restarted := false
+		DeferCleanup(func() {
+			if !restarted {
+				startGoldenScheduler()
+			}
+		})
+		Eventually(func(g Gomega) {
+			c := cellCondition(g, computev1alpha1.ConditionSchedulingReady)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonSchedulerUnavailable))
+		}).WithTimeout(stopWithin).Should(Succeed())
+		Expect(meta.IsStatusConditionTrue(goldenCell(Default).Status.Conditions, computev1alpha1.ConditionRecoveryControllerReady)).To(BeTrue(),
+			"the controller manager runs on")
+		guestRunsOn(m)
+
+		By("a new Machine: the cell takes no placement")
+		late := createMachine(ns.Name, "late", "small", golden)
+		DeferCleanup(func() { releaseMachine(late, 1, pool, hosts) })
+		unschedulable("late")
+
+		By("starting the cell scheduler again")
+		startGoldenScheduler()
+		restarted = true
+		expectPlaceable()
+		waitRunning(late, 1)
+		guestRunsOn(m)
+	})
+
+	It("turns RecoveryControllerReady False while the cell controller manager is down, and guests run on (§8)", func() {
+		expectPlaceable()
+		m := createMachine(ns.Name, "watched", "small", golden)
+		DeferCleanup(func() { releaseMachine(m, 1, pool, hosts) })
+		waitRunning(m, 1)
+
+		By("stopping the cell controller manager")
+		goldenControllerManager.Stop()
+		restarted := false
+		DeferCleanup(func() {
+			if !restarted {
+				startGoldenControllerManager()
+			}
+		})
+		Eventually(func(g Gomega) {
+			c := cellCondition(g, computev1alpha1.ConditionRecoveryControllerReady)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonControllerManagerUnavailable))
+		}).WithTimeout(stopWithin).Should(Succeed())
+		Expect(meta.IsStatusConditionTrue(goldenCell(Default).Status.Conditions, computev1alpha1.ConditionSchedulingReady)).To(BeTrue(),
+			"the scheduler runs on: the cell still takes placement")
+		guestRunsOn(m)
+
+		By("starting the cell controller manager again")
+		startGoldenControllerManager()
+		restarted = true
+		Eventually(func(g Gomega) {
+			c := cellCondition(g, computev1alpha1.ConditionRecoveryControllerReady)
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonReady))
+		}).WithTimeout(stopWithin).Should(Succeed())
+		guestRunsOn(m)
+	})
+})
