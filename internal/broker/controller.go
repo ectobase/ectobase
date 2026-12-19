@@ -72,6 +72,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	r.Refusals.Reconciled(req.NamespacedName)
 	return ctrl.Result{RequeueAfter: wait}, r.releaseCentralGrants(ctx, req.Namespace, req.Name)
 }
 
@@ -87,6 +88,12 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Durati
 	replica, err := getOrNil(ctx, r.Pool, req.NamespacedName, &runtimev1alpha1.MachineInstance{})
 	if err != nil {
 		return 0, fmt.Errorf("reading pool copy: %w", err)
+	}
+	if central == nil && replica == nil {
+		// Nothing is left to deliver: a refusal of it is over (B7.4b
+		// review, minor 6).
+		r.Refusals.Delivered(req.NamespacedName)
+		return 0, nil
 	}
 
 	var grants Grants

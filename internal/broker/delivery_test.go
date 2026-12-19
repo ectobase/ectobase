@@ -4,6 +4,7 @@
 package broker
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,11 +13,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
 // frozen is the cell's 422 for a delivery that changes the frozen fields
@@ -118,5 +123,58 @@ func TestHealthReportCarriesDelivery(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("conditions %v", rep.conditions())
+	}
+}
+
+// TestDeliveryRefusalsRecomputed (B7.4b review, minor 6): a broker that
+// starts leading knows no refusal of its predecessor's. With Recompute it
+// reports DeliveryHealthy Unknown until it has reconciled every copy that
+// existed when it started (Await), the ones it reconciled before it knew
+// them included; a refusal found meanwhile is reported at once.
+func TestDeliveryRefusalsRecomputed(t *testing.T) {
+	a, b := types.NamespacedName{Namespace: "t", Name: "a.e1"}, types.NamespacedName{Namespace: "t", Name: "b.e1"}
+	d := &DeliveryRefusals{Recompute: true}
+	if c := d.Condition(); c.Status != metav1.ConditionUnknown || c.Reason != computev1alpha1.ReasonRecomputing {
+		t.Fatalf("before the copies are known: %+v", c)
+	}
+	d.Reconciled(a)
+	d.Await([]types.NamespacedName{a, b})
+	if c := d.Condition(); c.Status != metav1.ConditionUnknown || !strings.Contains(c.Message, "1 of 2") {
+		t.Fatalf("b not reconciled yet: %+v", c)
+	}
+	d.Refused(b, 2, []string{"spec.epoch"})
+	if c := d.Condition(); c.Status != metav1.ConditionFalse {
+		t.Fatalf("a refusal while recomputing: %+v", c)
+	}
+	d.Reconciled(b)
+	d.Delivered(b)
+	if c := d.Condition(); c.Status != metav1.ConditionTrue {
+		t.Fatalf("every copy reconciled: %+v", c)
+	}
+	// Without Recompute nothing is awaited.
+	if c := (&DeliveryRefusals{}).Condition(); c.Status != metav1.ConditionTrue {
+		t.Fatalf("no recompute: %+v", c)
+	}
+}
+
+// TestRefusalForgottenOnceBothGone (B7.4b review, minor 6): a copy whose
+// delivery was refused is forgotten once its central original and the copy
+// are both gone, so DeliveryHealthy does not stay False for nothing.
+func TestRefusalForgottenOnceBothGone(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	central := fake.NewClientBuilder().WithScheme(scheme).Build()
+	pool := fake.NewClientBuilder().WithScheme(scheme).Build()
+	d := &DeliveryRefusals{}
+	key := types.NamespacedName{Namespace: "t", Name: "web.e1"}
+	d.Refused(key, 2, []string{"spec.epoch"})
+	r := &Reconciler{Central: central, CentralReader: central, Pool: pool, PoolReader: pool, PoolName: "pool-a", Refusals: d}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if c := d.Condition(); c.Status != metav1.ConditionTrue {
+		t.Errorf("both gone: %+v", c)
 	}
 }

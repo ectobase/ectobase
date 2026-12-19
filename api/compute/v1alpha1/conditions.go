@@ -122,6 +122,10 @@ const (
 	ReasonFrozenFieldChange = "FrozenFieldChange"
 	// ReasonDelivering (DeliveryHealthy True): no refused delivery remains.
 	ReasonDelivering = "Delivering"
+	// ReasonRecomputing (DeliveryHealthy Unknown): a broker that started
+	// leading has not reconciled every copy yet, so it does not know which
+	// deliveries the cell refuses.
+	ReasonRecomputing = "Recomputing"
 
 	// ConditionCredentialRenewal is the broker's report of its central
 	// credential (spec §12): informational, not a placement input. Once

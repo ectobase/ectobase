@@ -574,6 +574,19 @@ apiserver replica lagging. If it lasts longer, the broker turns
 Unregistered and reports the error. A denial that comes with another
 principal UID is a conflict at once.
 
+**Refused deliveries.** The cell refuses a delivery that changes a bound
+copy's allocation fields (its class resources, epoch, Machine, an existing
+interface's grant, its binding). The broker backs that copy off, keeps
+reflecting its status and deleting it with its original, counts the
+refusal in `ectobase_broker_delivery_refused_total`, and reports
+`DeliveryHealthy=False/FrozenFieldChange` on the `CellIdentity` and to
+central, naming up to 10 copies. A refusal is forgotten once the copy is
+delivered, or its original and the copy are both gone. A broker that
+starts leading reports `DeliveryHealthy=Unknown/Recomputing` until it has
+looked at every copy, since it does not inherit its predecessor's
+refusals. **Upgrade central before its cells**: a cell that already
+freezes these fields refuses what an older central still changes.
+
 **Credentials.** The broker's central token is short-lived. Its credential
 agent, a sidecar in the broker's pod (`ectobase-credential-agent`),
 requests it from central's TokenRequest API at start, and again after half

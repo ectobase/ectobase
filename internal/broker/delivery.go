@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
@@ -55,9 +56,21 @@ func init() { metrics.Registry.MustRegister(deliveryRefused) }
 type DeliveryRefusals struct {
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
+	// Recompute: the tracker belongs to a broker that started leading and
+	// knows no refusal of its predecessor's (B7.4b review, minor 6).
+	// DeliveryHealthy is Unknown until every copy named by Await has been
+	// reconciled (Reconciled), unless a refusal is known already.
+	Recompute bool
 
 	mu      sync.Mutex
 	refused map[types.NamespacedName]*refusal
+	// awaited: Await was called; pending are the copies it named not
+	// reconciled yet, awaitedN how many it named; seen are the copies
+	// reconciled before it.
+	awaited  bool
+	pending  map[types.NamespacedName]bool
+	awaitedN int
+	seen     map[types.NamespacedName]bool
 }
 
 type refusal struct {
@@ -146,7 +159,9 @@ func (d *DeliveryRefusals) Delivered(key types.NamespacedName) {
 }
 
 // Condition is DeliveryHealthy: False/FrozenFieldChange naming up to
-// deliveryNamed refused copies and their fields while any is outstanding,
+// deliveryNamed refused copies and their fields while any is outstanding;
+// Unknown/Recomputing while a broker that started leading has not looked
+// at every copy (Recompute);
 // True/Delivering otherwise.
 func (d *DeliveryRefusals) Condition() metav1.Condition {
 	ok := metav1.Condition{Type: computev1alpha1.ConditionDeliveryHealthy, Status: metav1.ConditionTrue,
@@ -156,6 +171,14 @@ func (d *DeliveryRefusals) Condition() metav1.Condition {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if len(d.refused) == 0 && d.Recompute && (!d.awaited || len(d.pending) > 0) {
+		msg := "the broker started leading and has not looked at the cell's copies yet"
+		if d.awaited {
+			msg = fmt.Sprintf("the broker started leading and has reconciled %d of %d copies", d.awaitedN-len(d.pending), d.awaitedN)
+		}
+		return metav1.Condition{Type: computev1alpha1.ConditionDeliveryHealthy, Status: metav1.ConditionUnknown,
+			Reason: computev1alpha1.ReasonRecomputing, Message: msg}
+	}
 	if len(d.refused) == 0 {
 		return ok
 	}
@@ -240,5 +263,81 @@ func (w *DeliveryConditionWriter) write(ctx context.Context) error {
 		return err
 	}
 	w.last = &c
+	return nil
+}
+
+// Reconciled records that key's copy was reconciled: its delivery went
+// through, was refused, or has nothing to deliver. While recomputing, a
+// copy that existed at the start (Await) is then known.
+func (d *DeliveryRefusals) Reconciled(key types.NamespacedName) {
+	if d == nil || !d.Recompute {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch {
+	case d.awaited && d.pending != nil:
+		delete(d.pending, key)
+	case !d.awaited:
+		if d.seen == nil {
+			d.seen = map[types.NamespacedName]bool{}
+		}
+		d.seen[key] = true
+	}
+}
+
+// Await names the copies that existed when the broker started leading
+// (central originals and pool copies alike): DeliveryHealthy is Unknown
+// until each has been reconciled, before or after this call. Only the
+// first call counts.
+func (d *DeliveryRefusals) Await(keys []types.NamespacedName) {
+	if d == nil || !d.Recompute {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.awaited {
+		return
+	}
+	all := map[types.NamespacedName]bool{}
+	d.pending = map[types.NamespacedName]bool{}
+	for _, k := range keys {
+		all[k] = true
+		if !d.seen[k] {
+			d.pending[k] = true
+		}
+	}
+	d.awaited, d.awaitedN = true, len(all)
+	d.seen = nil
+}
+
+// RefusalRecompute names to Refusals, once the caches of central and of the
+// cell have synced, every instance copy there is: central originals and
+// pool copies (Await). It runs once, only while the broker leads.
+type RefusalRecompute struct {
+	Refusals *DeliveryRefusals
+	// Central and Pool are the two clusters' caches.
+	Central, Pool cache.Cache
+}
+
+// NeedLeaderElection is true: the refusals are the leading broker's.
+func (r *RefusalRecompute) NeedLeaderElection() bool { return true }
+
+// Start lists the copies and awaits them.
+func (r *RefusalRecompute) Start(ctx context.Context) error {
+	var keys []types.NamespacedName
+	for _, c := range []cache.Cache{r.Central, r.Pool} {
+		if !c.WaitForCacheSync(ctx) {
+			return nil // stopped
+		}
+		list := &runtimev1alpha1.MachineInstanceList{}
+		if err := c.List(ctx, list); err != nil {
+			return fmt.Errorf("listing the instances to recompute the refused deliveries: %w", err)
+		}
+		for i := range list.Items {
+			keys = append(keys, client.ObjectKeyFromObject(&list.Items[i]))
+		}
+	}
+	r.Refusals.Await(keys)
 	return nil
 }
