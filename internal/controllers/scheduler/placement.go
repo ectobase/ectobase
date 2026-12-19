@@ -84,15 +84,21 @@ type Candidate struct {
 
 // Rejections counts why pools were not feasible.
 type Rejections struct {
-	Lost, Selector, Topology, Network, Class, Full int
+	Lost, Cell, Selector, Topology, Network, Class, Full int
+	// CellPool is the first pool by name whose cell takes no placement,
+	// and CellReason why (see cell.Placeable).
+	CellPool, CellReason string
 	// NetworkPool is the first pool by name that no network profile fits,
 	// and NetworkReason why (see ProfileMisfit).
 	NetworkPool, NetworkReason string
 }
 
 func (r Rejections) String() string {
-	msg := fmt.Sprintf("no pool fits: %d lost, %d excluded by pool selector, %d outside grant topology, %d without a network profile that realizes every interface, %d do not offer class, %d without capacity",
-		r.Lost, r.Selector, r.Topology, r.Network, r.Class, r.Full)
+	msg := fmt.Sprintf("no pool fits: %d lost, %d whose cell takes no placement, %d excluded by pool selector, %d outside grant topology, %d without a network profile that realizes every interface, %d do not offer class, %d without capacity",
+		r.Lost, r.Cell, r.Selector, r.Topology, r.Network, r.Class, r.Full)
+	if r.CellPool != "" {
+		msg += fmt.Sprintf("; pool %s: %s", r.CellPool, r.CellReason)
+	}
 	if r.NetworkPool != "" {
 		msg += fmt.Sprintf("; pool %s: %s", r.NetworkPool, r.NetworkReason)
 	}
@@ -100,8 +106,9 @@ func (r Rejections) String() string {
 }
 
 // Feasible returns the pools that can take req. placed maps a pool name to
-// the instances of req's class central has placed on it.
-func Feasible(req Request, pools []computev1alpha1.MachinePool, placed map[string]int64) ([]Candidate, Rejections) {
+// the instances of req's class central has placed on it; placeable tells
+// whether a pool's cell takes placement, and why not (cell.Placeable).
+func Feasible(req Request, pools []computev1alpha1.MachinePool, placed map[string]int64, placeable func(*computev1alpha1.MachinePool) (bool, string)) ([]Candidate, Rejections) {
 	var (
 		candidates []Candidate
 		rejections Rejections
@@ -111,6 +118,15 @@ func Feasible(req Request, pools []computev1alpha1.MachinePool, placed map[strin
 		if PoolLost(pool) {
 			// A Lost pool takes nothing, whatever capacity it last reported.
 			rejections.Lost++
+			continue
+		}
+		if ok, why := placeable(pool); !ok {
+			// A cell that is not placeable (unregistered, disconnected,
+			// cordoned, ...) takes nothing new.
+			rejections.Cell++
+			if rejections.CellPool == "" || pool.Name < rejections.CellPool {
+				rejections.CellPool, rejections.CellReason = pool.Name, why
+			}
 			continue
 		}
 		set := labels.Set(pool.Labels)

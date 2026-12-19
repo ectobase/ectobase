@@ -16,7 +16,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
@@ -42,11 +41,7 @@ var _ = Describe("scheduler under a stale cache", func() {
 
 	// newPool creates a pool labeled for this spec and reports its capacity for class "small".
 	newPool := func(name string, allocatable int64) {
-		p := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{
-			Name: poolName(name), Labels: map[string]string{"test": ns.Name},
-		}}
-		Expect(k8sClient.Create(ctx, p)).To(Succeed())
-		DeferCleanup(testenv.DeletePool, ctx, k8sClient, p)
+		p := testenv.CreatePlaceablePool(ctx, k8sClient, poolName(name), map[string]string{"test": ns.Name})
 		status := computeac.MachinePool(p.Name).WithStatus(computeac.MachinePoolStatus().WithClasses(
 			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile()))
 		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())

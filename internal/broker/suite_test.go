@@ -76,8 +76,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	}
 	Expect(central.Create(ctx, class)).To(Succeed())
 	for _, name := range []string{servedPool, otherPool} {
-		p := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"broker-test": name}}}
-		Expect(central.Create(ctx, p)).To(Succeed())
+		testenv.CreatePlaceablePool(ctx, central, name, map[string]string{"broker-test": name})
 		status := computeac.MachinePool(name).WithStatus(computeac.MachinePoolStatus().WithClasses(
 			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(1000).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile()))
 		Expect(central.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())

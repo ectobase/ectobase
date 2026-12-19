@@ -73,9 +73,7 @@ var _ = Describe("a broker attaching central after its manager started", func() 
 
 	It("delivers an instance placed on its pool", func(ctx SpecContext) {
 		By("creating the pool in central")
-		p := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: attachedPool, Labels: map[string]string{"broker-test": attachedPool}}}
-		Expect(central.Create(ctx, p)).To(Succeed())
-		DeferCleanup(testenv.DeletePool, context.Background(), central, p)
+		testenv.CreatePlaceablePool(ctx, central, attachedPool, map[string]string{"broker-test": attachedPool})
 		status := computeac.MachinePool(attachedPool).WithStatus(computeac.MachinePoolStatus().WithClasses(
 			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(1000).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile()))
 		Expect(central.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())

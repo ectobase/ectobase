@@ -106,7 +106,7 @@ func TestFeasible(t *testing.T) {
 			{},                     // any pool
 		},
 	}
-	candidates, rejections := Feasible(req, pools, map[string]int64{"eu-full": 1})
+	candidates, rejections := Feasible(req, pools, map[string]int64{"eu-full": 1}, everyPool)
 
 	if len(candidates) != 1 || candidates[0] != (Candidate{Pool: "eu-2", Available: 5}) {
 		t.Fatalf("candidates = %+v, want only eu-2 with 5 available", candidates)
@@ -125,7 +125,7 @@ func TestFeasible(t *testing.T) {
 
 func TestFeasibleZeroAllocatable(t *testing.T) {
 	req := Request{Class: "small", PoolSelector: labels.Everything()}
-	candidates, rejections := Feasible(req, []computev1alpha1.MachinePool{pool("empty", nil, small(0, 0))}, nil)
+	candidates, rejections := Feasible(req, []computev1alpha1.MachinePool{pool("empty", nil, small(0, 0))}, nil, everyPool)
 	if len(candidates) != 0 {
 		t.Fatalf("candidates = %+v, want none", candidates)
 	}
@@ -155,7 +155,7 @@ func TestFeasibleLeavesLostPoolsOut(t *testing.T) {
 	cleared.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionFalse, Reason: "Returned"}}
 	pools := []computev1alpha1.MachinePool{lostPool("lost", nil, small(9, 0)), cleared}
 
-	candidates, rejections := Feasible(Request{Class: "small", PoolSelector: labels.Everything()}, pools, nil)
+	candidates, rejections := Feasible(Request{Class: "small", PoolSelector: labels.Everything()}, pools, nil, everyPool)
 	if len(candidates) != 1 || candidates[0].Pool != "cleared" {
 		t.Fatalf("candidates = %+v, want only the pool whose Lost was cleared", candidates)
 	}
@@ -211,7 +211,7 @@ func TestFeasibleNeedsANetworkProfile(t *testing.T) {
 	}
 	req := Request{Class: "small", PoolSelector: labels.Everything(),
 		NICs: []netclass.NIC{{Interface: "eth0", Plugin: "evpn.test"}, {Interface: "eth1", Plugin: "routed.test"}}}
-	candidates, rejections := Feasible(req, pools, nil)
+	candidates, rejections := Feasible(req, pools, nil, everyPool)
 	if len(candidates) != 1 || candidates[0].Pool != "dual" {
 		t.Fatalf("candidates %+v: only a pool one of whose profiles has both plugins", candidates)
 	}
@@ -221,11 +221,11 @@ func TestFeasibleNeedsANetworkProfile(t *testing.T) {
 		t.Fatalf("rejections %+v: %s", rejections, rejections)
 	}
 	// Without "none", split is the first pool rejected, by name.
-	if _, rejections := Feasible(req, pools[:2], nil); !strings.HasSuffix(rejections.String(), "; pool split: interface eth1: plugin routed.test is not offered (first of 2 profiles)") {
+	if _, rejections := Feasible(req, pools[:2], nil, everyPool); !strings.HasSuffix(rejections.String(), "; pool split: interface eth1: plugin routed.test is not offered (first of 2 profiles)") {
 		t.Fatalf("the first rejected pool's first profile names its misfit: %s", rejections)
 	}
 	req.NICs = nil
-	if candidates, _ := Feasible(req, pools, nil); len(candidates) != 3 {
+	if candidates, _ := Feasible(req, pools, nil, everyPool); len(candidates) != 3 {
 		t.Fatalf("an instance without NICs needs no profile: %+v", candidates)
 	}
 }
@@ -273,5 +273,35 @@ func TestProfileFits(t *testing.T) {
 	one.Status.NetworkProfiles = p.Status.NetworkProfiles[:1]
 	if err := ProfileMisfit(&one, red); err == nil || strings.Contains(err.Error(), "first of") {
 		t.Errorf("a single profile failing: %v", err)
+	}
+}
+
+// everyPool takes placement on every pool.
+func everyPool(*computev1alpha1.MachinePool) (bool, string) { return true, "" }
+
+func TestFeasibleOnlyOnPlaceableCells(t *testing.T) {
+	pools := []computev1alpha1.MachinePool{
+		pool("b-cordoned", nil, small(5, 0)),
+		pool("a-unregistered", nil, small(5, 0)),
+		pool("c-good", nil, small(5, 0)),
+	}
+	placeable := func(p *computev1alpha1.MachinePool) (bool, string) {
+		switch p.Name {
+		case "a-unregistered":
+			return false, "cell cell-a is not Registered"
+		case "b-cordoned":
+			return false, "cell cell-b is Cordoned"
+		}
+		return true, ""
+	}
+	candidates, rejections := Feasible(Request{Class: "small", PoolSelector: labels.Everything()}, pools, nil, placeable)
+	if len(candidates) != 1 || candidates[0].Pool != "c-good" {
+		t.Fatalf("candidates = %+v, want c-good", candidates)
+	}
+	if rejections.Cell != 2 || rejections.CellPool != "a-unregistered" || rejections.CellReason != "cell cell-a is not Registered" {
+		t.Fatalf("rejections = %+v", rejections)
+	}
+	if msg := rejections.String(); !strings.Contains(msg, "2 whose cell takes no placement") || !strings.Contains(msg, "pool a-unregistered: cell cell-a is not Registered") {
+		t.Fatalf("message %q", msg)
 	}
 }

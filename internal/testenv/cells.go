@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/cell"
 )
 
 // CreatePlaceablePool creates the MachinePool name with labels, a
@@ -47,12 +48,9 @@ func CreatePlaceablePool(ctx context.Context, c client.Client, name string, labe
 	return pool
 }
 
-// PlaceableConditions are the cell conditions placement requires (plan A
-// D-A14; plan C adds Authorized).
-var PlaceableConditions = []string{
-	computev1alpha1.ConditionRegistered, computev1alpha1.ConditionConnected,
-	computev1alpha1.ConditionHealthReported, computev1alpha1.ConditionSchedulingReady,
-}
+// PlaceableConditions are the cell conditions placement requires
+// (cell.PlaceableConditions).
+var PlaceableConditions = cell.PlaceableConditions
 
 // DeletePool deletes pool as a spec's cleanup: central refuses the deletion
 // of a pool an instance or grant is still assigned to (PoolReferences), and

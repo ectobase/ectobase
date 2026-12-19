@@ -28,6 +28,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/pkg/netclass"
 )
 
@@ -159,7 +160,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 
-	candidates, rejections := Feasible(request, pools.Items, placed)
+	cells := &computev1alpha1.ComputeCellList{}
+	if err := r.List(ctx, cells); err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing cells: %w", err)
+	}
+	byName := make(map[string]*computev1alpha1.ComputeCell, len(cells.Items))
+	for i := range cells.Items {
+		byName[cells.Items[i].Name] = &cells.Items[i]
+	}
+	// A pool takes new instances only while its cell does (plan A D-A14).
+	placeable := func(p *computev1alpha1.MachinePool) (bool, string) {
+		if p.Spec.CellRef == nil {
+			return cell.Placeable(nil, p)
+		}
+		return cell.Placeable(byName[p.Spec.CellRef.Name], p)
+	}
+	candidates, rejections := Feasible(request, pools.Items, placed, placeable)
 	choice, ok := Prefer(candidates, request.PreviousPool)
 	if !ok {
 		choice, ok = Choose(candidates)
@@ -459,6 +475,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&runtimev1alpha1.NetworkAttachment{}, grantToInstance).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, grantToInstance).
 		Watches(&computev1alpha1.MachinePool{}, poolToUnplaced).
+		// A cell turning placeable (registered, connected, reporting, ...)
+		// may make unplaced instances schedulable.
+		Watches(&computev1alpha1.ComputeCell{}, poolToUnplaced).
 		// A deleted instance, or one that starts terminating, frees its slot
 		// even if its pool never accounted for it, in which case no pool
 		// status change would follow.
