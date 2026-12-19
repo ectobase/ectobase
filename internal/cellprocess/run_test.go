@@ -206,3 +206,22 @@ func TestTenureEndStopsAtOnce(t *testing.T) {
 		t.Errorf("the manager's own error: %v, want the tenure's", err)
 	}
 }
+
+// TestOwnReleaseIsNoTenureChange: a process stopped by a signal releases
+// its Lease as it stops (LeaderElectionReleaseOnCancel); the release's
+// answer ends the tenure, but the process stops as it was asked to, with
+// the manager's answer, not as on a tenure change.
+func TestOwnReleaseIsNoTenureChange(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	releasing := runnable(func(ctx context.Context) error {
+		<-ctx.Done()
+		close(ended) // the release's answer ends the tenure
+		time.Sleep(50 * time.Millisecond)
+		return nil
+	})
+	go stop()
+	if err := startUntil(ctx, releasing, ended, func() error { return errors.New("the tenure changed") }); err != nil {
+		t.Errorf("a stop by signal: %v", err)
+	}
+}
