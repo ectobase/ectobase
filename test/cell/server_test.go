@@ -82,7 +82,7 @@ var _ = Describe("a cell-apiserver", func() {
 	})
 
 	It("lets cell controllers at runtime objects and Leases, and nobody else", func(ctx SpecContext) {
-		broker, err := client.New(cell.Config("ectobase:broker", "ectobase:cell-controllers"), client.Options{Scheme: testenv.CellScheme()})
+		broker, err := client.New(cell.BrokerConfig(), client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(broker.List(ctx, &runtimev1alpha1.MachineInstanceList{})).To(Succeed())
 		Expect(broker.List(ctx, &coordinationv1.LeaseList{}, client.InNamespace("ectobase-election"))).To(Succeed())
@@ -127,7 +127,7 @@ var _ = Describe("a cell-apiserver's identities", func() {
 		for _, imp := range []rest.ImpersonationConfig{
 			{UserName: "op", Groups: []string{"system:masters"}},
 			{UserName: "system:apiserver"},
-			{UserName: "ectobase:broker", Groups: []string{"ectobase:cell-controllers"}},
+			{UserName: "ectobase:cell-broker", Groups: []string{"ectobase:cell-broker"}},
 		} {
 			cfg := cell.AdminConfig()
 			cfg.Impersonate = imp

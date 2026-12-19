@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
 // Cell is ectobase-apiserver --mode=cell on an etcd of its own: no
@@ -344,9 +345,21 @@ func CellScheme() *runtime.Scheme {
 	return s
 }
 
-// BrokerConfig is the broker's identity: ectobase:broker in ectobase:cell-controllers.
+// BrokerConfig is the broker's identity: ectobase:cell-broker, CN = O
+// (cell-controllers spec §5.2).
 func (c *Cell) BrokerConfig() *rest.Config {
-	return c.Config("ectobase:broker", "ectobase:cell-controllers")
+	return c.Config(policy.GroupCellBroker, policy.GroupCellBroker)
+}
+
+// SchedulerConfig is the cell scheduler's identity: ectobase:cell-scheduler.
+func (c *Cell) SchedulerConfig() *rest.Config {
+	return c.Config(policy.GroupCellScheduler, policy.GroupCellScheduler)
+}
+
+// ControllerManagerConfig is the cell controller manager's identity:
+// ectobase:cell-controller-manager.
+func (c *Cell) ControllerManagerConfig() *rest.Config {
+	return c.Config(policy.GroupCellControllerManager, policy.GroupCellControllerManager)
 }
 
 // HostConfig is host's computelet identity: system:hypervisor:<host> in

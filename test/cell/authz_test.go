@@ -30,7 +30,7 @@ var _ = Describe("the Host authorizer on a cell", func() {
 	})
 
 	It("rejects a certificate with the hypervisor and the controller groups (§8.2)", func() {
-		code, err := testenv.HTTPStatus(cell.Config("system:hypervisor:a", "ectobase:hypervisors", "ectobase:cell-controllers"), http.MethodGet, "/apis")
+		code, err := testenv.HTTPStatus(cell.Config("system:hypervisor:a", "ectobase:hypervisors", "ectobase:cell-broker"), http.MethodGet, "/apis")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(code).To(Equal(http.StatusUnauthorized))
 	})

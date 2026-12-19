@@ -24,7 +24,7 @@ func hypervisor(host string) user.Info {
 		Extra: map[string][]string{policy.ExtraIPSANs: {"2001:db8::1", "2001:db8::2"}}}
 }
 
-var broker = &user.DefaultInfo{Name: "ectobase:broker", Groups: []string{policy.GroupCellControllers, user.AllAuthenticated}}
+var broker = &user.DefaultInfo{Name: policy.GroupCellBroker, Groups: []string{policy.GroupCellBroker, user.AllAuthenticated}}
 
 // attrs is a request of u: op on cur (old the stored object, nil for a
 // create), on subresource sub.

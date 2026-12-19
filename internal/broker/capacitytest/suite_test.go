@@ -67,7 +67,8 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	p, cell := testenv.StartPool(scheme, reportedPool)
 	pool = p
 
-	mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
+	mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
+		Cache: testenv.LeaseCache(runtimev1alpha1.DefaultHostLeaseNamespace)})
 	Expect(err).NotTo(HaveOccurred())
 	centralCluster, err := broker.NewCentralCluster(principal, scheme, cc.Name, reportedPool)
 	Expect(err).NotTo(HaveOccurred())

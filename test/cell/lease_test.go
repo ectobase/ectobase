@@ -79,7 +79,7 @@ var _ = Describe("Leases", func() {
 	})
 
 	It("carry a real leader election in ectobase-election, without Events and without a Namespace", func(ctx SpecContext) {
-		cs := coordinationv1client.NewForConfigOrDie(cell.Config("ectobase:broker", "ectobase:cell-controllers"))
+		cs := coordinationv1client.NewForConfigOrDie(cell.AdminConfig())
 		var mu sync.Mutex
 		leaders := map[string]bool{}
 		run := func(ctx context.Context, id string) {

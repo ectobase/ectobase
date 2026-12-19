@@ -13,7 +13,8 @@ import (
 
 func TestAuthorize(t *testing.T) {
 	admin := &user.DefaultInfo{Name: "op", Groups: []string{GroupCellAdmins, user.AllAuthenticated}}
-	broker := &user.DefaultInfo{Name: "ectobase:broker", Groups: []string{GroupCellControllers, user.AllAuthenticated}}
+	broker := &user.DefaultInfo{Name: GroupCellBroker, Groups: []string{GroupCellBroker, user.AllAuthenticated}}
+	retired := &user.DefaultInfo{Name: "ectobase:broker", Groups: []string{GroupRetiredCellControllers, user.AllAuthenticated}}
 	host := &user.DefaultInfo{Name: "system:hypervisor:a", Groups: []string{GroupHypervisors, user.AllAuthenticated}}
 	mixed := &user.DefaultInfo{Name: "system:hypervisor:a", Groups: []string{GroupHypervisors, GroupCellAdmins, user.AllAuthenticated}}
 	nobody := &user.DefaultInfo{Name: "nobody", Groups: []string{user.AllAuthenticated}}
@@ -36,15 +37,17 @@ func TestAuthorize(t *testing.T) {
 	}{
 		"admin anything":                    {res(admin, "delete", "coordination.k8s.io", "leases"), authorizer.DecisionAllow},
 		"broker runtime":                    {res(broker, "patch", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionAllow},
-		"broker leases":                     {res(broker, "update", "coordination.k8s.io", "leases"), authorizer.DecisionAllow},
+		"broker leases, unnamed":            {res(broker, "update", "coordination.k8s.io", "leases"), authorizer.DecisionDeny},
+		"retired controllers":               {res(retired, "get", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionNoOpinion},
+		"retired controllers configuration": {res(retired, "get", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionNoOpinion},
 		"broker reads the configuration":    {res(broker, "get", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionAllow},
 		"broker watches the configuration":  {res(broker, "watch", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionAllow},
-		"broker writes no configuration":    {res(broker, "update", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionNoOpinion},
-		"broker creates no configuration":   {res(broker, "create", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionNoOpinion},
-		"broker deletes no configuration":   {res(broker, "delete", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionNoOpinion},
+		"broker writes no configuration":    {res(broker, "update", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionDeny},
+		"broker creates no configuration":   {res(broker, "create", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionDeny},
+		"broker deletes no configuration":   {res(broker, "delete", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionDeny},
 		"admin writes the configuration":    {res(admin, "update", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionAllow},
 		"hypervisor reads no configuration": {res(host, "get", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionDeny},
-		"broker other group":                {res(broker, "get", "", "secrets"), authorizer.DecisionNoOpinion},
+		"broker other group":                {res(broker, "get", "", "secrets"), authorizer.DecisionDeny},
 		"hypervisor runtime get":            {res(host, "get", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionAllow},
 		"hypervisor+admin is no admin":      {res(mixed, "get", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionDeny},
 		"authenticated discovery":           {path(nobody, "get", "/apis"), authorizer.DecisionAllow},

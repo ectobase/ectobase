@@ -3,7 +3,8 @@
 
 // Package cellpki issues a cell's certificates (cell-apiserver spec §5): its
 // CA, the cell-apiserver's serving certificate, and the client certificates
-// of its broker, its admins and each of its hosts.
+// of its controllers (broker, cell scheduler, cell controller manager), its
+// admins and each of its hosts.
 package cellpki
 
 import (
@@ -62,8 +63,8 @@ func NewCA(name string, lifetime time.Duration) (*CA, error) {
 }
 
 // Client issues a client certificate for user cn in groups orgs. It checks
-// nothing of the identity: Hypervisor, Broker and Admin issue the cell's
-// identities.
+// nothing of the identity: Hypervisor, Broker, Scheduler, ControllerManager
+// and Admin issue the cell's identities.
 func (ca *CA) Client(cn string, orgs ...string) (certPEM, keyPEM []byte, err error) {
 	return ca.issue(pkix.Name{CommonName: cn, Organization: orgs}, x509.ExtKeyUsageClientAuth, nil, nil)
 }
@@ -85,9 +86,22 @@ func (ca *CA) Hypervisor(host string, storage ...net.IP) (certPEM, keyPEM []byte
 	return ca.issue(pkix.Name{CommonName: policy.HypervisorPrefix + host, Organization: []string{policy.GroupHypervisors}}, x509.ExtKeyUsageClientAuth, nil, storage)
 }
 
-// Broker issues the broker's certificate: ectobase:broker in ectobase:cell-controllers.
+// Broker issues the broker's certificate: ectobase:cell-broker, CN = O
+// (cell-controllers spec §5.2).
 func (ca *CA) Broker() (certPEM, keyPEM []byte, err error) {
-	return ca.Client("ectobase:broker", policy.GroupCellControllers)
+	return ca.Client(policy.GroupCellBroker, policy.GroupCellBroker)
+}
+
+// Scheduler issues the cell scheduler's certificate: ectobase:cell-scheduler,
+// CN = O.
+func (ca *CA) Scheduler() (certPEM, keyPEM []byte, err error) {
+	return ca.Client(policy.GroupCellScheduler, policy.GroupCellScheduler)
+}
+
+// ControllerManager issues the cell controller manager's certificate:
+// ectobase:cell-controller-manager, CN = O.
+func (ca *CA) ControllerManager() (certPEM, keyPEM []byte, err error) {
+	return ca.Client(policy.GroupCellControllerManager, policy.GroupCellControllerManager)
 }
 
 // Admin issues a cell admin's certificate for cn.
