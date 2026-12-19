@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 
-	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -18,8 +17,6 @@ import (
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -88,9 +85,7 @@ func main() {
 		LeaderElectionNamespace:             c.leaderElectionNamespace,
 		RenewDeadline:                       ptr.To(election.RenewDeadline),
 		LeaderElectionResourceLockInterface: lock, // no Events (cell-apiserver spec §3.4)
-		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{c.leaseNamespace: {}}},
-		}},
+		Cache:                               broker.CellCacheOptions(c.leaseNamespace),
 	})
 	if err != nil {
 		log.Error(err, "creating manager")

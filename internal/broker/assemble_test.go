@@ -7,12 +7,20 @@ import (
 	"reflect"
 	"testing"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/testenv"
 )
 
 // The central cache holds the cell's own objects only, by the selectors
@@ -48,5 +56,74 @@ func TestCentralCacheOptions(t *testing.T) {
 	}
 	if o.DefaultLabelSelector != nil || o.DefaultFieldSelector != nil || len(o.DefaultNamespaces) != 0 {
 		t.Errorf("defaults %+v: only MachineClasses are cached unscoped", o)
+	}
+}
+
+// recorder is a manager that records the runnables added to it.
+type recorder struct {
+	manager.Manager
+	added []manager.Runnable
+}
+
+func (r *recorder) Add(run manager.Runnable) error {
+	r.added = append(r.added, run)
+	return r.Manager.Add(run)
+}
+
+// The host scheduler and the hostwatch run in processes of their own, under
+// identities of their own (cell-controllers spec §5.1): the broker runs no
+// controller of them.
+func TestAssembleRunsNoHostControllers(t *testing.T) {
+	cfg := &rest.Config{Host: "https://127.0.0.1:1"}
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme:  testenv.Scheme(),
+		Metrics: metricsserver.Options{BindAddress: "0"},
+		// Other tests of this process set up controllers of these names.
+		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{Manager: mgr}
+	if _, err := broker.Assemble(rec, broker.Config{Cell: "cell-a", Pool: "pool-a", CentralConfig: cfg, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.added) == 0 {
+		t.Fatal("the broker added nothing")
+	}
+	for _, run := range rec.added {
+		v := reflect.Indirect(reflect.ValueOf(run))
+		if v.Kind() != reflect.Struct {
+			continue
+		}
+		if name := v.FieldByName("Name"); name.IsValid() && name.Kind() == reflect.String {
+			if n := name.String(); n == "host-scheduler" || n == "hostwatch" {
+				t.Errorf("the broker runs the controller %s", n)
+			}
+		}
+	}
+}
+
+// The broker caches the hosts' Leases and the cell processes' election and
+// progress Leases (for SchedulingReady and RecoveryControllerReady), and no
+// other namespace's.
+func TestCellCacheOptions(t *testing.T) {
+	o := broker.CellCacheOptions(runtimev1alpha1.DefaultHostLeaseNamespace)
+	for obj, by := range o.ByObject {
+		if _, ok := obj.(*coordinationv1.Lease); !ok {
+			t.Errorf("%T is cached by %+v", obj, by)
+			continue
+		}
+		if len(by.Namespaces) != 2 {
+			t.Errorf("Leases in %v", by.Namespaces)
+		}
+		for _, ns := range []string{runtimev1alpha1.DefaultHostLeaseNamespace, runtimev1alpha1.DefaultElectionNamespace} {
+			if _, ok := by.Namespaces[ns]; !ok {
+				t.Errorf("Leases in %v, not in %s", by.Namespaces, ns)
+			}
+		}
+	}
+	if len(o.ByObject) != 1 {
+		t.Errorf("%d kinds selected", len(o.ByObject))
 	}
 }

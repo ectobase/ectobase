@@ -19,8 +19,6 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconfig"
-	"github.com/ectobase/ectobase/internal/hostscheduler"
-	"github.com/ectobase/ectobase/internal/hostwatch"
 )
 
 const (
@@ -68,11 +66,13 @@ type Config struct {
 
 // Assemble adds to mgr (the cell's manager) the registration loop, the
 // heartbeat, the health reporter, and — once registration is confirmed —
-// the central attacher with delivery, reflection and capacity; the host
-// scheduler and hostwatch run on the cell until plan B moves them out.
-// The host scheduler, the hostwatch, the capacity and the health reports
-// read the cell's CellConfiguration; while it is missing they do nothing,
-// and the readiness check "cell-configuration" fails.
+// the central attacher with delivery, reflection and capacity. The host
+// scheduler and the hostwatch are processes of their own
+// (cmd/ectobase-cell-scheduler, cmd/ectobase-cell-controller-manager;
+// cell-controllers spec §5.1). The capacity and the health reports read
+// the cell's CellConfiguration; while it is missing they report no room
+// and no schedulable host, and the readiness check "cell-configuration"
+// fails.
 // cmd/ectobase-broker and every suite that runs a broker use it; it
 // returns the registration loop, whose State the suites read.
 func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
@@ -159,20 +159,6 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 		},
 	}); err != nil {
 		return nil, err
-	}
-	if err := (&hostscheduler.Reconciler{
-		Client:         mgr.GetClient(),
-		LeaseNamespace: c.LeaseNamespace,
-		Config:         cellConfig.Get,
-	}).SetupWithManager(mgr); err != nil {
-		return nil, fmt.Errorf("setting up the host scheduler: %w", err)
-	}
-	if err := (&hostwatch.Reconciler{
-		Client:         mgr.GetClient(),
-		LeaseNamespace: c.LeaseNamespace,
-		Config:         cellConfig.Get,
-	}).SetupWithManager(mgr); err != nil {
-		return nil, fmt.Errorf("setting up the hostwatch: %w", err)
 	}
 	return loop, nil
 }
