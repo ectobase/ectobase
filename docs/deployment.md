@@ -311,6 +311,26 @@ the chart sets `--cell-kubeconfig`):
 Neither takes `--pool`: the scheduler binds each instance copy by its own
 `spec.poolRef`.
 
+**Leadership fencing tokens.** When the cell scheduler or the cell
+controller manager wins its election, it records its tenure: the election
+Lease's UID, holder identity (the host name and a UUID, new for each
+process) and `leaseTransitions`. Every write it sends afterwards carries
+that tenure in the `Ectobase-Fencing-Token` header, except writes to its
+Leases. The cell-apiserver reads the role's election Lease from etcd and
+admits the write only if the Lease still records the same UID, holder and
+transitions and has not expired by the cell-apiserver's clock. Otherwise
+it answers 403 with the reason (`missing fencing token`, `malformed
+fencing token`, `stale fencing token: …`). A process sends no such write
+before it leads, and it exits as soon as its election Lease shows another
+tenure (another holder, a re-acquisition, a deleted or recreated Lease).
+The pod then restarts as a standby. The token is checked when a write is
+admitted, not when it commits, and capacity does not depend on it.
+Expiry compares the cell-apiserver's clock with the holder's, so the
+cell's clocks must stay within `maxClockSkew`. A cell admin's writes
+need no token, and the header is ignored on them. Deleting an election
+Lease by hand ends the current tenure: its holder exits and a new
+election follows.
+
 **Progress Leases.** The leading cell scheduler and cell controller
 manager each renew a progress Lease, `ectobase-cell-scheduler-progress`
 and `ectobase-cell-controller-manager-progress`, every 5 s for 20 s, held
