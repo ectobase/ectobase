@@ -7,10 +7,10 @@
 // applied, that the object is the host's; this plugin decides which of its
 // fields the host may change. Every rule is an allowlist: a write is
 // admitted iff the stored object, with the allowed fields taken from the new
-// one, equals the new one (see sameAfter). A field no rule names is
+// one, equals the new one (see fieldallow.SameAfter). A field no rule names is
 // protected, including fields added to the API later. The managed fields
 // follow the same allowlist: a write changes the ownership of no field
-// outside the rule's paths, in any manager's entry (see ownership).
+// outside the rule's paths, in any manager's entry (see fieldallow.Ownership).
 package hvadmission
 
 import (
@@ -20,10 +20,13 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apiserver/pkg/admission"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
 // PluginName is the plugin's name.
@@ -95,6 +98,14 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	}
 	if err != nil {
 		return admission.NewForbidden(a, err)
+	}
+	return nil
+}
+
+// ownership is fieldallow.Ownership for a host's write.
+func ownership(old, cur metav1.Object, allowed []fieldpath.Path) error {
+	if err := fieldallow.Ownership(old, cur, allowed); err != nil {
+		return fmt.Errorf("a host %w", err)
 	}
 	return nil
 }

@@ -19,6 +19,7 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/binding"
+	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
 // hypervisorRecoveryReasons are the RecoveryRequested reasons a computelet
@@ -51,10 +52,10 @@ func (p *Plugin) instance(host string, a admission.Attributes, cur *runtimeapi.M
 // finalizersOnly admits a change of the computelet's finalizer alone: added
 // only while bound (the binding is Bound), dropped in any state.
 func finalizersOnly(old, cur metav1.Object, bound bool, want func() runtime.Object) error {
-	if f, ok := twice(cur.GetFinalizers()); ok {
+	if f, ok := fieldallow.Twice(cur.GetFinalizers()); ok {
 		return fmt.Errorf("finalizer %s given twice", f)
 	}
-	added, ok := computeletFinalizer(old.GetFinalizers(), cur.GetFinalizers())
+	added, ok := fieldallow.OnlyFinalizer(old.GetFinalizers(), cur.GetFinalizers(), runtimev1alpha1.FinalizerComputelet)
 	switch {
 	case !ok:
 		return fmt.Errorf("a host changes only the finalizer %s", runtimev1alpha1.FinalizerComputelet)
@@ -62,14 +63,14 @@ func finalizersOnly(old, cur metav1.Object, bound bool, want func() runtime.Obje
 		return fmt.Errorf("a host acquires %s only while its binding is Bound", runtimev1alpha1.FinalizerComputelet)
 	case added && old.GetDeletionTimestamp() != nil:
 		return errors.New("no finalizer is added to an object being deleted")
-	case !sameAfter(want(), cur.(runtime.Object)):
+	case !fieldallow.SameAfter(want(), cur.(runtime.Object)):
 		return fmt.Errorf("a host changes only the finalizer %s", runtimev1alpha1.FinalizerComputelet)
 	}
-	return ownership(old, cur, []fieldpath.Path{finalizerPath})
+	return ownership(old, cur, []fieldpath.Path{fieldallow.FinalizerPath(runtimev1alpha1.FinalizerComputelet)})
 }
 
 func (p *Plugin) instanceStatus(host string, old, cur *runtimeapi.MachineInstance) error {
-	if err := uniqueConditions(cur.Status.Conditions); err != nil {
+	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
 	}
 	if cur.Status.Host != old.Status.Host && cur.Status.Host != host {
@@ -90,15 +91,15 @@ func (p *Plugin) instanceStatus(host string, old, cur *runtimeapi.MachineInstanc
 	want.Status.Host = cur.Status.Host
 	want.Status.State = cur.Status.State
 	want.Status.Migration = cur.Status.Migration
-	want.Status.Conditions = withConditions(old.Status.Conditions, cur.Status.Conditions,
+	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions,
 		runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady,
 		runtimev1alpha1.ConditionPromoted, runtimev1alpha1.ConditionRecoveryRequested)
-	if !sameAfter(want, cur) {
+	if !fieldallow.SameAfter(want, cur) {
 		return errors.New("a host reports only status.host, state and migration, and the conditions Ready, NetworkPluginsReady, Promoted and its own RecoveryRequested")
 	}
-	return ownership(old, cur, append(conditionPaths(runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady,
+	return ownership(old, cur, append(fieldallow.ConditionPaths(runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady,
 		runtimev1alpha1.ConditionPromoted, runtimev1alpha1.ConditionRecoveryRequested),
-		path("status", "host"), path("status", "state"), path("status", "migration")))
+		fieldallow.Path("status", "host"), fieldallow.Path("status", "state"), fieldallow.Path("status", "migration")))
 }
 
 // recoveryRequest: a host sets RecoveryRequested only with its own reasons,

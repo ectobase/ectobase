@@ -11,6 +11,8 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apiserver/pkg/admission"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
+
+	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
 // lease admits a host's write to its own Lease (spec §4.6): named after it,
@@ -33,16 +35,16 @@ func (p *Plugin) lease(host string, a admission.Attributes, cur *coordinationv1.
 	}
 	old, _ := a.GetOldObject().(*coordinationv1.Lease)
 	if old == nil {
-		old = &coordinationv1.Lease{ObjectMeta: createdMeta(cur)}
+		old = &coordinationv1.Lease{ObjectMeta: fieldallow.CreatedMeta(cur)}
 	}
 	want := old.DeepCopy()
 	want.Spec.HolderIdentity = cur.Spec.HolderIdentity
 	want.Spec.LeaseDurationSeconds = cur.Spec.LeaseDurationSeconds
 	want.Spec.RenewTime = cur.Spec.RenewTime
 	want.Spec.AcquireTime = cur.Spec.AcquireTime
-	if !sameAfter(want, cur) {
+	if !fieldallow.SameAfter(want, cur) {
 		return errors.New("a host changes only its Lease's holder, duration, renew and acquire times")
 	}
-	return ownership(old, cur, []fieldpath.Path{path("spec", "holderIdentity"), path("spec", "leaseDurationSeconds"),
-		path("spec", "renewTime"), path("spec", "acquireTime")})
+	return ownership(old, cur, []fieldpath.Path{fieldallow.Path("spec", "holderIdentity"), fieldallow.Path("spec", "leaseDurationSeconds"),
+		fieldallow.Path("spec", "renewTime"), fieldallow.Path("spec", "acquireTime")})
 }

@@ -18,6 +18,7 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/binding"
+	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
 // grantOwner returns grant's controller instance as stored, read afresh
@@ -75,10 +76,10 @@ func (p *Plugin) networkAttachment(ctx context.Context, host string, a admission
 		}
 		want := old.DeepCopy()
 		want.Status.Binding = cur.Status.Binding
-		if !sameAfter(want, cur) {
+		if !fieldallow.SameAfter(want, cur) {
 			return errors.New("a host writes only status.binding of a network grant")
 		}
-		return ownership(old, cur, []fieldpath.Path{path("status", "binding")})
+		return ownership(old, cur, []fieldpath.Path{fieldallow.Path("status", "binding")})
 	}
 	return fmt.Errorf("hosts write no networkattachments/%s", a.GetSubresource())
 }

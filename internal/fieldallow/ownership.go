@@ -1,7 +1,7 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-package hvadmission
+package fieldallow
 
 import (
 	"bytes"
@@ -11,19 +11,16 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 	"sigs.k8s.io/structured-merge-diff/v6/value"
-
-	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
-// ownership admits a hypervisor write's managed fields (cell-apiserver spec
-// §4.2, field ownership): every field whose ownership the write changes, in
-// any manager's entry (taken, dropped, or moved by a changed API version),
-// must lie on one of the paths the rule lets the host write, or be one of
-// their parents. Ownership of anything else stays as stored: a host can
-// neither co-own a cell-owned field (spec.hostRef, the host label), whose
-// owner would then remove it by apply omission in vain, nor drop another
-// manager's ownership. old is nil for a create.
-func ownership(old, cur metav1.Object, allowed []fieldpath.Path) error {
+// Ownership admits a write's managed fields (cell-apiserver spec §4.2,
+// field ownership): every field whose ownership the write changes, in any
+// manager's entry (taken, dropped, or moved by a changed API version), must
+// lie on one of the allowed paths, or be one of their parents. Ownership of
+// anything else stays as stored: a writer can neither co-own a field another
+// party owns, whose owner would then remove it by apply omission in vain,
+// nor drop another manager's ownership. old is nil for a create.
+func Ownership(old, cur metav1.Object, allowed []fieldpath.Path) error {
 	var was []metav1.ManagedFieldsEntry
 	if old != nil {
 		was = old.GetManagedFields()
@@ -61,7 +58,7 @@ func ownership(old, cur metav1.Object, allowed []fieldpath.Path) error {
 		}
 	})
 	if outside != nil {
-		return fmt.Errorf("a host changes the ownership of %s", outside)
+		return fmt.Errorf("changes the ownership of %s", outside)
 	}
 	return nil
 }
@@ -99,8 +96,8 @@ func prefix(p, q fieldpath.Path) bool {
 	return len(q) <= len(p) && q.Equals(p[:len(q)])
 }
 
-// path is a field path of field names.
-func path(fields ...string) fieldpath.Path {
+// Path is a field path of field names.
+func Path(fields ...string) fieldpath.Path {
 	p := make(fieldpath.Path, 0, len(fields))
 	for _, f := range fields {
 		p = append(p, fieldpath.FieldNameElement(f))
@@ -108,15 +105,17 @@ func path(fields ...string) fieldpath.Path {
 	return p
 }
 
-// conditionPaths are the paths of the conditions of types.
-func conditionPaths(types ...string) []fieldpath.Path {
+// ConditionPaths are the paths of the conditions of types.
+func ConditionPaths(types ...string) []fieldpath.Path {
 	out := make([]fieldpath.Path, 0, len(types))
 	for _, t := range types {
-		out = append(out, append(path("status", "conditions"), fieldpath.KeyElementByFields("type", t)))
+		out = append(out, append(Path("status", "conditions"), fieldpath.KeyElementByFields("type", t)))
 	}
 	return out
 }
 
-// finalizerPath is the computelet's finalizer, the one entry of
-// metadata.finalizers a host may own.
-var finalizerPath = append(path("metadata", "finalizers"), fieldpath.ValueElement(value.NewValueInterface(runtimev1alpha1.FinalizerComputelet)))
+// FinalizerPath is the managed-fields path of the finalizer name, an entry
+// of metadata.finalizers.
+func FinalizerPath(name string) fieldpath.Path {
+	return append(Path("metadata", "finalizers"), fieldpath.ValueElement(value.NewValueInterface(name)))
+}

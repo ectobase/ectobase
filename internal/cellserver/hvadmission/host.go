@@ -18,6 +18,7 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
 // host admits a host's write to its own Host (spec §4.6): on the main
@@ -36,7 +37,7 @@ func (p *Plugin) host(host string, a admission.Attributes, cur *runtimeapi.Host)
 	}
 	old, _ := a.GetOldObject().(*runtimeapi.Host)
 	if old == nil {
-		old = &runtimeapi.Host{ObjectMeta: createdMeta(cur)}
+		old = &runtimeapi.Host{ObjectMeta: fieldallow.CreatedMeta(cur)}
 	} else if old.Labels[runtimev1alpha1.LabelPool] != cur.Labels[runtimev1alpha1.LabelPool] {
 		return errors.New("a host does not change its pool")
 	}
@@ -45,12 +46,12 @@ func (p *Plugin) host(host string, a admission.Attributes, cur *runtimeapi.Host)
 	case "":
 		want.Spec.Resources = cur.Spec.Resources
 		want.Labels = p.hostLabels(old.Labels, cur.Labels)
-		if !sameAfter(want, cur) {
+		if !fieldallow.SameAfter(want, cur) {
 			return errors.New("a host changes only spec.resources and the labels it may set on its Host")
 		}
 		return ownership(old, cur, p.hostMainPaths())
 	case "status":
-		if err := uniqueConditions(cur.Status.Conditions); err != nil {
+		if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 			return err
 		}
 		if err := storageAddresses(a.GetUserInfo(), cur.Status.Addresses); err != nil {
@@ -58,13 +59,13 @@ func (p *Plugin) host(host string, a admission.Attributes, cur *runtimeapi.Host)
 		}
 		want.Status.Addresses = cur.Status.Addresses
 		want.Status.NetworkPlugins = cur.Status.NetworkPlugins
-		want.Status.Conditions = withConditions(old.Status.Conditions, cur.Status.Conditions,
+		want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions,
 			runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady)
-		if !sameAfter(want, cur) {
+		if !fieldallow.SameAfter(want, cur) {
 			return errors.New("a host reports only its Ready and NetworkPluginsReady conditions, addresses and network plugins")
 		}
-		return ownership(old, cur, append(conditionPaths(runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady),
-			path("status", "addresses"), path("status", "networkPlugins")))
+		return ownership(old, cur, append(fieldallow.ConditionPaths(runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady),
+			fieldallow.Path("status", "addresses"), fieldallow.Path("status", "networkPlugins")))
 	default:
 		return fmt.Errorf("hosts write no hosts/%s", a.GetSubresource())
 	}
@@ -77,9 +78,9 @@ func (p *Plugin) hostLabelKeys() []string {
 
 // hostMainPaths are the fields a host may own on its Host's main resource.
 func (p *Plugin) hostMainPaths() []fieldpath.Path {
-	out := []fieldpath.Path{path("spec", "resources")}
+	out := []fieldpath.Path{fieldallow.Path("spec", "resources")}
 	for _, k := range p.hostLabelKeys() {
-		out = append(out, path("metadata", "labels", k))
+		out = append(out, fieldallow.Path("metadata", "labels", k))
 	}
 	return out
 }
