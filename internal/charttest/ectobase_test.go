@@ -194,9 +194,9 @@ func TestCellMode(t *testing.T) {
 			if automount(o.Object) {
 				t.Errorf("ServiceAccount %s mounts its token", o.GetName())
 			}
-		case "Deployment":
+		case "Deployment", "StatefulSet":
 			if automount(o.Object, "spec", "template", "spec") {
-				t.Errorf("Deployment %s mounts a ServiceAccount token", o.GetName())
+				t.Errorf("%s %s mounts a ServiceAccount token", o.GetKind(), o.GetName())
 			}
 		}
 	}

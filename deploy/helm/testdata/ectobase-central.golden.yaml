@@ -619,6 +619,8 @@ spec:
         app.kubernetes.io/version: "dev"
         app.kubernetes.io/managed-by: Helm
     spec:
+      # etcd uses no Kubernetes API.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
