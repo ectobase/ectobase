@@ -87,7 +87,7 @@ var _ = Describe("the hypervisor boundary per Host incarnation", func() {
 // fingerprintOf is the fingerprint of cfg's client certificate.
 func fingerprintOf(cfg *rest.Config) string {
 	GinkgoHelper()
-	b, _ := pem.Decode(cfg.TLSClientConfig.CertData)
+	b, _ := pem.Decode(cfg.CertData)
 	c, err := x509.ParseCertificate(b.Bytes)
 	Expect(err).NotTo(HaveOccurred())
 	return authn.Fingerprint(c)

@@ -289,7 +289,11 @@ func (r *AllocationReconciler) retire(ctx context.Context, rec *runtimev1alpha1.
 		return ctrl.Result{}, fmt.Errorf("deleting the retired allocation record of host %s: %w", rec.Name, err)
 	}
 	r.forget(rec.Name, rec.Spec.HostUID)
-	return ctrl.Result{Requeue: recreated}, nil
+	if recreated {
+		// The name's next incarnation gets its record now.
+		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
+	}
+	return ctrl.Result{}, nil
 }
 
 // release decides one entry of a retired record: false removes it. A

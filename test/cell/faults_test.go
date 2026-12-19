@@ -194,7 +194,7 @@ var _ = Describe("a cell whose admission reads fail", Ordered, func() {
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := hc.Do(req)
 		Expect(err).NotTo(HaveOccurred())
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		raw, _ := io.ReadAll(resp.Body)
 		Expect(resp.StatusCode).To(Equal(http.StatusServiceUnavailable), "%s", raw)
 		Expect(resp.Header.Get("Retry-After")).To(Equal("1"))
