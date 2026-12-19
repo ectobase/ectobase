@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 
@@ -362,7 +363,6 @@ func TestValidateMachineInstance(t *testing.T) {
 			wantErr: "status.migration.phase: Unsupported value",
 		},
 		{name: "unbound", mutate: func(i *MachineInstance) { i.Spec.HostRef = nil }},
-		{name: "hostRef with uid", mutate: func(i *MachineInstance) { i.Spec.HostRef.UID = "h-uid-2" }},
 		{
 			name:    "hostRef without uid",
 			mutate:  func(i *MachineInstance) { i.Spec.HostRef.UID = "" },
@@ -612,7 +612,7 @@ func TestValidateNetworkAttachmentPins(t *testing.T) {
 		na := grant()
 		mutate(na)
 		errs := na.ValidateUpdate(context.Background(), grant())
-		if errs == nil || !strings.Contains(errs.ToAggregate().Error(), field+": Invalid value") || !strings.Contains(errs.ToAggregate().Error(), "immutable") {
+		if errs == nil || !strings.Contains(fmt.Sprint(errs), field+": Invalid value") || !strings.Contains(fmt.Sprint(errs), "immutable") {
 			t.Errorf("%s changed: %v, want it immutable", field, errs)
 		}
 	}
@@ -622,7 +622,7 @@ func TestValidateNetworkAttachmentPins(t *testing.T) {
 	unpinned.Spec.Plugin, unpinned.Spec.Selectors, unpinned.Spec.DeviceKinds, unpinned.Spec.LiveMigration = "", nil, nil, false
 	errs := grant().ValidateUpdate(context.Background(), unpinned)
 	for _, field := range []string{"spec.plugin", "spec.selectors", "spec.deviceKinds", "spec.liveMigration"} {
-		if errs == nil || !strings.Contains(errs.ToAggregate().Error(), field+": Invalid value") {
+		if errs == nil || !strings.Contains(fmt.Sprint(errs), field+": Invalid value") {
 			t.Errorf("pinning %s on an unpinned grant: %v, want it rejected as immutable", field, errs)
 		}
 	}
@@ -852,5 +852,111 @@ func TestValidateMachineInstanceUpdateKeepsTheAttemptID(t *testing.T) {
 			errs := with(tt.new).ValidateUpdate(context.Background(), with(tt.old))
 			checkValidation(t, errs, errs, tt.wantErr)
 		})
+	}
+}
+
+// TestFrozenWhileBound: B-frozen (cell allocation and fencing design §4.16).
+// While an instance is bound, its allocation-relevant fields never change,
+// whoever writes: its host's entry keys on and counts them.
+func TestFrozenWhileBound(t *testing.T) {
+	ctx := context.Background()
+	bound := func() *MachineInstance {
+		i := validMachineInstance()
+		i.Labels = map[string]string{LabelMachineUID: "m-uid"}
+		i.Spec.Class.Resources = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}
+		i.Spec.Interfaces = []InstanceInterface{{Name: "eth0", AttachmentName: "web.e1.eth0"}, {Name: "eth1", AttachmentName: "web.e1.eth1"}}
+		return i
+	}
+	unbound := func() *MachineInstance { i := bound(); i.Spec.HostRef = nil; i.Status.Host = ""; return i }
+	changes := []struct {
+		name   string
+		change func(*MachineInstance)
+		frozen string // the field refused while bound; "" for a change always allowed
+	}{
+		{"spec.epoch", func(i *MachineInstance) { i.Spec.Epoch = 2 }, "spec.epoch"},
+		{"spec.machineRef.uid", func(i *MachineInstance) { i.Spec.MachineRef.UID = "m-other" }, "spec.machineRef.uid"},
+		{"the machine-uid label", func(i *MachineInstance) { i.Labels[LabelMachineUID] = "m-other" }, LabelMachineUID},
+		{"class cpu", func(i *MachineInstance) { i.Spec.Class.Resources[corev1.ResourceCPU] = resource.MustParse("3") }, "spec.class.resources"},
+		{"a gpu added to the class", func(i *MachineInstance) { i.Spec.Class.Resources["nvidia.com/gpu"] = resource.MustParse("1") }, "spec.class.resources"},
+		{"an existing interface's attachment", func(i *MachineInstance) { i.Spec.Interfaces[1].AttachmentName = "web.e1.other" }, "spec.interfaces"},
+		{"an interface renamed", func(i *MachineInstance) { i.Spec.Interfaces[1].Name = "eth9" }, "spec.interfaces"},
+		{"an interface appended", func(i *MachineInstance) {
+			i.Spec.Interfaces = append(i.Spec.Interfaces, InstanceInterface{Name: "eth2", AttachmentName: "web.e1.eth2"})
+		}, ""},
+		{"an interface removed", func(i *MachineInstance) { i.Spec.Interfaces = i.Spec.Interfaces[:1] }, ""},
+		{"spec.power", func(i *MachineInstance) { i.Spec.Power = PowerOff }, ""},
+		{"the class's name", func(i *MachineInstance) { i.Spec.Class.Name = "renamed" }, ""},
+	}
+	for _, tc := range changes {
+		cur := bound()
+		tc.change(cur)
+		errs := cur.ValidateUpdate(ctx, bound())
+		switch {
+		case tc.frozen == "" && len(errs) > 0:
+			t.Errorf("bound, %s: %v", tc.name, errs)
+		case tc.frozen != "" && !strings.Contains(fmt.Sprint(errs), tc.frozen):
+			t.Errorf("bound, %s: %v, want %s frozen", tc.name, errs, tc.frozen)
+		}
+		// Unbound, every change is allowed: the bind is admitted only at the
+		// reserved revision, so a changed demand is never bound against an
+		// old reservation.
+		cur = unbound()
+		tc.change(cur)
+		if errs := cur.ValidateUpdate(ctx, unbound()); len(errs) > 0 {
+			t.Errorf("unbound, %s: %v", tc.name, errs)
+		}
+	}
+	// The binding is unbound, not moved.
+	cur := bound()
+	cur.Spec.HostRef.UID = "h-uid-2"
+	if errs := cur.ValidateUpdate(ctx, bound()); !strings.Contains(fmt.Sprint(errs), "spec.hostRef") {
+		t.Errorf("a bound instance moved to another incarnation: %v", errs)
+	}
+	cur = bound()
+	cur.Spec.HostRef = nil
+	if errs := cur.ValidateUpdate(ctx, bound()); len(errs) > 0 {
+		t.Errorf("an unbind: %v", errs)
+	}
+}
+
+// TestGrantHostUIDFrozenWhileLabelled: G-frozen (design §4.5). A grant
+// copy's host-uid annotation does not change while it carries the host
+// label; a NetworkAttachment's plugin never changes at all.
+func TestGrantHostUIDFrozenWhileLabelled(t *testing.T) {
+	ctx := context.Background()
+	meta := func(label, uid string) metav1.ObjectMeta {
+		m := metav1.ObjectMeta{Namespace: "t", Name: "g", Labels: map[string]string{}, Annotations: map[string]string{}}
+		if label != "" {
+			m.Labels[LabelHost] = label
+		}
+		if uid != "" {
+			m.Annotations[AnnotationHostUID] = uid
+		}
+		return m
+	}
+	na := func(label, uid, plugin string) *NetworkAttachment {
+		return &NetworkAttachment{ObjectMeta: meta(label, uid), Spec: NetworkAttachmentSpec{InstanceName: "i", InstanceUID: "iu", Plugin: plugin}}
+	}
+	va := func(label, uid string) *VolumeAttachment {
+		return &VolumeAttachment{ObjectMeta: meta(label, uid), Spec: VolumeAttachmentSpec{InstanceName: "i", InstanceUID: "iu", Epoch: 1}}
+	}
+	for _, tc := range []struct {
+		name     string
+		cur, old interface {
+			ValidateUpdate(context.Context, kruntime.Object) field.ErrorList
+		}
+		ok bool
+	}{
+		{"network: host-uid changed while labelled", na("a", "u2", "evpn"), na("a", "u1", "evpn"), false},
+		{"volume: host-uid changed while labelled", va("a", "u2"), va("a", "u1"), false},
+		{"network: label and host-uid set together", na("a", "u1", "evpn"), na("", "", "evpn"), true},
+		{"volume: label and host-uid removed together", va("", ""), va("a", "u1"), true},
+		{"network: the plugin changed while unlabelled", na("", "", "sriov"), na("", "", "evpn"), false},
+		{"network: the plugin changed while labelled", na("a", "u1", "sriov"), na("a", "u1", "evpn"), false},
+	} {
+		errs := tc.cur.ValidateUpdate(ctx, tc.old.(kruntime.Object))
+		if (len(errs) == 0) != tc.ok {
+			t.Errorf("%s: %v, want admitted=%v", tc.name, errs, tc.ok)
+		}
 	}
 }

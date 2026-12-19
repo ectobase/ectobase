@@ -233,3 +233,26 @@ func validatePoolLabel(labels map[string]string, ref *LocalObjectReference) fiel
 	}
 	return field.ErrorList{field.Invalid(field.NewPath("metadata", "labels").Key(LabelPool), label, "is derived from spec.poolRef: absent, or its name")}
 }
+
+// LabelMachineUID carries the UID of the Machine a runtime object realizes.
+const LabelMachineUID = "runtime.ectobase.dev/machine-uid"
+
+// LabelHost, on a pool-cluster instance copy, carries the host the cell
+// scheduler bound it to; on a grant copy, its owner's host.
+const LabelHost = "runtime.ectobase.dev/host"
+
+// AnnotationHostUID, on a pool-cluster grant copy, carries the UID of the
+// Host incarnation its host label names (cell allocation and fencing design
+// §4.14).
+const AnnotationHostUID = "runtime.ectobase.dev/host-uid"
+
+// validateHostUIDFrozen: G-frozen (cell allocation and fencing design
+// §4.5). A grant copy's host-uid annotation does not change while the copy
+// carries the host label, which names the same incarnation.
+func validateHostUIDFrozen(cur, old map[string]string, curLabels, oldLabels map[string]string) field.ErrorList {
+	if oldLabels[LabelHost] == "" || curLabels[LabelHost] == "" || cur[AnnotationHostUID] == old[AnnotationHostUID] {
+		return nil
+	}
+	return field.ErrorList{field.Forbidden(field.NewPath("metadata", "annotations").Key(AnnotationHostUID),
+		"never changes while the grant copy carries the host label: they name one Host incarnation")}
+}

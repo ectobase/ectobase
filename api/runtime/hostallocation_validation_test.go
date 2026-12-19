@@ -112,7 +112,7 @@ func TestHostAllocationValidation(t *testing.T) {
 	} {
 		a := validAllocation()
 		tc.spoil(a)
-		if errs := a.Validate(ctx); !strings.Contains(errs.ToAggregate().Error(), tc.want) {
+		if errs := a.Validate(ctx); !strings.Contains(fmt.Sprint(errs), tc.want) {
 			t.Errorf("create, %s: %v, want an error on %s", tc.name, errs, tc.want)
 		}
 	}
@@ -162,7 +162,7 @@ func TestHostAllocationValidation(t *testing.T) {
 			tc.old(cur)
 		}
 		tc.spoil(cur)
-		if errs := cur.ValidateUpdate(ctx, old); !strings.Contains(errs.ToAggregate().Error(), tc.want) {
+		if errs := cur.ValidateUpdate(ctx, old); !strings.Contains(fmt.Sprint(errs), tc.want) {
 			t.Errorf("update, %s: %v, want an error on %s", tc.name, errs, tc.want)
 		}
 	}

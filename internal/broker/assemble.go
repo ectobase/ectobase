@@ -111,6 +111,12 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 	if err := mgr.Add(&Heartbeat{Kube: central, Cell: c.Cell, Duration: c.HeartbeatDuration, Holder: loop.Holder}); err != nil {
 		return nil, err
 	}
+	// The copies whose delivery the cell refuses (B-frozen): reported on the
+	// CellIdentity and, through the health report, to central.
+	refusals := &DeliveryRefusals{}
+	if err := mgr.Add(&DeliveryConditionWriter{Cell: mgr.GetClient(), Refusals: refusals}); err != nil {
+		return nil, err
+	}
 	if !c.DisableHealthReports {
 		cadence := c.Health
 		cadence.Cell = c.Cell
@@ -118,6 +124,7 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 			Central: central, Reader: central, Cell: mgr.GetClient(),
 			CellName: c.Cell, Pool: c.Pool, LeaseNamespace: c.LeaseNamespace,
 			Config: cellConfig.Get, Cadence: cadence, Registered: loop.Confirmed, CredentialToken: c.CredentialToken,
+			Refusals: refusals,
 		}); err != nil {
 			return nil, err
 		}
@@ -143,6 +150,7 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 				Pool:          mgr.GetClient(),
 				PoolReader:    mgr.GetAPIReader(),
 				PoolName:      c.Pool,
+				Refusals:      refusals,
 			}).SetupWithManager(mgr, cc); err != nil {
 				return fmt.Errorf("setting up the broker: %w", err)
 			}

@@ -51,6 +51,10 @@ const (
 	ConditionSchedulingReady         = "SchedulingReady"
 	ConditionExecutionHealthy        = "ExecutionHealthy"
 	ConditionRecoveryControllerReady = "RecoveryControllerReady"
+	// ConditionDeliveryHealthy is False while the broker has a delivery the
+	// cell refused outstanding: one that changes a bound copy's frozen
+	// fields (cell allocation and fencing design §4.16, N5).
+	ConditionDeliveryHealthy = "DeliveryHealthy"
 	ConditionRetired                 = "Retired"
 
 	ReasonRegistered        = "Registered"
@@ -113,6 +117,11 @@ const (
 	// ReasonInsufficientObservation (ExecutionHealthy Unknown): the broker
 	// has not observed its hosts' Leases for long enough yet.
 	ReasonInsufficientObservation = "InsufficientObservation"
+	// ReasonFrozenFieldChange (DeliveryHealthy False): central changed a
+	// bound copy's allocation fields; the cell refuses the delivery.
+	ReasonFrozenFieldChange = "FrozenFieldChange"
+	// ReasonDelivering (DeliveryHealthy True): no refused delivery remains.
+	ReasonDelivering = "Delivering"
 
 	// ConditionCredentialRenewal is the broker's report of its central
 	// credential (spec §12): informational, not a placement input. Once

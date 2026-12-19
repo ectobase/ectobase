@@ -5,6 +5,7 @@ package broker_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
@@ -43,6 +45,8 @@ var (
 	central  client.Client
 	pool     client.Client
 	provider *fakes.Provider
+	// refusals are the suite broker's refused deliveries (B-frozen).
+	refusals = &broker.DeliveryRefusals{}
 
 	// centralCfg and scheme let specs attach their own view of central.
 	centralCfg *rest.Config
@@ -93,7 +97,15 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		CentralReader: centralCluster.GetAPIReader(),
 		Pool:          mgr.GetClient(),
 		PoolName:      servedPool,
+		Refusals:      refusals,
 	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
+	// The cell's CellIdentity, which carries DeliveryHealthy (the suite runs no
+	// registration loop to create it).
+	Expect(pool.Create(ctx, &runtimev1alpha1.CellIdentity{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellIdentityName},
+		Spec: runtimev1alpha1.CellIdentitySpec{ComputeCellRef: runtimev1alpha1.CellObjectReference{Name: "cell-" + servedPool, UID: "c1"},
+			Central: runtimev1alpha1.CentralEndpoint{Server: "https://central.example:6443", TrustAnchors: []string{strings.Repeat("a", 64)}}},
+		Status: runtimev1alpha1.CellIdentityStatus{Registration: runtimev1alpha1.CellRegistrationPending}})).To(Succeed())
+	Expect(mgr.Add(&broker.DeliveryConditionWriter{Cell: mgr.GetClient(), Refusals: refusals, Interval: 200 * time.Millisecond})).To(Succeed())
 	testenv.RunManager(mgr)
 })
 
