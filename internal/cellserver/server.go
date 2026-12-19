@@ -191,7 +191,8 @@ func (o *Options) admission() admission.Interface {
 func (o *Options) admissionReading(owner func(ctx context.Context, namespace, name string) (*runtimeapi.MachineInstance, error),
 	host func(ctx context.Context, name string) (*runtimeapi.Host, error),
 	leases func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error), alloc allocadmission.Options) admission.Interface {
-	cc := cellcontrollers.Options{Host: host, Lease: leases, HostLeaseNamespace: o.HostLeaseNamespace, CellConfiguration: alloc.CellConfiguration}
+	cc := cellcontrollers.Options{Host: host, Lease: leases, HostLeaseNamespace: o.HostLeaseNamespace,
+		HostLeaseDurationMax: o.HostLeaseDurationMax, CellConfiguration: alloc.CellConfiguration}
 	return admission.NewChainHandler(
 		cellcontrollers.NewFencing(cc),
 		hvadmission.New(hvadmission.Options{

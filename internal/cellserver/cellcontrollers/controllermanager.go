@@ -274,8 +274,9 @@ func (p *Plugin) release(ctx context.Context, old, cur metav1.Object, host runti
 // clock skew bound: renewTime + leaseDurationSeconds + hostGracePeriod +
 // maxClockSkew before now (renewTime is the host's clock, hence the skew).
 // This narrows a late Lost to the admission-to-commit gap; the write's UID
-// precondition keeps it off a recreated Host. A Host without a Lease never
-// renewed one, and a Host already Lost is not declared again. A Lease or
+// precondition keeps it off a recreated Host. A Host without a Lease is
+// Lost only once it is older than the longest host Lease, the grace and
+// the skew; a Host already Lost is not declared again. A Lease or
 // configuration that cannot be read refuses (fail closed).
 func (p *Plugin) lostRevalidated(ctx context.Context, old, cur *runtimeapi.Host) error {
 	if meta.IsStatusConditionTrue(old.Status.Conditions, runtimev1alpha1.ConditionLost) ||
@@ -290,9 +291,6 @@ func (p *Plugin) lostRevalidated(ctx context.Context, old, cur *runtimeapi.Host)
 		utilruntime.HandleError(fmt.Errorf("declaring host %s Lost: reading its Lease: %w", cur.Name, err))
 		return fmt.Errorf("the cell could not read the Lease of host %s: retry later", cur.Name)
 	}
-	if l == nil || l.Spec.RenewTime == nil || l.Spec.LeaseDurationSeconds == nil {
-		return nil
-	}
 	cfg, err := p.o.CellConfiguration(ctx)
 	if err != nil {
 		utilruntime.HandleError(fmt.Errorf("declaring host %s Lost: reading the cell's configuration: %w", cur.Name, err))
@@ -301,8 +299,21 @@ func (p *Plugin) lostRevalidated(ctx context.Context, old, cur *runtimeapi.Host)
 	if cfg == nil {
 		return errors.New("the cell has no configuration: no Host is declared Lost")
 	}
-	lost := l.Spec.RenewTime.Add(time.Duration(*l.Spec.LeaseDurationSeconds)*time.Second +
-		cfg.Spec.HostGracePeriod.Duration + cfg.Spec.MaxClockSkew.Duration)
+	margin := cfg.Spec.HostGracePeriod.Duration + cfg.Spec.MaxClockSkew.Duration
+	if l == nil || l.Spec.RenewTime == nil || l.Spec.LeaseDurationSeconds == nil {
+		// Never renewed (review minor 7): Lost only once the Host is older
+		// than the longest Lease it could have taken, so a host still
+		// starting is not declared Lost before its first renewal.
+		if p.o.HostLeaseDurationMax <= 0 {
+			return fmt.Errorf("host %s has no Lease, and the cell knows no bound on a host Lease's duration: it is not declared Lost", cur.Name)
+		}
+		lost := cur.CreationTimestamp.Add(p.o.HostLeaseDurationMax + margin)
+		if now := p.now(); now.Before(lost) {
+			return fmt.Errorf("host %s has no Lease yet: it is Lost no earlier than %s by the cell's clock", cur.Name, lost.UTC().Format(time.RFC3339))
+		}
+		return nil
+	}
+	lost := l.Spec.RenewTime.Add(time.Duration(*l.Spec.LeaseDurationSeconds)*time.Second + margin)
 	if now := p.now(); now.Before(lost) {
 		return fmt.Errorf("host %s's Lease was renewed at %s: it is Lost no earlier than %s by the cell's clock",
 			cur.Name, l.Spec.RenewTime.UTC().Format(time.RFC3339), lost.UTC().Format(time.RFC3339))

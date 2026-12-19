@@ -367,4 +367,36 @@ func TestLostRevalidated(t *testing.T) {
 	if !admitted(t, plugin(testNow, nil), extend) {
 		t.Error("a Host already Lost: refused for its Lease")
 	}
+
+	// Review minor 7: a Host without a Lease is Lost only once it is older
+	// than the longest Lease a host may take, the grace and the skew (60 s
+	// + 1 m + 2 s here): until then it may still renew its first.
+	noLease := func() *Plugin {
+		p := plugin(testNow, nil)
+		election := p.o.Lease
+		p.o.Lease = func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error) {
+			if namespace != "ectobase-system" {
+				return election(ctx, namespace, name)
+			}
+			return nil, nil
+		}
+		p.o.HostLeaseDurationMax = time.Minute
+		return p
+	}
+	createdAt := func(ago time.Duration) admission.Attributes {
+		at := metav1.Time{Time: testNow.Add(-ago)}
+		return update(controllerManager, "status", with(lostHost("live"), func(h *runtimeapi.Host) { h.CreationTimestamp = at }),
+			with(storedHost("live"), func(h *runtimeapi.Host) { h.CreationTimestamp = at }))
+	}
+	if admitted(t, noLease(), createdAt(121*time.Second)) {
+		t.Error("no Lease: admitted for a Host that may still renew its first")
+	}
+	if !admitted(t, noLease(), createdAt(123*time.Second)) {
+		t.Error("no Lease: refused for a Host older than any first renewal")
+	}
+	p := noLease()
+	p.o.HostLeaseDurationMax = 0
+	if admitted(t, p, createdAt(time.Hour)) {
+		t.Error("no Lease: admitted without a bound on a host Lease's duration")
+	}
 }
