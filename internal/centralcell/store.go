@@ -221,6 +221,11 @@ func lagging(cause error) error {
 	return err
 }
 
+// Unavailable is the retryable refusal (503 with Retry-After) of a cell
+// principal whose classification cannot be decided yet (ErrNotSynced):
+// the admission plugin answers as the boundary does, never 403.
+func Unavailable(cause error) error { return lagging(cause) }
+
 // busy is the retryable refusal of a replica at one of its bounds: 429.
 func busy(err error) error {
 	r, ok := err.(*fence.Refusal)

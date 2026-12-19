@@ -6,8 +6,10 @@ package cellprincipal_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -339,5 +341,21 @@ func TestClassificationAndOthers(t *testing.T) {
 		runtimeapi.SchemeGroupVersion.WithResource("machineinstances"), "", admission.Delete, &metav1.DeleteOptions{}, false, cellA)
 	if err := p.Validate(context.Background(), del, nil); err == nil {
 		t.Fatal("a principal's delete is admitted")
+	}
+}
+
+// A replica whose classification has not synced refuses retryably (503 with
+// Retry-After), as the storage boundary does, never with a 403.
+func TestNotSyncedIsRetryable(t *testing.T) {
+	p := plugin(func(context.Context, string, types.UID) (centralcell.Scope, error) {
+		return centralcell.Scope{}, centralcell.ErrNotSynced
+	})
+	old := instance()
+	cur := old.DeepCopy()
+	cur.Status.Host = "h1"
+	err := validate(p, attrs(cellA, "status", cur, old))
+	s, ok := err.(apierrors.APIStatus)
+	if !ok || s.Status().Code != http.StatusServiceUnavailable || s.Status().Details == nil || s.Status().Details.RetryAfterSeconds == 0 {
+		t.Fatalf("not synced: %v", err)
 	}
 }

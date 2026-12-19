@@ -99,6 +99,9 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	uid := centralcell.UIDOf(a.GetUserInfo())
 	scope, err := p.classify(ctx, cell, uid)
 	if err != nil {
+		if errors.Is(err, centralcell.ErrNotSynced) {
+			return centralcell.Unavailable(err)
+		}
 		if _, ok := err.(apierrors.APIStatus); ok {
 			return err
 		}
