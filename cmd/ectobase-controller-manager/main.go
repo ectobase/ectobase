@@ -24,6 +24,7 @@ import (
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
@@ -58,10 +59,10 @@ func main() {
 		LeaderElection:          c.leaderElect,
 		LeaderElectionID:        "ectobase-controller-manager.ectobase.dev",
 		LeaderElectionNamespace: c.leaderElectionNamespace,
-		// The lifecycle controller reads the pools' Leases, and the provider
-		// watch the networkproviders' provider Leases, both in one namespace.
+		// The provider watch reads the networkproviders' provider Leases,
+		// the CellReconciler the cells' heartbeat Leases and principals.
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{c.poolLeaseNamespace: {}}},
+			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{c.poolLeaseNamespace: {}, computev1alpha1.CellNamespace: {}}},
 		}},
 	})
 	if err != nil {
@@ -99,12 +100,13 @@ func main() {
 		log.Error(err, "setting up the lifecycle controller")
 		os.Exit(1)
 	}
-	if err := (&lifecycle.PoolReconciler{
-		Client:         mgr.GetClient(),
-		LeaseNamespace: c.poolLeaseNamespace,
-		Grace:          c.poolGrace,
+	if err := (&cell.Reconciler{
+		Client:      mgr.GetClient(),
+		APIReader:   mgr.GetAPIReader(),
+		ClusterRole: "ectobase-cell",
+		PoolGrace:   c.poolGrace,
 	}).SetupWithManager(mgr); err != nil {
-		log.Error(err, "setting up the pool lifecycle controller")
+		log.Error(err, "setting up the CellReconciler")
 		os.Exit(1)
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

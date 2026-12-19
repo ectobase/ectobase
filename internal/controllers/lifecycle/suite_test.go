@@ -31,6 +31,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -41,11 +42,8 @@ import (
 )
 
 const (
-	// poolGrace is the pool grace period of the suite's pool reconciler.
+	// poolGrace is the pool grace period of the suite's CellReconciler.
 	poolGrace = 2 * time.Second
-	// frozenLeases is a Lease namespace the suite's pool reconciler does
-	// not read, for the spec that drives a pool reconciler of its own.
-	frozenLeases = "frozen-leases"
 	// advanceBackoff is the suite's shortest time between two automatic
 	// advances of one Machine.
 	advanceBackoff = 5 * time.Second
@@ -87,9 +85,7 @@ var _ = BeforeSuite(func() {
 	c, cfg := testenv.Start(scheme)
 	k8sClient = c
 	testenv.CreateNetworkClass(ctx, k8sClient, "evpn", "evpn")
-	for _, name := range []string{runtimev1alpha1.DefaultPoolLeaseNamespace, frozenLeases} {
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
-	}
+	testenv.CreateCellNamespaces(ctx, k8sClient, "ectobase-cell")
 	for name, policy := range map[string]computev1alpha1.RecoveryPolicy{
 		"small": "", "careful": computev1alpha1.RecoveryPolicyWait, "manual": computev1alpha1.RecoveryPolicyManual,
 	} {
@@ -130,16 +126,18 @@ var _ = BeforeSuite(func() {
 		RetryDelay:         retryDelay,
 		DrainConcurrency:   1,
 	}).SetupWithManager(mgr)).To(Succeed())
-	Expect((&lifecycle.PoolReconciler{
-		Client:         mgr.GetClient(),
-		LeaseNamespace: runtimev1alpha1.DefaultPoolLeaseNamespace,
-		Grace:          poolGrace,
+	// The cells' heartbeats declare their pools Lost (plan A interim).
+	Expect((&cell.Reconciler{
+		Client:      mgr.GetClient(),
+		APIReader:   mgr.GetAPIReader(),
+		ClusterRole: "ectobase-cell",
+		PoolGrace:   poolGrace,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 	// The network provider of every Machine's interfaces, and the enforcer of
 	// their Fences.
 	network = testnetwork.Start(k8sClient, cfg, "evpn")
-	// The pool reconciler declares nothing Lost for a grace period after it starts.
+	// The CellReconciler declares nothing Lost for a grace period after it starts.
 	time.Sleep(poolGrace)
 })
 

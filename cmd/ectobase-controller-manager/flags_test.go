@@ -9,6 +9,7 @@ import (
 	"time"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 )
 
@@ -23,7 +24,7 @@ func TestParseFlags(t *testing.T) {
 	if !c.leaderElect {
 		t.Error("leader election is off by default")
 	}
-	if c.poolGrace != lifecycle.DefaultPoolGrace || c.poolLeaseNamespace != runtimev1alpha1.DefaultPoolLeaseNamespace {
+	if c.poolGrace != cell.DefaultPoolGrace || c.poolLeaseNamespace != runtimev1alpha1.DefaultPoolLeaseNamespace {
 		t.Errorf("defaults: pool grace %v, pool leases in %q", c.poolGrace, c.poolLeaseNamespace)
 	}
 	if c.metricsAddr != ":8080" || c.probeAddr != ":8081" {

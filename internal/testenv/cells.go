@@ -5,12 +5,17 @@ package testenv
 
 import (
 	"context"
+	"time"
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -58,4 +63,93 @@ func DeletePool(ctx context.Context, c client.Client, pool *computev1alpha1.Mach
 		return err
 	}
 	return nil
+}
+
+// CreateCellNamespaces creates the cells' namespaces and the cells' shared
+// ClusterRole (empty: the rules are central's, plan A D-A3) that the
+// CellReconciler binds each principal to.
+func CreateCellNamespaces(ctx context.Context, c client.Client, clusterRole string) {
+	for _, ns := range []string{computev1alpha1.CellNamespace, computev1alpha1.CellAgentNamespace} {
+		gomega.Expect(client.IgnoreAlreadyExists(c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}))).To(gomega.Succeed())
+	}
+	gomega.Expect(client.IgnoreAlreadyExists(c.Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: clusterRole}}))).To(gomega.Succeed())
+}
+
+// CreateCell creates the ComputeCell name designated to pool, and the
+// MachinePool pool (with labels) bound back to it, as an operator does: no
+// condition is written. With a CellReconciler running, the cell is not
+// deleted at the end of the spec (its finalizer waits for retirement);
+// the pool is.
+func CreateCell(ctx context.Context, c client.Client, name, pool string, labels map[string]string) (*computev1alpha1.ComputeCell, *computev1alpha1.MachinePool) {
+	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: computev1alpha1.ComputeCellSpec{Pool: pool}}
+	gomega.Expect(c.Create(ctx, cell)).To(gomega.Succeed())
+	mp := &computev1alpha1.MachinePool{
+		ObjectMeta: metav1.ObjectMeta{Name: pool, Labels: labels},
+		Spec:       computev1alpha1.MachinePoolSpec{CellRef: &computev1alpha1.CellReference{Name: cell.Name, UID: cell.UID}},
+	}
+	gomega.Expect(c.Create(ctx, mp)).To(gomega.Succeed())
+	ginkgo.DeferCleanup(func(ctx context.Context) {
+		_ = c.Delete(ctx, mp)
+	})
+	return cell, mp
+}
+
+// RegisterCell records cell's registration as its broker does: identity
+// as its CellIdentity UID, and the UID of its principal ServiceAccount,
+// once the CellReconciler created it.
+func RegisterCell(ctx context.Context, c client.Client, cell *computev1alpha1.ComputeCell, identity string) {
+	sa := &corev1.ServiceAccount{}
+	gomega.Eventually(func() error {
+		return c.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: cell.Name}, sa)
+	}).Should(gomega.Succeed())
+	gomega.Eventually(func() error {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(cell), cell); err != nil {
+			return err
+		}
+		cell.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: types.UID(identity), PrincipalUID: sa.UID, RegisteredAt: metav1.Now()}
+		return c.Status().Update(ctx, cell)
+	}).Should(gomega.Succeed())
+}
+
+// RenewCellLease renews cell's heartbeat Lease as holder, for seconds, with
+// renewTime at (the renewer's clock), creating it if the CellReconciler
+// has not yet.
+func RenewCellLease(ctx context.Context, c client.Client, cell, holder string, seconds int32, at time.Time) {
+	gomega.Expect(renewCellLease(ctx, c, cell, holder, seconds, at)).To(gomega.Succeed())
+}
+
+func renewCellLease(ctx context.Context, c client.Client, cell, holder string, seconds int32, at time.Time) error {
+	lease := coordinationv1ac.Lease(computev1alpha1.CellLeaseName(cell), computev1alpha1.CellNamespace).WithSpec(coordinationv1ac.LeaseSpec().
+		WithHolderIdentity(holder).WithLeaseDurationSeconds(seconds).WithRenewTime(metav1.NewMicroTime(at)))
+	return c.Apply(ctx, lease, client.FieldOwner("test-cell"), client.ForceOwnership)
+}
+
+// StartCellHeartbeat renews cell's heartbeat Lease as holder, for seconds,
+// every quarter of that, until stop is called (or the spec ends).
+func StartCellHeartbeat(ctx context.Context, c client.Client, cell, holder string, seconds int32) (stop func()) {
+	hctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer ginkgo.GinkgoRecover()
+		defer close(done)
+		for hctx.Err() == nil {
+			if err := renewCellLease(hctx, c, cell, holder, seconds, time.Now()); err != nil && hctx.Err() == nil {
+				ginkgo.Fail("renewing the heartbeat Lease: " + err.Error())
+			}
+			select {
+			case <-hctx.Done():
+			case <-time.After(time.Duration(seconds) * time.Second / 4):
+			}
+		}
+	}()
+	stopped := false
+	stop = func() {
+		if !stopped {
+			stopped = true
+			cancel()
+			<-done
+		}
+	}
+	ginkgo.DeferCleanup(stop)
+	return stop
 }

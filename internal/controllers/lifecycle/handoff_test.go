@@ -4,12 +4,10 @@
 package lifecycle_test
 
 import (
-	"context"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -17,7 +15,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -200,25 +198,9 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 	})
 
 	It("ends a rollback waiting for the source's answer once the source's pool is Lost, and recovers the Machine", func() {
-		pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: ns.Name}}
-		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
-		renewer := &broker.PoolLeaseRenewer{
-			Central: k8sClient, Pools: sets.New(pool.Name), Namespace: runtimev1alpha1.DefaultPoolLeaseNamespace, Duration: 2 * time.Second,
-		}
-		rctx, stop := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() {
-			defer GinkgoRecover()
-			defer close(done)
-			Expect(renewer.Start(rctx)).To(Succeed())
-		}()
-		stopped := false
-		DeferCleanup(func() {
-			if !stopped {
-				stop()
-				<-done
-			}
-		})
+		cc, pool := testenv.CreateCell(ctx, k8sClient, "cell-"+ns.Name, ns.Name, nil)
+		testenv.RegisterCell(ctx, k8sClient, cc, "identity-"+ns.Name)
+		stop := testenv.StartCellHeartbeat(ctx, k8sClient, cc.Name, "identity-"+ns.Name, 2)
 		m := newMachine("small")
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
@@ -230,10 +212,8 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		annotateMigrate(m, "", nil)
 		expectMigration(m, computev1alpha1.ReasonRollingBack, "waiting for the source")
 
-		By("the source's pool going Lost: its broker renews nothing any more, and the source can never answer")
+		By("the source's pool going Lost: its cell renews nothing any more, and the source can never answer")
 		stop()
-		<-done
-		stopped = true
 		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
 		Expect(st.LastAttemptEpoch).To(Equal(int64(2)))
 		Eventually(func(g Gomega) {

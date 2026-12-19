@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 )
 
@@ -53,7 +54,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	// each rely on one active controller-manager.
 	fs.BoolVar(&c.leaderElect, "leader-elect", true, "Enable leader election, so only one replica reconciles at a time.")
 	fs.StringVar(&c.leaderElectionNamespace, "leader-election-namespace", "", "Namespace for the leader-election lease; required when running outside a cluster with --leader-elect.")
-	fs.DurationVar(&c.poolGrace, "pool-grace", lifecycle.DefaultPoolGrace, "How long a pool's Lease must stay expired before the pool is Lost.")
+	fs.DurationVar(&c.poolGrace, "pool-grace", cell.DefaultPoolGrace, "How long a pool's Lease must stay expired before the pool is Lost.")
 	fs.StringVar(&c.poolLeaseNamespace, "pool-lease-namespace", runtimev1alpha1.DefaultPoolLeaseNamespace, "Namespace of the pools' Leases, which brokers renew, and the networkproviders' provider Leases.")
 	fs.DurationVar(&c.advanceBackoff, "advance-backoff", lifecycle.DefaultAdvanceBackoff, "Shortest time between two automatic advances of one Machine whose new epochs keep getting lost.")
 	fs.DurationVar(&c.maxAdvanceBackoff, "max-advance-backoff", lifecycle.DefaultMaxAdvanceBackoff, "Longest time between two automatic advances of one Machine.")
