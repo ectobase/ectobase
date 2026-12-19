@@ -48,8 +48,13 @@ const (
 // for none. Its fencing token (cell allocation and fencing design §3) is
 // checked against this Lease, chosen by the identity, never by the token.
 func ElectionLease(identity string) string {
-	if l := ControllerLeases(identity); len(l) > 0 {
-		return l[0]
+	switch identity {
+	case GroupCellScheduler:
+		return LeaseScheduler
+	case GroupCellControllerManager:
+		return LeaseControllerManager
+	case GroupCellBroker:
+		return LeaseBroker
 	}
 	return ""
 }
