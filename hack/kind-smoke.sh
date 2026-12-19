@@ -5,20 +5,29 @@
 # hack/kind-smoke.sh: installs the chart into two new kind clusters with the
 # images make images loaded, and deletes them again, also when a step fails:
 #
-# - central (the default profile, with brokerAccess for pool-a's broker):
-#   waits until the APIServices are Available and ectobase's kinds are
-#   served (the apiserver reaches etcd over TLS with its client
-#   certificate), checks that etcd refuses a client without a certificate
-#   and admits only the apiserver's pods (NetworkPolicy), and that a helm
-#   upgrade keeps every generated certificate;
+# - central (the default profile, kube-apiserver with the user UID header,
+#   hack/kind-central.yaml): waits until the APIServices are Available and
+#   ectobase's kinds are served (the apiserver reaches etcd over TLS with
+#   its client certificate), checks that etcd refuses a client without a
+#   certificate and admits only the apiserver's pods (NetworkPolicy); an
+#   operator creates ComputeCell cell-a and MachinePool pool-a bound to it,
+#   and the controller manager makes the cell's objects, each bound to the
+#   cell's UID;
 # - a cell (ci/pool-values.yaml's profile: certificates hack/cellpki issues,
 #   the standalone cell-apiserver on a NodePort, a computelet Deployment for
-#   the node, pool-a's broker reaching central with a requested token):
-#   waits until the cell-apiserver is ready, checks that its health paths
-#   answer anonymously and nothing else does, sees the broker renew pool-a's
-#   Lease in central and hold its election Lease in the cell, and the
+#   the node, cell-a's broker with its credential agent, bootstrapped with
+#   a token of ectobase-cell-agents/cell-a): waits until the cell-apiserver
+#   is ready, checks that its health paths answer anonymously and nothing
+#   else does, sees the broker register the cell (its CellIdentity's UID in
+#   central), renew the cell's heartbeat Lease as that identity, turn
+#   Connected and HealthReported True and hold its election Lease in the
+#   cell, the principal kept from another pool's objects, and the
 #   computelet scheduled on its node (it has no providers to reach, so it
-#   may crash-loop).
+#   may crash-loop);
+# - then that a helm upgrade keeps every generated certificate, and that
+#   Kubernetes' garbage collector deletes the cell's objects once its
+#   ComputeCell is gone (the controller manager stopped, so it does not
+#   delete them itself).
 #
 # KIND_CLUSTER (the central cluster's name; the cell's cluster's ends in
 # -pool) and KIND_NODE_IMAGE override the clusters' names and node image.
@@ -43,24 +52,42 @@ trap cleanup EXIT
 ck() { kubectl --kubeconfig "$central_kc" "$@"; }
 pk() { kubectl --kubeconfig "$pool_kc" "$@"; }
 fail() { echo "kind smoke: $*" >&2; exit 1; }
+# absent ARGS...: central answers NotFound for the object kubectl get ARGS
+# names (an error of another kind is no answer).
+absent() { local out; out=$(ck get "$@" 2>&1) && return 1; grep -q NotFound <<<"$out"; }
+# until_ok SECONDS WHAT CMD...: runs CMD every 2s until it succeeds, or fails
+# the smoke test with WHAT after SECONDS.
+until_ok() {
+  local deadline=$((SECONDS + $1)) what=$2
+  shift 2
+  until "$@" >/dev/null 2>&1; do
+    [ "$SECONDS" -lt "$deadline" ] || fail "$what"
+    sleep 2
+  done
+}
 
-kind create cluster --name "$central" --image "$node_image" --kubeconfig "$central_kc" --wait 120s
+kind create cluster --name "$central" --image "$node_image" --kubeconfig "$central_kc" \
+  --config hack/kind-central.yaml --wait 120s
 kind create cluster --name "$pool" --image "$node_image" --kubeconfig "$pool_kc" --wait 120s
 for image in ectobase-etcd ectobase-apiserver ectobase-controller-manager; do
   kind load docker-image --name "$central" "ghcr.io/ectobase/$image:$tag"
 done
-for image in ectobase-etcd ectobase-apiserver ectobase-broker ectobase-computelet; do
+for image in ectobase-etcd ectobase-apiserver ectobase-broker ectobase-credential-agent ectobase-computelet; do
   kind load docker-image --name "$pool" "ghcr.io/ectobase/$image:$tag"
 done
 
 # Central.
 helm install ectobase "$chart" --kubeconfig "$central_kc" --namespace "$ns" \
-  --create-namespace --set image.tag="$tag" --set-json 'brokerAccess=["pool-a"]' --wait --timeout 180s
+  --create-namespace --set image.tag="$tag" --wait --timeout 180s
 for group in compute storage networking runtime; do
   ck wait --for=condition=Available --timeout=120s "apiservice/v1alpha1.$group.ectobase.dev"
 done
-ck get machines,machineclasses,machinepools,volumes,networkattachmentclasses -A
+ck get machines,machineclasses,machinepools,computecells,volumes,networkattachmentclasses -A
 ck --namespace "$ns" rollout status deployment/ectobase-controller-manager --timeout=60s
+# The aggregated apiserver reads the UID header kube-apiserver publishes.
+ck --namespace kube-system get configmap extension-apiserver-authentication \
+  -o jsonpath='{.data.requestheader-uid-headers}' | grep -q X-Remote-Uid \
+  || fail "extension-apiserver-authentication lists no requestheader-uid-headers"
 
 # etcd: TLS with client certificates only. etcdctl is next to etcd in its
 # image.
@@ -102,30 +129,56 @@ if etcd_probe etcd-probe-other other; then
   fail "a pod without the apiserver's labels reaches etcd"
 fi
 
-# The cell: pool-a's broker reaches central with a requested token.
-central_server=$(kind get kubeconfig --internal --name "$central" | sed -n 's/^ *server: //p')
-ck --namespace "$ns" create token ectobase-broker-pool-a --duration=1h > "$tmp/token"
-ck config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$tmp/ca.crt"
-cat > "$tmp/kubeconfig" <<EOF
-apiVersion: v1
-kind: Config
-clusters:
-  - name: central
-    cluster:
-      server: $central_server
-      certificate-authority: /etc/ectobase/central/ca.crt
-users:
-  - name: broker
-    user:
-      tokenFile: /etc/ectobase/central/token
-contexts:
-  - name: central
-    context: {cluster: central, user: broker}
-current-context: central
+
+# The cell in central: an operator creates ComputeCell cell-a and its pool,
+# bound in both directions; the controller manager makes the cell's
+# principal, its agent, its heartbeat Lease and their Roles, each bound to
+# the cell's UID (a label and an ownerReference).
+ck apply -f - <<EOF
+apiVersion: compute.ectobase.dev/v1alpha1
+kind: ComputeCell
+metadata:
+  name: cell-a
+spec:
+  pool: pool-a
 EOF
+cell_uid=$(ck get computecell cell-a -o jsonpath='{.metadata.uid}')
+ck apply -f - <<EOF
+apiVersion: compute.ectobase.dev/v1alpha1
+kind: MachinePool
+metadata:
+  name: pool-a
+spec:
+  cellRef:
+    name: cell-a
+    uid: $cell_uid
+EOF
+cell_objects=(
+  "serviceaccount/cell-a -n ectobase-cells"
+  "serviceaccount/cell-a -n ectobase-cell-agents"
+  "lease/cell-cell-a -n ectobase-cells"
+  "role/cell-cell-a-heartbeat -n ectobase-cells"
+  "rolebinding/cell-cell-a-heartbeat -n ectobase-cells"
+  "role/cell-cell-a-token -n ectobase-cells"
+  "rolebinding/cell-cell-a-token -n ectobase-cells"
+)
+for obj in "${cell_objects[@]}"; do
+  # shellcheck disable=SC2086 # "<kind>/<name> -n <namespace>" splits on purpose
+  until_ok 60 "the controller manager does not make $obj" ck get $obj
+  # shellcheck disable=SC2086
+  bound=$(ck get $obj -o jsonpath='{.metadata.labels.compute\.ectobase\.dev/cell-uid} {.metadata.ownerReferences[?(@.kind=="ComputeCell")].uid}')
+  [ "$bound" = "$cell_uid $cell_uid" ] || fail "$obj is bound to '$bound', want cell-a's UID $cell_uid (label and owner)"
+done
+echo "cell-a's objects are bound to its UID $cell_uid"
+
+# The cell's credentials: central's CA, and the bootstrap token of the
+# cell's agent, which may only request the cell principal's tokens.
+central_server=$(kind get kubeconfig --internal --name "$central" | sed -n 's/^ *server: //p')
+ck config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$tmp/ca.crt"
+ck --namespace ectobase-cell-agents create token cell-a --duration=1h > "$tmp/bootstrap-token"
 pk create namespace "$ns"
-pk --namespace "$ns" create secret generic central-kubeconfig \
-  --from-file="$tmp/kubeconfig" --from-file="$tmp/token" --from-file="$tmp/ca.crt"
+pk --namespace "$ns" create secret generic ectobase-central-ca --from-file=ca.crt="$tmp/ca.crt"
+pk --namespace "$ns" create secret generic ectobase-cell-bootstrap --from-file=token="$tmp/bootstrap-token"
 pk label node "$pool-control-plane" ectobase.dev/host=true
 # The pool is a cell (cell-apiserver spec §5, §7): installer-issued
 # certificates, a standalone cell-apiserver on a NodePort, one computelet
@@ -150,7 +203,8 @@ cell_secret "ectobase-hypervisor-$node" "hypervisor-$node"
 helm install ectobase "$chart" --kubeconfig "$pool_kc" --namespace "$ns" \
   -f "$chart/ci/pool-values.yaml" --set image.tag="$tag" \
   --set etcd.tls.existingSecret=,apiserver.etcdTLS.existingSecret= \
-  --set cell.server="$cell_server" \
+  --set cell.server="$cell_server" --set cell.name=cell-a --set cell.pool=pool-a \
+  --set cell.central.server="$central_server" \
   --set-json "cell.hosts=[{\"name\":\"$node\",\"node\":\"$node\",\"storageAddresses\":[\"$cp_ip\"]}]"
 cellk() { kubectl --kubeconfig "$cell_dir/admin.kubeconfig" "$@"; }
 for _ in $(seq 60); do cellk get --raw /readyz >/dev/null 2>&1 && break; sleep 5; done
@@ -162,15 +216,89 @@ if curl -fsS --cacert "$cell_dir/ca.crt" "$cell_server/apis/runtime.ectobase.dev
   fail "the cell serves its hosts to an anonymous client"
 fi
 cellk get machineinstances.runtime.ectobase.dev,hosts.runtime.ectobase.dev -A
-pk --namespace "$ns" rollout status deployment/ectobase-broker-pool-a --timeout=120s
-for _ in $(seq 60); do
-  holder=$(ck --namespace "$ns" get lease pool-pool-a -o jsonpath='{.spec.renewTime}' 2>/dev/null || true)
-  [ -n "$holder" ] && break
-  sleep 2
-done
-[ -n "${holder:-}" ] || fail "pool-a's broker does not renew pool-a's Lease in central"
-echo "pool-a's Lease in central renewed at $holder"
+pk --namespace "$ns" rollout status deployment/ectobase-broker --timeout=120s
+
+# Registration: central records the cell's CellIdentity, and the broker
+# renews the heartbeat Lease as that identity.
+until_ok 120 "the broker creates no CellIdentity local in the cell" \
+  cellk get cellidentities.runtime.ectobase.dev local
+identity=$(cellk get cellidentities.runtime.ectobase.dev local -o jsonpath='{.metadata.uid}')
+registered() {
+  [ "$(ck get computecell cell-a -o jsonpath='{.status.registration.cellIdentityUID}')" = "$identity" ] &&
+    [ "$(ck get computecell cell-a -o jsonpath='{.status.conditions[?(@.type=="Registered")].status}')" = True ]
+}
+until_ok 120 "cell-a is not Registered with its CellIdentity $identity" registered
+echo "cell-a is registered as CellIdentity $identity"
+holder() { [ "$(ck --namespace ectobase-cells get lease cell-cell-a -o jsonpath='{.spec.holderIdentity}')" = "$identity" ]; }
+until_ok 60 "the broker does not renew cell-a's heartbeat Lease as $identity" holder
+condition_true() { [ "$(ck get computecell cell-a -o jsonpath="{.status.conditions[?(@.type==\"$1\")].status}")" = True ]; }
+until_ok 120 "cell-a is not Connected" condition_true Connected
+until_ok 120 "cell-a has not HealthReported" condition_true HealthReported
+ck get computecell cell-a -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
 cellk --namespace ectobase-election get lease -o name | grep -q . || fail "the broker holds no election Lease in the cell"
+
+# Isolation: the principal reads its own cell, but not a grant of another
+# pool (NotFound: no existence oracle), and cannot list grants without
+# its pool's selector (Forbidden).
+ck create namespace smoke
+ck apply -f - <<EOF
+apiVersion: runtime.ectobase.dev/v1alpha1
+kind: MachineInstance
+metadata:
+  name: web-x.e1
+  namespace: smoke
+  labels: {runtime.ectobase.dev/pool: pool-x}
+spec:
+  machineRef: {name: web-x}
+  epoch: 1
+  role: Active
+  class: {name: small}
+  poolRef: {name: pool-x}
+EOF
+instance_uid=$(ck --namespace smoke get machineinstance web-x.e1 -o jsonpath='{.metadata.uid}')
+ck apply -f - <<EOF
+apiVersion: runtime.ectobase.dev/v1alpha1
+kind: VolumeAttachment
+metadata:
+  name: va-x
+  namespace: smoke
+  labels: {runtime.ectobase.dev/pool: pool-x}
+spec:
+  volumeRef: {name: vol-x}
+  instanceName: web-x.e1
+  instanceUID: $instance_uid
+  volume: vol-x
+  epoch: 1
+  mode: Active
+  poolRef: {name: pool-x}
+EOF
+central_url=$(ck config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+cat > "$tmp/principal.kubeconfig" <<EOF
+apiVersion: v1
+kind: Config
+clusters:
+  - name: central
+    cluster: {server: "$central_url", certificate-authority: "$tmp/ca.crt"}
+users:
+  - name: cell-a
+    user: {token: "$(ck --namespace ectobase-cells create token cell-a --duration=10m)"}
+contexts:
+  - name: central
+    context: {cluster: central, user: cell-a}
+current-context: central
+EOF
+prk() { kubectl --kubeconfig "$tmp/principal.kubeconfig" "$@"; }
+prk get computecell cell-a -o name >/dev/null || fail "cell-a's principal cannot read its ComputeCell"
+if out=$(prk --namespace smoke get volumeattachments.runtime.ectobase.dev va-x 2>&1); then
+  fail "cell-a's principal reads pool-x's VolumeAttachment"
+fi
+grep -q NotFound <<<"$out" || fail "cell-a's principal is answered '$out' for pool-x's VolumeAttachment, want NotFound"
+if out=$(prk --namespace smoke get volumeattachments.runtime.ectobase.dev 2>&1); then
+  fail "cell-a's principal lists VolumeAttachments without its pool's selector"
+fi
+grep -q Forbidden <<<"$out" || fail "cell-a's principal is answered '$out' for an unselected list, want Forbidden"
+echo "cell-a's principal: pool-x's grant NotFound, an unselected list Forbidden"
+
 computelet_node=$(pk --namespace "$ns" get pods -l app.kubernetes.io/component=computelet -o jsonpath='{.items[*].spec.nodeName}')
 [ "$computelet_node" = "$node" ] || fail "the computelet is scheduled on '$computelet_node', want $node"
 
@@ -179,7 +307,7 @@ secrets=(ectobase-apiserver-tls ectobase-etcd-tls ectobase-etcd-client-tls)
 certs() { for s in "${secrets[@]}"; do ck --namespace "$ns" get secret "$s" -o jsonpath='{.data}'; echo; done; }
 before=$(certs)
 helm upgrade ectobase "$chart" --kubeconfig "$central_kc" --namespace "$ns" \
-  --set image.tag="$tag" --set-json 'brokerAccess=["pool-a"]' --wait --timeout 180s
+  --set image.tag="$tag" --wait --timeout 180s
 [ "$(certs)" = "$before" ] || fail "helm upgrade changed the certificates"
 ca=$(ck --namespace "$ns" get secret ectobase-apiserver-tls -o jsonpath='{.data.ca\.crt}')
 for group in compute storage networking runtime; do
@@ -187,4 +315,19 @@ for group in compute storage networking runtime; do
     || fail "the APIService of $group lost the serving certificate's CA"
 done
 ck get machines -A
+
+# Garbage collection: with the controller manager stopped (it would delete
+# the cell's objects itself, at the finalizer), the ComputeCell is deleted
+# and its finalizer dropped by hand; Kubernetes' garbage collector deletes
+# every object whose owner it was.
+ck --namespace "$ns" scale deployment/ectobase-controller-manager --replicas=0
+ck --namespace "$ns" wait --for=delete pod -l app.kubernetes.io/component=controller-manager --timeout=60s
+ck delete computecell cell-a --wait=false
+ck patch computecell cell-a --type=json -p '[{"op":"remove","path":"/metadata/finalizers"}]'
+until_ok 60 "ComputeCell cell-a is not deleted" absent computecell cell-a
+for obj in "${cell_objects[@]}"; do
+  # shellcheck disable=SC2086
+  until_ok 120 "the garbage collector does not delete $obj" absent $obj
+done
+echo "the garbage collector deleted cell-a's objects"
 echo "kind smoke: ok ($tag)"

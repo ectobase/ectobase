@@ -1,0 +1,14 @@
+# Central's kind cluster: kube-apiserver publishes the user UID header in
+# extension-apiserver-authentication, so the aggregated ectobase apiserver
+# sees a cell principal's UID (cell-controllers plan A D-A2; a principal
+# without one is denied).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: ClusterConfiguration
+        apiServer:
+          extraArgs:
+            requestheader-uid-headers: X-Remote-Uid
