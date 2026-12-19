@@ -50,6 +50,9 @@ type observation struct {
 	// revived is whether, when renew was first seen, the renewal before it
 	// had expired by then, or there was none.
 	revived bool
+	// changed is whether renew replaced a renewTime seen before: a renewal
+	// seen to happen, not one only found (after a start or a Reset).
+	changed bool
 }
 
 // observe records lease at now and returns its observation. ok is false for
@@ -70,7 +73,8 @@ func (o *Observer) observe(lease *coordinationv1.Lease, now time.Time) (observat
 	prev, ok := o.seen[key]
 	if !ok || prev.uid != lease.UID || !prev.renew.Equal(renew) {
 		revived := !ok || !now.Before(prev.at.Add(prev.duration))
-		prev = observation{uid: lease.UID, renew: renew, at: now, revived: revived}
+		changed := ok && prev.uid == lease.UID
+		prev = observation{uid: lease.UID, renew: renew, at: now, revived: revived, changed: changed}
 	}
 	prev.duration = duration
 	o.seen[key] = prev
@@ -122,6 +126,15 @@ func (o *Observer) Next(lease *coordinationv1.Lease, now time.Time, grace time.D
 func (o *Observer) BecameLive(lease *coordinationv1.Lease, now time.Time) bool {
 	obs, ok := o.observe(lease, now)
 	return ok && now.Before(obs.at.Add(obs.duration)) && obs.revived
+}
+
+// Renewed reports whether the holder of lease is live at now by a renewal
+// seen to happen: its current renewTime replaced one seen before. A
+// renewTime first seen (after a start or a Reset) is no evidence that the
+// holder still renews: it may be one written long ago.
+func (o *Observer) Renewed(lease *coordinationv1.Lease, now time.Time) bool {
+	obs, ok := o.observe(lease, now)
+	return ok && now.Before(obs.at.Add(obs.duration)) && obs.changed
 }
 
 // Forget drops what was seen of the Lease key, a Lease that is gone.

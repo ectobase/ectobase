@@ -193,3 +193,29 @@ func TestBecameLive(t *testing.T) {
 		t.Fatal("a Lease never renewed is never live")
 	}
 }
+
+// Renewed: live by a renewal seen to happen, not by a renewTime first seen
+// (after a start or a Reset, an old renewTime is no evidence the holder
+// still renews).
+func TestRenewed(t *testing.T) {
+	var o Observer
+	if o.Renewed(lease(start, 10), start) {
+		t.Fatal("a renewTime first seen is no renewal seen")
+	}
+	if !o.Renewed(lease(start.Add(time.Second), 10), start.Add(time.Second)) {
+		t.Fatal("a changed renewTime is a renewal seen")
+	}
+	if o.Renewed(lease(start.Add(time.Second), 10), start.Add(time.Minute)) {
+		t.Fatal("an expired holder is not renewed")
+	}
+	o.Reset()
+	if o.Renewed(lease(start.Add(2*time.Minute), 10), start.Add(2*time.Minute)) {
+		t.Fatal("after a reset, a renewTime first seen is no renewal seen")
+	}
+	if !o.Renewed(lease(start.Add(2*time.Minute+time.Second), 10), start.Add(2*time.Minute+time.Second)) {
+		t.Fatal("after a reset, a change is")
+	}
+	if o.Renewed(nil, start) {
+		t.Fatal("no Lease")
+	}
+}
