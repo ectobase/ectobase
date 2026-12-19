@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -91,12 +92,24 @@ func (f *Follower) Start(ctx context.Context, opts generic.RESTOptionsGetter, so
 			d()
 		}
 	}
+	configs := make([]generic.RESTOptions, len(sources))
 	for i, src := range sources {
 		o, err := opts.GetRESTOptions(src.GroupResource, src.New())
 		if err != nil {
-			destroyAll()
 			return fmt.Errorf("the revocation watch's storage: %w", err)
 		}
+		configs[i] = o
+	}
+	// Progress is one etcd's revision (the least the sources applied, the
+	// highest current one): revisions of different etcds are unrelated.
+	for i, o := range configs[1:] {
+		if !slices.Equal(o.StorageConfig.Transport.ServerList, configs[0].StorageConfig.Transport.ServerList) {
+			return fmt.Errorf("the revocation watch follows one etcd: %s is stored on %v, %s on %v", sources[i+1].GroupResource,
+				o.StorageConfig.Transport.ServerList, sources[0].GroupResource, configs[0].StorageConfig.Transport.ServerList)
+		}
+	}
+	for i, src := range sources {
+		o := configs[i]
 		raw, destroy, err := generic.NewRawStorage(o.StorageConfig, src.New, src.NewList, src.Prefix)
 		if err != nil {
 			destroyAll()
@@ -506,8 +519,8 @@ func (f *Follower) sampleLag(ctx context.Context, raws []storage.Interface) {
 }
 
 // currentRevision is the highest current revision, read linearizably,
-// through every source's storage (the same etcd unless a resource's
-// storage is overridden), or the first source's error.
+// through every source's storage (one etcd: Start refuses sources on
+// different etcds), or the first source's error.
 func currentRevision(ctx context.Context, raws []storage.Interface) (uint64, error) {
 	var current uint64
 	for _, raw := range raws {
