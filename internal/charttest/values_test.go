@@ -25,10 +25,10 @@ func TestCertManagerExcludesASuppliedCertificate(t *testing.T) {
 
 // A flag value is one arg, whatever YAML would make of it unquoted.
 func TestFlagValuesAreQuoted(t *testing.T) {
-	objs := charttest.Render(t, chart, "--set-string", "controllerManager.flags.pool-lease-namespace=a: b",
+	objs := charttest.Render(t, chart, "--set-string", "controllerManager.flags.provider-lease-namespace=a: b",
 		"--set-string", "controllerManager.flags.leader-election-namespace=#c")
 	args := charttest.ContainerArgs(t, charttest.Find(t, objs, "Deployment", charttest.Release+"-controller-manager"), "controller-manager")
-	for _, want := range []string{"--pool-lease-namespace=a: b", "--leader-election-namespace=#c"} {
+	for _, want := range []string{"--provider-lease-namespace=a: b", "--leader-election-namespace=#c"} {
 		if !slices.Contains(args, want) {
 			t.Errorf("args %q lack %q", args, want)
 		}

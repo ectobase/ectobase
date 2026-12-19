@@ -315,7 +315,7 @@ Every networkprovider, while it leads, renews a Lease
 `network-plugin.<plugin>`, held by its pod (`POD_NAME`, else the
 hostname), in its `--provider-lease-namespace`
 (`Options.ProviderLeaseNamespace`, default `ectobase-system`). That
-namespace must equal the controller manager's `--pool-lease-namespace`,
+namespace must equal the controller manager's `--provider-lease-namespace`,
 where central looks for the Lease; a mismatch marks every Pending grant
 of the plugin NoProvider. In that namespace the network provider needs a
 Role granting `get`, `create`, `update` and `patch` on

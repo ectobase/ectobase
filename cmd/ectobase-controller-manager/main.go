@@ -66,7 +66,7 @@ func main() {
 		// ServiceAccounts and their RBAC objects (cell.Objects), and only
 		// those.
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&coordinationv1.Lease{}:  {Namespaces: map[string]cache.Config{c.poolLeaseNamespace: {}, computev1alpha1.CellNamespace: {}}},
+			&coordinationv1.Lease{}:  {Namespaces: map[string]cache.Config{c.providerLeaseNamespace: {}, computev1alpha1.CellNamespace: {}}},
 			&corev1.ServiceAccount{}: {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}, computev1alpha1.CellAgentNamespace: {}}},
 			&rbacv1.Role{}:           {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
 			&rbacv1.RoleBinding{}:    {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
@@ -87,7 +87,7 @@ func main() {
 	}
 	// The provider Leases share the pool Leases' namespace, the only one
 	// whose Leases the manager caches.
-	if err := (&scheduler.ProviderReconciler{Client: mgr.GetClient(), LeaseNamespace: c.poolLeaseNamespace}).SetupWithManager(mgr); err != nil {
+	if err := (&scheduler.ProviderReconciler{Client: mgr.GetClient(), LeaseNamespace: c.providerLeaseNamespace}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up the network provider watch")
 		os.Exit(1)
 	}

@@ -92,7 +92,7 @@ type Options struct {
 	// ProviderLeaseNamespace holds the provider Lease
 	// (runtimev1alpha1.ProviderLeaseName of the plugin served), renewed while
 	// this networkprovider leads: central reports grants of a plugin without a
-	// live one NoProvider. It must equal central's --pool-lease-namespace,
+	// live one NoProvider. It must equal central's --provider-lease-namespace,
 	// where the controller manager looks for the Lease. Default
 	// runtimev1alpha1.DefaultProviderLeaseNamespace. RBAC: get, create,
 	// update, patch of Leases there.

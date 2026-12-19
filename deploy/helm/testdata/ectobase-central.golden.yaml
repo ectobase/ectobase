@@ -611,7 +611,7 @@ spec:
             - "--migration-timeout=30m"
             - "--offline-stop-timeout=2m"
             - "--pool-grace=5m"
-            - "--pool-lease-namespace=ectobase-system"
+            - "--provider-lease-namespace=ectobase-system"
           ports:
             - name: probes
               containerPort: 8081

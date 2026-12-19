@@ -37,7 +37,7 @@ func parseFlags(args []string) (*config, error) {
 	// On by default: one networkprovider is active per plugin.
 	fs.BoolVar(&leaderElect, "leader-elect", true, "Enable leader election in central, so one networkprovider per plugin is active.")
 	fs.StringVar(&c.options.LeaderElectionNamespace, "leader-election-namespace", networkprovider.DefaultLeaderElectionNamespace, "Namespace of the leader-election Lease in central.")
-	fs.StringVar(&c.options.ProviderLeaseNamespace, "provider-lease-namespace", runtimev1alpha1.DefaultProviderLeaseNamespace, "Central namespace of the provider Lease this networkprovider renews while it leads; must equal the controller manager's --pool-lease-namespace.")
+	fs.StringVar(&c.options.ProviderLeaseNamespace, "provider-lease-namespace", runtimev1alpha1.DefaultProviderLeaseNamespace, "Central namespace of the provider Lease this networkprovider renews while it leads; must equal the controller manager's --provider-lease-namespace.")
 	fs.StringVar(&c.options.MetricsBindAddress, "metrics-bind-address", "0", "Address the metrics endpoint binds to; 0 disables it.")
 	c.zap.BindFlags(fs)
 	if err := fs.Parse(args); err != nil {

@@ -87,7 +87,7 @@ controllerManager:
     migration-timeout: 30m
     offline-stop-timeout: 2m
     pool-grace: 5m                  # a cell's heartbeat Lease expired this long: its pool is Lost
-    pool-lease-namespace: ectobase-system   # the networkproviders' provider Leases
+    provider-lease-namespace: ectobase-system   # the networkproviders' provider Leases
   extraArgs: []
   resources:
     requests: {cpu: 100m, memory: 128Mi}

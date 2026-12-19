@@ -32,7 +32,7 @@
 // ectobase-fence-enforcer/<plugin>); create and update Leases in the
 // leader-election namespace; get, create, update and patch Leases in the
 // provider Lease namespace (its provider Lease network-plugin.<plugin>),
-// which must be central's --pool-lease-namespace; get Machines (read past
+// which must be central's --provider-lease-namespace; get Machines (read past
 // the cache, to decide whether a deleted Fence may be lifted). It never
 // writes a Fence's spec or metadata.
 // The broker needs patch on central NetworkAttachments' status to reflect
