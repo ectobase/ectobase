@@ -56,7 +56,8 @@ func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, pool stri
 }
 
 // InstanceReplica returns the pool-cluster copy of a central instance: its
-// spec verbatim but spec.hostRef, and its labels plus the central UID. It
+// spec verbatim but spec.hostRef, and its labels plus the central UID, with
+// the machine-uid label its spec.machineRef.uid. It
 // has no owner, because the Machine exists only in central.
 //
 // spec.hostRef is the cell's: its host scheduler places the copy (spec §4.4).
@@ -71,8 +72,16 @@ func InstanceReplica(inst *runtimev1alpha1.MachineInstance) (*runtimeac.MachineI
 		return nil, fmt.Errorf("copying instance spec: %w", err)
 	}
 	spec.HostRef = nil
+	labels := replicaLabels(inst.Labels, inst.UID)
+	// The copy's Machine is its spec's: the cell keys sibling exclusion on
+	// the label (cell allocation and fencing design §10 A6).
+	if uid := inst.Spec.MachineRef.UID; uid != "" {
+		labels[runtimev1alpha1.LabelMachineUID] = string(uid)
+	} else {
+		delete(labels, runtimev1alpha1.LabelMachineUID)
+	}
 	return runtimeac.MachineInstance(inst.Name, inst.Namespace).
-		WithLabels(replicaLabels(inst.Labels, inst.UID)).
+		WithLabels(labels).
 		WithSpec(spec), nil
 }
 

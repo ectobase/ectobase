@@ -124,7 +124,7 @@ func (p *Plugin) recordUpdate(ctx context.Context, a admission.Attributes, old, 
 			return err
 		}
 	}
-	return nil
+	return p.entries(ctx, a, old, cur)
 }
 
 // recordDelete: the Delete row. An empty record of a retired incarnation
