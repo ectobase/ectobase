@@ -234,6 +234,19 @@ func TestRecordCreate(t *testing.T) {
 		{"an inventory of another incarnation is none", withCell(func(c *cell) { c.hosts["h1"].Status.Inventory = inventory("hu0", 2) }),
 			scheduler, newRecord(), ""},
 
+		// The quarantine's nonce is new (review I1): an inventory already
+		// echoing it was taken before the quarantine and must not clear it.
+		{"the nonce the Host's inventory already echoes", withCell(func(c *cell) {
+			c.hosts["h1"].Status.Inventory = inventory("hu1", 0)
+			c.hosts["h1"].Status.Inventory.AllocationNonce = "n1"
+		}), scheduler, with(func(r *runtimeapi.HostAllocation) {
+			r.Spec.ForeignUsage = runtimeapi.ForeignUsage{InventorySession: "s1", InventorySequence: 4}
+		}), "nonce"},
+		{"the nonce an inventory of another incarnation echoes", withCell(func(c *cell) {
+			c.hosts["h1"].Status.Inventory = inventory("hu0", 0)
+			c.hosts["h1"].Status.Inventory.AllocationNonce = "n1"
+		}), scheduler, newRecord(), "nonce"},
+
 		// The restore barrier (§4.17, the third review).
 		{"no restorePending during a restore", withCell(func(c *cell) { c.config.Spec.Restore = restoring() }), scheduler, newRecord(), "restorePending"},
 		{"restorePending during a restore", withCell(func(c *cell) { c.config.Spec.Restore = restoring() }), scheduler,
@@ -304,7 +317,7 @@ func TestRecordCreate(t *testing.T) {
 // inventory is a report of incarnation uid, session s1 at sequence 4, with n
 // leftover evpn attachments.
 func inventory(uid types.UID, n int) *runtimeapi.HostInventory {
-	inv := &runtimeapi.HostInventory{HostUID: uid, SessionUID: "s1", Sequence: 4, AllocationNonce: "n1"}
+	inv := &runtimeapi.HostInventory{HostUID: uid, SessionUID: "s1", Sequence: 4, AllocationNonce: "n0"}
 	for range n {
 		inv.ForeignAttachments = append(inv.ForeignAttachments, runtimeapi.ForeignAttachment{Kind: "Network", Plugin: "evpn", Target: "old/eth0"})
 	}

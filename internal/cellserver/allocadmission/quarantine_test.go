@@ -151,6 +151,18 @@ func TestQuarantineSet(t *testing.T) {
 	check(t, "a new reason with the old nonce", testCell(), update(scheduler, "", reason, quarantined(runtimeapi.QuarantineInventoryPending)), "nonce")
 	reason.Spec.Quarantine.InventoryNonce = "n2"
 	check(t, "a new reason with a new nonce", testCell(), update(scheduler, "", reason, quarantined(runtimeapi.QuarantineInventoryPending)), "")
+
+	// The new nonce is not one the Host's inventory already echoes (review
+	// I1): that inventory was taken before the quarantine was set.
+	echoes := func(n string) *cell {
+		return clearCell(func(c *cell) { c.hosts["h1"].Status.Inventory.AllocationNonce = n })
+	}
+	check(t, "set with the nonce the inventory echoes", echoes("n2"), update(scheduler, "", set, open), "nonce")
+	check(t, "a new reason with the nonce the inventory echoes", echoes("n2"),
+		update(scheduler, "", reason, quarantined(runtimeapi.QuarantineInventoryPending)), "nonce")
+	check(t, "set with a nonce the inventory does not echo", echoes("n1"), update(scheduler, "", set, open), "")
+	check(t, "set while the Host is unreadable", clearCell(func(c *cell) { c.err = errors.New("etcd down") }),
+		update(scheduler, "", set, open), "could not read")
 }
 
 // TestRestoreBarrier: restorePending is a barrier of its own (the third
@@ -192,7 +204,10 @@ func TestRestoreBarrier(t *testing.T) {
 	check(t, "an admin clears the barrier of a quarantine that cannot clear", clearCell(func(c *cell) {
 		c.instances = append(c.instances, boundInstance("3", "h1", "hu1"))
 	}), update(admin, "", stillQ, stored), "no entry")
-	check(t, "an admin sets the barrier", clearCell(), update(admin, "", stored, cleared(quarantined(runtimeapi.QuarantineInventoryPending))), "")
+	// It sets InventoryPending with it, under a new nonce (review I1, I2).
+	setBarrier := stored.DeepCopy()
+	setBarrier.Spec.Quarantine.InventoryNonce = "n2"
+	check(t, "an admin sets the barrier", clearCell(), update(admin, "", setBarrier, cleared(quarantined(runtimeapi.QuarantineInventoryPending))), "")
 }
 
 // TestAdopt: Adopt (§4.5, §4.17): an admin's repair of a quarantined
