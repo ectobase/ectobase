@@ -47,8 +47,9 @@ type observation struct {
 	at time.Time
 	// duration is the Lease's duration at the last look.
 	duration time.Duration
-	// revived is whether, when renew was first seen, the renewal before it
-	// had expired by then, or there was none.
+	// revived is whether, when renew was first seen, the holder was not
+	// live by a renewal seen to happen: the renewal before it had expired
+	// by then, or was only found (not changed), or there was none.
 	revived bool
 	// changed is whether renew replaced a renewTime seen before: a renewal
 	// seen to happen, not one only found (after a start or a Reset).
@@ -72,8 +73,8 @@ func (o *Observer) observe(lease *coordinationv1.Lease, now time.Time) (observat
 	}
 	prev, ok := o.seen[key]
 	if !ok || prev.uid != lease.UID || !prev.renew.Equal(renew) {
-		revived := !ok || !now.Before(prev.at.Add(prev.duration))
 		changed := ok && prev.uid == lease.UID
+		revived := !changed || !prev.changed || !now.Before(prev.at.Add(prev.duration))
 		prev = observation{uid: lease.UID, renew: renew, at: now, revived: revived, changed: changed}
 	}
 	prev.duration = duration
@@ -118,14 +119,16 @@ func (o *Observer) Next(lease *coordinationv1.Lease, now time.Time, grace time.D
 	return 0
 }
 
-// BecameLive reports whether the holder of lease is live at now by a
-// renewal that revived it: its renewTime was first seen after the one before
-// had expired, or it is the first one seen. A heartbeat of a live holder
-// did not make it live. It tells the same however often, and by whom, the
-// renewal is looked at.
+// BecameLive reports whether the holder of lease is Renewed at now by a
+// renewal that revived it: the renewal before it had expired, or was only
+// found, not seen to happen. A heartbeat of a holder Renewed already did
+// not make it live, and neither did a renewTime only found (at a start,
+// after a Reset, or of a Lease made anew), which may have been written long
+// ago by a holder that is gone. It tells the same however often, and by
+// whom, the renewal is looked at.
 func (o *Observer) BecameLive(lease *coordinationv1.Lease, now time.Time) bool {
 	obs, ok := o.observe(lease, now)
-	return ok && now.Before(obs.at.Add(obs.duration)) && obs.revived
+	return ok && now.Before(obs.at.Add(obs.duration)) && obs.changed && obs.revived
 }
 
 // Renewed reports whether the holder of lease is live at now by a renewal

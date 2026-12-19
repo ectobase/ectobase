@@ -167,15 +167,21 @@ func TestForgetResetAndRetain(t *testing.T) {
 	}
 }
 
-// TestBecameLive pins what wakes a waiting instance: a renewTime that
-// revives a holder whose earlier one had expired (or that was never seen),
-// however often it is looked at, while a heartbeat of a live holder does not.
+// TestBecameLive pins what wakes a waiting instance: a renewal seen to
+// happen (Renewed) that revives a holder whose earlier one had expired, or
+// that is the first renewal seen, however often it is looked at, while a
+// heartbeat of a live holder does not. A renewTime only found (at a start,
+// after a Reset, or of a Lease made anew) is none: it may have been
+// written long ago, by a holder that is gone.
 func TestBecameLive(t *testing.T) {
 	var o Observer
-	if !o.BecameLive(lease(start, 10), start) {
-		t.Fatal("a Lease first seen is live")
+	if o.BecameLive(lease(start, 10), start) {
+		t.Fatal("a renewTime first seen is no renewal seen")
 	}
-	if !o.BecameLive(lease(start, 10), start.Add(time.Second)) {
+	if !o.BecameLive(lease(start.Add(time.Second), 10), start.Add(time.Second)) {
+		t.Fatal("the first renewal seen makes the holder live")
+	}
+	if !o.BecameLive(lease(start.Add(time.Second), 10), start.Add(2*time.Second)) {
 		t.Fatal("looking at the same renewal again tells the same")
 	}
 	if o.BecameLive(lease(start.Add(5*time.Second), 10), start.Add(5*time.Second)) {
@@ -188,6 +194,18 @@ func TestBecameLive(t *testing.T) {
 	o.Live(revived, start.Add(time.Minute)) // seen first by someone else
 	if !o.BecameLive(revived, start.Add(time.Minute)) {
 		t.Fatal("a renewal after the holder expired revives it, whoever saw it first")
+	}
+	o.Reset()
+	if o.BecameLive(lease(start.Add(2*time.Minute), 10), start.Add(2*time.Minute)) {
+		t.Fatal("after a reset, a renewTime first seen is no renewal seen")
+	}
+	if !o.BecameLive(lease(start.Add(2*time.Minute+time.Second), 10), start.Add(2*time.Minute+time.Second)) {
+		t.Fatal("after a reset, the first renewal seen makes the holder live")
+	}
+	remade := lease(start.Add(3*time.Minute), 10)
+	remade.UID = "another-lease-uid"
+	if o.BecameLive(remade, start.Add(3*time.Minute)) {
+		t.Fatal("the renewTime of a Lease made anew is no renewal seen")
 	}
 	if o.BecameLive(nil, start) || o.BecameLive(&coordinationv1.Lease{}, start) {
 		t.Fatal("a Lease never renewed is never live")

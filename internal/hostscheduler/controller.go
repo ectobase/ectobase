@@ -151,9 +151,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	fit, misfits := NetworkFit(Eligible(hosts, inst, siblings), NICs(inst, nets), used)
 	host, ok := Place(fit, inst, siblings)
 	if !ok {
-		// Host changes, a Lease going live, and instance deletions on the pool
-		// re-enqueue its bindable unbound instances. A quarantine ending makes
-		// no event: look again when the first ends.
+		// Host changes, a Lease going live, instance deletions on the pool and
+		// configuration changes re-enqueue its bindable unbound instances. A
+		// quarantine ending makes no event: look again when the first ends.
 		reason := runtimev1alpha1.ReasonNoFit
 		if RejectedHosts(inst).Len() > 0 {
 			// Hosts that rejected it never take it at this epoch: the
@@ -204,7 +204,8 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 	return nets, vols, nil
 }
 
-// liveHosts returns pool's live hosts with their usage (the instances the
+// liveHosts returns pool's eligible hosts (LiveHosts, a Lease seen
+// renewed) with their usage (the instances the
 // cache shows bound, plus the bindings this scheduler assumed), and every
 // instance copy the cache shows, with the assumed bindings it does not show
 // yet folded into their spec.hostRef: SiblingHosts then sees a copy this
@@ -226,7 +227,9 @@ func (r *Reconciler) liveHosts(ctx context.Context, pool string, cfg runtimev1al
 	}
 	r.leases.Retain(r.LeaseNamespace, leases.Items)
 	now := r.now()
-	live := func(lease *coordinationv1.Lease) bool { return r.leases.Live(lease, now) }
+	// A host counts once a renewal of its Lease was seen: a renewTime only
+	// found (at a start) may have been written by a computelet long gone.
+	live := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
 	used := r.usage(instances.Items)
 	r.foldAssumed(instances.Items)
 	return LiveHosts(pool, hosts.Items, leases.Items, used, live, now, cfg), instances.Items,
@@ -586,6 +589,12 @@ func (r *Reconciler) unboundIn(ctx context.Context, pool string) []reconcile.Req
 	if pool == "" {
 		return nil
 	}
+	return r.unbound(ctx, func(p string) bool { return p == pool })
+}
+
+// unbound returns a request for every instance a host with room could take
+// now (see unboundIn) on a pool that matches.
+func (r *Reconciler) unbound(ctx context.Context, matches func(pool string) bool) []reconcile.Request {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, instances); err != nil {
 		return nil
@@ -593,7 +602,7 @@ func (r *Reconciler) unboundIn(ctx context.Context, pool string) []reconcile.Req
 	var reqs []reconcile.Request
 	for i := range instances.Items {
 		inst := &instances.Items[i]
-		if inst.Spec.PoolRef == nil || inst.Spec.PoolRef.Name != pool || inst.Spec.HostRef != nil || !inst.DeletionTimestamp.IsZero() {
+		if inst.Spec.PoolRef == nil || !matches(inst.Spec.PoolRef.Name) || inst.Spec.HostRef != nil || !inst.DeletionTimestamp.IsZero() {
 			continue
 		}
 		nets, vols, err := r.grants(ctx, inst)
@@ -646,6 +655,12 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	byLeaseHost := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		return r.unboundIn(ctx, r.poolOfHost(ctx, obj.GetName()))
 	})
+	// A change of the cell's configuration (a quarantine shortened or
+	// lengthened, the configuration created at last) may make room on any
+	// pool, or take it away: every waiting instance looks again at once.
+	byConfiguration := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+		return r.unbound(ctx, func(string) bool { return true })
+	})
 	byInstancePool := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		inst, ok := obj.(*runtimev1alpha1.MachineInstance)
 		if !ok || inst.Spec.PoolRef == nil {
@@ -654,9 +669,10 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return r.unboundIn(ctx, inst.Spec.PoolRef.Name)
 	})
 
-	// Only a Lease going live makes room: a renewal seen after the one
-	// before had expired (liveness.Observer.BecameLive). A heartbeat renewing
-	// a live Lease does not, and a Lease lapsing or removed takes room away.
+	// Only a Lease going live makes room: a renewal seen to happen after the
+	// one before had expired or was only found (liveness.Observer.BecameLive).
+	// A heartbeat renewing a live Lease does not, nor does a Lease only
+	// found (at a start), and a Lease lapsing or removed takes room away.
 	asLease := func(obj client.Object) *coordinationv1.Lease {
 		lease, _ := obj.(*coordinationv1.Lease)
 		return lease
@@ -686,6 +702,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&runtimev1alpha1.Host{}, byHost).
 		Watches(&coordinationv1.Lease{}, byLeaseHost, builder.WithPredicates(leaseWentLive)).
 		Watches(&runtimev1alpha1.MachineInstance{}, byInstancePool, builder.WithPredicates(deleted)).
+		Watches(&runtimev1alpha1.CellConfiguration{}, byConfiguration).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r)
 }

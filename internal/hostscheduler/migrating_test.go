@@ -44,9 +44,13 @@ var _ = Describe("host scheduler and migration", func() {
 		}
 		Expect(pool.Create(ctx, h)).To(Succeed())
 		DeferCleanup(pool.Delete, ctx, h)
-		lease := coordinationv1ac.Lease(h.Name, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
-			WithHolderIdentity(h.Name).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
-		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
+		// Renewed twice: the scheduler takes a host only once it saw a
+		// renewal happen.
+		for range 2 {
+			lease := coordinationv1ac.Lease(h.Name, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
+				WithHolderIdentity(h.Name).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
+			Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
+		}
 		markReady(ctx, h.Name, metav1.ConditionTrue)
 		return h.Name
 	}

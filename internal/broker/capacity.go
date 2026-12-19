@@ -18,7 +18,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -49,8 +51,9 @@ type CapacityReporter struct {
 	Now func() time.Time
 	// Config reads the cell's configuration (cellconfig.Reader.Get): a host
 	// counts only while hosteligibility.Eligible. While the cell has none
-	// (cellconfig.ErrMissing) nothing is reported: the pool is looked at
-	// again every cellconfig.Retry.
+	// (cellconfig.ErrMissing) no host counts: the pool is reported with no
+	// room, so central places nothing the cell would not bind, and looked
+	// at again every cellconfig.Retry.
 	Config func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error)
 
 	// leases times the hosts' Lease renewals by the local clock.
@@ -73,10 +76,8 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, errors.New("the capacity reporter has no configuration reader")
 	}
 	cfg, err := r.Config(ctx)
-	if errors.Is(err, cellconfig.ErrMissing) {
-		return ctrl.Result{RequeueAfter: cellconfig.Retry}, nil
-	}
-	if err != nil {
+	configured := err == nil
+	if err != nil && !errors.Is(err, cellconfig.ErrMissing) {
 		return ctrl.Result{}, err
 	}
 	classes, err := r.classes(ctx)
@@ -110,15 +111,24 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	now := r.now()
 	r.leases.Retain(r.LeaseNamespace, leases.Items)
-	isLive := func(lease *coordinationv1.Lease) bool { return r.leases.Live(lease, now) }
-	live := hostscheduler.LiveHosts(name, hosts.Items, leases.Items, hostscheduler.Usage(instances.Items), isLive, now, cfg)
+	// A host counts once a renewal of its Lease was seen: a renewTime only
+	// found (at a start) may have been written by a computelet long gone.
+	// Without a configuration the cell binds nothing, so no host counts.
+	var live []hostscheduler.HostInfo
+	if configured {
+		isLive := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
+		live = hostscheduler.LiveHosts(name, hosts.Items, leases.Items, hostscheduler.Usage(instances.Items), isLive, now, cfg)
+	}
 	report := hostscheduler.Capacity(live, onPool, classes)
 	profiles := NetworkProfiles(live)
 
 	// A host going stale, or leaving quarantine, makes no event; look again
-	// when the next live Lease expires or the next quarantine ends.
+	// when the next live Lease expires or the next quarantine ends. Without
+	// a configuration, look for one again every cellconfig.Retry.
 	result := ctrl.Result{RequeueAfter: r.nextExpiry(hosts.Items, leases.Items, now)}
-	if end := hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg); end > 0 && (result.RequeueAfter == 0 || end < result.RequeueAfter) {
+	if !configured {
+		result.RequeueAfter = cellconfig.Retry
+	} else if end := hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg); end > 0 && (result.RequeueAfter == 0 || end < result.RequeueAfter) {
 		result.RequeueAfter = end
 	}
 	if sameCapacity(mp.Status.Classes, report) && apiequality.Semantic.DeepEqual(mp.Status.NetworkProfiles, profiles) {
@@ -238,6 +248,23 @@ func (r *CapacityReporter) SetupWithManager(mgr ctrl.Manager, centralCluster clu
 		}
 		return allPools()
 	})
+	// Every renewal is looked at as it arrives, so two renewals that one
+	// pass would see as one are each seen (liveness.Observer.Renewed).
+	observe := predicate.TypedFuncs[*coordinationv1.Lease]{
+		CreateFunc: func(e event.TypedCreateEvent[*coordinationv1.Lease]) bool {
+			r.leases.Expiry(e.Object, r.now())
+			return true
+		},
+		UpdateFunc: func(e event.TypedUpdateEvent[*coordinationv1.Lease]) bool {
+			r.leases.Expiry(e.ObjectNew, r.now())
+			return true
+		},
+	}
+	// A change of the cell's configuration (a quarantine changed, the
+	// configuration created or deleted) is reported at once.
+	byConfiguration := handler.TypedEnqueueRequestsFromMapFunc(func(context.Context, *runtimev1alpha1.CellConfiguration) []reconcile.Request {
+		return allPools()
+	})
 	byInstance := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, inst *runtimev1alpha1.MachineInstance) []reconcile.Request {
 		if inst.Spec.PoolRef == nil {
 			return nil
@@ -250,7 +277,8 @@ func (r *CapacityReporter) SetupWithManager(mgr ctrl.Manager, centralCluster clu
 		WatchesRawSource(source.Kind(centralCluster.GetCache(), &computev1alpha1.MachinePool{}, byPool)).
 		WatchesRawSource(source.Kind(centralCluster.GetCache(), &computev1alpha1.MachineClass{}, byClass)).
 		WatchesRawSource(source.Kind(mgr.GetCache(), &runtimev1alpha1.Host{}, byHost)).
-		WatchesRawSource(source.Kind(mgr.GetCache(), &coordinationv1.Lease{}, byLease)).
+		WatchesRawSource(source.Kind(mgr.GetCache(), &coordinationv1.Lease{}, byLease, observe)).
 		WatchesRawSource(source.Kind(mgr.GetCache(), &runtimev1alpha1.MachineInstance{}, byInstance)).
+		WatchesRawSource(source.Kind(mgr.GetCache(), &runtimev1alpha1.CellConfiguration{}, byConfiguration)).
 		Complete(r)
 }

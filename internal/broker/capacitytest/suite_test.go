@@ -80,4 +80,13 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		Config:         cellconfig.NewReader(mgr.GetClient()).Get,
 	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
 	testenv.RunManager(mgr)
+	// The first report comes from a reconcile, which waits for the
+	// reporter's caches: a spec's Lease writes are then seen as they
+	// happen, not only found at the start (a renewTime only found counts
+	// for nothing, see liveness.Observer.Renewed).
+	Eventually(func(g Gomega) {
+		mp := &computev1alpha1.MachinePool{}
+		g.Expect(central.Get(ctx, client.ObjectKey{Name: reportedPool}, mp)).To(Succeed())
+		g.Expect(mp.Status.Classes).NotTo(BeEmpty())
+	}).Should(Succeed())
 })

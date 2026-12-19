@@ -29,6 +29,7 @@ import (
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -92,8 +93,11 @@ var _ = Describe("host scheduler", func() {
 				WithRenewTime(metav1.NewMicroTime(renewTime)))
 		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 	}
-	// renew renews the host's Lease now for 40 seconds.
+	// renew renews the host's Lease now for 40 seconds, twice: the
+	// scheduler takes a host only once it saw a renewal happen
+	// (liveness.Observer.Renewed), not by a renewTime it merely found.
 	renew := func(host string) {
+		renewIn(runtimev1alpha1.DefaultHostLeaseNamespace, host, time.Now(), 40)
 		renewIn(runtimev1alpha1.DefaultHostLeaseNamespace, host, time.Now(), 40)
 	}
 
@@ -354,6 +358,31 @@ var _ = Describe("host scheduler", func() {
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 	})
 
+	It("binds nothing to a host whose Lease it found at its start until it sees a renewal, and binds after one", func() {
+		// The Lease was written before this scheduler started, as fresh by
+		// its renewTime as any: its computelet may have died while the cell
+		// was down. Only a renewal this scheduler sees counts.
+		h := newHost("a", "2", "2Gi")
+		renewIn(hiddenLeases, h, time.Now(), 40)
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		r := &hostscheduler.Reconciler{Client: pool, LeaseNamespace: hiddenLeases, Config: cellconfig.NewReader(pool).Get}
+		reconcile := func() {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		reconcile()
+		Expect(hostOf("web")).To(BeEmpty(), "a Lease found at the start is no renewal seen")
+		Expect(hostScheduledReason("web")).To(Equal(runtimev1alpha1.ReasonNoFit))
+		reconcile()
+		Expect(hostOf("web")).To(BeEmpty(), "looking again at the same renewTime sees no renewal")
+
+		By("renewing the Lease")
+		renewIn(hiddenLeases, h, time.Now(), 40)
+		reconcile()
+		Expect(hostOf("web")).To(Equal(h))
+	})
+
 	It("keeps a returned lost host in quarantine until lostAt plus the quarantine, Lost cleared or not", func() {
 		h := newHost("returned", "2", "2Gi")
 		renew(h)
@@ -378,6 +407,29 @@ var _ = Describe("host scheduler", func() {
 		Expect(c.Status).To(Equal(metav1.ConditionTrue))
 		// lostAt and lastTransitionTime both have second precision.
 		Expect(c.LastTransitionTime.Time).NotTo(BeTemporally("<", end.Add(-time.Second)), "a host in quarantine bound the instance")
+	})
+
+	It("looks again at once when a cell admin changes the configuration", func() {
+		h := newHost("tuned", "2", "2Gi")
+		renew(h)
+		By("a cell admin setting the quarantine to an hour, and a host declared lost ten seconds ago whose Lost an operator cleared")
+		long := suiteConfiguration()
+		long.LostHostQuarantine.Duration = time.Hour
+		testenv.SetCellConfiguration(ctx, pool, long)
+		DeferCleanup(testenv.SetCellConfiguration, ctx, pool, suiteConfiguration())
+		lostAt := metav1.NewTime(time.Now().Add(-10 * time.Second)).Rfc3339Copy()
+		returned := runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithLostAt(lostAt).WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason("Returned").
+			WithMessage("back in service").WithLastTransitionTime(lostAt)))
+		Expect(pool.Status().Apply(ctx, returned, client.FieldOwner("test-hostwatch"), client.ForceOwnership)).To(Succeed())
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		Consistently(hostOf).WithArguments("web").WithTimeout(time.Second).Should(BeEmpty())
+
+		By("setting the quarantine back to seconds: nothing but the configuration changes, and the instance is bound")
+		testenv.SetCellConfiguration(ctx, pool, suiteConfiguration())
+		Eventually(hostOf).WithArguments("web").WithTimeout(10*time.Second).Should(Equal(h),
+			"without looking again, the scheduler would wait for the hour's end")
 	})
 
 	It("binds to a host whose computelet's clock lags far behind, as long as it renews", func() {
@@ -439,6 +491,10 @@ var _ = Describe("host scheduler", func() {
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)})
 			Expect(err).NotTo(HaveOccurred())
 		}
+		// This scheduler first finds the Lease, then sees it renewed.
+		reconcile(a)
+		Expect(hostOf("a")).To(BeEmpty(), "a Lease only found is no renewal seen")
+		renewIn(hiddenLeases, h, time.Now(), 40)
 
 		reconcile(a)
 		Expect(hostOf("a")).To(Equal(h))
@@ -477,6 +533,11 @@ var _ = Describe("host scheduler", func() {
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)})
 			Expect(err).NotTo(HaveOccurred())
 		}
+		// This scheduler first finds the Leases, then sees them renewed.
+		reconcile(e1)
+		Expect(hostOf("web-e1")).To(BeEmpty(), "a Lease only found is no renewal seen")
+		renewIn(hiddenLeases, a, time.Now(), 40)
+		renewIn(hiddenLeases, b, time.Now(), 40)
 
 		reconcile(e1)
 		Expect(hostOf("web-e1")).To(Equal(a), "the hosts tie, and a has the smaller name")

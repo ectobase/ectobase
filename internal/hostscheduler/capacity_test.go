@@ -155,46 +155,59 @@ func TestUsage(t *testing.T) {
 	}
 }
 
+// TestLiveHosts: a host counts once its Lease is seen renewed
+// (liveness.Observer.Renewed), by the local clock, whatever its renewer's
+// clock says. A renewTime only found at a start (stale: its renewer may
+// have died while nothing watched) makes no host eligible until a renewal
+// is seen; a renewTime from the future is no evidence either, unless it
+// changes.
 func TestLiveHosts(t *testing.T) {
 	hosts := []runtimev1alpha1.Host{
 		host("live", "pool-a", res("4", "4Gi")),
 		host("skewed", "pool-a", res("4", "4Gi")),
+		host("ahead", "pool-a", res("4", "4Gi")),
+		host("frozen-ahead", "pool-a", res("4", "4Gi")),
 		host("stale", "pool-a", res("4", "4Gi")),
 		host("leaseless", "pool-a", res("4", "4Gi")),
 		host("elsewhere", "pool-b", res("4", "4Gi")),
 	}
 	var o liveness.Observer
-	leases := func(at time.Time, renewed bool) []coordinationv1.Lease {
-		l := []coordinationv1.Lease{
-			lease("live", now, 40),
+	leases := func(at time.Time) []coordinationv1.Lease {
+		return []coordinationv1.Lease{
+			lease("live", at, 40),
 			// Renewed by a clock three hours behind, every time it is looked at.
-			lease("skewed", now.Add(-3*time.Hour), 40),
+			lease("skewed", at.Add(-3*time.Hour), 40),
+			// Renewed by a clock three hours ahead.
+			lease("ahead", at.Add(3*time.Hour), 40),
+			// Written once by a clock three hours ahead, never again.
+			lease("frozen-ahead", now.Add(3*time.Hour), 40),
+			// Written once, before this process started; never renewed since.
 			lease("stale", now, 40),
-			lease("elsewhere", now, 40),
+			lease("elsewhere", at, 40),
 		}
-		if renewed {
-			l[0] = lease("live", at, 40)
-			l[1] = lease("skewed", at.Add(-3*time.Hour), 40)
-		}
-		return l
 	}
 	used := map[string]corev1.ResourceList{"live": res("1", "1Gi")}
-	liveAt := func(at time.Time) func(*coordinationv1.Lease) bool {
-		return func(l *coordinationv1.Lease) bool { return o.Live(l, at) }
+	renewedAt := func(at time.Time) func(*coordinationv1.Lease) bool {
+		return func(l *coordinationv1.Lease) bool { return o.Renewed(l, at) }
 	}
 
-	got := LiveHosts("pool-a", hosts, leases(now, false), used, liveAt(now), now, cfg)
-	if names := hostNames(got); !reflect.DeepEqual(names, []string{"live", "skewed", "stale"}) {
-		t.Fatalf("LiveHosts first seen = %v, want every host of pool-a with a renewed Lease", names)
+	if got := LiveHosts("pool-a", hosts, leases(now), used, renewedAt(now), now, cfg); len(got) != 0 {
+		t.Fatalf("LiveHosts at the first look = %v, want none: a renewTime only found is no renewal seen", hostNames(got))
+	}
+
+	later := now.Add(10 * time.Second)
+	got := LiveHosts("pool-a", hosts, leases(later), used, renewedAt(later), later, cfg)
+	if names := hostNames(got); !reflect.DeepEqual(names, []string{"live", "skewed", "ahead"}) {
+		t.Fatalf("LiveHosts after a renewal = %v, want the hosts of pool-a seen renewed, the skewed ones included", names)
 	}
 	if got[0].Used.Cpu().MilliValue() != 1000 || got[0].Capacity.Cpu().MilliValue() != 4000 {
 		t.Fatalf("LiveHosts carried capacity %v and usage %v", got[0].Capacity, got[0].Used)
 	}
 
-	later := now.Add(time.Minute)
-	got = LiveHosts("pool-a", hosts, leases(later, true), used, liveAt(later), later, cfg)
-	if names := hostNames(got); !reflect.DeepEqual(names, []string{"live", "skewed"}) {
-		t.Fatalf("LiveHosts a minute later = %v, want the hosts that renewed, the skewed one included", names)
+	muchLater := now.Add(time.Hour)
+	got = LiveHosts("pool-a", hosts, leases(later), used, renewedAt(muchLater), muchLater, cfg)
+	if len(got) != 0 {
+		t.Fatalf("LiveHosts an hour after the last renewal = %v, want none", hostNames(got))
 	}
 }
 

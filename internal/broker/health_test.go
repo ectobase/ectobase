@@ -17,12 +17,16 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/cellconfig"
 )
 
 type hostOpt func(*runtimev1alpha1.Host)
@@ -302,7 +306,7 @@ func report(hosts []runtimev1alpha1.Host, live map[string]bool, now time.Time, q
 		leases[name] = &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	}
 	isLive := func(l *coordinationv1.Lease) bool { return live[l.Name] }
-	return broker.Report(hosts, leases, isLive, now, runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: quarantine}}, observed)
+	return broker.Report(hosts, leases, isLive, now, &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: quarantine}}, observed)
 }
 
 // TestSchedulableIsEligible: the health report's schedulable count is the
@@ -330,4 +334,113 @@ func TestSchedulableIsEligible(t *testing.T) {
 	if r.Hosts.Schedulable != 0 || r.SchedulingReady.Status != metav1.ConditionFalse {
 		t.Fatalf("without the live, Ready host: schedulable %d, SchedulingReady %s", r.Hosts.Schedulable, r.SchedulingReady.Status)
 	}
+}
+
+// TestReportWithoutConfiguration: a cell without its CellConfiguration
+// still reports, so central sees why it takes no placement: nothing is
+// schedulable, SchedulingReady is False/CellConfigurationMissing and
+// ExecutionHealthy Unknown; the counts that need no configuration stay.
+func TestReportWithoutConfiguration(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	hosts := []runtimev1alpha1.Host{host("h1", ready(true)), host("h2", ready(true))}
+	leases := map[string]*coordinationv1.Lease{
+		"h1": {ObjectMeta: metav1.ObjectMeta{Name: "h1"}},
+		"h2": {ObjectMeta: metav1.ObjectMeta{Name: "h2"}},
+	}
+	live := func(*coordinationv1.Lease) bool { return true }
+	r := broker.Report(hosts, leases, live, now, nil, true)
+	if r.Hosts.Schedulable != 0 || r.Hosts.Total != 2 || r.Hosts.Ready != 2 {
+		t.Fatalf("counts %+v, want 2 hosts, 2 Ready, none schedulable", r.Hosts)
+	}
+	if r.SchedulingReady.Status != metav1.ConditionFalse || r.SchedulingReady.Reason != computev1alpha1.ReasonCellConfigurationMissing {
+		t.Fatalf("SchedulingReady %s/%s, want False/%s", r.SchedulingReady.Status, r.SchedulingReady.Reason, computev1alpha1.ReasonCellConfigurationMissing)
+	}
+	if r.ExecutionHealthy.Status != metav1.ConditionUnknown || r.ExecutionHealthy.Reason != computev1alpha1.ReasonCellConfigurationMissing {
+		t.Fatalf("ExecutionHealthy %s/%s, want Unknown/%s", r.ExecutionHealthy.Status, r.ExecutionHealthy.Reason, computev1alpha1.ReasonCellConfigurationMissing)
+	}
+}
+
+// TestReporterCountsHostsSeenRenewed: the health reporter counts a host
+// schedulable only once it saw its Lease renewed (liveness.Observer.Renewed):
+// a renewTime it only found at its start may have been written by a
+// computelet that died while the broker was down. It reports a cell
+// without its CellConfiguration too: SchedulingReady False, so central
+// places nothing there.
+func TestReporterCountsHostsSeenRenewed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := regScheme()
+	utilruntime.Must(coordinationv1.AddToScheme(s))
+	h := host("h1", ready(true))
+	leaseAt := func(at time.Time) *coordinationv1.Lease {
+		return &coordinationv1.Lease{
+			ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: "h1"},
+			Spec:       coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: at}, LeaseDurationSeconds: ptr.To[int32](40)},
+		}
+	}
+	cell := fake.NewClientBuilder().WithScheme(s).WithObjects(&h, leaseAt(time.Now())).Build()
+	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, nil, interceptor.Funcs{SubResourceUpdate: casStatus()})
+	var configured atomic.Bool
+	configured.Store(true)
+	config := func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
+		if !configured.Load() {
+			return runtimev1alpha1.CellConfigurationSpec{}, cellconfig.ErrMissing
+		}
+		return runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: time.Hour}, HostGracePeriod: metav1.Duration{Duration: time.Minute}}, nil
+	}
+	r := &broker.HealthReporter{
+		Central: central, Reader: central, Cell: cell, CellName: regCell, Pool: regPool,
+		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: config,
+		Cadence: broker.Cadence{Interval: 200 * time.Millisecond, MinSpacing: 100 * time.Millisecond},
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = r.Start(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	health := func() (*computev1alpha1.CellHealth, *metav1.Condition) {
+		cc := &computev1alpha1.ComputeCell{}
+		if err := central.Get(ctx, client.ObjectKey{Name: regCell}, cc); err != nil {
+			t.Fatal(err)
+		}
+		return cc.Status.Health, meta.FindStatusCondition(cc.Status.Conditions, computev1alpha1.ConditionSchedulingReady)
+	}
+	waitFor := func(what string, ok func(*computev1alpha1.CellHealth, *metav1.Condition) bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			if h, c := health(); h != nil && c != nil && ok(h, c) {
+				return
+			}
+		}
+		h, c := health()
+		t.Fatalf("%s: health %+v, SchedulingReady %+v", what, h, c)
+	}
+
+	waitFor("a report", func(*computev1alpha1.CellHealth, *metav1.Condition) bool { return true })
+	for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if h, c := health(); h.Hosts.Schedulable != 0 || c.Status != metav1.ConditionFalse {
+			t.Fatalf("a host whose Lease was only found is schedulable: %+v, %s", h.Hosts, c.Status)
+		}
+	}
+
+	lease := &coordinationv1.Lease{}
+	if err := cell.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: "h1"}, lease); err != nil {
+		t.Fatal(err)
+	}
+	lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
+	if err := cell.Update(ctx, lease); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("schedulable once the Lease was seen renewed", func(h *computev1alpha1.CellHealth, c *metav1.Condition) bool {
+		return h.Hosts.Schedulable == 1 && c.Status == metav1.ConditionTrue
+	})
+
+	configured.Store(false)
+	waitFor("reported without a configuration", func(h *computev1alpha1.CellHealth, c *metav1.Condition) bool {
+		return h.Hosts.Schedulable == 0 && c.Status == metav1.ConditionFalse && c.Reason == computev1alpha1.ReasonCellConfigurationMissing
+	})
 }

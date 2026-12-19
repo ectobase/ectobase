@@ -19,6 +19,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -69,15 +70,22 @@ var _ = Describe("capacity reporter", func() {
 		return h.Name
 	}
 
-	// renewFor writes the host's Lease as its computelet would, for seconds,
-	// renewed ago before now by the computelet's clock.
-	renewFor := func(host string, ago time.Duration, seconds int32) {
+	// renewOnceFor writes the host's Lease as its computelet would, for
+	// seconds, renewed ago before now by the computelet's clock.
+	renewOnceFor := func(host string, ago time.Duration, seconds int32) {
 		lease := coordinationv1ac.Lease(host, runtimev1alpha1.DefaultHostLeaseNamespace).
 			WithSpec(coordinationv1ac.LeaseSpec().
 				WithHolderIdentity(host).
 				WithLeaseDurationSeconds(seconds).
 				WithRenewTime(metav1.NewMicroTime(time.Now().Add(-ago))))
 		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
+	}
+	// renewFor renews the host's Lease twice (renewOnceFor): the reporter
+	// counts a host only once it saw a renewal happen
+	// (liveness.Observer.Renewed), not by a renewTime it merely found.
+	renewFor := func(host string, ago time.Duration, seconds int32) {
+		renewOnceFor(host, ago, seconds)
+		renewOnceFor(host, ago, seconds)
 	}
 	// renew renews the host's Lease now for 40 seconds.
 	renew := func(host string) { renewFor(host, 0, 40) }
@@ -297,5 +305,60 @@ var _ = Describe("capacity reporter", func() {
 		stop()
 		<-done
 		Eventually(allocatable).Should(BeZero())
+	})
+
+	It("counts no host whose Lease it only found, until it sees a renewal", func() {
+		// Earlier specs' hosts may still be reported for a moment.
+		allocatable := func() int64 { return capacity("small").Allocatable }
+		Eventually(allocatable).Should(BeZero())
+		h := newHost("2", "2Gi")
+		By("a Lease written once, as fresh by its renewTime as any, and not renewed: its computelet may be gone")
+		renewOnceFor(h, 0, 40)
+		Consistently(allocatable).WithTimeout(2 * time.Second).Should(BeZero())
+
+		By("a renewal")
+		renewOnceFor(h, 0, 40)
+		Eventually(allocatable).Should(BeNumerically(">", 0))
+	})
+
+	It("reports no room while the cell has no CellConfiguration, and room again once it has", func() {
+		allocatable := func() int64 { return capacity("small").Allocatable }
+		Eventually(allocatable).Should(BeZero())
+		h := newHost("2", "2Gi")
+		renew(h)
+		Eventually(allocatable).Should(BeNumerically(">", 0))
+
+		By("a cell admin deleting the configuration")
+		Expect(pool.Delete(ctx, &runtimev1alpha1.CellConfiguration{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellConfigurationName}})).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { testenv.SetCellConfiguration(ctx, pool, testenv.DefaultCellConfiguration()) })
+		Eventually(allocatable).WithTimeout(10*time.Second).Should(BeZero(), "no room is offered that the cell would not bind")
+
+		By("creating it again")
+		testenv.SetCellConfiguration(ctx, pool, testenv.DefaultCellConfiguration())
+		Eventually(allocatable).WithTimeout(10 * time.Second).Should(BeNumerically(">", 0))
+	})
+
+	It("reports again at once when a cell admin changes the configuration", func() {
+		allocatable := func() int64 { return capacity("small").Allocatable }
+		Eventually(allocatable).Should(BeZero())
+		h := newHost("2", "2Gi")
+		renew(h)
+		Eventually(allocatable).Should(BeNumerically(">", 0))
+
+		By("the host declared lost ten seconds ago, its Lost cleared: in the 3h quarantine")
+		lostAt := metav1.NewTime(time.Now().Add(-10 * time.Second)).Rfc3339Copy()
+		returned := runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithLostAt(lostAt).WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason("Returned").
+			WithMessage("back in service").WithLastTransitionTime(lostAt)))
+		Expect(pool.Status().Apply(ctx, returned, client.FieldOwner("test-hostwatch"), client.ForceOwnership)).To(Succeed())
+		Eventually(allocatable).Should(BeZero())
+
+		By("a cell admin shortening the quarantine to five seconds: nothing but the configuration changes")
+		short := testenv.DefaultCellConfiguration()
+		short.LostHostQuarantine.Duration = 5 * time.Second
+		testenv.SetCellConfiguration(ctx, pool, short)
+		DeferCleanup(func(ctx SpecContext) { testenv.SetCellConfiguration(ctx, pool, testenv.DefaultCellConfiguration()) })
+		Eventually(allocatable).WithTimeout(10*time.Second).Should(BeNumerically(">", 0),
+			"without looking again, the reporter would wait for the Lease's expiry")
 	})
 })

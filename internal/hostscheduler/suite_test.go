@@ -56,9 +56,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	late.Reader = mgr.GetAPIReader()
-	cfg := testenv.DefaultCellConfiguration()
-	cfg.LostHostQuarantine.Duration = lostHostQuarantine
-	testenv.SetCellConfiguration(ctx, pool, cfg)
+	testenv.SetCellConfiguration(ctx, pool, suiteConfiguration())
 	Expect((&hostscheduler.Reconciler{
 		Client:         mgr.GetClient(),
 		APIReader:      late,
@@ -67,6 +65,14 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 })
+
+// suiteConfiguration is the suite's CellConfiguration: the default with
+// the quarantine lostHostQuarantine.
+func suiteConfiguration() runtimev1alpha1.CellConfigurationSpec {
+	cfg := testenv.DefaultCellConfiguration()
+	cfg.LostHostQuarantine.Duration = lostHostQuarantine
+	return cfg
+}
 
 // late runs a function right after the host scheduler's next uncached read
 // at a point (afterGrants, afterInstance) in a namespace, before the

@@ -195,27 +195,48 @@ providers' sockets share), before it reconciles anything.
 `local` in the cell-apiserver (cell-controllers spec §5.5). The chart
 cannot create objects in the cell-apiserver: the installer creates it, as
 a cell admin, once the cell-apiserver is ready. A cell admin is its only
-writer; the broker reads it. Without it the broker binds nothing, declares
-no host Lost, reports no capacity and no health (the cell turns
-`HealthReported=False` in central), logs that it is missing once a
-minute, and fails its readiness check `cell-configuration`.
+writer; the broker reads it. Without it the broker fails its readiness
+check `cell-configuration`, logs that it is missing once a minute, binds
+nothing and declares no host Lost. It reports zero capacity for its pool,
+and its health report says `SchedulingReady=False` and
+`ExecutionHealthy=Unknown`, both with reason `CellConfigurationMissing`,
+with no host schedulable, so central places nothing in the cell.
+Registration, the heartbeat (`Connected`), delivery and reflection go on,
+and so does everything of the hostwatch that is not a loss decision: a
+deleted Host's copies ask for recovery and their computelet holds are
+released, copies bound to a Host already Lost ask for recovery, and
+draining goes on.
 
 ```yaml
 apiVersion: runtime.ectobase.dev/v1alpha1
 kind: CellConfiguration
 metadata: {name: local}
 spec:
-  lostHostQuarantine: 3h   # > 0; must exceed the storage backends' address-blocklist duration
-  hostGracePeriod: 2m      # > 0; a host's Lease stays expired this long before it is Lost
+  lostHostQuarantine: 3h   # > maxClockSkew; must exceed the storage backends' address-blocklist duration
+  hostGracePeriod: 2m      # > maxClockSkew; a host's Lease stays expired this long before it is Lost
   maxClockSkew: 2s         # > 0 and at most 1m
   activationMargin: 10s    # >= 0
 ```
 
-A change applies at the next pass of each reader. A host takes new
-instances, and counts as capacity and as `schedulable`, only while its
-Lease is live (as the reader observes it), it is not Lost, not in its
-quarantine, not draining, and `Ready=True`: a stale `Ready` never makes up
-for an expired Lease.
+The host scheduler and the capacity report apply a change at once: they
+watch the configuration, so every instance waiting for a host is looked
+at again and the capacity is reported anew. The hostwatch reads the grace
+period at its next look at each host; for a host whose Lease already
+expired that is when it would have been Lost under the grace period it
+last read. A host declared Lost has the end of its quarantine stamped
+(`status.quarantineUntil`, lostAt plus the quarantine then in force); it
+stays in quarantine until the later of that and lostAt plus the quarantine
+now in force, so shortening the quarantine never shortens the protection
+of a host already in it, while lengthening it extends that protection.
+
+A host takes new instances, and counts as capacity and as `schedulable`,
+only while its Lease is live (as the reader observes it), it is not Lost,
+not in its quarantine, not draining, and `Ready=True`: a stale `Ready`
+never makes up for an expired Lease. A Lease counts as live only once the
+reader saw it renewed: after a broker start, a host counts again at its
+computelet's next renewal (a quarter of the Lease duration), never by a
+renewTime written before the start, which a computelet that died while
+the cell was down may have left.
 
 **The broker** (`<release>-broker`, one per cell) reaches the cell with
 `cell.brokerSecret` through the ConfigMap `<release>-cell-kubeconfig` and

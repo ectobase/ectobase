@@ -5,6 +5,8 @@ package testenv
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
@@ -69,10 +71,22 @@ type Broker struct {
 	// Registration is its registration loop.
 	Registration *broker.RegistrationLoop
 
+	probes string
 	cancel context.CancelFunc
 	done   chan struct{}
 	err    error
 	once   sync.Once
+}
+
+// Ready returns the HTTP status of the broker's readiness check named
+// check (its manager's /readyz/<check>), 0 if it cannot be reached.
+func (b *Broker) Ready(check string) int {
+	resp, err := http.Get(fmt.Sprintf("http://%s/readyz/%s", b.probes, check))
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode
 }
 
 // Stop stops the broker and waits until it has.
@@ -114,9 +128,12 @@ func RunBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) *Broker {
 	if c.AttachInterval == 0 {
 		c.AttachInterval = 200 * time.Millisecond
 	}
+	// Its readiness checks answer on a port of its own (Broker.Ready).
+	probes := fmt.Sprintf("127.0.0.1:%d", freePort())
 	mgr, err := ctrl.NewManager(cellEnv.BrokerConfig(), ctrl.Options{
-		Scheme:  scheme,
-		Metrics: metricsserver.Options{BindAddress: "0"},
+		Scheme:                 scheme,
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: probes,
 		// Brokers run one after another, or side by side, in this process:
 		// controller names are otherwise unique per process.
 		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
@@ -131,7 +148,7 @@ func RunBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) *Broker {
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 	mctx, cancel := context.WithCancel(ctx)
-	b := &Broker{Registration: loop, cancel: cancel, done: make(chan struct{})}
+	b := &Broker{Registration: loop, probes: probes, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(b.done)
 		b.err = mgr.Start(mctx)

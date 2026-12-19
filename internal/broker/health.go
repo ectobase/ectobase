@@ -41,6 +41,9 @@ const (
 	// healthPoll is how often the reporter looks at its cell's hosts: a
 	// meaningful change reaches central within it.
 	healthPoll = time.Second
+	// configErrorLogEvery is how often a failed read of the cell's
+	// configuration is logged again.
+	configErrorLogEvery = time.Minute
 )
 
 // HealthReport is what the broker reports of its cell (spec §4): the host
@@ -61,25 +64,33 @@ func (r HealthReport) conditions() []metav1.Condition {
 
 // Report computes the health of a cell's hosts (plan A D-A15): hosts are
 // the Hosts labelled with its pool, leases their Leases by host name, live
-// whether a Lease is live by the local clock, cfg the cell's configuration,
-// and
-// observed is false while the broker has not watched its hosts' Leases for
-// long enough to tell (ExecutionHealthy Unknown). The counts overlap;
-// schedulable counts the hosts hosteligibility.Eligible admits, the one
-// predicate the host scheduler and the capacity reporter use too.
+// whether a Lease was seen renewed by the local clock
+// (liveness.Observer.Renewed), cfg the cell's configuration, nil while the
+// cell has none, and observed is false while the broker has not watched
+// its hosts' Leases for long enough to tell (ExecutionHealthy Unknown). The
+// counts overlap; schedulable counts the hosts hosteligibility.Eligible
+// admits, the one predicate the host scheduler and the capacity reporter
+// use too.
+// Without a configuration nothing is schedulable: SchedulingReady is
+// False and ExecutionHealthy Unknown, both CellConfigurationMissing, and
+// quarantined counts only the quarantines the hostwatch stamped.
 // Plan A's broker runs the host scheduler and the hostwatch, and only the
 // leading broker reports: SchedulingReady is "a host is schedulable",
 // RecoveryControllerReady "this broker leads" (plan B derives both from the
 // cell's own processes).
 func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Lease, live func(*coordinationv1.Lease) bool,
-	now time.Time, cfg runtimev1alpha1.CellConfigurationSpec, observed bool) HealthReport {
+	now time.Time, cfg *runtimev1alpha1.CellConfigurationSpec, observed bool) HealthReport {
 	var c computev1alpha1.CellHostCounts
+	var spec runtimev1alpha1.CellConfigurationSpec
+	if cfg != nil {
+		spec = *cfg
+	}
 	inService, healthy := 0, 0
 	for i := range hosts {
 		h := &hosts[i]
 		lease := leases[h.Name]
 		isLost, isReady := hosteligibility.Lost(h), meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady)
-		isQuarantined, isLive := hosteligibility.Quarantined(h, now, cfg), lease != nil && live(lease)
+		isQuarantined, isLive := hosteligibility.Quarantined(h, now, spec), lease != nil && live(lease)
 		c.Total++
 		if isReady {
 			c.Ready++
@@ -96,7 +107,7 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 		if isQuarantined {
 			c.Quarantined++
 		}
-		if hosteligibility.Eligible(h, lease, live, now, cfg) {
+		if cfg != nil && hosteligibility.Eligible(h, lease, live, now, spec) {
 			c.Schedulable++
 		}
 		if !h.Spec.Drain && !isLost {
@@ -120,6 +131,11 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 	}
 	eh := metav1.Condition{Type: computev1alpha1.ConditionExecutionHealthy}
 	switch {
+	case cfg == nil:
+		rep.SchedulingReady.Reason, rep.SchedulingReady.Message = computev1alpha1.ReasonCellConfigurationMissing,
+			"the cell has no CellConfiguration: it binds nothing"
+		eh.Status, eh.Reason, eh.Message = metav1.ConditionUnknown, computev1alpha1.ReasonCellConfigurationMissing,
+			"the cell has no CellConfiguration: it declares no host Lost"
 	case !observed:
 		eh.Status, eh.Reason, eh.Message = metav1.ConditionUnknown, computev1alpha1.ReasonInsufficientObservation,
 			"the broker has not observed its hosts' Leases for a whole Lease duration yet"
@@ -206,8 +222,10 @@ type HealthReporter struct {
 	// CellName is the ComputeCell; Pool its pool, whose label the cell's
 	// Hosts carry; LeaseNamespace holds the hosts' Leases.
 	CellName, Pool, LeaseNamespace string
-	// Config reads the cell's configuration (cellconfig.Reader.Get); while
-	// the cell has none (cellconfig.ErrMissing) nothing is reported.
+	// Config reads the cell's configuration (cellconfig.Reader.Get). While
+	// the cell has none (cellconfig.ErrMissing) the report says so
+	// (Report without a configuration: nothing schedulable); while it
+	// cannot be read otherwise, nothing is reported.
 	Config  func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error)
 	Cadence Cadence
 	// CredentialToken is the broker's central token file, which the
@@ -219,10 +237,11 @@ type HealthReporter struct {
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
 
-	leases  liveness.Observer
-	started time.Time
-	last    HealthReport
-	at      time.Time
+	leases            liveness.Observer
+	configErrorLogged time.Time
+	started           time.Time
+	last              HealthReport
+	at                time.Time
 }
 
 // Start reports until ctx ends. A failed write is logged and tried again
@@ -258,11 +277,24 @@ func (r *HealthReporter) pass(ctx context.Context) error {
 	if r.Registered != nil && !r.Registered() {
 		return nil
 	}
-	rep, err := r.observe(ctx)
-	if errors.Is(err, cellconfig.ErrMissing) {
-		// The reader logs it once a minute.
+	if r.Config == nil {
+		return errors.New("the health reporter has no configuration reader")
+	}
+	cfg, err := r.Config(ctx)
+	switch {
+	case errors.Is(err, cellconfig.ErrMissing):
+		// Reported all the same (Report without a configuration), so
+		// central sees why the cell takes no placement; the reader logs
+		// that it is missing once a minute.
+	case err != nil:
+		r.logConfigError(ctx, err)
 		return nil
 	}
+	var spec *runtimev1alpha1.CellConfigurationSpec
+	if err == nil {
+		spec = &cfg
+	}
+	rep, err := r.observe(ctx, spec)
 	if err != nil {
 		return err
 	}
@@ -277,15 +309,19 @@ func (r *HealthReporter) pass(ctx context.Context) error {
 	return nil
 }
 
-// observe computes the report from the cell's cache.
-func (r *HealthReporter) observe(ctx context.Context) (HealthReport, error) {
-	if r.Config == nil {
-		return HealthReport{}, errors.New("the health reporter has no configuration reader")
+// logConfigError logs a failed read of the cell's configuration, other
+// than its absence, at most once every configErrorLogEvery: the reporter
+// looks every second.
+func (r *HealthReporter) logConfigError(ctx context.Context, err error) {
+	if now := r.now(); r.configErrorLogged.IsZero() || now.Sub(r.configErrorLogged) >= configErrorLogEvery {
+		r.configErrorLogged = now
+		ctrl.LoggerFrom(ctx).Error(err, "reading the cell's configuration; nothing is reported until it can be read")
 	}
-	cfg, err := r.Config(ctx)
-	if err != nil {
-		return HealthReport{}, err
-	}
+}
+
+// observe computes the report from the cell's cache, with cfg, the cell's
+// configuration, nil while it has none.
+func (r *HealthReporter) observe(ctx context.Context, cfg *runtimev1alpha1.CellConfigurationSpec) (HealthReport, error) {
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.Cell.List(ctx, hosts, client.MatchingLabels{runtimev1alpha1.LabelPool: r.Pool}); err != nil {
 		return HealthReport{}, fmt.Errorf("listing hosts: %w", err)
@@ -307,9 +343,10 @@ func (r *HealthReporter) observe(ctx context.Context) (HealthReport, error) {
 	}
 	// A Lease first seen renewed may be one written long ago: until a whole
 	// Lease duration has passed since the reporter started, liveness is
-	// not established (Frozen).
+	// not established (Frozen), and a host counts only once a renewal of
+	// its Lease was seen (liveness.Observer.Renewed).
 	observed := !now.Before(r.started.Add(longest))
-	live := func(l *coordinationv1.Lease) bool { return r.leases.Live(l, now) }
+	live := func(l *coordinationv1.Lease) bool { return r.leases.Renewed(l, now) }
 	rep := Report(hosts.Items, byName, live, now, cfg, observed)
 	st, err := ReadCredentialStatus(r.CredentialToken)
 	if err != nil {
