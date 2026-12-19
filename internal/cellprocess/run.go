@@ -111,14 +111,19 @@ func StartManager(ctx context.Context, mgr manager.Manager, tenure *election.Ten
 // why() at once, whatever mgr answers, without waiting for its runnables, as
 // controller-runtime gives a lost lead no graceful shutdown either: a
 // process whose tenure is over must not go on running its reconcilers. The
-// process exits right after.
-func startUntil(ctx context.Context, mgr interface{ Start(context.Context) error }, ended <-chan struct{}, why func() error) error {
-	ctx, cancel := context.WithCancel(ctx)
+// process exits right after. A tenure that ends once ctx has ended is the
+// process's own release of its Lease as it stops (the manager releases
+// it on the way out): that stop goes on as it was asked.
+func startUntil(parent context.Context, mgr interface{ Start(context.Context) error }, ended <-chan struct{}, why func() error) error {
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	result := make(chan error, 1)
 	go func() { result <- mgr.Start(ctx) }()
 	select {
 	case <-ended:
+		if parent.Err() != nil {
+			return <-result
+		}
 		cancel()
 		return why()
 	case err := <-result:
