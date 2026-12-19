@@ -130,35 +130,55 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		Expect(refusedByAdmission(err)).To(BeTrue(), "Ready: %v", err)
 	})
 
-	It("admits the controller manager's forced release once the Host is Lost, or deleted", func(ctx SpecContext) {
-		ns, lost, gone := "ecto-"+uuidShort(), "h-"+uuidShort(), "h-"+uuidShort()
-		registerHost(ctx, lost)
-		registerHost(ctx, gone)
-		onLost, onLostNA := deliver(ctx, ns, "web.e1", lost)
-		onGone, onGoneNA := deliver(ctx, ns, "db.e1", gone)
+	It("admits the controller manager's forced release only once the Host is deleted, not while it is Lost", func(ctx SpecContext) {
+		ns, h := "ecto-"+uuidShort(), "h-"+uuidShort()
+		registerHost(ctx, h)
+		inst, na := deliver(ctx, ns, "web.e1", h)
 
-		By("the cell controller manager declaring a host Lost, then releasing its copies")
-		Expect(manager.Status().Apply(ctx, runtimeac.Host(lost).WithStatus(runtimeac.HostStatus().
-			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)).
-			WithLostAt(metav1.Now()).WithQuarantineUntil(metav1.NewTime(time.Now().Add(3*time.Hour)))),
-			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
-		Expect(manager.Status().Apply(ctx, runtimeac.MachineInstance(onLost.Name, ns).WithUID(onLost.UID).WithStatus(runtimeac.MachineInstanceStatus().
-			WithConditions(cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost))),
-			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
-		Expect(release(ctx, onLostNA.DeepCopy())).To(Succeed())
-		Expect(release(ctx, onLost.DeepCopy())).To(Succeed())
-		Expect(finalizersOf(ctx, onLost)).To(BeEmpty())
+		By("the cell controller manager declaring the host Lost")
+		lostAt := metav1.NewTime(time.Now().Truncate(time.Second))
+		until := metav1.NewTime(lostAt.Add(3 * time.Hour))
+		declare := func(at, end metav1.Time) error {
+			return manager.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().
+				WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)).
+				WithLostAt(at).WithQuarantineUntil(end)),
+				client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)
+		}
+		Expect(declare(lostAt, until)).To(Succeed())
 
-		By("the operator deleting the other Host, the trusted trigger")
-		Expect(refusedByAdmission(release(ctx, onGone.DeepCopy()))).To(BeTrue(), "while it is there")
-		Expect(admin.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: gone}})).To(Succeed())
-		Expect(release(ctx, onGoneNA.DeepCopy())).To(Succeed())
-		Expect(release(ctx, onGone.DeepCopy())).To(Succeed())
-		Expect(finalizersOf(ctx, onGone)).To(BeEmpty())
-		got := &runtimev1alpha1.NetworkAttachment{}
-		Expect(admin.Get(ctx, client.ObjectKeyFromObject(onGoneNA), got)).To(Succeed())
-		Expect(got.Finalizers).To(BeEmpty())
-		Expect(got.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, gone), "the release changes nothing else")
+		By("refusing its release while the Lost Host is there: it declared Lost itself")
+		Expect(refusedByAdmission(release(ctx, na.DeepCopy()))).To(BeTrue(), "the grant copy")
+		Expect(refusedByAdmission(release(ctx, inst.DeepCopy()))).To(BeTrue(), "the instance")
+		Expect(finalizersOf(ctx, inst)).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
+
+		By("refusing to move its stamps back or to clear Lost")
+		Expect(refusedByAdmission(declare(lostAt, metav1.NewTime(until.Add(-time.Hour))))).To(BeTrue(), "a shorter quarantine")
+		Expect(refusedByAdmission(declare(metav1.NewTime(lostAt.Add(-time.Hour)), until))).To(BeTrue(), "an earlier lostAt")
+		err := manager.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().
+			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionFalse, "Returned")).
+			WithLostAt(lostAt).WithQuarantineUntil(until)),
+			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)
+		Expect(refusedByAdmission(err)).To(BeTrue(), "Lost cleared by the controller manager: %v", err)
+		Expect(declare(lostAt, metav1.NewTime(until.Add(time.Hour)))).To(Succeed(), "a longer quarantine")
+
+		By("a cell admin clearing Lost, and the controller manager declaring it Lost again later")
+		Expect(admin.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().
+			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionFalse, "Returned"))),
+			client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
+		got := &runtimev1alpha1.Host{}
+		Expect(admin.Get(ctx, client.ObjectKey{Name: h}, got)).To(Succeed())
+		Expect(got.Status.Conditions).To(ContainElement(And(HaveField("Type", runtimev1alpha1.ConditionLost), HaveField("Status", metav1.ConditionFalse))))
+		Expect(declare(metav1.NewTime(lostAt.Add(time.Minute)), metav1.NewTime(until.Add(time.Hour)))).To(Succeed())
+
+		By("the operator deleting the Host, the trusted trigger")
+		Expect(admin.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
+		Expect(release(ctx, na.DeepCopy())).To(Succeed())
+		Expect(release(ctx, inst.DeepCopy())).To(Succeed())
+		Expect(finalizersOf(ctx, inst)).To(BeEmpty())
+		gotNA := &runtimev1alpha1.NetworkAttachment{}
+		Expect(admin.Get(ctx, client.ObjectKeyFromObject(na), gotNA)).To(Succeed())
+		Expect(gotNA.Finalizers).To(BeEmpty())
+		Expect(gotNA.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, h), "the release changes nothing else")
 	})
 })
 

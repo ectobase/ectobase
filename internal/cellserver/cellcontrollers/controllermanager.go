@@ -95,10 +95,26 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 }
 
 // hostLoss: a Host's Lost and Drained conditions, its lostAt and its
-// quarantineUntil (the quarantine end stamped when it was declared Lost).
+// quarantineUntil (the quarantine end stamped when it was declared Lost),
+// forward only: it may declare a Host Lost (Lost=True, lostAt,
+// quarantineUntil), never clear Lost (a cell admin's alone: putting a host
+// back in service is the operator's), never move lostAt earlier and never
+// lower or clear quarantineUntil (a later declaration under a shorter
+// quarantine keeps the earlier end, cell-controllers spec §6.3).
 func hostLoss(old, cur *runtimeapi.Host) error {
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
+	}
+	o := meta.FindStatusCondition(old.Status.Conditions, runtimev1alpha1.ConditionLost)
+	c := meta.FindStatusCondition(cur.Status.Conditions, runtimev1alpha1.ConditionLost)
+	if !apiequality.Semantic.DeepEqual(o, c) && (c == nil || c.Status != metav1.ConditionTrue) {
+		return errors.New("the cell controller manager declares a Host Lost and never clears it: a cell admin puts a host back in service")
+	}
+	if earlier(cur.Status.LostAt, old.Status.LostAt) {
+		return errors.New("the cell controller manager never moves a Host's lostAt earlier, nor clears it")
+	}
+	if earlier(cur.Status.QuarantineUntil, old.Status.QuarantineUntil) {
+		return errors.New("the cell controller manager never shortens a Host's quarantine (quarantineUntil), nor clears it")
 	}
 	want := old.DeepCopy()
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, hostLossConditions...)
@@ -109,6 +125,12 @@ func hostLoss(old, cur *runtimeapi.Host) error {
 	}
 	return ownership("the cell controller manager", old, cur,
 		append(fieldallow.ConditionPaths(hostLossConditions...), fieldallow.Path("status", "lostAt"), fieldallow.Path("status", "quarantineUntil")))
+}
+
+// earlier reports whether cur moves a stamped time back: cleared, or before
+// old.
+func earlier(cur, old *metav1.Time) bool {
+	return old != nil && (cur == nil || cur.Before(old))
 }
 
 // instanceRequests: RecoveryRequested with reason HostLost and
@@ -153,8 +175,9 @@ func ownReason(old, cur *runtimeapi.MachineInstance, typ, reason string) error {
 // release admits the forced release (spec §5.4): the removal of the
 // computelet's finalizer, and nothing else, from a copy whose host (an
 // instance's spec.hostRef, a grant's host label, as stored) names a Host
-// that is gone or Lost, read afresh (Options.Host) on every validation. The
-// operator's deletion of the Host is the trusted trigger; the release frees
+// that is gone (deleted), read afresh (Options.Host) on every validation.
+// The operator's deletion of the Host is the trusted trigger: a Lost Host
+// is not enough, since the cell controller manager declares Lost itself; the release frees
 // cell-side holds only, and does not wait for central's Fence, which the
 // cell cannot observe: backend exclusion stays the Fence's. A read error
 // refuses (fail closed).
@@ -180,8 +203,8 @@ func (p *Plugin) release(ctx context.Context, old, cur metav1.Object, host strin
 		utilruntime.HandleError(fmt.Errorf("the forced release of a copy on host %s: reading the Host: %w", host, err))
 		return fmt.Errorf("the cell could not read host %s: retry later", host)
 	}
-	if h != nil && !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost) {
-		return fmt.Errorf("the computelet's finalizer is released only for a Host that is gone or Lost: host %s is neither", host)
+	if h != nil {
+		return fmt.Errorf("the computelet's finalizer is released only for a Host that is gone: host %s is there (a cell admin deletes a lost Host to release its holds)", host)
 	}
 	return ownership("the cell controller manager", old, cur, []fieldpath.Path{fieldallow.FinalizerPath(runtimev1alpha1.FinalizerComputelet)})
 }
