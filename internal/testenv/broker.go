@@ -106,5 +106,5 @@ func RunBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) *Broker {
 	loop, err := broker.Assemble(mgr, c)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	return &Broker{Registration: loop, Process: runProcess(mgr, probes)}
+	return &Broker{Registration: loop, Process: runProcess(mgr.Start, probes)}
 }
