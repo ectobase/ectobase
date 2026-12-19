@@ -70,7 +70,7 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 	It("refuses a host's change of a VolumeAttachment's context or status (§8.2)", func(ctx SpecContext) {
 		inst := bindInstance(ctx, ns, "web.e1", "a")
 		va := &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web.e1.root",
-			Labels: map[string]string{runtimev1alpha1.LabelHost: "a"},
+			Labels:      map[string]string{runtimev1alpha1.LabelHost: "a"},
 			Annotations: testenv.HostUIDAnnotation(inst),
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 				Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},

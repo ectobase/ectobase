@@ -61,13 +61,22 @@ func TestReserve(t *testing.T) {
 	inst := boundInstance("1", "", "")
 	reserved := entryOf(inst, runtimeapi.AllocationReserved, "evpn")
 	stored := clearedRecord()
-	with := func(f func(*runtimeapi.HostAllocation)) *runtimeapi.HostAllocation { r := clearedRecord(); f(r); return r }
+	with := func(f func(*runtimeapi.HostAllocation)) *runtimeapi.HostAllocation {
+		r := clearedRecord()
+		f(r)
+		return r
+	}
 	cls := func(cpu, memory string) func(*cell) {
 		return func(c *cell) {
 			c.instances[0].Spec.Class.Resources = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
 		}
 	}
-	entryWith := func(f func(*runtimeapi.AllocationEntry)) runtimeapi.AllocationEntry { e := reserved; e.Interfaces = append([]runtimeapi.AllocationInterface(nil), e.Interfaces...); f(&e); return e }
+	entryWith := func(f func(*runtimeapi.AllocationEntry)) runtimeapi.AllocationEntry {
+		e := reserved
+		e.Interfaces = append([]runtimeapi.AllocationInterface(nil), e.Interfaces...)
+		f(&e)
+		return e
+	}
 	for _, tc := range []struct {
 		name     string
 		c        *cell
@@ -301,7 +310,10 @@ func TestRemove(t *testing.T) {
 		i.Finalizers = []string{"runtime.ectobase.dev/computelet"}
 		return i
 	}
-	at := func(rv string, i *runtimeapi.MachineInstance) *runtimeapi.MachineInstance { i.ResourceVersion = rv; return i }
+	at := func(rv string, i *runtimeapi.MachineInstance) *runtimeapi.MachineInstance {
+		i.ResourceVersion = rv
+		return i
+	}
 	reserved := entryOf(boundInstance("1", "", ""), runtimeapi.AllocationReserved, "evpn")
 	boundEntry := entryOf(boundInstance("1", "h1", "hu1"), runtimeapi.AllocationBound, "evpn")
 	for _, tc := range []struct {

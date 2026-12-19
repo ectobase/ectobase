@@ -157,7 +157,11 @@ func TestQuarantineSet(t *testing.T) {
 // review): no writer but a cell admin changes it, a quarantine's reason or
 // clear leaves it, and while it stands the record takes no placement.
 func TestRestoreBarrier(t *testing.T) {
-	behind := func(r *runtimeapi.HostAllocation) *runtimeapi.HostAllocation { r = r.DeepCopy(); r.Spec.RestorePending = true; return r }
+	behind := func(r *runtimeapi.HostAllocation) *runtimeapi.HostAllocation {
+		r = r.DeepCopy()
+		r.Spec.RestorePending = true
+		return r
+	}
 	stored := behind(quarantined(runtimeapi.QuarantineInventoryPending))
 
 	reason := stored.DeepCopy()

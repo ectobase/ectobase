@@ -38,10 +38,10 @@ func TestCellConfigurationValidation(t *testing.T) {
 		"negative margin":     func(c *CellConfiguration) { c.Spec.ActivationMargin.Duration = -time.Second },
 		// A loss or quarantine decision compares times of two processes'
 		// clocks (lostAt, quarantineUntil): each must outlast their skew.
-		"quarantine at the skew":    func(c *CellConfiguration) { c.Spec.LostHostQuarantine.Duration = c.Spec.MaxClockSkew.Duration },
-		"quarantine below the skew": func(c *CellConfiguration) { c.Spec.LostHostQuarantine.Duration = time.Second },
-		"grace at the skew":         func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = c.Spec.MaxClockSkew.Duration },
-		"grace below the skew":      func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = time.Second },
+		"quarantine at the skew":     func(c *CellConfiguration) { c.Spec.LostHostQuarantine.Duration = c.Spec.MaxClockSkew.Duration },
+		"quarantine below the skew":  func(c *CellConfiguration) { c.Spec.LostHostQuarantine.Duration = time.Second },
+		"grace at the skew":          func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = c.Spec.MaxClockSkew.Duration },
+		"grace below the skew":       func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = time.Second },
 		"a restore of no phase":      func(c *CellConfiguration) { c.Spec.Restore = &CellRestore{StartedAt: metav1.Now()} },
 		"a restore of another phase": func(c *CellConfiguration) { c.Spec.Restore = &CellRestore{Phase: "Done", StartedAt: metav1.Now()} },
 	} {
