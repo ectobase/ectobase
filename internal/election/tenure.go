@@ -26,6 +26,12 @@ import (
 // records the tenure it won.
 var ErrTenureChanged = errors.New("the leadership tenure changed")
 
+// ErrReleased is wrapped, with ErrTenureChanged, by the end of a tenure
+// whose Lease answered with no holder: the release client-go writes as a
+// process stops (ReleaseOnCancel), the process's own, not another's
+// takeover.
+var ErrReleased = errors.New("the election Lease was released")
+
 // Tenure is a process's one leadership tenure (cell allocation and fencing
 // design §3.2): the fencing token of the election Lease its elector wrote
 // when it won, {UID, holderIdentity, leaseTransitions}. It is set once and
@@ -98,6 +104,8 @@ func (t *Tenure) observe(l *coordinationv1.Lease) {
 		if got.Holder == t.identity {
 			t.token = &got
 		}
+	case got != *t.token && got.Holder == "":
+		t.endLocked(fmt.Errorf("%w: %w (the tenure is %s)", ErrTenureChanged, ErrReleased, t.token))
 	case got != *t.token:
 		t.endLocked(fmt.Errorf("%w: the election Lease records %s, the tenure is %s", ErrTenureChanged, got, t.token))
 	}

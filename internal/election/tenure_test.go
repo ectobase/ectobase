@@ -187,6 +187,11 @@ func TestTenure(t *testing.T) {
 				if err == nil || !errors.Is(tenure.Err(), ErrTenureChanged) || !errors.Is(err, ErrTenureChanged) {
 					t.Fatalf("after the end: token %+v, %v; Err %v", got, err, tenure.Err())
 				}
+				// Only the process's own release (an empty holder) is told apart
+				// (B7.4b review, minor 12).
+				if released := tc.name == "the process releases the Lease"; errors.Is(tenure.Err(), ErrReleased) != released {
+					t.Fatalf("Err %v: released %v", tenure.Err(), released)
+				}
 				return
 			}
 			if err != nil || got != want || tenure.Err() != nil {
