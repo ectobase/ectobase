@@ -53,6 +53,10 @@ test: ## Run tests in every module (under envtest)
 # The package whose vendor directory nix/vendor-hash pins.
 VENDOR_PACKAGE := ectobase
 
+.PHONY: models
+models: ## Model-check the TLA+ protocol models (models/tla; MODELS=quick for the short set)
+	nix shell nixpkgs#tlaplus18 -c models/tla/check.sh $(MODELS)
+
 .PHONY: vendor-hash
 vendor-hash: ## Set nix/vendor-hash to the Go modules of go.mod and go.sum (after every change of them)
 	hack/update-vendor-hash.sh $(VENDOR_PACKAGE)
