@@ -188,6 +188,9 @@ func validateEntry(e *AllocationEntry, p *field.Path) field.ErrorList {
 			errs = append(errs, field.Invalid(p.Child("resources").Key(string(r)), q.String(), "must be present and positive"))
 		}
 	}
+	if n := len(e.Interfaces); n > MaxInstanceInterfaces {
+		errs = append(errs, field.TooMany(p.Child("interfaces"), n, MaxInstanceInterfaces))
+	}
 	names := map[string]bool{}
 	for j, f := range e.Interfaces {
 		fp := p.Child("interfaces").Index(j)

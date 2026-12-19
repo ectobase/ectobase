@@ -4,6 +4,9 @@
 package runtime
 
 import (
+	"encoding/json"
+	"math"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -14,6 +17,34 @@ import (
 // that has them has no room, whatever its CPU and memory (cell allocation
 // and fencing design §4.1, §4.11).
 const MaxAllocationEntries = 512
+
+// MaxAllocationBytes is the byte budget of a HostAllocation (B7.4b review,
+// I6): a record whose serialized size, its managedFields included,
+// exceeds it takes no new reservation or NIC slot, though it still
+// releases, is quarantined and follows its Host. With one entry of
+// MaxInstanceInterfaces beyond it, a record stays well under etcd's 1.5 MiB
+// request limit.
+const MaxAllocationBytes = 512 << 10
+
+// MaxEntryBytes bounds one entry of MaxInstanceInterfaces interfaces, with
+// its managedFields: the headroom a record keeps below MaxAllocationBytes
+// to be offered for a placement (AllocationFull).
+const MaxEntryBytes = 8 << 10
+
+// MaxInstanceInterfaces is the most interfaces an instance copy has, so
+// the most NIC slots one allocation entry holds (B7.4b review, I6).
+const MaxInstanceInterfaces = 16
+
+// AllocationBytes is the serialized size of a record (its served form,
+// v1alpha1, for the budget) as it is written, its
+// managedFields included.
+func AllocationBytes(obj any) int {
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return math.MaxInt
+	}
+	return len(raw)
+}
 
 // AnnotationQuarantineReleaseReason, on a HostAllocation, is why a cell
 // admin lowered its spec.lostQuarantineUntil: the only write that may lower

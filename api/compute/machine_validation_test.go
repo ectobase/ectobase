@@ -6,6 +6,7 @@ package compute
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -35,6 +36,16 @@ func TestValidateMachine(t *testing.T) {
 		wantErr string // substring of the aggregated error; empty means valid
 	}{
 		{name: "valid", mutate: func(*Machine) {}},
+		// B7.4b review, I6: an instance's NICs are bounded, so is its allocation entry.
+		{
+			name: "17 interfaces",
+			mutate: func(m *Machine) {
+				for i := 1; i <= MaxMachineInterfaces; i++ {
+					m.Spec.Interfaces = append(m.Spec.Interfaces, MachineInterface{Name: fmt.Sprintf("eth%d", i), Attachment: NetworkAttachmentSource{ClassName: "evpn"}})
+				}
+			},
+			wantErr: "spec.interfaces: Too many",
+		},
 		{
 			name:    "duplicate interface",
 			mutate:  func(m *Machine) { m.Spec.Interfaces = append(m.Spec.Interfaces, m.Spec.Interfaces[0]) },

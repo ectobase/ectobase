@@ -18,6 +18,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
+// MaxMachineInterfaces is the most interfaces a Machine has: its instance
+// copies carry them, and each holds a NIC slot in its host's allocation
+// record (the runtime API's MaxInstanceInterfaces, the same number).
+const MaxMachineInterfaces = 16
+
 // ValidateName implements apiserver-kit's NameValidator. A Machine's name is
 // stored as a label value on its runtime objects, so it must be a DNS-1123
 // label (at most 63 characters).
@@ -88,6 +93,9 @@ func validateMachine(m *Machine) field.ErrorList {
 		errs = append(errs, metav1validation.ValidateLabelSelector(sel, metav1validation.LabelSelectorValidationOptions{}, spec.Child("machinePoolSelector"))...)
 	}
 
+	if n := len(m.Spec.Interfaces); n > MaxMachineInterfaces {
+		errs = append(errs, field.TooMany(spec.Child("interfaces"), n, MaxMachineInterfaces))
+	}
 	seen := sets.New[string]()
 	for i, iface := range m.Spec.Interfaces {
 		p := spec.Child("interfaces").Index(i)

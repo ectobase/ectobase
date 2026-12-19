@@ -15,6 +15,23 @@ import (
 // MaxAllocationEntries is the most entries a HostAllocation holds.
 const MaxAllocationEntries = runtimeapi.MaxAllocationEntries
 
+// MaxAllocationBytes, MaxEntryBytes and MaxInstanceInterfaces are the
+// record's byte budget, one entry's bound and the interfaces of an
+// instance (runtimeapi).
+const (
+	MaxAllocationBytes    = runtimeapi.MaxAllocationBytes
+	MaxEntryBytes         = runtimeapi.MaxEntryBytes
+	MaxInstanceInterfaces = runtimeapi.MaxInstanceInterfaces
+)
+
+// AllocationFull reports whether rec has no room for another entry
+// whatever its capacity: MaxAllocationEntries entries, or a size within
+// one entry of its byte budget (B7.4b review, I6). Such a host is offered
+// for no placement and reports nothing allocatable.
+func AllocationFull(rec *HostAllocation) bool {
+	return len(rec.Spec.Entries) >= MaxAllocationEntries || runtimeapi.AllocationBytes(rec) > MaxAllocationBytes-MaxEntryBytes
+}
+
 // AnnotationQuarantineReleaseReason, on a HostAllocation, is why a cell
 // admin lowered its spec.lostQuarantineUntil.
 const AnnotationQuarantineReleaseReason = runtimeapi.AnnotationQuarantineReleaseReason

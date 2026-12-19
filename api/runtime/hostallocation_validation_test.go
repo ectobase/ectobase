@@ -102,6 +102,11 @@ func TestHostAllocationValidation(t *testing.T) {
 		{"resources without memory", func(a *HostAllocation) { delete(a.Spec.Entries[0].Resources, corev1.ResourceMemory) }, "spec.entries[0].resources"},
 		{"resources of zero cpu", func(a *HostAllocation) { a.Spec.Entries[0].Resources[corev1.ResourceCPU] = resource.MustParse("0") }, "spec.entries[0].resources"},
 		{"an interface without a plugin", func(a *HostAllocation) { a.Spec.Entries[0].Interfaces[0].Plugin = "" }, "spec.entries[0].interfaces[0].plugin"},
+		{"17 interfaces on an entry", func(a *HostAllocation) {
+			for n := 1; n <= MaxInstanceInterfaces; n++ {
+				a.Spec.Entries[0].Interfaces = append(a.Spec.Entries[0].Interfaces, AllocationInterface{Name: fmt.Sprintf("eth%d", n), Attachment: fmt.Sprintf("a%d", n), Plugin: "evpn"})
+			}
+		}, "spec.entries[0].interfaces: Too many"},
 		{"a duplicate interface", func(a *HostAllocation) {
 			a.Spec.Entries[0].Interfaces = append(a.Spec.Entries[0].Interfaces, a.Spec.Entries[0].Interfaces[0])
 		}, "spec.entries[0].interfaces[1]"},
