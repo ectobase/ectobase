@@ -393,7 +393,7 @@ func TestByteBudget(t *testing.T) {
 	big := func(r *runtimeapi.HostAllocation) *runtimeapi.HostAllocation {
 		r = r.DeepCopy()
 		r.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "repair", Operation: metav1.ManagedFieldsOperationApply,
-			FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:x":"` + strings.Repeat("y", runtimeapi.MaxAllocationBytes) + `"}}`)}}}
+			FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:x":"` + strings.Repeat("y", runtimeapi.MaxAllocationBytes) + `"}}`)}}
 		return r
 	}
 	inst := boundInstance("1", "", "")

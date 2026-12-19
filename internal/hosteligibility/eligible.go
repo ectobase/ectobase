@@ -35,7 +35,7 @@ func Eligible(h *runtimev1alpha1.Host, lease *coordinationv1.Lease, rec *runtime
 	return lease != nil && renewed(lease) &&
 		!Lost(h) &&
 		!Quarantined(h, now, cfg) &&
-		!(rec != nil && rec.Spec.LostQuarantineUntil != nil && now.Before(rec.Spec.LostQuarantineUntil.Time)) &&
+		(rec == nil || rec.Spec.LostQuarantineUntil == nil || !now.Before(rec.Spec.LostQuarantineUntil.Time)) &&
 		!h.Spec.Drain &&
 		meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady)
 }
