@@ -23,9 +23,8 @@ const DefaultAttachInterval = 5 * time.Second
 // aggregated apiserver is down; a broker that waited for it before starting
 // would leave its pools' Leases unrenewed for the whole outage, and central
 // would declare the pools Lost once it is back. So the broker starts
-// without it: the pool Lease renewer, the host scheduler and the hostwatch
-// need only central's kube-apiserver or the pool cluster, and this runnable
-// adds the central cluster and the controllers that need it (Setup) once
+// without it: the heartbeat needs only central's kube-apiserver, and this
+// runnable adds the central cluster and the controllers that need it (Setup) once
 // Attach succeeds. It runs only while the broker leads its pool cluster.
 type CentralAttacher struct {
 	// Attach makes the central cluster; an error means central's ectobase

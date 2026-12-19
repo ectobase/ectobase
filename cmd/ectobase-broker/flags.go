@@ -78,8 +78,8 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.StringVar(&c.leaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the hosts' Leases, which computelets renew.")
 	fs.StringVar(&c.metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
 	fs.StringVar(&c.probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
-	// On by default: the host scheduler's assumed bindings live in one
-	// process, so two running brokers could double-book a host.
+	// On by default: two running brokers would each deliver, reflect and
+	// report the cell.
 	fs.BoolVar(&c.leaderElect, "leader-elect", true, "Enable leader election in the cell, so only one broker runs.")
 	fs.StringVar(&c.leaderElectionNamespace, "leader-election-namespace", runtimev1alpha1.DefaultElectionNamespace, "Namespace of the leader-election Lease.")
 	fs.DurationVar(&c.heartbeatDuration, "heartbeat-duration", broker.DefaultHeartbeatDuration, "Duration of the cell's heartbeat Lease in central (ectobase-cells/cell-<cell>); it is renewed every quarter of it.")
