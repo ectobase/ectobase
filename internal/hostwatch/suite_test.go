@@ -32,6 +32,9 @@ const frozenLeases = "frozen-leases"
 
 var pool client.Client
 
+// suiteCache reads what the suite's hostwatch reads: its manager's cache.
+var suiteCache client.Reader
+
 func TestHostwatch(t *testing.T) {
 	SetDefaultEventuallyPollingInterval(100 * time.Millisecond)
 	SetDefaultEventuallyTimeout(20 * time.Second)
@@ -49,6 +52,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
+	suiteCache = mgr.GetClient()
 	testenv.SetCellConfiguration(ctx, pool, cellConfiguration(grace))
 	Expect((&hostwatch.Reconciler{
 		Client:         mgr.GetClient(),
@@ -59,10 +63,11 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 })
 
 // cellConfiguration is the cell's default configuration with the host
-// grace period grace.
+// grace period grace, and a clock skew bound below it.
 func cellConfiguration(grace time.Duration) runtimev1alpha1.CellConfigurationSpec {
 	spec := testenv.DefaultCellConfiguration()
 	spec.HostGracePeriod.Duration = grace
+	spec.MaxClockSkew.Duration = min(spec.MaxClockSkew.Duration, grace/4)
 	return spec
 }
 

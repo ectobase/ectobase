@@ -16,14 +16,16 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
-// Eligible reports whether h may take new work at now: its Lease is live
-// (by the caller's local observation, live: a Lease's renewTime is another
-// process's clock; a Lease that is missing is not live) and h is not Lost,
+// Eligible reports whether h may take new work at now: its Lease was seen
+// renewed (renewed, the caller's liveness.Observer.Renewed at the local
+// time: a Lease's renewTime is another process's clock, and a renewTime
+// only found at a start may have been written long ago by a computelet
+// that is gone; a Lease that is missing is not renewed) and h is not Lost,
 // not in its lost-host quarantine, not draining, and Ready. A Ready
 // condition never compensates for an expired Lease: the computelet that
 // wrote it may be gone.
-func Eligible(h *runtimev1alpha1.Host, lease *coordinationv1.Lease, live func(*coordinationv1.Lease) bool, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) bool {
-	return lease != nil && live(lease) &&
+func Eligible(h *runtimev1alpha1.Host, lease *coordinationv1.Lease, renewed func(*coordinationv1.Lease) bool, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) bool {
+	return lease != nil && renewed(lease) &&
 		!Lost(h) &&
 		!Quarantined(h, now, cfg) &&
 		!h.Spec.Drain &&
@@ -37,13 +39,31 @@ func Lost(h *runtimev1alpha1.Host) bool {
 	return meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost)
 }
 
-// Quarantined reports whether h is in quarantine at now: the hostwatch
-// declared it Lost (status.lostAt) less than cfg.LostHostQuarantine ago. A
-// host in quarantine binds nothing, even once an operator cleared Lost and
-// it is Ready again: fencing its storage addresses (a lost host's Fence) may
-// have blocklisted them for that long, and unfencing does not lift that.
+// Quarantined reports whether h is in quarantine at now: before
+// QuarantineEnd. A host in quarantine binds nothing, even once an operator
+// cleared Lost and it is Ready again: fencing its storage addresses (a lost
+// host's Fence) may have blocklisted them for that long, and unfencing does
+// not lift that.
 func Quarantined(h *runtimev1alpha1.Host, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) bool {
-	return h.Status.LostAt != nil && now.Before(h.Status.LostAt.Add(cfg.LostHostQuarantine.Duration))
+	end, ok := QuarantineEnd(h, cfg)
+	return ok && now.Before(end)
+}
+
+// QuarantineEnd returns when h's quarantine ends: the later of the end the
+// hostwatch stamped when it declared h Lost (status.quarantineUntil, under
+// the quarantine then in force) and status.lostAt plus cfg's quarantine. A
+// cell admin shortening the quarantine never shortens the protection of a
+// host already in it; lengthening it extends that protection
+// (cell-controllers spec §6.3). ok is false for a host never declared Lost.
+func QuarantineEnd(h *runtimev1alpha1.Host, cfg runtimev1alpha1.CellConfigurationSpec) (time.Time, bool) {
+	var end time.Time
+	if h.Status.LostAt != nil {
+		end = h.Status.LostAt.Add(cfg.LostHostQuarantine.Duration)
+	}
+	if u := h.Status.QuarantineUntil; u != nil && u.After(end) {
+		end = u.Time
+	}
+	return end, h.Status.LostAt != nil || h.Status.QuarantineUntil != nil
 }
 
 // NextQuarantineEnd returns how long after now the first of hosts in
@@ -52,8 +72,8 @@ func Quarantined(h *runtimev1alpha1.Host, now time.Time, cfg runtimev1alpha1.Cel
 func NextQuarantineEnd(hosts []runtimev1alpha1.Host, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) time.Duration {
 	var next time.Duration
 	for i := range hosts {
-		if h := &hosts[i]; Quarantined(h, now, cfg) {
-			if left := h.Status.LostAt.Add(cfg.LostHostQuarantine.Duration).Sub(now); next == 0 || left < next {
+		if end, ok := QuarantineEnd(&hosts[i], cfg); ok && now.Before(end) {
+			if left := end.Sub(now); next == 0 || left < next {
 				next = left
 			}
 		}

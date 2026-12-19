@@ -36,6 +36,12 @@ func TestCellConfigurationValidation(t *testing.T) {
 		"no skew":             func(c *CellConfiguration) { c.Spec.MaxClockSkew.Duration = 0 },
 		"skew over 1m":        func(c *CellConfiguration) { c.Spec.MaxClockSkew.Duration = 61 * time.Second },
 		"negative margin":     func(c *CellConfiguration) { c.Spec.ActivationMargin.Duration = -time.Second },
+		// A loss or quarantine decision compares times of two processes'
+		// clocks (lostAt, quarantineUntil): each must outlast their skew.
+		"quarantine at the skew":    func(c *CellConfiguration) { c.Spec.LostHostQuarantine.Duration = c.Spec.MaxClockSkew.Duration },
+		"quarantine below the skew": func(c *CellConfiguration) { c.Spec.LostHostQuarantine.Duration = time.Second },
+		"grace at the skew":         func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = c.Spec.MaxClockSkew.Duration },
+		"grace below the skew":      func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = time.Second },
 	} {
 		c := validCellConfiguration()
 		spoil(c)

@@ -44,6 +44,16 @@ type HostStatus struct {
 	// lift that.
 	// +optional
 	LostAt *metav1.Time `json:"lostAt,omitempty"`
+	// QuarantineUntil is the end of the host's quarantine as the hostwatch
+	// stamped it when it last declared the host Lost, by its clock: LostAt
+	// plus the quarantine then in force, never earlier than a stamp before.
+	// The host stays in quarantine until the later of QuarantineUntil and
+	// LostAt plus the quarantine now in force, so a cell admin shortening
+	// the quarantine never shortens the protection of a host already in it,
+	// and lengthening it extends that protection. Only the hostwatch writes
+	// it.
+	// +optional
+	QuarantineUntil *metav1.Time `json:"quarantineUntil,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type

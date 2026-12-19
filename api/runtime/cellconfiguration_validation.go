@@ -43,5 +43,17 @@ func validateCellConfiguration(c *CellConfiguration) field.ErrorList {
 	if d := c.Spec.ActivationMargin.Duration; d < 0 {
 		errs = append(errs, field.Invalid(spec.Child("activationMargin"), d.String(), "must not be negative"))
 	}
+	// lostAt and quarantineUntil are stamped by the hostwatch's clock and
+	// compared by the other processes': the quarantine and the grace period
+	// must each outlast the skew between them. A configuration whose skew
+	// is itself out of bounds is refused above already.
+	if skew := c.Spec.MaxClockSkew.Duration; skew > 0 {
+		if d := c.Spec.LostHostQuarantine.Duration; d > 0 && d <= skew {
+			errs = append(errs, field.Invalid(spec.Child("lostHostQuarantine"), d.String(), "must exceed maxClockSkew ("+skew.String()+")"))
+		}
+		if d := c.Spec.HostGracePeriod.Duration; d > 0 && d <= skew {
+			errs = append(errs, field.Invalid(spec.Child("hostGracePeriod"), d.String(), "must exceed maxClockSkew ("+skew.String()+")"))
+		}
+	}
 	return errs
 }

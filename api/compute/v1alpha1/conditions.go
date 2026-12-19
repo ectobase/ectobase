@@ -83,6 +83,10 @@ const (
 	ReasonHostsSchedulable = "HostsSchedulable"
 	// ReasonNoSchedulableHost (SchedulingReady False).
 	ReasonNoSchedulableHost = "NoSchedulableHost"
+	// ReasonCellConfigurationMissing (SchedulingReady False,
+	// ExecutionHealthy Unknown): the cell has no CellConfiguration, so it
+	// binds nothing and declares no host Lost.
+	ReasonCellConfigurationMissing = "CellConfigurationMissing"
 	// ReasonHostsHealthy (ExecutionHealthy True): every in-service host is
 	// live and Ready.
 	ReasonHostsHealthy = "HostsHealthy"

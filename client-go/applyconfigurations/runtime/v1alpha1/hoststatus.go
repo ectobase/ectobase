@@ -32,8 +32,17 @@ type HostStatusApplyConfiguration struct {
 	// cleared Lost and the host is Ready again. A storage backend may still
 	// blocklist the lost host's addresses until then, and fencing does not
 	// lift that.
-	LostAt     *v1.Time                             `json:"lostAt,omitempty"`
-	Conditions []metav1.ConditionApplyConfiguration `json:"conditions,omitempty"`
+	LostAt *v1.Time `json:"lostAt,omitempty"`
+	// QuarantineUntil is the end of the host's quarantine as the hostwatch
+	// stamped it when it last declared the host Lost, by its clock: LostAt
+	// plus the quarantine then in force, never earlier than a stamp before.
+	// The host stays in quarantine until the later of QuarantineUntil and
+	// LostAt plus the quarantine now in force, so a cell admin shortening
+	// the quarantine never shortens the protection of a host already in it,
+	// and lengthening it extends that protection. Only the hostwatch writes
+	// it.
+	QuarantineUntil *v1.Time                             `json:"quarantineUntil,omitempty"`
+	Conditions      []metav1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // HostStatusApplyConfiguration constructs a declarative configuration of the HostStatus type for use with
@@ -70,6 +79,14 @@ func (b *HostStatusApplyConfiguration) WithNetworkPlugins(values ...*NetworkPlug
 // If called multiple times, the LostAt field is set to the value of the last call.
 func (b *HostStatusApplyConfiguration) WithLostAt(value v1.Time) *HostStatusApplyConfiguration {
 	b.LostAt = &value
+	return b
+}
+
+// WithQuarantineUntil sets the QuarantineUntil field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the QuarantineUntil field is set to the value of the last call.
+func (b *HostStatusApplyConfiguration) WithQuarantineUntil(value v1.Time) *HostStatusApplyConfiguration {
+	b.QuarantineUntil = &value
 	return b
 }
 

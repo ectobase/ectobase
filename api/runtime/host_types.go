@@ -29,8 +29,12 @@ type HostStatus struct {
 	// LostAt is when the hostwatch last declared the host Lost. The host
 	// scheduler binds nothing to it until LostAt plus the lost-host
 	// quarantine.
-	LostAt     *metav1.Time
-	Conditions []metav1.Condition
+	LostAt *metav1.Time
+	// QuarantineUntil is the quarantine's end the hostwatch stamped when it
+	// last declared the host Lost; the host stays in quarantine until the
+	// later of it and LostAt plus the quarantine now in force.
+	QuarantineUntil *metav1.Time
+	Conditions      []metav1.Condition
 }
 
 // +genclient

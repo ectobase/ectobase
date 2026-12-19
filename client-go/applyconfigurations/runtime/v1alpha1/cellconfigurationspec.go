@@ -16,10 +16,10 @@ import (
 type CellConfigurationSpecApplyConfiguration struct {
 	// LostHostQuarantine is how long after it was declared Lost a host
 	// binds nothing; it must exceed the storage backends' address-blocklist
-	// duration (the installer's responsibility).
+	// duration (the installer's responsibility) and MaxClockSkew.
 	LostHostQuarantine *v1.Duration `json:"lostHostQuarantine,omitempty"`
 	// HostGracePeriod is how long a host's Lease must stay expired before
-	// the host is Lost.
+	// the host is Lost; it must exceed MaxClockSkew.
 	HostGracePeriod *v1.Duration `json:"hostGracePeriod,omitempty"`
 	// MaxClockSkew is the pairwise bound between the clocks of the cell's
 	// processes, at most a minute.

@@ -589,6 +589,10 @@ func (in *HostStatus) DeepCopyInto(out *HostStatus) {
 		in, out := &in.LostAt, &out.LostAt
 		*out = (*in).DeepCopy()
 	}
+	if in.QuarantineUntil != nil {
+		in, out := &in.QuarantineUntil, &out.QuarantineUntil
+		*out = (*in).DeepCopy()
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

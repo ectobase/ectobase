@@ -2201,13 +2201,13 @@ func schema_ectobase_api_runtime_v1alpha1_CellConfigurationSpec(ref common.Refer
 				Properties: map[string]spec.Schema{
 					"lostHostQuarantine": {
 						SchemaProps: spec.SchemaProps{
-							Description: "LostHostQuarantine is how long after it was declared Lost a host binds nothing; it must exceed the storage backends' address-blocklist duration (the installer's responsibility).",
+							Description: "LostHostQuarantine is how long after it was declared Lost a host binds nothing; it must exceed the storage backends' address-blocklist duration (the installer's responsibility) and MaxClockSkew.",
 							Ref:         ref(metav1.Duration{}.OpenAPIModelName()),
 						},
 					},
 					"hostGracePeriod": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HostGracePeriod is how long a host's Lease must stay expired before the host is Lost.",
+							Description: "HostGracePeriod is how long a host's Lease must stay expired before the host is Lost; it must exceed MaxClockSkew.",
 							Ref:         ref(metav1.Duration{}.OpenAPIModelName()),
 						},
 					},
@@ -3139,6 +3139,12 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 					"lostAt": {
 						SchemaProps: spec.SchemaProps{
 							Description: "LostAt is when the hostwatch last declared the host Lost, by its clock. It outlives the Lost condition: the host scheduler binds nothing to the host until LostAt plus the lost-host quarantine (the cell's CellConfiguration spec.lostHostQuarantine), even once an operator cleared Lost and the host is Ready again. A storage backend may still blocklist the lost host's addresses until then, and fencing does not lift that.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"quarantineUntil": {
+						SchemaProps: spec.SchemaProps{
+							Description: "QuarantineUntil is the end of the host's quarantine as the hostwatch stamped it when it last declared the host Lost, by its clock: LostAt plus the quarantine then in force, never earlier than a stamp before. The host stays in quarantine until the later of QuarantineUntil and LostAt plus the quarantine now in force, so a cell admin shortening the quarantine never shortens the protection of a host already in it, and lengthening it extends that protection. Only the hostwatch writes it.",
 							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
 						},
 					},

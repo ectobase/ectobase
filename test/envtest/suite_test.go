@@ -228,6 +228,8 @@ func cellConfiguration() runtimev1alpha1.CellConfigurationSpec {
 	spec := testenv.DefaultCellConfiguration()
 	spec.HostGracePeriod.Duration = hostGrace
 	spec.LostHostQuarantine.Duration = lostHostQuarantine
+	// Below the grace period, which must exceed it.
+	spec.MaxClockSkew.Duration = 500 * time.Millisecond
 	return spec
 }
 
@@ -236,25 +238,30 @@ func cellConfiguration() runtimev1alpha1.CellConfigurationSpec {
 // cmd/ectobase-broker runs for pool name (broker.Assemble): the
 // registration, the heartbeat, the health report, the broker, the
 // capacity reporter, the host scheduler and the hostwatch, until the
-// returned func is called. It first sets the cell's
-// configuration (cellConfiguration), as its installer would. Every call builds a new manager and mints a new
-// token, so a spec can stop a pool's broker and start it again. opts
-// adjust the broker's configuration.
+// returned func is called. It first sets the cell's configuration
+// (cellConfiguration), as its installer would. Every call builds a new
+// manager and mints a new token, so a spec can stop a pool's broker and
+// start it again. opts adjust the broker's configuration.
 func startBroker(cell *testenv.Cell, name string, opts ...func(*broker.Config)) func() {
 	admin, err := client.New(cell.AdminConfig(), client.Options{Scheme: scheme})
 	Expect(err).NotTo(HaveOccurred())
 	testenv.SetCellConfiguration(context.Background(), admin, cellConfiguration())
-	c := broker.Config{
+	c := brokerConfig(name)
+	for _, o := range opts {
+		o(&c)
+	}
+	return testenv.StartBroker(cell, scheme, c)
+}
+
+// brokerConfig is the configuration of pool name's broker in this suite.
+func brokerConfig(name string) broker.Config {
+	return broker.Config{
 		Cell:              cellOf(name),
 		Pool:              name,
 		CentralConfig:     testenv.ReconciledCellPrincipal(context.Background(), central, cellOf(name)),
 		HeartbeatDuration: poolLease,
 		Health:            broker.Cadence{Interval: healthInterval},
 	}
-	for _, o := range opts {
-		o(&c)
-	}
-	return testenv.StartBroker(cell, scheme, c)
 }
 
 // hostSeq numbers the fake hosts, so each gets storage addresses of its own.

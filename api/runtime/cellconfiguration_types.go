@@ -40,10 +40,10 @@ type CellConfigurationList struct {
 type CellConfigurationSpec struct {
 	// LostHostQuarantine is how long after it was declared Lost a host
 	// binds nothing; it must exceed the storage backends' address-blocklist
-	// duration (the installer's responsibility).
+	// duration (the installer's responsibility) and MaxClockSkew.
 	LostHostQuarantine metav1.Duration
 	// HostGracePeriod is how long a host's Lease must stay expired before
-	// the host is Lost.
+	// the host is Lost; it must exceed MaxClockSkew.
 	HostGracePeriod metav1.Duration
 	// MaxClockSkew is the pairwise bound between the clocks of the cell's
 	// processes (§6.6), at most a minute.

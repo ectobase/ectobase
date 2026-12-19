@@ -23,6 +23,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hostwatch"
+	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/computelet"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -128,6 +129,11 @@ var _ = Describe("hostwatch", func() {
 		g.Expect(pool.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
 		return h.Status.LostAt
 	}
+	quarantineUntilOf := func(g Gomega, host string) *metav1.Time {
+		h := &runtimev1alpha1.Host{}
+		g.Expect(pool.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
+		return h.Status.QuarantineUntil
+	}
 	isLost := func(g Gomega, host string) bool {
 		c := lostOf(g, host)
 		return c != nil && c.Status == metav1.ConditionTrue
@@ -136,6 +142,12 @@ var _ = Describe("hostwatch", func() {
 		inst := &runtimev1alpha1.MachineInstance{}
 		g.Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
 		return meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested), inst.Generation
+	}
+
+	finalizersOf := func(g Gomega, obj client.Object) []string {
+		live := obj.DeepCopyObject().(client.Object)
+		g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(obj), live)).To(Succeed())
+		return live.GetFinalizers()
 	}
 
 	BeforeEach(func() {
@@ -173,6 +185,10 @@ var _ = Describe("hostwatch", func() {
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonLeaseExpired))
 			g.Expect(lostAtOf(g, h)).NotTo(BeNil(), "when it was declared Lost is recorded")
 			g.Expect(lostAtOf(g, h).Before(&before)).To(BeFalse())
+			until := quarantineUntilOf(g, h)
+			g.Expect(until).NotTo(BeNil(), "the quarantine's end is stamped")
+			g.Expect(until.Time).To(BeTemporally("==", lostAtOf(g, h).Add(testenv.DefaultCellConfiguration().LostHostQuarantine.Duration)),
+				"under the quarantine in force")
 			r, generation := recoveryOf(g, "web.e1")
 			g.Expect(r).NotTo(BeNil())
 			g.Expect(r.Status).To(Equal(metav1.ConditionTrue))
@@ -228,17 +244,75 @@ var _ = Describe("hostwatch", func() {
 		Eventually(pool.Get).WithArguments(ctx, key(va.Name), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 	})
 
-	It("declares nothing while the cell has no CellConfiguration, and looks again", func() {
+	It("declares nothing Lost while the cell has no CellConfiguration, and looks again", func() {
 		h := newHost("nc")
 		renewIn(frozenLeases, h, time.Hour, 5)
-		missing := func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
-			return runtimev1alpha1.CellConfigurationSpec{}, cellconfig.ErrMissing
+		started := time.Now()
+		now, missing := started, false
+		config := func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
+			if missing {
+				return runtimev1alpha1.CellConfigurationSpec{}, cellconfig.ErrMissing
+			}
+			return cellConfiguration(time.Minute), nil
 		}
-		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: missing}
-		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(res.RequeueAfter).To(Equal(cellconfig.Retry))
-		Expect(isLost(Default, h)).To(BeFalse())
+		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: config, Now: func() time.Time { return now }}
+		reconcile := func() ctrl.Result {
+			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+			Expect(err).NotTo(HaveOccurred())
+			return res
+		}
+
+		By("seeing the Lease while the cell has its configuration")
+		Expect(reconcile().RequeueAfter).To(Equal(65*time.Second), "the Lease's duration plus grace from now")
+
+		By("losing the configuration, then looking long after the Lease's duration plus grace")
+		missing, now = true, started.Add(10*time.Minute)
+		Expect(reconcile().RequeueAfter).To(Equal(cellconfig.Retry))
+		Expect(isLost(Default, h)).To(BeFalse(), "without a configuration no host is declared Lost, however long its Lease expired")
+
+		By("the configuration back: the same look declares it Lost")
+		missing = false
+		Expect(reconcile().RequeueAfter).To(BeZero())
+		Expect(isLost(Default, h)).To(BeTrue())
+	})
+
+	It("releases a deleted Host's holds and asks to recover what a Lost Host holds while the cell has no CellConfiguration", func() {
+		By("a cell admin deleting the cell's CellConfiguration, until the suite's hostwatch reads it missing")
+		Expect(pool.Delete(ctx, &runtimev1alpha1.CellConfiguration{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellConfigurationName}})).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { testenv.SetCellConfiguration(ctx, pool, cellConfiguration(grace)) })
+		Eventually(func() error {
+			_, err := cellconfig.NewReader(suiteCache).Get(ctx)
+			return err
+		}).Should(MatchError(cellconfig.ErrMissing))
+
+		By("a Host the hostwatch declared Lost, which still holds a copy bound to it")
+		lostHost := newHost("ncl")
+		lost := runtimeac.Host(lostHost).WithStatus(runtimeac.HostStatus().WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonLeaseExpired).
+			WithMessage("lost").WithLastTransitionTime(metav1.Now())))
+		Expect(pool.Status().Apply(ctx, lost, client.FieldOwner(hostwatch.FieldManager), client.ForceOwnership)).To(Succeed())
+		onLost := newCopy("db.e1", lostHost)
+		Eventually(func(g Gomega) {
+			c, generation := recoveryOf(g, onLost.Name)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.ObservedGeneration).To(Equal(generation))
+		}).Should(Succeed(), "a copy newly bound to a Lost host asks for recovery")
+
+		By("deleting a Host whose copies the computelet holds")
+		gone := newHost("ncd")
+		renew(gone, 0, 40)
+		inst := newCopy("web.e1", gone)
+		na, va := newGrantCopies(inst)
+		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: gone}})).To(Succeed())
+		Eventually(func(g Gomega) {
+			c, _ := recoveryOf(g, inst.Name)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			for _, obj := range []client.Object{inst, na, va} {
+				g.Expect(finalizersOf(g, obj)).To(BeEmpty(), "%s: the computelet's hold is released", obj.GetName())
+			}
+		}).Should(Succeed())
 	})
 
 	It("declares nothing Lost before a whole Lease duration plus grace has passed since it first saw the Lease", func() {
@@ -265,6 +339,54 @@ var _ = Describe("hostwatch", func() {
 		now = started.Add(65 * time.Second)
 		Expect(reconcile().RequeueAfter).To(BeZero())
 		Expect(isLost(Default, h)).To(BeTrue(), "unrenewed for a whole duration plus grace since it was first seen")
+	})
+
+	It("stamps the quarantine's end when it declares a host Lost, and never moves a stamp earlier", func() {
+		h := newHost("q")
+		renewIn(frozenLeases, h, time.Hour, 5)
+		// Whole seconds: lostAt and quarantineUntil are stored at second precision.
+		started := time.Now().Truncate(time.Second)
+		now, quarantine := started, 3*time.Hour
+		config := func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
+			spec := cellConfiguration(time.Minute)
+			spec.LostHostQuarantine.Duration = quarantine
+			return spec, nil
+		}
+		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: config, Now: func() time.Time { return now }}
+		declare := func(at time.Time) {
+			now = at
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(isLost(Default, h)).To(BeTrue())
+			Expect(lostAtOf(Default, h).Time).To(BeTemporally("==", at))
+		}
+		clear := func() {
+			returned := runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithConditions(metav1ac.Condition().
+				WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason("Returned").
+				WithMessage("back in service").WithLastTransitionTime(metav1.Now())))
+			Expect(pool.Status().Apply(ctx, returned, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
+		}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+		Expect(err).NotTo(HaveOccurred())
+
+		By("declaring it Lost under a 3h quarantine")
+		first := started.Add(65 * time.Second)
+		declare(first)
+		Expect(quarantineUntilOf(Default, h).Time).To(BeTemporally("==", first.Add(3*time.Hour)))
+
+		By("an operator clearing Lost, a cell admin shortening the quarantine to 30m, and the host lost again")
+		clear()
+		quarantine = 30 * time.Minute
+		declare(started.Add(10 * time.Minute))
+		Expect(quarantineUntilOf(Default, h).Time).To(BeTemporally("==", first.Add(3*time.Hour)),
+			"a shorter quarantine never moves the end stamped before earlier")
+
+		By("an operator clearing Lost, a cell admin lengthening the quarantine to 5h, and the host lost again")
+		clear()
+		quarantine = 5 * time.Hour
+		again := started.Add(20 * time.Minute)
+		declare(again)
+		Expect(quarantineUntilOf(Default, h).Time).To(BeTemporally("==", again.Add(5*time.Hour)))
 	})
 
 	It("declares a host Lost at its Lease's expiry plus grace, with no further event", func() {
@@ -311,12 +433,6 @@ var _ = Describe("hostwatch", func() {
 
 	// finalizersOf returns the finalizers of the copy obj names, as the
 	// apiserver shows them.
-	finalizersOf := func(g Gomega, obj client.Object) []string {
-		live := obj.DeepCopyObject().(client.Object)
-		g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(obj), live)).To(Succeed())
-		return live.GetFinalizers()
-	}
-
 	It("releases only the deleted Host's copies, and of them only the computelet's hold", func() {
 		gone, kept := newHost("i"), newHost("j")
 		renew(gone, 0, 40)

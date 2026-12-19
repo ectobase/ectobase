@@ -9,9 +9,11 @@
 //     (RecoveryRequested=True/HostLost), which the broker reflects up
 //   - a Lost Host stays Lost when it returns: its instances may have moved.
 //     An operator clears the condition to put it back in service.
-//     Its status.lostAt records when it was declared Lost; the host
-//     scheduler keeps it in quarantine until a while after that, cleared or
-//     not (see hosteligibility.Quarantined).
+//     Its status.lostAt records when it was declared Lost, and
+//     status.quarantineUntil the quarantine's end under the configuration
+//     then in force (never moved earlier); the host scheduler keeps it in
+//     quarantine until then, cleared or not (see
+//     hosteligibility.Quarantined).
 //   - deleting a Host is the operator's "this host is gone": every instance
 //     copy bound to it asks for recovery as if it were Lost, then the computelet
 //     finalizers of the copies are released, since their computelet can never
@@ -20,6 +22,9 @@
 //     instance copy bound to it (MigrationRequested=True/Drain), and reports
 //     Drained: False with how many copies are still bound, True once none
 //     is. Both are taken back once the drain is unset.
+//
+// Only declaring a host Lost needs the cell's CellConfiguration; without
+// one the rest goes on.
 package hostwatch
 
 import (
@@ -50,7 +55,8 @@ import (
 )
 
 // FieldManager is the server-side-apply field manager of the hostwatch: it
-// owns a Host's Lost condition and lostAt, and an instance copy's
+// owns a Host's Lost condition, lostAt and quarantineUntil, and an
+// instance copy's
 // RecoveryRequested.
 const FieldManager = "ectobase-hostwatch"
 
@@ -67,9 +73,13 @@ type Reconciler struct {
 	// LeaseNamespace holds the hosts' Leases.
 	LeaseNamespace string
 	// Config reads the cell's configuration (cellconfig.Reader.Get), whose
-	// hostGracePeriod is the host grace period; every pass reads it anew.
-	// While the cell has none (cellconfig.ErrMissing) nothing is done: the
-	// Host is looked at again every cellconfig.Retry.
+	// hostGracePeriod is the host grace period and lostHostQuarantine the
+	// quarantine a host declared Lost gets stamped; it is read anew before
+	// every loss decision, and only there. While the cell has none
+	// (cellconfig.ErrMissing) no host is declared Lost: the Host is looked
+	// at again every cellconfig.Retry. Everything else (a deleted Host's
+	// recovery and release, a Lost Host's recovery requests, the drain)
+	// needs no configuration and goes on.
 	Config func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error)
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
@@ -95,14 +105,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if r.Config == nil {
 		return ctrl.Result{}, errors.New("the hostwatch has no configuration reader")
 	}
-	cfg, err := r.Config(ctx)
-	if errors.Is(err, cellconfig.ErrMissing) {
-		return ctrl.Result{RequeueAfter: cellconfig.Retry}, nil
-	}
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	grace := cfg.HostGracePeriod.Duration
 	host := &runtimev1alpha1.Host{}
 	if err := r.Get(ctx, req.NamespacedName, host); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -130,12 +132,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
+		// The loss decision, and only it, needs the configuration.
+		cfg, err := r.Config(ctx)
+		if errors.Is(err, cellconfig.ErrMissing) {
+			return ctrl.Result{RequeueAfter: cellconfig.Retry}, nil
+		}
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		grace := cfg.HostGracePeriod.Duration
 		now := r.now()
 		if !r.leases.Lost(lease, now, grace) {
 			// A Lease lapsing makes no event: look again when it would be Lost.
 			return ctrl.Result{RequeueAfter: r.leases.Next(lease, now, grace)}, nil
 		}
-		if err := r.setLost(ctx, host, lease, now, grace); err != nil {
+		if err := r.setLost(ctx, host, lease, now, cfg); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -158,12 +169,19 @@ func (r *Reconciler) hostGone(ctx context.Context, name string) (bool, error) {
 	return false, nil
 }
 
-// setLost applies the Host's Lost condition, and its lostAt, now, guarded by
-// its UID. lostAt outlives the condition, so the host scheduler keeps the
-// host in quarantine after an operator cleared Lost. A Host gone meanwhile is
-// done: its deletion is reconciled on its own.
-func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease, now time.Time, grace time.Duration) error {
+// setLost applies the Host's Lost condition, its lostAt, now, and the end of
+// its quarantine, guarded by its UID. lostAt outlives the condition, so the
+// host scheduler keeps the host in quarantine after an operator cleared
+// Lost. The quarantine's end (quarantineUntil) is now plus the quarantine
+// cfg sets, but never earlier than an end stamped before: a cell admin
+// shortening the quarantine never shortens the protection of a host already
+// in it (cell-controllers spec §6.3). host shows any earlier stamp: a host
+// is declared Lost again only once the cache shows an operator's clear,
+// which came after it. A Host gone meanwhile is done: its deletion is
+// reconciled on its own.
+func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) error {
 	expiry, _ := r.leases.Expiry(lease, now)
+	grace := cfg.HostGracePeriod.Duration
 	lost := metav1ac.Condition().
 		WithType(runtimev1alpha1.ConditionLost).
 		WithStatus(metav1.ConditionTrue).
@@ -171,7 +189,12 @@ func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, le
 		WithMessage(fmt.Sprintf("the host's Lease expired at %s, by this clock, and was not renewed within %s", expiry.UTC().Format(time.RFC3339), grace)).
 		WithObservedGeneration(host.Generation).
 		WithLastTransitionTime(metav1.Now())
-	obj := runtimeac.Host(host.Name).WithUID(host.UID).WithStatus(runtimeac.HostStatus().WithConditions(lost).WithLostAt(metav1.NewTime(now)))
+	until := now.Add(cfg.LostHostQuarantine.Duration)
+	if prev := host.Status.QuarantineUntil; prev != nil && prev.After(until) {
+		until = prev.Time
+	}
+	obj := runtimeac.Host(host.Name).WithUID(host.UID).WithStatus(runtimeac.HostStatus().WithConditions(lost).
+		WithLostAt(metav1.NewTime(now)).WithQuarantineUntil(metav1.NewTime(until)))
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
 			return nil
