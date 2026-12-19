@@ -2126,7 +2126,7 @@ func schema_ectobase_api_runtime_v1alpha1_AllocationCapacity(ref common.Referenc
 					},
 					"nics": {
 						SchemaProps: spec.SchemaProps{
-							Description: "NICs are the slots per network plugin, as reported: 0 is unlimited; a plugin not listed has no slots.",
+							Description: "NICs are the slots per finite network plugin, as reported: 0 is none.",
 							Type:        []string{"object"},
 							AdditionalProperties: &spec.SchemaOrBool{
 								Allows: true,
@@ -2134,6 +2134,25 @@ func schema_ectobase_api_runtime_v1alpha1_AllocationCapacity(ref common.Referenc
 									SchemaProps: spec.SchemaProps{
 										Type:   []string{"integer"},
 										Format: "int64",
+									},
+								},
+							},
+						},
+					},
+					"unlimitedNICs": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "UnlimitedNICs are the plugins the Host reports unlimited: they always have room. A plugin in neither list has no slots.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
 									},
 								},
 							},
@@ -5168,9 +5187,16 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkPlugin(ref common.ReferenceCall
 					},
 					"capacity": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Capacity is how many NICs the plugin takes on the host; 0 is unlimited.",
+							Description: "Capacity is how many NICs the plugin takes on the host; 0 is none, unless unlimited.",
 							Type:        []string{"integer"},
 							Format:      "int64",
+						},
+					},
+					"unlimited": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Unlimited says the plugin takes any number of NICs: only this marker means unlimited, never a capacity of 0. Not set with a capacity.",
+							Type:        []string{"boolean"},
+							Format:      "",
 						},
 					},
 				},

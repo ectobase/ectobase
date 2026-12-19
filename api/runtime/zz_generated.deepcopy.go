@@ -26,6 +26,11 @@ func (in *AllocationCapacity) DeepCopyInto(out *AllocationCapacity) {
 			(*out)[key] = val
 		}
 	}
+	if in.UnlimitedNICs != nil {
+		in, out := &in.UnlimitedNICs, &out.UnlimitedNICs
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	return
 }
 

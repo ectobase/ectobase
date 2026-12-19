@@ -60,6 +60,8 @@ var _ = Describe("host scheduler", func() {
 			np := runtimeac.NetworkPlugin().WithName(p.Name).WithDeviceKinds(p.DeviceKinds...)
 			if p.Capacity > 0 {
 				np.WithCapacity(p.Capacity)
+			} else {
+				np.WithUnlimited(true) // as the computelet advertises an ERI capacity of 0
 			}
 			status.WithNetworkPlugins(np)
 		}

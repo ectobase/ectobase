@@ -90,8 +90,13 @@ func TestNetworkPluginStatus(t *testing.T) {
 	if *np.Attributes["evpn.test/fabric"].String != "default" || *np.Attributes["evpn.test/mtu"].Int != 9000 {
 		t.Fatalf("attributes %+v", np.Attributes)
 	}
-	if NetworkPluginStatus(HostPlugin{Plugin: capability.Plugin{Name: "x", DeviceKinds: []corev1alpha1.DeviceKind{tap}}}).Capacity != nil {
-		t.Fatal("an unlimited plugin writes no capacity")
+	// ERI's absent or 0 capacity is unlimited: the Host says so explicitly
+	// (B7.4b review, I5).
+	if u := NetworkPluginStatus(HostPlugin{Plugin: capability.Plugin{Name: "x", DeviceKinds: []corev1alpha1.DeviceKind{tap}}}); u.Capacity != nil || u.Unlimited == nil || !*u.Unlimited {
+		t.Fatalf("an unlimited plugin: %+v", u)
+	}
+	if np.Unlimited != nil {
+		t.Fatal("a finite plugin is marked unlimited")
 	}
 }
 

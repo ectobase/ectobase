@@ -13,7 +13,7 @@ import (
 
 // FromHost is a host's advertised plugin (Host.status.networkPlugins).
 func FromHost(p runtimev1alpha1.NetworkPlugin) Plugin {
-	out := Plugin{Name: p.Name, Capacity: p.Capacity}
+	out := Plugin{Name: p.Name, Capacity: p.Capacity, Unlimited: p.Unlimited}
 	for _, k := range p.DeviceKinds {
 		out.DeviceKinds = append(out.DeviceKinds, string(k))
 	}

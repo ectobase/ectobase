@@ -24,9 +24,11 @@ type Plugin struct {
 	// DeviceKinds are the kinds the host realizes through it (API names,
 	// e.g. "TAP").
 	DeviceKinds []string
-	// Capacity is how many NICs it takes on its host; 0 is unlimited. A
-	// pool profile has none.
+	// Capacity is how many NICs it takes on its host, 0 being none unless
+	// Unlimited. A pool profile has none.
 	Capacity int64
+	// Unlimited: it takes any number of NICs (the Host's explicit marker).
+	Unlimited bool
 }
 
 // NIC is what one network grant asks of a host's plugin.

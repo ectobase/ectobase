@@ -163,19 +163,29 @@ func (p *Plugin) recordDelete(ctx context.Context, a admission.Attributes, old *
 }
 
 // capacityOf: rec's capacity is h's reported capacity at h's revision (cpu,
-// memory, and each plugin's slots, 0 unlimited as reported), and its
-// foreign usage is h's current inventory's (§4.15, T2).
+// memory, each finite plugin's slots, 0 being none, and the plugins it
+// marks unlimited), and its foreign usage is h's current inventory's
+// (§4.15, T2).
 func capacityOf(h *runtimeapi.Host, rec *runtimeapi.HostAllocation) error {
 	c := rec.Spec.Capacity
+	// A plugin is unlimited only by the Host's explicit marker; any other
+	// has the slots it reports, 0 being none (review I5).
 	nics := map[string]int64{}
+	var unlimited []string
 	for _, pl := range h.Status.NetworkPlugins {
+		if pl.Unlimited {
+			unlimited = append(unlimited, pl.Name)
+			continue
+		}
 		nics[pl.Name] = pl.Capacity
 	}
+	slices.Sort(unlimited)
+	recorded := slices.Sorted(slices.Values(c.UnlimitedNICs))
 	switch {
 	case c.HostResourceVersion != h.ResourceVersion:
 		return fmt.Errorf("the capacity was read from Host revision %s, but host %s is at revision %s: read it again", c.HostResourceVersion, h.Name, h.ResourceVersion)
 	case !sameQuantity(c.CPU, h.Spec.Resources, corev1.ResourceCPU) || !sameQuantity(c.Memory, h.Spec.Resources, corev1.ResourceMemory) ||
-		!maps.Equal(nonEmpty(c.NICs), nics):
+		!maps.Equal(nonEmpty(c.NICs), nics) || !slices.Equal(recorded, unlimited):
 		return fmt.Errorf("the capacity is the one host %s reports at revision %s", h.Name, h.ResourceVersion)
 	}
 	want := foreignOf(h)

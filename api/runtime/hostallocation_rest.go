@@ -92,9 +92,10 @@ func (s *HostAllocationSpec) Allocated() AllocationResources {
 
 // Overcommitted names every dimension in which the record holds more than
 // its limit (design §4.2, §4.15): cpu or memory allocated beyond capacity;
-// a finite plugin whose foreign usage and allocated slots exceed its slots;
-// a plugin absent from the capacity with any allocated or foreign slot on
-// it. An unlimited plugin (0) is never over. None means within capacity.
+// a finite plugin whose foreign usage and allocated slots exceed its slots
+// (0 slots are none); a plugin absent from the capacity with any allocated
+// or foreign slot on it. An unlimited plugin (UnlimitedNICs) is never over.
+// None means within capacity.
 func (s *HostAllocationSpec) Overcommitted() []string {
 	a := s.Allocated()
 	var dims []string
@@ -108,9 +109,10 @@ func (s *HostAllocationSpec) Overcommitted() []string {
 		used := a.NICs[p] + s.ForeignUsage.NICs[p]
 		limit, ok := s.Capacity.NICs[p]
 		switch {
+		case slices.Contains(s.Capacity.UnlimitedNICs, p):
 		case !ok && used > 0:
 			dims = append(dims, fmt.Sprintf("nics[%s] (the host has no such plugin)", p))
-		case ok && limit > 0 && used > limit:
+		case ok && used > limit:
 			dims = append(dims, fmt.Sprintf("nics[%s]", p))
 		}
 	}
@@ -119,9 +121,9 @@ func (s *HostAllocationSpec) Overcommitted() []string {
 
 // Available is what the record has room for, never negative: cpu and
 // memory beyond the allocated, and for each finite plugin its slots less
-// its foreign usage and its allocated slots. An unlimited plugin is not
-// listed (it always has room); neither is a plugin the capacity lacks (it
-// has none).
+// its foreign usage and its allocated slots (a plugin of 0 slots is listed
+// with none). An unlimited plugin is not listed (it always has room);
+// neither is a plugin the capacity lacks (it has none).
 func (s *HostAllocationSpec) Available() AllocationResources {
 	a := s.Allocated()
 	out := AllocationResources{CPU: s.Capacity.CPU.DeepCopy(), Memory: s.Capacity.Memory.DeepCopy()}
@@ -134,9 +136,6 @@ func (s *HostAllocationSpec) Available() AllocationResources {
 		out.Memory = resource.MustParse("0")
 	}
 	for p, limit := range s.Capacity.NICs {
-		if limit == 0 {
-			continue
-		}
 		if out.NICs == nil {
 			out.NICs = map[string]int64{}
 		}

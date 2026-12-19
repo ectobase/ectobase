@@ -19,7 +19,7 @@ import (
 )
 
 func TestNetworkFit(t *testing.T) {
-	evpn := netclass.Plugin{Name: "evpn.test", DeviceKinds: []string{"TAP"}}
+	evpn := netclass.Plugin{Name: "evpn.test", DeviceKinds: []string{"TAP"}, Unlimited: true}
 	routed := netclass.Plugin{Name: "routed.test", DeviceKinds: []string{"TAP"}, Capacity: 2}
 	hosts := []HostInfo{
 		{Name: "h-evpn", NetworkPlugins: []netclass.Plugin{evpn}},
@@ -170,5 +170,19 @@ func TestUnplacedMessage(t *testing.T) {
 	inst.Annotations = nil
 	if msg := UnplacedMessage(inst, "p", misfits); msg != NetworkMisfitMessage("p", misfits) {
 		t.Fatalf("not rejected: %s", msg)
+	}
+}
+
+// TestNetworkFitZeroSlots (B7.4b review, I5): a plugin is unlimited only by
+// its explicit marker; one of 0 slots has no room.
+func TestNetworkFitZeroSlots(t *testing.T) {
+	nics := []netclass.NIC{{Interface: "eth0", Plugin: "vf.test"}}
+	none := []HostInfo{{Name: "h", NetworkPlugins: []netclass.Plugin{{Name: "vf.test", DeviceKinds: []string{"TAP"}}}}}
+	if fit, _ := NetworkFit(none, nics, nil); len(fit) != 0 {
+		t.Fatalf("a plugin of 0 slots took a NIC: %v", hostNames(fit))
+	}
+	unlimited := []HostInfo{{Name: "h", NetworkPlugins: []netclass.Plugin{{Name: "vf.test", DeviceKinds: []string{"TAP"}, Unlimited: true}}}}
+	if fit, _ := NetworkFit(unlimited, nics, map[string]map[string]int64{"h": {"vf.test": 1000}}); len(fit) != 1 {
+		t.Fatal("an unlimited plugin has no room")
 	}
 }

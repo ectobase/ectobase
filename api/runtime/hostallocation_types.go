@@ -139,9 +139,12 @@ type HostAllocationSpec struct {
 type AllocationCapacity struct {
 	CPU    resource.Quantity
 	Memory resource.Quantity
-	// NICs are the slots per network plugin, as reported: 0 is unlimited; a
-	// plugin not listed has no slots.
+	// NICs are the slots per finite network plugin, as reported: 0 is none.
 	NICs map[string]int64
+	// UnlimitedNICs are the plugins the Host reports unlimited (B7.4b
+	// review, I5): they always have room. A plugin in neither list has no
+	// slots.
+	UnlimitedNICs []string
 	// HostResourceVersion is the Host revision the values were read from;
 	// it never decreases.
 	HostResourceVersion string

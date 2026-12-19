@@ -382,7 +382,7 @@ func (r *AllocationReconciler) untilQuarantineEnds(rec *runtimev1alpha1.HostAllo
 }
 
 // capacityOf is h's reported capacity at its revision (design §4.15): cpu,
-// memory, and each network plugin's slots as reported (0 unlimited).
+// memory, each finite network plugin's slots (0 none) and the unlimited ones.
 func capacityOf(h *runtimev1alpha1.Host) runtimev1alpha1.AllocationCapacity {
 	c := runtimev1alpha1.AllocationCapacity{
 		CPU:                 h.Spec.Resources.Cpu().DeepCopy(),
@@ -391,8 +391,13 @@ func capacityOf(h *runtimev1alpha1.Host) runtimev1alpha1.AllocationCapacity {
 		HostResourceVersion: h.ResourceVersion,
 	}
 	for _, p := range h.Status.NetworkPlugins {
+		if p.Unlimited {
+			c.UnlimitedNICs = append(c.UnlimitedNICs, p.Name)
+			continue
+		}
 		c.NICs[p.Name] = p.Capacity
 	}
+	slices.Sort(c.UnlimitedNICs)
 	return c
 }
 

@@ -16,9 +16,11 @@ import (
 type AllocationCapacityApplyConfiguration struct {
 	CPU    *resource.Quantity `json:"cpu,omitempty"`
 	Memory *resource.Quantity `json:"memory,omitempty"`
-	// NICs are the slots per network plugin, as reported: 0 is unlimited;
-	// a plugin not listed has no slots.
+	// NICs are the slots per finite network plugin, as reported: 0 is none.
 	NICs map[string]int64 `json:"nics,omitempty"`
+	// UnlimitedNICs are the plugins the Host reports unlimited: they always
+	// have room. A plugin in neither list has no slots.
+	UnlimitedNICs []string `json:"unlimitedNICs,omitempty"`
 	// HostResourceVersion is the Host revision the values were read from;
 	// it never decreases.
 	HostResourceVersion *string `json:"hostResourceVersion,omitempty"`
@@ -56,6 +58,16 @@ func (b *AllocationCapacityApplyConfiguration) WithNICs(entries map[string]int64
 	}
 	for k, v := range entries {
 		b.NICs[k] = v
+	}
+	return b
+}
+
+// WithUnlimitedNICs adds the given value to the UnlimitedNICs field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the UnlimitedNICs field.
+func (b *AllocationCapacityApplyConfiguration) WithUnlimitedNICs(values ...string) *AllocationCapacityApplyConfiguration {
+	for i := range values {
+		b.UnlimitedNICs = append(b.UnlimitedNICs, values[i])
 	}
 	return b
 }

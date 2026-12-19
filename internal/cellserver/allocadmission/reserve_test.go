@@ -112,6 +112,10 @@ func TestReserve(t *testing.T) {
 		{"an unlimited plugin always has room", reserveCell(func(c *cell) { c.nets["tenant-a/web1.e1.eth0"].Spec.Plugin = "sriov" }),
 			plus(stored, filler(1, "1", "1Gi", "sriov", "sriov", "sriov")), plus(stored, filler(1, "1", "1Gi", "sriov", "sriov", "sriov"),
 				entryOf(inst, runtimeapi.AllocationReserved, "sriov")), ""},
+		// B7.4b review, I5: a finite plugin of 0 slots has none.
+		{"a plugin of 0 slots has no room", reserveCell(func(c *cell) { c.nets["tenant-a/web1.e1.eth0"].Spec.Plugin = "vf" }),
+			with(func(r *runtimeapi.HostAllocation) { r.Spec.Capacity.NICs["vf"] = 0 }),
+			plus(with(func(r *runtimeapi.HostAllocation) { r.Spec.Capacity.NICs["vf"] = 0 }), entryOf(inst, runtimeapi.AllocationReserved, "vf")), "capacity"},
 		{"the entry cap", reserveCell(), func() *runtimeapi.HostAllocation {
 			r := clearedRecord()
 			r.Spec.Capacity.CPU, r.Spec.Capacity.Memory = resource.MustParse("1000"), resource.MustParse("1Ti")

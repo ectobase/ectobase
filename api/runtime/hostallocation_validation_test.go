@@ -40,7 +40,7 @@ func validAllocation() *HostAllocation {
 		Spec: HostAllocationSpec{
 			HostUID: "h-uid",
 			Capacity: AllocationCapacity{CPU: resource.MustParse("4"), Memory: resource.MustParse("8Gi"),
-				NICs: map[string]int64{"evpn": 2, "sriov": 0}, HostResourceVersion: "18790"},
+				NICs: map[string]int64{"evpn": 2}, UnlimitedNICs: []string{"sriov"}, HostResourceVersion: "18790"},
 			Quarantine: &AllocationQuarantine{Reason: QuarantineInventoryPending, Message: "waiting", InventoryNonce: "n1",
 				Since: metav1.NewTime(time.Unix(1000, 0))},
 			Entries: []AllocationEntry{entry(1, "1", "1Gi", AllocationInterface{Name: "eth0", Attachment: "web1.e1.eth0", Plugin: "evpn"})},
@@ -77,6 +77,12 @@ func TestHostAllocationValidation(t *testing.T) {
 		{"cpu 0", func(a *HostAllocation) { a.Spec.Capacity.CPU = resource.MustParse("0") }, "spec.capacity.cpu"},
 		{"memory negative", func(a *HostAllocation) { a.Spec.Capacity.Memory = resource.MustParse("-1Gi") }, "spec.capacity.memory"},
 		{"nics negative", func(a *HostAllocation) { a.Spec.Capacity.NICs["evpn"] = -1 }, "spec.capacity.nics[evpn]"},
+		// B7.4b review, I5: an unlimited plugin is named apart from the finite ones.
+		{"a plugin both finite and unlimited", func(a *HostAllocation) {
+			a.Spec.Capacity.UnlimitedNICs = append(a.Spec.Capacity.UnlimitedNICs, "evpn")
+		}, "spec.capacity.unlimitedNICs[1]"},
+		{"an unlimited plugin twice", func(a *HostAllocation) { a.Spec.Capacity.UnlimitedNICs = []string{"sriov", "sriov"} }, "spec.capacity.unlimitedNICs[1]"},
+		{"an unlimited plugin without a name", func(a *HostAllocation) { a.Spec.Capacity.UnlimitedNICs = []string{""} }, "spec.capacity.unlimitedNICs[0]"},
 		{"no hostResourceVersion", func(a *HostAllocation) { a.Spec.Capacity.HostResourceVersion = "" }, "spec.capacity.hostResourceVersion"},
 		{"a hostResourceVersion that is no integer", func(a *HostAllocation) { a.Spec.Capacity.HostResourceVersion = "abc" }, "spec.capacity.hostResourceVersion"},
 		{"513 entries", func(a *HostAllocation) {
@@ -259,6 +265,11 @@ func TestHostAllocationDerivedStatus(t *testing.T) {
 	if _, ok := a.Status.Available.NICs["sriov"]; ok {
 		t.Error("an unlimited plugin has a finite availability")
 	}
+	// A finite plugin of 0 slots is listed, with none (B7.4b review, I5).
+	zero := derive(func(a *HostAllocation) { a.Spec.Entries = a.Spec.Entries[:1]; a.Spec.Capacity.NICs["vf"] = 0 })
+	if n, ok := zero.Status.Available.NICs["vf"]; !ok || n != 0 || over(zero) {
+		t.Errorf("a plugin of 0 slots: available %v, Overcommitted %v", zero.Status.Available.NICs, over(zero))
+	}
 
 	for name, spoil := range map[string]func(*HostAllocation){
 		"cpu":    func(a *HostAllocation) { a.Spec.Capacity.CPU = resource.MustParse("2") },
@@ -267,13 +278,15 @@ func TestHostAllocationDerivedStatus(t *testing.T) {
 			a.Spec.Entries[1].Interfaces[0].Plugin = "evpn"
 			a.Spec.Capacity.NICs["evpn"] = 1
 		},
-		"an interface on a plugin the capacity lacks": func(a *HostAllocation) { delete(a.Spec.Capacity.NICs, "sriov") },
+		"an interface on a plugin the capacity lacks": func(a *HostAllocation) { a.Spec.Capacity.UnlimitedNICs = nil },
+		// B7.4b review, I5: a finite plugin of 0 slots has none, never unlimited.
+		"an interface on a plugin of 0 slots": func(a *HostAllocation) { a.Spec.Capacity.UnlimitedNICs, a.Spec.Capacity.NICs["sriov"] = nil, 0 },
 		"foreign usage beyond a finite plugin": func(a *HostAllocation) {
 			a.Spec.ForeignUsage = ForeignUsage{NICs: map[string]int64{"evpn": 2}, InventorySession: "s", InventorySequence: 1}
 		},
 		"foreign usage on a plugin that disappeared": func(a *HostAllocation) {
 			a.Spec.Entries[1].Interfaces = nil
-			delete(a.Spec.Capacity.NICs, "sriov")
+			a.Spec.Capacity.UnlimitedNICs = nil
 			a.Spec.ForeignUsage = ForeignUsage{NICs: map[string]int64{"sriov": 1}, InventorySession: "s", InventorySequence: 1}
 		},
 	} {

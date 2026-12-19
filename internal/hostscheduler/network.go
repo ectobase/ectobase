@@ -101,7 +101,7 @@ func hostMisfit(h HostInfo, nics []netclass.NIC, need, used map[string]int64) st
 		}
 	}
 	for _, p := range h.NetworkPlugins {
-		if n := need[p.Name]; n > 0 && p.Capacity > 0 && used[p.Name]+n > p.Capacity {
+		if n := need[p.Name]; n > 0 && !p.Unlimited && used[p.Name]+n > p.Capacity {
 			var ifaces []string
 			for _, nic := range nics {
 				if nic.Plugin == p.Name {

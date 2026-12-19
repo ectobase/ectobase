@@ -115,8 +115,12 @@ func NetworkPluginStatus(p HostPlugin) *runtimeac.NetworkPluginApplyConfiguratio
 	for _, k := range p.DeviceKinds {
 		np.WithDeviceKinds(APIDeviceKind(k))
 	}
+	// ERI's absent or 0 capacity is unlimited; the Host says so with its
+	// explicit marker, a capacity of 0 being none (B7.4b review, I5).
 	if p.Capacity > 0 {
 		np.WithCapacity(p.Capacity)
+	} else {
+		np.WithUnlimited(true)
 	}
 	if len(p.Attributes) > 0 {
 		attrs := make(map[string]runtimeac.NetworkPluginAttributeApplyConfiguration, len(p.Attributes))

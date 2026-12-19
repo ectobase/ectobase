@@ -123,7 +123,7 @@ func (p *Plugin) reserve(ctx context.Context, cur *runtimeapi.HostAllocation, e 
 		}
 	}
 	for _, f := range e.Interfaces {
-		if _, ok := cur.Spec.Capacity.NICs[f.Plugin]; !ok {
+		if _, ok := cur.Spec.Capacity.NICs[f.Plugin]; !ok && !slices.Contains(cur.Spec.Capacity.UnlimitedNICs, f.Plugin) {
 			return fmt.Errorf("interface %s is on plugin %s, which host %s does not have", f.Name, f.Plugin, cur.Name)
 		}
 	}

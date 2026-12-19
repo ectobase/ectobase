@@ -22,9 +22,12 @@ type NetworkPluginApplyConfiguration struct {
 	// DeviceKinds are the kinds the host realizes through the plugin: those
 	// it advertises that the host's MachineRuntime consumes.
 	DeviceKinds []runtimev1alpha1.DeviceKind `json:"deviceKinds,omitempty"`
-	// Capacity is how many NICs the plugin takes on the host; 0 is
-	// unlimited.
+	// Capacity is how many NICs the plugin takes on the host; 0 is none,
+	// unless unlimited.
 	Capacity *int64 `json:"capacity,omitempty"`
+	// Unlimited says the plugin takes any number of NICs: only this marker
+	// means unlimited, never a capacity of 0. Not set with a capacity.
+	Unlimited *bool `json:"unlimited,omitempty"`
 }
 
 // NetworkPluginApplyConfiguration constructs a declarative configuration of the NetworkPlugin type for use with
@@ -70,5 +73,13 @@ func (b *NetworkPluginApplyConfiguration) WithDeviceKinds(values ...runtimev1alp
 // If called multiple times, the Capacity field is set to the value of the last call.
 func (b *NetworkPluginApplyConfiguration) WithCapacity(value int64) *NetworkPluginApplyConfiguration {
 	b.Capacity = &value
+	return b
+}
+
+// WithUnlimited sets the Unlimited field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Unlimited field is set to the value of the last call.
+func (b *NetworkPluginApplyConfiguration) WithUnlimited(value bool) *NetworkPluginApplyConfiguration {
+	b.Unlimited = &value
 	return b
 }

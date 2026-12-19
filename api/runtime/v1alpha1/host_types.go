@@ -104,10 +104,14 @@ type NetworkPlugin struct {
 	// +optional
 	// +listType=set
 	DeviceKinds []DeviceKind `json:"deviceKinds,omitempty"`
-	// Capacity is how many NICs the plugin takes on the host; 0 is
-	// unlimited.
+	// Capacity is how many NICs the plugin takes on the host; 0 is none,
+	// unless unlimited.
 	// +optional
 	Capacity int64 `json:"capacity,omitempty"`
+	// Unlimited says the plugin takes any number of NICs: only this marker
+	// means unlimited, never a capacity of 0. Not set with a capacity.
+	// +optional
+	Unlimited bool `json:"unlimited,omitempty"`
 }
 
 // HostInventory is a computelet session's runtime inventory (cell

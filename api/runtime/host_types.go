@@ -77,9 +77,12 @@ type NetworkPlugin struct {
 	// DeviceKinds are the kinds the host realizes through the plugin: those
 	// it advertises that the host's MachineRuntime consumes.
 	DeviceKinds []DeviceKind
-	// Capacity is how many NICs the plugin takes on the host; 0 is
-	// unlimited.
+	// Capacity is how many NICs the plugin takes on the host; 0 is none,
+	// unless Unlimited.
 	Capacity int64
+	// Unlimited says the plugin takes any number of NICs (B7.4b review,
+	// I5): only this marker means unlimited, never a Capacity of 0.
+	Unlimited bool
 }
 
 // HostInventory is a computelet session's runtime inventory (cell
