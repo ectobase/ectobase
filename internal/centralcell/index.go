@@ -34,6 +34,10 @@ var (
 type Scope struct {
 	Cell, Pool string
 	Registered bool
+	// CellUID and PoolUID are the UIDs of the cell and its pool the
+	// classification decided on: a cell or pool recreated since is not the
+	// principal's.
+	CellUID, PoolUID types.UID
 }
 
 // Index decides a principal's classification from the fenced state.
@@ -102,17 +106,21 @@ func (x *Index) classify(name string, uid types.UID) (Scope, error) {
 		return Scope{}, ErrNoUID
 	}
 	cell := x.cells.Get(name)
+	var pool *computev1alpha1.MachinePool
+	if cell != nil {
+		pool = x.pools.Get(cell.Spec.Pool)
+	}
 	switch {
 	case cell == nil:
 		return Scope{}, ErrUnknownCell
 	case cell.Spec.Revoked:
 		return Scope{}, ErrRevoked
-	case !computev1alpha1.BindingAgrees(cell, x.pools.Get(cell.Spec.Pool)):
+	case !computev1alpha1.BindingAgrees(cell, pool):
 		return Scope{}, ErrPoolMismatch
 	case retiredAndEmpty(cell):
 		return Scope{}, ErrRetired
 	}
-	s := Scope{Cell: name, Pool: cell.Spec.Pool}
+	s := Scope{Cell: name, Pool: cell.Spec.Pool, CellUID: cell.UID, PoolUID: pool.UID}
 	if reg := cell.Status.Registration; reg != nil {
 		if reg.PrincipalUID != uid {
 			return Scope{}, ErrPrincipalMismatch
