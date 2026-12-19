@@ -233,13 +233,44 @@ func TestValidateMachineInstance(t *testing.T) {
 			wantErr: "spec.targetHostRef.name: Invalid value",
 		},
 		{
-			name:   "a source's target endpoint",
-			mutate: func(i *MachineInstance) { i.Spec.Migration = &InstanceMigration{TargetEndpoint: "fake://t"} },
+			name: "a source's target endpoint",
+			mutate: func(i *MachineInstance) {
+				i.Spec.Migration = &InstanceMigration{TargetEndpoint: "fake://t", AttemptID: "a1"}
+			},
 		},
 		{
 			name: "a source's target endpoint withdrawn",
 			mutate: func(i *MachineInstance) {
-				i.Spec.Migration = &InstanceMigration{TargetEndpoint: "fake://t", Withdrawn: true}
+				i.Spec.Migration = &InstanceMigration{TargetEndpoint: "fake://t", AttemptID: "a1", Withdrawn: true}
+			},
+		},
+		{
+			name:    "a target endpoint without its attempt id",
+			mutate:  func(i *MachineInstance) { i.Spec.Migration = &InstanceMigration{TargetEndpoint: "fake://t"} },
+			wantErr: "spec.migration.attemptID: Required value",
+		},
+		{
+			name:    "an attempt id without a target endpoint",
+			mutate:  func(i *MachineInstance) { i.Spec.Migration = &InstanceMigration{AttemptID: "a1"} },
+			wantErr: "spec.migration.attemptID: Invalid value",
+		},
+		{
+			name: "an attempt id that is not one",
+			mutate: func(i *MachineInstance) {
+				i.Spec.Migration = &InstanceMigration{TargetEndpoint: "fake://t", AttemptID: "../a"}
+			},
+			wantErr: "spec.migration.attemptID: Invalid value",
+		},
+		{
+			name: "a source cancelling its transfer",
+			mutate: func(i *MachineInstance) {
+				i.Status.Migration = &InstanceMigrationStatus{TargetEndpoint: "fake://t", AttemptID: "a1", Phase: InstanceMigrationCancelRequested}
+			},
+		},
+		{
+			name: "a durable report of an attempt",
+			mutate: func(i *MachineInstance) {
+				i.Status.Migration = &InstanceMigrationStatus{TargetEndpoint: "fake://t", AttemptID: "a1", Phase: InstanceMigrationFailed, TransferStarted: true, Durable: true}
 			},
 		},
 		{
@@ -787,4 +818,33 @@ func TestPoolLabelIsDerived(t *testing.T) {
 		})
 	}
 	check(t, "a commit with its label", mi("a", ref("a")).ValidateUpdate(context.Background(), mi("", nil)), true)
+}
+
+// A target endpoint's attempt id is set once ([af] §4.22.1): an update may
+// withdraw the endpoint or hand another one, never rename its attempt.
+func TestValidateMachineInstanceUpdateKeepsTheAttemptID(t *testing.T) {
+	with := func(m *InstanceMigration) *MachineInstance {
+		i := validMachineInstance()
+		i.Spec.Migration = m
+		return i
+	}
+	for _, tt := range []struct {
+		name     string
+		old, new *InstanceMigration
+		wantErr  string
+	}{
+		{name: "handed", old: nil, new: &InstanceMigration{TargetEndpoint: "fake://t", AttemptID: "a1"}},
+		{name: "withdrawn", old: &InstanceMigration{TargetEndpoint: "fake://t", AttemptID: "a1"}, new: &InstanceMigration{TargetEndpoint: "fake://t", AttemptID: "a1", Withdrawn: true}},
+		{name: "another endpoint, another attempt", old: &InstanceMigration{TargetEndpoint: "fake://t", AttemptID: "a1"}, new: &InstanceMigration{TargetEndpoint: "fake://u", AttemptID: "a2"}},
+		{name: "cleared", old: &InstanceMigration{TargetEndpoint: "fake://t", AttemptID: "a1"}, new: nil},
+		{
+			name: "renamed", old: &InstanceMigration{TargetEndpoint: "fake://t", AttemptID: "a1"}, new: &InstanceMigration{TargetEndpoint: "fake://t", AttemptID: "a2", Withdrawn: true},
+			wantErr: "spec.migration.attemptID: Invalid value",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := with(tt.new).ValidateUpdate(context.Background(), with(tt.old))
+			checkValidation(t, errs, errs, tt.wantErr)
+		})
+	}
 }

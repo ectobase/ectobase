@@ -1224,9 +1224,16 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 							Format: "",
 						},
 					},
+					"attemptID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AttemptID names a live attempt: a UUID minted when it starts, never reused, and set once per attempt. The hand-off records it with handedOff, and hands both to the source (its spec.migration); the source's reports are of it.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"handedOff": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HandedOff is the target endpoint a live attempt handed to its source, recorded before the source is handed it. While the attempt rolls back with it set, the source's outcome for it is not known: the transfer may have succeeded, so the target is kept. It is cleared once the source reports the migration to it Failed or Cancelled, or shows none.",
+							Description: "HandedOff is the target endpoint a live attempt handed to its source, recorded before the source is handed it, with attemptID. While the attempt rolls back with it set, the source's outcome for it is not known: the transfer may have succeeded, so the target is kept. It is cleared only on positive evidence that the attempt never handed the Machine over: the source reports it durably Cancelled, or durably Failed before its transfer started.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -3298,9 +3305,16 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceMigration(ref common.Reference
 							Format:      "",
 						},
 					},
+					"attemptID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AttemptID is the attempt the source migrates as (the Machine's status.migration.attemptID), handed with targetEndpoint and required with it. It names the attempt in every Migrate and CancelMigration, and is set once per targetEndpoint.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"withdrawn": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Withdrawn takes targetEndpoint back (a rollback): the source must not start a migration to it, cancels one that runs, and reports an answer for it in status.migration: the migration's phase, or, when its machine has none to it, Cancelled with the message NotStartedMessage.",
+							Description: "Withdrawn takes targetEndpoint back (a rollback): the source must not start a migration to it, and answers for its attempt in status.migration with what CancelMigration of the attempt returns: a durable Cancelled, Succeeded if the transfer won, CancelRequested while it stops, or the Failed it ended in.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -3332,6 +3346,13 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceMigrationStatus(ref common.Ref
 							Format:      "",
 						},
 					},
+					"attemptID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AttemptID is, on a source, the attempt the report is of.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"phase": {
 						SchemaProps: spec.SchemaProps{
 							Type:   []string{"string"},
@@ -3342,6 +3363,20 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceMigrationStatus(ref common.Ref
 						SchemaProps: spec.SchemaProps{
 							Type:   []string{"string"},
 							Format: "",
+						},
+					},
+					"transferStarted": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TransferStarted: the transfer may have handed the machine over. A Failed report with it set does not tell where the machine runs.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"durable": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Durable: the host holds this outcome durably as the attempt's last (a tombstone, or a persisted terminal phase): a Cancelled attempt never transfers the machine, and a Failed one without transferStarted never did. Only a durable Cancelled or Failed lets the lifecycle controller roll an attempt back.",
+							Type:        []string{"boolean"},
+							Format:      "",
 						},
 					},
 				},

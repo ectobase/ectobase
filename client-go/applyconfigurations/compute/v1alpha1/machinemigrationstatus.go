@@ -37,11 +37,18 @@ type MachineMigrationStatusApplyConfiguration struct {
 	SourceHost *string  `json:"sourceHost,omitempty"`
 	StartTime  *v1.Time `json:"startTime,omitempty"`
 	Message    *string  `json:"message,omitempty"`
+	// AttemptID names a live attempt: a UUID minted when it starts, never
+	// reused, and set once per attempt. The hand-off records it with
+	// handedOff, and hands both to the source (its spec.migration); the
+	// source's reports are of it.
+	AttemptID *string `json:"attemptID,omitempty"`
 	// HandedOff is the target endpoint a live attempt handed to its source,
-	// recorded before the source is handed it. While the attempt rolls back
-	// with it set, the source's outcome for it is not known: the transfer may
-	// have succeeded, so the target is kept. It is cleared once the source
-	// reports the migration to it Failed or Cancelled, or shows none.
+	// recorded before the source is handed it, with attemptID. While the
+	// attempt rolls back with it set, the source's outcome for it is not
+	// known: the transfer may have succeeded, so the target is kept. It is
+	// cleared only on positive evidence that the attempt never handed the
+	// Machine over: the source reports it durably Cancelled, or durably
+	// Failed before its transfer started.
 	HandedOff *string `json:"handedOff,omitempty"`
 	// TargetLost is set once a live attempt saw its target's host or pool
 	// Lost. Its rollback then releases the target's grants without waiting
@@ -146,6 +153,14 @@ func (b *MachineMigrationStatusApplyConfiguration) WithStartTime(value v1.Time) 
 // If called multiple times, the Message field is set to the value of the last call.
 func (b *MachineMigrationStatusApplyConfiguration) WithMessage(value string) *MachineMigrationStatusApplyConfiguration {
 	b.Message = &value
+	return b
+}
+
+// WithAttemptID sets the AttemptID field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the AttemptID field is set to the value of the last call.
+func (b *MachineMigrationStatusApplyConfiguration) WithAttemptID(value string) *MachineMigrationStatusApplyConfiguration {
+	b.AttemptID = &value
 	return b
 }
 

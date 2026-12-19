@@ -5,6 +5,7 @@ package lifecycle_test
 
 import (
 	"strconv"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -60,6 +61,15 @@ func reflectOnto(name string, r reflection) {
 		if mig.Message != "" {
 			report.WithMessage(mig.Message)
 		}
+		if mig.AttemptID != "" {
+			report.WithAttemptID(mig.AttemptID)
+		}
+		if mig.TransferStarted {
+			report.WithTransferStarted(true)
+		}
+		if mig.Durable {
+			report.WithDurable(true)
+		}
 		status.WithMigration(report)
 	}
 	asBroker(name, status)
@@ -72,6 +82,19 @@ func source(name string, mutate ...func(*reflection)) {
 	for _, f := range mutate {
 		f(&r)
 	}
+	if mig := r.migration; mig != nil && mig.TargetEndpoint != "" && mig.AttemptID == "" {
+		// As its computelet reports it: of the attempt its Machine hands
+		// off, and a terminal phase durably (the host persists it).
+		m := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, key(name[:strings.LastIndex(name, ".")]), m)).To(Succeed())
+		Expect(m.Status.Migration).NotTo(BeNil())
+		mig.AttemptID = m.Status.Migration.AttemptID
+		Expect(mig.AttemptID).NotTo(BeEmpty(), "the attempt %s reports for", name)
+		switch mig.Phase {
+		case runtimev1alpha1.InstanceMigrationSucceeded, runtimev1alpha1.InstanceMigrationFailed, runtimev1alpha1.InstanceMigrationCancelled:
+			mig.Durable = true
+		}
+	}
 	reflectOnto(name, r)
 }
 
@@ -80,10 +103,17 @@ func prepared(name, endpoint string, state runtimev1alpha1.InstanceState) {
 	reflectOnto(name, reflection{host: "host-2", state: state, migration: &runtimev1alpha1.InstanceMigrationStatus{Endpoint: endpoint}})
 }
 
-// migrating reports the source's migration to endpoint in phase.
+// migrating reports the source's migration to endpoint in phase, of the
+// attempt its Machine hands off (see source).
 func migrating(endpoint string, phase runtimev1alpha1.InstanceMigrationPhase) func(*reflection) {
+	return migratingAs(endpoint, "", phase)
+}
+
+// migratingAs reports the source's migration to endpoint in phase, of
+// attempt.
+func migratingAs(endpoint, attempt string, phase runtimev1alpha1.InstanceMigrationPhase) func(*reflection) {
 	return func(r *reflection) {
-		r.migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: phase, Message: "reported by the source"}
+		r.migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, AttemptID: attempt, Phase: phase, Message: "reported by the source"}
 	}
 }
 
@@ -167,10 +197,11 @@ var _ = Describe("lifecycle controller: live migration", func() {
 
 		By("reporting the target prepared, as its computelet does through the broker")
 		prepared("web.e2", "fake://web.e2", runtimev1alpha1.InstanceStatePending)
-		expectMigration(m, computev1alpha1.ReasonMigrating, "migrating live to epoch 2")
+		st = expectMigration(m, computev1alpha1.ReasonMigrating, "migrating live to epoch 2")
+		Expect(st.AttemptID).NotTo(BeEmpty())
 		src := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), src)).To(Succeed())
-		Expect(src.Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://web.e2"}))
+		Expect(src.Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://web.e2", AttemptID: st.AttemptID}))
 		Expect(src.ManagedFields).To(ContainElement(HaveField("Manager", lifecycle.MigrationFieldManager)))
 
 		By("reporting the source's migration Succeeded")
@@ -465,3 +496,11 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		expectMigration(b, computev1alpha1.ReasonRolledBack, "cancelled")
 	})
 })
+
+// attemptOf is the attempt id of m's attempt in progress.
+func attemptOf(g Gomega, m *computev1alpha1.Machine) string {
+	got := &computev1alpha1.Machine{}
+	g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+	g.Expect(got.Status.Migration).NotTo(BeNil())
+	return got.Status.Migration.AttemptID
+}

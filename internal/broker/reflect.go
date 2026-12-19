@@ -145,11 +145,20 @@ func CentralStatusWith(central, copied *runtimev1alpha1.MachineInstance, facts *
 		if migration.TargetEndpoint != "" {
 			report.WithTargetEndpoint(migration.TargetEndpoint)
 		}
+		if migration.AttemptID != "" {
+			report.WithAttemptID(migration.AttemptID)
+		}
 		if migration.Phase != "" {
 			report.WithPhase(migration.Phase)
 		}
 		if migration.Message != "" {
 			report.WithMessage(migration.Message)
+		}
+		if migration.TransferStarted {
+			report.WithTransferStarted(true)
+		}
+		if migration.Durable {
+			report.WithDurable(true)
 		}
 		status.WithMigration(report)
 	}

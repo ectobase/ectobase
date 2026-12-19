@@ -112,8 +112,8 @@ type InstanceMigrationStatus struct {
 	TargetEndpoint string
 	// AttemptID is, on a source, the attempt the report is of.
 	AttemptID string
-	Phase InstanceMigrationPhase
-	Message string
+	Phase     InstanceMigrationPhase
+	Message   string
 	// TransferStarted: the transfer may have handed the machine over. A
 	// Failed report with it set does not tell where the machine runs.
 	TransferStarted bool

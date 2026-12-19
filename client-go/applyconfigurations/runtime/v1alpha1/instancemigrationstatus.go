@@ -17,9 +17,20 @@ type InstanceMigrationStatusApplyConfiguration struct {
 	// Endpoint is, on a target, the endpoint PrepareMigration returned.
 	Endpoint *string `json:"endpoint,omitempty"`
 	// TargetEndpoint is, on a source, the endpoint its machine migrates to.
-	TargetEndpoint *string                                 `json:"targetEndpoint,omitempty"`
-	Phase          *runtimev1alpha1.InstanceMigrationPhase `json:"phase,omitempty"`
-	Message        *string                                 `json:"message,omitempty"`
+	TargetEndpoint *string `json:"targetEndpoint,omitempty"`
+	// AttemptID is, on a source, the attempt the report is of.
+	AttemptID *string                                 `json:"attemptID,omitempty"`
+	Phase     *runtimev1alpha1.InstanceMigrationPhase `json:"phase,omitempty"`
+	Message   *string                                 `json:"message,omitempty"`
+	// TransferStarted: the transfer may have handed the machine over. A
+	// Failed report with it set does not tell where the machine runs.
+	TransferStarted *bool `json:"transferStarted,omitempty"`
+	// Durable: the host holds this outcome durably as the attempt's last (a
+	// tombstone, or a persisted terminal phase): a Cancelled attempt never
+	// transfers the machine, and a Failed one without transferStarted never
+	// did. Only a durable Cancelled or Failed lets the lifecycle controller
+	// roll an attempt back.
+	Durable *bool `json:"durable,omitempty"`
 }
 
 // InstanceMigrationStatusApplyConfiguration constructs a declarative configuration of the InstanceMigrationStatus type for use with
@@ -44,6 +55,14 @@ func (b *InstanceMigrationStatusApplyConfiguration) WithTargetEndpoint(value str
 	return b
 }
 
+// WithAttemptID sets the AttemptID field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the AttemptID field is set to the value of the last call.
+func (b *InstanceMigrationStatusApplyConfiguration) WithAttemptID(value string) *InstanceMigrationStatusApplyConfiguration {
+	b.AttemptID = &value
+	return b
+}
+
 // WithPhase sets the Phase field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Phase field is set to the value of the last call.
@@ -57,5 +76,21 @@ func (b *InstanceMigrationStatusApplyConfiguration) WithPhase(value runtimev1alp
 // If called multiple times, the Message field is set to the value of the last call.
 func (b *InstanceMigrationStatusApplyConfiguration) WithMessage(value string) *InstanceMigrationStatusApplyConfiguration {
 	b.Message = &value
+	return b
+}
+
+// WithTransferStarted sets the TransferStarted field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the TransferStarted field is set to the value of the last call.
+func (b *InstanceMigrationStatusApplyConfiguration) WithTransferStarted(value bool) *InstanceMigrationStatusApplyConfiguration {
+	b.TransferStarted = &value
+	return b
+}
+
+// WithDurable sets the Durable field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Durable field is set to the value of the last call.
+func (b *InstanceMigrationStatusApplyConfiguration) WithDurable(value bool) *InstanceMigrationStatusApplyConfiguration {
+	b.Durable = &value
 	return b
 }

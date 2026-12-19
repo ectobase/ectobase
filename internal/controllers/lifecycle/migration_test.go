@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/ectobase/ectobase/api/compute"
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
@@ -286,12 +287,20 @@ func TestStartAndEnd(t *testing.T) {
 		Trigger: computev1alpha1.MigrationTriggerManual, TargetPool: "pool-b", TargetHost: "host-9", SourceHost: "host-1",
 		StartTime: &now, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true,
 	}
+	// A live attempt mints its id ([af] §4.22.1): a fresh one each time.
+	if st.AttemptID == "" || Start(m, req, live, "", "host-1", now).AttemptID == st.AttemptID {
+		t.Errorf("a live attempt mints a fresh attempt id: %q", st.AttemptID)
+	}
+	if errs := compute.ValidateAttemptID(st.AttemptID, nil); len(errs) > 0 {
+		t.Errorf("the attempt id %q is invalid: %v", st.AttemptID, errs)
+	}
+	want.AttemptID = st.AttemptID
 	if !reflect.DeepEqual(*st, want) {
 		t.Errorf("Start = %+v, want %+v", *st, want)
 	}
 	const why = "live refused: class small does not allow Live"
 	off := Start(m, req, offline, why, "host-1", now)
-	if off.Phase != computev1alpha1.MigrationPhaseStopping || off.OfflineReason != why {
+	if off.Phase != computev1alpha1.MigrationPhaseStopping || off.OfflineReason != why || off.AttemptID != "" {
 		t.Errorf("an offline attempt starts Stopping, recording why it went offline: %+v", off)
 	}
 	if ended := End(off, now); ended.OfflineReason != "" {
@@ -316,15 +325,20 @@ func TestRollbackCause(t *testing.T) {
 	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	attempt := func(mutate func(*LiveAttempt)) LiveAttempt {
 		a := LiveAttempt{
-			Phase: computev1alpha1.MigrationPhaseMigrating, Requested: true, Endpoint: "fake://t",
+			Phase: computev1alpha1.MigrationPhaseMigrating, Requested: true, Endpoint: "fake://t", AttemptID: "attempt-1",
 			Started: start, Now: start.Add(time.Minute), PrepareTimeout: 5 * time.Minute, MigrationTimeout: 30 * time.Minute,
 		}
 		mutate(&a)
 		return a
 	}
-	report := func(endpoint string, phase runtimev1alpha1.InstanceMigrationPhase) *runtimev1alpha1.InstanceMigrationStatus {
-		return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: phase, Message: "boom"}
+	report := func(endpoint string, phase runtimev1alpha1.InstanceMigrationPhase, mutate ...func(*runtimev1alpha1.InstanceMigrationStatus)) *runtimev1alpha1.InstanceMigrationStatus {
+		r := &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, AttemptID: "attempt-1", Phase: phase, Message: "boom", Durable: true}
+		for _, m := range mutate {
+			m(r)
+		}
+		return r
 	}
+	notDurable := func(r *runtimev1alpha1.InstanceMigrationStatus) { r.Durable = false }
 	for _, tt := range []struct {
 		name string
 		a    LiveAttempt
@@ -340,6 +354,21 @@ func TestRollbackCause(t *testing.T) {
 		{name: "Migrate failed", a: attempt(func(a *LiveAttempt) { a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationFailed) }), want: "Migrate failed: boom", failed: true},
 		{name: "Migrate cancelled", a: attempt(func(a *LiveAttempt) { a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationCancelled) }), want: "Migrate was cancelled"},
 		{name: "an earlier attempt's failure", a: attempt(func(a *LiveAttempt) { a.Source = report("fake://old", runtimev1alpha1.InstanceMigrationFailed) })},
+		// Only positive evidence that the attempt never handed the Machine
+		// over rolls it back ([af] §4.22.1).
+		{name: "Migrate failed after its transfer started", a: attempt(func(a *LiveAttempt) {
+			a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationFailed, func(r *runtimev1alpha1.InstanceMigrationStatus) { r.TransferStarted = true })
+		})},
+		{name: "Migrate failed, not durably", a: attempt(func(a *LiveAttempt) {
+			a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationFailed, notDurable)
+		})},
+		{name: "Migrate cancelled, not durably", a: attempt(func(a *LiveAttempt) {
+			a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationCancelled, notDurable)
+		})},
+		{name: "the source cancels its transfer", a: attempt(func(a *LiveAttempt) { a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationCancelRequested) })},
+		{name: "another attempt's failure to this endpoint", a: attempt(func(a *LiveAttempt) {
+			a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationFailed, func(r *runtimev1alpha1.InstanceMigrationStatus) { r.AttemptID = "attempt-0" })
+		})},
 		{
 			name: "no target in time",
 			a: attempt(func(a *LiveAttempt) {
@@ -565,37 +594,52 @@ func TestPendingDrains(t *testing.T) {
 }
 
 // TestHandOffOutcome pins what a rollback after the hand-off knows of the
-// source's outcome for the endpoint it handed off: only a definitive answer
-// counts. Succeeded rolls the attempt forward; Failed or Cancelled (the
-// computelet's not-started answer among them) lets the target go; silence,
-// a running migration, a source gone or an earlier attempt's report keep it,
-// however long they last.
+// source's outcome for the attempt it handed off ([af] §4.22.1): only
+// positive evidence counts. Succeeded rolls the attempt forward; a durable
+// Cancelled, or a durable Failed before the transfer started, lets the
+// target go; CancelRequested waits; anything else holds the target, however
+// long it lasts: silence, a running migration, a Failed whose transfer may
+// have started, a Cancelled the host does not hold durably, a source gone,
+// or a report of another attempt.
 func TestHandOffOutcome(t *testing.T) {
+	const attempt = "attempt-1"
 	source := func(report *runtimev1alpha1.InstanceMigrationStatus) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{}
-		inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://t", Withdrawn: true}
+		inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://t", AttemptID: attempt, Withdrawn: true}
 		inst.Status.Migration = report
 		return inst
 	}
-	report := func(endpoint string, phase runtimev1alpha1.InstanceMigrationPhase, msg string) *runtimev1alpha1.InstanceMigrationStatus {
-		return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: phase, Message: msg}
+	report := func(phase runtimev1alpha1.InstanceMigrationPhase, mutate ...func(*runtimev1alpha1.InstanceMigrationStatus)) *runtimev1alpha1.InstanceMigrationStatus {
+		r := &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", AttemptID: attempt, Phase: phase, Message: "boom"}
+		for _, m := range mutate {
+			m(r)
+		}
+		return r
 	}
+	durable := func(r *runtimev1alpha1.InstanceMigrationStatus) { r.Durable = true }
+	started := func(r *runtimev1alpha1.InstanceMigrationStatus) { r.TransferStarted = true }
 	for _, tt := range []struct {
 		name   string
 		source *runtimev1alpha1.MachineInstance
 		want   Outcome
 	}{
-		{"succeeded", source(report("fake://t", runtimev1alpha1.InstanceMigrationSucceeded, "")), OutcomeSucceeded},
-		{"failed", source(report("fake://t", runtimev1alpha1.InstanceMigrationFailed, "boom")), OutcomeNone},
-		{"cancelled", source(report("fake://t", runtimev1alpha1.InstanceMigrationCancelled, "cancelled by CancelMigration")), OutcomeNone},
-		{"not started", source(report("fake://t", runtimev1alpha1.InstanceMigrationCancelled, runtimev1alpha1.NotStartedMessage)), OutcomeNone},
-		{"running", source(report("fake://t", runtimev1alpha1.InstanceMigrationRunning, "")), OutcomeUnknown},
+		{"succeeded", source(report(runtimev1alpha1.InstanceMigrationSucceeded)), OutcomeSucceeded},
+		{"durably cancelled", source(report(runtimev1alpha1.InstanceMigrationCancelled, durable)), OutcomeNone},
+		{"durably failed before the transfer", source(report(runtimev1alpha1.InstanceMigrationFailed, durable)), OutcomeNone},
+		{"cancel requested", source(report(runtimev1alpha1.InstanceMigrationCancelRequested)), OutcomeCancelling},
+		{"failed after the transfer started", source(report(runtimev1alpha1.InstanceMigrationFailed, durable, started)), OutcomeUnknown},
+		{"failed, not durably", source(report(runtimev1alpha1.InstanceMigrationFailed)), OutcomeUnknown},
+		{"cancelled, not durably (the old not-started answer)", source(report(runtimev1alpha1.InstanceMigrationCancelled)), OutcomeUnknown},
+		{"running", source(report(runtimev1alpha1.InstanceMigrationRunning)), OutcomeUnknown},
 		{"no report", source(nil), OutcomeUnknown},
-		{"an earlier attempt's failure", source(report("fake://old", runtimev1alpha1.InstanceMigrationFailed, "")), OutcomeUnknown},
+		{"another attempt's durable cancel", source(report(runtimev1alpha1.InstanceMigrationCancelled, durable, func(r *runtimev1alpha1.InstanceMigrationStatus) { r.AttemptID = "attempt-0" })), OutcomeUnknown},
+		{"another attempt's success", source(report(runtimev1alpha1.InstanceMigrationSucceeded, func(r *runtimev1alpha1.InstanceMigrationStatus) { r.AttemptID = "attempt-0" })), OutcomeUnknown},
+		{"a report without an attempt", source(report(runtimev1alpha1.InstanceMigrationCancelled, durable, func(r *runtimev1alpha1.InstanceMigrationStatus) { r.AttemptID = "" })), OutcomeUnknown},
+		{"a report of another endpoint", source(report(runtimev1alpha1.InstanceMigrationCancelled, durable, func(r *runtimev1alpha1.InstanceMigrationStatus) { r.TargetEndpoint = "fake://old" })), OutcomeUnknown},
 		{"the source gone", nil, OutcomeUnknown},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := HandOffOutcome("fake://t", tt.source); got != tt.want {
+			if got := HandOffOutcome("fake://t", attempt, tt.source); got != tt.want {
 				t.Errorf("HandOffOutcome = %v, want %v", got, tt.want)
 			}
 		})

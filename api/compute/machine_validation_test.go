@@ -369,7 +369,30 @@ func TestValidateMachineMigrationStatus(t *testing.T) {
 		},
 		{
 			name: "rolling back, waiting for the source's outcome", epoch: 2,
-			st: with(attempt(MigrationPhaseRollingBack, 3), func(s *MachineMigrationStatus) { s.HandedOff = "fake://web.e3" }),
+			st: with(attempt(MigrationPhaseRollingBack, 3), func(s *MachineMigrationStatus) {
+				s.HandedOff, s.AttemptID = "fake://web.e3", "0b7e4f2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b"
+			}),
+		},
+		{
+			name: "handed off without its attempt id", epoch: 2,
+			st:      with(attempt(MigrationPhaseRollingBack, 3), func(s *MachineMigrationStatus) { s.HandedOff = "fake://web.e3" }),
+			wantErr: "status.migration.attemptID: Required value",
+		},
+		{
+			name: "an attempt id that is not one", epoch: 2,
+			st:      with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.AttemptID = "a/b" }),
+			wantErr: "status.migration.attemptID: Invalid value",
+		},
+		{
+			name: "an offline attempt with an attempt id", epoch: 2,
+			st: with(attempt(MigrationPhaseStopping, 3), func(s *MachineMigrationStatus) {
+				s.Mode, s.AttemptID = MigrationModeOffline, "a1"
+			}),
+			wantErr: "status.migration.attemptID: Invalid value",
+		},
+		{
+			name: "ended with an attempt id", epoch: 3, st: &MachineMigrationStatus{LastAttemptEpoch: 4, AttemptID: "a1"},
+			wantErr: "status.migration.attemptID: Invalid value",
 		},
 		{
 			name: "an offline attempt handed off", epoch: 2,
@@ -556,5 +579,33 @@ func TestValidateNetworkClasses(t *testing.T) {
 	failing := func(context.Context, string) (bool, error) { return false, errors.New("apiserver down") }
 	if errs := ValidateNetworkClasses(context.Background(), validMachine(), nil, failing).ToAggregate(); errs == nil || !strings.Contains(errs.Error(), "Internal error") {
 		t.Fatalf("a failed lookup: %v", errs)
+	}
+}
+
+// An attempt's id is set once: it never changes while the attempt is in
+// progress ([af] §4.22.1); the next attempt has its own.
+func TestValidateMachineUpdateKeepsTheAttemptID(t *testing.T) {
+	live := func(target int64, id string) *MachineMigrationStatus {
+		return &MachineMigrationStatus{TargetEpoch: target, LastAttemptEpoch: target, Phase: MigrationPhaseMigrating, Mode: MigrationModeLive,
+			Trigger: MigrationTriggerManual, AttemptID: id}
+	}
+	tests := []struct {
+		name     string
+		old, new *MachineMigrationStatus
+		wantErr  string
+	}{
+		{name: "minted at the start", old: nil, new: live(3, "a1")},
+		{name: "kept", old: live(3, "a1"), new: live(3, "a1")},
+		{name: "changed", old: live(3, "a1"), new: live(3, "a2"), wantErr: "status.migration.attemptID: Invalid value"},
+		{name: "dropped", old: live(3, "a1"), new: live(3, ""), wantErr: "status.migration.attemptID: Invalid value"},
+		{name: "the next attempt's own", old: &MachineMigrationStatus{LastAttemptEpoch: 3}, new: live(4, "a2")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, old := validMachine(), validMachine()
+			m.Status.Epoch, old.Status.Epoch = 2, 2
+			m.Status.Migration, old.Status.Migration = tt.new, tt.old
+			expectErr(t, m.ValidateUpdate(context.Background(), old), tt.wantErr)
+		})
 	}
 }

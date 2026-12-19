@@ -172,6 +172,7 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 		SourceRecovery:   trigger,
 		TargetLost:       lost,
 		Endpoint:         Endpoint(target),
+		AttemptID:        st.AttemptID,
 		Started:          st.StartTime.Time,
 		Now:              r.now(),
 		PrepareTimeout:   r.prepareTimeout(),
@@ -204,7 +205,7 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 		if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
 			return res, err
 		}
-		return again, r.handOff(ctx, source, next.HandedOff)
+		return again, r.handOff(ctx, source, next.HandedOff, next.AttemptID)
 	}
 	// Waiting for the target's endpoint, or for the source's transfer to the
 	// endpoint it was handed: a target whose report changes after the hand-off
@@ -214,7 +215,7 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 		return res, err
 	}
 	if st.HandedOff != "" {
-		if res, err := r.handOffAgain(ctx, m, source, st.HandedOff); err != nil || !res.IsZero() {
+		if res, err := r.handOffAgain(ctx, m, source, st.HandedOff, st.AttemptID); err != nil || !res.IsZero() {
 			return res, err
 		}
 	}
@@ -228,8 +229,8 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 // apply would take back the rollback's withdrawn. So the Machine is read past
 // the cache first, and the endpoint is handed only while the apiserver shows
 // this attempt Migrating with it; otherwise the pass looks again shortly.
-func (r *Reconciler) handOffAgain(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, endpoint string) (ctrl.Result, error) {
-	if source.Spec.Migration != nil && source.Spec.Migration.TargetEndpoint == endpoint {
+func (r *Reconciler) handOffAgain(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, endpoint, attemptID string) (ctrl.Result, error) {
+	if handedOver(source, endpoint, attemptID) {
 		return ctrl.Result{}, nil
 	}
 	got, err := r.machinePastCache(ctx, m)
@@ -237,10 +238,10 @@ func (r *Reconciler) handOffAgain(ctx context.Context, m *computev1alpha1.Machin
 		return ctrl.Result{}, err
 	}
 	if now := got.Status.Migration; now == nil || now.Phase != computev1alpha1.MigrationPhaseMigrating ||
-		now.TargetEpoch != m.Status.Migration.TargetEpoch || now.HandedOff != endpoint {
+		now.TargetEpoch != m.Status.Migration.TargetEpoch || now.HandedOff != endpoint || now.AttemptID != attemptID {
 		return ctrl.Result{RequeueAfter: staleRetry}, nil
 	}
-	return ctrl.Result{}, r.handOff(ctx, source, endpoint)
+	return ctrl.Result{}, r.handOff(ctx, source, endpoint, attemptID)
 }
 
 // clearEnded clears a target endpoint that inst, the current epoch's
@@ -257,7 +258,7 @@ func (r *Reconciler) clearEnded(ctx context.Context, m *computev1alpha1.Machine,
 	if err != nil || got == nil || computev1alpha1.MigrationActive(got.Status.Migration) {
 		return err
 	}
-	return r.withdraw(ctx, inst, "")
+	return r.withdraw(ctx, inst, "", "")
 }
 
 // machinePastCache reads m as the apiserver shows it: nil once it is gone
@@ -463,7 +464,7 @@ func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Mach
 		return r.awaitOutcome(ctx, m, source, trigger)
 	}
 	if source != nil {
-		if err := r.withdraw(ctx, source, ""); err != nil {
+		if err := r.withdraw(ctx, source, "", ""); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -512,7 +513,7 @@ func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Mach
 func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason) (ctrl.Result, error) {
 	st := m.Status.Migration
 	if source != nil {
-		if err := r.withdraw(ctx, source, st.HandedOff); err != nil {
+		if err := r.withdraw(ctx, source, st.HandedOff, st.AttemptID); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -540,7 +541,7 @@ func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machin
 			return r.endMigration(ctx, m, MigrationRolledBack(st.Message))
 		}
 	}
-	switch HandOffOutcome(st.HandedOff, source) {
+	switch HandOffOutcome(st.HandedOff, st.AttemptID, source) {
 	case OutcomeSucceeded:
 		return r.switchOver(ctx, m)
 	case OutcomeNone:
@@ -788,34 +789,43 @@ func (r *Reconciler) missingPool(ctx context.Context, name string) (string, erro
 	return "", nil
 }
 
-// handOff hands the target's endpoint to the source (migration spec §3.5):
-// its spec.migration.targetEndpoint, applied under MigrationFieldManager and
-// guarded by its UID. The broker delivers it with the rest of the spec.
-func (r *Reconciler) handOff(ctx context.Context, source *runtimev1alpha1.MachineInstance, endpoint string) error {
-	if source.Spec.Migration != nil && source.Spec.Migration.TargetEndpoint == endpoint {
+// handOff hands the target's endpoint to the source (migration spec §3.5),
+// with the attempt's id ([af] §4.22.1): its spec.migration.targetEndpoint and
+// attemptID, applied under MigrationFieldManager and guarded by its UID. The
+// broker delivers them with the rest of the spec.
+func (r *Reconciler) handOff(ctx context.Context, source *runtimev1alpha1.MachineInstance, endpoint, attemptID string) error {
+	if handedOver(source, endpoint, attemptID) {
 		return nil
 	}
 	obj := runtimeac.MachineInstance(source.Name, source.Namespace).WithUID(source.UID).
-		WithSpec(runtimeac.MachineInstanceSpec().WithMigration(runtimeac.InstanceMigration().WithTargetEndpoint(endpoint)))
+		WithSpec(runtimeac.MachineInstanceSpec().WithMigration(runtimeac.InstanceMigration().WithTargetEndpoint(endpoint).WithAttemptID(attemptID)))
 	if err := r.Apply(ctx, obj, client.FieldOwner(MigrationFieldManager), client.ForceOwnership); err != nil && !applyutil.IsGone(err) {
 		return fmt.Errorf("handing %s the target's endpoint: %w", source.Name, err)
 	}
 	return nil
 }
 
+// handedOver reports whether source shows the hand-off of endpoint as
+// attemptID, withdrawn or not.
+func handedOver(source *runtimev1alpha1.MachineInstance, endpoint, attemptID string) bool {
+	mig := source.Spec.Migration
+	return mig != nil && mig.TargetEndpoint == endpoint && mig.AttemptID == attemptID
+}
+
 // withdraw takes the target's endpoint back from the source, under
 // MigrationFieldManager, guarded by its UID. With handedOff, the endpoint the
-// source was handed, it applies spec.migration{targetEndpoint: handedOff,
-// withdrawn: true}: the source must not start a migration to it, cancels one
-// that runs, and answers for it (migration spec §3.8). It applies on every
+// source was handed as attemptID, it applies spec.migration{targetEndpoint:
+// handedOff, attemptID, withdrawn: true}: the source must not start a
+// migration to it, and answers for the attempt with what CancelMigration of
+// it returns (migration spec §3.8, [af] §4.22.1). It applies on every
 // pass, since the cache may not show the hand-off; an unchanged apply is a
 // no-op. Without one (no hand-off, or its answer is known), it clears what
 // the source shows by an apply of nothing, which removes the fields the
 // manager owned.
-func (r *Reconciler) withdraw(ctx context.Context, source *runtimev1alpha1.MachineInstance, handedOff string) error {
+func (r *Reconciler) withdraw(ctx context.Context, source *runtimev1alpha1.MachineInstance, handedOff, attemptID string) error {
 	spec := runtimeac.MachineInstanceSpec()
 	if handedOff != "" {
-		spec.WithMigration(runtimeac.InstanceMigration().WithTargetEndpoint(handedOff).WithWithdrawn(true))
+		spec.WithMigration(runtimeac.InstanceMigration().WithTargetEndpoint(handedOff).WithAttemptID(attemptID).WithWithdrawn(true))
 	} else if source.Spec.Migration == nil || (source.Spec.Migration.TargetEndpoint == "" && !source.Spec.Migration.Withdrawn) {
 		return nil
 	}

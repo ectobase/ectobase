@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -250,7 +251,8 @@ func NextEpoch(m *computev1alpha1.Machine) int64 {
 // Start returns the status.migration of an attempt that starts at now from
 // m's epoch, on sourceHost, in mode (Auto went Offline for offlineReason, if
 // set), for req: it targets NextEpoch, which becomes its last attempt; it
-// starts Preparing (Live) or Stopping (Offline); the counters of earlier
+// starts Preparing (Live, with a freshly minted attempt id) or Stopping
+// (Offline); the counters of earlier
 // attempts carry over while they count from the same epoch.
 func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.MigrationMode, offlineReason, sourceHost string, now metav1.Time) *computev1alpha1.MachineMigrationStatus {
 	target := NextEpoch(m)
@@ -269,6 +271,9 @@ func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.Migrati
 	}
 	if mode == computev1alpha1.MigrationModeOffline {
 		st.Phase = computev1alpha1.MigrationPhaseStopping
+	} else {
+		// The attempt's id, never reused ([af] §4.22.1).
+		st.AttemptID = string(uuid.NewUUID())
 	}
 	if prev := m.Status.Migration; prev != nil && prev.SourceEpoch == m.Status.Epoch {
 		st.LiveAttempts, st.TargetTimedOut = prev.LiveAttempts, prev.TargetTimedOut
@@ -319,6 +324,8 @@ type LiveAttempt struct {
 	// HandedOff is the endpoint the source was handed (its
 	// spec.migration.targetEndpoint), "" before the hand-off.
 	HandedOff string
+	// AttemptID is the attempt's id: the source's reports count only for it.
+	AttemptID string
 	// Source is the migration the source reports, nil if none.
 	Source *runtimev1alpha1.InstanceMigrationStatus
 	// Started is the attempt's startTime, Now the time of the pass.
@@ -343,12 +350,30 @@ func (a LiveAttempt) migratesTo() string {
 	return a.Endpoint
 }
 
-// sourceReports reports whether the source reports phase for a's endpoint
-// (see migratesTo); a report of an earlier attempt, to another endpoint,
-// says nothing about a.
+// sourceReports reports whether the source reports phase for a: for its
+// attempt id and endpoint (see migratesTo). A report of another attempt says
+// nothing about a.
 func (a LiveAttempt) sourceReports(phase runtimev1alpha1.InstanceMigrationPhase) bool {
 	to := a.migratesTo()
-	return to != "" && a.Source != nil && a.Source.TargetEndpoint == to && a.Source.Phase == phase
+	return to != "" && a.AttemptID != "" && a.Source != nil && a.Source.AttemptID == a.AttemptID &&
+		a.Source.TargetEndpoint == to && a.Source.Phase == phase
+}
+
+// NeverHandedOver reports whether the source's report r is positive evidence
+// that its attempt never handed the Machine over, and never will ([af]
+// §4.22.1): a durable Cancelled, or a durable Failed before the transfer
+// started. A Failed whose transfer may have started, or a Cancelled the host
+// does not hold durably, is no evidence.
+func NeverHandedOver(r *runtimev1alpha1.InstanceMigrationStatus) bool {
+	switch {
+	case r == nil || !r.Durable:
+		return false
+	case r.Phase == runtimev1alpha1.InstanceMigrationCancelled:
+		return true
+	case r.Phase == runtimev1alpha1.InstanceMigrationFailed:
+		return !r.TransferStarted
+	}
+	return false
 }
 
 // preparing reports whether a waits for its target: Preparing, and no
@@ -370,8 +395,9 @@ func (a LiveAttempt) Deadline() time.Time {
 
 // RollbackCause returns why a rolls back (migration spec §3.8), or false
 // while it goes on. In order: the source gone, the source epoch's recovery,
-// the target lost, the trigger gone (cancel), Migrate Failed or Cancelled,
-// the prepare timeout, the migration timeout. A source that reports its
+// the target lost, the trigger gone (cancel), Migrate Failed or Cancelled
+// (only on positive evidence, see NeverHandedOver), the prepare timeout, the
+// migration timeout. A source that reports its
 // transfer Succeeded is never rolled back: the switchover follows.
 func RollbackCause(a LiveAttempt) (Cause, bool) {
 	if a.SourceSucceeded() {
@@ -393,9 +419,9 @@ func rollbackCause(a LiveAttempt) (Cause, bool) {
 		return Cause{Message: a.TargetLost}, true
 	case !a.Requested:
 		return Cause{Message: "cancelled: nothing asks for the migration any more"}, true
-	case a.sourceReports(runtimev1alpha1.InstanceMigrationFailed):
+	case a.sourceReports(runtimev1alpha1.InstanceMigrationFailed) && NeverHandedOver(a.Source):
 		return Cause{Message: "Migrate failed: " + a.Source.Message, MigrateFailed: true}, true
-	case a.sourceReports(runtimev1alpha1.InstanceMigrationCancelled):
+	case a.sourceReports(runtimev1alpha1.InstanceMigrationCancelled) && NeverHandedOver(a.Source):
 		return Cause{Message: "Migrate was cancelled: " + a.Source.Message}, true
 	}
 	elapsed := a.Now.Sub(a.Started)
@@ -515,19 +541,24 @@ func pendingDrains(starts map[types.UID]drainStart, machines []computev1alpha1.M
 }
 
 // Outcome is what a rollback after the hand-off knows of the source's
-// outcome for the endpoint it handed off (see HandOffOutcome).
+// outcome for the attempt it handed off (see HandOffOutcome).
 type Outcome int
 
 const (
-	// OutcomeUnknown: the source may still finish the transfer; the target
-	// is kept.
+	// OutcomeUnknown: the source may still finish the transfer, or may have
+	// finished it; the target is kept, nothing promotes it, and nothing
+	// resumes the source.
 	OutcomeUnknown Outcome = iota
 	// OutcomeSucceeded: the source handed the Machine over; the attempt rolls
 	// forward, whatever its rollback cause.
 	OutcomeSucceeded
-	// OutcomeNone: the source reports the migration Failed or Cancelled (or
-	// not started); the target never ran the Machine, and goes.
+	// OutcomeNone: positive evidence that the attempt never handed the
+	// Machine over (see NeverHandedOver); the target never ran it, and goes.
 	OutcomeNone
+	// OutcomeCancelling: the source asked its transfer to stop, which has
+	// not stopped yet; the target is kept until it ends Cancelled, or
+	// Succeeded if the transfer won.
+	OutcomeCancelling
 )
 
 func (o Outcome) String() string {
@@ -536,33 +567,43 @@ func (o Outcome) String() string {
 		return "Succeeded"
 	case OutcomeNone:
 		return "None"
+	case OutcomeCancelling:
+		return "Cancelling"
 	default:
 		return "Unknown"
 	}
 }
 
 // HandOffOutcome returns what a rollback after the hand-off knows of the
-// source's answer for the endpoint handedOff, the source being source (nil
-// once it is gone; migration spec §3.8). Only a definitive answer counts:
-//   - the source reports the migration to handedOff Succeeded: Succeeded
-//   - it reports it Failed or Cancelled: None. Its computelet reports Cancelled
-//     with NotStartedMessage when its machine has no migration to the
-//     endpoint, once it has seen the endpoint withdrawn
-//   - anything else is Unknown: a Running migration, which its computelet
-//     cancels, no report for the endpoint yet, however long, or a source gone,
-//     whose report could have told
-func HandOffOutcome(handedOff string, source *runtimev1alpha1.MachineInstance) Outcome {
-	if source == nil {
+// source's answer for the attempt attemptID it handed off to handedOff, the
+// source being source (nil once it is gone; migration spec §3.8, [af]
+// §4.22.1). Only positive evidence counts, and only a report of the attempt
+// itself (its attempt id and endpoint):
+//   - Succeeded: Succeeded
+//   - a durable Cancelled, or a durable Failed before the transfer started
+//     (see NeverHandedOver): None. The source's computelet answers a
+//     withdrawn endpoint with what CancelMigration of the attempt returns,
+//     which leaves a tombstone where the attempt never started
+//   - CancelRequested: Cancelling
+//   - anything else is Unknown: a Running migration, no report for the
+//     attempt yet, however long, a Failed whose transfer may have started, a
+//     Cancelled the host does not hold durably, or a source gone, whose
+//     report could have told
+func HandOffOutcome(handedOff, attemptID string, source *runtimev1alpha1.MachineInstance) Outcome {
+	if source == nil || attemptID == "" {
 		return OutcomeUnknown
 	}
-	if r := source.Status.Migration; r != nil && r.TargetEndpoint == handedOff {
-		switch r.Phase {
-		case runtimev1alpha1.InstanceMigrationSucceeded:
-			return OutcomeSucceeded
-		case runtimev1alpha1.InstanceMigrationFailed, runtimev1alpha1.InstanceMigrationCancelled:
-			return OutcomeNone
-		}
+	r := source.Status.Migration
+	if r == nil || r.AttemptID != attemptID || r.TargetEndpoint != handedOff {
 		return OutcomeUnknown
+	}
+	switch {
+	case r.Phase == runtimev1alpha1.InstanceMigrationSucceeded:
+		return OutcomeSucceeded
+	case NeverHandedOver(r):
+		return OutcomeNone
+	case r.Phase == runtimev1alpha1.InstanceMigrationCancelRequested:
+		return OutcomeCancelling
 	}
 	return OutcomeUnknown
 }

@@ -36,7 +36,7 @@ func MigrationProgress(st *computev1alpha1.MachineMigrationStatus) metav1.Condit
 	case computev1alpha1.MigrationPhaseRollingBack:
 		msg = fmt.Sprintf("rolling back epoch %d", st.TargetEpoch)
 		if st.HandedOff != "" {
-			msg += fmt.Sprintf(", waiting for the source to report its migration to %s", st.HandedOff)
+			msg += fmt.Sprintf(", waiting for the source to report its migration to %s (attempt %s)", st.HandedOff, st.AttemptID)
 		}
 	case computev1alpha1.MigrationPhaseStopping:
 		msg = fmt.Sprintf("stopping epoch %d to move it offline to epoch %d", st.SourceEpoch, st.TargetEpoch)
@@ -216,6 +216,9 @@ func migrationApply(st *computev1alpha1.MachineMigrationStatus) *computeac.Machi
 	}
 	if st.Message != "" {
 		a.WithMessage(st.Message)
+	}
+	if st.AttemptID != "" {
+		a.WithAttemptID(st.AttemptID)
 	}
 	if st.HandedOff != "" {
 		a.WithHandedOff(st.HandedOff)

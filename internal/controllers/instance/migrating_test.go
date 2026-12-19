@@ -64,6 +64,9 @@ var _ = Describe("instance controller and migration", func() {
 		st := computeac.MachineMigrationStatus().WithLastAttemptEpoch(a.target).WithSourceEpoch(1)
 		if a.phase != "" {
 			st.WithTargetEpoch(a.target).WithPhase(a.phase).WithMode(a.mode).WithTrigger(computev1alpha1.MigrationTriggerManual)
+			if a.mode == computev1alpha1.MigrationModeLive {
+				st.WithAttemptID("attempt-" + strconv.FormatInt(a.target, 10))
+			}
 		}
 		if a.pool != "" {
 			st.WithTargetPool(a.pool)

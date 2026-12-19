@@ -572,7 +572,7 @@ var _ = Describe("an offline migration under a stale cache", func() {
 
 var _ = Describe("a live migration under a stale cache", func() {
 	ctx := context.Background()
-	const endpoint = "fake://web.e2"
+	const endpoint, attemptID = "fake://web.e2", "attempt-1"
 	var (
 		ns     *corev1.Namespace
 		m      *computev1alpha1.Machine
@@ -600,7 +600,7 @@ var _ = Describe("a live migration under a stale cache", func() {
 	attempt := func(phase computev1alpha1.MigrationPhase) *computev1alpha1.MachineMigrationStatus {
 		return &computev1alpha1.MachineMigrationStatus{
 			Phase: phase, Mode: computev1alpha1.MigrationModeLive, Trigger: computev1alpha1.MigrationTriggerManual,
-			TargetEpoch: 2, LastAttemptEpoch: 2, SourceEpoch: 1, HandedOff: endpoint, StartTime: ptr.To(metav1.Now()),
+			TargetEpoch: 2, LastAttemptEpoch: 2, SourceEpoch: 1, HandedOff: endpoint, AttemptID: attemptID, StartTime: ptr.To(metav1.Now()),
 		}
 	}
 	// setAttempt writes st as web's migration status, and the Migration
@@ -615,7 +615,7 @@ var _ = Describe("a live migration under a stale cache", func() {
 	// handOff applies spec.migration to the source as the lifecycle
 	// controller does.
 	handOff := func(withdrawn bool) {
-		mig := runtimeac.InstanceMigration().WithTargetEndpoint(endpoint)
+		mig := runtimeac.InstanceMigration().WithTargetEndpoint(endpoint).WithAttemptID(attemptID)
 		if withdrawn {
 			mig.WithWithdrawn(true)
 		}
@@ -672,7 +672,7 @@ var _ = Describe("a live migration under a stale cache", func() {
 		reader.Freeze(stale)
 		reader.FreezeInstance(unhanded)
 		reconcile()
-		Expect(source().Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, Withdrawn: true}),
+		Expect(source().Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, AttemptID: attemptID, Withdrawn: true}),
 			"the source still answers for the withdrawn endpoint")
 		Expect(live().Status.Migration.Phase).To(Equal(computev1alpha1.MigrationPhaseRollingBack))
 
@@ -680,7 +680,7 @@ var _ = Describe("a live migration under a stale cache", func() {
 		setAttempt(migrating, lifecycle.MigrationProgress(migrating))
 		reader.Freeze(live())
 		reconcile()
-		Expect(source().Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint}))
+		Expect(source().Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, AttemptID: attemptID}))
 	})
 
 	It("clears the source's target endpoint once the attempt has ended", func() {
@@ -707,7 +707,7 @@ var _ = Describe("a live migration under a stale cache", func() {
 
 		reader.Freeze(stale)
 		reconcile()
-		Expect(source().Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint}),
+		Expect(source().Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, AttemptID: attemptID}),
 			"the hand-off of the attempt in progress stays")
 	})
 })

@@ -13,10 +13,16 @@ package v1alpha1
 type InstanceMigrationApplyConfiguration struct {
 	// TargetEndpoint is the target's endpoint the source migrates to.
 	TargetEndpoint *string `json:"targetEndpoint,omitempty"`
+	// AttemptID is the attempt the source migrates as (the Machine's
+	// status.migration.attemptID), handed with targetEndpoint and required
+	// with it. It names the attempt in every Migrate and CancelMigration, and
+	// is set once per targetEndpoint.
+	AttemptID *string `json:"attemptID,omitempty"`
 	// Withdrawn takes targetEndpoint back (a rollback): the source must not
-	// start a migration to it, cancels one that runs, and reports an answer
-	// for it in status.migration: the migration's phase, or, when its machine
-	// has none to it, Cancelled with the message NotStartedMessage.
+	// start a migration to it, and answers for its attempt in
+	// status.migration with what CancelMigration of the attempt returns: a
+	// durable Cancelled, Succeeded if the transfer won, CancelRequested while
+	// it stops, or the Failed it ended in.
 	Withdrawn *bool `json:"withdrawn,omitempty"`
 }
 
@@ -31,6 +37,14 @@ func InstanceMigration() *InstanceMigrationApplyConfiguration {
 // If called multiple times, the TargetEndpoint field is set to the value of the last call.
 func (b *InstanceMigrationApplyConfiguration) WithTargetEndpoint(value string) *InstanceMigrationApplyConfiguration {
 	b.TargetEndpoint = &value
+	return b
+}
+
+// WithAttemptID sets the AttemptID field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the AttemptID field is set to the value of the last call.
+func (b *InstanceMigrationApplyConfiguration) WithAttemptID(value string) *InstanceMigrationApplyConfiguration {
+	b.AttemptID = &value
 	return b
 }
 
