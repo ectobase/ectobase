@@ -19,6 +19,8 @@ type Interface interface {
 	Fences() TypedFenceInformer
 	// Hosts returns a HostInformer.
 	Hosts() TypedHostInformer
+	// HostAllocations returns a HostAllocationInformer.
+	HostAllocations() TypedHostAllocationInformer
 	// MachineInstances returns a MachineInstanceInformer.
 	MachineInstances() TypedMachineInstanceInformer
 	// NetworkAttachments returns a NetworkAttachmentInformer.
@@ -56,6 +58,11 @@ func (v *version) Fences() TypedFenceInformer {
 // Hosts returns a TypedHostInformer.
 func (v *version) Hosts() TypedHostInformer {
 	return &hostInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
+// HostAllocations returns a TypedHostAllocationInformer.
+func (v *version) HostAllocations() TypedHostAllocationInformer {
+	return &hostAllocationInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // MachineInstances returns a TypedMachineInstanceInformer.

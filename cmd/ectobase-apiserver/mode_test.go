@@ -53,6 +53,7 @@ func TestServesRuntimeKind(t *testing.T) {
 		{modeCentral, "Fence", true}, {modeCell, "Fence", false},
 		{modeCentral, "CellIdentity", false}, {modeCell, "CellIdentity", true},
 		{modeCentral, "CellConfiguration", false}, {modeCell, "CellConfiguration", true},
+		{modeCentral, "HostAllocation", false}, {modeCell, "HostAllocation", true},
 	} {
 		if got := servesRuntimeKind(tc.m, tc.kind); got != tc.serve {
 			t.Errorf("%s serves %s: %v, want %v", tc.m, tc.kind, got, tc.serve)

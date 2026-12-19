@@ -95,6 +95,20 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsnetworkingv1alpha1.NetworkPluginSelectorApplyConfiguration{}
 
 		// Group=runtime.ectobase.dev, Version=v1alpha1
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("AllocationCapacity"):
+		return &applyconfigurationsruntimev1alpha1.AllocationCapacityApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("AllocationEntry"):
+		return &applyconfigurationsruntimev1alpha1.AllocationEntryApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("AllocationHolder"):
+		return &applyconfigurationsruntimev1alpha1.AllocationHolderApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("AllocationInstance"):
+		return &applyconfigurationsruntimev1alpha1.AllocationInstanceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("AllocationInterface"):
+		return &applyconfigurationsruntimev1alpha1.AllocationInterfaceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("AllocationQuarantine"):
+		return &applyconfigurationsruntimev1alpha1.AllocationQuarantineApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("AllocationResources"):
+		return &applyconfigurationsruntimev1alpha1.AllocationResourcesApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellConfiguration"):
 		return &applyconfigurationsruntimev1alpha1.CellConfigurationApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellConfigurationSpec"):
@@ -107,6 +121,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.CellIdentityStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellObjectReference"):
 		return &applyconfigurationsruntimev1alpha1.CellObjectReferenceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellRestore"):
+		return &applyconfigurationsruntimev1alpha1.CellRestoreApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CELSelector"):
 		return &applyconfigurationsruntimev1alpha1.CELSelectorApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CentralEndpoint"):
@@ -127,8 +143,22 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.FenceStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("FenceVolume"):
 		return &applyconfigurationsruntimev1alpha1.FenceVolumeApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("ForeignAttachment"):
+		return &applyconfigurationsruntimev1alpha1.ForeignAttachmentApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("ForeignMachine"):
+		return &applyconfigurationsruntimev1alpha1.ForeignMachineApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("ForeignUsage"):
+		return &applyconfigurationsruntimev1alpha1.ForeignUsageApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("Host"):
 		return &applyconfigurationsruntimev1alpha1.HostApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostAllocation"):
+		return &applyconfigurationsruntimev1alpha1.HostAllocationApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostAllocationSpec"):
+		return &applyconfigurationsruntimev1alpha1.HostAllocationSpecApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostAllocationStatus"):
+		return &applyconfigurationsruntimev1alpha1.HostAllocationStatusApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostInventory"):
+		return &applyconfigurationsruntimev1alpha1.HostInventoryApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostReference"):
 		return &applyconfigurationsruntimev1alpha1.HostReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostSpec"):
@@ -149,6 +179,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.InstanceRecoveryApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceVolume"):
 		return &applyconfigurationsruntimev1alpha1.InstanceVolumeApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("InventoryJournal"):
+		return &applyconfigurationsruntimev1alpha1.InventoryJournalApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("LocalObjectReference"):
 		return &applyconfigurationsruntimev1alpha1.LocalObjectReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("MachineInstance"):
@@ -175,6 +207,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.NetworkPluginSelectorApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("TypedObjectReference"):
 		return &applyconfigurationsruntimev1alpha1.TypedObjectReferenceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("UnresolvedOperation"):
+		return &applyconfigurationsruntimev1alpha1.UnresolvedOperationApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachment"):
 		return &applyconfigurationsruntimev1alpha1.VolumeAttachmentApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachmentSpec"):

@@ -51,4 +51,27 @@ type CellConfigurationSpec struct {
 	// ActivationMargin is the least remaining authority an activating
 	// operation needs (§6.6).
 	ActivationMargin metav1.Duration
+	// Restore, while present, marks a restore of the cell's etcd in
+	// progress (cell allocation and fencing design §4.17): every
+	// HostAllocation created meanwhile carries restorePending.
+	Restore *CellRestore
+}
+
+// CellRestorePhase is a restore's progress.
+type CellRestorePhase string
+
+const (
+	// CellRestoreEstablishing: the restore procedure is setting the barrier
+	// on every record; the broker delivers and reflects nothing.
+	CellRestoreEstablishing CellRestorePhase = "Establishing"
+	// CellRestoreEstablished: every Host's current incarnation has a
+	// restorePending record.
+	CellRestoreEstablished CellRestorePhase = "Established"
+)
+
+// CellRestore is the cell-wide restore marker.
+type CellRestore struct {
+	Phase     CellRestorePhase
+	StartedAt metav1.Time
+	Reason    string
 }

@@ -9,6 +9,41 @@
 package v1alpha1
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AllocationCapacity) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.AllocationCapacity"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AllocationEntry) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.AllocationEntry"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AllocationHolder) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.AllocationHolder"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AllocationInstance) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.AllocationInstance"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AllocationInterface) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.AllocationInterface"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AllocationQuarantine) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.AllocationQuarantine"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AllocationResources) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.AllocationResources"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in CELSelector) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.CELSelector"
 }
@@ -51,6 +86,11 @@ func (in CellIdentityStatus) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in CellObjectReference) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.CellObjectReference"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellRestore) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.CellRestore"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -104,8 +144,48 @@ func (in FenceVolume) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ForeignAttachment) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.ForeignAttachment"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ForeignMachine) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.ForeignMachine"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ForeignUsage) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.ForeignUsage"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Host) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.Host"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostAllocation) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.HostAllocation"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostAllocationList) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.HostAllocationList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostAllocationSpec) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.HostAllocationSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostAllocationStatus) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.HostAllocationStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostInventory) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.HostInventory"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -161,6 +241,11 @@ func (in InstanceRecovery) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in InstanceVolume) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.InstanceVolume"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in InventoryJournal) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.InventoryJournal"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -236,6 +321,11 @@ func (in NetworkPluginSelector) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in TypedObjectReference) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.TypedObjectReference"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in UnresolvedOperation) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.UnresolvedOperation"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

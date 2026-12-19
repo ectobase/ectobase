@@ -63,6 +63,13 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		networkingv1alpha1.NetworkAttachmentClassList{}.OpenAPIModelName(): schema_ectobase_api_networking_v1alpha1_NetworkAttachmentClassList(ref),
 		networkingv1alpha1.NetworkAttachmentClassSpec{}.OpenAPIModelName(): schema_ectobase_api_networking_v1alpha1_NetworkAttachmentClassSpec(ref),
 		networkingv1alpha1.NetworkPluginSelector{}.OpenAPIModelName():      schema_ectobase_api_networking_v1alpha1_NetworkPluginSelector(ref),
+		runtimev1alpha1.AllocationCapacity{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_AllocationCapacity(ref),
+		runtimev1alpha1.AllocationEntry{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_AllocationEntry(ref),
+		runtimev1alpha1.AllocationHolder{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_AllocationHolder(ref),
+		runtimev1alpha1.AllocationInstance{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_AllocationInstance(ref),
+		runtimev1alpha1.AllocationInterface{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_AllocationInterface(ref),
+		runtimev1alpha1.AllocationQuarantine{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_AllocationQuarantine(ref),
+		runtimev1alpha1.AllocationResources{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_AllocationResources(ref),
 		runtimev1alpha1.CELSelector{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_CELSelector(ref),
 		runtimev1alpha1.CellConfiguration{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_CellConfiguration(ref),
 		runtimev1alpha1.CellConfigurationList{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_CellConfigurationList(ref),
@@ -72,6 +79,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.CellIdentitySpec{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_CellIdentitySpec(ref),
 		runtimev1alpha1.CellIdentityStatus{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_CellIdentityStatus(ref),
 		runtimev1alpha1.CellObjectReference{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_CellObjectReference(ref),
+		runtimev1alpha1.CellRestore{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_CellRestore(ref),
 		runtimev1alpha1.CentralEndpoint{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_CentralEndpoint(ref),
 		runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref),
 		runtimev1alpha1.Fence{}.OpenAPIModelName():                         schema_ectobase_api_runtime_v1alpha1_Fence(ref),
@@ -82,7 +90,15 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.FenceSpec{}.OpenAPIModelName():                     schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref),
 		runtimev1alpha1.FenceStatus{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_FenceStatus(ref),
 		runtimev1alpha1.FenceVolume{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_FenceVolume(ref),
+		runtimev1alpha1.ForeignAttachment{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_ForeignAttachment(ref),
+		runtimev1alpha1.ForeignMachine{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_ForeignMachine(ref),
+		runtimev1alpha1.ForeignUsage{}.OpenAPIModelName():                  schema_ectobase_api_runtime_v1alpha1_ForeignUsage(ref),
 		runtimev1alpha1.Host{}.OpenAPIModelName():                          schema_ectobase_api_runtime_v1alpha1_Host(ref),
+		runtimev1alpha1.HostAllocation{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_HostAllocation(ref),
+		runtimev1alpha1.HostAllocationList{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_HostAllocationList(ref),
+		runtimev1alpha1.HostAllocationSpec{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_HostAllocationSpec(ref),
+		runtimev1alpha1.HostAllocationStatus{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_HostAllocationStatus(ref),
+		runtimev1alpha1.HostInventory{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_HostInventory(ref),
 		runtimev1alpha1.HostList{}.OpenAPIModelName():                      schema_ectobase_api_runtime_v1alpha1_HostList(ref),
 		runtimev1alpha1.HostReference{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_HostReference(ref),
 		runtimev1alpha1.HostSpec{}.OpenAPIModelName():                      schema_ectobase_api_runtime_v1alpha1_HostSpec(ref),
@@ -94,6 +110,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName():       schema_ectobase_api_runtime_v1alpha1_InstanceMigrationStatus(ref),
 		runtimev1alpha1.InstanceRecovery{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_InstanceRecovery(ref),
 		runtimev1alpha1.InstanceVolume{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_InstanceVolume(ref),
+		runtimev1alpha1.InventoryJournal{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_InventoryJournal(ref),
 		runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_LocalObjectReference(ref),
 		runtimev1alpha1.MachineInstance{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_MachineInstance(ref),
 		runtimev1alpha1.MachineInstanceList{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_MachineInstanceList(ref),
@@ -109,6 +126,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.NetworkPluginAttribute{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_NetworkPluginAttribute(ref),
 		runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_NetworkPluginSelector(ref),
 		runtimev1alpha1.TypedObjectReference{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_TypedObjectReference(ref),
+		runtimev1alpha1.UnresolvedOperation{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_UnresolvedOperation(ref),
 		runtimev1alpha1.VolumeAttachment{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_VolumeAttachment(ref),
 		runtimev1alpha1.VolumeAttachmentList{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentList(ref),
 		runtimev1alpha1.VolumeAttachmentSpec{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentSpec(ref),
@@ -2089,6 +2107,338 @@ func schema_ectobase_api_networking_v1alpha1_NetworkPluginSelector(ref common.Re
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_AllocationCapacity(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AllocationCapacity is a record's effective capacity.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"cpu": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(resource.Quantity{}.OpenAPIModelName()),
+						},
+					},
+					"memory": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(resource.Quantity{}.OpenAPIModelName()),
+						},
+					},
+					"nics": {
+						SchemaProps: spec.SchemaProps{
+							Description: "NICs are the slots per network plugin, as reported: 0 is unlimited; a plugin not listed has no slots.",
+							Type:        []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"integer"},
+										Format: "int64",
+									},
+								},
+							},
+						},
+					},
+					"hostResourceVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostResourceVersion is the Host revision the values were read from; it never decreases.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"cpu", "memory", "hostResourceVersion"},
+			},
+		},
+		Dependencies: []string{
+			resource.Quantity{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_AllocationEntry(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AllocationEntry is one instance copy's hold.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"instanceUID": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"epoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Epoch is the copy's spec.epoch.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"instance": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.AllocationInstance{}.OpenAPIModelName()),
+						},
+					},
+					"machineUID": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"resources": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Resources are the copy's cpu and memory.",
+							Type:        []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(resource.Quantity{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"interfaces": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Interfaces hold one NIC slot each.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.AllocationInterface{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"state": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"instanceResourceVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "InstanceResourceVersion is the copy as read when reserved: a bind is admitted only at it.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"reservedBy": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReservedBy and ReservedAt are for audit only.",
+							Ref:         ref(runtimev1alpha1.AllocationHolder{}.OpenAPIModelName()),
+						},
+					},
+					"reservedAt": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"adopted": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Adopted marks an entry a cell admin adopted in a repair.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"instanceUID", "epoch", "instance", "machineUID", "resources", "state"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.AllocationHolder{}.OpenAPIModelName(), runtimev1alpha1.AllocationInstance{}.OpenAPIModelName(), runtimev1alpha1.AllocationInterface{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_AllocationHolder(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AllocationHolder is the scheduler tenure that reserved an entry.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"holder": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"transitions": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+				},
+				Required: []string{"holder", "transitions"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_AllocationInstance(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AllocationInstance names an entry's instance copy.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"namespace": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"namespace", "name"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_AllocationInterface(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AllocationInterface is an entry's NIC slot.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"attachment": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"plugin": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"name", "attachment", "plugin"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_AllocationQuarantine(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AllocationQuarantine is why and since when a record is quarantined.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"message": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+					"since": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"inventoryNonce": {
+						SchemaProps: spec.SchemaProps{
+							Description: "InventoryNonce is new whenever the quarantine is set: a clearing inventory echoes it.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"reason", "inventoryNonce"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_AllocationResources(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AllocationResources are cpu, memory and NIC slots per plugin.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"cpu": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(resource.Quantity{}.OpenAPIModelName()),
+						},
+					},
+					"memory": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(resource.Quantity{}.OpenAPIModelName()),
+						},
+					},
+					"nics": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"integer"},
+										Format: "int64",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			resource.Quantity{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_CELSelector(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -2231,12 +2581,18 @@ func schema_ectobase_api_runtime_v1alpha1_CellConfigurationSpec(ref common.Refer
 							Ref:         ref(metav1.Duration{}.OpenAPIModelName()),
 						},
 					},
+					"restore": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Restore, while present, marks a restore of the cell's etcd in progress (cell allocation and fencing design §4.17): every HostAllocation created meanwhile carries restorePending.",
+							Ref:         ref(runtimev1alpha1.CellRestore{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"lostHostQuarantine", "hostGracePeriod", "maxClockSkew", "activationMargin"},
 			},
 		},
 		Dependencies: []string{
-			metav1.Duration{}.OpenAPIModelName()},
+			runtimev1alpha1.CellRestore{}.OpenAPIModelName(), metav1.Duration{}.OpenAPIModelName()},
 	}
 }
 
@@ -2465,6 +2821,40 @@ func schema_ectobase_api_runtime_v1alpha1_CellObjectReference(ref common.Referen
 				Required: []string{"name", "uid"},
 			},
 		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_CellRestore(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellRestore is the cell-wide restore marker.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"phase": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"startedAt": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+				},
+				Required: []string{"phase", "startedAt"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
 	}
 }
 
@@ -2965,6 +3355,135 @@ func schema_ectobase_api_runtime_v1alpha1_FenceVolume(ref common.ReferenceCallba
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_ForeignAttachment(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ForeignAttachment is an open attachment of no explained copy.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is Network or Volume.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"plugin": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+					"target": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"session": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+				},
+				Required: []string{"kind", "target"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_ForeignMachine(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ForeignMachine is a machine no entry of the incarnation explains.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"id": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+					"cpu": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(resource.Quantity{}.OpenAPIModelName()),
+						},
+					},
+					"memory": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(resource.Quantity{}.OpenAPIModelName()),
+						},
+					},
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Reason is NoCopy, OtherIncarnation, NoEntry or Mismatch.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"id", "reason"},
+			},
+		},
+		Dependencies: []string{
+			resource.Quantity{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_ForeignUsage(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ForeignUsage is usage the record did not allocate.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"nics": {
+						SchemaProps: spec.SchemaProps{
+							Description: "NICs are the slots per plugin held by leftover attachments of no explained copy.",
+							Type:        []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"integer"},
+										Format: "int64",
+									},
+								},
+							},
+						},
+					},
+					"inventorySession": {
+						SchemaProps: spec.SchemaProps{
+							Description: "InventorySession and InventorySequence name the inventory report the usage was copied from.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"inventorySequence": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"integer"},
+							Format: "int64",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_Host(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3009,6 +3528,364 @@ func schema_ectobase_api_runtime_v1alpha1_Host(ref common.ReferenceCallback) com
 		},
 		Dependencies: []string{
 			runtimev1alpha1.HostSpec{}.OpenAPIModelName(), runtimev1alpha1.HostStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_HostAllocation(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostAllocation is the allocation record of one Host incarnation (cell allocation and fencing design §4.2), named after the Host: its effective capacity, its quarantine, and one entry per instance copy holding capacity on the host. Only a cell serves it. Its status is derived by the server on every write; it has no status subresource.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.HostAllocationSpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.HostAllocationStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.HostAllocationSpec{}.OpenAPIModelName(), runtimev1alpha1.HostAllocationStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_HostAllocationList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostAllocationList is a list of HostAllocation objects.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.HostAllocation{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.HostAllocation{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_HostAllocationSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostAllocationSpec is a record's allocation.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"hostUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostUID is the Host incarnation the record allocates; immutable.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"capacity": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Capacity is the effective capacity: the Host's reported values at a Host revision.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(runtimev1alpha1.AllocationCapacity{}.OpenAPIModelName()),
+						},
+					},
+					"quarantine": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Quarantine, when set, keeps the record from admitting reservations, NIC grows and binds.",
+							Ref:         ref(runtimev1alpha1.AllocationQuarantine{}.OpenAPIModelName()),
+						},
+					},
+					"lostQuarantineUntil": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LostQuarantineUntil is the lost-host quarantine of the name, carried across incarnations; never lowered but by a cell admin's release.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"restorePending": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RestorePending is the restore barrier, independent of the quarantine: set by the restore procedure, cleared only by a cell admin.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"foreignUsage": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ForeignUsage is what the record did not allocate but the host holds, as its inventory reports it; written together with Capacity.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(runtimev1alpha1.ForeignUsage{}.OpenAPIModelName()),
+						},
+					},
+					"entries": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"instanceUID",
+									"epoch",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Entries are the instance copies holding capacity; at most MaxAllocationEntries, keyed by instance UID and epoch.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.AllocationEntry{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"hostUID", "capacity"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.AllocationCapacity{}.OpenAPIModelName(), runtimev1alpha1.AllocationEntry{}.OpenAPIModelName(), runtimev1alpha1.AllocationQuarantine{}.OpenAPIModelName(), runtimev1alpha1.ForeignUsage{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_HostAllocationStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostAllocationStatus is derived from the spec on every write.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"allocated": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Allocated sums the entries.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(runtimev1alpha1.AllocationResources{}.OpenAPIModelName()),
+						},
+					},
+					"available": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Available is what the record has room for: cpu and memory beyond Allocated, and the free slots of each finite plugin (an unlimited one is not listed). Never negative.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(runtimev1alpha1.AllocationResources{}.OpenAPIModelName()),
+						},
+					},
+					"entries": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Entries counts them.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.AllocationResources{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_HostInventory(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostInventory is a computelet session's runtime inventory (cell allocation and fencing design §4.19).",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"hostUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostUID is the Host incarnation it was taken for.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"sessionUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SessionUID is the computelet session that took it, as in the host Lease's holder.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"sequence": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Sequence increases strictly within a session.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"observedAt": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"journal": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Journal mirrors the host Lease's journal annotation.",
+							Ref:         ref(runtimev1alpha1.InventoryJournal{}.OpenAPIModelName()),
+						},
+					},
+					"allocationNonce": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AllocationNonce echoes the record's quarantine.inventoryNonce.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"machines": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Machines are listed, Explained of them map to an entry of this incarnation.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"explained": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+					"foreignMachines": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "ForeignMachines are at most 64.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.ForeignMachine{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"foreignAttachments": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "ForeignAttachments are open attachments of no explained copy.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.ForeignAttachment{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"unresolvedOperations": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "UnresolvedOperations are runtime operations of uncertain outcome.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.UnresolvedOperation{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"hostUID", "sessionUID", "sequence", "observedAt", "machines", "explained"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.ForeignAttachment{}.OpenAPIModelName(), runtimev1alpha1.ForeignMachine{}.OpenAPIModelName(), runtimev1alpha1.InventoryJournal{}.OpenAPIModelName(), runtimev1alpha1.UnresolvedOperation{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
 	}
 }
 
@@ -3184,6 +4061,12 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
 						},
 					},
+					"inventory": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Inventory is the runtime inventory of the host's current session, written by its computelet (cell allocation and fencing design §4.19): the evidence that clears an inventory quarantine of its record.",
+							Ref:         ref(runtimev1alpha1.HostInventory{}.OpenAPIModelName()),
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -3208,7 +4091,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
+			runtimev1alpha1.HostInventory{}.OpenAPIModelName(), runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
 	}
 }
 
@@ -3464,6 +4347,34 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceVolume(ref common.ReferenceCal
 		},
 		Dependencies: []string{
 			runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_InventoryJournal(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "InventoryJournal names a computelet's operation journal.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"journalID": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"generation": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int64",
+						},
+					},
+				},
+				Required: []string{"journalID", "generation"},
+			},
+		},
 	}
 }
 
@@ -4366,6 +5277,54 @@ func schema_ectobase_api_runtime_v1alpha1_TypedObjectReference(ref common.Refere
 				Required: []string{"kind", "name"},
 			},
 		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_UnresolvedOperation(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "UnresolvedOperation is a journal entry of uncertain outcome.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"entry": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int64",
+						},
+					},
+					"op": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"target": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"session": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+					"since": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"entry", "op", "target", "since"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
 	}
 }
 

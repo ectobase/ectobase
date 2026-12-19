@@ -176,3 +176,16 @@ var BrokerReflectedConditions = []string{
 	ConditionMigrationRequested,
 	ConditionPromoted,
 }
+
+// The conditions of a Host's runtime inventory (cell allocation and fencing
+// design §4.19), written by its computelet.
+const (
+	// ConditionInventoryComplete is True iff the session's inventory is
+	// current and complete; False with RuntimeUnavailable, ListFailed,
+	// JournalUnreadable, JournalMissing, JournalMismatch, JournalUnwritable,
+	// Quiescing or TooManyForeign.
+	ConditionInventoryComplete = "InventoryComplete"
+	// ConditionForeignMachines is True iff the inventory lists a machine no
+	// entry of the incarnation explains.
+	ConditionForeignMachines = "ForeignMachines"
+)

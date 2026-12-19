@@ -31,6 +31,10 @@ func (c *FakeRuntimeV1alpha1) Hosts() v1alpha1.HostInterface {
 	return newFakeHosts(c)
 }
 
+func (c *FakeRuntimeV1alpha1) HostAllocations() v1alpha1.HostAllocationInterface {
+	return newFakeHostAllocations(c)
+}
+
 func (c *FakeRuntimeV1alpha1) MachineInstances(namespace string) v1alpha1.MachineInstanceInterface {
 	return newFakeMachineInstances(c, namespace)
 }
