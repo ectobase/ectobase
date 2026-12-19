@@ -28,14 +28,16 @@ var _ = Describe("a cell without its CellConfiguration", func() {
 
 	It("registers and heartbeats, tells central it takes no placement, binds nothing, and recovers once a cell admin creates it", func() {
 		const name = "pool-unconfigured"
-		By("a cell whose installer has not created its CellConfiguration yet, with its broker and one host")
+		By("a cell whose installer has not created its CellConfiguration yet, with its three processes and one host")
 		c, cell := testenv.StartPool(scheme, name, testenv.WithoutCellConfiguration())
 		_, mp := testenv.CreateCell(ctx, central, cellOf(name), name, map[string]string{"golden": name})
 		b := testenv.RunBroker(cell, scheme, brokerConfig(name))
+		stopControllers := testenv.StartCellControllers(cell, scheme)
 		h := newFakeHost("host-u1", name, c, cell)
 		h.start()
 		DeferCleanup(func(ctx SpecContext) {
 			h.stop()
+			stopControllers()
 			b.Stop()
 			// Nothing renews the cell's heartbeat any more: remove the pool
 			// before the CellReconciler declares it Lost, then the cell.

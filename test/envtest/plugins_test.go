@@ -294,7 +294,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		By("the slice pool's cell, its broker, and three hosts: evpn only, routed only, both")
 		var cell *testenv.Cell
 		slice, cell = testenv.StartPool(scheme, slicePool)
-		stopBroker := startBroker(cell, slicePool)
+		stopBroker := startCell(cell, slicePool)
 		DeferCleanup(func(ctx SpecContext) {
 			stopBroker()
 			// Nothing renews the cell's heartbeat any more: remove the pool

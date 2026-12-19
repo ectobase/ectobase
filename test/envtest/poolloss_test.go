@@ -37,13 +37,13 @@ func startOtherPool(ctx context.Context) *fakeHost {
 }
 
 // startPool boots a cell serving the pool name, labelled
-// golden=<name> in central, with its own broker and one fake host,
+// golden=<name> in central, with its own three cell processes and one fake host,
 // hostName, until the spec ends, and returns that host once the pool
 // reports room and its cell takes placement. mutate adjusts the host before its computelet starts.
 func startPool(ctx context.Context, name, hostName string, mutate ...func(*fakeHost)) *fakeHost {
 	c, cell := testenv.StartPool(scheme, name)
 	_, mp := testenv.CreateCell(ctx, central, cellOf(name), name, map[string]string{"golden": name})
-	stopBroker := startBroker(cell, name)
+	stopBroker := startCell(cell, name)
 	h := newFakeHost(hostName, name, c, cell)
 	for _, m := range mutate {
 		m(h)
