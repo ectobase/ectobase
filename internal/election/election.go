@@ -31,19 +31,35 @@ const RenewDeadline = 10 * time.Second
 // §3.4), and the processes log leadership changes instead. renewDeadline
 // is the manager's RenewDeadline.
 func Lock(cfg *rest.Config, namespace, name string, renewDeadline time.Duration) (resourcelock.Interface, error) {
+	cs, identity, err := lockClient(cfg, renewDeadline)
+	if err != nil {
+		return nil, err
+	}
+	return newLock(cs, namespace, name, identity), nil
+}
+
+// lockClient is the lock's Lease client through cfg, and a new identity:
+// the host name and a UUID. Each process makes one lock, so the identity is
+// unique per process incarnation, also when a pod restarts under the same
+// host name.
+func lockClient(cfg *rest.Config, renewDeadline time.Duration) (coordinationv1client.LeasesGetter, string, error) {
 	cs, err := coordinationv1client.NewForConfig(clientConfig(cfg, renewDeadline))
 	if err != nil {
-		return nil, fmt.Errorf("the leader-election client: %w", err)
+		return nil, "", fmt.Errorf("the leader-election client: %w", err)
 	}
 	host, err := os.Hostname()
 	if err != nil {
-		return nil, fmt.Errorf("the leader-election identity: %w", err)
+		return nil, "", fmt.Errorf("the leader-election identity: %w", err)
 	}
+	return cs, host + "_" + string(uuid.NewUUID()), nil
+}
+
+func newLock(leases coordinationv1client.LeasesGetter, namespace, name, identity string) resourcelock.Interface {
 	return &resourcelock.LeaseLock{
 		LeaseMeta:  metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Client:     cs,
-		LockConfig: resourcelock.ResourceLockConfig{Identity: host + "_" + string(uuid.NewUUID())},
-	}, nil
+		Client:     leases,
+		LockConfig: resourcelock.ResourceLockConfig{Identity: identity},
+	}
 }
 
 // clientConfig is cfg as controller-runtime's NewResourceLock sets it up:
