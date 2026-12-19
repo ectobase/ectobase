@@ -160,10 +160,9 @@ func TestChainOrder(t *testing.T) {
 		{"the scheduler unlabels a grant", sched, admission.Update, upd, grant(""), grant("a"), ""},
 		{"the scheduler unlabels a held grant", sched, admission.Update, upd, with(grant(""), held), with(grant("a"), held), "releases it first"},
 		// A labelled create I1 admits (its owner is bound to a): the
-		// allocation admission checks its NIC slot (G-label) before the
-		// broker's ownership would refuse it; with no record reader here,
-		// it refuses.
-		{"the broker delivers a labelled grant", brk, admission.Create, &metav1.CreateOptions{}, grant("a"), nil, "allocation rule"},
+		// broker's ownership refuses it. (The allocation admission's G-label
+		// slot check on a create waits for its wiring, B7.4b.11.)
+		{"the broker delivers a labelled grant", brk, admission.Create, &metav1.CreateOptions{}, grant("a"), nil, "host label"},
 		// A broker's unlabel: refused by both, hvadmission first while held.
 		{"the broker unlabels a held grant", brk, admission.Update, upd, with(grant(""), held), with(grant("a"), held), "releases it first"},
 		{"the broker unlabels a grant", brk, admission.Update, upd, grant(""), grant("a"), "host label"},
