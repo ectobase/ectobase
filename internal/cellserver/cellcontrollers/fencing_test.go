@@ -112,6 +112,27 @@ func writes(u user.Info) []row {
 	return nil
 }
 
+// stale is a refusal of a stale token: a 403 the client recognizes as one
+// (fencingtoken.IsStale), and ends its tenure on.
+func stale(err error) bool {
+	return apierrors.IsForbidden(err) && fencingtoken.IsRefusal(err) && fencingtoken.IsStale(err)
+}
+
+// refused is a refusal of a missing or malformed token: a 403 recognizable
+// as a fencing refusal, but not a stale tenure.
+func refused(err error) bool {
+	return apierrors.IsForbidden(err) && fencingtoken.IsRefusal(err) && !fencingtoken.IsStale(err)
+}
+
+// retryable is an answer of kind is that tells the client to retry: it
+// carries a Retry-After, and is no fencing refusal.
+func retryable(is func(error) bool) func(error) bool {
+	return func(err error) bool {
+		s, ok := apierrors.SuggestsClientDelay(err)
+		return is(err) && ok && s > 0 && !fencingtoken.IsRefusal(err)
+	}
+}
+
 func validate(p *Plugin, ctx context.Context, a admission.Attributes) error {
 	return p.Validate(ctx, a, nil)
 }
@@ -142,24 +163,25 @@ func TestFencing(t *testing.T) {
 				ctx    context.Context
 				leases *electionLeases
 				reason string
+				status func(error) bool // the answer's kind
 			}{
-				{"a stale holder", fenced(fencingtoken.Token{LeaseUID: cur.LeaseUID, Transitions: cur.Transitions, Holder: "old_z"}), fresh, "stale fencing token"},
-				{"the same holder, older transitions", fenced(fencingtoken.Token{LeaseUID: cur.LeaseUID, Transitions: cur.Transitions - 1, Holder: cur.Holder}), fresh, "stale fencing token"},
+				{"a stale holder", fenced(fencingtoken.Token{LeaseUID: cur.LeaseUID, Transitions: cur.Transitions, Holder: "old_z"}), fresh, "stale fencing token", stale},
+				{"the same holder, older transitions", fenced(fencingtoken.Token{LeaseUID: cur.LeaseUID, Transitions: cur.Transitions - 1, Holder: cur.Holder}), fresh, "stale fencing token", stale},
 				{"a recreated Lease (new UID)", fenced(cur), &electionLeases{renewed: fresh.renewed, changed: func(l *coordinationv1.Lease) *coordinationv1.Lease {
 					l.UID = types.UID("recreated")
 					l.Spec.LeaseTransitions = ptr.To(cur.Transitions)
 					return l
-				}}, "stale fencing token"},
-				{"an expired Lease", fenced(cur), &electionLeases{renewed: testNow.Add(-15 * time.Second)}, "stale fencing token"},
-				{"a deleted Lease", fenced(cur), &electionLeases{renewed: fresh.renewed, changed: func(*coordinationv1.Lease) *coordinationv1.Lease { return nil }}, "stale fencing token"},
-				{"an unreadable Lease", fenced(cur), &electionLeases{err: errors.New("etcd: secret detail")}, "could not read the election Lease"},
-				{"no token", context.Background(), fresh, "missing fencing token"},
-				{"a malformed token", fencingtoken.WithPresented(context.Background(), []string{"v1;" + string(cur.LeaseUID)}), fresh, "malformed fencing token"},
-				{"two tokens", fencingtoken.WithPresented(context.Background(), []string{cur.String(), cur.String()}), fresh, "malformed fencing token"},
-				{"the other role's token", fenced(other), fresh, "stale fencing token"},
+				}}, "stale fencing token", stale},
+				{"an expired Lease", fenced(cur), &electionLeases{renewed: testNow.Add(-15 * time.Second)}, "the election Lease expired", retryable(apierrors.IsTooManyRequests)},
+				{"a deleted Lease", fenced(cur), &electionLeases{renewed: fresh.renewed, changed: func(*coordinationv1.Lease) *coordinationv1.Lease { return nil }}, "stale fencing token", stale},
+				{"an unreadable Lease", fenced(cur), &electionLeases{err: errors.New("etcd: secret detail")}, "could not read the election Lease", retryable(apierrors.IsServiceUnavailable)},
+				{"no token", context.Background(), fresh, "missing fencing token", refused},
+				{"a malformed token", fencingtoken.WithPresented(context.Background(), []string{"v1;" + string(cur.LeaseUID)}), fresh, "malformed fencing token", refused},
+				{"two tokens", fencingtoken.WithPresented(context.Background(), []string{cur.String(), cur.String()}), fresh, "malformed fencing token", refused},
+				{"the other role's token", fenced(other), fresh, "stale fencing token", stale},
 			} {
 				err := validate(fencedPlugin(hosts{"a": storedHost("a")}, tc.leases), tc.ctx, w.a)
-				if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), tc.reason) {
+				if !tc.status(err) || !strings.Contains(err.Error(), tc.reason) {
 					t.Errorf("%s with %s: %v, want a refusal with %q", name, tc.why, err, tc.reason)
 				}
 				if err != nil && strings.Contains(err.Error(), "secret detail") {

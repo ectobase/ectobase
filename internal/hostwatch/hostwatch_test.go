@@ -5,6 +5,8 @@ package hostwatch_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -23,6 +25,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/fencingtoken"
 	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/computelet"
@@ -747,6 +750,40 @@ var _ = Describe("hostwatch", func() {
 			Expect(finalizersOf(Default, obj)).To(BeEmpty(), "%s: the computelet's hold is released", obj.GetName())
 		}
 	})
+
+	// The cell answers a release it cannot decide on now (its election
+	// Lease read failed, or its renewal expired) with a retryable status,
+	// and a write of a deposed tenure with a fencing refusal: neither is a
+	// copy the cell will not release (B7.4a review, Important 1).
+	for _, tc := range []struct {
+		name   string
+		answer error
+	}{
+		{"an unreadable election Lease", fencingtoken.Retry(errors.New("the cell could not read the election Lease: retry later"))},
+		{"an expired election Lease", fencingtoken.Retry(fmt.Errorf("%w at 12:00", fencingtoken.ErrExpired))},
+		{"a stale token", fencingtoken.Refusal(runtimev1alpha1.Resource("networkattachments"), "web.e1.eth0",
+			fmt.Errorf("%w: the election Lease is held by %q since transition %d", fencingtoken.ErrStale, "other", 3))},
+	} {
+		It("retries a grant copy's release the cell answers with "+tc.name+", and keeps the instance held until it went", func() {
+			h := newHost("f")
+			inst := newCopy("web.e1", h)
+			na, va := newGrantCopies(inst)
+			// A hostwatch that sees the Host gone (the suite's own does not:
+			// the Host is there) and whose first release of na the cell answers so.
+			failing := &failingRelease{Client: pool, goneHost: h, grant: na.Name, answer: tc.answer, times: 1}
+			r := &hostwatch.Reconciler{Client: failing, APIReader: failing, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+			Expect(err).To(HaveOccurred(), "the release is retried")
+			Expect(finalizersOf(Default, na)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet))
+			Expect(finalizersOf(Default, inst)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet),
+				"the instance stays held, so its grant copies are found again")
+			_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+			Expect(err).NotTo(HaveOccurred())
+			for _, obj := range []client.Object{inst, na, va} {
+				Expect(finalizersOf(Default, obj)).To(BeEmpty(), "%s released once the cell answers", obj.GetName())
+			}
+		})
+	}
 })
 
 // staleCache reads as a cache that has seen goneHost deleted but none of the
@@ -796,4 +833,28 @@ func (c staleCache) List(ctx context.Context, list client.ObjectList, opts ...cl
 		obj.(client.Object).SetFinalizers(nil)
 		return nil
 	})
+}
+
+// failingRelease reads as a cell without goneHost, and answers the first
+// times patches of the grant copy named grant with answer.
+type failingRelease struct {
+	client.Client
+	goneHost, grant string
+	answer          error
+	times           int
+}
+
+func (c *failingRelease) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*runtimev1alpha1.Host); ok && key.Name == c.goneHost {
+		return apierrors.NewNotFound(runtimev1alpha1.Resource("hosts"), key.Name)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c *failingRelease) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if obj.GetName() == c.grant && c.times > 0 {
+		c.times--
+		return c.answer
+	}
+	return c.Client.Patch(ctx, obj, patch, opts...)
 }
