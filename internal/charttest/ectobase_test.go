@@ -17,24 +17,15 @@ import (
 
 const chart = "../../deploy/helm/ectobase"
 
-// everything turns on every component of central: a broker running in
-// central, reaching its cell through a kubeconfig Secret, and access for
-// another.
-var everything = []string{
-	"--set-json", `brokers=[{"name":"pool-a","pool":"pool-a","cellKubeconfigSecret":"pool-a-cell"}]`,
-	"--set-json", `brokerAccess=["pool-b"]`,
-}
-
 // cellValues is a cell with every component: ci/pool-values.yaml.
 const cellValues = chart + "/ci/pool-values.yaml"
 
-// renders are the chart's renders the tests check: its defaults, every
-// component, and each ci/*-values.yaml.
+// renders are the chart's renders the tests check: its defaults (central
+// with every component) and each ci/*-values.yaml.
 func renders(t *testing.T) map[string][]*unstructured.Unstructured {
 	t.Helper()
 	r := map[string][]*unstructured.Unstructured{
-		"defaults":   charttest.Render(t, chart),
-		"everything": charttest.Render(t, chart, everything...),
+		"defaults": charttest.Render(t, chart),
 	}
 	files, err := filepath.Glob(chart + "/ci/*-values.yaml")
 	if err != nil || len(files) == 0 {
@@ -98,9 +89,9 @@ func TestNoRoleGrantsSecrets(t *testing.T) {
 	}
 }
 
-// brokerAccess makes no non-expiring legacy ServiceAccount token: the
-// broker's token is requested (TokenRequest, docs/deployment.md).
-func TestBrokerAccessMakesNoLegacyToken(t *testing.T) {
+// The chart makes no non-expiring legacy ServiceAccount token: a cell
+// principal's tokens are requested (TokenRequest) by its credential agent.
+func TestNoLegacyToken(t *testing.T) {
 	for render, objs := range renders(t) {
 		for _, o := range objs {
 			if o.GetKind() == "Secret" && o.Object["type"] == "kubernetes.io/service-account-token" {
@@ -108,7 +99,6 @@ func TestBrokerAccessMakesNoLegacyToken(t *testing.T) {
 			}
 		}
 	}
-	charttest.Find(t, charttest.Render(t, chart, everything...), "ServiceAccount", charttest.Release+"-broker-pool-b")
 }
 
 // No role of the chart lets anyone create namespaces: a cell has none
@@ -282,13 +272,8 @@ func TestCellRejects(t *testing.T) {
 		"a host without storage":            {cell("--set-json", `cell.hosts=[{"name":"host-1","node":"n"}]`), "cell.hosts[].storageAddresses is required"},
 		"a host twice":                      {cell("--set-json", `cell.hosts=[{"name":"h","node":"n","storageAddresses":["10.0.0.1"]},{"name":"h","node":"m","storageAddresses":["10.0.0.2"]}]`), `cell.hosts: "h" twice`},
 		"the controller manager":            {cell("--set", "controllerManager.enabled=true"), "controllerManager.enabled needs apiserver.mode central"},
-		"broker access":                     {cell("--set-json", `brokerAccess=["pool-b"]`), "brokerAccess needs apiserver.mode central"},
 		"a cell broker without central":     {cell("--set-json", `brokers=[{"name":"pool-a","pool":"pool-a"}]`), "brokers[].centralKubeconfigSecret is required in cell mode"},
 		"a computelet in central":           {[]string{"--set", "computelet.enabled=true"}, "computelet.enabled needs apiserver.mode cell"},
-		"a central broker without its cell": {[]string{"--set-json", `brokers=[{"name":"pool-a","pool":"pool-a"}]`}, "brokers[].cellKubeconfigSecret is required in central mode"},
-		"poolKubeconfigSecret":              {[]string{"--set-json", `brokers=[{"name":"pool-a","pool":"pool-a","poolKubeconfigSecret":"x"}]`}, "poolKubeconfigSecret was renamed cellKubeconfigSecret"},
-		"several pools":                     {[]string{"--set-json", `brokers=[{"name":"pool-a","pools":["pool-a"],"cellKubeconfigSecret":"x"}]`}, "brokers[].pools was replaced by brokers[].pool"},
-		"a broker without a pool":           {[]string{"--set-json", `brokers=[{"name":"pool-a","cellKubeconfigSecret":"x"}]`}, "brokers[].pool is required"},
 	} {
 		if msg := charttest.RenderError(t, chart, tt.args...); !strings.Contains(msg, tt.want) {
 			t.Errorf("%s: render error %q lacks %q", name, msg, tt.want)

@@ -35,13 +35,11 @@ func TestFlagValuesAreQuoted(t *testing.T) {
 	}
 }
 
-// Broker names are unique across brokers[] and brokerAccess: both make
-// the ServiceAccount <release>-broker-<name>.
+// Broker names are unique: each makes the ServiceAccount
+// <release>-broker-<name>.
 func TestBrokerNamesAreUnique(t *testing.T) {
 	for _, set := range [][]string{
-		{"--set-json", `brokers=[{"name":"a","pool":"a"}]`, "--set-json", `brokerAccess=["a"]`},
-		{"--set-json", `brokers=[{"name":"a","pool":"a"},{"name":"a","pool":"b"}]`},
-		{"--set-json", `brokerAccess=["a","a"]`},
+		{"-f", cellValues, "--set-json", `brokers=[{"name":"a","pool":"a","centralKubeconfigSecret":"c"},{"name":"a","pool":"b","centralKubeconfigSecret":"c"}]`},
 	} {
 		if out := charttest.RenderError(t, chart, set...); !strings.Contains(out, `broker name "a" is used twice`) {
 			t.Errorf("%v: render error %q does not name the duplicate", set, out)
@@ -64,9 +62,9 @@ func workloads(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
 // Every pod runs with the runtime's default seccomp profile, and every
 // container has resource requests and a memory limit.
 func TestEveryPodHasSeccompAndResources(t *testing.T) {
-	central := workloads(charttest.Render(t, chart, everything...))
-	if len(central) != 4 {
-		t.Errorf("central: %d workloads, want etcd, apiserver, controller manager, broker", len(central))
+	central := workloads(charttest.Render(t, chart))
+	if len(central) != 3 {
+		t.Errorf("central: %d workloads, want etcd, apiserver, controller manager", len(central))
 	}
 	cell := workloads(charttest.Render(t, chart, "-f", cellValues))
 	if len(cell) != 5 {
@@ -91,12 +89,15 @@ func TestEveryPodHasSeccompAndResources(t *testing.T) {
 // The controller manager and the brokers are probed on their health probe
 // port: liveness /healthz, readiness /readyz.
 func TestControllersHaveProbes(t *testing.T) {
-	objs := charttest.Render(t, chart, everything...)
-	for _, c := range []struct{ deployment, container string }{
-		{charttest.Release + "-controller-manager", "controller-manager"},
-		{charttest.Release + "-broker-pool-a", "broker"},
+	for _, c := range []struct{ values, deployment, container string }{
+		{"", charttest.Release + "-controller-manager", "controller-manager"},
+		{cellValues, charttest.Release + "-broker-pool-a", "broker"},
 	} {
-		ctr := charttest.Container(t, charttest.Find(t, objs, "Deployment", c.deployment), c.container)
+		var args []string
+		if c.values != "" {
+			args = []string{"-f", c.values}
+		}
+		ctr := charttest.Container(t, charttest.Find(t, charttest.Render(t, chart, args...), "Deployment", c.deployment), c.container)
 		for probe, path := range map[string]string{"livenessProbe": "/healthz", "readinessProbe": "/readyz"} {
 			got, _, _ := unstructured.NestedString(ctr, probe, "httpGet", "path")
 			port, _, _ := unstructured.NestedFieldNoCopy(ctr, probe, "httpGet", "port")

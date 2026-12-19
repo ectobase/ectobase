@@ -93,17 +93,14 @@ controllerManager:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 512Mi}
 
-# The brokers, one Deployment each. A broker runs against its cell and
-# central. In a cell (apiserver.mode cell) it reaches the cell with the
-# certificate in cell.brokerSecret and central through
-# centralKubeconfigSecret. In central it reaches central in-cluster and its
-# cell through cellKubeconfigSecret (a broker outside its cell). Both
-# Secrets hold a complete kubeconfig under the key "kubeconfig".
+# The brokers of a cell (apiserver.mode cell), one Deployment each. A
+# broker reaches its cell with the certificate in cell.brokerSecret and
+# central through centralKubeconfigSecret (a complete kubeconfig under the
+# key "kubeconfig"). Brokers run in their cell only.
 #   - name: pool-a
 #     cell: cell-a                  # the ComputeCell; defaults to name
 #     pool: pool-a
-#     centralKubeconfigSecret: ""   # required in a cell
-#     cellKubeconfigSecret: ""      # required in central; in a cell, replaces cell.brokerSecret
+#     centralKubeconfigSecret: ""   # required
 brokers: []
 broker:
   image: ectobase-broker
@@ -125,13 +122,6 @@ broker:
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 512Mi}
-
-# Identities a broker running in another cluster uses to reach central: a
-# ServiceAccount (<release>-broker-<name>) with the broker's permissions.
-# Request its token with `kubectl create token` (expiring; no token Secret
-# is made) and put it in the broker's kubeconfig Secret
-# (docs/deployment.md).
-brokerAccess: []
 
 # cell configures a cell (apiserver.mode: cell). Its certificates are
 # installer-issued (cell-apiserver spec §5): the chart issues none.

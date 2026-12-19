@@ -1,0 +1,76 @@
+{{- /*
+Central's side of the cells (cell-controllers spec §3.2, §3.3; plan A
+D-A3, D-A4): the cells' namespaces, and the coarse rights every cell
+principal needs for kube-apiserver to proxy its requests to the ectobase
+apiserver, which isolates the cells. The controller manager makes each
+cell's ServiceAccounts, heartbeat Lease, Roles and RoleBindings.
+*/ -}}
+{{- if eq (include "ectobase.mode" .) "central" }}
+# The cells' principals: the ServiceAccount ectobase-cells/<cell> is cell
+# <cell>'s broker. Every ServiceAccount here is in the group
+# system:serviceaccounts:ectobase-cells, which central treats as a cell
+# principal ("default" is no cell name: its ServiceAccount is denied).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ectobase-cells
+  labels:
+    {{- include "ectobase.labels" (list . "cells") | nindent 4 }}
+---
+# The cells' credential agents: ectobase-cell-agents/<cell> may only
+# request tokens of ectobase-cells/<cell>.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ectobase-cell-agents
+  labels:
+    {{- include "ectobase.labels" (list . "cells") | nindent 4 }}
+---
+# The rules equal centralcell.ClusterRoleRules() (a chart test holds them
+# to it): the scope table without names or selectors.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-cell
+  labels:
+    {{- include "ectobase.labels" (list . "cells") | nindent 4 }}
+rules:
+  - apiGroups: ["compute.ectobase.dev"]
+    resources: ["computecells"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["compute.ectobase.dev"]
+    resources: ["computecells/status"]
+    verbs: ["get", "update"]
+  - apiGroups: ["compute.ectobase.dev"]
+    resources: ["machinepools", "machineclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["compute.ectobase.dev"]
+    resources: ["machinepools/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["runtime.ectobase.dev"]
+    resources: ["machineinstances", "networkattachments", "volumeattachments"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["runtime.ectobase.dev"]
+    resources: ["machineinstances/status", "networkattachments/status"]
+    verbs: ["get", "update", "patch"]
+---
+# One binding for every cell, to the cells' group. Nothing else may carry
+# that group: no CSR signer may issue a certificate with
+# O=system:serviceaccounts:ectobase-cells and no authenticator (OIDC, a
+# webhook) may map an identity to it; central denies any member that is
+# not the ServiceAccount of a registered cell (docs/deployment.md).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-cell
+  labels:
+    {{- include "ectobase.labels" (list . "cells") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-cell
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: system:serviceaccounts:ectobase-cells
+{{- end }}

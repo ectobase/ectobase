@@ -1,30 +1,15 @@
-{{- /* brokers[] and brokerAccess both make <release>-broker-<name>. */}}
 {{- $cell := eq (include "ectobase.mode" .) "cell" }}
-{{- if and $cell .Values.brokerAccess }}{{ fail "brokerAccess needs apiserver.mode central: a broker reaches a cell with its certificate (cell.brokerSecret)" }}{{ end }}
+{{- if .Values.brokerAccess }}{{ fail "brokerAccess was removed: a cell's broker is its cell principal (ectobase-cells/<cell>)" }}{{ end }}
+{{- if and (not $cell) .Values.brokers }}{{ fail "brokers run in their cell (apiserver.mode cell)" }}{{ end }}
 {{- $names := list }}
 {{- range .Values.brokers }}{{ $names = append $names (required "brokers[].name is required" .name) }}{{ end }}
-{{- range .Values.brokerAccess }}{{ $names = append $names . }}{{ end }}
 {{- range $i, $n := $names }}
 {{- if has $n (slice $names 0 $i) }}
-{{- fail (printf "broker name %q is used twice in brokers[] and brokerAccess" $n) }}
+{{- fail (printf "broker name %q is used twice in brokers[]" $n) }}
 {{- end }}
-{{- end }}
-{{- if and (not $cell) (or .Values.brokers .Values.brokerAccess) }}
-# The broker's permissions in central. In its cell it is a cell controller
-# by its certificate; the pool's Kubernetes grants it nothing.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ .Release.Name }}-broker
-  labels:
-    {{- include "ectobase.labels" (list . "broker") | nindent 4 }}
-rules:
-  {{- include "ectobase.controllerRules" . | nindent 2 }}
 {{- end }}
 {{- range .Values.brokers }}
-{{- if hasKey . "poolKubeconfigSecret" }}{{ fail "brokers[].poolKubeconfigSecret was renamed cellKubeconfigSecret" }}{{ end }}
-{{- if and $cell (not .centralKubeconfigSecret) }}{{ fail "brokers[].centralKubeconfigSecret is required in cell mode" }}{{ end }}
-{{- if and (not $cell) (not .cellKubeconfigSecret) }}{{ fail "brokers[].cellKubeconfigSecret is required in central mode: a broker reaches its cell through it" }}{{ end }}
+{{- if not .centralKubeconfigSecret }}{{ fail "brokers[].centralKubeconfigSecret is required in cell mode" }}{{ end }}
 {{- $name := printf "%s-broker-%s" $.Release.Name .name }}
 {{- $flags := deepCopy $.Values.broker.flags }}
 {{- if hasKey . "pools" }}{{ fail "brokers[].pools was replaced by brokers[].pool: a broker serves one cell and its one pool" }}{{ end }}
@@ -40,38 +25,7 @@ metadata:
   namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "ectobase.labels" (list $ "broker") | nindent 4 }}
-{{- if $cell }}
 automountServiceAccountToken: false
-{{- else }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ $name }}
-  labels:
-    {{- include "ectobase.labels" (list $ "broker") | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ $.Release.Name }}-broker
-subjects:
-  - kind: ServiceAccount
-    name: {{ $name }}
-    namespace: {{ $.Release.Namespace }}
-{{- end }}
-{{- if not .centralKubeconfigSecret }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ $name }}-in-cluster
-  namespace: {{ $.Release.Namespace }}
-  labels:
-    {{- include "ectobase.labels" (list $ "broker") | nindent 4 }}
-data:
-  kubeconfig: |
-    {{- include "ectobase.inClusterKubeconfig" $ | nindent 4 }}
-{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -94,9 +48,7 @@ spec:
         ectobase.dev/broker: {{ .name }}
     spec:
       serviceAccountName: {{ $name }}
-      {{- if $cell }}
       automountServiceAccountToken: false
-      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -129,25 +81,14 @@ spec:
             - name: cell-kubeconfig
               mountPath: /etc/ectobase/cell-kubeconfig
               readOnly: true
-            {{- if not .cellKubeconfigSecret }}
             - name: cell
               mountPath: /etc/ectobase/cell
               readOnly: true
-            {{- end }}
       volumes:
         - name: central
-          {{- if .centralKubeconfigSecret }}
           secret:
             secretName: {{ .centralKubeconfigSecret }}
-          {{- else }}
-          configMap:
-            name: {{ $name }}-in-cluster
-          {{- end }}
         - name: cell-kubeconfig
-          {{- if .cellKubeconfigSecret }}
-          secret:
-            secretName: {{ .cellKubeconfigSecret }}
-          {{- else }}
           configMap:
             name: {{ $.Release.Name }}-cell-kubeconfig
         # The broker's certificate (cell-apiserver spec §5).
@@ -155,31 +96,4 @@ spec:
           secret:
             secretName: {{ $.Values.cell.brokerSecret }}
             defaultMode: 0440
-          {{- end }}
-{{- end }}
-{{- range .Values.brokerAccess }}
-{{- $name := printf "%s-broker-%s" $.Release.Name . }}
----
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ $name }}
-  namespace: {{ $.Release.Namespace }}
-  labels:
-    {{- include "ectobase.labels" (list $ "broker") | nindent 4 }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ $name }}
-  labels:
-    {{- include "ectobase.labels" (list $ "broker") | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ $.Release.Name }}-broker
-subjects:
-  - kind: ServiceAccount
-    name: {{ $name }}
-    namespace: {{ $.Release.Namespace }}
 {{- end }}
