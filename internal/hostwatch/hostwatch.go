@@ -258,10 +258,27 @@ func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, 
 // on a copy after the cache last saw it, and nothing enqueues the Host again
 // for a grant copy's change, so a hold the cache does not show yet would
 // never be released.
+//
+// A grant copy the cell refuses to release (Forbidden: one that names no
+// host or another one, so it is not this Host's to release) is logged and
+// skipped: it does not keep the rest of the Host's copies held. Any other
+// failure is returned, once every other copy was tried, so the Host is
+// looked at again.
 func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.reader().List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
 		return fmt.Errorf("listing the instances bound to host %s: %w", host, err)
+	}
+	var errs []error
+	grant := func(obj client.Object) {
+		err := r.dropComputeletHold(ctx, obj)
+		switch {
+		case apierrors.IsForbidden(err):
+			ctrl.LoggerFrom(ctx).Error(err, "leaving a grant copy the cell refuses to release", "host", host,
+				"namespace", obj.GetNamespace(), "grant", obj.GetName())
+		case err != nil:
+			errs = append(errs, err)
+		}
 	}
 	for i := range instances.Items {
 		inst := &instances.Items[i]
@@ -271,9 +288,7 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
 		}
 		for j := range nets.Items {
 			if na := &nets.Items[j]; na.Spec.InstanceName == inst.Name {
-				if err := r.dropComputeletHold(ctx, na); err != nil {
-					return err
-				}
+				grant(na)
 			}
 		}
 		vols := &runtimev1alpha1.VolumeAttachmentList{}
@@ -282,16 +297,14 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string) error {
 		}
 		for j := range vols.Items {
 			if va := &vols.Items[j]; va.Spec.InstanceName == inst.Name {
-				if err := r.dropComputeletHold(ctx, va); err != nil {
-					return err
-				}
+				grant(va)
 			}
 		}
 		if err := r.dropComputeletHold(ctx, inst); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // dropComputeletHold drops the computelet's finalizer from obj, standing in for

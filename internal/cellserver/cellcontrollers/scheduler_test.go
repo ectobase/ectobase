@@ -4,6 +4,9 @@
 package cellcontrollers
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -20,7 +23,7 @@ const bindingFields = `{"f:metadata":{"f:labels":{"f:runtime.ectobase.dev/host":
 // TestScheduler: the cell scheduler owns only the binding (cell-controllers
 // spec §5.4, plan B D-B3).
 func TestScheduler(t *testing.T) {
-	p := testPlugin(nil)
+	p := testPlugin(hosts{"a": storedHost("a"), "lost": lostHost("lost")})
 	inst, b := instance(), bound("a")
 	scheduled := func(i *runtimeapi.MachineInstance) {
 		i.Status.Conditions = append(i.Status.Conditions, cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionTrue, "Scheduled"))
@@ -32,6 +35,14 @@ func TestScheduler(t *testing.T) {
 		{"unbind", update(scheduler, "", inst, with(b, func(i *runtimeapi.MachineInstance) {
 			i.ManagedFields = []metav1.ManagedFieldsEntry{managed(runtimev1alpha1.FieldManagerHostScheduler, "", bindingFields)}
 		})), true},
+		// A bind names a Host that exists and is not Lost, read afresh.
+		{"bind to a gone Host", update(scheduler, "", bound("gone"), inst), false},
+		{"bind to a Lost Host", update(scheduler, "", bound("lost"), inst), false},
+		{"re-label a bound instance whose Host is gone", update(scheduler, "", bound("gone"), with(bound("gone"), func(i *runtimeapi.MachineInstance) {
+			delete(i.Labels, runtimev1alpha1.LabelHost)
+		})), true},
+		// The binding stays while the computelet holds the copy (hvadmission
+		// refuses it for every writer; TestChainOrder).
 		{"record a rejecting host", update(scheduler, "", with(b, func(i *runtimeapi.MachineInstance) {
 			i.Annotations = map[string]string{runtimev1alpha1.AnnotationRejectedHosts: "a"}
 			i.ManagedFields = []metav1.ManagedFieldsEntry{managed("ectobase-hostscheduler-rejected", "",
@@ -114,4 +125,19 @@ func TestScheduler(t *testing.T) {
 			l.Namespace, l.Spec.HolderIdentity = runtimev1alpha1.DefaultHostLeaseNamespace, ptr.To("a")
 		})), false},
 	})
+}
+
+// TestBindReadFailsClosed: a bind whose Host cannot be read is refused, and
+// the answer discloses nothing of the cause.
+func TestBindReadFailsClosed(t *testing.T) {
+	p := New(Options{Host: func(context.Context, string) (*runtimeapi.Host, error) {
+		return nil, errors.New("etcd: secret detail")
+	}})
+	err := p.Validate(context.Background(), update(scheduler, "", bound("a"), instance()), nil)
+	if err == nil {
+		t.Fatal("admitted")
+	}
+	if strings.Contains(err.Error(), "secret detail") {
+		t.Errorf("the refusal discloses the cause: %v", err)
+	}
 }

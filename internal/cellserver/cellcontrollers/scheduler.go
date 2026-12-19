@@ -4,10 +4,12 @@
 package cellcontrollers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/admission"
@@ -23,14 +25,18 @@ import (
 // on an instance copy its binding (spec.hostRef, the host label, the
 // rejected-hosts annotation) and its HostScheduled condition, on a grant
 // copy the host label, and its own Leases. It creates and deletes nothing.
-// Which binding transitions are allowed (I1–I4) is hvadmission's.
-func (p *Plugin) scheduler(a admission.Attributes) error {
+// A bind (spec.hostRef from unset to a host) names a Host that exists and
+// is not Lost, read afresh (Options.Host): placement is this identity's
+// alone, so the check is here (an admin binds by name). Which binding
+// transitions are allowed (I1–I4, and no change while the computelet holds
+// the copy) is hvadmission's, for every writer.
+func (p *Plugin) scheduler(ctx context.Context, a admission.Attributes) error {
 	if a.GetOperation() == admission.Delete {
 		return errors.New("the cell scheduler deletes nothing")
 	}
 	switch cur := a.GetObject().(type) {
 	case *runtimeapi.MachineInstance:
-		return schedulerInstance(a, cur)
+		return p.schedulerInstance(ctx, a, cur)
 	case *runtimeapi.NetworkAttachment:
 		old, _ := a.GetOldObject().(*runtimeapi.NetworkAttachment)
 		if old == nil {
@@ -59,7 +65,7 @@ func (p *Plugin) scheduler(a admission.Attributes) error {
 
 var errNoCopies = errors.New("the cell scheduler creates no copies: the broker delivers them")
 
-func schedulerInstance(a admission.Attributes, cur *runtimeapi.MachineInstance) error {
+func (p *Plugin) schedulerInstance(ctx context.Context, a admission.Attributes, cur *runtimeapi.MachineInstance) error {
 	old, _ := a.GetOldObject().(*runtimeapi.MachineInstance)
 	if old == nil {
 		return errNoCopies
@@ -82,9 +88,24 @@ func schedulerInstance(a admission.Attributes, cur *runtimeapi.MachineInstance) 
 		runtimev1alpha1.LabelHost+" label and the "+runtimev1alpha1.AnnotationRejectedHosts+" annotation"); err != nil {
 		return err
 	}
-	return ownership("the cell scheduler", old, cur, []fieldpath.Path{fieldallow.Path("spec", "hostRef"),
+	if err := ownership("the cell scheduler", old, cur, []fieldpath.Path{fieldallow.Path("spec", "hostRef"),
 		fieldallow.Path("metadata", "labels", runtimev1alpha1.LabelHost),
-		fieldallow.Path("metadata", "annotations", runtimev1alpha1.AnnotationRejectedHosts)})
+		fieldallow.Path("metadata", "annotations", runtimev1alpha1.AnnotationRejectedHosts)}); err != nil {
+		return err
+	}
+	if old.Spec.HostRef != nil || cur.Spec.HostRef == nil {
+		return nil
+	}
+	// A bind: to a Host that exists and is not Lost, read afresh.
+	host := cur.Spec.HostRef.Name
+	h, err := p.host(ctx, host, "a bind")
+	if err != nil {
+		return err
+	}
+	if h == nil || meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost) {
+		return fmt.Errorf("the cell scheduler binds only to a Host that exists and is not Lost: host %s is gone or Lost", host)
+	}
+	return nil
 }
 
 // schedulerGrant: on a grant copy, the host label only.

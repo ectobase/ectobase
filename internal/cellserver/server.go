@@ -9,6 +9,7 @@
 package cellserver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 
 	"go.opendefense.cloud/kit/apiserver"
 
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/authn"
 	"github.com/ectobase/ectobase/internal/cellserver/boundary"
@@ -158,13 +160,20 @@ func (o *Options) standalone() apiserver.Standalone {
 // binding transitions (I1–I4) hold for every writer, then the controllers'
 // field ownership (cell-controllers spec §5.4).
 func (o *Options) admission() admission.Interface {
+	return o.admissionReading(o.boundary.Owner, o.boundary.Host)
+}
+
+// admissionReading is the admission chain reading stored instances with
+// owner and stored Hosts with host.
+func (o *Options) admissionReading(owner func(ctx context.Context, namespace, name string) (*runtimeapi.MachineInstance, error),
+	host func(ctx context.Context, name string) (*runtimeapi.Host, error)) admission.Interface {
 	return admission.NewChainHandler(
 		hvadmission.New(hvadmission.Options{
 			Pool: o.Pool, HostLabelKeys: o.HostLabelKeys, HostLeaseNamespace: o.HostLeaseNamespace,
 			LeaseDurationMin: o.HostLeaseDurationMin, LeaseDurationMax: o.HostLeaseDurationMax,
-			Owner: o.boundary.Owner,
+			Owner: owner,
 		}),
-		cellcontrollers.New(cellcontrollers.Options{Host: o.boundary.Host}),
+		cellcontrollers.New(cellcontrollers.Options{Host: host}),
 	)
 }
 

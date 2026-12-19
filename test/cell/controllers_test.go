@@ -130,6 +130,50 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		Expect(refusedByAdmission(err)).To(BeTrue(), "Ready: %v", err)
 	})
 
+	It("keeps a held copy's binding, and binds only to a Host that exists and is not Lost", func(ctx SpecContext) {
+		ns, h, lost := "ecto-"+uuidShort(), "h-"+uuidShort(), "h-"+uuidShort()
+		registerHost(ctx, h)
+		registerHost(ctx, lost)
+		inst, na := deliver(ctx, ns, "web.e1", h)
+		unbind := []byte(`{"spec":{"hostRef":null},"metadata":{"labels":{"runtime.ectobase.dev/host":null}}}`)
+		unlabel := []byte(`{"metadata":{"labels":{"runtime.ectobase.dev/host":null}}}`)
+
+		By("the cell scheduler unbinding the instance, or unlabelling the grant copy, while the computelet holds them")
+		err := scheduler.Patch(ctx, inst.DeepCopy(), client.RawPatch(types.MergePatchType, unbind))
+		Expect(refusedByAdmission(err)).To(BeTrue(), "the unbind: %v", err)
+		Expect(err.Error()).To(ContainSubstring("releases it first"))
+		err = scheduler.Patch(ctx, na.DeepCopy(), client.RawPatch(types.MergePatchType, unlabel))
+		Expect(refusedByAdmission(err)).To(BeTrue(), "the unlabel: %v", err)
+		err = admin.Patch(ctx, na.DeepCopy(), client.RawPatch(types.MergePatchType, unlabel))
+		Expect(refusedByAdmission(err)).To(BeTrue(), "nor a cell admin: %v", err)
+
+		By("the computelet releasing both; then the scheduler takes the binding back")
+		_, err = hostClient(h).RuntimeV1alpha1().NetworkAttachments(ns).Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns).WithUID(na.UID), computeletApply)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = hostClient(h).RuntimeV1alpha1().MachineInstances(ns).Apply(ctx, runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID), computeletApply)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(finalizersOf(ctx, inst)).To(BeEmpty())
+		Expect(scheduler.Patch(ctx, na.DeepCopy(), client.RawPatch(types.MergePatchType, unlabel))).To(Succeed())
+		Expect(scheduler.Patch(ctx, inst.DeepCopy(), client.RawPatch(types.MergePatchType, unbind))).To(Succeed())
+
+		By("the cell scheduler binding to a Host that is gone, or Lost")
+		Expect(manager.Status().Apply(ctx, runtimeac.Host(lost).WithStatus(runtimeac.HostStatus().
+			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)).
+			WithLostAt(metav1.Now()).WithQuarantineUntil(metav1.NewTime(time.Now().Add(3*time.Hour)))),
+			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
+		bind := func(host string) error {
+			return scheduler.Apply(ctx, runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).
+				WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
+				WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(host))),
+				client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)
+		}
+		for _, host := range []string{"h-" + uuidShort(), lost} {
+			err := bind(host)
+			Expect(refusedByAdmission(err)).To(BeTrue(), "a bind to %s: %v", host, err)
+		}
+		Expect(bind(h)).To(Succeed(), "to the live host again")
+	})
+
 	It("admits the controller manager's forced release only once the Host is deleted, not while it is Lost", func(ctx SpecContext) {
 		ns, h := "ecto-"+uuidShort(), "h-"+uuidShort()
 		registerHost(ctx, h)

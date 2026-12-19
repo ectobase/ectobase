@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/utils/ptr"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -49,13 +50,13 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-// TestChainOrder: the hypervisor admission's binding transitions (I1–I4)
-// run first, for every writer, then the controllers' field ownership; each
-// refuses what the other would admit.
+// TestChainOrder: the hypervisor admission's binding transitions (I1–I4,
+// and no binding change while the computelet holds a copy) run first, for
+// every writer, then the controllers' field ownership; each refuses what
+// the other would admit.
 func TestChainOrder(t *testing.T) {
 	o := &Options{Pool: "pool-a", HostLeaseNamespace: "ectobase-system", HostLeaseDurationMin: 20 * time.Second, HostLeaseDurationMax: time.Minute,
 		boundary: boundary.New(boundary.Hooks{})}
-	chain := o.admission()
 	id := func(g string) user.Info {
 		return &user.DefaultInfo{Name: g, Groups: []string{g, user.AllAuthenticated}}
 	}
@@ -67,31 +68,105 @@ func TestChainOrder(t *testing.T) {
 		}
 		return i
 	}
-	gvr := runtimev1alpha1.SchemeGroupVersion.WithResource("machineinstances")
+	held := func(obj metav1.Object) {
+		obj.SetFinalizers([]string{runtimev1alpha1.FinalizerComputelet})
+		obj.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "ectobase-computelet", Operation: metav1.ManagedFieldsOperationApply,
+			APIVersion: "runtime.ectobase.dev/v1alpha1", FieldsType: "FieldsV1",
+			FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:finalizers":{"v:\"runtime.ectobase.dev/computelet\"":{}}}}`)}})
+	}
+	grant := func(h string) *runtimeapi.NetworkAttachment {
+		g := &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1.eth0", UID: "g1",
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
+				Name: "web.e1", UID: "u1", Controller: ptr.To(true)}}},
+			Spec: runtimeapi.NetworkAttachmentSpec{InstanceName: "web.e1", Interface: "eth0", Epoch: 1}}
+		if h != "" {
+			g.Labels = map[string]string{runtimev1alpha1.LabelHost: h}
+		}
+		return g
+	}
+	// The stored owner web.e1 is bound to a; Host a exists, b does not.
+	owner := bound("a")
+	chain := o.admissionReading(func(context.Context, string, string) (*runtimeapi.MachineInstance, error) {
+		return owner.DeepCopy(), nil
+	},
+		func(_ context.Context, name string) (*runtimeapi.Host, error) {
+			if name == "a" {
+				return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a"}}, nil
+			}
+			return nil, nil
+		})
 	validate := func(u user.Info, op admission.Operation, opts runtime.Object, cur, old runtime.Object) error {
-		a := admission.NewAttributesRecord(cur, old, schema.GroupVersionKind{}, "t", "web.e1", gvr, "", op, opts, false, u)
+		m := cur
+		if m == nil {
+			m = old
+		}
+		resource := "machineinstances"
+		if _, ok := m.(*runtimeapi.NetworkAttachment); ok {
+			resource = "networkattachments"
+		}
+		a := admission.NewAttributesRecord(cur, old, schema.GroupVersionKind{}, "t", m.(metav1.Object).GetName(),
+			runtimev1alpha1.SchemeGroupVersion.WithResource(resource), "", op, opts, false, u)
 		return chain.(admission.ValidationInterface).Validate(context.Background(), a, nil)
 	}
+	upd := &metav1.UpdateOptions{}
+	sched, brk, mgr := id(policy.GroupCellScheduler), id(policy.GroupCellBroker), id(policy.GroupCellControllerManager)
 
-	// A rebind, which the scheduler's field ownership allows: I3 refuses it.
-	err := validate(id(policy.GroupCellScheduler), admission.Update, &metav1.UpdateOptions{}, bound("b"), bound("a"))
-	if err == nil || !strings.Contains(err.Error(), "unbind first") {
-		t.Errorf("a rebind by the scheduler: %v", err)
+	for _, tt := range []struct {
+		name     string
+		u        user.Info
+		op       admission.Operation
+		opts     runtime.Object
+		cur, old runtime.Object
+		refusal  string // "" admits
+	}{
+		// A rebind, which the scheduler's field ownership allows: I3 refuses it.
+		{"a rebind by the scheduler", sched, admission.Update, upd, bound("b"), bound("a"), "unbind first"},
+		// A bound create under the host scheduler's field manager, which the
+		// binding transitions allow: the broker's ownership refuses it.
+		{"a bound create by the broker", brk, admission.Create, &metav1.CreateOptions{FieldManager: runtimev1alpha1.FieldManagerHostScheduler},
+			bound("a"), nil, "unbound"},
+		// Both refuse a bound create by the broker under its own field
+		// manager: the binding transitions answer first.
+		{"hvadmission first", brk, admission.Create, &metav1.CreateOptions{FieldManager: "ectobase-broker"}, bound("a"), nil, "only by the host scheduler"},
+		// The scheduler's bind passes both; to a gone Host the scheduler's
+		// ownership refuses it.
+		{"a bind by the scheduler", sched, admission.Update, upd, bound("a"), bound(""), ""},
+		{"a bind to a gone Host", sched, admission.Update, upd, bound("b"), bound(""), "exists and is not Lost"},
+		// The scheduler may unbind, but not a copy its host holds.
+		{"an unbind by the scheduler", sched, admission.Update, upd, bound(""), bound("a"), ""},
+		{"an unbind of a held copy", sched, admission.Update, upd, with(bound(""), held), with(bound("a"), held), "releases it first"},
+
+		// Grant copies with controller identities.
+		{"the scheduler labels a grant of its owner's binding", sched, admission.Update, upd, grant("a"), grant(""), ""},
+		// I1 refuses a label naming another host than the owner's binding,
+		// which the scheduler's ownership allows.
+		{"the scheduler labels a grant for another host", sched, admission.Update, upd, grant("b"), grant(""), "only while the grant copy's owner is bound"},
+		{"the scheduler unlabels a grant", sched, admission.Update, upd, grant(""), grant("a"), ""},
+		{"the scheduler unlabels a held grant", sched, admission.Update, upd, with(grant(""), held), with(grant("a"), held), "releases it first"},
+		// A labelled create I1 admits (its owner is bound to a): the
+		// broker's ownership refuses it.
+		{"the broker delivers a labelled grant", brk, admission.Create, &metav1.CreateOptions{}, grant("a"), nil, "host label"},
+		// A broker's unlabel: refused by both, hvadmission first while held.
+		{"the broker unlabels a held grant", brk, admission.Update, upd, with(grant(""), held), with(grant("a"), held), "releases it first"},
+		{"the broker unlabels a grant", brk, admission.Update, upd, grant(""), grant("a"), "host label"},
+		// The controller manager's forced release passes I1–I4 (nothing of
+		// the binding changes); its ownership needs the Host gone.
+		{"the controller manager releases a grant of a live Host", mgr, admission.Update, upd, grant("a"), with(grant("a"), held), "is there"},
+		{"the controller manager releases a grant of a gone Host", mgr, admission.Update, upd, grant("b"), with(grant("b"), held), ""},
+	} {
+		err := validate(tt.u, tt.op, tt.opts, tt.cur, tt.old)
+		switch {
+		case tt.refusal == "" && err != nil:
+			t.Errorf("%s: %v", tt.name, err)
+		case tt.refusal != "" && (err == nil || !strings.Contains(err.Error(), tt.refusal)):
+			t.Errorf("%s: %v, want a refusal with %q", tt.name, err, tt.refusal)
+		}
 	}
-	// A bound create under the host scheduler's field manager, which the
-	// binding transitions allow: the broker's ownership refuses it.
-	err = validate(id(policy.GroupCellBroker), admission.Create, &metav1.CreateOptions{FieldManager: runtimev1alpha1.FieldManagerHostScheduler}, bound("a"), nil)
-	if err == nil || !strings.Contains(err.Error(), "unbound") {
-		t.Errorf("a bound create by the broker: %v", err)
-	}
-	// Both refuse a bound create by the broker under its own field manager:
-	// the binding transitions answer first.
-	err = validate(id(policy.GroupCellBroker), admission.Create, &metav1.CreateOptions{FieldManager: "ectobase-broker"}, bound("a"), nil)
-	if err == nil || !strings.Contains(err.Error(), "only by the host scheduler") {
-		t.Errorf("hvadmission is not first: %v", err)
-	}
-	// The scheduler's bind passes both.
-	if err := validate(id(policy.GroupCellScheduler), admission.Update, &metav1.UpdateOptions{}, bound("a"), bound("")); err != nil {
-		t.Errorf("a bind by the scheduler: %v", err)
-	}
+}
+
+// with returns a copy of obj changed by f.
+func with[T runtime.Object](obj T, f func(metav1.Object)) T {
+	c := obj.DeepCopyObject().(T)
+	f(any(c).(metav1.Object))
+	return c
 }

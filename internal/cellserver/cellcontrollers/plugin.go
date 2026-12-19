@@ -71,7 +71,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	case policy.GroupCellBroker:
 		err = p.broker(a)
 	case policy.GroupCellScheduler:
-		err = p.scheduler(a)
+		err = p.scheduler(ctx, a)
 	case policy.GroupCellControllerManager:
 		err = p.controllerManager(ctx, a)
 	default:
