@@ -14,9 +14,10 @@ import (
 	"github.com/ectobase/ectobase/internal/fence"
 )
 
-// The cellfaults build is the cell's process-level test binary
-// (internal/testenv: StartCell(WithFaults(...))): it injects the faults
-// spec §8.2 asks to be tested. A production build never has this tag.
+// The cellfaults build is the process-level test binary of the cell
+// (internal/testenv: StartCell(WithFaults(...))) and of central's cell
+// boundary (testenv.WithCentralFaults): it injects the faults their specs
+// ask to be tested (cell-apiserver spec §8.2, cell-controllers spec §12). A production build never has this tag.
 func init() {
 	cellOptions.Hooks = boundary.Hooks{
 		Hooks: fence.Hooks{
@@ -35,6 +36,16 @@ func init() {
 			},
 		},
 		FailOwnerReads: os.Getenv("ECTOBASE_CELL_FAIL_OWNER_READS"),
+	}
+	// Central's cell boundary (cell-controllers spec §12; test/centralcell):
+	// a replica whose fence lags, stalls or is interrupted.
+	central.Hooks = fence.Hooks{
+		SyncDelay:                 envDuration("ECTOBASE_CENTRAL_SYNC_DELAY"),
+		RevocationDelay:           envDuration("ECTOBASE_CENTRAL_REVOCATION_DELAY"),
+		StallRevocationsAfter:     envDuration("ECTOBASE_CENTRAL_STALL_REVOCATIONS_AFTER"),
+		InterruptRevocationsAfter: envDuration("ECTOBASE_CENTRAL_INTERRUPT_REVOCATIONS_AFTER"),
+		InterruptFor:              envDuration("ECTOBASE_CENTRAL_INTERRUPT_FOR"),
+		Limits:                    fence.Limits{LagBound: envDuration("ECTOBASE_CENTRAL_LAG_BOUND")},
 	}
 }
 

@@ -39,10 +39,12 @@ import (
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
 	"github.com/ectobase/ectobase/client-go/informers/externalversions"
 	"github.com/ectobase/ectobase/client-go/openapi"
+	"github.com/ectobase/ectobase/internal/admission/cellprincipal"
 	"github.com/ectobase/ectobase/internal/admission/centralinstance"
 	"github.com/ectobase/ectobase/internal/admission/grantassignment"
 	"github.com/ectobase/ectobase/internal/admission/networkclass"
 	"github.com/ectobase/ectobase/internal/cellserver"
+	"github.com/ectobase/ectobase/internal/centralcell"
 )
 
 const componentName = "ectobase"
@@ -50,6 +52,9 @@ const componentName = "ectobase"
 var (
 	scheme      = runtime.NewScheme()
 	cellOptions cellserver.Options
+	// central is central's isolation of cell principals (cell-controllers
+	// spec §3.4, §12).
+	central = &centralcell.Server{}
 )
 
 func init() {
@@ -103,7 +108,13 @@ func main() {
 			// A grant names its instance by UID and is assigned only to that
 			// instance's committed pool (cell-controllers spec §3.4, §12).
 			WithAdmissionPlugin(grantassignment.PluginName, grantassignment.Register).
+			// A cell principal writes only the fields its broker owns
+			// (cell-controllers spec §3.4, §5.4).
+			WithAdmissionPlugin(cellprincipal.PluginName, cellprincipal.Register).
 			WithExtraAdmissionInitializers(centralInitializers)
+		// Cell principals are isolated from each other, on fenced state
+		// (cell-controllers spec §3.4, §12).
+		b = central.Configure(b)
 	case modeCell:
 		// A cell's execution API: the runtime group without its central-only
 		// kinds, and Leases, standalone (cell-apiserver spec §3.1).
@@ -223,7 +234,8 @@ func runtimeResource[E resource.Object, T resource.ObjectWithDeepCopy[E]](obj T)
 // through this apiserver's loopback client (no resourceVersion: read from
 // etcd, never a cache): NetworkAttachmentClassExists a GET of the class, so
 // a class created just before its Machine is always seen; GrantAssignment a
-// GET of a grant's instance, its UID and committed pool. The informer
+// GET of a grant's instance, its UID and committed pool; CellPrincipalWrites
+// the fenced classification of cell principals. The informer
 // factory returned has no informers; the builder starts it.
 func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.SharedInformerFactory, []admission.PluginInitializer, error) {
 	cs, err := versioned.NewForConfig(c.LoopbackClientConfig)
@@ -257,5 +269,6 @@ func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.Share
 	return externalversions.NewSharedInformerFactory(cs, 0), []admission.PluginInitializer{
 		networkclass.Initializer{Exists: exists},
 		grantassignment.Initializer{Instance: instance},
+		cellprincipal.Initializer{Classify: central.Classify},
 	}, nil
 }

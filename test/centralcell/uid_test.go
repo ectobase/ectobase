@@ -18,8 +18,10 @@ import (
 
 // This spec does not see the UID the replica parsed: central serves no
 // whoami. It checks that kube-apiserver publishes the header and that a
-// replica accepts a request carrying it; A4.7's isolation specs prove the
-// UID reaches the authorizer (a principal with another UID is denied).
+// replica accepts a request carrying it; the isolation specs prove the UID
+// reaches the authorizer (a principal with another UID is denied). The
+// probe is no cell principal (a ServiceAccount of ectobase-cells would be
+// one, of an unknown cell, and denied).
 var _ = Describe("the user UID header", func() {
 	It("is published for aggregated servers, and a replica accepts a request carrying it", func(ctx SpecContext) {
 		cs := kubernetes.NewForConfigOrDie(centralCfg)
@@ -27,10 +29,10 @@ var _ = Describe("the user UID header", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cm.Data["requestheader-uid-headers"]).To(ContainSubstring("X-Remote-Uid"))
 
-		sa, err := cs.CoreV1().ServiceAccounts("ectobase-cells").Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "uid-probe"}}, metav1.CreateOptions{})
+		sa, err := cs.CoreV1().ServiceAccounts("default").Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "uid-probe"}}, metav1.CreateOptions{})
 		Expect(err).NotTo(HaveOccurred())
 		replica := testenv.CentralReplica()
-		status, err := testenv.HTTPStatus(replica.Config("system:serviceaccount:ectobase-cells:uid-probe", string(sa.UID), "system:authenticated"), http.MethodGet, "/apis")
+		status, err := testenv.HTTPStatus(replica.Config("system:serviceaccount:default:uid-probe", string(sa.UID), "system:authenticated"), http.MethodGet, "/apis")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(status).To(Equal(http.StatusOK))
 	})
