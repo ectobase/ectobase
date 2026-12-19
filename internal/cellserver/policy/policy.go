@@ -78,6 +78,14 @@ func authorize(o Options, a authorizer.Attributes) (authorizer.Decision, string,
 	case slices.Contains(groups, GroupCellAdmins):
 		return authorizer.DecisionAllow, "", nil
 	case slices.Contains(groups, GroupCellControllers) && a.IsResourceRequest() &&
+		a.GetAPIGroup() == runtimev1alpha1.SchemeGroupVersion.Group && a.GetResource() == "cellconfigurations":
+		// A cell admin is the configuration's only writer (cell-controllers
+		// spec §5.4); the controllers read it.
+		if a.GetVerb() == "get" || a.GetVerb() == "list" || a.GetVerb() == "watch" {
+			return authorizer.DecisionAllow, "", nil
+		}
+		return authorizer.DecisionNoOpinion, "", nil
+	case slices.Contains(groups, GroupCellControllers) && a.IsResourceRequest() &&
 		(a.GetAPIGroup() == runtimev1alpha1.SchemeGroupVersion.Group ||
 			(a.GetAPIGroup() == coordinationv1.GroupName && a.GetResource() == "leases")):
 		return authorizer.DecisionAllow, "", nil

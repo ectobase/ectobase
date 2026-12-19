@@ -14,6 +14,21 @@ func (in CELSelector) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellConfiguration) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.CellConfiguration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellConfigurationList) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.CellConfigurationList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellConfigurationSpec) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.CellConfigurationSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in CellIdentity) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.CellIdentity"
 }

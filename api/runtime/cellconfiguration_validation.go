@@ -1,0 +1,47 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package runtime
+
+import (
+	"context"
+	"time"
+
+	kruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+// MaxCellClockSkew is the largest MaxClockSkew a cell may declare.
+const MaxCellClockSkew = time.Minute
+
+// Validate implements apiserver-kit's Validater (create).
+func (o *CellConfiguration) Validate(_ context.Context) field.ErrorList {
+	return validateCellConfiguration(o)
+}
+
+// ValidateUpdate implements apiserver-kit's ValidateUpdater: a cell admin
+// may change any field, within the same bounds.
+func (o *CellConfiguration) ValidateUpdate(_ context.Context, _ kruntime.Object) field.ErrorList {
+	return validateCellConfiguration(o)
+}
+
+func validateCellConfiguration(c *CellConfiguration) field.ErrorList {
+	var errs field.ErrorList
+	if c.Name != CellConfigurationName {
+		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), c.Name, `a cell's configuration is named "`+CellConfigurationName+`"`))
+	}
+	spec := field.NewPath("spec")
+	if d := c.Spec.LostHostQuarantine.Duration; d <= 0 {
+		errs = append(errs, field.Invalid(spec.Child("lostHostQuarantine"), d.String(), "must be positive"))
+	}
+	if d := c.Spec.HostGracePeriod.Duration; d <= 0 {
+		errs = append(errs, field.Invalid(spec.Child("hostGracePeriod"), d.String(), "must be positive"))
+	}
+	if d := c.Spec.MaxClockSkew.Duration; d <= 0 || d > MaxCellClockSkew {
+		errs = append(errs, field.Invalid(spec.Child("maxClockSkew"), d.String(), "must be positive and at most "+MaxCellClockSkew.String()))
+	}
+	if d := c.Spec.ActivationMargin.Duration; d < 0 {
+		errs = append(errs, field.Invalid(spec.Child("activationMargin"), d.String(), "must not be negative"))
+	}
+	return errs
+}

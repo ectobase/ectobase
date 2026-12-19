@@ -5,6 +5,10 @@
 
 package v1alpha1
 
+// CellConfigurationListerExpansion allows custom methods to be added to
+// CellConfigurationLister.
+type CellConfigurationListerExpansion interface{}
+
 // CellIdentityListerExpansion allows custom methods to be added to
 // CellIdentityLister.
 type CellIdentityListerExpansion interface{}

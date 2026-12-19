@@ -15,6 +15,7 @@ import (
 
 type RuntimeV1alpha1Interface interface {
 	RESTClient() rest.Interface
+	CellConfigurationsGetter
 	CellIdentitiesGetter
 	FencesGetter
 	HostsGetter
@@ -26,6 +27,10 @@ type RuntimeV1alpha1Interface interface {
 // RuntimeV1alpha1Client is used to interact with features provided by the runtime.ectobase.dev group.
 type RuntimeV1alpha1Client struct {
 	restClient rest.Interface
+}
+
+func (c *RuntimeV1alpha1Client) CellConfigurations() CellConfigurationInterface {
+	return newCellConfigurations(c)
 }
 
 func (c *RuntimeV1alpha1Client) CellIdentities() CellIdentityInterface {

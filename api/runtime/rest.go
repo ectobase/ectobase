@@ -137,3 +137,12 @@ func (o *CellIdentity) GetGroupResource() schema.GroupResource {
 func (o *CellIdentity) CopyStatusTo(obj kruntime.Object) {
 	obj.(*CellIdentity).Status = o.Status
 }
+
+func (o *CellConfiguration) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+func (o *CellConfiguration) NamespaceScoped() bool             { return false }
+func (o *CellConfiguration) New() kruntime.Object              { return &CellConfiguration{} }
+func (o *CellConfiguration) NewList() kruntime.Object          { return &CellConfigurationList{} }
+func (o *CellConfiguration) GetSingularName() string           { return "cellconfiguration" }
+func (o *CellConfiguration) GetGroupResource() schema.GroupResource {
+	return SchemeGroupVersion.WithResource("cellconfigurations").GroupResource()
+}

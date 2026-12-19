@@ -15,6 +15,10 @@ type FakeRuntimeV1alpha1 struct {
 	*testing.Fake
 }
 
+func (c *FakeRuntimeV1alpha1) CellConfigurations() v1alpha1.CellConfigurationInterface {
+	return newFakeCellConfigurations(c)
+}
+
 func (c *FakeRuntimeV1alpha1) CellIdentities() v1alpha1.CellIdentityInterface {
 	return newFakeCellIdentities(c)
 }

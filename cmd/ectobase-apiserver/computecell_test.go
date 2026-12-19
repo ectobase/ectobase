@@ -60,11 +60,12 @@ var _ = Describe("a ComputeCell", func() {
 		Expect(rl.APIResources).To(ContainElement(HaveField("Name", "computecells/status")))
 	})
 
-	It("leaves a cell's CellIdentity out of central's runtime group", func() {
+	It("leaves a cell's CellIdentity and CellConfiguration out of central's runtime group", func() {
 		dc := discovery.NewDiscoveryClientForConfigOrDie(testEnv.GetRESTConfig())
 		rl, err := dc.ServerResourcesForGroupVersion(runtimev1alpha1.SchemeGroupVersion.String())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(rl.APIResources).To(ContainElement(HaveField("Name", "fences")))
 		Expect(rl.APIResources).NotTo(ContainElement(HaveField("Name", "cellidentities")))
+		Expect(rl.APIResources).NotTo(ContainElement(HaveField("Name", "cellconfigurations")))
 	})
 })

@@ -95,6 +95,10 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsnetworkingv1alpha1.NetworkPluginSelectorApplyConfiguration{}
 
 		// Group=runtime.ectobase.dev, Version=v1alpha1
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellConfiguration"):
+		return &applyconfigurationsruntimev1alpha1.CellConfigurationApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellConfigurationSpec"):
+		return &applyconfigurationsruntimev1alpha1.CellConfigurationSpecApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellIdentity"):
 		return &applyconfigurationsruntimev1alpha1.CellIdentityApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellIdentitySpec"):

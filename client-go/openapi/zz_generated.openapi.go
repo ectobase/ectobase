@@ -64,6 +64,9 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		networkingv1alpha1.NetworkAttachmentClassSpec{}.OpenAPIModelName(): schema_ectobase_api_networking_v1alpha1_NetworkAttachmentClassSpec(ref),
 		networkingv1alpha1.NetworkPluginSelector{}.OpenAPIModelName():      schema_ectobase_api_networking_v1alpha1_NetworkPluginSelector(ref),
 		runtimev1alpha1.CELSelector{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_CELSelector(ref),
+		runtimev1alpha1.CellConfiguration{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_CellConfiguration(ref),
+		runtimev1alpha1.CellConfigurationList{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_CellConfigurationList(ref),
+		runtimev1alpha1.CellConfigurationSpec{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_CellConfigurationSpec(ref),
 		runtimev1alpha1.CellIdentity{}.OpenAPIModelName():                  schema_ectobase_api_runtime_v1alpha1_CellIdentity(ref),
 		runtimev1alpha1.CellIdentityList{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_CellIdentityList(ref),
 		runtimev1alpha1.CellIdentitySpec{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_CellIdentitySpec(ref),
@@ -2096,6 +2099,136 @@ func schema_ectobase_api_runtime_v1alpha1_CELSelector(ref common.ReferenceCallba
 				Required: []string{"expression"},
 			},
 		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_CellConfiguration(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellConfiguration is a cell's one configuration (cell-controllers spec §5.5): the cluster-scoped singleton \"local\", written only by a cell admin (the installer creates it), read by the broker, the cell scheduler, the cell controller manager and (maxClockSkew, activationMargin) the computelets. No process defaults it: a process that finds none does not reconcile. Only a cell serves it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.CellConfigurationSpec{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.CellConfigurationSpec{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_CellConfigurationList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellConfigurationList is a list of CellConfiguration objects.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.CellConfiguration{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.CellConfiguration{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_CellConfigurationSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellConfigurationSpec is the cell's configuration.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"lostHostQuarantine": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LostHostQuarantine is how long after it was declared Lost a host binds nothing; it must exceed the storage backends' address-blocklist duration (the installer's responsibility).",
+							Ref:         ref(metav1.Duration{}.OpenAPIModelName()),
+						},
+					},
+					"hostGracePeriod": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostGracePeriod is how long a host's Lease must stay expired before the host is Lost.",
+							Ref:         ref(metav1.Duration{}.OpenAPIModelName()),
+						},
+					},
+					"maxClockSkew": {
+						SchemaProps: spec.SchemaProps{
+							Description: "MaxClockSkew is the pairwise bound between the clocks of the cell's processes, at most a minute.",
+							Ref:         ref(metav1.Duration{}.OpenAPIModelName()),
+						},
+					},
+					"activationMargin": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ActivationMargin is the least remaining authority an activating operation needs.",
+							Ref:         ref(metav1.Duration{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"lostHostQuarantine", "hostGracePeriod", "maxClockSkew", "activationMargin"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Duration{}.OpenAPIModelName()},
 	}
 }
 

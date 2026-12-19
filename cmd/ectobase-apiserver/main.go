@@ -213,6 +213,7 @@ func runtimeResources() []kindResource {
 		runtimeResource(&runtimeapi.Host{}),
 		runtimeResource(&runtimeapi.Fence{}),
 		runtimeResource(&runtimeapi.CellIdentity{}),
+		runtimeResource(&runtimeapi.CellConfiguration{}),
 	}
 }
 
