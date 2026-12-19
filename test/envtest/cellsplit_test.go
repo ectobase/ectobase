@@ -211,11 +211,16 @@ var _ = Describe("the cell split", Ordered, func() {
 			}
 		}()
 
+		By("their allocation records cleared, as their computelets' inventories would")
+		for _, name := range hostNames {
+			Expect(testenv.ReadyHost(ctx, admin, name)).To(Succeed())
+		}
+
 		By("a filler instance bound to " + hostNames[1] + ": the pool has exactly one free slot, on " + hostNames[0])
 		filler := failoverInstance("failover-filler", "filler", failoverPool)
 		filler.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostNames[1], UID: "host-uid"}
 		filler.Labels[runtimev1alpha1.LabelHost] = hostNames[1]
-		Expect(testenv.CreateBound(ctx, admin, filler)).To(Succeed())
+		Expect(testenv.CreateBoundReserved(ctx, admin, filler)).To(Succeed())
 	})
 
 	// §8: no double binding across a cell scheduler failover, and no late
@@ -417,7 +422,9 @@ var _ = Describe("the cell split", Ordered, func() {
 // pool.
 func failoverInstance(ns, name, pool string) *runtimev1alpha1.MachineInstance {
 	return &runtimev1alpha1.MachineInstance{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: pool,
+			// A copy is reserved by its Machine (sibling exclusion).
+			runtimev1alpha1.LabelMachineUID: "m-" + ns + "-" + name}},
 		Spec: runtimev1alpha1.MachineInstanceSpec{
 			MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + ns + "-" + name)},
 			Epoch:      1,
