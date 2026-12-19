@@ -290,3 +290,81 @@ func TestReleaseReadsTheHostOnEveryValidation(t *testing.T) {
 		t.Fatal("admitted once x is back")
 	}
 }
+
+// recreated is Host name as a new incarnation: another UID than the one
+// bound(name) records.
+func recreated(name string) *runtimeapi.Host {
+	h := storedHost(name)
+	h.UID = types.UID("h-" + name + "-2")
+	return h
+}
+
+// TestReleasePerIncarnation: F-release and the HostLost request are scoped
+// to the copy's recorded incarnation (cell allocation and fencing design
+// §4.14, §4.21): a Host recreated under the copy's host name proves the
+// deletion as its absence does, and a release never reaches a copy of the
+// current incarnation.
+func TestReleasePerIncarnation(t *testing.T) {
+	p := testPlugin(hosts{"live": storedHost("live"), "again": recreated("again")})
+	noUID := func(g *runtimeapi.NetworkAttachment) { delete(g.Annotations, runtimev1alpha1.AnnotationHostUID) }
+	hostLost := func(i *runtimeapi.MachineInstance) {
+		i.Status.Conditions = []metav1.Condition{cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost)}
+	}
+	check(t, p, []row{
+		{"release an instance of a recreated Host's old incarnation", update(controllerManager, "", with(bound("again"), released), with(bound("again"), holding)), true},
+		{"release an instance of the live incarnation", update(controllerManager, "", with(bound("live"), released), with(bound("live"), holding)), false},
+		{"release a grant of a recreated Host's old incarnation, by its annotation", update(controllerManager, "",
+			with(netGrant("again"), released), with(netGrant("again"), holding)), true},
+		{"release a grant of the live incarnation", update(controllerManager, "", with(netGrant("live"), released), with(netGrant("live"), holding)), false},
+		{"release a grant that records no incarnation", update(controllerManager, "",
+			with(with(netGrant("again"), noUID), released), with(with(netGrant("again"), noUID), holding)), false},
+		{"request the recovery of a recreated Host's old incarnation", update(controllerManager, "status", with(bound("again"), hostLost), bound("again")), true},
+		{"request the recovery of the live incarnation", update(controllerManager, "status", with(bound("live"), hostLost), bound("live")), false},
+	})
+}
+
+// TestLostRevalidated: Q5 (design §10, strengthened). The controller
+// manager declares a Host Lost only once its Lease, read now, expired by
+// the server's clock beyond the grace period and the clock skew bound
+// (renewTime is the host's clock); a Lease that cannot be read refuses.
+func TestLostRevalidated(t *testing.T) {
+	cfg := &runtimeapi.CellConfiguration{Spec: runtimeapi.CellConfigurationSpec{HostGracePeriod: metav1.Duration{Duration: time.Minute},
+		MaxClockSkew: metav1.Duration{Duration: 2 * time.Second}, LostHostQuarantine: metav1.Duration{Duration: time.Hour}}}
+	plugin := func(renewed time.Time, err error) *Plugin {
+		election := &electionLeases{renewed: testNow}
+		return New(Options{
+			Host: hosts{"live": storedHost("live")}.get, Now: func() time.Time { return testNow },
+			Lease: func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error) {
+				if namespace != "ectobase-system" {
+					return election.get(ctx, namespace, name)
+				}
+				if err != nil {
+					return nil, err
+				}
+				return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+					Spec: coordinationv1.LeaseSpec{HolderIdentity: new("h-live/s1"), LeaseDurationSeconds: new(int32(40)),
+						RenewTime: &metav1.MicroTime{Time: renewed}}}, nil
+			},
+			HostLeaseNamespace: "ectobase-system",
+			CellConfiguration:  func(context.Context) (*runtimeapi.CellConfiguration, error) { return cfg, nil },
+		})
+	}
+	lost := update(controllerManager, "status", lostHost("live"), storedHost("live"))
+	// Expired at renewTime + 40 s; Lost no earlier than + 1 m grace + 2 s skew.
+	if admitted(t, plugin(testNow.Add(-101*time.Second), nil), lost) {
+		t.Error("admitted before the grace and the skew passed")
+	}
+	if !admitted(t, plugin(testNow.Add(-103*time.Second), nil), lost) {
+		t.Error("refused once the Lease is expired beyond the grace and the skew")
+	}
+	if admitted(t, plugin(testNow, errors.New("etcd down")), lost) {
+		t.Error("admitted while the Lease cannot be read")
+	}
+	// A Host already Lost is not declared again: its stamps go forward.
+	extend := update(controllerManager, "status", with(lostHost("live"), func(h *runtimeapi.Host) {
+		h.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(4*3600, 0)}
+	}), lostHost("live"))
+	if !admitted(t, plugin(testNow, nil), extend) {
+		t.Error("a Host already Lost: refused for its Lease")
+	}
+}

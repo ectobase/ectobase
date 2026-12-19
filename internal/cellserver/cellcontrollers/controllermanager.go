@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apiserver/pkg/admission"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
@@ -52,7 +54,10 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 		if old == nil || a.GetSubresource() != "status" {
 			return errors.New("the cell controller manager writes only a Host's status")
 		}
-		return hostLoss(old, cur)
+		if err := hostLoss(old, cur); err != nil {
+			return err
+		}
+		return p.lostRevalidated(ctx, old, cur)
 	case *runtimeapi.MachineInstance:
 		old, _ := a.GetOldObject().(*runtimeapi.MachineInstance)
 		if old == nil {
@@ -61,9 +66,9 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 		if a.GetSubresource() == "status" {
 			return p.instanceRequests(ctx, old, cur)
 		}
-		var host string
+		var host runtimeapi.HostReference
 		if old.Spec.HostRef != nil {
-			host = old.Spec.HostRef.Name
+			host = *old.Spec.HostRef
 		}
 		return p.release(ctx, old, cur, host, func() runtime.Object {
 			want := old.DeepCopy()
@@ -75,7 +80,7 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 		if old == nil || a.GetSubresource() != "" {
 			return fmt.Errorf("the cell controller manager writes no %s", what(a))
 		}
-		return p.release(ctx, old, cur, old.Labels[runtimev1alpha1.LabelHost], func() runtime.Object {
+		return p.release(ctx, old, cur, grantHost(old), func() runtime.Object {
 			want := old.DeepCopy()
 			want.Finalizers = cur.Finalizers
 			return want
@@ -85,7 +90,7 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 		if old == nil || a.GetSubresource() != "" {
 			return fmt.Errorf("the cell controller manager writes no %s", what(a))
 		}
-		return p.release(ctx, old, cur, old.Labels[runtimev1alpha1.LabelHost], func() runtime.Object {
+		return p.release(ctx, old, cur, grantHost(old), func() runtime.Object {
 			want := old.DeepCopy()
 			want.Finalizers = cur.Finalizers
 			return want
@@ -173,13 +178,13 @@ func (p *Plugin) instanceRequests(ctx context.Context, old, cur *runtimeapi.Mach
 	if old.Spec.HostRef == nil {
 		return errors.New("the cell controller manager requests recovery (HostLost) only of a copy bound to a host")
 	}
-	host := old.Spec.HostRef.Name
-	h, err := p.host(ctx, host, "a HostLost recovery request")
+	ref := *old.Spec.HostRef
+	h, err := p.host(ctx, ref.Name, "a HostLost recovery request")
 	if err != nil {
 		return err
 	}
-	if h != nil && !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost) {
-		return fmt.Errorf("the cell controller manager requests recovery (HostLost) only of a copy whose Host is gone or Lost: host %s is neither", host)
+	if h != nil && h.UID == ref.UID && !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost) {
+		return fmt.Errorf("the cell controller manager requests recovery (HostLost) only of a copy whose Host incarnation is gone or Lost: host %s is still %s and not Lost", ref.Name, ref.UID)
 	}
 	return nil
 }
@@ -239,7 +244,7 @@ func (p *Plugin) host(ctx context.Context, name, what string) (*runtimeapi.Host,
 // The release frees cell-side holds only, and does not wait for central's
 // Fence, which the cell cannot observe: backend exclusion stays the
 // Fence's. A read error refuses (fail closed).
-func (p *Plugin) release(ctx context.Context, old, cur metav1.Object, host string, want func() runtime.Object) error {
+func (p *Plugin) release(ctx context.Context, old, cur metav1.Object, host runtimeapi.HostReference, want func() runtime.Object) error {
 	if f, ok := fieldallow.Twice(cur.GetFinalizers()); ok {
 		return fmt.Errorf("finalizer %s given twice", f)
 	}
@@ -250,15 +255,71 @@ func (p *Plugin) release(ctx context.Context, old, cur metav1.Object, host strin
 	if err := same(want(), cur.(runtime.Object), "the cell controller manager only removes the finalizer "+runtimev1alpha1.FinalizerComputelet); err != nil {
 		return err
 	}
-	if host == "" {
-		return errors.New("the computelet's finalizer is released only from a copy that names its host")
+	if host.Name == "" || host.UID == "" {
+		return errors.New("the computelet's finalizer is released only from a copy that records its Host incarnation (host name and UID)")
 	}
-	h, err := p.host(ctx, host, "the forced release of a copy")
+	h, err := p.host(ctx, host.Name, "the forced release of a copy")
 	if err != nil {
 		return err
 	}
-	if h != nil {
-		return fmt.Errorf("the computelet's finalizer is released only for a Host that is gone: host %s is there (a cell admin deletes a lost Host to release its holds)", host)
+	if h != nil && h.UID == host.UID {
+		return fmt.Errorf("the computelet's finalizer is released only once the copy's Host incarnation is gone: host %s is still %s (a cell admin deletes a lost Host to release its holds)", host.Name, host.UID)
 	}
 	return ownership("the cell controller manager", old, cur, []fieldpath.Path{fieldallow.FinalizerPath(runtimev1alpha1.FinalizerComputelet)})
+}
+
+// lostRevalidated: Q5, strengthened (cell allocation and fencing design §10).
+// A Host turns Lost only once its Lease, read now from etcd (a quorum
+// read), expired by the server's clock beyond the grace period and the
+// clock skew bound: renewTime + leaseDurationSeconds + hostGracePeriod +
+// maxClockSkew before now (renewTime is the host's clock, hence the skew).
+// This narrows a late Lost to the admission-to-commit gap; the write's UID
+// precondition keeps it off a recreated Host. A Host without a Lease never
+// renewed one, and a Host already Lost is not declared again. A Lease or
+// configuration that cannot be read refuses (fail closed).
+func (p *Plugin) lostRevalidated(ctx context.Context, old, cur *runtimeapi.Host) error {
+	if meta.IsStatusConditionTrue(old.Status.Conditions, runtimev1alpha1.ConditionLost) ||
+		!meta.IsStatusConditionTrue(cur.Status.Conditions, runtimev1alpha1.ConditionLost) {
+		return nil
+	}
+	if p.o.Lease == nil || p.o.CellConfiguration == nil {
+		return errors.New("the cell cannot read host Leases: no Host is declared Lost")
+	}
+	l, err := p.o.Lease(ctx, p.o.HostLeaseNamespace, cur.Name)
+	if err != nil {
+		utilruntime.HandleError(fmt.Errorf("declaring host %s Lost: reading its Lease: %w", cur.Name, err))
+		return fmt.Errorf("the cell could not read the Lease of host %s: retry later", cur.Name)
+	}
+	if l == nil || l.Spec.RenewTime == nil || l.Spec.LeaseDurationSeconds == nil {
+		return nil
+	}
+	cfg, err := p.o.CellConfiguration(ctx)
+	if err != nil {
+		utilruntime.HandleError(fmt.Errorf("declaring host %s Lost: reading the cell's configuration: %w", cur.Name, err))
+		return errors.New("the cell could not read its configuration: retry later")
+	}
+	if cfg == nil {
+		return errors.New("the cell has no configuration: no Host is declared Lost")
+	}
+	lost := l.Spec.RenewTime.Add(time.Duration(*l.Spec.LeaseDurationSeconds)*time.Second +
+		cfg.Spec.HostGracePeriod.Duration + cfg.Spec.MaxClockSkew.Duration)
+	if now := p.now(); now.Before(lost) {
+		return fmt.Errorf("host %s's Lease was renewed at %s: it is Lost no earlier than %s by the cell's clock",
+			cur.Name, l.Spec.RenewTime.UTC().Format(time.RFC3339), lost.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+// grantHost is the Host incarnation a grant copy records: its host label
+// and its host-uid annotation.
+func grantHost(g metav1.Object) runtimeapi.HostReference {
+	return runtimeapi.HostReference{Name: g.GetLabels()[runtimev1alpha1.LabelHost],
+		UID: types.UID(g.GetAnnotations()[runtimev1alpha1.AnnotationHostUID])}
+}
+
+func (p *Plugin) now() time.Time {
+	if p.o.Now != nil {
+		return p.o.Now()
+	}
+	return time.Now()
 }

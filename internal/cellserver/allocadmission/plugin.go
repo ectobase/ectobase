@@ -72,8 +72,18 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	var err error
 	switch cur := a.GetObject().(type) {
 	case *runtimeapi.MachineInstance:
-		if a.GetOperation() == admission.Create {
+		if old, _ := a.GetOldObject().(*runtimeapi.MachineInstance); old != nil {
+			err = p.copyUpdate(ctx, a, old, cur)
+		} else if a.GetOperation() == admission.Create {
 			err = boundCreate(cur)
+		}
+	case *runtimeapi.NetworkAttachment:
+		if old, _ := a.GetOldObject().(*runtimeapi.NetworkAttachment); old != nil {
+			err = p.copyUpdate(ctx, a, old, cur)
+		}
+	case *runtimeapi.VolumeAttachment:
+		if old, _ := a.GetOldObject().(*runtimeapi.VolumeAttachment); old != nil {
+			err = p.copyUpdate(ctx, a, old, cur)
 		}
 	case *runtimeapi.HostAllocation:
 		if old, _ := a.GetOldObject().(*runtimeapi.HostAllocation); old != nil {

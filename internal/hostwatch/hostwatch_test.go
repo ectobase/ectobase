@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -70,16 +71,7 @@ var _ = Describe("hostwatch", func() {
 	// hold puts the computelet's finalizer on obj, by apply under the computelet's
 	// field manager, as the computelet does.
 	hold := func(obj client.Object) {
-		var apply runtime.ApplyConfiguration
-		switch o := obj.(type) {
-		case *runtimev1alpha1.MachineInstance:
-			apply = runtimeac.MachineInstance(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
-		case *runtimev1alpha1.NetworkAttachment:
-			apply = runtimeac.NetworkAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
-		case *runtimev1alpha1.VolumeAttachment:
-			apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
-		}
-		Expect(pool.Apply(ctx, apply, client.FieldOwner(computelet.FieldManager), client.ForceOwnership)).To(Succeed())
+		Expect(cellEnv.Hold(ctx, pool, testenv.Scheme(), obj)).To(Succeed())
 	}
 
 	// newCopy creates an instance copy named name bound to host, held by the
@@ -720,6 +712,27 @@ var _ = Describe("hostwatch", func() {
 		Expect(c.Status).To(Equal(metav1.ConditionTrue))
 		Expect(c.ObservedGeneration).To(Equal(generation))
 		Expect(finalizersOf(Default, inst)).To(BeEmpty())
+	})
+
+	// Q5 (cell allocation and fencing design §10): a Lost declaration is
+	// conditional on the Host's UID, so one decided for an incarnation that
+	// was deleted and recreated in the meantime never lands on its
+	// successor.
+	It("never declares a recreated Host Lost on its predecessor's behalf: the write carries the UID", func() {
+		h := newHost("q5")
+		old := &runtimev1alpha1.Host{}
+		Expect(pool.Get(ctx, client.ObjectKey{Name: h}, old)).To(Succeed())
+		Expect(pool.Delete(ctx, old)).To(Succeed())
+		newHost("q5")
+		fresh := &runtimev1alpha1.Host{}
+		Expect(pool.Get(ctx, client.ObjectKey{Name: h}, fresh)).To(Succeed())
+		Expect(fresh.UID).NotTo(Equal(old.UID))
+
+		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
+		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h}}
+		Expect(r.SetLost(ctx, old, lease, time.Now(), testenv.DefaultCellConfiguration())).To(Succeed(), "a conflict is no error: the Host is reconciled anew")
+		Expect(pool.Get(ctx, client.ObjectKey{Name: h}, fresh)).To(Succeed())
+		Expect(meta.FindStatusCondition(fresh.Status.Conditions, runtimev1alpha1.ConditionLost)).To(BeNil(), "the successor is not Lost")
 	})
 
 	It("releases a deleted Host's copies by what the apiserver shows, not its cache", func() {

@@ -56,6 +56,12 @@ type Options struct {
 	// Now is the server's clock, against which an election Lease expires;
 	// nil means time.Now.
 	Now func() time.Time
+	// HostLeaseNamespace holds the hosts' Leases, which a Lost declaration is
+	// revalidated against (Lease, a quorum read).
+	HostLeaseNamespace string
+	// CellConfiguration reads the cell's configuration as stored: (nil, nil)
+	// while it has none.
+	CellConfiguration func(ctx context.Context) (*runtimeapi.CellConfiguration, error)
 }
 
 // Plugin is the validating admission plugin.

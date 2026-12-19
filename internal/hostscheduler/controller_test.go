@@ -655,8 +655,7 @@ var _ = Describe("host scheduler", func() {
 		Eventually(hostOf).WithArguments("web").Should(Equal(a))
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
-		held := runtimeac.MachineInstance("web", ns.Name).WithUID(inst.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
-		Expect(pool.Apply(ctx, held, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
+		Expect(cellEnv.Hold(ctx, pool, testenv.Scheme(), inst)).To(Succeed())
 		rejectAs(a, "web")
 
 		By("the spec changing, a new generation, while the computelet still releases")
@@ -684,8 +683,7 @@ var _ = Describe("host scheduler", func() {
 		Eventually(hostOf).WithArguments("web").Should(Equal(a))
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
-		held := runtimeac.MachineInstance("web", ns.Name).WithUID(inst.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
-		Expect(pool.Apply(ctx, held, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
+		Expect(cellEnv.Hold(ctx, pool, testenv.Scheme(), inst)).To(Succeed())
 		DeferCleanup(func() {
 			Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
 			inst.Finalizers = nil
@@ -768,16 +766,7 @@ var _ = Describe("host scheduler", func() {
 		if !on {
 			return applyutil.DropFinalizer(ctx, pool, pool, obj, runtimev1alpha1.FinalizerComputelet)
 		}
-		var ac runtime.ApplyConfiguration
-		switch obj.(type) {
-		case *runtimev1alpha1.MachineInstance:
-			ac = runtimeac.MachineInstance(obj.GetName(), obj.GetNamespace()).WithUID(obj.GetUID()).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
-		case *runtimev1alpha1.NetworkAttachment:
-			ac = runtimeac.NetworkAttachment(obj.GetName(), obj.GetNamespace()).WithUID(obj.GetUID()).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
-		default:
-			ac = runtimeac.VolumeAttachment(obj.GetName(), obj.GetNamespace()).WithUID(obj.GetUID()).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
-		}
-		return pool.Apply(ctx, ac, client.FieldOwner("test-computelet"), client.ForceOwnership)
+		return cellEnv.Hold(ctx, pool, testenv.Scheme(), obj)
 	}
 	// hold is holdOn for grant copy name, asserting.
 	hold := func(name string, on bool) {

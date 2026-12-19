@@ -32,6 +32,9 @@ const frozenLeases = "frozen-leases"
 
 var pool client.Client
 
+// cellEnv is the suite's cell: its hosts' identities hold copies (Hold).
+var cellEnv *testenv.Cell
+
 // suiteCache reads what the suite's hostwatch reads: its manager's cache.
 var suiteCache client.Reader
 
@@ -51,7 +54,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	scheme := testenv.Scheme()
 	c, cell := testenv.StartPool(scheme, "pool-a")
-	pool = c
+	pool, cellEnv = c, cell
 
 	// The hostwatch runs as the cell controller manager (cell-controllers
 	// spec §5.1), assembled as cmd/ectobase-cell-controller-manager
