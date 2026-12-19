@@ -28,6 +28,26 @@ func TestControllersMatrix(t *testing.T) {
 		a    authorizer.AttributesRecord
 		want authorizer.Decision
 	}{
+		// HostAllocations (cell allocation and fencing design §8): the
+		// scheduler writes them, the others read them.
+		{r(s, "get", rt, "hostallocations", "", "", "h"), allow},
+		{r(s, "list", rt, "hostallocations", "", "", ""), allow},
+		{r(s, "watch", rt, "hostallocations", "", "", ""), allow},
+		{r(s, "create", rt, "hostallocations", "", "", ""), allow},
+		{r(s, "update", rt, "hostallocations", "", "", "h"), allow},
+		{r(s, "patch", rt, "hostallocations", "", "", "h"), allow},
+		{r(s, "delete", rt, "hostallocations", "", "", "h"), allow},
+		{r(s, "deletecollection", rt, "hostallocations", "", "", ""), deny},
+		{r(m, "get", rt, "hostallocations", "", "", "h"), allow},
+		{r(m, "list", rt, "hostallocations", "", "", ""), allow},
+		{r(m, "watch", rt, "hostallocations", "", "", ""), allow},
+		{r(m, "update", rt, "hostallocations", "", "", "h"), deny},
+		{r(m, "create", rt, "hostallocations", "", "", ""), deny},
+		{r(b, "get", rt, "hostallocations", "", "", "h"), allow},
+		{r(b, "list", rt, "hostallocations", "", "", ""), allow},
+		{r(b, "watch", rt, "hostallocations", "", "", ""), allow},
+		{r(b, "patch", rt, "hostallocations", "", "", "h"), deny},
+		{r(b, "delete", rt, "hostallocations", "", "", "h"), deny},
 		// The broker: copies.
 		{r(b, "get", rt, "machineinstances", "", "t", "i"), allow},
 		{r(b, "list", rt, "machineinstances", "", "", ""), allow},

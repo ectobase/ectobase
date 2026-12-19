@@ -47,6 +47,14 @@ func TestHostAuthorizer(t *testing.T) {
 		r    req
 		want authorizer.Decision
 	}{
+		// hostallocations: its own, read by name only (the activation check
+		// and the inventory nonce); never written, never listed.
+		{"get own record", req{group: rt, resource: "hostallocations", verb: "get", name: "a"}, authorizer.DecisionAllow},
+		{"get another record", req{group: rt, resource: "hostallocations", verb: "get", name: "b"}, authorizer.DecisionDeny},
+		{"list records", req{group: rt, resource: "hostallocations", verb: "list"}, authorizer.DecisionDeny},
+		{"watch records", req{group: rt, resource: "hostallocations", verb: "watch"}, authorizer.DecisionDeny},
+		{"patch own record", req{group: rt, resource: "hostallocations", verb: "patch", name: "a"}, authorizer.DecisionDeny},
+		{"create a record", req{group: rt, resource: "hostallocations", verb: "create"}, authorizer.DecisionDeny},
 		// hosts
 		{"get own Host", req{group: rt, resource: "hosts", verb: "get", name: "a"}, authorizer.DecisionAllow},
 		{"get another Host", req{group: rt, resource: "hosts", verb: "get", name: "b"}, authorizer.DecisionDeny},

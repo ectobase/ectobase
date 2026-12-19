@@ -32,9 +32,14 @@ import (
 // the copy) is hvadmission's, for every writer.
 func (p *Plugin) scheduler(ctx context.Context, a admission.Attributes) error {
 	if a.GetOperation() == admission.Delete {
-		return errors.New("the cell scheduler deletes nothing")
+		if _, ok := a.GetOldObject().(*runtimeapi.HostAllocation); ok && a.GetSubresource() == "" {
+			return nil // a retired record, empty (allocadmission)
+		}
+		return errors.New("the cell scheduler deletes nothing but allocation records")
 	}
 	switch cur := a.GetObject().(type) {
+	case *runtimeapi.HostAllocation:
+		return schedulerRecord(a, cur)
 	case *runtimeapi.MachineInstance:
 		return p.schedulerInstance(ctx, a, cur)
 	case *runtimeapi.NetworkAttachment:
@@ -77,11 +82,11 @@ func (p *Plugin) schedulerInstance(ctx context.Context, a admission.Attributes, 
 		if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 			return err
 		}
-		want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
-		if err := same(want, cur, "the cell scheduler reports only an instance's HostScheduled condition"); err != nil {
+		want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, schedulerConditions...)
+		if err := same(want, cur, "the cell scheduler reports only an instance's HostScheduled and InterfacesReserved conditions"); err != nil {
 			return err
 		}
-		return ownership("the cell scheduler", old, cur, fieldallow.ConditionPaths(runtimev1alpha1.ConditionHostScheduled))
+		return ownership("the cell scheduler", old, cur, fieldallow.ConditionPaths(schedulerConditions...))
 	}
 	want.Spec.HostRef = cur.Spec.HostRef
 	want.Labels = withKeys(old.Labels, cur.Labels, runtimev1alpha1.LabelHost)
@@ -122,4 +127,27 @@ func schedulerGrant(a admission.Attributes, old, cur metav1.Object, want func() 
 	}
 	return ownership("the cell scheduler", old, cur, []fieldpath.Path{fieldallow.Path("metadata", "labels", runtimev1alpha1.LabelHost),
 		fieldallow.Path("metadata", "annotations", runtimev1alpha1.AnnotationHostUID)})
+}
+
+// schedulerConditions are the instance conditions the cell scheduler owns.
+var schedulerConditions = []string{runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ConditionInterfacesReserved}
+
+// schedulerRecord: a HostAllocation's spec, all of it, is the cell
+// scheduler's (cell allocation and fencing design §4.3); its status is
+// derived by the server on every write. Which spec changes are admitted is
+// allocadmission's, for every writer.
+func schedulerRecord(a admission.Attributes, cur *runtimeapi.HostAllocation) error {
+	if a.GetSubresource() != "" {
+		return fmt.Errorf("the cell scheduler writes no %s", what(a))
+	}
+	old, _ := a.GetOldObject().(*runtimeapi.HostAllocation)
+	if old == nil {
+		old = &runtimeapi.HostAllocation{ObjectMeta: fieldallow.CreatedMeta(cur)}
+	}
+	want := old.DeepCopy()
+	want.Spec, want.Status = *cur.Spec.DeepCopy(), *cur.Status.DeepCopy()
+	if err := same(want, cur, "the cell scheduler changes only an allocation record's spec"); err != nil {
+		return err
+	}
+	return ownership("the cell scheduler", old, cur, []fieldpath.Path{fieldallow.Path("spec"), fieldallow.Path("status")})
 }

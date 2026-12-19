@@ -47,6 +47,10 @@ func runtimeRule(host string, a authorizer.Attributes) bool {
 		case sub == "" && (verb == "list" || verb == "watch"):
 			return fieldallow.FieldSelects(a, "metadata.name", host)
 		}
+	case "hostallocations":
+		// Its own record, by name: the activation check and the inventory
+		// nonce (cell allocation and fencing design §4.3). Never written.
+		return sub == "" && verb == "get" && name == host
 	case "machineinstances", "networkattachments":
 		switch {
 		case sub == "" && (verb == "get" || write): // main-resource writes: finalizers only (admission)

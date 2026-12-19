@@ -189,3 +189,9 @@ const (
 	// entry of the incarnation explains.
 	ConditionForeignMachines = "ForeignMachines"
 )
+
+// ConditionInterfacesReserved reports, on a bound instance copy, whether
+// every interface holds a NIC slot in its host's allocation record (cell
+// allocation and fencing design §4.16); the cell scheduler writes it.
+// False with NoFit while a slot is wanted and none is free.
+const ConditionInterfacesReserved = "InterfacesReserved"
