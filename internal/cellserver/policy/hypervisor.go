@@ -5,15 +5,12 @@ package policy
 
 import (
 	"fmt"
-	"slices"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
-	"k8s.io/apimachinery/pkg/fields"
-	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
 // hypervisor is the Host authorizer (cell-apiserver spec §4.5, §10a.1):
@@ -48,7 +45,7 @@ func runtimeRule(host string, a authorizer.Attributes) bool {
 		case (sub == "" || sub == "status") && (verb == "get" || write):
 			return name == host
 		case sub == "" && (verb == "list" || verb == "watch"):
-			return fieldSelects(a, "metadata.name", host)
+			return fieldallow.FieldSelects(a, "metadata.name", host)
 		}
 	case "machineinstances", "networkattachments":
 		switch {
@@ -57,14 +54,14 @@ func runtimeRule(host string, a authorizer.Attributes) bool {
 		case sub == "status" && (verb == "get" || write):
 			return true
 		case sub == "" && (verb == "list" || verb == "watch"):
-			return labelSelects(a, runtimev1alpha1.LabelHost, host)
+			return fieldallow.LabelSelects(a, runtimev1alpha1.LabelHost, host)
 		}
 	case "volumeattachments": // no status writes: the status carries credentials
 		switch {
 		case sub == "" && (verb == "get" || write):
 			return true
 		case sub == "" && (verb == "list" || verb == "watch"):
-			return labelSelects(a, runtimev1alpha1.LabelHost, host)
+			return fieldallow.LabelSelects(a, runtimev1alpha1.LabelHost, host)
 		}
 	}
 	return false
@@ -84,31 +81,6 @@ func leaseRule(o Options, host string, a authorizer.Attributes) bool {
 		return a.GetName() == host
 	}
 	return false
-}
-
-// labelSelects reports whether the request's label selector requires
-// key=value (= or ==, that one value). Further requirements only narrow
-// it; a set, negation or existence requirement on key never satisfies it.
-func labelSelects(a authorizer.Attributes, key, value string) bool {
-	reqs, err := a.GetLabelSelector()
-	if err != nil {
-		return false
-	}
-	return slices.ContainsFunc(reqs, func(r labels.Requirement) bool {
-		return r.Key() == key && (r.Operator() == selection.Equals || r.Operator() == selection.DoubleEquals) &&
-			slices.Equal(r.ValuesUnsorted(), []string{value})
-	})
-}
-
-// fieldSelects is labelSelects for a field selector.
-func fieldSelects(a authorizer.Attributes, field, value string) bool {
-	reqs, err := a.GetFieldSelector()
-	if err != nil {
-		return false
-	}
-	return slices.ContainsFunc(reqs, func(r fields.Requirement) bool {
-		return r.Field == field && (r.Operator == selection.Equals || r.Operator == selection.DoubleEquals) && r.Value == value
-	})
 }
 
 func resourceOf(a authorizer.Attributes) string {
