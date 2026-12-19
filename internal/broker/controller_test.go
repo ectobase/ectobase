@@ -79,7 +79,9 @@ var _ = Describe("broker", func() {
 
 	// bindCopy binds the instance copy name to host, as the host scheduler
 	// does: the cell labels a grant copy for a host only while its owner is
-	// bound there.
+	// bound there. Each spec binds to a host of its own: a deleted
+	// Host's record is retired by the cell scheduler, which this suite does
+	// not run.
 	bindCopy := func(name, host string) types.UID {
 		GinkgoHelper()
 		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host, Labels: map[string]string{runtimev1alpha1.LabelPool: servedPool}},
@@ -242,9 +244,9 @@ var _ = Describe("broker", func() {
 		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
 
 		By("the host scheduler binding the instance copy, and the binding controller labelling the grant copy with its host")
-		h1 := bindCopy("web.e1", "h1")
+		h1 := bindCopy("web.e1", "h-keep")
 		label := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).
-			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h1"}).WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(h1)})
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h-keep"}).WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(h1)})
 		Expect(pool.Apply(ctx, label, client.FieldOwner("ectobase-host-binding"), client.ForceOwnership)).To(Succeed())
 
 		By("central changing an unrelated label, and setting a host label of its own")
@@ -268,7 +270,7 @@ var _ = Describe("broker", func() {
 			g.Expect(pool.Get(ctx, key("web.e1.eth0"), got)).To(Succeed())
 			g.Expect(got.Labels).To(HaveKeyWithValue("broker-test/resync", "1"))
 		}).Should(Succeed(), "the broker re-applied the copy")
-		Consistently(hostLabel).WithTimeout(2*time.Second).Should(Equal("h1"), "the broker never replaces or removes the host label")
+		Consistently(hostLabel).WithTimeout(2*time.Second).Should(Equal("h-keep"), "the broker never replaces or removes the host label")
 	})
 
 	It("does not deliver while a grant is not Ready", func() {
@@ -532,10 +534,10 @@ var _ = Describe("broker", func() {
 		Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
-		h1 := bindCopy("web.e1", "h1")
+		h1 := bindCopy("web.e1", "h-reown")
 		Expect(pool.Get(ctx, key("web.e1"), replica)).To(Succeed())
 		label := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).
-			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h1"}).WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(h1)})
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h-reown"}).WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(h1)})
 		Expect(pool.Apply(ctx, label, client.FieldOwner("ectobase-host-binding"), client.ForceOwnership)).To(Succeed())
 
 		By("the instance copy going, and the broker re-creating it under a new UID")

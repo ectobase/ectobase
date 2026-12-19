@@ -29,6 +29,7 @@ import (
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
 	"github.com/ectobase/ectobase/client-go/informers/externalversions"
 	"github.com/ectobase/ectobase/internal/fence"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -40,8 +41,9 @@ func hostClient(h string) *versioned.Clientset {
 	return versioned.NewForConfigOrDie(cell.HostConfig(h))
 }
 
-// bind creates or rebinds an instance to host (as the host scheduler does:
-// spec.hostRef and the host label in one write).
+// bind creates or rebinds an instance to host, as the host scheduler does:
+// through a reservation on the host's record (testenv.Bind), the binding's
+// spec.hostRef and host label in one write.
 func bindInstance(ctx context.Context, ns, name, host string) *runtimev1alpha1.MachineInstance {
 	return bindInstanceIn(ctx, admin, ns, name, host)
 }
@@ -51,48 +53,29 @@ func bindInstanceIn(ctx context.Context, admin client.Client, ns, name, host str
 	inst := &runtimev1alpha1.MachineInstance{}
 	err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, inst)
 	if apierrors.IsNotFound(err) {
+		// Instances are never created bound: create it unbound, then bind.
 		inst = &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
 			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
 				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"}}}
+		Expect(admin.Create(ctx, inst)).To(Succeed())
 	} else {
 		Expect(err).NotTo(HaveOccurred())
 	}
-	if inst.Labels == nil {
-		inst.Labels = map[string]string{}
+	if inst.Spec.HostRef != nil && inst.Spec.HostRef.Name == host {
+		return inst
 	}
 	// A rebind is an unbind, then a bind: the cell refuses spec.hostRef
 	// moving from one host to another in one write (the binding invariant).
-	if inst.Spec.HostRef != nil && host != "" && inst.Spec.HostRef.Name != host {
+	if inst.Spec.HostRef != nil {
 		inst.Spec.HostRef = nil
 		delete(inst.Labels, runtimev1alpha1.LabelHost)
 		Expect(admin.Update(ctx, inst)).To(Succeed())
-		if inst.Labels == nil {
-			inst.Labels = map[string]string{}
-		}
 	}
 	if host == "" {
-		inst.Spec.HostRef = nil
-		delete(inst.Labels, runtimev1alpha1.LabelHost)
-	} else {
-		inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: hostUIDIn(ctx, admin, host)}
-		inst.Labels[runtimev1alpha1.LabelHost] = host
+		return inst
 	}
-	if inst.ResourceVersion == "" {
-		// Instances are never created bound: create it unbound, then bind.
-		bound := inst.Spec.HostRef
-		inst.Spec.HostRef = nil
-		delete(inst.Labels, runtimev1alpha1.LabelHost)
-		Expect(admin.Create(ctx, inst)).To(Succeed())
-		if bound == nil {
-			return inst
-		}
-		inst.Spec.HostRef = bound
-		if inst.Labels == nil {
-			inst.Labels = map[string]string{}
-		}
-		inst.Labels[runtimev1alpha1.LabelHost] = bound.Name
-	}
-	Expect(admin.Update(ctx, inst)).To(Succeed())
+	hostUIDIn(ctx, admin, host)
+	Expect(testenv.Bind(ctx, admin, inst, host)).To(Succeed())
 	return inst
 }
 
@@ -132,8 +115,8 @@ func grantForIn(ctx context.Context, admin client.Client, inst *runtimev1alpha1.
 		Annotations: map[string]string{runtimev1alpha1.AnnotationHostUID: string(uid)},
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 			Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
-		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
-	Expect(admin.Create(ctx, na)).To(Succeed())
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
+	Expect(testenv.CreateGrant(ctx, admin, na)).To(Succeed())
 	return na
 }
 

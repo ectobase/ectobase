@@ -35,7 +35,6 @@ func bindCell(f ...func(*cell, *runtimeapi.HostAllocation)) *cell {
 // cleared record, linked to the instance's stored revision, through the
 // plugin as each writer.
 func TestBind(t *testing.T) {
-	wire(t)
 	unbound := boundInstance("1", "", "")
 	bound := func(uid string) *runtimeapi.MachineInstance {
 		i := boundInstance("1", "h1", "hu1")
@@ -87,7 +86,6 @@ func TestBind(t *testing.T) {
 // (Its binding part, the owner bound to the incarnation the annotation
 // names, is hvadmission's I1.) Not in the chain yet, as B-bind.
 func TestGrantLabel(t *testing.T) {
-	wire(t)
 	inst := boundInstance("1", "h1", "hu1")
 	withEntry := func(plugin string, ifaces bool) *cell {
 		c := testCell()
@@ -210,19 +208,8 @@ func TestCopyCreate(t *testing.T) {
 		return c
 	}
 	labelled := grantOf(inst, "eth0", "evpn", true)
-	check(t, "unwired, an admin creates a labelled grant its owner holds no slot for", withEntry(false), create(admin, labelled, ""), "")
-	// Wired (placementWired), a labelled grant's create passes G-label's
-	// slot check.
-	placementWired = true
-	t.Cleanup(func() { placementWired = false })
+	// A labelled grant's create passes G-label's slot check.
 	check(t, "an admin creates a labelled grant its owner holds a slot for", withEntry(true), create(admin, labelled, ""), "")
 	check(t, "an admin creates a labelled grant its owner holds no slot for", withEntry(false), create(admin, labelled, ""), "slot")
 	check(t, "an admin creates a labelled volume grant", withEntry(false), create(admin, volumeGrant(inst, true), ""), "")
-}
-
-// wire puts B-bind and G-label's slot check in the plugin's chain for t.
-func wire(t *testing.T) {
-	t.Helper()
-	placementWired = true
-	t.Cleanup(func() { placementWired = false })
 }

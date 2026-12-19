@@ -59,3 +59,34 @@ func TestVolumeReadyFor(t *testing.T) {
 		})
 	}
 }
+
+// TestReadyAt: a network grant copy is usable for an instance only Ready,
+// not being deleted, and at the instance's epoch. The cell never labels a
+// copy at another epoch for the host (G-label), so this check is the
+// computelet's own, and only a unit can reach it.
+func TestReadyAt(t *testing.T) {
+	now := metav1.Now()
+	tests := []struct {
+		name    string
+		deleted bool
+		phase   runtimev1alpha1.GrantPhase
+		epoch   int64
+		want    bool
+	}{
+		{"Ready at the instance's epoch", false, runtimev1alpha1.GrantPhaseReady, 1, true},
+		{"at another epoch", false, runtimev1alpha1.GrantPhaseReady, 2, false},
+		{"not Ready", false, runtimev1alpha1.GrantPhaseConstrained, 1, false},
+		{"being deleted", true, runtimev1alpha1.GrantPhaseReady, 1, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			if tc.deleted {
+				na.DeletionTimestamp = &now
+			}
+			if got := readyAt(na, tc.phase, tc.epoch, 1); got != tc.want {
+				t.Errorf("readyAt = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

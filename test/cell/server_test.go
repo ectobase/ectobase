@@ -124,8 +124,8 @@ var _ = Describe("a cell-apiserver's identities", func() {
 		cfg := cell.Config("system:hypervisor:a", "ectobase:hypervisors")
 		Expect(testenv.HTTPStatus(cfg, http.MethodGet, "/apis")).To(Equal(http.StatusOK))
 		for p, code := range map[string]int{
-			"/apis/runtime.ectobase.dev/v1alpha1/hosts/a":                               authorized, // there may be one: other specs bind to host a
-			"/apis/coordination.k8s.io/v1/namespaces/ectobase-system/leases/a":          http.StatusNotFound,
+			"/apis/runtime.ectobase.dev/v1alpha1/hosts/a":                               authorized,           // there may be one: other specs bind to host a
+			"/apis/coordination.k8s.io/v1/namespaces/ectobase-system/leases/a":          authorized,           // the fixtures that bind to host a renew its Lease
 			"/apis/runtime.ectobase.dev/v1alpha1/hosts":                                 http.StatusForbidden, // unselected
 			"/apis/runtime.ectobase.dev/v1alpha1/hosts/b":                               http.StatusForbidden,
 			"/apis/coordination.k8s.io/v1/namespaces/ectobase-election/leases/x":        http.StatusForbidden,

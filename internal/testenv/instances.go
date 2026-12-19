@@ -55,18 +55,68 @@ func EnsureInstance(ctx context.Context, c client.Client, namespace, name, pool 
 }
 
 // Bind binds the existing instance copy inst to the current incarnation of
-// Host host, as the cell scheduler would: it applies spec.hostRef {host,
-// HostUID(host)} and the host label, under the host scheduler's field
-// manager, guarded by inst's UID. c is the cell client the write goes
-// through (a cell admin's, in most specs). inst is updated from the
-// answer. Instances are never created bound (cell allocation and fencing
-// design §4.12, B-create): a fixture creates the copy unbound, then binds
-// it (CreateBound).
+// Host host, as the cell scheduler does (cell allocation and fencing design
+// §4.4): through a Reserved entry at inst's revision in the host's record
+// (Reserve, which makes the record ready first), then the binding, then the
+// entry confirmed. c is the cell client the writes go through (a cell
+// admin's, in most specs). inst is updated from the answer. Instances are
+// never created bound (design §4.12, B-create): a fixture creates the copy
+// unbound, then binds it (CreateBound).
+//
+// An interface whose grant copy does not exist yet cannot be reserved: it is
+// taken out of inst for the reservation and listed again in the write that
+// binds (a bound instance may add interfaces), and its grant copy, created
+// later, takes its slot by a NIC grow (CreateGrant). A Host that does not
+// exist is bound to without a reservation, for the cell to judge.
 func Bind(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string) error {
 	uid, err := HostUID(ctx, c, host)
 	if err != nil {
 		return err
 	}
+	if absent(uid) {
+		return bindUnreserved(ctx, c, inst, host, uid)
+	}
+	later, err := withoutUngranted(ctx, c, inst)
+	if err != nil {
+		return err
+	}
+	if err := reserveAndBind(ctx, c, inst, host, uid, func(i *runtimev1alpha1.MachineInstance) {
+		i.Spec.Interfaces = append(i.Spec.Interfaces, later...)
+	}); err != nil {
+		return err
+	}
+	return confirm(ctx, c, inst, host)
+}
+
+// reserveAndBind reserves inst on host (Reserve) and binds it to {host, uid}
+// at the reserved revision, with bind's further changes, again from the
+// reservation while another writer changed inst in between (its revision
+// moved past the reservation's).
+func reserveAndBind(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string, uid types.UID,
+	bind func(*runtimev1alpha1.MachineInstance)) error {
+	return retry(ctx, func(ctx context.Context) error {
+		if err := Reserve(ctx, c, inst, host); err != nil {
+			return fmt.Errorf("reserving instance %s/%s on host %s: %w", inst.Namespace, inst.Name, host, err)
+		}
+		if inst.Labels == nil {
+			inst.Labels = map[string]string{}
+		}
+		inst.Labels[runtimev1alpha1.LabelHost] = host
+		inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: uid}
+		bind(inst)
+		if err := c.Update(ctx, inst); err != nil {
+			return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
+		}
+		return nil
+	})
+}
+
+// absent says whether uid is HostUID's answer for a Host that does not
+// exist.
+func absent(uid types.UID) bool { return strings.HasPrefix(string(uid), "absent-") }
+
+// bindUnreserved applies inst's binding to {host, uid} with no reservation.
+func bindUnreserved(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string, uid types.UID) error {
 	apply := runtimeac.MachineInstance(inst.Name, inst.Namespace).
 		WithUID(inst.UID).
 		WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
@@ -77,12 +127,44 @@ func Bind(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineIns
 	return c.Get(ctx, client.ObjectKeyFromObject(inst), inst)
 }
 
+// withoutUngranted takes the interfaces whose grant copies do not exist out
+// of the unbound instance inst, and returns them.
+func withoutUngranted(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance) ([]runtimev1alpha1.InstanceInterface, error) {
+	var later []runtimev1alpha1.InstanceInterface
+	err := retry(ctx, func(ctx context.Context) error {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+			return err
+		}
+		later = nil
+		var kept []runtimev1alpha1.InstanceInterface
+		for _, f := range inst.Spec.Interfaces {
+			g := &runtimev1alpha1.NetworkAttachment{}
+			switch err := c.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: f.AttachmentName}, g); {
+			case apierrors.IsNotFound(err):
+				later = append(later, f)
+			case err != nil:
+				return err
+			default:
+				kept = append(kept, f)
+			}
+		}
+		if len(later) == 0 {
+			return nil
+		}
+		inst.Spec.Interfaces = kept
+		return c.Update(ctx, inst)
+	})
+	return later, err
+}
+
 // CreateBound creates inst, which names the host it is to be bound to in
 // spec.hostRef.name (or, without one, in its host label), unbound, then
-// binds it there in one update, with HostUID(host). Any other field of inst
-// is created as given. So that no scheduler binds the copy in between, it
-// is created without its pool (spec.poolRef and the pool label), which the
-// binding update sets (a pool is set once: from none to its own).
+// binds it there as Bind does: its interfaces, whose grant copies cannot
+// exist before it does, are listed in the write that binds. Any other field
+// of inst is created as given. So that no scheduler binds the copy in
+// between, it is created without its pool (spec.poolRef and the pool
+// label), which the binding update sets (a pool is set once: from none to
+// its own).
 func CreateBound(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, opts ...client.CreateOption) error {
 	host := inst.Labels[runtimev1alpha1.LabelHost]
 	if inst.Spec.HostRef != nil {
@@ -91,31 +173,45 @@ func CreateBound(ctx context.Context, c client.Client, inst *runtimev1alpha1.Mac
 	if host == "" {
 		return c.Create(ctx, inst, opts...)
 	}
+	uid, err := HostUID(ctx, c, host)
+	if err != nil {
+		return err
+	}
 	pool := inst.Spec.PoolRef
 	poolLabel, labelled := inst.Labels[runtimev1alpha1.LabelPool]
+	interfaces := inst.Spec.Interfaces
 	inst.Spec.HostRef, inst.Spec.PoolRef = nil, nil
+	if !absent(uid) {
+		inst.Spec.Interfaces = nil
+	}
 	delete(inst.Labels, runtimev1alpha1.LabelHost)
 	delete(inst.Labels, runtimev1alpha1.LabelPool)
 	if err := c.Create(ctx, inst, opts...); err != nil {
 		return err
 	}
-	uid, err := HostUID(ctx, c, host)
-	if err != nil {
+	bind := func(i *runtimev1alpha1.MachineInstance) {
+		if labelled {
+			i.Labels[runtimev1alpha1.LabelPool] = poolLabel
+		}
+		i.Spec.PoolRef = pool
+		i.Spec.Interfaces = interfaces
+	}
+	if absent(uid) {
+		if inst.Labels == nil {
+			inst.Labels = map[string]string{}
+		}
+		inst.Labels[runtimev1alpha1.LabelHost] = host
+		inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: uid}
+		bind(inst)
+		if err := c.Update(ctx, inst); err != nil {
+			return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
+		}
+		return nil
+	}
+	if err := reserveAndBind(ctx, c, inst, host, uid, bind); err != nil {
 		return err
 	}
-	if inst.Labels == nil {
-		inst.Labels = map[string]string{}
-	}
-	inst.Labels[runtimev1alpha1.LabelHost] = host
-	if labelled {
-		inst.Labels[runtimev1alpha1.LabelPool] = poolLabel
-	}
-	inst.Spec.PoolRef = pool
-	inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: uid}
-	if err := c.Update(ctx, inst); err != nil {
-		return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
-	}
-	return nil
+	return confirm(ctx, c, inst, host)
 }
 
 // HostUID is the UID of the current incarnation of Host host as c reads

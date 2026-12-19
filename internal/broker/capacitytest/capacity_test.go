@@ -116,7 +116,7 @@ var _ = Describe("capacity reporter", func() {
 			inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"}
 		}
 		// Bound through a reservation: the record holds its room.
-		Expect(testenv.CreateBoundReserved(ctx, pool, inst)).To(Succeed())
+		Expect(testenv.CreateBound(ctx, pool, inst)).To(Succeed())
 		return inst
 	}
 

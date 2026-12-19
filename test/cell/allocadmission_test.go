@@ -5,13 +5,18 @@ package cell_test
 
 import (
 	"encoding/json"
+	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -64,10 +69,67 @@ var _ = Describe("allocation admission covers every verb", func() {
 	})
 
 	// B-bind (design §4.5): a bind without a reservation, by PUT, merge
-	// patch, JSON patch or apply. Pending: the rule is implemented and
-	// unit-tested (allocadmission, B7.4b.8), but it is not wired into the
-	// chain until the scheduler places through reservations and records can
-	// be cleared (B7.4b.10, .11, .14, .16): wired now, it would refuse every
-	// bind in the cell (plan B, Deviations, "Phase B7.4b (1–9)").
-	PIt("refuses a cell admin's bind without a reservation, by PUT, merge patch, JSON patch and apply alike (B-bind)", func() {})
+	// patch, JSON patch or apply, is refused for every writer, a cell admin
+	// included; once reserved at the instance's revision, the bind is
+	// admitted.
+	It("refuses a cell admin's bind without a reservation, by PUT, merge patch, JSON patch and apply alike (B-bind)", func(ctx SpecContext) {
+		ns, h := "ecto-"+uuidShort(), "h-"+uuidShort()
+		registerHost(ctx, h)
+		Expect(testenv.ReadyHost(ctx, admin, h)).To(Succeed())
+		host := &runtimev1alpha1.Host{}
+		Expect(admin.Get(ctx, client.ObjectKey{Name: h}, host)).To(Succeed())
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web.e1", Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m1"}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m1"}, Epoch: 1,
+				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
+					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}}},
+		}
+		Expect(admin.Create(ctx, inst)).To(Succeed())
+		rc := versioned.NewForConfigOrDie(cell.AdminConfig()).RuntimeV1alpha1().RESTClient()
+		binding := map[string]any{"metadata": map[string]any{"labels": map[string]any{runtimev1alpha1.LabelHost: h}},
+			"spec": map[string]any{"hostRef": map[string]any{"name": h, "uid": string(host.UID)}}}
+		merge, err := json.Marshal(binding)
+		Expect(err).NotTo(HaveOccurred())
+		apply, err := json.Marshal(map[string]any{"apiVersion": runtimev1alpha1.SchemeGroupVersion.String(), "kind": "MachineInstance",
+			"metadata": map[string]any{"namespace": ns, "name": inst.Name, "labels": map[string]any{runtimev1alpha1.LabelHost: h}},
+			"spec":     binding["spec"]})
+		Expect(err).NotTo(HaveOccurred())
+		jsonPatch, err := json.Marshal([]map[string]any{
+			{"op": "add", "path": "/metadata/labels/" + strings.ReplaceAll(runtimev1alpha1.LabelHost, "/", "~1"), "value": h},
+			{"op": "add", "path": "/spec/hostRef", "value": binding["spec"].(map[string]any)["hostRef"]}})
+		Expect(err).NotTo(HaveOccurred())
+		for _, tc := range []struct {
+			name string
+			do   func() error
+		}{
+			{"PUT", func() error {
+				put := inst.DeepCopy()
+				Expect(admin.Get(ctx, client.ObjectKeyFromObject(inst), put)).To(Succeed())
+				put.Labels[runtimev1alpha1.LabelHost] = h
+				put.Spec.HostRef = &runtimev1alpha1.HostReference{Name: h, UID: host.UID}
+				return admin.Update(ctx, put)
+			}},
+			{"a merge patch", func() error {
+				return rc.Patch(types.MergePatchType).Namespace(ns).Resource("machineinstances").Name(inst.Name).Body(merge).Do(ctx).Error()
+			}},
+			{"a JSON patch", func() error {
+				return rc.Patch(types.JSONPatchType).Namespace(ns).Resource("machineinstances").Name(inst.Name).Body(jsonPatch).Do(ctx).Error()
+			}},
+			{"a server-side apply", func() error {
+				return rc.Patch(types.ApplyPatchType).Namespace(ns).Resource("machineinstances").Name(inst.Name).
+					Param("fieldManager", runtimev1alpha1.FieldManagerHostScheduler).Param("force", "true").Body(apply).Do(ctx).Error()
+			}},
+		} {
+			err := tc.do()
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%s: %v", tc.name, err)
+			Expect(err.Error()).To(ContainSubstring("Reserved entry"), tc.name)
+			got := &runtimev1alpha1.MachineInstance{}
+			Expect(admin.Get(ctx, client.ObjectKeyFromObject(inst), got)).To(Succeed())
+			Expect(got.Spec.HostRef).To(BeNil(), "%s: nothing was stored", tc.name)
+		}
+
+		By("reserved at the instance's revision, the bind is admitted")
+		Expect(testenv.BindReserved(ctx, admin, inst, h)).To(Succeed())
+		Expect(inst.Spec.HostRef).To(Equal(&runtimev1alpha1.HostReference{Name: h, UID: host.UID}))
+	})
 })
