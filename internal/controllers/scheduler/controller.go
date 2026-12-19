@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -251,7 +252,9 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 			}
 			return nil, false, err
 		}
-		if !constrained(na.Status.Phase) {
+		// A grant of another incarnation of the instance (its instanceUID)
+		// is not this one's: not present yet.
+		if na.Spec.InstanceUID != inst.UID || !constrained(na.Status.Phase) {
 			return nil, false, nil
 		}
 		grants = append(grants, grant{name: na.Name, uid: na.UID, rv: na.ResourceVersion, network: true, nic: netclass.FromGrant(na), poolRef: na.Spec.PoolRef, topology: na.Status.AllowedTopology})
@@ -267,7 +270,7 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 			}
 			return nil, false, err
 		}
-		if !constrained(va.Status.Phase) {
+		if va.Spec.InstanceUID != inst.UID || !constrained(va.Status.Phase) {
 			return nil, false, nil
 		}
 		grants = append(grants, grant{name: va.Name, uid: va.UID, rv: va.ResourceVersion, poolRef: va.Spec.PoolRef, topology: va.Status.AllowedTopology})
@@ -477,7 +480,13 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&computev1alpha1.MachinePool{}, poolToUnplaced).
 		// A cell turning placeable (registered, connected, reporting, ...)
 		// may make unplaced instances schedulable.
-		Watches(&computev1alpha1.ComputeCell{}, poolToUnplaced).
+		Watches(&computev1alpha1.ComputeCell{}, poolToUnplaced, builder.WithPredicates(predicate.Funcs{
+			UpdateFunc: func(e event.UpdateEvent) bool {
+				old, oldOK := e.ObjectOld.(*computev1alpha1.ComputeCell)
+				cur, curOK := e.ObjectNew.(*computev1alpha1.ComputeCell)
+				return !oldOK || !curOK || PlaceabilityChanged(old, cur)
+			},
+		})).
 		// A deleted instance, or one that starts terminating, frees its slot
 		// even if its pool never accounted for it, in which case no pool
 		// status change would follow.
@@ -491,4 +500,20 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		})).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r)
+}
+
+// PlaceabilityChanged reports whether a cell's update may change where
+// instances are placed: its spec, its deletion, or the status of one of
+// the placeable conditions. A health report alone (every 30 s per cell)
+// does not wake the scheduler.
+func PlaceabilityChanged(old, cur *computev1alpha1.ComputeCell) bool {
+	if !apiequality.Semantic.DeepEqual(old.Spec, cur.Spec) || old.DeletionTimestamp.IsZero() != cur.DeletionTimestamp.IsZero() {
+		return true
+	}
+	for _, t := range cell.PlaceableConditions {
+		if meta.IsStatusConditionTrue(old.Status.Conditions, t) != meta.IsStatusConditionTrue(cur.Status.Conditions, t) {
+			return true
+		}
+	}
+	return false
 }
