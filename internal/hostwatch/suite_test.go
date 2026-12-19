@@ -15,7 +15,6 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -35,6 +34,9 @@ var pool client.Client
 // suiteCache reads what the suite's hostwatch reads: its manager's cache.
 var suiteCache client.Reader
 
+// probes is the address of the suite hostwatch's health probes.
+var probes string
+
 func TestHostwatch(t *testing.T) {
 	SetDefaultEventuallyPollingInterval(100 * time.Millisecond)
 	SetDefaultEventuallyTimeout(20 * time.Second)
@@ -50,17 +52,17 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	c, cell := testenv.StartPool(scheme, "pool-a")
 	pool = c
 
-	// The hostwatch runs as the cell controller manager (cell-controllers spec §5.1).
+	// The hostwatch runs as the cell controller manager (cell-controllers
+	// spec §5.1), assembled as cmd/ectobase-cell-controller-manager
+	// assembles it: with its progress Lease and its readiness checks.
+	probes = testenv.ProbeAddress()
 	mgr, err := ctrl.NewManager(cell.ControllerManagerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
-		Cache: testenv.LeaseCache(runtimev1alpha1.DefaultHostLeaseNamespace)})
+		HealthProbeBindAddress: probes,
+		Cache:                  testenv.LeaseCache(runtimev1alpha1.DefaultHostLeaseNamespace, runtimev1alpha1.DefaultElectionNamespace)})
 	Expect(err).NotTo(HaveOccurred())
 	suiteCache = mgr.GetClient()
 	testenv.SetCellConfiguration(ctx, pool, cellConfiguration(grace))
-	Expect((&hostwatch.Reconciler{
-		Client:         mgr.GetClient(),
-		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
-		Config:         cellconfig.NewReader(mgr.GetClient()).Get,
-	}).SetupWithManager(mgr)).To(Succeed())
+	Expect(hostwatch.Assemble(mgr, hostwatch.Options{LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace})).To(Succeed())
 	testenv.RunManager(mgr)
 })
 

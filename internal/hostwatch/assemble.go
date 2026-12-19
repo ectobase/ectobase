@@ -1,0 +1,73 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package hostwatch
+
+import (
+	"fmt"
+	"time"
+
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/progress"
+)
+
+// Options are what Assemble runs the cell controller manager with.
+type Options struct {
+	// LeaseNamespace holds the hosts' Leases.
+	LeaseNamespace string
+	// StallBound is how long one reconcile may be in flight before the
+	// progress Lease stops being renewed; zero means
+	// progress.DefaultStallBound.
+	StallBound time.Duration
+	// APIReader reads past the cache; nil means the manager's (a test
+	// seam).
+	APIReader client.Reader
+}
+
+// Assemble adds to mgr, the cell controller manager's manager on the cell
+// (cmd/ectobase-cell-controller-manager, and the suites that run it), the
+// hostwatch (with the drain) wrapped by a progress Tracker,
+// the renewer of the progress Lease policy.LeaseControllerManagerProgress in
+// runtimev1alpha1.DefaultElectionNamespace, and the readiness checks
+// "cell-configuration" and "progress" (cell-controllers spec §4, §5.1).
+// The manager's cache must hold Leases of LeaseNamespace and of the
+// election namespace.
+func Assemble(mgr ctrl.Manager, o Options) error {
+	cellConfig := cellconfig.NewReader(mgr.GetClient())
+	if err := mgr.AddReadyzCheck("cell-configuration", cellConfig.Check); err != nil {
+		return err
+	}
+	renewer := &progress.Renewer{
+		Namespace: runtimev1alpha1.DefaultElectionNamespace,
+		Name:      policy.LeaseControllerManagerProgress,
+		Bound:     o.StallBound,
+	}
+	if err := progress.Add(mgr, renewer); err != nil {
+		return fmt.Errorf("adding the progress Lease: %w", err)
+	}
+	if err := (&Reconciler{
+		Client:         mgr.GetClient(),
+		APIReader:      o.APIReader,
+		LeaseNamespace: o.LeaseNamespace,
+		Config:         cellConfig.Get,
+		Tracker:        renewer.Tracker,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setting up the hostwatch: %w", err)
+	}
+	return nil
+}
+
+// tracked is r, its every Reconcile recorded in r.Tracker if set, by the
+// wall clock the progress renewer reads too.
+func (r *Reconciler) tracked() reconcile.Reconciler {
+	if r.Tracker == nil {
+		return r
+	}
+	return progress.Wrap(r, r.Tracker, time.Now)
+}

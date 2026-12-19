@@ -52,6 +52,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/liveness"
+	"github.com/ectobase/ectobase/internal/progress"
 )
 
 // FieldManager is the server-side-apply field manager of the hostwatch: it
@@ -81,6 +82,9 @@ type Reconciler struct {
 	// recovery and release, a Lost Host's recovery requests, the drain)
 	// needs no configuration and goes on.
 	Config func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error)
+	// Tracker, when set, records every Reconcile in flight, by the local
+	// wall clock, for the process's progress Lease (progress.Renewer).
+	Tracker *progress.Tracker
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
 	// APIReader reads past the cache; nil means Client. A Host is taken for
@@ -376,7 +380,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&runtimev1alpha1.Host{}).
 		Watches(&coordinationv1.Lease{}, byLease).
 		Watches(&runtimev1alpha1.MachineInstance{}, byHostLabel).
-		Complete(r)
+		Complete(r.tracked())
 }
 
 // drain carries host's drain onto its copies and itself: while spec.drain is
