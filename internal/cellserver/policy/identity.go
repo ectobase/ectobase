@@ -44,6 +44,16 @@ const (
 	LeaseControllerManagerProgress = "ectobase-cell-controller-manager-progress"
 )
 
+// ElectionLease returns the election Lease of the controller identity, ""
+// for none. Its fencing token (cell allocation and fencing design §3) is
+// checked against this Lease, chosen by the identity, never by the token.
+func ElectionLease(identity string) string {
+	if l := ControllerLeases(identity); len(l) > 0 {
+		return l[0]
+	}
+	return ""
+}
+
 // ControllerLeases returns the Leases the controller identity writes.
 func ControllerLeases(identity string) []string {
 	switch identity {

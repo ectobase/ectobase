@@ -1,0 +1,207 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cellcontrollers
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/utils/ptr"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/fencingtoken"
+)
+
+// testNow is the server's clock in the plugin's unit tests.
+var testNow = time.Unix(100000, 0)
+
+// tenureOf is the tenure the test plugin's election Lease of the controller
+// identity id records (electionLeases): each role's its own.
+func tenureOf(id string) fencingtoken.Token {
+	if id == policy.GroupCellControllerManager {
+		return fencingtoken.Token{LeaseUID: "cm-uid", Transitions: 7, Holder: "cm-1_b"}
+	}
+	return fencingtoken.Token{LeaseUID: "sched-uid", Transitions: 2, Holder: "sched-1_a"}
+}
+
+// electionLeases is the test plugin's Lease store: each fenced role's
+// election Lease records tenureOf(role), renewed at renewed for 15 s;
+// changed, if set, changes them as stored.
+type electionLeases struct {
+	renewed time.Time
+	changed func(*coordinationv1.Lease) *coordinationv1.Lease
+	err     error
+	reads   []string
+}
+
+func (e *electionLeases) get(_ context.Context, namespace, name string) (*coordinationv1.Lease, error) {
+	e.reads = append(e.reads, namespace+"/"+name)
+	if e.err != nil {
+		return nil, e.err
+	}
+	var t fencingtoken.Token
+	switch {
+	case namespace != runtimev1alpha1.DefaultElectionNamespace:
+		return nil, nil
+	case name == policy.LeaseScheduler:
+		t = tenureOf(policy.GroupCellScheduler)
+	case name == policy.LeaseControllerManager:
+		t = tenureOf(policy.GroupCellControllerManager)
+	default:
+		return nil, nil
+	}
+	l := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: t.LeaseUID},
+		Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To(t.Holder), LeaseTransitions: ptr.To(t.Transitions),
+			LeaseDurationSeconds: ptr.To[int32](15), RenewTime: ptr.To(metav1.NewMicroTime(e.renewed))}}
+	if e.changed != nil {
+		return e.changed(l), nil
+	}
+	return l, nil
+}
+
+// fenced is ctx with tok presented, as the cell-apiserver's filter puts it.
+func fenced(tok fencingtoken.Token) context.Context {
+	return fencingtoken.WithPresented(context.Background(), []string{tok.String()})
+}
+
+// fencedPlugin is a plugin whose Hosts are h, whose Leases are leases, at
+// testNow.
+func fencedPlugin(h hosts, leases *electionLeases) *Plugin {
+	return New(Options{Host: h.get, Lease: leases.get, Now: func() time.Time { return testNow }})
+}
+
+// writes are a write of each verb admission sees, by u, each of which u's
+// rules admit with a valid token (the matrix of cell-controllers spec
+// §5.4): an update of the main resource (an update, a patch or an apply
+// alike) and of the status subresource. A create or a delete reaches the
+// token check too; their rules refuse them afterwards.
+func writes(u user.Info) []row {
+	switch u {
+	case scheduler:
+		inst := instance()
+		return []row{
+			{"bind (update, patch, apply)", update(u, "", bound("a"), inst), true},
+			{"HostScheduled (status)", update(u, "status", with(inst, func(i *runtimeapi.MachineInstance) {
+				i.Status.Conditions = []metav1.Condition{cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionTrue, "Scheduled")}
+			}), inst), true},
+			{"grant label", update(u, "", netGrant("a"), netGrant("")), true},
+			{"create", create(u, instance()), false},
+			{"delete", del(u, instance()), false},
+		}
+	case controllerManager:
+		return []row{
+			{"Host loss (status)", update(u, "status", lostHost("a"), storedHost("a")), true},
+			{"create", create(u, instance()), false},
+			{"delete", del(u, instance()), false},
+		}
+	}
+	return nil
+}
+
+func validate(p *Plugin, ctx context.Context, a admission.Attributes) error {
+	return p.Validate(ctx, a, nil)
+}
+
+// TestFencing: every non-exempt write of the cell scheduler and the cell
+// controller manager is admitted only with the current token of its own
+// role's election Lease, read from storage (cell allocation and fencing
+// design §3.5).
+func TestFencing(t *testing.T) {
+	for _, u := range []user.Info{scheduler, controllerManager} {
+		role := u.GetName()
+		cur := tenureOf(role)
+		other := tenureOf(policy.GroupCellScheduler)
+		if role == policy.GroupCellScheduler {
+			other = tenureOf(policy.GroupCellControllerManager)
+		}
+		fresh := &electionLeases{renewed: testNow.Add(-14 * time.Second)}
+		for _, w := range writes(u) {
+			name := role + ": " + w.name
+			// The current token: the rules decide.
+			if err := validate(fencedPlugin(hosts{"a": storedHost("a")}, fresh), fenced(cur), w.a); (err == nil) != w.admit {
+				t.Errorf("%s with the current token: %v", name, err)
+			} else if err != nil && strings.Contains(err.Error(), "fencing token") {
+				t.Errorf("%s with the current token: refused for its token: %v", name, err)
+			}
+			for _, tc := range []struct {
+				why    string
+				ctx    context.Context
+				leases *electionLeases
+				reason string
+			}{
+				{"a stale holder", fenced(fencingtoken.Token{LeaseUID: cur.LeaseUID, Transitions: cur.Transitions, Holder: "old_z"}), fresh, "stale fencing token"},
+				{"the same holder, older transitions", fenced(fencingtoken.Token{LeaseUID: cur.LeaseUID, Transitions: cur.Transitions - 1, Holder: cur.Holder}), fresh, "stale fencing token"},
+				{"a recreated Lease (new UID)", fenced(cur), &electionLeases{renewed: fresh.renewed, changed: func(l *coordinationv1.Lease) *coordinationv1.Lease {
+					l.UID = types.UID("recreated")
+					l.Spec.LeaseTransitions = ptr.To(cur.Transitions)
+					return l
+				}}, "stale fencing token"},
+				{"an expired Lease", fenced(cur), &electionLeases{renewed: testNow.Add(-15 * time.Second)}, "stale fencing token"},
+				{"a deleted Lease", fenced(cur), &electionLeases{renewed: fresh.renewed, changed: func(*coordinationv1.Lease) *coordinationv1.Lease { return nil }}, "stale fencing token"},
+				{"an unreadable Lease", fenced(cur), &electionLeases{err: errors.New("etcd: secret detail")}, "could not read the election Lease"},
+				{"no token", context.Background(), fresh, "missing fencing token"},
+				{"a malformed token", fencingtoken.WithPresented(context.Background(), []string{"v1;" + string(cur.LeaseUID)}), fresh, "malformed fencing token"},
+				{"two tokens", fencingtoken.WithPresented(context.Background(), []string{cur.String(), cur.String()}), fresh, "malformed fencing token"},
+				{"the other role's token", fenced(other), fresh, "stale fencing token"},
+			} {
+				err := validate(fencedPlugin(hosts{"a": storedHost("a")}, tc.leases), tc.ctx, w.a)
+				if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), tc.reason) {
+					t.Errorf("%s with %s: %v, want a refusal with %q", name, tc.why, err, tc.reason)
+				}
+				if err != nil && strings.Contains(err.Error(), "secret detail") {
+					t.Errorf("%s with %s: the refusal discloses the cause: %v", name, tc.why, err)
+				}
+			}
+		}
+		// The Lease read is the role's own, whatever the token says.
+		leases := &electionLeases{renewed: fresh.renewed}
+		_ = validate(fencedPlugin(hosts{"a": storedHost("a")}, leases), fenced(other), writes(u)[0].a)
+		want := runtimev1alpha1.DefaultElectionNamespace + "/" + policy.ElectionLease(role)
+		if len(leases.reads) != 1 || leases.reads[0] != want {
+			t.Errorf("%s: read %v, want %s", role, leases.reads, want)
+		}
+	}
+}
+
+// TestFencingExemptions: Lease writes (the election Lease, which
+// establishes the tenure, and the progress Lease) need no token (design
+// §3.3), and identities that are not fenced present none.
+func TestFencingExemptions(t *testing.T) {
+	leases := &electionLeases{err: errors.New("no Lease is read")}
+	p := fencedPlugin(nil, leases)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		a    admission.Attributes
+	}{
+		{"the scheduler creates its election Lease", create(scheduler, electionLease(policy.LeaseScheduler))},
+		{"the scheduler renews its election Lease", update(scheduler, "", electionLease(policy.LeaseScheduler), electionLease(policy.LeaseScheduler))},
+		{"the scheduler renews its progress Lease", update(scheduler, "", electionLease(policy.LeaseSchedulerProgress), electionLease(policy.LeaseSchedulerProgress))},
+		{"the controller manager creates its progress Lease", create(controllerManager, electionLease(policy.LeaseControllerManagerProgress))},
+		{"the controller manager renews its election Lease", update(controllerManager, "", electionLease(policy.LeaseControllerManager), electionLease(policy.LeaseControllerManager))},
+		{"an admin binds", update(admin, "", bound("a"), instance())},
+	} {
+		if err := validate(p, ctx, tc.a); err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+	if len(leases.reads) != 0 {
+		t.Errorf("read %v", leases.reads)
+	}
+	// The broker is not fenced (plan C): its writes need no token.
+	if err := validate(p, ctx, create(broker, instance())); err != nil && strings.Contains(err.Error(), "fencing token") {
+		t.Errorf("the broker: %v", err)
+	}
+}

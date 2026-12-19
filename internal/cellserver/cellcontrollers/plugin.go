@@ -19,14 +19,20 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apiserver/pkg/admission"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/fencingtoken"
 	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
@@ -41,6 +47,15 @@ type Options struct {
 	// RecoveryRequested=True/HostLost upgrade only for one that is gone or
 	// Lost; a read error refuses either (fail closed).
 	Host func(ctx context.Context, name string) (*runtimeapi.Host, error)
+	// Lease reads the Lease namespace/name as stored, from etcd and never
+	// from a cache (a quorum read): (nil, nil) if there is none. Every
+	// non-exempt write of the cell scheduler and the cell controller manager
+	// is admitted only with the fencing token its role's election Lease
+	// records (fenced); a read error refuses it (fail closed).
+	Lease func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error)
+	// Now is the server's clock, against which an election Lease expires;
+	// nil means time.Now.
+	Now func() time.Time
 }
 
 // Plugin is the validating admission plugin.
@@ -66,6 +81,12 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	id, claims := policy.ControllerIdentity(a.GetUserInfo())
 	if claims && id == "" {
 		return admission.NewForbidden(a, errors.New("not a well-formed controller identity"))
+	}
+	switch id {
+	case policy.GroupCellScheduler, policy.GroupCellControllerManager:
+		if err := p.fenced(ctx, a, id); err != nil {
+			return admission.NewForbidden(a, err)
+		}
 	}
 	switch id {
 	case policy.GroupCellBroker:
@@ -146,4 +167,43 @@ func fieldPaths(parent string, fields []string) []fieldpath.Path {
 		out = append(out, fieldallow.Path(parent, f))
 	}
 	return out
+}
+
+// leases is the Lease resource. Lease writes are exempt from the fencing
+// token: the authorizer lets a controller write its election and progress
+// Leases only (policy.ControllerLeases), the election Lease establishes the
+// tenure, and the progress Lease is a liveness signal (cell allocation and
+// fencing design §3.3).
+var leases = schema.GroupResource{Group: coordinationv1.GroupName, Resource: "leases"}
+
+// fenced admits a write of the fenced identity id (the cell scheduler, the
+// cell controller manager) iff it presents the fencing token its own
+// role's election Lease records now, read from etcd (design §3.5): the same
+// UID, holder and transitions, and the Lease not expired by the server's
+// clock. The Lease is the identity's, never one the token names, so a
+// token is worth nothing to another identity. The check holds at admission
+// time only: a write admitted here may commit after the tenure ended, so
+// nothing that must hold across that gap (capacity) rests on it.
+func (p *Plugin) fenced(ctx context.Context, a admission.Attributes, id string) error {
+	if a.GetResource().GroupResource() == leases {
+		return nil
+	}
+	tok, err := fencingtoken.Presented(ctx)
+	if err != nil {
+		return err
+	}
+	name := policy.ElectionLease(id)
+	if p.o.Lease == nil {
+		return errors.New("the cell cannot read election Leases: no fenced write is admitted")
+	}
+	l, err := p.o.Lease(ctx, runtimev1alpha1.DefaultElectionNamespace, name)
+	if err != nil {
+		utilruntime.HandleError(fmt.Errorf("checking the fencing token of %s: reading the election Lease %s: %w", id, name, err))
+		return fmt.Errorf("the cell could not read the election Lease %s to check the fencing token: retry later", name)
+	}
+	now := time.Now
+	if p.o.Now != nil {
+		now = p.o.Now
+	}
+	return fencingtoken.Check(tok, l, now())
 }

@@ -18,13 +18,18 @@ import (
 
 	"github.com/spf13/pflag"
 	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/generic"
+	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/apiserver/pkg/server/dynamiccertificates"
 
@@ -38,6 +43,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/hvadmission"
 	"github.com/ectobase/ectobase/internal/cellserver/lease"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/fencingtoken"
 )
 
 // Options are the cell mode's flags.
@@ -59,6 +65,7 @@ type Options struct {
 	Hooks boundary.Hooks
 
 	boundary *boundary.Boundary
+	leases   *genericregistry.Store // the Lease store, for the fencing token's Lease reads
 }
 
 // AddFlags adds o's flags.
@@ -104,7 +111,7 @@ func Configure(b *apiserver.Builder, scheme *runtime.Scheme, o *Options) (*apise
 	}
 	o.boundary = boundary.New(o.Hooks)
 	return b.
-		WithAPIGroupFn(lease.APIGroup).
+		WithAPIGroupFn(o.leaseGroup).
 		WithStorageDecorator(o.boundary.Decorate).
 		WithGroupVersions(coordinationv1.SchemeGroupVersion).
 		WithStandalone(o.standalone()).
@@ -139,11 +146,12 @@ func (o *Options) standalone() apiserver.Standalone {
 			c.RESTOptionsGetter = noGarbageCollector{c.RESTOptionsGetter}
 			o.boundary.SetRESTOptionsGetter(c.RESTOptionsGetter)
 			c.AddReadyzChecks(o.boundary.ReadyzCheck())
-			// A degraded replica closes its hypervisor connections, inside
-			// authentication (it needs the user).
+			// A degraded replica closes its hypervisor connections, and a
+			// controller's fencing token goes into the request context: both
+			// inside authentication (they need the user).
 			chain := c.BuildHandlerChainFunc
 			c.BuildHandlerChainFunc = func(h http.Handler, conf *genericapiserver.Config) http.Handler {
-				return chain(o.boundary.WithConnectionClose(h), conf)
+				return chain(o.boundary.WithConnectionClose(withFencingToken(h)), conf)
 			}
 			if err := c.AddPostStartHook("cell-revocations", o.boundary.StartRevoker); err != nil {
 				return nil, nil, err
@@ -160,20 +168,21 @@ func (o *Options) standalone() apiserver.Standalone {
 // binding transitions (I1–I4) hold for every writer, then the controllers'
 // field ownership (cell-controllers spec §5.4).
 func (o *Options) admission() admission.Interface {
-	return o.admissionReading(o.boundary.Owner, o.boundary.Host)
+	return o.admissionReading(o.boundary.Owner, o.boundary.Host, o.lease)
 }
 
 // admissionReading is the admission chain reading stored instances with
-// owner and stored Hosts with host.
+// owner, stored Hosts with host and stored Leases with leases.
 func (o *Options) admissionReading(owner func(ctx context.Context, namespace, name string) (*runtimeapi.MachineInstance, error),
-	host func(ctx context.Context, name string) (*runtimeapi.Host, error)) admission.Interface {
+	host func(ctx context.Context, name string) (*runtimeapi.Host, error),
+	leases func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error)) admission.Interface {
 	return admission.NewChainHandler(
 		hvadmission.New(hvadmission.Options{
 			Pool: o.Pool, HostLabelKeys: o.HostLabelKeys, HostLeaseNamespace: o.HostLeaseNamespace,
 			LeaseDurationMin: o.HostLeaseDurationMin, LeaseDurationMax: o.HostLeaseDurationMax,
 			Owner: owner,
 		}),
-		cellcontrollers.New(cellcontrollers.Options{Host: host}),
+		cellcontrollers.New(cellcontrollers.Options{Host: host, Lease: leases}),
 	)
 }
 
@@ -187,4 +196,55 @@ func (g noGarbageCollector) GetRESTOptions(resource schema.GroupResource, exampl
 	o, err := g.RESTOptionsGetter.GetRESTOptions(resource, example)
 	o.EnableGarbageCollection = false
 	return o, err
+}
+
+// leaseGroup is lease.APIGroup, keeping the Lease store for lease.
+func (o *Options) leaseGroup(scheme *runtime.Scheme, codecs serializer.CodecFactory, c *genericapiserver.CompletedConfig) genericapiserver.APIGroupInfo {
+	info := lease.APIGroup(scheme, codecs, c)
+	o.leases, _ = info.VersionedResourcesStorageMap[coordinationv1.SchemeGroupVersion.Version][lease.Resource.Resource].(*genericregistry.Store)
+	return info
+}
+
+// lease reads the Lease namespace/name as stored, from etcd, never from the
+// watch cache (a Get without a resourceVersion goes to etcd: k8s.io/apiserver
+// pkg/storage/cacher/delegator.go, CacheDelegator.Get): the fencing token's
+// quorum read (cell allocation and fencing design §3.5). It returns (nil,
+// nil) if there is none; the admission fails closed on an error.
+func (o *Options) lease(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error) {
+	if o.leases == nil {
+		return nil, errors.New("the Lease storage is not installed")
+	}
+	obj, err := o.leases.Get(genericapirequest.WithNamespace(ctx, namespace), name, &metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	return obj.(*coordinationv1.Lease), nil
+}
+
+// withFencingToken wraps the API handler (inside authentication): the
+// Ectobase-Fencing-Token header goes into the request context for a
+// controller identity (fencingtoken.WithPresented), whose admission checks
+// it against its own role's election Lease; it is dropped from every
+// request, so nothing after this filter sees it (cell allocation and
+// fencing design §3.4). The context carries it to admission for every
+// write verb: create, update, patch, apply, delete, and the subresources.
+func withFencingToken(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		values := r.Header.Values(fencingtoken.Header)
+		if len(values) == 0 {
+			h.ServeHTTP(w, r)
+			return
+		}
+		r = r.Clone(r.Context())
+		r.Header.Del(fencingtoken.Header)
+		if u, ok := genericapirequest.UserFrom(r.Context()); ok {
+			if id, _ := policy.ControllerIdentity(u); id != "" {
+				r = r.WithContext(fencingtoken.WithPresented(r.Context(), values))
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
 }

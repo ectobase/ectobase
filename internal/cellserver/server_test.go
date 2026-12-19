@@ -5,21 +5,26 @@ package cellserver
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/utils/ptr"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/boundary"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/fencingtoken"
 )
 
 func TestValidate(t *testing.T) {
@@ -85,6 +90,7 @@ func TestChainOrder(t *testing.T) {
 		return g
 	}
 	// The stored owner web.e1 is bound to a; Host a exists, b does not.
+	tok := fencingtoken.Token{LeaseUID: "lease-u", Transitions: 1, Holder: "pod-1_a"}
 	owner := bound("a")
 	chain := o.admissionReading(func(context.Context, string, string) (*runtimeapi.MachineInstance, error) {
 		return owner.DeepCopy(), nil
@@ -94,6 +100,12 @@ func TestChainOrder(t *testing.T) {
 				return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a"}}, nil
 			}
 			return nil, nil
+		},
+		// Each fenced role holds its election Lease with the tenure tok.
+		func(_ context.Context, namespace, name string) (*coordinationv1.Lease, error) {
+			return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: tok.LeaseUID},
+				Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To(tok.Holder), LeaseTransitions: ptr.To(tok.Transitions),
+					LeaseDurationSeconds: ptr.To[int32](15), RenewTime: ptr.To(metav1.NowMicro())}}, nil
 		})
 	validate := func(u user.Info, op admission.Operation, opts runtime.Object, cur, old runtime.Object) error {
 		m := cur
@@ -106,7 +118,7 @@ func TestChainOrder(t *testing.T) {
 		}
 		a := admission.NewAttributesRecord(cur, old, schema.GroupVersionKind{}, "t", m.(metav1.Object).GetName(),
 			runtimev1alpha1.SchemeGroupVersion.WithResource(resource), "", op, opts, false, u)
-		return chain.(admission.ValidationInterface).Validate(context.Background(), a, nil)
+		return chain.(admission.ValidationInterface).Validate(fencingtoken.WithPresented(context.Background(), []string{tok.String()}), a, nil)
 	}
 	upd := &metav1.UpdateOptions{}
 	sched, brk, mgr := id(policy.GroupCellScheduler), id(policy.GroupCellBroker), id(policy.GroupCellControllerManager)
@@ -169,4 +181,42 @@ func with[T runtime.Object](obj T, f func(metav1.Object)) T {
 	c := obj.DeepCopyObject().(T)
 	f(any(c).(metav1.Object))
 	return c
+}
+
+// TestFencingTokenFilter: the filter carries the Ectobase-Fencing-Token
+// header into the request's context for a controller identity, and drops
+// it for everyone (cell allocation and fencing design §3.4).
+func TestFencingTokenFilter(t *testing.T) {
+	tok := fencingtoken.Token{LeaseUID: "u", Transitions: 1, Holder: "pod-1_a"}
+	var presented error
+	var header string
+	h := withFencingToken(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, presented = fencingtoken.Presented(r.Context())
+		header = r.Header.Get(fencingtoken.Header)
+	}))
+	for _, tc := range []struct {
+		u         user.Info
+		presented bool
+	}{
+		{&user.DefaultInfo{Name: policy.GroupCellScheduler, Groups: []string{policy.GroupCellScheduler, user.AllAuthenticated}}, true},
+		{&user.DefaultInfo{Name: policy.GroupCellControllerManager, Groups: []string{policy.GroupCellControllerManager}}, true},
+		{&user.DefaultInfo{Name: policy.GroupCellBroker, Groups: []string{policy.GroupCellBroker}}, true},
+		{&user.DefaultInfo{Name: "op", Groups: []string{policy.GroupCellAdmins}}, false},
+		{&user.DefaultInfo{Name: policy.HypervisorPrefix + "a", Groups: []string{policy.GroupHypervisors}}, false},
+		{&user.DefaultInfo{Name: policy.GroupCellScheduler, Groups: []string{policy.GroupCellScheduler, policy.GroupCellAdmins}}, false},
+		{nil, false},
+	} {
+		r := httptest.NewRequest(http.MethodPatch, "/apis/runtime.ectobase.dev/v1alpha1/namespaces/t/machineinstances/a", nil)
+		r.Header.Set(fencingtoken.Header, tok.String())
+		if tc.u != nil {
+			r = r.WithContext(genericapirequest.WithUser(r.Context(), tc.u))
+		}
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		if (presented == nil) != tc.presented {
+			t.Errorf("%v: presented %v, want %v", tc.u, presented, tc.presented)
+		}
+		if header != "" {
+			t.Errorf("%v: the header went on: %q", tc.u, header)
+		}
+	}
 }

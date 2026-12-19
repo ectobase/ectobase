@@ -92,8 +92,11 @@ func do(ctx context.Context, cfg *rest.Config, r request) error {
 // authorized: the authorizer let r through (whatever happened after);
 // denied: the cell refused it. The authorizer decides everything but a
 // Lease create's name, which is in the body: the cellcontrollers admission
-// pins that (plan B D-B2).
-func authorized(err error) bool { return err == nil || !apierrors.IsForbidden(err) }
+// pins that (plan B D-B2). An admission refusal (the fields a write may
+// change, the fencing token of an elected identity's write) comes after.
+func authorized(err error) bool {
+	return err == nil || !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), " may not ")
+}
 func denied(r request, err error) bool {
 	if r.verb == "create" && r.resource == "leases" && r.ns == runtimev1alpha1.DefaultElectionNamespace {
 		return apierrors.IsForbidden(err)
