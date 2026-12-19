@@ -138,7 +138,9 @@ func TestAFailedBeatKeepsTheHostsPlugins(t *testing.T) {
 				clients: map[string]networkpluginv1alpha1.NetworkPluginClient{"evpn": networkpluginv1alpha1.NewNetworkPluginClient(conn)},
 			}
 
-			h.beat(t.Context())
+			if err := h.beat(t.Context()); err != nil {
+				t.Fatalf("a failed beat ends the session: %v", err)
+			}
 			if eps.Ready() {
 				t.Error("the host is ready after a failed beat")
 			}
