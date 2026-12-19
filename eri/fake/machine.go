@@ -42,6 +42,20 @@ const (
 	MigrationFailsAfterTransfer
 )
 
+// PromoteFault is how a fake Promote meets a VM that dies (PromoteHook).
+type PromoteFault int
+
+const (
+	// PromoteNormally: nothing dies. It is the default.
+	PromoteNormally PromoteFault = iota
+	// PromoteLostBefore: the machine's VM dies just before the Promote: it
+	// answers EXECUTION_STATE_LOST.
+	PromoteLostBefore
+	// PromoteLostAfter: the VM dies right after the Promote took effect and
+	// answered: a later Promote answers EXECUTION_STATE_LOST.
+	PromoteLostAfter
+)
+
 // MachineRuntime is a fake MachineRuntime on one host (ERI spec §7.8). Its
 // subject is the machine_id and its holders are instance ids. It runs
 // nothing: a migration transfers no state, and the source and the target of
@@ -108,6 +122,11 @@ type MachineRuntime struct {
 	// transfer reached its outcome first. Zero: a cancelled transfer stops at
 	// once. Set it before the fake serves.
 	CancelDelay time.Duration
+	// PromoteHook, when set, is asked at each Promote of an existing
+	// machine whether its VM dies around it (see PromoteFault). It is called
+	// with the fake's lock held, so it must not call the fake. Set it before
+	// the fake serves, or through SetPromoteHook.
+	PromoteHook func(ref *machinev1alpha1.MachineRef) PromoteFault
 
 	mu       sync.Mutex
 	tracker  *subject.Tracker
@@ -285,8 +304,10 @@ func (e *machineEntry) snapshot(now time.Time) *machinev1alpha1.Machine {
 		Power:     e.observed,
 	}
 	switch {
-	case e.terminated && e.mode == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE:
+	case e.terminated:
+		// Its VM died: an ACTIVE machine's, or a received target's.
 		m.State, m.Power = machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED, machinev1alpha1.Power_POWER_OFF
+		m.ExecutionState = machinev1alpha1.ExecutionState_EXECUTION_STATE_LOST
 	case e.mode == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET:
 		m.State = machinev1alpha1.MachineState_MACHINE_STATE_AWAITING_MIGRATION
 	case e.observed == machinev1alpha1.Power_POWER_ON:
@@ -729,8 +750,8 @@ func answer[T any](f *MachineRuntime, method string, resp *T, err error) (*T, er
 	return resp, err
 }
 
-// DropAnswers makes the next n calls of method ("Migrate" or
-// "CancelMigration") lose their answers: each takes effect, and its caller
+// DropAnswers makes the next n calls of method ("Migrate",
+// "CancelMigration" or "Promote") lose their answers: each takes effect, and its caller
 // sees UNAVAILABLE, as one whose response was lost. It is safe while the
 // fake serves.
 func (f *MachineRuntime) DropAnswers(method string, n int) {
@@ -819,6 +840,19 @@ func (f *MachineRuntime) Promote(_ context.Context, req *machinev1alpha1.Promote
 	if mid != ref.GetMachineId() || epoch != ref.GetEpoch() {
 		return nil, eristatus.Conflict("machine %s is %s at epoch %d", ref.GetId(), mid, epoch)
 	}
+	fault := PromoteNormally
+	if e, ok := f.machines[ref.GetId()]; ok {
+		if f.PromoteHook != nil {
+			fault = f.PromoteHook(proto.CloneOf(ref))
+		}
+		if fault == PromoteLostBefore {
+			e.terminated = true
+		}
+		if e.terminated {
+			return answer(f, "Promote", (*machinev1alpha1.PromoteResponse)(nil),
+				eristatus.ExecutionStateLost("machine %s: its VM ended, and its execution state with it", ref.GetId()))
+		}
+	}
 	if err := f.tracker.Promote(mid, epoch); err != nil {
 		return nil, err
 	}
@@ -831,7 +865,11 @@ func (f *MachineRuntime) Promote(_ context.Context, req *machinev1alpha1.Promote
 		e.mode = corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
 		e.observed, e.power, e.settle = machinev1alpha1.Power_POWER_UNSPECIFIED, machinev1alpha1.Power_POWER_ON, now.Add(f.StateDelay)
 	}
-	return &machinev1alpha1.PromoteResponse{Machine: e.snapshot(now)}, nil
+	resp := &machinev1alpha1.PromoteResponse{Machine: e.snapshot(now)}
+	if fault == PromoteLostAfter {
+		e.terminated = true
+	}
+	return answer(f, "Promote", resp, nil)
 }
 
 // Exec echoes stdin back as stdout. The machine it names is epoch-checked
@@ -882,8 +920,8 @@ func (f *MachineRuntime) SetCreateHook(hook func(ref *machinev1alpha1.MachineRef
 	f.CreateHook = hook
 }
 
-// SetTerminated makes the machine id TERMINATED, as a host reports a machine
-// whose VM died (observed power off; it is never powered on again), or,
+// SetTerminated makes the machine id TERMINATED, its execution state lost,
+// as a host reports a machine whose VM died (a received target's included) (observed power off; it is never powered on again), or,
 // false, puts it back: it then reports its requested power at once. It
 // reports whether the fake has the machine. It is safe while the fake
 // serves.
@@ -920,4 +958,11 @@ func (f *MachineRuntime) Restart() {
 	for _, e := range f.machines {
 		e.ejecting = nil
 	}
+}
+
+// SetPromoteHook replaces PromoteHook; it is safe while the fake serves.
+func (f *MachineRuntime) SetPromoteHook(hook func(ref *machinev1alpha1.MachineRef) PromoteFault) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.PromoteHook = hook
 }

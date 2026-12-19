@@ -33,6 +33,11 @@ func TestMachineRuntimeConformance(t *testing.T) {
 		Source:  dialer(fake.Serve(t, source.Register)),
 		Target:  dialer(fake.Serve(t, target.Register)),
 		Restart: func(*testing.T) { source.Restart() },
+		LoseExecution: func(t *testing.T, id string) {
+			if !target.SetTerminated(id, true) {
+				t.Fatalf("the target host has no machine %s", id)
+			}
+		},
 	})
 	expectClean(t, source, target)
 }

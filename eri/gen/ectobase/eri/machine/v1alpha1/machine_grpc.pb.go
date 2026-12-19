@@ -123,6 +123,16 @@ type MachineRuntimeClient interface {
 	// Promote finalizes a completed migration on the target. It is the target
 	// host's local finalization: the source host is never told, and the
 	// computelet retires the source machine with DeleteMachine.
+	//
+	// Promote succeeds only while the machine's execution state exists: the
+	// VMM that received it, or ran it since an earlier Promote, still holds
+	// it. A repeated Promote of a machine that runs is idempotent. A machine
+	// whose execution state is definitively gone (its VMM ended or holds no
+	// VM) is FAILED_PRECONDITION with reason EXECUTION_STATE_LOST, never a
+	// success, and GetMachine reports it execution_state
+	// EXECUTION_STATE_LOST. A provider that cannot tell now (its VMM does not
+	// answer) answers UNAVAILABLE: a timeout or a failed inspection is never
+	// evidence of the loss.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	// Exec attaches to the machine's serial console. It is epoch-checked like
 	// any other use of the machine.
@@ -365,6 +375,16 @@ type MachineRuntimeServer interface {
 	// Promote finalizes a completed migration on the target. It is the target
 	// host's local finalization: the source host is never told, and the
 	// computelet retires the source machine with DeleteMachine.
+	//
+	// Promote succeeds only while the machine's execution state exists: the
+	// VMM that received it, or ran it since an earlier Promote, still holds
+	// it. A repeated Promote of a machine that runs is idempotent. A machine
+	// whose execution state is definitively gone (its VMM ended or holds no
+	// VM) is FAILED_PRECONDITION with reason EXECUTION_STATE_LOST, never a
+	// success, and GetMachine reports it execution_state
+	// EXECUTION_STATE_LOST. A provider that cannot tell now (its VMM does not
+	// answer) answers UNAVAILABLE: a timeout or a failed inspection is never
+	// evidence of the loss.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	// Exec attaches to the machine's serial console. It is epoch-checked like
 	// any other use of the machine.

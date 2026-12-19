@@ -166,3 +166,36 @@ func TestMachineRuntimeTombstoneLifetime(t *testing.T) {
 		t.Fatalf("Migrate of the attempt id once its machine is deleted: %v", err)
 	}
 }
+
+// A target whose VM dies around its Promote: before it, the Promote is
+// EXECUTION_STATE_LOST; after it, a repeated Promote (its first answer lost)
+// is. GetMachine reports the loss either way.
+func TestMachineRuntimePromoteHook(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fault fake.PromoteFault
+	}{{"the VM dies before the Promote", fake.PromoteLostBefore}, {"the VM dies after the Promote, its answer lost", fake.PromoteLostAfter}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fake.NewMachineRuntime()
+			source, tgt := newMachineClient(t, nil), newMachineClient(t, f)
+			src, dst, endpoint := migrationPair(t, source, tgt)
+			migrate(t, source, src.GetRef(), "a1", endpoint)
+			f.SetPromoteHook(func(*machinev1alpha1.MachineRef) fake.PromoteFault { return tc.fault })
+			if tc.fault == fake.PromoteLostAfter {
+				f.DropAnswers("Promote", 1)
+				if _, err := tgt.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: dst.GetRef()}); status.Code(err) != codes.Unavailable {
+					t.Fatalf("the Promote whose answer is lost: %v", err)
+				}
+				f.SetPromoteHook(nil)
+			}
+			_, err := tgt.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: dst.GetRef()})
+			if eristatus.Reason(err) != eristatus.ReasonExecutionStateLost {
+				t.Fatalf("Promote: %v, want EXECUTION_STATE_LOST", err)
+			}
+			if m := getMachine(t, tgt, "dst"); m.GetExecutionState() != machinev1alpha1.ExecutionState_EXECUTION_STATE_LOST ||
+				m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED {
+				t.Fatalf("the target is %v, execution state %v, want TERMINATED and LOST", m.GetState(), m.GetExecutionState())
+			}
+		})
+	}
+}

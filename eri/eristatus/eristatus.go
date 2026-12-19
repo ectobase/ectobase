@@ -52,6 +52,10 @@ const (
 	// CancelMigration cancelled (its tombstone). Its code is
 	// FailedPrecondition; the attempt never transfers the machine.
 	ReasonCancelled = "CANCELLED"
+	// ReasonExecutionStateLost: MachineRuntime.Promote of a machine whose
+	// execution state is definitively gone (its VMM ended or holds no VM).
+	// Its code is FailedPrecondition; the promotion never succeeds.
+	ReasonExecutionStateLost = "EXECUTION_STATE_LOST"
 )
 
 // New returns a gRPC error with code and an ERI ErrorInfo carrying reason.
@@ -106,6 +110,12 @@ func InsufficientCapacity(format string, args ...any) error {
 // Cancelled refuses a Migrate of an attempt that was cancelled.
 func Cancelled(format string, args ...any) error {
 	return New(codes.FailedPrecondition, ReasonCancelled, format, args...)
+}
+
+// ExecutionStateLost refuses a Promote of a machine whose execution state
+// is gone.
+func ExecutionStateLost(format string, args ...any) error {
+	return New(codes.FailedPrecondition, ReasonExecutionStateLost, format, args...)
 }
 
 // Reason returns the ERI reason err carries, or "" if it carries none.

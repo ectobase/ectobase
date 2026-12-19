@@ -75,6 +75,10 @@ type MachineFixture struct {
 	// (MachineRuntime.CancelMigration). Optional: without it, the row that
 	// checks that is skipped.
 	Restart func(t *testing.T)
+	// LoseExecution, when set, ends the VMM of Target's machine id, as one
+	// that dies does: its execution state is lost. Optional: without it, the
+	// rows that check EXECUTION_STATE_LOST are skipped.
+	LoseExecution func(t *testing.T, id string)
 }
 
 // machineSuite is the state of one MachineRuntime run.
@@ -474,6 +478,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	})
 
 	s.migrationAttemptRows(t)
+	s.executionLostRows(t)
 
 	noFenceVerbs(t, f.Source, s.tm, sd)
 }

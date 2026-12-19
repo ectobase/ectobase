@@ -88,6 +88,16 @@ service MachineRuntime {
   // Promote finalizes a completed migration on the target. It is the target
   // host's local finalization: the source host is never told, and the
   // computelet retires the source machine with DeleteMachine.
+  //
+  // Promote succeeds only while the machine's execution state exists: the
+  // VMM that received it, or ran it since an earlier Promote, still holds
+  // it. A repeated Promote of a machine that runs is idempotent. A machine
+  // whose execution state is definitively gone (its VMM ended or holds no
+  // VM) is FAILED_PRECONDITION with reason EXECUTION_STATE_LOST, never a
+  // success, and GetMachine reports it execution_state
+  // EXECUTION_STATE_LOST. A provider that cannot tell now (its VMM does not
+  // answer) answers UNAVAILABLE: a timeout or a failed inspection is never
+  // evidence of the loss.
   rpc Promote(PromoteRequest) returns (PromoteResponse);
   // Exec attaches to the machine's serial console. It is epoch-checked like
   // any other use of the machine.
@@ -149,6 +159,17 @@ enum MachineState {
   MACHINE_STATE_TERMINATED = 5;
 }
 
+// ExecutionState is what the host knows of a machine's execution state
+// beyond MachineState. Later values (a received target held paused, a
+// promotion in progress) extend it.
+enum ExecutionState {
+  EXECUTION_STATE_UNSPECIFIED = 0;
+  // EXECUTION_STATE_LOST: the machine's execution state is definitively
+  // gone: its VMM ended, or holds no VM. It is never set for a host that
+  // merely cannot inspect it now.
+  EXECUTION_STATE_LOST = 1;
+}
+
 enum MigrationPhase {
   MIGRATION_PHASE_UNSPECIFIED = 0;
   MIGRATION_PHASE_RUNNING = 1;
@@ -191,6 +212,9 @@ message Machine {
   repeated Interface interfaces = 6;
   // volumes are the observed attached volumes.
   repeated Volume volumes = 7;
+  // execution_state says when the machine's execution state is lost (see
+  // ExecutionState); unspecified otherwise.
+  ExecutionState execution_state = 8;
 }
 
 // CreateMachineRequest creates a machine. Its idempotency identity is ref,
