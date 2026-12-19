@@ -77,12 +77,27 @@ const (
 	// replaced by execution authority).
 	ReasonHeartbeatLost = "HeartbeatLost"
 
-	// Reasons of the broker-owned conditions (plan A D-A15).
-	// ReasonHostsSchedulable (SchedulingReady True): the broker leads and
-	// at least one host is schedulable.
-	ReasonHostsSchedulable = "HostsSchedulable"
-	// ReasonNoSchedulableHost (SchedulingReady False).
-	ReasonNoSchedulableHost = "NoSchedulableHost"
+	// Reasons of the broker-owned conditions (plan A D-A15, plan B D-B7).
+	// ReasonReady (SchedulingReady, RecoveryControllerReady True): the
+	// cell process is operational (its election and progress Leases are
+	// live by the broker's observation) and, for SchedulingReady, at least
+	// one host is eligible.
+	ReasonReady = "Ready"
+	// ReasonSchedulerUnavailable (SchedulingReady False): no cell scheduler
+	// holds its election Lease live.
+	ReasonSchedulerUnavailable = "SchedulerUnavailable"
+	// ReasonSchedulerStalled (SchedulingReady False): a cell scheduler
+	// leads, but its progress Lease is not renewed (caches unsynced, or a
+	// reconcile in flight past its bound).
+	ReasonSchedulerStalled = "SchedulerStalled"
+	// ReasonNoEligibleHosts (SchedulingReady False): no host is eligible.
+	ReasonNoEligibleHosts = "NoEligibleHosts"
+	// ReasonControllerManagerUnavailable (RecoveryControllerReady False):
+	// no cell controller manager holds its election Lease live.
+	ReasonControllerManagerUnavailable = "ControllerManagerUnavailable"
+	// ReasonControllerManagerStalled (RecoveryControllerReady False): a
+	// cell controller manager leads, but its progress Lease is not renewed.
+	ReasonControllerManagerStalled = "ControllerManagerStalled"
 	// ReasonCellConfigurationMissing (SchedulingReady False,
 	// ExecutionHealthy Unknown): the cell has no CellConfiguration, so it
 	// binds nothing and declares no host Lost.
@@ -98,9 +113,6 @@ const (
 	// ReasonInsufficientObservation (ExecutionHealthy Unknown): the broker
 	// has not observed its hosts' Leases for long enough yet.
 	ReasonInsufficientObservation = "InsufficientObservation"
-	// ReasonLeading (RecoveryControllerReady True): the broker, which runs
-	// the hostwatch until plan B moves it out, leads its cell.
-	ReasonLeading = "Leading"
 
 	// ConditionCredentialRenewal is the broker's report of its central
 	// credential (spec §12): informational, not a placement input. Once
