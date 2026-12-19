@@ -56,6 +56,9 @@ type Options struct {
 	// (boundary.Boundary.Host): (nil, nil) if there is none. A host Lease's
 	// holder names the Host's current incarnation, read on every validation.
 	Host func(ctx context.Context, name string) (*runtimeapi.Host, error)
+	// Lease reads a Lease as stored (a quorum read): (nil, nil) if there is
+	// none. A host's inventory is of the session its Lease names.
+	Lease func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error)
 }
 
 // Plugin is the validating admission plugin.
@@ -86,7 +89,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	default:
 		switch cur := a.GetObject().(type) {
 		case *runtimeapi.Host:
-			err = p.host(host, a, cur)
+			err = p.host(ctx, host, a, cur)
 		case *coordinationv1.Lease:
 			err = p.lease(ctx, host, a, cur)
 		case *runtimeapi.MachineInstance:
