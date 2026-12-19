@@ -44,9 +44,11 @@ func electedManager(cfg *rest.Config, id string) manager.Manager {
 // electedManagerWithIdentity is electedManager, and its election lock's
 // identity.
 func electedManagerWithIdentity(cfg *rest.Config, id string) (manager.Manager, string) {
-	lock, err := election.Lock(rest.CopyConfig(cfg), runtimev1alpha1.DefaultElectionNamespace, id, time.Second)
+	// A renew deadline of 3 s: under a full suite's load envtest's etcd took
+	// 1.4 s for an apply, and a 1 s deadline then lost the lead mid-spec.
+	leaseDuration, renewDeadline, retryPeriod := 4*time.Second, 3*time.Second, 200*time.Millisecond
+	lock, err := election.Lock(rest.CopyConfig(cfg), runtimev1alpha1.DefaultElectionNamespace, id, renewDeadline)
 	Expect(err).NotTo(HaveOccurred())
-	leaseDuration, renewDeadline, retryPeriod := 2*time.Second, time.Second, 200*time.Millisecond
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                              testenv.CellScheme(),
 		Metrics:                             metricsserver.Options{BindAddress: "0"},
