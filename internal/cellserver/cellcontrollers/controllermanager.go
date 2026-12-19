@@ -16,13 +16,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apiserver/pkg/admission"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
@@ -222,15 +222,14 @@ func ownReason(old, cur *runtimeapi.MachineInstance, typ, reason string) error {
 
 // host reads Host name afresh (Options.Host) for the decision what: nil if
 // it is gone. A read error refuses (fail closed): its cause goes to the
-// server log, the answer says only "retry later".
+// server log, the answer is 503 with Retry-After (B7.4b review, I3).
 func (p *Plugin) host(ctx context.Context, name, what string) (*runtimeapi.Host, error) {
 	if p.o.Host == nil {
 		return nil, fmt.Errorf("the cell cannot read Hosts: no %s", what)
 	}
 	h, err := p.o.Host(ctx, name)
 	if err != nil {
-		utilruntime.HandleError(fmt.Errorf("%s on host %s: reading the Host: %w", what, name, err))
-		return nil, fmt.Errorf("the cell could not read host %s: retry later", name)
+		return nil, refusal.ReadFailed(fmt.Sprintf("host %s (%s)", name, what), err)
 	}
 	return h, nil
 }
@@ -256,14 +255,15 @@ func (p *Plugin) release(ctx context.Context, old, cur metav1.Object, host runti
 		return err
 	}
 	if host.Name == "" || host.UID == "" {
-		return errors.New("the computelet's finalizer is released only from a copy that records its Host incarnation (host name and UID)")
+		return refusal.WithCause(refusal.CauseHoldNotReleasable,
+			errors.New("the computelet's finalizer is released only from a copy that records its Host incarnation (host name and UID)"))
 	}
 	h, err := p.host(ctx, host.Name, "the forced release of a copy")
 	if err != nil {
 		return err
 	}
 	if h != nil && h.UID == host.UID {
-		return fmt.Errorf("the computelet's finalizer is released only once the copy's Host incarnation is gone: host %s is still %s (a cell admin deletes a lost Host to release its holds)", host.Name, host.UID)
+		return refusal.WithCause(refusal.CauseHoldNotReleasable, fmt.Errorf("the computelet's finalizer is released only once the copy's Host incarnation is gone: host %s is still %s (a cell admin deletes a lost Host to release its holds)", host.Name, host.UID))
 	}
 	return ownership("the cell controller manager", old, cur, []fieldpath.Path{fieldallow.FinalizerPath(runtimev1alpha1.FinalizerComputelet)})
 }
@@ -288,13 +288,11 @@ func (p *Plugin) lostRevalidated(ctx context.Context, old, cur *runtimeapi.Host)
 	}
 	l, err := p.o.Lease(ctx, p.o.HostLeaseNamespace, cur.Name)
 	if err != nil {
-		utilruntime.HandleError(fmt.Errorf("declaring host %s Lost: reading its Lease: %w", cur.Name, err))
-		return fmt.Errorf("the cell could not read the Lease of host %s: retry later", cur.Name)
+		return refusal.ReadFailed("the Lease of host "+cur.Name, err)
 	}
 	cfg, err := p.o.CellConfiguration(ctx)
 	if err != nil {
-		utilruntime.HandleError(fmt.Errorf("declaring host %s Lost: reading the cell's configuration: %w", cur.Name, err))
-		return errors.New("the cell could not read its configuration: retry later")
+		return refusal.ReadFailed("the cell's configuration", err)
 	}
 	if cfg == nil {
 		return errors.New("the cell has no configuration: no Host is declared Lost")

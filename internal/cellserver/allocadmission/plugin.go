@@ -23,6 +23,7 @@ import (
 	"k8s.io/apiserver/pkg/admission"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 )
 
 // PluginName is the plugin's name.
@@ -100,10 +101,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 			err = p.recordDelete(ctx, a, old)
 		}
 	}
-	if err != nil {
-		return admission.NewForbidden(a, err)
-	}
-	return nil
+	return refusal.Answer(a, err)
 }
 
 // boundCreate: B-create. No instance is created carrying spec.hostRef or

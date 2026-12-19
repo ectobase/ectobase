@@ -10,6 +10,7 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/admission"
@@ -90,6 +91,8 @@ func TestLeaseHostReadFailsClosed(t *testing.T) {
 		p := New(Options{HostLeaseNamespace: "ectobase-system", LeaseDurationMin: 10 * time.Second, LeaseDurationMax: time.Minute, Host: read})
 		if err := validate(p, attrs(hypervisor("a"), admission.Create, "", lease("ectobase-system", "a", holder, 40), nil)); err == nil {
 			t.Errorf("%s: admitted", name)
+		} else if (name == "a read error") != apierrors.IsServiceUnavailable(err) {
+			t.Errorf("%s: %v: only a read error is 503 with Retry-After (B7.4b review, I3)", name, err)
 		}
 	}
 }

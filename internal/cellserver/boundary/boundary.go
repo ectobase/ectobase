@@ -61,6 +61,10 @@ type Hooks struct {
 	// FailOwnerReads fails every owner read of the boundary (not of the
 	// hypervisor admission) of an instance whose name starts with it.
 	FailOwnerReads string
+	// FailAdmissionReads fails every quorum read of the cell's admission
+	// (Host, Record, the grant and instance reads) of an object whose name
+	// starts with it.
+	FailAdmissionReads string
 }
 
 // subsystem is the boundary's metrics subsystem.
@@ -200,6 +204,9 @@ func (b *Boundary) WithConnectionClose(h http.Handler) http.Handler {
 // (cell-controllers spec §5.4). It returns (nil, nil) if there is none;
 // callers fail closed on an error.
 func (b *Boundary) Host(ctx context.Context, name string) (*runtimeapi.Host, error) {
+	if err := b.failRead(name); err != nil {
+		return nil, err
+	}
 	if b.hosts == nil {
 		return nil, errors.New("the Host storage is not installed")
 	}

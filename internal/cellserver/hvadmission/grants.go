@@ -11,13 +11,13 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apiserver/pkg/admission"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/binding"
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
@@ -104,9 +104,8 @@ func (p *Plugin) volumeAttachment(ctx context.Context, host string, a admission.
 }
 
 // ownerReadFailed refuses a host's write whose grant owner could not be
-// read (fail closed). The cause goes to the server's log: a host learns
-// nothing internal from the answer.
+// read (fail closed): 503 with Retry-After (B7.4b review, I3). The cause
+// goes to the server's log: a host learns nothing internal from the answer.
 func ownerReadFailed(host string, err error) error {
-	utilruntime.HandleError(fmt.Errorf("host %s's write: reading the grant's owner: %w", host, err))
-	return errors.New("the cell could not read the grant's owner: retry later")
+	return refusal.ReadFailed(fmt.Sprintf("the grant's owner (host %s's write)", host), err)
 }

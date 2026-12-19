@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/admission"
@@ -225,6 +226,10 @@ func TestOwnerReadFailureDisclosesNothing(t *testing.T) {
 		err := validate(failing, a)
 		if err == nil || strings.Contains(err.Error(), "etcd") {
 			t.Errorf("%s: %v", name, err)
+		}
+		// B7.4b review, I3: retried, not a decision.
+		if !apierrors.IsServiceUnavailable(err) {
+			t.Errorf("%s: %v, want 503 with Retry-After", name, err)
 		}
 	}
 }

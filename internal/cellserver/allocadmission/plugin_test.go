@@ -5,9 +5,11 @@ package allocadmission
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -117,5 +119,19 @@ func TestBoundCreate(t *testing.T) {
 	}
 	if !p.Handles(admission.Create) || !p.Handles(admission.Update) || !p.Handles(admission.Delete) {
 		t.Error("the plugin does not see every write")
+	}
+}
+
+// TestReadFailureIsRetryable (B7.4b review, I3): a rule that could not read
+// what it decides on answers 503 with Retry-After, never a 403 a writer
+// takes for a decision.
+func TestReadFailureIsRetryable(t *testing.T) {
+	c := reserveCell(func(c *cell) { c.err = errors.New("etcd down") })
+	stored := clearedRecord()
+	err := c.plugin().Validate(context.Background(),
+		update(scheduler, "", plus(stored, entryOf(boundInstance("1", "", ""), runtimeapi.AllocationReserved, "evpn")), stored), nil)
+	var s apierrors.APIStatus
+	if !apierrors.IsServiceUnavailable(err) || !errors.As(err, &s) || s.Status().Details == nil || s.Status().Details.RetryAfterSeconds != 1 {
+		t.Fatalf("a read failure: %#v", err)
 	}
 }

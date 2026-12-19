@@ -11,6 +11,7 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -19,6 +20,7 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 )
 
 // storedHost is Host name as its computelet registered it: Ready.
@@ -273,6 +275,10 @@ func TestReleaseReadFailsClosed(t *testing.T) {
 		if strings.Contains(err.Error(), "secret detail") {
 			t.Errorf("%s: the refusal discloses the cause: %v", name, err)
 		}
+		// B7.4b review, I3: a read failure is retried, not a decision.
+		if !apierrors.IsServiceUnavailable(err) {
+			t.Errorf("%s: %v, want 503 with Retry-After", name, err)
+		}
 	}
 }
 
@@ -357,8 +363,8 @@ func TestLostRevalidated(t *testing.T) {
 	if !admitted(t, plugin(testNow.Add(-103*time.Second), nil), lost) {
 		t.Error("refused once the Lease is expired beyond the grace and the skew")
 	}
-	if admitted(t, plugin(testNow, errors.New("etcd down")), lost) {
-		t.Error("admitted while the Lease cannot be read")
+	if err := plugin(testNow, errors.New("etcd down")).Validate(current(lost), lost, nil); !apierrors.IsServiceUnavailable(err) {
+		t.Errorf("the Lease cannot be read: %v, want 503 with Retry-After (B7.4b review, I3)", err)
 	}
 	// A Host already Lost is not declared again: its stamps go forward.
 	extend := update(controllerManager, "status", with(lostHost("live"), func(h *runtimeapi.Host) {
@@ -398,5 +404,28 @@ func TestLostRevalidated(t *testing.T) {
 	p.o.HostLeaseDurationMax = 0
 	if admitted(t, p, createdAt(time.Hour)) {
 		t.Error("no Lease: admitted without a bound on a host Lease's duration")
+	}
+}
+
+// TestReleaseRefusalNamesItsCause (B7.4b review, I3): a forced release the
+// cell refuses because the copy is not its Host's loss to release (it
+// records no incarnation, or that incarnation is the Host's current one)
+// names that cause, which the releaser skips; nothing else does.
+func TestReleaseRefusalNamesItsCause(t *testing.T) {
+	p := testPlugin(hosts{"live": storedHost("live"), "again": recreated("again")})
+	noUID := func(g *runtimeapi.NetworkAttachment) { delete(g.Annotations, runtimev1alpha1.AnnotationHostUID) }
+	for name, a := range map[string]admission.Attributes{
+		"the live incarnation":      update(controllerManager, "", with(bound("live"), released), with(bound("live"), holding)),
+		"a grant of no incarnation": update(controllerManager, "", with(with(netGrant("again"), noUID), released), with(with(netGrant("again"), noUID), holding)),
+	} {
+		if err := p.Validate(current(a), a, nil); !refusal.HasCause(err, refusal.CauseHoldNotReleasable) {
+			t.Errorf("%s: %v, want the cause %s", name, err, refusal.CauseHoldNotReleasable)
+		}
+	}
+	// Another refusal of the controller manager's write names no such cause.
+	other := update(controllerManager, "", with(with(bound("again"), released), func(i *runtimeapi.MachineInstance) { i.Labels["x"] = "y" }),
+		with(bound("again"), holding))
+	if err := p.Validate(current(other), other, nil); err == nil || refusal.HasCause(err, refusal.CauseHoldNotReleasable) {
+		t.Errorf("another refusal: %v", err)
 	}
 }

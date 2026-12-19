@@ -14,12 +14,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 )
 
 // recordCreate: the Create row of design §4.5. A record is created for the
@@ -276,9 +277,6 @@ func (p *Plugin) now() time.Time {
 // errReaders refuses a rule whose reader is not installed (fail closed).
 var errReaders = errors.New("the cell cannot read what this allocation rule needs: nothing is admitted")
 
-// readFailed refuses a write whose rule could not read what: the cause goes
-// to the server's log, the answer says only to retry.
-func readFailed(what string, err error) error {
-	utilruntime.HandleError(fmt.Errorf("the allocation admission reading %s: %w", what, err))
-	return fmt.Errorf("the cell could not read %s: retry later", what)
-}
+// readFailed is the error of a rule that could not read what: the cause
+// goes to the server's log, the answer is 503 with Retry-After (review I3).
+func readFailed(what string, err error) error { return refusal.ReadFailed(what, err) }
