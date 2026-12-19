@@ -1,0 +1,188 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package progress
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// Defaults of a Renewer (cell-controllers plan B D-B6).
+const (
+	// DefaultDuration is the progress Lease's leaseDurationSeconds.
+	DefaultDuration = 20 * time.Second
+	// DefaultInterval is how often the Lease is renewed.
+	DefaultInterval = 5 * time.Second
+	// DefaultStallBound is how long one reconcile may be in flight before
+	// the controller counts as stalled (--progress-stall-bound).
+	DefaultStallBound = 2 * time.Minute
+)
+
+// Renewer renews a controller process's progress Lease, Namespace/Name,
+// every Interval, but only while Synced reports its caches synced and
+// Tracker reports no reconcile in flight longer than Bound. A process that
+// stalls stops renewing; whoever reads the Lease (the broker, by local
+// observation) then sees it expire after Duration.
+//
+// It is a leader-elected runnable: a process that does not lead renews
+// nothing. Add it to the manager whose reconcilers Tracker wraps.
+type Renewer struct {
+	// Client reads and writes the Lease; its identity must be allowed to
+	// create and update it (the cell's permission matrix pins each
+	// identity's progress Lease).
+	Client client.Client
+	// Namespace and Name are the Lease's.
+	Namespace, Name string
+	// Holder is the Lease's holderIdentity; empty means the hostname (the
+	// pod's name).
+	Holder string
+	// Duration is the Lease's duration, rounded up to whole seconds; zero
+	// means DefaultDuration.
+	Duration time.Duration
+	// Interval is how often the Lease is renewed; zero means
+	// DefaultInterval.
+	Interval time.Duration
+	// Bound is how long a reconcile may be in flight; zero means
+	// DefaultStallBound.
+	Bound time.Duration
+	// Tracker records the process's reconciles (Wrap).
+	Tracker *Tracker
+	// Synced reports whether the process's caches are synced.
+	Synced func() bool
+	// Now is the local clock; nil means time.Now. Wrap must be given the
+	// same clock.
+	Now func() time.Time
+}
+
+// Start renews the Lease at once, then every Interval, until ctx is done.
+// A failed renewal is logged and tried again on the next tick.
+func (r *Renewer) Start(ctx context.Context) error {
+	if r.Client == nil || r.Tracker == nil || r.Synced == nil || r.Name == "" || r.Namespace == "" {
+		return errors.New("progress: a Renewer needs a Client, a Tracker, Synced, a Namespace and a Name")
+	}
+	holder := r.Holder
+	if holder == "" {
+		host, err := os.Hostname()
+		if err != nil {
+			return fmt.Errorf("progress: the Lease's holder: %w", err)
+		}
+		holder = host
+	}
+	log := ctrl.LoggerFrom(ctx).WithValues("lease", r.Namespace+"/"+r.Name)
+	ticker := time.NewTicker(r.interval())
+	defer ticker.Stop()
+	var stalled, waiting bool
+	for {
+		now := r.now()
+		switch {
+		case !r.Synced():
+			if !waiting {
+				log.Info("caches not synced: not renewing the progress Lease")
+			}
+			waiting = true
+		case r.Tracker.Stalled(now, r.bound()):
+			if !stalled {
+				log.Info("a reconcile has been in flight longer than the stall bound: not renewing the progress Lease", "bound", r.bound())
+			}
+			stalled = true
+		default:
+			if stalled {
+				log.Info("reconciliation progresses again: renewing the progress Lease")
+			}
+			stalled, waiting = false, false
+			if err := r.renew(ctx, holder, now); err != nil {
+				log.Error(err, "renewing the progress Lease")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// NeedLeaderElection is true: only the leader's progress is reported.
+func (r *Renewer) NeedLeaderElection() bool { return true }
+
+// renew creates or updates the Lease once, bounded by the interval, so a
+// stuck renewal holds up no later one.
+func (r *Renewer) renew(ctx context.Context, holder string, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, r.interval())
+	defer cancel()
+	renewTime := metav1.NewMicroTime(now)
+	seconds := durationSeconds(r.duration())
+	lease := &coordinationv1.Lease{}
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: r.Name}, lease)
+	switch {
+	case apierrors.IsNotFound(err):
+		lease = &coordinationv1.Lease{
+			ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: r.Name},
+			Spec: coordinationv1.LeaseSpec{
+				HolderIdentity:       &holder,
+				LeaseDurationSeconds: &seconds,
+				AcquireTime:          &renewTime,
+				RenewTime:            &renewTime,
+			},
+		}
+		return r.Client.Create(ctx, lease)
+	case err != nil:
+		return err
+	}
+	if lease.Spec.HolderIdentity == nil || *lease.Spec.HolderIdentity != holder {
+		lease.Spec.HolderIdentity = &holder
+		lease.Spec.AcquireTime = &renewTime
+	}
+	lease.Spec.LeaseDurationSeconds = &seconds
+	lease.Spec.RenewTime = &renewTime
+	return r.Client.Update(ctx, lease)
+}
+
+func (r *Renewer) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+func (r *Renewer) duration() time.Duration {
+	if r.Duration > 0 {
+		return r.Duration
+	}
+	return DefaultDuration
+}
+
+func (r *Renewer) interval() time.Duration {
+	if r.Interval > 0 {
+		return r.Interval
+	}
+	return DefaultInterval
+}
+
+func (r *Renewer) bound() time.Duration {
+	if r.Bound > 0 {
+		return r.Bound
+	}
+	return DefaultStallBound
+}
+
+// durationSeconds is d in whole seconds, rounded up and at least one, so the
+// Lease never claims less time than the renewal relies on.
+func durationSeconds(d time.Duration) int32 {
+	secs := int64(d / time.Second)
+	if d%time.Second > 0 {
+		secs++
+	}
+	return int32(min(max(secs, 1), math.MaxInt32))
+}
