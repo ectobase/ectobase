@@ -62,6 +62,36 @@ metadata:
 automountServiceAccountToken: false
 
 ---
+# Source: ectobase/templates/cell-processes.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ectobase-cell-scheduler
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: cell-scheduler
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: false
+
+---
+# Source: ectobase/templates/cell-processes.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ectobase-cell-controller-manager
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: cell-controller-manager
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: false
+
+---
 # Source: ectobase/templates/computelet.yaml
 apiVersion: v1
 kind: ServiceAccount
@@ -482,6 +512,188 @@ spec:
         - name: cell
           secret:
             secretName: ectobase-cell-broker
+            defaultMode: 0440
+
+---
+# Source: ectobase/templates/cell-processes.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ectobase-cell-scheduler
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: cell-scheduler
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: ectobase
+      app.kubernetes.io/component: cell-scheduler
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: ectobase
+        app.kubernetes.io/component: cell-scheduler
+        app.kubernetes.io/name: ectobase
+        app.kubernetes.io/version: "dev"
+        app.kubernetes.io/managed-by: Helm
+    spec:
+      serviceAccountName: ectobase-cell-scheduler
+      automountServiceAccountToken: false
+      # 15 s graceful shutdown (cellprocess.GracefulShutdownTimeout) plus
+      # the lead's release.
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        # The group of the mounted Secret: a cell certificate is mode 0440.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cell-scheduler
+          image: ghcr.io/ectobase/ectobase-cell-scheduler:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
+            - "--health-probe-bind-address=:8081"
+            - "--leader-elect=true"
+            - "--leader-election-namespace=ectobase-election"
+            - "--lease-namespace=ectobase-system"
+            - "--metrics-bind-address=:8080"
+            - "--progress-stall-bound=2m"
+          ports:
+            - name: probes
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: cell-kubeconfig
+              mountPath: /etc/ectobase/cell-kubeconfig
+              readOnly: true
+            - name: cell
+              mountPath: /etc/ectobase/cell
+              readOnly: true
+      volumes:
+        - name: cell-kubeconfig
+          configMap:
+            name: ectobase-cell-kubeconfig
+        # The process's certificate (cell-controllers spec §5.2).
+        - name: cell
+          secret:
+            secretName: ectobase-cell-scheduler
+            defaultMode: 0440
+
+---
+# Source: ectobase/templates/cell-processes.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ectobase-cell-controller-manager
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: cell-controller-manager
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: ectobase
+      app.kubernetes.io/component: cell-controller-manager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: ectobase
+        app.kubernetes.io/component: cell-controller-manager
+        app.kubernetes.io/name: ectobase
+        app.kubernetes.io/version: "dev"
+        app.kubernetes.io/managed-by: Helm
+    spec:
+      serviceAccountName: ectobase-cell-controller-manager
+      automountServiceAccountToken: false
+      # 15 s graceful shutdown (cellprocess.GracefulShutdownTimeout) plus
+      # the lead's release.
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        # The group of the mounted Secret: a cell certificate is mode 0440.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cell-controller-manager
+          image: ghcr.io/ectobase/ectobase-cell-controller-manager:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
+            - "--health-probe-bind-address=:8081"
+            - "--leader-elect=true"
+            - "--leader-election-namespace=ectobase-election"
+            - "--lease-namespace=ectobase-system"
+            - "--metrics-bind-address=:8080"
+            - "--progress-stall-bound=2m"
+          ports:
+            - name: probes
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: cell-kubeconfig
+              mountPath: /etc/ectobase/cell-kubeconfig
+              readOnly: true
+            - name: cell
+              mountPath: /etc/ectobase/cell
+              readOnly: true
+      volumes:
+        - name: cell-kubeconfig
+          configMap:
+            name: ectobase-cell-kubeconfig
+        # The process's certificate (cell-controllers spec §5.2).
+        - name: cell
+          secret:
+            secretName: ectobase-cell-controller-manager
             defaultMode: 0440
 
 ---

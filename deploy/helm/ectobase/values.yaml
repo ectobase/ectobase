@@ -117,6 +117,47 @@ broker:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 512Mi}
 
+# A cell's scheduler (apiserver.mode cell): <release>-cell-scheduler, the host
+# scheduler and the binding controller under the certificate in
+# cell.schedulerSecret (cell-controllers spec §5.1). It always elects, in
+# ectobase-election; replicas beyond one are standbys.
+cellScheduler:
+  image: ectobase-cell-scheduler
+  replicas: 1
+  # The flags of ectobase-cell-scheduler, by name, with its defaults
+  # (--cell-kubeconfig comes from the cell). leader-elect must stay true
+  # and leader-election-namespace ectobase-election.
+  flags:
+    health-probe-bind-address: ":8081"
+    leader-elect: true
+    leader-election-namespace: ectobase-election
+    lease-namespace: ectobase-system
+    metrics-bind-address: ":8080"
+    progress-stall-bound: 2m
+  extraArgs: []
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+# A cell's controller manager (apiserver.mode cell):
+# <release>-cell-controller-manager, the hostwatch (host loss, the release
+# of a deleted Host's copies, the drain) under the certificate in
+# cell.controllerManagerSecret. The same flags as the cell scheduler.
+cellControllerManager:
+  image: ectobase-cell-controller-manager
+  replicas: 1
+  flags:
+    health-probe-bind-address: ":8081"
+    leader-elect: true
+    leader-election-namespace: ectobase-election
+    lease-namespace: ectobase-system
+    metrics-bind-address: ":8080"
+    progress-stall-bound: 2m
+  extraArgs: []
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
 # The broker's credential agent (a sidecar): it requests the cell
 # principal's tokens from central with the bootstrap credential
 # (cell.central.bootstrapSecret) and replaces the token the broker reads,
@@ -180,6 +221,13 @@ cell:
   # brokerSecret holds the broker's client certificate (tls.crt, tls.key)
   # and ca.crt.
   brokerSecret: ectobase-cell-broker
+  # schedulerSecret and controllerManagerSecret hold the cell scheduler's
+  # and the cell controller manager's client certificates (tls.crt,
+  # tls.key; CN = O = ectobase:cell-scheduler, ectobase:cell-controller-manager)
+  # and ca.crt. The pods read them as files, so a renewed certificate is
+  # picked up without a restart.
+  schedulerSecret: ectobase-cell-scheduler
+  controllerManagerSecret: ectobase-cell-controller-manager
   # hosts are the cell's hosts: one computelet Deployment each, pinned to
   # its node, mounting only the Secret ectobase-hypervisor-<name> (tls.crt,
   # tls.key, ca.crt). The names are Host names: DNS-1123 labels.
