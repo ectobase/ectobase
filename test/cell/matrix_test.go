@@ -5,6 +5,7 @@ package cell_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -94,14 +95,21 @@ func do(ctx context.Context, cfg *rest.Config, r request) error {
 // Lease create's name, which is in the body: the cellcontrollers admission
 // pins that (plan B D-B2). An admission refusal (the fields a write may
 // change, the fencing token of an elected identity's write) comes after.
-func authorized(err error) bool {
-	return err == nil || !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), " may not ")
+func authorized(id string, r request, err error) bool {
+	return err == nil || !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), authzReason(id, r))
 }
-func denied(r request, err error) bool {
+func denied(id string, r request, err error) bool {
 	if r.verb == "create" && r.resource == "leases" && r.ns == runtimev1alpha1.DefaultElectionNamespace {
 		return apierrors.IsForbidden(err)
 	}
-	return apierrors.IsForbidden(err) && strings.Contains(err.Error(), " may not ")
+	return apierrors.IsForbidden(err) && strings.Contains(err.Error(), authzReason(id, r))
+}
+
+// authzReason is the start of the reason the cell's authorizer gives when it
+// denies identity id the request r (policy, controllers.go): an admission
+// refusal never carries it.
+func authzReason(id string, r request) string {
+	return fmt.Sprintf("%s may not %s ", id, r.verb)
 }
 
 func obj(apiVersion, kind, ns, name string, rest map[string]any) map[string]any {
@@ -138,11 +146,11 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 			cfg := cell.Config(id, id)
 			for _, r := range allowed {
 				err := do(ctx, cfg, r)
-				Expect(authorized(err)).To(BeTrue(), "%s: %s: %v", id, r, err)
+				Expect(authorized(id, r, err)).To(BeTrue(), "%s: %s: %v", id, r, err)
 			}
 			for _, r := range refused {
 				err := do(ctx, cfg, r)
-				Expect(denied(r, err)).To(BeTrue(), "%s: %s: %v", id, r, err)
+				Expect(denied(id, r, err)).To(BeTrue(), "%s: %s: %v", id, r, err)
 			}
 		},
 		Entry("the broker", policy.GroupCellBroker,
