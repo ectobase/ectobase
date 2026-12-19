@@ -174,9 +174,16 @@ func (r *Registration) ensure(ctx context.Context, local *runtimev1alpha1.CellId
 	}
 	cc := &computev1alpha1.ComputeCell{}
 	if err := r.Central.Get(ctx, client.ObjectKey{Name: r.Cell}, cc); err != nil {
-		if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
-			return Unregistered, fmt.Errorf("central denies or lacks ComputeCell %s: %w", r.Cell, err)
+		if apierrors.IsNotFound(err) {
+			return Unregistered, fmt.Errorf("central has no ComputeCell %s: %w", r.Cell, err)
 		}
+		// A 403 is retryable, never a permanent revocation: central's
+		// authorizer decides on its fenced state without the barrier
+		// (Peek), so right after a registration's compare-and-swap, a
+		// lifecycle change or a central restart it can deny for a moment
+		// where the storage boundary would answer 503. The caller retries
+		// every pass; a revoked cell stays denied and so never syncs, and
+		// central's CellReconciler reports it.
 		if confirmed(local) {
 			return RegisteredUnconfirmed, nil // §3.5: the heartbeat only
 		}

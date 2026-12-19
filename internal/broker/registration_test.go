@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
@@ -126,13 +127,13 @@ func identity(uid string, state runtimev1alpha1.CellRegistrationState, endpoint 
 }
 
 // newCentral is a fake central holding the ComputeCell regCell with reg;
-// unreachable makes every read of it fail as an unavailable central does.
-func newCentral(reg *computev1alpha1.CellRegistration, unreachable bool, funcs interceptor.Funcs) client.Client {
+// fail, if set, fails every read of it (unavailable, forbidden).
+func newCentral(reg *computev1alpha1.CellRegistration, fail error, funcs interceptor.Funcs) client.Client {
 	cc := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: regCell, UID: ccUID}, Spec: computev1alpha1.ComputeCellSpec{Pool: regPool}}
 	cc.Status.Registration = reg
-	if unreachable {
+	if fail != nil {
 		funcs.Get = func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
-			return apierrors.NewServiceUnavailable("central's ectobase API is down")
+			return fail
 		}
 	}
 	return fake.NewClientBuilder().WithScheme(regScheme()).WithObjects(cc).
@@ -167,7 +168,7 @@ func TestRegistrationTable(t *testing.T) {
 		name        string
 		local       *runtimev1alpha1.CellIdentity // nil: missing
 		central     *computev1alpha1.CellRegistration
-		unreachable bool
+		fail        error // every read of central
 		want        broker.RegistrationState
 		wantErr     error
 		wantCentral func(*computev1alpha1.CellRegistration) bool
@@ -190,21 +191,24 @@ func TestRegistrationTable(t *testing.T) {
 		{name: "Present / matching identity, other principal: conflict", local: identity("i1", runtimev1alpha1.CellRegistrationRegistered, regEndpoint),
 			central: &computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p0"}, wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 		{name: "missing / present: blocked", central: &computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, wantErr: broker.ErrRegistrationBlocked},
-		{name: "Present, Registered / central unreachable: heartbeat only", local: identity("i1", runtimev1alpha1.CellRegistrationRegistered, regEndpoint), unreachable: true,
+		{name: "Present, Registered / central unreachable: heartbeat only", local: identity("i1", runtimev1alpha1.CellRegistrationRegistered, regEndpoint), fail: errDown,
 			want: broker.RegisteredUnconfirmed, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
-		{name: "Present, Pending / central unreachable: nothing", local: identity("i1", runtimev1alpha1.CellRegistrationPending, regEndpoint), unreachable: true,
+		{name: "Present, Pending / central unreachable: nothing", local: identity("i1", runtimev1alpha1.CellRegistrationPending, regEndpoint), fail: errDown,
 			want: broker.Unregistered, wantErr: errAny, wantLocal: runtimev1alpha1.CellRegistrationPending},
-		{name: "missing / central unreachable: nothing", unreachable: true, want: broker.Unregistered, wantErr: errAny},
+		{name: "Present, Registered / central forbids for a moment: heartbeat only", local: identity("i1", runtimev1alpha1.CellRegistrationRegistered, regEndpoint), fail: errForbidden,
+			want: broker.RegisteredUnconfirmed, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
+		{name: "missing / central forbids: nothing", fail: errForbidden, want: broker.Unregistered, wantErr: errAny},
+		{name: "missing / central unreachable: nothing", fail: errDown, want: broker.Unregistered, wantErr: errAny},
 		{name: "another central endpoint: conflict", local: identity("i1", runtimev1alpha1.CellRegistrationRegistered, runtimev1alpha1.CentralEndpoint{Server: "https://other:6443", CASHA256: regEndpoint.CASHA256}),
 			central: &computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 		{name: "another central CA: conflict, even while unreachable", local: identity("i1", runtimev1alpha1.CellRegistrationRegistered, runtimev1alpha1.CentralEndpoint{Server: regEndpoint.Server, CASHA256: strings.Repeat("b", 64)}),
-			unreachable: true, wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
+			fail: errDown, wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 		{name: "ComputeCell recreated: conflict", local: identityFor("i1", "old-uid", runtimev1alpha1.CellRegistrationRegistered, regEndpoint),
 			wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			central := newCentral(tc.central, tc.unreachable, interceptor.Funcs{})
+			central := newCentral(tc.central, tc.fail, interceptor.Funcs{})
 			local := newLocal(tc.local, "i-new")
 			got, err := newRegistration(central, local, "p1").Ensure(ctx)
 			switch {
@@ -255,6 +259,11 @@ func TestRegistrationTable(t *testing.T) {
 // errAny: any error.
 var errAny = errors.New("any error")
 
+var (
+	errDown      = apierrors.NewServiceUnavailable("central's ectobase API is down")
+	errForbidden = apierrors.NewForbidden(schema.GroupResource{Group: computev1alpha1.SchemeGroupVersion.Group, Resource: "computecells"}, regCell, errors.New("not yet"))
+)
+
 // TestTwoConcurrentRegistrationsOneWins: two cells with identities of their
 // own claim one ComputeCell, both having read its empty registration
 // before either writes: exactly one wins the compare-and-swap; the other
@@ -264,7 +273,7 @@ func TestTwoConcurrentRegistrationsOneWins(t *testing.T) {
 	var reads sync.WaitGroup
 	reads.Add(2)
 	var first atomic.Int32
-	central := newCentral(nil, false, interceptor.Funcs{
+	central := newCentral(nil, nil, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			err := c.Get(ctx, key, obj, opts...)
 			if _, ok := obj.(*computev1alpha1.ComputeCell); ok && first.Add(1) <= 2 {

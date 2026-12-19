@@ -134,7 +134,7 @@ func TestSequenceNeverRegresses(t *testing.T) {
 	var reads sync.WaitGroup
 	reads.Add(2)
 	var n atomic.Int32
-	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, false, interceptor.Funcs{
+	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, nil, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			err := c.Get(ctx, key, obj, opts...)
 			if n.Add(1) <= 2 {
