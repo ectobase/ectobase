@@ -331,10 +331,16 @@ ran there.
 **Registration.** The cell's broker creates the cell-local `CellIdentity`
 `local` and records its UID, with its principal's UID, in the
 `ComputeCell`'s `status.registration` (a compare-and-swap). A cell whose
-identity no longer matches, for example one restored from another cell's
-etcd or pointed at another central, reports `IdentityConflict` on its
-`CellIdentity` and stops. Central keeps the registration until an
-operator resets it, in both places:
+identity no longer matches reports `IdentityConflict` on its
+`CellIdentity` and stops ([below](#the-broker-and-its-credentials)). That
+happens to a cell restored from another cell's etcd, pointed at another
+central, or whose ComputeCell designates another pool.
+
+**Resetting a registration** (`status.registration: null`) stops the cell
+that held it: its broker now finds central empty while it holds a
+confirmed identity, which is a conflict (fail closed, never a silent
+re-registration). To bring the same cell back, delete its local
+`CellIdentity` and restart its broker:
 
 ```
 kubectl patch computecell <cell> --subresource=status --type=merge \
@@ -363,25 +369,56 @@ The broker's flags (`broker.flags`; the chart sets the first four):
 | `--pool` | `cell.pool` | its pool; central's cache selects `runtime.ectobase.dev/pool=<pool>` |
 | `--central-kubeconfig` | `/etc/ectobase/central-kubeconfig/kubeconfig` | central, as the principal |
 | `--cell-kubeconfig` | `/etc/ectobase/cell-kubeconfig/kubeconfig` | the cell-apiserver, with `cell.brokerSecret` |
-| `--heartbeat-duration` | `40s` | the heartbeat Lease's duration; it is renewed every quarter of it |
-| `--health-interval`, `--health-jitter` | `30s`, `10s` | how often the health report is written when nothing changed |
-| `--central-credential-status` | `/var/run/ectobase/central/token.status.json` | the credential agent's status file |
+| `--heartbeat-duration` | `40s` | the heartbeat Lease's duration, at most 2m (the longest central trusts); renewed every quarter of it |
+| `--health-interval`, `--health-jitter` | `30s`, `10s` | how often the health report is written when nothing changed; their sum must stay below central's health deadline (100s) |
 
-`--pools`, `--pool-lease-duration` and `--pool-lease-namespace` were
-removed and are refused by name.
+`--pools`, `--pool-lease-duration`, `--pool-lease-namespace` and
+`--central-credential-status` were removed and are refused by name. The
+broker reads the credential agent's status file beside the central
+kubeconfig's `tokenFile` (`<tokenFile>.status.json`).
 
 The broker refuses a central kubeconfig without a CA, or with
 `insecure-skip-tls-verify`. It learns its principal from a
 `SelfSubjectReview` and refuses to start unless that is
-`system:serviceaccount:ectobase-cells:<cell>`. At registration it records
-central's endpoint (the server URL and its CA) in its `CellIdentity` and
-checks it on every start. A different endpoint is an identity conflict:
-reset the registration (above) to move a cell to another central.
+`system:serviceaccount:ectobase-cells:<cell>`.
+
+**Central's endpoint is pinned.** At its first registration the broker
+records central in its `CellIdentity`'s `spec.central`: the normalized
+server URL and the trust anchors of the configured CA bundle (the SHA-256
+of each CA's SubjectPublicKeyInfo). `spec.central` is immutable. The
+pinned set the broker checks is `status.trustAnchors`, which it rolls
+forward to the configured bundle's anchors only after a pass that
+verified the cell is still Registered. A different server, or a bundle
+that shares no anchor with the pinned set, is an identity conflict.
+
+- **Rotating central's CA** works by overlap: put the old and the new CA
+  into `cell.central.caSecret`, wait until every cell's `CellIdentity`
+  shows both anchors in `status.trustAnchors`, then replace the bundle
+  with the new CA alone.
+- **Moving a cell to another central**, or re-pinning after a disjoint
+  bundle: delete its `CellIdentity` and reset the registration (above).
+- **Hard cutover:** a `CellIdentity` written before trust anchors existed
+  (`spec.central.caSHA256`) is not read any more. Delete it, reset its
+  cell's registration and restart the broker.
+
+**A lost registration stops the broker.** When a broker that has
+confirmed its identity finds an identity conflict, or a registration it
+holds no identity for, it exits with code 1. Its delivery, reflection and
+capacity reports stop with it. Kubernetes restarts it, and the restarted
+broker finds the conflict at its first pass and stays detached from
+central, logging the state once per change and retrying every 30s until
+an operator resolves it. A denial (401 or 403) from central is tolerated
+for 60s from the first one, as a revocation in progress or a moment of an
+apiserver replica lagging. If it lasts longer, the broker turns
+Unregistered and reports the error. A denial that comes with another
+principal UID is a conflict at once.
 
 **Credentials.** The broker's central token is short-lived. Its credential
 agent, a sidecar in the broker's pod (`ectobase-credential-agent`),
-requests it from central's TokenRequest API at start and after every half
-of `cell.central.tokenLifetime` (10m, TokenRequest's minimum). The agent
+requests it from central's TokenRequest API at start, and again after half
+of the token's actual lifetime: `cell.central.tokenLifetime` (10m,
+TokenRequest's minimum), or less if central caps the expiry. Each wait is
+spread by about 10%, so the cells' agents do not renew in step. The agent
 writes the token into a memory `emptyDir` at `/var/run/ectobase/central/token`,
 atomically (a temporary file, `fsync`, `rename`), and client-go in the
 broker re-reads it. A failed request is retried with backoff (1s doubling
@@ -439,8 +476,8 @@ The heartbeat Lease is a Lease of central's kube-apiserver, and a broker
 whose identity is already confirmed keeps renewing it, also after a
 restart, while it runs its host scheduler and hostwatch. It delivers,
 reflects and reports once central serves `runtime.ectobase.dev` and
-`compute.ectobase.dev` again. A 403 from central counts as such an outage
-and is retried, not taken as revocation.
+`compute.ectobase.dev` again. A denial (401 or 403) is retried like an
+outage for 60s only (above).
 
 ## The computelet
 
