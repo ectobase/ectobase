@@ -120,6 +120,24 @@ func TestCellOf(t *testing.T) {
 	if _, ok := centralcell.CellOf(nil); ok {
 		t.Error("no user is a principal")
 	}
+	// The coarse ClusterRole is bound to the cells' namespace's group: any
+	// identity carrying it is a principal, and one whose name names no
+	// cell is one of no cell (denied everything).
+	group := []string{"system:authenticated", "system:serviceaccounts:ectobase-cells"}
+	for _, tc := range []struct {
+		name string
+		cell string
+	}{
+		{"system:serviceaccount:ectobase-cells:cell-a", "cell-a"},
+		{"mallory", ""},
+		{"system:serviceaccount:ectobase-cells:", ""},
+		{"system:serviceaccount:other:cell-a", ""},
+	} {
+		cell, ok := centralcell.CellOf(&user.DefaultInfo{Name: tc.name, UID: "u", Groups: group})
+		if cell != tc.cell || !ok {
+			t.Errorf("%s in the cells' group: got (%q, %v), want (%q, true)", tc.name, cell, ok, tc.cell)
+		}
+	}
 	if centralcell.UIDOf(&user.DefaultInfo{UID: "u1"}) != "u1" {
 		t.Error("UIDOf")
 	}

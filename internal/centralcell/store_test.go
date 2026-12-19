@@ -11,11 +11,15 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/apiserver/pkg/authentication/user"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/registry/rest"
 	"k8s.io/apiserver/pkg/storage"
 
@@ -44,6 +48,36 @@ var _ rest.UpdatedObjectInfo = &fakeInfo{}
 func stored(pool string) *runtimeapi.MachineInstance {
 	return &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web", UID: "i1", ResourceVersion: "9",
 		Labels: map[string]string{runtimev1alpha1.LabelPool: pool}}, Spec: runtimeapi.MachineInstanceSpec{PoolRef: &runtimeapi.LocalObjectReference{Name: pool}}}
+}
+
+// An identity carrying the cells' group is a principal at the boundary
+// whatever its name: one of no cell is denied, never passed through.
+func TestGroupOnlyIdentityIsAPrincipal(t *testing.T) {
+	b := NewBoundary(fence.NewTable(fenceMetrics))
+	b.SetIndex(NewStaticIndex(true, nil, nil))
+	// An embedded store without storage: a request passed through panics.
+	s := &Store{Store: &genericregistry.Store{DefaultQualifiedResource: schema.GroupResource{Resource: "machineinstances"}},
+		kind: kindInstance, resource: "machineinstances", b: b}
+	u := &user.DefaultInfo{Name: "mallory", UID: "m", Groups: []string{"system:serviceaccounts:ectobase-cells"}}
+	ctx := genericapirequest.WithUser(context.Background(), u)
+	if _, err := s.Get(ctx, "web", &metav1.GetOptions{}); !apierrors.IsForbidden(err) {
+		t.Errorf("get: %v", err)
+	}
+	if _, err := s.List(ctx, &metainternalversion.ListOptions{}); !apierrors.IsForbidden(err) {
+		t.Errorf("list: %v", err)
+	}
+	if _, err := s.Watch(ctx, &metainternalversion.ListOptions{}); !apierrors.IsForbidden(err) {
+		t.Errorf("watch: %v", err)
+	}
+	if _, _, err := s.Update(ctx, "web", &fakeInfo{}, nil, nil, false, &metav1.UpdateOptions{}); !apierrors.IsForbidden(err) {
+		t.Errorf("update: %v", err)
+	}
+	if _, err := s.Create(ctx, &runtimeapi.MachineInstance{}, nil, &metav1.CreateOptions{}); !apierrors.IsForbidden(err) {
+		t.Errorf("create: %v", err)
+	}
+	if _, _, err := s.Delete(ctx, "web", nil, &metav1.DeleteOptions{}); !apierrors.IsForbidden(err) {
+		t.Errorf("delete: %v", err)
+	}
 }
 
 // A write is decided on the stored object before anything of the request is

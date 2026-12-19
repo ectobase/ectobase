@@ -27,6 +27,10 @@ func TestAuthorize(t *testing.T) {
 	cellR := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-r", UID: "p3"} // its pool does not name it
 	unknown := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:default", UID: "d"}
 	other := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-system:controller-manager"}
+	// The coarse ClusterRole's group without a cell principal's name (a
+	// certificate's O, an impersonated group, an OIDC group): denied.
+	groupOnly := &user.DefaultInfo{Name: "mallory", UID: "m", Groups: []string{"system:serviceaccounts:ectobase-cells", "system:authenticated"}}
+	groupOtherSA := &user.DefaultInfo{Name: "system:serviceaccount:other:cell-a", UID: "p1", Groups: []string{"system:serviceaccounts:ectobase-cells"}}
 	type row struct {
 		name string
 		u    user.Info
@@ -50,6 +54,12 @@ func TestAuthorize(t *testing.T) {
 	for _, tc := range []row{
 		{"not a cell principal", other, res("get", rt, "volumeattachments", "", "t", "x"), authorizer.DecisionNoOpinion},
 		{"not a cell principal, impersonating", other, res("impersonate", "", "users", "", "", "x"), authorizer.DecisionNoOpinion},
+		{"the cells' group only: get", groupOnly, res("get", rt, "volumeattachments", "", "t", "x"), authorizer.DecisionDeny},
+		{"the cells' group only: list", groupOnly, withLabel(res("list", rt, "volumeattachments", "", "", ""), "runtime.ectobase.dev/pool=pool-a"), authorizer.DecisionDeny},
+		{"the cells' group only: watch", groupOnly, res("watch", cp, "machinepools", "", "", ""), authorizer.DecisionDeny},
+		{"the cells' group only: update", groupOnly, res("update", rt, "machineinstances", "status", "t", "i"), authorizer.DecisionDeny},
+		{"the cells' group only: discovery", groupOnly, authorizer.AttributesRecord{Verb: "get", Path: "/apis"}, authorizer.DecisionDeny},
+		{"the cells' group, another namespace's ServiceAccount", groupOtherSA, res("get", cp, "computecells", "", "", "cell-a"), authorizer.DecisionDeny},
 		{"get own cell", cellA, res("get", cp, "computecells", "", "", "cell-a"), authorizer.DecisionAllow},
 		{"get own cell's status", cellA, res("get", cp, "computecells", "status", "", "cell-a"), authorizer.DecisionAllow},
 		{"get another cell", cellA, res("get", cp, "computecells", "", "", "cell-b"), authorizer.DecisionDeny},

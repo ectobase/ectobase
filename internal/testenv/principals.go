@@ -66,7 +66,7 @@ func CellClusterRole(ctx context.Context, c client.Client) {
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: CellClusterRoleName}, Rules: centralcell.ClusterRoleRules()},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: CellClusterRoleName},
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: CellClusterRoleName},
-			Subjects: []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "system:serviceaccounts:" + computev1alpha1.CellNamespace}}},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: centralcell.PrincipalGroup}}},
 	} {
 		if err := c.Create(ctx, obj); err != nil && !apierrors.IsAlreadyExists(err) {
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
@@ -95,4 +95,4 @@ func CellPrincipal(ctx context.Context, cell string) (*rest.Config, types.UID) {
 }
 
 // PrincipalGroups are the groups kube-apiserver gives a cell principal.
-var PrincipalGroups = []string{"system:serviceaccounts", "system:serviceaccounts:" + computev1alpha1.CellNamespace, "system:authenticated"}
+var PrincipalGroups = []string{"system:serviceaccounts", centralcell.PrincipalGroup, "system:authenticated"}

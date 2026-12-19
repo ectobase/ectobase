@@ -26,6 +26,7 @@ var (
 	ErrPoolMismatch      = errors.New("the cell and its pool do not name each other (spec.pool, spec.cellRef)")
 	ErrRetired           = errors.New("the cell is Retired and empty")
 	ErrPrincipalMismatch = errors.New("the principal is not the one the cell registered (status.registration.principalUID)")
+	ErrNoCell            = errors.New("the identity carries the cells' group but is no ServiceAccount of the cells' namespace")
 )
 
 // Scope is what a cell's principal may reach: its cell, its pool, and with
@@ -102,6 +103,9 @@ func (x *Index) Peek(name string, uid types.UID) (Scope, error) {
 
 // classify is the table, the first failing row deciding.
 func (x *Index) classify(name string, uid types.UID) (Scope, error) {
+	if name == "" {
+		return Scope{}, ErrNoCell
+	}
 	if uid == "" {
 		return Scope{}, ErrNoUID
 	}

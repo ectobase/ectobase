@@ -22,6 +22,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
+	"github.com/ectobase/ectobase/internal/centralcell"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -299,6 +300,38 @@ var _ = Describe("central isolation of cell principals", func() {
 		Expect(got.Spec.InstanceUID).To(Equal(old.UID))
 		err := clientFor(b.Cfg).Get(ctx, client.ObjectKeyFromObject(og), &runtimev1alpha1.VolumeAttachment{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the new instance's cell does not: %v", err)
+	})
+
+	It("denies an identity that carries the cells' group but is no cell's principal", func(ctx SpecContext) {
+		a := newCell(ctx, "a")
+		inst := placed(ctx, a.Pool, uniq("web"))
+		g := volumeGrant(ctx, inst, uniq("va"))
+		group := []string{centralcell.PrincipalGroup, "system:authenticated"}
+		imp := testenv.CentralConfig()
+		imp.Impersonate = rest.ImpersonationConfig{UserName: "mallory", UID: "m", Groups: group}
+		r := testenv.CentralReplica()
+		for _, id := range []struct {
+			name string
+			cfg  *rest.Config
+		}{
+			{"an impersonated group, through kube-apiserver", imp},
+			{"a group-only identity (a certificate's O, an OIDC group), as the aggregator forwards it", r.Config("mallory", "m", group...)},
+			{"another namespace's ServiceAccount in the group", r.Config("system:serviceaccount:other:"+a.Name, string(a.UID), group...)},
+		} {
+			By(id.name)
+			c := clientFor(id.cfg)
+			err := c.Get(ctx, client.ObjectKeyFromObject(g), &runtimev1alpha1.VolumeAttachment{})
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a get: %v", err)
+			_, err = grantsOf(ctx, id.cfg, a.Pool)
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a list: %v", err)
+			_, err = watchGrants(ctx, id.cfg, a.Pool, "")
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a watch: %v", err)
+			i := &runtimev1alpha1.MachineInstance{}
+			Expect(central.Get(ctx, client.ObjectKeyFromObject(inst), i)).To(Succeed())
+			i.Status.Host = "h1"
+			err = c.Status().Update(ctx, i)
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "an update: %v", err)
+		}
 	})
 
 	It("sees the principal's UID through kube-apiserver", func(ctx SpecContext) {
