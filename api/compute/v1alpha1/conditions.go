@@ -74,6 +74,27 @@ const (
 	// heartbeat Lease stayed expired for the pool grace (plan A interim,
 	// replaced by execution authority).
 	ReasonHeartbeatLost = "HeartbeatLost"
+
+	// Reasons of the broker-owned conditions (plan A D-A15).
+	// ReasonHostsSchedulable (SchedulingReady True): the broker leads and
+	// at least one host is schedulable.
+	ReasonHostsSchedulable = "HostsSchedulable"
+	// ReasonNoSchedulableHost (SchedulingReady False).
+	ReasonNoSchedulableHost = "NoSchedulableHost"
+	// ReasonHostsHealthy (ExecutionHealthy True): every in-service host is
+	// live and Ready.
+	ReasonHostsHealthy = "HostsHealthy"
+	// ReasonHostsUnhealthy (ExecutionHealthy False): an in-service host is
+	// not live or not Ready.
+	ReasonHostsUnhealthy = "HostsUnhealthy"
+	// ReasonNoHostInService (ExecutionHealthy False): no host is in service.
+	ReasonNoHostInService = "NoHostInService"
+	// ReasonInsufficientObservation (ExecutionHealthy Unknown): the broker
+	// has not observed its hosts' Leases for long enough yet.
+	ReasonInsufficientObservation = "InsufficientObservation"
+	// ReasonLeading (RecoveryControllerReady True): the broker, which runs
+	// the hostwatch until plan B moves it out, leads its cell.
+	ReasonLeading = "Leading"
 )
 
 // CellLeaseName is a cell's heartbeat Lease in CellNamespace.
