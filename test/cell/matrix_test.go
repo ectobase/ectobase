@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
@@ -246,4 +247,52 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "get", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
 			}),
 	)
+})
+
+var _ = Describe("a controller's Lease name, however the Lease is created (cell-controllers spec §5.3)", func() {
+	// apply applies a Lease named name in the election namespace as cfg's
+	// identity: an apply to a missing object creates it.
+	apply := func(ctx context.Context, cfg *rest.Config, name string, dryRun bool) error {
+		body := []byte(`{"apiVersion":"coordination.k8s.io/v1","kind":"Lease","metadata":{"name":"` + name + `","namespace":"` +
+			runtimev1alpha1.DefaultElectionNamespace + `"},"spec":{"holderIdentity":"pod-1","leaseDurationSeconds":15}}`)
+		opts := metav1.PatchOptions{FieldManager: "test", Force: ptr.To(true)}
+		if dryRun {
+			opts.DryRun = []string{metav1.DryRunAll}
+		}
+		_, err := dynamic.NewForConfigOrDie(cfg).Resource(leases).Namespace(runtimev1alpha1.DefaultElectionNamespace).
+			Patch(ctx, name, types.ApplyPatchType, body, opts)
+		return err
+	}
+	// generate creates a Lease whose name the server generates from prefix.
+	generate := func(ctx context.Context, cfg *rest.Config, prefix string) error {
+		u := &unstructured.Unstructured{Object: leaseBody("")}
+		u.SetName("")
+		u.SetGenerateName(prefix)
+		_, err := dynamic.NewForConfigOrDie(cfg).Resource(leases).Namespace(runtimev1alpha1.DefaultElectionNamespace).
+			Create(ctx, u, metav1.CreateOptions{})
+		return err
+	}
+
+	It("refuses a Lease created by generateName, by an apply to a missing Lease, or by a dry-run apply, under another name", func(ctx SpecContext) {
+		for _, tc := range []struct {
+			cfg     *rest.Config
+			own     string
+			foreign string
+		}{
+			{cell.BrokerConfig(), policy.LeaseBroker, policy.LeaseScheduler},
+			{cell.SchedulerConfig(), policy.LeaseSchedulerProgress, policy.LeaseControllerManagerProgress},
+			{cell.ControllerManagerConfig(), policy.LeaseControllerManagerProgress, policy.LeaseBroker},
+		} {
+			By(tc.cfg.Username + tc.own)
+			for _, prefix := range []string{tc.foreign, tc.own} {
+				err := generate(ctx, tc.cfg, prefix)
+				Expect(apierrors.IsForbidden(err)).To(BeTrue(), "generateName %s: %v", prefix, err)
+			}
+			err := apply(ctx, tc.cfg, tc.foreign, false)
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "apply-create of %s: %v", tc.foreign, err)
+			err = apply(ctx, tc.cfg, tc.foreign, true)
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "dry-run apply of %s: %v", tc.foreign, err)
+			Expect(apply(ctx, tc.cfg, tc.own, true)).To(Succeed(), "a dry-run apply of its own Lease")
+		}
+	})
 })
