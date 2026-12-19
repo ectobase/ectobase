@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,6 +28,8 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/liveness"
 )
 
 type hostOpt func(*runtimev1alpha1.Host)
@@ -76,7 +79,7 @@ func TestCountsAndExecutionHealthy(t *testing.T) {
 		t.Fatalf("h3 is in service and not ready: %s", r.ExecutionHealthy.Status)
 	}
 	if r.SchedulingReady.Status != metav1.ConditionTrue || r.RecoveryControllerReady.Status != metav1.ConditionTrue {
-		t.Fatalf("a leading broker with a schedulable host: %s, %s", r.SchedulingReady.Status, r.RecoveryControllerReady.Status)
+		t.Fatalf("operational processes and a schedulable host: %s, %s", r.SchedulingReady.Status, r.RecoveryControllerReady.Status)
 	}
 	r = report(hosts[:2], live, now, 3*time.Hour, true)
 	if r.ExecutionHealthy.Status != metav1.ConditionTrue {
@@ -306,7 +309,7 @@ func report(hosts []runtimev1alpha1.Host, live map[string]bool, now time.Time, q
 		leases[name] = &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	}
 	isLive := func(l *coordinationv1.Lease) bool { return live[l.Name] }
-	return broker.Report(hosts, leases, isLive, now, &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: quarantine}}, observed)
+	return broker.Report(hosts, leases, isLive, now, &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: quarantine}}, observed, allLive)
 }
 
 // TestSchedulableIsEligible: the health report's schedulable count is the
@@ -348,7 +351,7 @@ func TestReportWithoutConfiguration(t *testing.T) {
 		"h2": {ObjectMeta: metav1.ObjectMeta{Name: "h2"}},
 	}
 	live := func(*coordinationv1.Lease) bool { return true }
-	r := broker.Report(hosts, leases, live, now, nil, true)
+	r := broker.Report(hosts, leases, live, now, nil, true, allLive)
 	if r.Hosts.Schedulable != 0 || r.Hosts.Total != 2 || r.Hosts.Ready != 2 {
 		t.Fatalf("counts %+v, want 2 hosts, 2 Ready, none schedulable", r.Hosts)
 	}
@@ -378,7 +381,15 @@ func TestReporterCountsHostsSeenRenewed(t *testing.T) {
 			Spec:       coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: at}, LeaseDurationSeconds: ptr.To[int32](40)},
 		}
 	}
-	cell := fake.NewClientBuilder().WithScheme(s).WithObjects(&h, leaseAt(time.Now())).Build()
+	// The cell scheduler's election and progress Leases, found as the host's.
+	schedulerLease := func(name string) *coordinationv1.Lease {
+		return &coordinationv1.Lease{
+			ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: name},
+			Spec:       coordinationv1.LeaseSpec{HolderIdentity: ptr.To("p"), RenewTime: &metav1.MicroTime{Time: time.Now()}, LeaseDurationSeconds: ptr.To[int32](40)},
+		}
+	}
+	cell := fake.NewClientBuilder().WithScheme(s).WithObjects(&h, leaseAt(time.Now()),
+		schedulerLease(policy.LeaseScheduler), schedulerLease(policy.LeaseSchedulerProgress)).Build()
 	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, nil, interceptor.Funcs{SubResourceUpdate: casStatus()})
 	var configured atomic.Bool
 	configured.Store(true)
@@ -427,13 +438,19 @@ func TestReporterCountsHostsSeenRenewed(t *testing.T) {
 		}
 	}
 
-	lease := &coordinationv1.Lease{}
-	if err := cell.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: "h1"}, lease); err != nil {
-		t.Fatal(err)
-	}
-	lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
-	if err := cell.Update(ctx, lease); err != nil {
-		t.Fatal(err)
+	for _, key := range []client.ObjectKey{
+		{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: "h1"},
+		{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: policy.LeaseScheduler},
+		{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: policy.LeaseSchedulerProgress},
+	} {
+		lease := &coordinationv1.Lease{}
+		if err := cell.Get(ctx, key, lease); err != nil {
+			t.Fatal(err)
+		}
+		lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
+		if err := cell.Update(ctx, lease); err != nil {
+			t.Fatal(err)
+		}
 	}
 	waitFor("schedulable once the Lease was seen renewed", func(h *computev1alpha1.CellHealth, c *metav1.Condition) bool {
 		return h.Hosts.Schedulable == 1 && c.Status == metav1.ConditionTrue
@@ -443,4 +460,115 @@ func TestReporterCountsHostsSeenRenewed(t *testing.T) {
 	waitFor("reported without a configuration", func(h *computev1alpha1.CellHealth, c *metav1.Condition) bool {
 		return h.Hosts.Schedulable == 0 && c.Status == metav1.ConditionFalse && c.Reason == computev1alpha1.ReasonCellConfigurationMissing
 	})
+}
+
+// allLive is a cell whose cell scheduler and cell controller manager are
+// operational: their election and progress Leases seen renewed.
+var allLive = broker.Controllers{SchedulerElected: true, SchedulerProgressing: true, ControllerManagerElected: true, ControllerManagerProgressing: true}
+
+// TestControllerConditions: SchedulingReady is True only while the cell
+// scheduler's election and progress Leases are live and a host is
+// schedulable; RecoveryControllerReady only while the cell controller
+// manager's are (cell-controllers spec §4, plan B D-B7).
+func TestControllerConditions(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	cfg := &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: time.Hour}}
+	one := []runtimev1alpha1.Host{host("h1", ready(true))}
+	leases := map[string]*coordinationv1.Lease{"h1": {ObjectMeta: metav1.ObjectMeta{Name: "h1"}}}
+	live := func(*coordinationv1.Lease) bool { return true }
+	with := func(f func(*broker.Controllers)) broker.Controllers {
+		c := allLive
+		f(&c)
+		return c
+	}
+	for _, tc := range []struct {
+		name       string
+		hosts      []runtimev1alpha1.Host
+		cfg        *runtimev1alpha1.CellConfigurationSpec
+		ctl        broker.Controllers
+		sched, rec metav1.ConditionStatus
+		schedWhy   string
+		recWhy     string
+	}{
+		{"operational, a host schedulable", one, cfg, allLive, metav1.ConditionTrue, metav1.ConditionTrue, computev1alpha1.ReasonReady, computev1alpha1.ReasonReady},
+		{"scheduler's progress expired", one, cfg, with(func(c *broker.Controllers) { c.SchedulerProgressing = false }),
+			metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonSchedulerStalled, computev1alpha1.ReasonReady},
+		{"scheduler's election missing", one, cfg, with(func(c *broker.Controllers) { c.SchedulerElected = false }),
+			metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonSchedulerUnavailable, computev1alpha1.ReasonReady},
+		{"scheduler gone entirely", one, cfg, with(func(c *broker.Controllers) { c.SchedulerElected, c.SchedulerProgressing = false, false }),
+			metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonSchedulerUnavailable, computev1alpha1.ReasonReady},
+		{"no schedulable host", nil, cfg, allLive, metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonNoEligibleHosts, computev1alpha1.ReasonReady},
+		{"no configuration", one, nil, allLive, metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonCellConfigurationMissing, computev1alpha1.ReasonReady},
+		{"no scheduler and no configuration", one, nil, with(func(c *broker.Controllers) { c.SchedulerElected = false }),
+			metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonSchedulerUnavailable, computev1alpha1.ReasonReady},
+		{"controller manager's progress expired", one, cfg, with(func(c *broker.Controllers) { c.ControllerManagerProgressing = false }),
+			metav1.ConditionTrue, metav1.ConditionFalse, computev1alpha1.ReasonReady, computev1alpha1.ReasonControllerManagerStalled},
+		{"controller manager's election missing", one, cfg, with(func(c *broker.Controllers) { c.ControllerManagerElected = false }),
+			metav1.ConditionTrue, metav1.ConditionFalse, computev1alpha1.ReasonReady, computev1alpha1.ReasonControllerManagerUnavailable},
+	} {
+		r := broker.Report(tc.hosts, leases, live, now, tc.cfg, true, tc.ctl)
+		if r.SchedulingReady.Status != tc.sched || r.SchedulingReady.Reason != tc.schedWhy {
+			t.Errorf("%s: SchedulingReady %s/%s, want %s/%s", tc.name, r.SchedulingReady.Status, r.SchedulingReady.Reason, tc.sched, tc.schedWhy)
+		}
+		if r.RecoveryControllerReady.Status != tc.rec || r.RecoveryControllerReady.Reason != tc.recWhy {
+			t.Errorf("%s: RecoveryControllerReady %s/%s, want %s/%s", tc.name, r.RecoveryControllerReady.Status, r.RecoveryControllerReady.Reason, tc.rec, tc.recWhy)
+		}
+	}
+}
+
+// TestControllerLiveness: a process is elected, or progressing, only while
+// its Lease is live by a renewal the broker saw happen: a Lease it only
+// found (at its start) may have been written by a process long dead.
+func TestControllerLiveness(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	lease := func(name string, at time.Time) coordinationv1.Lease {
+		return coordinationv1.Lease{
+			ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: name, UID: "u-" + types.UID(name)},
+			Spec:       coordinationv1.LeaseSpec{HolderIdentity: ptr.To("p"), RenewTime: &metav1.MicroTime{Time: at}, LeaseDurationSeconds: ptr.To[int32](15)},
+		}
+	}
+	var obs liveness.Observer
+	found := []coordinationv1.Lease{
+		lease(policy.LeaseScheduler, now), lease(policy.LeaseSchedulerProgress, now),
+		lease(policy.LeaseControllerManager, now), lease(policy.LeaseControllerManagerProgress, now),
+	}
+	if c := broker.ControllerLiveness(found, &obs, now); c != (broker.Controllers{}) {
+		t.Fatalf("Leases only found count: %+v", c)
+	}
+	later := now.Add(2 * time.Second)
+	renewed := []coordinationv1.Lease{
+		lease(policy.LeaseScheduler, later), lease(policy.LeaseSchedulerProgress, now),
+		lease(policy.LeaseControllerManager, later), lease(policy.LeaseControllerManagerProgress, later),
+	}
+	want := broker.Controllers{SchedulerElected: true, ControllerManagerElected: true, ControllerManagerProgressing: true}
+	if c := broker.ControllerLiveness(renewed, &obs, later); c != want {
+		t.Fatalf("after renewals seen: %+v, want %+v", c, want)
+	}
+	if c := broker.ControllerLiveness(renewed, &obs, later.Add(16*time.Second)); c != (broker.Controllers{}) {
+		t.Fatalf("a whole duration without a renewal: %+v", c)
+	}
+	if c := broker.ControllerLiveness(nil, &obs, later); c != (broker.Controllers{}) {
+		t.Fatalf("no Leases: %+v", c)
+	}
+}
+
+// TestControllerLivenessReleased: a process that stops hands its election
+// Lease back (holder cleared, renewed for a second): no one is elected,
+// though the Lease was just written.
+func TestControllerLivenessReleased(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	election := func(holder string, at time.Time) coordinationv1.Lease {
+		return coordinationv1.Lease{
+			ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: policy.LeaseScheduler, UID: "u"},
+			Spec:       coordinationv1.LeaseSpec{HolderIdentity: ptr.To(holder), RenewTime: &metav1.MicroTime{Time: at}, LeaseDurationSeconds: ptr.To[int32](15)},
+		}
+	}
+	var obs liveness.Observer
+	broker.ControllerLiveness([]coordinationv1.Lease{election("p", now)}, &obs, now)
+	if c := broker.ControllerLiveness([]coordinationv1.Lease{election("p", now.Add(time.Second))}, &obs, now.Add(time.Second)); !c.SchedulerElected {
+		t.Fatal("renewed by its holder: elected")
+	}
+	if c := broker.ControllerLiveness([]coordinationv1.Lease{election("", now.Add(2*time.Second))}, &obs, now.Add(2*time.Second)); c.SchedulerElected {
+		t.Fatal("released: elected")
+	}
 }

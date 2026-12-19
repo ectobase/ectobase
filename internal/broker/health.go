@@ -23,6 +23,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
@@ -62,6 +63,74 @@ func (r HealthReport) conditions() []metav1.Condition {
 	return []metav1.Condition{r.SchedulingReady, r.ExecutionHealthy, r.RecoveryControllerReady, r.Credential}
 }
 
+// Controllers is what the broker observes of the cell's other processes
+// (cell-controllers spec §4 "controller operational"): whether the cell
+// scheduler's and the cell controller manager's election Lease (whoever
+// holds it) and progress Lease are live by renewals the broker saw happen.
+type Controllers struct {
+	SchedulerElected, SchedulerProgressing                 bool
+	ControllerManagerElected, ControllerManagerProgressing bool
+}
+
+// ControllerLiveness reads Controllers from leases, the Leases of the
+// election namespace, through obs at now: a Lease counts only while it is
+// live by a renewal obs saw happen (liveness.Observer.Renewed). A
+// renewTime only found, at the broker's start or of a Lease made anew, may
+// have been written by a process long gone, and counts for nothing until
+// it is renewed.
+// A Lease without a holder (handed back by a process that stopped) counts
+// for nothing either.
+func ControllerLiveness(leases []coordinationv1.Lease, obs *liveness.Observer, now time.Time) Controllers {
+	live := map[string]bool{}
+	for i := range leases {
+		l := &leases[i]
+		// A released Lease (no holder) leads no one, though it was just
+		// written.
+		live[l.Name] = obs.Renewed(l, now) && l.Spec.HolderIdentity != nil && *l.Spec.HolderIdentity != ""
+	}
+	return Controllers{
+		SchedulerElected:             live[policy.LeaseScheduler],
+		SchedulerProgressing:         live[policy.LeaseSchedulerProgress],
+		ControllerManagerElected:     live[policy.LeaseControllerManager],
+		ControllerManagerProgressing: live[policy.LeaseControllerManagerProgress],
+	}
+}
+
+// schedulingReady is SchedulingReady from the cell scheduler's Leases, the
+// cell's configuration and the schedulable count, in that order of reasons.
+func schedulingReady(ctl Controllers, configured bool, c computev1alpha1.CellHostCounts) metav1.Condition {
+	cond := metav1.Condition{Type: computev1alpha1.ConditionSchedulingReady, Status: metav1.ConditionFalse}
+	switch {
+	case !ctl.SchedulerElected:
+		cond.Reason, cond.Message = computev1alpha1.ReasonSchedulerUnavailable, "no cell scheduler holds its election Lease"
+	case !ctl.SchedulerProgressing:
+		cond.Reason, cond.Message = computev1alpha1.ReasonSchedulerStalled, "the cell scheduler does not renew its progress Lease"
+	case !configured:
+		cond.Reason, cond.Message = computev1alpha1.ReasonCellConfigurationMissing, "the cell has no CellConfiguration: it binds nothing"
+	case c.Schedulable == 0:
+		cond.Reason, cond.Message = computev1alpha1.ReasonNoEligibleHosts, fmt.Sprintf("none of %d hosts is eligible", c.Total)
+	default:
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionTrue, computev1alpha1.ReasonReady,
+			fmt.Sprintf("the cell scheduler is operational; %d of %d hosts schedulable", c.Schedulable, c.Total)
+	}
+	return cond
+}
+
+// recoveryControllerReady is RecoveryControllerReady from the cell
+// controller manager's Leases.
+func recoveryControllerReady(ctl Controllers) metav1.Condition {
+	cond := metav1.Condition{Type: computev1alpha1.ConditionRecoveryControllerReady, Status: metav1.ConditionFalse}
+	switch {
+	case !ctl.ControllerManagerElected:
+		cond.Reason, cond.Message = computev1alpha1.ReasonControllerManagerUnavailable, "no cell controller manager holds its election Lease"
+	case !ctl.ControllerManagerProgressing:
+		cond.Reason, cond.Message = computev1alpha1.ReasonControllerManagerStalled, "the cell controller manager does not renew its progress Lease"
+	default:
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionTrue, computev1alpha1.ReasonReady, "the cell controller manager is operational"
+	}
+	return cond
+}
+
 // Report computes the health of a cell's hosts (plan A D-A15): hosts are
 // the Hosts labelled with its pool, leases their Leases by host name, live
 // whether a Lease was seen renewed by the local clock
@@ -74,12 +143,10 @@ func (r HealthReport) conditions() []metav1.Condition {
 // Without a configuration nothing is schedulable: SchedulingReady is
 // False and ExecutionHealthy Unknown, both CellConfigurationMissing, and
 // quarantined counts only the quarantines the hostwatch stamped.
-// Plan A's broker runs the host scheduler and the hostwatch, and only the
-// leading broker reports: SchedulingReady is "a host is schedulable",
-// RecoveryControllerReady "this broker leads" (plan B derives both from the
-// cell's own processes).
+// SchedulingReady also needs the cell scheduler operational, and
+// RecoveryControllerReady is the cell controller manager's (ctl).
 func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Lease, live func(*coordinationv1.Lease) bool,
-	now time.Time, cfg *runtimev1alpha1.CellConfigurationSpec, observed bool) HealthReport {
+	now time.Time, cfg *runtimev1alpha1.CellConfigurationSpec, observed bool, ctl Controllers) HealthReport {
 	var c computev1alpha1.CellHostCounts
 	var spec runtimev1alpha1.CellConfigurationSpec
 	if cfg != nil {
@@ -118,22 +185,15 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 		}
 	}
 	rep := HealthReport{
-		Hosts: c,
-		SchedulingReady: metav1.Condition{Type: computev1alpha1.ConditionSchedulingReady, Status: metav1.ConditionTrue,
-			Reason: computev1alpha1.ReasonHostsSchedulable, Message: fmt.Sprintf("%d of %d hosts schedulable", c.Schedulable, c.Total)},
-		RecoveryControllerReady: metav1.Condition{Type: computev1alpha1.ConditionRecoveryControllerReady, Status: metav1.ConditionTrue,
-			Reason: computev1alpha1.ReasonLeading, Message: "the broker leads its cell and runs the hostwatch"},
+		Hosts:                   c,
+		SchedulingReady:         schedulingReady(ctl, cfg != nil, c),
+		RecoveryControllerReady: recoveryControllerReady(ctl),
 		// The reporter sets it from the credential agent's status.
 		Credential: CredentialCondition(nil, now),
-	}
-	if c.Schedulable == 0 {
-		rep.SchedulingReady.Status, rep.SchedulingReady.Reason = metav1.ConditionFalse, computev1alpha1.ReasonNoSchedulableHost
 	}
 	eh := metav1.Condition{Type: computev1alpha1.ConditionExecutionHealthy}
 	switch {
 	case cfg == nil:
-		rep.SchedulingReady.Reason, rep.SchedulingReady.Message = computev1alpha1.ReasonCellConfigurationMissing,
-			"the cell has no CellConfiguration: it binds nothing"
 		eh.Status, eh.Reason, eh.Message = metav1.ConditionUnknown, computev1alpha1.ReasonCellConfigurationMissing,
 			"the cell has no CellConfiguration: it declares no host Lost"
 	case !observed:
@@ -217,7 +277,9 @@ type HealthReporter struct {
 	Central client.Client
 	// Reader reads central uncached.
 	Reader client.Reader
-	// Cell reads the cell's Hosts and their Leases (the manager's cache).
+	// Cell reads the cell's Hosts and their Leases, and the cell processes'
+	// election and progress Leases in the election namespace (the
+	// manager's cache, CellCacheOptions).
 	Cell client.Reader
 	// CellName is the ComputeCell; Pool its pool, whose label the cell's
 	// Hosts carry; LeaseNamespace holds the hosts' Leases.
@@ -237,7 +299,10 @@ type HealthReporter struct {
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
 
-	leases            liveness.Observer
+	leases liveness.Observer
+	// controllers times the cell processes' election and progress Lease
+	// renewals by the local clock.
+	controllers       liveness.Observer
 	configErrorLogged time.Time
 	started           time.Time
 	last              HealthReport
@@ -347,7 +412,13 @@ func (r *HealthReporter) observe(ctx context.Context, cfg *runtimev1alpha1.CellC
 	// its Lease was seen (liveness.Observer.Renewed).
 	observed := !now.Before(r.started.Add(longest))
 	live := func(l *coordinationv1.Lease) bool { return r.leases.Renewed(l, now) }
-	rep := Report(hosts.Items, byName, live, now, cfg, observed)
+	controllerLeases := &coordinationv1.LeaseList{}
+	if err := r.Cell.List(ctx, controllerLeases, client.InNamespace(runtimev1alpha1.DefaultElectionNamespace)); err != nil {
+		return HealthReport{}, fmt.Errorf("listing the cell processes' Leases: %w", err)
+	}
+	r.controllers.Retain(runtimev1alpha1.DefaultElectionNamespace, controllerLeases.Items)
+	ctl := ControllerLiveness(controllerLeases.Items, &r.controllers, now)
+	rep := Report(hosts.Items, byName, live, now, cfg, observed, ctl)
 	st, err := ReadCredentialStatus(r.CredentialToken)
 	if err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "reading the credential agent's status")
