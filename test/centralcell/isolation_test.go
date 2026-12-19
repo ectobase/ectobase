@@ -248,7 +248,10 @@ var _ = Describe("central isolation of cell principals", func() {
 		By("the assignment and the spec")
 		i := mine()
 		i.Labels[runtimev1alpha1.LabelPool] = b.Pool
-		Expect(apierrors.IsForbidden(a.C.Update(ctx, i))).To(BeTrue(), "the pool label")
+		// Validation (the label is derived from spec.poolRef) refuses it
+		// before the boundary's check of the new object would.
+		err := a.C.Update(ctx, i)
+		Expect(apierrors.IsInvalid(err) || apierrors.IsForbidden(err)).To(BeTrue(), "the pool label: %v", err)
 		i = mine()
 		i.Spec.Epoch = 9
 		Expect(apierrors.IsForbidden(a.C.Update(ctx, i))).To(BeTrue(), "the spec")
@@ -272,7 +275,7 @@ var _ = Describe("central isolation of cell principals", func() {
 		cell.Status.Health.Sequence = 2
 		noRV := cell.DeepCopy()
 		noRV.ResourceVersion = ""
-		err := a.C.Status().Update(ctx, noRV)
+		err = a.C.Status().Update(ctx, noRV)
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "a status update without resourceVersion: %v", err)
 		err = a.C.Status().Patch(ctx, cell, client.MergeFrom(noRV))
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a status patch: %v", err)
