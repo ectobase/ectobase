@@ -33,7 +33,8 @@ type Options struct {
 // rules, hypervisor.go), the permission matrix for the three controller
 // identities (cell-controllers spec §5.3, controllers.go), then the cell
 // admins; anything else is denied. A certificate that is both a hypervisor
-// or controller and anything else is no cell admin or controller
+// or controller and anything else, or carries a controller group (or the
+// retired one) without being that controller, is no cell admin or controller
 // (authentication rejects it; the policy denies it too).
 func Authorizer(o Options) authorizer.Authorizer {
 	return authorizer.AuthorizerFunc(func(_ context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
@@ -67,12 +68,14 @@ func authorize(o Options, a authorizer.Attributes) (authorizer.Decision, string,
 			return authorizer.DecisionDeny, "not a well-formed hypervisor identity", nil
 		}
 		return hypervisor(o, host, a)
-	case Controller(u) != "":
+	case claimsController(u):
 		// The permission matrix (cell-controllers spec §5.3, controllers.go).
-		// A controller certificate with any other group is rejected at
-		// authentication; the policy denies it too.
-		id := Controller(u)
-		if slices.ContainsFunc(groups, func(g string) bool { return g != id && g != user.AllAuthenticated }) {
+		// A user with a controller group or the retired one that is no
+		// well-formed controller identity (CN its one controller group,
+		// nothing else) is rejected at authentication; the policy denies it
+		// too, before the admin case, so it is never taken for an admin.
+		id, _ := ControllerIdentity(u)
+		if id == "" {
 			return authorizer.DecisionDeny, "not a well-formed controller identity", nil
 		}
 		return controllers(o, id, a)
@@ -80,6 +83,13 @@ func authorize(o Options, a authorizer.Attributes) (authorizer.Decision, string,
 		return authorizer.DecisionAllow, "", nil
 	}
 	return authorizer.DecisionNoOpinion, "", nil
+}
+
+// claimsController reports whether u carries a controller group or the
+// retired one (ControllerIdentity).
+func claimsController(u user.Info) bool {
+	_, claims := ControllerIdentity(u)
+	return claims
 }
 
 // discovery reports whether p is a discovery, version or OpenAPI path.

@@ -17,6 +17,10 @@ func TestAuthorize(t *testing.T) {
 	retired := &user.DefaultInfo{Name: "ectobase:broker", Groups: []string{GroupRetiredCellControllers, user.AllAuthenticated}}
 	host := &user.DefaultInfo{Name: "system:hypervisor:a", Groups: []string{GroupHypervisors, user.AllAuthenticated}}
 	mixed := &user.DefaultInfo{Name: "system:hypervisor:a", Groups: []string{GroupHypervisors, GroupCellAdmins, user.AllAuthenticated}}
+	// Mixed identities whose CN is no controller's (authentication rejects
+	// them): denied, never taken for an admin.
+	brokerAdmin := &user.DefaultInfo{Name: "alice", Groups: []string{GroupCellBroker, GroupCellAdmins, user.AllAuthenticated}}
+	retiredAdmin := &user.DefaultInfo{Name: "alice", Groups: []string{GroupRetiredCellControllers, GroupCellAdmins, user.AllAuthenticated}}
 	nobody := &user.DefaultInfo{Name: "nobody", Groups: []string{user.AllAuthenticated}}
 	anon := &user.DefaultInfo{Name: user.Anonymous, Groups: []string{user.AllUnauthenticated}}
 	// A certificate with CN system:anonymous is no anonymous request, but the
@@ -38,8 +42,10 @@ func TestAuthorize(t *testing.T) {
 		"admin anything":                    {res(admin, "delete", "coordination.k8s.io", "leases"), authorizer.DecisionAllow},
 		"broker runtime":                    {res(broker, "patch", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionAllow},
 		"broker leases, unnamed":            {res(broker, "update", "coordination.k8s.io", "leases"), authorizer.DecisionDeny},
-		"retired controllers":               {res(retired, "get", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionNoOpinion},
-		"retired controllers configuration": {res(retired, "get", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionNoOpinion},
+		"retired controllers":               {res(retired, "get", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionDeny},
+		"retired controllers configuration": {res(retired, "get", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionDeny},
+		"broker group and admin, CN alice":  {res(brokerAdmin, "get", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionDeny},
+		"retired group and admin":           {res(retiredAdmin, "delete", "coordination.k8s.io", "leases"), authorizer.DecisionDeny},
 		"broker reads the configuration":    {res(broker, "get", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionAllow},
 		"broker watches the configuration":  {res(broker, "watch", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionAllow},
 		"broker writes no configuration":    {res(broker, "update", "runtime.ectobase.dev", "cellconfigurations"), authorizer.DecisionDeny},

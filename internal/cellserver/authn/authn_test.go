@@ -62,6 +62,7 @@ func TestNew(t *testing.T) {
 		{"ectobase:cell-broker", []string{"ectobase:cell-broker", "ectobase:cell-admins"}},
 		{"ectobase:cell-scheduler", []string{"ectobase:cell-broker"}},
 		{"ectobase:broker", []string{"ectobase:cell-controllers"}},
+		{"ectobase:cell-broker", []string{"ectobase:cell-admins"}},
 		{"system:hypervisor:host-1", []string{"ectobase:cell-admins"}},
 		{"host-1", []string{"ectobase:hypervisors"}},
 		{"system:hypervisor:Bad.Host", []string{"ectobase:hypervisors"}},

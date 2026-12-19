@@ -110,6 +110,7 @@ var _ = Describe("a cell-apiserver's identities", func() {
 		Entry("a controller and the admin group", "ectobase:cell-broker", "ectobase:cell-broker", "ectobase:cell-admins"),
 		Entry("the retired group", "ectobase:broker", "ectobase:cell-controllers"),
 		Entry("a CN other than its controller group", "ectobase:cell-scheduler", "ectobase:cell-controller-manager"),
+		Entry("a controller CN in the admin group alone", "ectobase:cell-broker", "ectobase:cell-admins"),
 	)
 
 	It("authenticates the three controller identities", func() {
