@@ -124,6 +124,9 @@ func (p *Plugin) recordUpdate(ctx context.Context, a admission.Attributes, old, 
 			return err
 		}
 	}
+	if err := p.quarantine(ctx, a, old, cur); err != nil {
+		return err
+	}
 	return p.entries(ctx, a, old, cur)
 }
 
