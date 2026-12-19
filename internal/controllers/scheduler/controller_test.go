@@ -54,7 +54,7 @@ var _ = Describe("scheduler", func() {
 		}
 		p := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: poolName(name), Labels: lbls}}
 		Expect(k8sClient.Create(ctx, p)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, p)
+		DeferCleanup(testenv.DeletePool, ctx, k8sClient, p)
 		report(name, allocatable, allocated)
 	}
 

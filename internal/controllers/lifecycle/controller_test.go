@@ -20,6 +20,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -138,7 +139,7 @@ var _ = Describe("lifecycle controller", func() {
 		Expect(k8sClient.Get(ctx, key("web.e1"), e1)).To(Succeed())
 		pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "dead-" + ns.Name}}
 		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, pool)
+		DeferCleanup(testenv.DeletePool, ctx, k8sClient, pool)
 		// place plays a scheduler that keeps placing on the Lost pool, as one
 		// whose cache has not seen Lost yet does.
 		place := func(name string) {
@@ -182,7 +183,7 @@ var _ = Describe("lifecycle controller", func() {
 		Expect(k8sClient.Get(ctx, key("web.e1"), e1)).To(Succeed())
 		pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "late-" + ns.Name}}
 		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, pool)
+		DeferCleanup(testenv.DeletePool, ctx, k8sClient, pool)
 
 		By("declaring the pool Lost a second after epoch 1 was created")
 		lostAt := metav1.NewTime(e1.CreationTimestamp.Add(time.Second))

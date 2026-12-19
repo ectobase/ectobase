@@ -46,7 +46,7 @@ var _ = Describe("scheduler under a stale cache", func() {
 			Name: poolName(name), Labels: map[string]string{"test": ns.Name},
 		}}
 		Expect(k8sClient.Create(ctx, p)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, p)
+		DeferCleanup(testenv.DeletePool, ctx, k8sClient, p)
 		status := computeac.MachinePool(p.Name).WithStatus(computeac.MachinePoolStatus().WithClasses(
 			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile()))
 		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())

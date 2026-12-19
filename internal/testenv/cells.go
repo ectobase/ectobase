@@ -8,6 +8,7 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -46,4 +47,15 @@ func CreatePlaceablePool(ctx context.Context, c client.Client, name string, labe
 var PlaceableConditions = []string{
 	computev1alpha1.ConditionRegistered, computev1alpha1.ConditionConnected,
 	computev1alpha1.ConditionHealthReported, computev1alpha1.ConditionSchedulingReady,
+}
+
+// DeletePool deletes pool as a spec's cleanup: central refuses the deletion
+// of a pool an instance or grant is still assigned to (PoolReferences), and
+// envtest runs no namespace controller to delete a spec's instances, so a
+// refused pool stays (every spec names its pools uniquely).
+func DeletePool(ctx context.Context, c client.Client, pool *computev1alpha1.MachinePool) error {
+	if err := c.Delete(ctx, pool); err != nil && !apierrors.IsForbidden(err) && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
