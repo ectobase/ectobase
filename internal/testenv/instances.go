@@ -11,6 +11,7 @@ import (
 	"github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -135,3 +136,43 @@ func HostUID(ctx context.Context, c client.Reader, host string) (types.UID, erro
 func HostUIDAnnotation(inst *runtimev1alpha1.MachineInstance) map[string]string {
 	return map[string]string{runtimev1alpha1.AnnotationHostUID: string(inst.Spec.HostRef.UID)}
 }
+
+// Hold puts the computelet's finalizer on the instance or grant copy obj,
+// as its host's computelet does: by apply under the computelet's field
+// manager, as the hypervisor of the host the copy records (an instance's
+// spec.hostRef, a grant's host label), read through reader. No other
+// identity takes the hold (F-add, cell allocation and fencing design §4.5).
+func (c *Cell) Hold(ctx context.Context, reader client.Reader, scheme *runtime.Scheme, obj client.Object) error {
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		return err
+	}
+	var host string
+	var apply runtime.ApplyConfiguration
+	switch o := obj.(type) {
+	case *runtimev1alpha1.MachineInstance:
+		if o.Spec.HostRef != nil {
+			host = o.Spec.HostRef.Name
+		}
+		apply = runtimeac.MachineInstance(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
+	case *runtimev1alpha1.NetworkAttachment:
+		host = o.Labels[runtimev1alpha1.LabelHost]
+		apply = runtimeac.NetworkAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
+	case *runtimev1alpha1.VolumeAttachment:
+		host = o.Labels[runtimev1alpha1.LabelHost]
+		apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet)
+	default:
+		return fmt.Errorf("no computelet holds a %T", obj)
+	}
+	if host == "" {
+		return fmt.Errorf("%s/%s records no host to hold it", obj.GetNamespace(), obj.GetName())
+	}
+	hc, err := client.New(c.HostConfig(host), client.Options{Scheme: scheme})
+	if err != nil {
+		return err
+	}
+	return hc.Apply(ctx, apply, client.FieldOwner(FieldManagerComputelet), client.ForceOwnership)
+}
+
+// FieldManagerComputelet is the computelet's field manager
+// (pkg/computelet.FieldManager).
+const FieldManagerComputelet = "ectobase-computelet"

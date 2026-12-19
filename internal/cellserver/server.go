@@ -196,7 +196,7 @@ func (o *Options) admissionReading(owner func(ctx context.Context, namespace, na
 			Owner: owner,
 		}),
 		allocadmission.New(alloc),
-		cellcontrollers.New(cellcontrollers.Options{Host: host, Lease: leases}),
+		cellcontrollers.New(cellcontrollers.Options{Host: host, Lease: leases, HostLeaseNamespace: o.HostLeaseNamespace, CellConfiguration: alloc.CellConfiguration}),
 	)
 }
 

@@ -175,7 +175,8 @@ func (r *Reconciler) hostGone(ctx context.Context, name string) (bool, error) {
 }
 
 // setLost applies the Host's Lost condition, its lostAt, now, and the end of
-// its quarantine, guarded by its UID. lostAt outlives the condition, so the
+// its quarantine, guarded by its UID: a decision for an incarnation that is
+// gone never lands on its successor (Q5). lostAt outlives the condition, so the
 // host scheduler keeps the host in quarantine after an operator cleared
 // Lost. The quarantine's end (quarantineUntil) is now plus the quarantine
 // cfg sets, but never earlier than an end stamped before: a cell admin
@@ -201,7 +202,7 @@ func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, le
 	obj := runtimeac.Host(host.Name).WithUID(host.UID).WithStatus(runtimeac.HostStatus().WithConditions(lost).
 		WithLostAt(metav1.NewTime(now)).WithQuarantineUntil(metav1.NewTime(until)))
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) || otherIncarnation(err) {
 			return nil
 		}
 		return fmt.Errorf("declaring host %s lost: %w", host.Name, err)
@@ -482,4 +483,23 @@ func (r *Reconciler) setDrained(ctx context.Context, host *runtimev1alpha1.Host,
 		return fmt.Errorf("reporting host %s drained: %w", host.Name, err)
 	}
 	return nil
+}
+
+// otherIncarnation reports whether err refuses a write that named a UID
+// the object no longer has: the apiserver answers an apply whose
+// metadata.uid differs from the stored object's "metadata.uid: field is
+// immutable". The Host was deleted and recreated: the write, decided for
+// its predecessor, is dropped, and the successor is reconciled on its own
+// (cell allocation and fencing design §10 Q5).
+func otherIncarnation(err error) bool {
+	var s apierrors.APIStatus
+	if !apierrors.IsInvalid(err) || !errors.As(err, &s) || s.Status().Details == nil {
+		return false
+	}
+	for _, c := range s.Status().Details.Causes {
+		if c.Field == "metadata.uid" {
+			return true
+		}
+	}
+	return false
 }

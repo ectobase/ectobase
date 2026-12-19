@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/utils/ptr"
@@ -49,6 +50,8 @@ func resourceOf(obj runtime.Object) schema.GroupVersionResource {
 		return runtimev1alpha1.SchemeGroupVersion.WithResource("cellidentities")
 	case *runtimeapi.CellConfiguration:
 		return runtimev1alpha1.SchemeGroupVersion.WithResource("cellconfigurations")
+	case *runtimeapi.HostAllocation:
+		return runtimev1alpha1.SchemeGroupVersion.WithResource("hostallocations")
 	case *coordinationv1.Lease:
 		return coordinationv1.SchemeGroupVersion.WithResource("leases")
 	}
@@ -144,7 +147,7 @@ func instance() *runtimeapi.MachineInstance {
 // bound is instance() bound to h by the cell scheduler.
 func bound(h string) *runtimeapi.MachineInstance {
 	i := instance()
-	i.Spec.HostRef = &runtimeapi.HostReference{Name: h, UID: "host-uid"}
+	i.Spec.HostRef = &runtimeapi.HostReference{Name: h, UID: types.UID("h-" + h)}
 	i.Labels[runtimev1alpha1.LabelHost] = h
 	return i
 }
@@ -166,6 +169,7 @@ func netGrant(h string) *runtimeapi.NetworkAttachment {
 	}
 	if h != "" {
 		g.Labels[runtimev1alpha1.LabelHost] = h
+		g.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: "h-" + h}
 	}
 	return g
 }
@@ -179,6 +183,7 @@ func volGrant(h string) *runtimeapi.VolumeAttachment {
 	}
 	if h != "" {
 		g.Labels[runtimev1alpha1.LabelHost] = h
+		g.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: "h-" + h}
 	}
 	return g
 }

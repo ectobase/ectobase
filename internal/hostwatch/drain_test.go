@@ -19,7 +19,6 @@ import (
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/internal/testenv"
-	"github.com/ectobase/ectobase/pkg/computelet"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -80,8 +79,7 @@ var _ = Describe("drain", func() {
 		web := newCopy("web.e1", h, runtimev1alpha1.RoleActive)
 		target := newCopy("db.e2", h, runtimev1alpha1.RoleMigrationTarget)
 		leaving := newCopy("old.e1", h, runtimev1alpha1.RoleActive)
-		Expect(pool.Apply(ctx, runtimeac.MachineInstance(leaving.Name, ns.Name).WithUID(leaving.UID).WithFinalizers(runtimev1alpha1.FinalizerComputelet),
-			client.FieldOwner(computelet.FieldManager), client.ForceOwnership)).To(Succeed())
+		Expect(cellEnv.Hold(ctx, pool, testenv.Scheme(), leaving)).To(Succeed())
 		Expect(pool.Delete(ctx, leaving)).To(Succeed())
 
 		Eventually(func(g Gomega) {

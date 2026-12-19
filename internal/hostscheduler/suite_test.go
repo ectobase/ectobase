@@ -39,6 +39,9 @@ const lostHostQuarantine = 4 * time.Second
 
 var pool client.Client
 
+// cellEnv is the suite's cell: its hosts' identities hold copies (Hold).
+var cellEnv *testenv.Cell
+
 // probes is the address of the suite scheduler's health probes.
 var probes string
 
@@ -55,7 +58,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	scheme := testenv.Scheme()
 	c, cell := testenv.StartPool(scheme, "pool-a")
-	pool = c
+	pool, cellEnv = c, cell
 
 	// The host scheduler runs as the cell scheduler (cell-controllers spec
 	// §5.1), assembled as cmd/ectobase-cell-scheduler assembles it: with its

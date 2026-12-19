@@ -81,7 +81,11 @@ func fenced(tok fencingtoken.Token) context.Context {
 // fencedPlugin is a plugin whose Hosts are h, whose Leases are leases, at
 // testNow.
 func fencedPlugin(h hosts, leases *electionLeases) *Plugin {
-	return New(Options{Host: h.get, Lease: leases.get, Now: func() time.Time { return testNow }})
+	return New(Options{Host: h.get, Lease: leases.get, Now: func() time.Time { return testNow },
+		HostLeaseNamespace: "ectobase-system", CellConfiguration: func(context.Context) (*runtimeapi.CellConfiguration, error) {
+			return &runtimeapi.CellConfiguration{Spec: runtimeapi.CellConfigurationSpec{HostGracePeriod: metav1.Duration{Duration: time.Minute},
+				MaxClockSkew: metav1.Duration{Duration: 2 * time.Second}}}, nil
+		}})
 }
 
 // writes are a write of each verb admission sees, by u, each of which u's

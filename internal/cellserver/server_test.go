@@ -101,7 +101,7 @@ func TestChainOrder(t *testing.T) {
 	},
 		func(_ context.Context, name string) (*runtimeapi.Host, error) {
 			if name == "a" {
-				return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a"}}, nil
+				return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "host-uid"}}, nil
 			}
 			return nil, nil
 		},
@@ -167,7 +167,7 @@ func TestChainOrder(t *testing.T) {
 		{"the broker unlabels a grant", brk, admission.Update, upd, grant(""), grant("a"), "host label"},
 		// The controller manager's forced release passes I1–I4 (nothing of
 		// the binding changes); its ownership needs the Host gone.
-		{"the controller manager releases a grant of a live Host", mgr, admission.Update, upd, grant("a"), with(grant("a"), held), "is there"},
+		{"the controller manager releases a grant of a live Host", mgr, admission.Update, upd, grant("a"), with(grant("a"), held), "is still"},
 		{"the controller manager releases a grant of a gone Host", mgr, admission.Update, upd, grant("b"), with(grant("b"), held), ""},
 	} {
 		err := validate(tt.u, tt.op, tt.opts, tt.cur, tt.old)

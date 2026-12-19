@@ -24,6 +24,8 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
@@ -103,6 +105,15 @@ func newFakeHost(mutate ...func(*fakeHost)) *fakeHost {
 		h.volumePluginConn = &recorder{ClientConnInterface: fake.Serve(GinkgoT(), h.volumePlugin.Register), log: h.calls}
 	}
 	h.rawMachines = machinev1alpha1.NewMachineRuntimeClient(machines)
+	// The Host exists from the start, as its computelet registers it: copies
+	// are bound to its incarnation (spec.hostRef.uid), which its computelet
+	// then holds them on (cell allocation and fencing design §4.14).
+	hc, err := client.New(cell.HostConfig(h.name, net.ParseIP(defaultStorageAddress)), client.Options{Scheme: testenv.Scheme()})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(hc.Apply(context.Background(), runtimeac.Host(h.name).
+		WithLabels(map[string]string{runtimev1alpha1.LabelPool: testPool, "zone": "a"}).
+		WithSpec(runtimeac.HostSpec().WithResources(resources("4", "8Gi"))),
+		client.FieldOwner(computelet.FieldManager), client.ForceOwnership)).To(Succeed())
 	return h
 }
 
