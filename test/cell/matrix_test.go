@@ -1,0 +1,249 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cell_test
+
+import (
+	"context"
+	"strings"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// request is one request of the permission matrix: verb on resource (and
+// subresource) in namespace ns, named name. A create sends body, as a dry
+// run; an update or patch names an object that does not exist, so an
+// authorized one answers 404 before any admission.
+type request struct {
+	verb, resource, sub, ns, name string
+	body                          map[string]any
+}
+
+func (r request) String() string {
+	s := r.verb + " " + r.resource
+	if r.sub != "" {
+		s += "/" + r.sub
+	}
+	return s + " " + r.ns + "/" + r.name
+}
+
+var (
+	runtimeGroup = runtimev1alpha1.SchemeGroupVersion
+	leases       = schema.GroupVersionResource{Group: "coordination.k8s.io", Version: "v1", Resource: "leases"}
+)
+
+// do sends r as cfg's identity.
+func do(ctx context.Context, cfg *rest.Config, r request) error {
+	gvr := runtimeGroup.WithResource(r.resource)
+	if r.resource == "leases" {
+		gvr = leases
+	}
+	var c dynamic.ResourceInterface = dynamic.NewForConfigOrDie(cfg).Resource(gvr)
+	if r.ns != "" {
+		c = dynamic.NewForConfigOrDie(cfg).Resource(gvr).Namespace(r.ns)
+	}
+	var subs []string
+	if r.sub != "" {
+		subs = []string{r.sub}
+	}
+	var err error
+	switch r.verb {
+	case "get":
+		_, err = c.Get(ctx, r.name, metav1.GetOptions{}, subs...)
+	case "list":
+		_, err = c.List(ctx, metav1.ListOptions{Limit: 1})
+	case "watch":
+		var w interface{ Stop() }
+		w, err = c.Watch(ctx, metav1.ListOptions{})
+		if err == nil {
+			w.Stop()
+		}
+	case "create":
+		_, err = c.Create(ctx, &unstructured.Unstructured{Object: r.body}, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}, subs...)
+	case "patch":
+		_, err = c.Patch(ctx, r.name, types.MergePatchType, []byte(`{}`), metav1.PatchOptions{}, subs...)
+	case "update":
+		u := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": r.name, "namespace": r.ns}}}
+		u.SetGroupVersionKind(gvr.GroupVersion().WithKind("x"))
+		_, err = c.Update(ctx, u, metav1.UpdateOptions{}, subs...)
+	case "delete":
+		err = c.Delete(ctx, r.name, metav1.DeleteOptions{}, subs...)
+	case "deletecollection":
+		err = c.DeleteCollection(ctx, metav1.DeleteOptions{}, metav1.ListOptions{})
+	default:
+		Fail("unknown verb " + r.verb)
+	}
+	return err
+}
+
+// authorized: the authorizer let r through (whatever happened after);
+// denied: the cell refused it. The authorizer decides everything but a
+// Lease create's name, which is in the body: the cellcontrollers admission
+// pins that (plan B D-B2).
+func authorized(err error) bool { return err == nil || !apierrors.IsForbidden(err) }
+func denied(r request, err error) bool {
+	if r.verb == "create" && r.resource == "leases" && r.ns == runtimev1alpha1.DefaultElectionNamespace {
+		return apierrors.IsForbidden(err)
+	}
+	return apierrors.IsForbidden(err) && strings.Contains(err.Error(), " may not ")
+}
+
+func obj(apiVersion, kind, ns, name string, rest map[string]any) map[string]any {
+	md := map[string]any{"name": name}
+	if ns != "" {
+		md["namespace"] = ns
+	}
+	o := map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": md}
+	for k, v := range rest {
+		o[k] = v
+	}
+	return o
+}
+
+func instanceBody(ns, name string) map[string]any {
+	return obj(runtimeGroup.String(), "MachineInstance", ns, name, map[string]any{"spec": map[string]any{
+		"machineRef": map[string]any{"name": "web"}, "epoch": 1, "role": "Active", "class": map[string]any{"name": "small"}}})
+}
+
+func leaseBody(name string) map[string]any {
+	return obj("coordination.k8s.io/v1", "Lease", runtimev1alpha1.DefaultElectionNamespace, name,
+		map[string]any{"spec": map[string]any{"holderIdentity": "pod-1", "leaseDurationSeconds": 15}})
+}
+
+var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", func() {
+	const ns, el, hl = "ecto-matrix", runtimev1alpha1.DefaultElectionNamespace, runtimev1alpha1.DefaultHostLeaseNamespace
+	identityBody := obj(runtimeGroup.String(), "CellIdentity", "", runtimev1alpha1.CellIdentityName, map[string]any{
+		"spec": map[string]any{"computeCellRef": map[string]any{"name": "cell-a", "uid": "c1"},
+			"central": map[string]any{"server": "https://central.example:6443", "trustAnchors": []any{strings.Repeat("a", 64)}}},
+		"status": map[string]any{"registration": "Pending"}})
+
+	DescribeTable("lets each controller identity do exactly its matrix row",
+		func(ctx SpecContext, id string, allowed []request, refused []request) {
+			cfg := cell.Config(id, id)
+			for _, r := range allowed {
+				err := do(ctx, cfg, r)
+				Expect(authorized(err)).To(BeTrue(), "%s: %s: %v", id, r, err)
+			}
+			for _, r := range refused {
+				err := do(ctx, cfg, r)
+				Expect(denied(r, err)).To(BeTrue(), "%s: %s: %v", id, r, err)
+			}
+		},
+		Entry("the broker", policy.GroupCellBroker,
+			[]request{
+				{verb: "get", resource: "machineinstances", ns: ns, name: "x"},
+				{verb: "list", resource: "machineinstances"},
+				{verb: "watch", resource: "networkattachments"},
+				{verb: "create", resource: "machineinstances", ns: ns, body: instanceBody(ns, "web.e1")},
+				{verb: "patch", resource: "machineinstances", ns: ns, name: "x"},
+				{verb: "update", resource: "machineinstances", ns: ns, name: "x"},
+				{verb: "patch", resource: "machineinstances", sub: "status", ns: ns, name: "x"},
+				{verb: "delete", resource: "machineinstances", ns: ns, name: "x"},
+				{verb: "patch", resource: "networkattachments", ns: ns, name: "x"},
+				{verb: "patch", resource: "networkattachments", sub: "status", ns: ns, name: "x"},
+				{verb: "delete", resource: "volumeattachments", ns: ns, name: "x"},
+				{verb: "patch", resource: "volumeattachments", sub: "status", ns: ns, name: "x"},
+				{verb: "list", resource: "hosts"},
+				{verb: "get", resource: "hosts", name: "x"},
+				{verb: "list", resource: "leases", ns: hl},
+				{verb: "watch", resource: "leases", ns: el},
+				{verb: "get", resource: "leases", ns: el, name: policy.LeaseSchedulerProgress},
+				{verb: "create", resource: "leases", ns: el, body: leaseBody(policy.LeaseBroker)},
+				{verb: "patch", resource: "leases", ns: el, name: policy.LeaseBroker},
+				{verb: "get", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
+				{verb: "list", resource: "cellconfigurations"},
+				{verb: "watch", resource: "cellconfigurations"},
+				{verb: "get", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
+				{verb: "create", resource: "cellidentities", body: identityBody},
+				{verb: "patch", resource: "cellidentities", sub: "status", name: runtimev1alpha1.CellIdentityName},
+			},
+			[]request{
+				{verb: "deletecollection", resource: "machineinstances", ns: ns},
+				{verb: "patch", resource: "hosts", sub: "status", name: "x"},
+				{verb: "patch", resource: "hosts", name: "x"},
+				{verb: "patch", resource: "leases", ns: el, name: policy.LeaseScheduler},
+				{verb: "create", resource: "leases", ns: el, body: leaseBody(policy.LeaseScheduler)},
+				{verb: "create", resource: "leases", ns: hl, body: leaseBody(policy.LeaseBroker)},
+				{verb: "patch", resource: "leases", ns: hl, name: "x"},
+				{verb: "list", resource: "leases"},
+				{verb: "list", resource: "leases", ns: "default"},
+				{verb: "patch", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
+				{verb: "delete", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
+				{verb: "patch", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
+				{verb: "delete", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
+			}),
+		Entry("the cell scheduler", policy.GroupCellScheduler,
+			[]request{
+				{verb: "list", resource: "machineinstances"},
+				{verb: "patch", resource: "machineinstances", ns: ns, name: "x"},
+				{verb: "patch", resource: "machineinstances", sub: "status", ns: ns, name: "x"},
+				{verb: "watch", resource: "volumeattachments"},
+				{verb: "patch", resource: "volumeattachments", ns: ns, name: "x"},
+				{verb: "patch", resource: "networkattachments", ns: ns, name: "x"},
+				{verb: "list", resource: "hosts"},
+				{verb: "list", resource: "leases", ns: hl},
+				{verb: "list", resource: "leases", ns: el},
+				{verb: "create", resource: "leases", ns: el, body: leaseBody(policy.LeaseScheduler)},
+				{verb: "patch", resource: "leases", ns: el, name: policy.LeaseScheduler},
+				{verb: "patch", resource: "leases", ns: el, name: policy.LeaseSchedulerProgress},
+				{verb: "get", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
+				{verb: "list", resource: "cellconfigurations"},
+				{verb: "watch", resource: "cellconfigurations"},
+			},
+			[]request{
+				{verb: "create", resource: "machineinstances", ns: ns, body: instanceBody(ns, "web.e1")},
+				{verb: "delete", resource: "machineinstances", ns: ns, name: "x"},
+				{verb: "patch", resource: "networkattachments", sub: "status", ns: ns, name: "x"},
+				{verb: "patch", resource: "volumeattachments", sub: "status", ns: ns, name: "x"},
+				{verb: "delete", resource: "networkattachments", ns: ns, name: "x"},
+				{verb: "patch", resource: "hosts", sub: "status", name: "x"},
+				{verb: "patch", resource: "leases", ns: el, name: policy.LeaseBroker},
+				{verb: "create", resource: "leases", ns: el, body: leaseBody(policy.LeaseBroker)},
+				{verb: "patch", resource: "leases", ns: el, name: policy.LeaseControllerManagerProgress},
+				{verb: "patch", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
+				{verb: "get", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
+			}),
+		Entry("the cell controller manager", policy.GroupCellControllerManager,
+			[]request{
+				{verb: "list", resource: "hosts"},
+				{verb: "patch", resource: "hosts", sub: "status", name: "x"},
+				{verb: "update", resource: "hosts", sub: "status", name: "x"},
+				{verb: "get", resource: "machineinstances", ns: ns, name: "x"},
+				{verb: "patch", resource: "machineinstances", ns: ns, name: "x"},
+				{verb: "patch", resource: "machineinstances", sub: "status", ns: ns, name: "x"},
+				{verb: "patch", resource: "networkattachments", ns: ns, name: "x"},
+				{verb: "patch", resource: "volumeattachments", ns: ns, name: "x"},
+				{verb: "list", resource: "leases", ns: hl},
+				{verb: "create", resource: "leases", ns: el, body: leaseBody(policy.LeaseControllerManager)},
+				{verb: "patch", resource: "leases", ns: el, name: policy.LeaseControllerManagerProgress},
+				{verb: "list", resource: "cellconfigurations"},
+				{verb: "watch", resource: "cellconfigurations"},
+				{verb: "get", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
+			},
+			[]request{
+				{verb: "patch", resource: "hosts", name: "x"},
+				{verb: "delete", resource: "hosts", name: "x"},
+				{verb: "create", resource: "machineinstances", ns: ns, body: instanceBody(ns, "web.e1")},
+				{verb: "delete", resource: "machineinstances", ns: ns, name: "x"},
+				{verb: "patch", resource: "networkattachments", sub: "status", ns: ns, name: "x"},
+				{verb: "delete", resource: "volumeattachments", ns: ns, name: "x"},
+				{verb: "patch", resource: "leases", ns: el, name: policy.LeaseSchedulerProgress},
+				{verb: "patch", resource: "leases", ns: hl, name: "x"},
+				{verb: "create", resource: "leases", ns: el, body: leaseBody(policy.LeaseBroker)},
+				{verb: "patch", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
+				{verb: "get", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
+			}),
+	)
+})
