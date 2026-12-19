@@ -8,8 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
-	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,7 +45,7 @@ func (p *Plugin) quarantine(ctx context.Context, a admission.Attributes, old, cu
 			return err
 		}
 	case is == nil && was != nil:
-		if err := p.clearable(ctx, cur, was); err != nil {
+		if err := p.clearable(ctx, old, cur, was); err != nil {
 			return fmt.Errorf("the quarantine (%s) does not clear: %w", was.Reason, err)
 		}
 	}
@@ -60,7 +60,7 @@ func (p *Plugin) quarantine(ctx context.Context, a admission.Attributes, old, cu
 		}
 		// A quarantine cleared in this same write was checked above.
 		if is != nil {
-			if err := p.clearable(ctx, cur, is); err != nil {
+			if err := p.clearable(ctx, old, cur, is); err != nil {
 				return fmt.Errorf("the restore barrier is lowered only once the record's quarantine (%s) could clear: %w", is.Reason, err)
 			}
 		}
@@ -73,8 +73,9 @@ func (p *Plugin) quarantine(ctx context.Context, a admission.Attributes, old, cu
 // (allocation consistency); the Host's inventory is its current session's,
 // complete, taken after the quarantine q was set (it echoes q's nonce),
 // explains every machine and leaves nothing unresolved; and rec carries
-// that very inventory's foreign usage.
-func (p *Plugin) clearable(ctx context.Context, rec *runtimeapi.HostAllocation, q *runtimeapi.AllocationQuarantine) error {
+// that very inventory's foreign usage. old is the record as stored, under q:
+// the Lease must have been renewed since (genuineRenewal).
+func (p *Plugin) clearable(ctx context.Context, old, rec *runtimeapi.HostAllocation, q *runtimeapi.AllocationQuarantine) error {
 	h, err := p.host(ctx, rec.Name)
 	if err != nil {
 		return err
@@ -85,7 +86,7 @@ func (p *Plugin) clearable(ctx context.Context, rec *runtimeapi.HostAllocation, 
 	if err := p.consistent(ctx, rec); err != nil {
 		return err
 	}
-	return p.inventoryClears(ctx, h, rec, q)
+	return p.inventoryClears(ctx, h, old, rec, q)
 }
 
 // consistent: allocation consistency (design §4.17). Every instance bound
@@ -138,7 +139,7 @@ func (p *Plugin) consistent(ctx context.Context, rec *runtimeapi.HostAllocation)
 
 // inventoryClears: the inventory evidence of design §4.19 (the user's six
 // conditions and the nonce), and the foreign usage recorded from it.
-func (p *Plugin) inventoryClears(ctx context.Context, h *runtimeapi.Host, rec *runtimeapi.HostAllocation, q *runtimeapi.AllocationQuarantine) error {
+func (p *Plugin) inventoryClears(ctx context.Context, h *runtimeapi.Host, old, rec *runtimeapi.HostAllocation, q *runtimeapi.AllocationQuarantine) error {
 	inv := h.Status.Inventory
 	switch {
 	case inv == nil:
@@ -146,7 +147,7 @@ func (p *Plugin) inventoryClears(ctx context.Context, h *runtimeapi.Host, rec *r
 	case inv.HostUID != h.UID:
 		return fmt.Errorf("the inventory is of incarnation %s, not the current %s", inv.HostUID, h.UID)
 	}
-	session, err := p.liveSession(ctx, h)
+	session, err := p.renewedSession(ctx, h, old)
 	if err != nil {
 		return err
 	}
@@ -188,10 +189,15 @@ func (p *Plugin) inventoryClears(ctx context.Context, h *runtimeapi.Host, rec *r
 	return nil
 }
 
-// liveSession is the computelet session h's Lease names for h's current
-// incarnation (holder <hostUID>/<sessionUID>, design §4.21), if the Lease is
-// live by the server's clock.
-func (p *Plugin) liveSession(ctx context.Context, h *runtimeapi.Host) (string, error) {
+// renewedSession is the computelet session h's Lease names for h's current
+// incarnation (holder <hostUID>/<sessionUID>, design §4.21), if the Lease
+// was renewed after the record old was stored: a genuine renewal, observed
+// after the quarantine was set (design §4.28). The quorum read's Lease
+// revision (its etcd modification revision) must be later than old's, which
+// is no earlier than the quarantine's: a Lease written before old, however
+// recent its renewTime, is no evidence, and no clock is read, the host's or
+// the server's. Both revisions are of the cell's one etcd.
+func (p *Plugin) renewedSession(ctx context.Context, h *runtimeapi.Host, old *runtimeapi.HostAllocation) (string, error) {
 	if p.o.Lease == nil {
 		return "", errReaders
 	}
@@ -210,9 +216,16 @@ func (p *Plugin) liveSession(ctx context.Context, h *runtimeapi.Host) (string, e
 	if !ok || types.UID(uid) != h.UID || session == "" {
 		return "", fmt.Errorf("the host Lease's holder %q names no session of the current incarnation %s", holder, h.UID)
 	}
-	if l.Spec.RenewTime == nil || l.Spec.LeaseDurationSeconds == nil ||
-		!p.now().Before(l.Spec.RenewTime.Add(time.Duration(*l.Spec.LeaseDurationSeconds)*time.Second)) {
-		return "", errors.New("the host Lease is not live")
+	since, err := strconv.ParseUint(old.ResourceVersion, 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("the record's revision %q is not an etcd revision: %w", old.ResourceVersion, err)
+	}
+	renewed, err := strconv.ParseUint(l.ResourceVersion, 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("the host Lease's revision %q is not an etcd revision: %w", l.ResourceVersion, err)
+	}
+	if renewed <= since {
+		return "", fmt.Errorf("no renewal of the host Lease since the record's revision %d (the Lease is at %d): the host must renew it after the quarantine", since, renewed)
 	}
 	return session, nil
 }

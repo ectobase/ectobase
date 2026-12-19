@@ -19,7 +19,8 @@ import (
 // clearCell is a cell in which h1's record can be cleared: h1 reports a
 // complete inventory of its current incarnation, session s1 at sequence 4,
 // echoing nonce n1, every machine explained, nothing foreign or
-// unresolved, and its Lease names that session and is live. f changes it.
+// unresolved, and its Lease names that session, renewed (revision 700)
+// after the quarantined record was stored (600). f changes it.
 func clearCell(f ...func(*cell)) *cell {
 	c := testCell()
 	h := c.hosts["h1"]
@@ -28,7 +29,7 @@ func clearCell(f ...func(*cell)) *cell {
 		{Type: "InventoryComplete", Status: metav1.ConditionTrue, Reason: "Complete"},
 		{Type: "ForeignMachines", Status: metav1.ConditionFalse, Reason: "None"},
 	}
-	c.leases = map[string]*coordinationv1.Lease{"ectobase-system/h1": {ObjectMeta: metav1.ObjectMeta{Namespace: "ectobase-system", Name: "h1"},
+	c.leases = map[string]*coordinationv1.Lease{"ectobase-system/h1": {ObjectMeta: metav1.ObjectMeta{Namespace: "ectobase-system", Name: "h1", ResourceVersion: "700"},
 		Spec: coordinationv1.LeaseSpec{HolderIdentity: new("hu1/s1"), LeaseDurationSeconds: new(int32(40)),
 			RenewTime: &metav1.MicroTime{Time: testNow.Add(-time.Second)}}}}
 	inst := boundInstance("1", "h1", "hu1")
@@ -41,9 +42,11 @@ func clearCell(f ...func(*cell)) *cell {
 }
 
 // quarantined is h1's record quarantined for reason with nonce n1, holding
-// web1.e1's Bound entry, its foreign usage from session s1 at sequence 4.
+// web1.e1's Bound entry, its foreign usage from session s1 at sequence 4,
+// stored at revision 600.
 func quarantined(reason runtimeapi.QuarantineReason) *runtimeapi.HostAllocation {
 	r := newRecord()
+	r.ResourceVersion = "600"
 	r.Spec.Quarantine = &runtimeapi.AllocationQuarantine{Reason: reason, InventoryNonce: "n1"}
 	r.Spec.ForeignUsage = runtimeapi.ForeignUsage{InventorySession: "s1", InventorySequence: 4}
 	r.Spec.Entries = []runtimeapi.AllocationEntry{entryOf(boundInstance("1", "h1", "hu1"), runtimeapi.AllocationBound, "evpn")}
@@ -89,9 +92,24 @@ func TestQuarantineClear(t *testing.T) {
 		// Inventory evidence.
 		{"an inventory of another incarnation", clearCell(func(c *cell) { c.hosts["h1"].Status.Inventory.HostUID = "hu0" }), stored, "incarnation"},
 		{"an inventory of another session", clearCell(func(c *cell) { c.hosts["h1"].Status.Inventory.SessionUID = "s0" }), stored, "session"},
-		{"a Lease that is not live", clearCell(func(c *cell) {
-			c.leases["ectobase-system/h1"].Spec.RenewTime = &metav1.MicroTime{Time: testNow.Add(-time.Minute)}
-		}), stored, "live"},
+		// Liveness is a renewal the cell observed after the record was
+		// stored (design §4.28), never a renewTime read against a clock.
+		{"a Lease not renewed since the record was stored", clearCell(func(c *cell) {
+			c.leases["ectobase-system/h1"].ResourceVersion = "600"
+		}), stored, "no renewal"},
+		{"a Lease written before the record, with a renewTime of now", clearCell(func(c *cell) {
+			c.leases["ectobase-system/h1"].ResourceVersion = "599"
+			c.leases["ectobase-system/h1"].Spec.RenewTime = &metav1.MicroTime{Time: testNow}
+		}), stored, "no renewal"},
+		{"a Lease renewed since by a clock three hours behind", clearCell(func(c *cell) {
+			c.leases["ectobase-system/h1"].Spec.RenewTime = &metav1.MicroTime{Time: testNow.Add(-3 * time.Hour)}
+			c.leases["ectobase-system/h1"].Spec.LeaseDurationSeconds = new(int32(1))
+		}), stored, ""},
+		{"a record revision that is no etcd revision", clearCell(), func() *runtimeapi.HostAllocation {
+			r := quarantined(runtimeapi.QuarantineInventoryPending)
+			r.ResourceVersion = "x"
+			return r
+		}(), "revision"},
 		{"a Lease of another incarnation", clearCell(func(c *cell) { c.leases["ectobase-system/h1"].Spec.HolderIdentity = new("hu0/s1") }), stored, "session"},
 		{"a Lease naming only the host", clearCell(func(c *cell) { c.leases["ectobase-system/h1"].Spec.HolderIdentity = new("h1") }), stored, "session"},
 		{"no Lease", clearCell(func(c *cell) { c.leases = nil }), stored, "Lease"},
