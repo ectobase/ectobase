@@ -22,8 +22,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/election"
 	"github.com/ectobase/ectobase/internal/liveness"
 	"github.com/ectobase/ectobase/internal/progress"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -33,17 +33,17 @@ import (
 )
 
 // electedManager is a manager on the cell as cfg's identity, elected on its
-// election Lease election with short timings, started; it stops with the
+// election Lease id with short timings, started; it stops with the
 // spec.
-func electedManager(cfg *rest.Config, election string) manager.Manager {
-	lock, err := broker.LeaderElectionLock(rest.CopyConfig(cfg), runtimev1alpha1.DefaultElectionNamespace, election, time.Second)
+func electedManager(cfg *rest.Config, id string) manager.Manager {
+	lock, err := election.Lock(rest.CopyConfig(cfg), runtimev1alpha1.DefaultElectionNamespace, id, time.Second)
 	Expect(err).NotTo(HaveOccurred())
 	leaseDuration, renewDeadline, retryPeriod := 2*time.Second, time.Second, 200*time.Millisecond
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                              testenv.CellScheme(),
 		Metrics:                             metricsserver.Options{BindAddress: "0"},
 		LeaderElection:                      true,
-		LeaderElectionID:                    election,
+		LeaderElectionID:                    id,
 		LeaderElectionNamespace:             runtimev1alpha1.DefaultElectionNamespace,
 		LeaderElectionResourceLockInterface: lock,
 		LeaseDuration:                       &leaseDuration,
@@ -120,7 +120,7 @@ var _ = Describe("the progress Lease", func() {
 		start(ctx, mgr)
 
 		w := &watcher{key: client.ObjectKey{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: policy.LeaseSchedulerProgress}}
-		Eventually(w.renewed).WithContext(ctx).Should(BeTrue(), "renewed while idle")
+		Eventually(w.renewed).WithContext(ctx).WithTimeout(specWait).Should(BeTrue(), "renewed while idle")
 		host, err := os.Hostname()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(*w.lease(ctx).Spec.HolderIdentity).To(Equal(host))
@@ -133,7 +133,7 @@ var _ = Describe("the progress Lease", func() {
 
 		By("it returns")
 		close(release)
-		Eventually(w.renewed).WithContext(ctx).Should(BeTrue(), "renewed again")
+		Eventually(w.renewed).WithContext(ctx).WithTimeout(specWait).Should(BeTrue(), "renewed again")
 	})
 
 	It("is renewed by no process before its caches synced", func(ctx SpecContext) {
@@ -157,6 +157,6 @@ var _ = Describe("the progress Lease", func() {
 		Consistently(w.lease).WithContext(ctx).WithTimeout(2 * time.Second).Should(BeNil())
 
 		synced.Store(true)
-		Eventually(w.renewed).WithContext(ctx).Should(BeTrue())
+		Eventually(w.renewed).WithContext(ctx).WithTimeout(specWait).Should(BeTrue())
 	})
 })

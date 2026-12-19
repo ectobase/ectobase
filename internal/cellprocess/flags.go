@@ -1,0 +1,68 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package cellprocess is what the cell's controller processes besides the
+// broker share (cell-controllers spec §5.1): the cell scheduler
+// (cmd/ectobase-cell-scheduler) and the cell controller manager
+// (cmd/ectobase-cell-controller-manager) take the same flags, run one
+// manager on the cell-apiserver under their own certificate, elect on their
+// own Lease and renew their own progress Lease, both in
+// runtimev1alpha1.DefaultElectionNamespace.
+package cellprocess
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"time"
+
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/progress"
+)
+
+// Flags is a parsed command line (cell-controllers plan B D-B8).
+type Flags struct {
+	CellKubeconfig          string
+	LeaseNamespace          string
+	LeaderElect             bool
+	LeaderElectionNamespace string
+	ProgressStallBound      time.Duration
+	MetricsAddr             string
+	ProbeAddr               string
+	Zap                     zap.Options
+}
+
+// NewFlagSet returns the flags of the process name, and a function that
+// checks them once parsed and returns them.
+func NewFlagSet(name string) (*flag.FlagSet, func() (*Flags, error)) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	f := &Flags{}
+	fs.StringVar(&f.CellKubeconfig, "cell-kubeconfig", "", "Kubeconfig of the cell-apiserver, with this process's certificate (required). It reaches no other API.")
+	fs.StringVar(&f.LeaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the hosts' Leases, which computelets renew.")
+	// On by default: a second replica waits for the lead.
+	fs.BoolVar(&f.LeaderElect, "leader-elect", true, "Enable leader election in the cell, so only one replica runs.")
+	fs.StringVar(&f.LeaderElectionNamespace, "leader-election-namespace", runtimev1alpha1.DefaultElectionNamespace, "Namespace of the leader-election and progress Leases; the cell allows only "+runtimev1alpha1.DefaultElectionNamespace+".")
+	fs.DurationVar(&f.ProgressStallBound, "progress-stall-bound", progress.DefaultStallBound, "How long one reconcile may be in flight before the process stops renewing its progress Lease.")
+	fs.StringVar(&f.MetricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
+	fs.StringVar(&f.ProbeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
+	f.Zap.BindFlags(fs)
+	return fs, func() (*Flags, error) {
+		switch {
+		case f.CellKubeconfig == "":
+			return nil, errors.New("--cell-kubeconfig is required")
+		case f.LeaseNamespace == "":
+			return nil, errors.New("--lease-namespace must not be empty")
+		case f.ProgressStallBound <= 0:
+			return nil, errors.New("--progress-stall-bound must be positive")
+		// The cell's permission matrix lets the controllers write their
+		// election and progress Leases there and nowhere else (spec §5.3).
+		case f.LeaderElectionNamespace != runtimev1alpha1.DefaultElectionNamespace:
+			return nil, fmt.Errorf("--leader-election-namespace must be %s: the cell admits the controllers' Leases only there", runtimev1alpha1.DefaultElectionNamespace)
+		}
+		return f, nil
+	}
+}

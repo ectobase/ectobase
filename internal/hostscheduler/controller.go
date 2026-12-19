@@ -38,6 +38,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/liveness"
+	"github.com/ectobase/ectobase/internal/progress"
 )
 
 // FieldManager is the server-side-apply field manager of the host scheduler.
@@ -66,6 +67,9 @@ type Reconciler struct {
 	// (cellconfig.ErrMissing) nothing is placed: the instance is looked at
 	// again every cellconfig.Retry.
 	Config func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error)
+	// Tracker, when set, records every Reconcile in flight, by the local
+	// wall clock, for the process's progress Lease (progress.Renewer).
+	Tracker *progress.Tracker
 
 	// leases times the hosts' Lease renewals by the local clock.
 	leases liveness.Observer
@@ -704,5 +708,5 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&runtimev1alpha1.MachineInstance{}, byInstancePool, builder.WithPredicates(deleted)).
 		Watches(&runtimev1alpha1.CellConfiguration{}, byConfiguration).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
-		Complete(r)
+		Complete(r.tracked())
 }

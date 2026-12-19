@@ -1,7 +1,7 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-package broker
+package election
 
 import (
 	"strings"
@@ -20,7 +20,7 @@ func TestLeaderElectionConfig(t *testing.T) {
 		{time.Second, time.Second},
 		{0, 0},
 	} {
-		got := leaderElectionConfig(base, tc.renewDeadline)
+		got := clientConfig(base, tc.renewDeadline)
 		if got.Timeout != tc.want {
 			t.Errorf("renew deadline %v: timeout %v, want %v", tc.renewDeadline, got.Timeout, tc.want)
 		}

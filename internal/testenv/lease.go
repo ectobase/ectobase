@@ -22,12 +22,17 @@ func LeaseLive(lease *coordinationv1.Lease, now time.Time) bool {
 	return lease.Spec.RenewTime.Add(time.Duration(*lease.Spec.LeaseDurationSeconds) * time.Second).After(now)
 }
 
-// LeaseCache is a cell controller's cache: Leases in namespace (the host
-// Lease namespace) only. The cell's permission matrix lets a controller
-// list and watch Leases there and in the election namespace, never across
+// LeaseCache is a cell controller's cache: Leases in namespaces (the host
+// Lease namespace, and the election namespace for a process that reads its
+// progress Lease or another process's Leases) only. The cell's permission
+// matrix lets a controller list and watch Leases there, never across
 // namespaces (cell-controllers spec §5.3).
-func LeaseCache(namespace string) cache.Options {
+func LeaseCache(namespaces ...string) cache.Options {
+	byNamespace := map[string]cache.Config{}
+	for _, ns := range namespaces {
+		byNamespace[ns] = cache.Config{}
+	}
 	return cache.Options{ByObject: map[client.Object]cache.ByObject{
-		&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{namespace: {}}},
+		&coordinationv1.Lease{}: {Namespaces: byNamespace},
 	}}
 }
