@@ -16,6 +16,7 @@ import (
 	"k8s.io/apiserver/pkg/storage/names"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -97,16 +98,25 @@ var _ = Describe("hostwatch", func() {
 	}
 
 	// newGrantCopies creates inst's network and volume grant copies, held by
-	// the computelet's finalizer.
+	// the computelet's finalizer, controlled by inst and labelled with its
+	// host, as the binding controller labels them: a computelet holds only
+	// the grant copies its label-selected cache shows, and the forced release
+	// on a gone Host finds a grant's host by that label (cell-controllers
+	// spec §5.4).
 	newGrantCopies := func(inst *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.NetworkAttachment, *runtimev1alpha1.VolumeAttachment) {
+		copyMeta := func(name string) metav1.ObjectMeta {
+			return metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelHost: inst.Spec.HostRef.Name},
+				OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
+					Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}}
+		}
 		na := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth0"},
+			ObjectMeta: copyMeta(inst.Name + ".eth0"),
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
 				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
 		va := &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".data"},
+			ObjectMeta: copyMeta(inst.Name + ".data"),
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{
 				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: inst.Name, InstanceUID: inst.UID,
 				Volume: "data", Epoch: 3, Mode: runtimev1alpha1.GrantModeActive,
@@ -588,6 +598,31 @@ var _ = Describe("hostwatch", func() {
 		}).Should(Succeed())
 		Eventually(pool.Get).WithArguments(ctx, key(terminating.Name), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound),
 			"a copy being deleted is released, and not asked to recover")
+	})
+
+	It("leaves another writer's recovery request as it is, and still releases a deleted Host's copies", func() {
+		h := newHost("q")
+		renew(h, 0, 40)
+		terminated := newCopy("dead.e1", h)
+		inst := newCopy("web.e1", h)
+		By("the computelet asking for the recovery of a guest that terminated")
+		requested := runtimeac.MachineInstance(terminated.Name, ns.Name).WithUID(terminated.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
+				WithReason(runtimev1alpha1.ReasonTerminated).WithMessage("the guest terminated").WithLastTransitionTime(metav1.Now())))
+		Expect(pool.Status().Apply(ctx, requested, client.FieldOwner(computelet.FieldManager), client.ForceOwnership)).To(Succeed())
+
+		By("deleting the Host")
+		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
+		Eventually(func(g Gomega) {
+			r, _ := recoveryOf(g, inst.Name)
+			g.Expect(r).NotTo(BeNil())
+			g.Expect(r.Reason).To(Equal(runtimev1alpha1.ReasonHostLost))
+			g.Expect(finalizersOf(g, inst)).To(BeEmpty())
+			g.Expect(finalizersOf(g, terminated)).To(BeEmpty(), "released as well")
+		}).Should(Succeed())
+		r, _ := recoveryOf(Default, terminated.Name)
+		Expect(r).NotTo(BeNil())
+		Expect(r.Reason).To(Equal(runtimev1alpha1.ReasonTerminated), "the cell controller manager does not overwrite another writer's request (§5.4)")
 	})
 
 	It("asks for recovery before it releases a deleted Host's copies, by what the apiserver shows", func() {

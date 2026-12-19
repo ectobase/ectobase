@@ -207,7 +207,8 @@ func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, le
 // requestRecovery applies RecoveryRequested=True/HostLost to every instance
 // copy bound to host and not being deleted, as reader lists them, stamped
 // with the copy's generation so the broker reflects it; msg says why. A copy
-// that shows it already, at its generation, is left alone.
+// that shows it already, at its generation, is left alone, and so is one
+// whose RecoveryRequested another writer set, with another reason.
 func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, host, msg string) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := reader.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
@@ -219,8 +220,15 @@ func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, 
 			continue
 		}
 		transition := metav1.Now()
-		if prev := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); prev != nil && prev.Status == metav1.ConditionTrue {
-			if prev.Reason == runtimev1alpha1.ReasonHostLost && prev.ObservedGeneration == inst.Generation {
+		prev := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
+		if prev != nil && prev.Reason != runtimev1alpha1.ReasonHostLost {
+			// Another writer's request (the computelet's Terminated or
+			// NetworkRebind) stands: the cell controller manager neither
+			// overwrites nor clears it (cell-controllers spec §5.4).
+			continue
+		}
+		if prev != nil && prev.Status == metav1.ConditionTrue {
+			if prev.ObservedGeneration == inst.Generation {
 				continue
 			}
 			transition = prev.LastTransitionTime
