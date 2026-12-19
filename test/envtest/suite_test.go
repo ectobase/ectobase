@@ -7,9 +7,11 @@
 //     a fake NetworkRuntime, the volume scheduler and a volumeprovider on a
 //     fake VolumeRuntime whose class allows live migration
 //   - central runs the CellReconciler: every pool is a ComputeCell's
-//   - the pool's cell runs the broker as its cell's registered principal
+//   - the pool's cell runs its three processes, each under its own
+//     certificate: the broker as its cell's registered principal
 //     (broker.Assemble: registration, heartbeat, health report, delivery,
-//     capacity, host scheduler, hostwatch), and two computelets on fake
+//     capacity), the cell scheduler (hostscheduler.Assemble) and the cell
+//     controller manager (hostwatch.Assemble); and two computelets on fake
 //     hosts
 //
 // The pool loss spec starts a second cell of its own. The network-plugins
@@ -202,10 +204,11 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	// No status: the pool's capacity reporter reports it.
 	testenv.CreateCell(ctx, central, cellOf(goldenPool), goldenPool, map[string]string{"golden": goldenPool})
 
-	By("starting the golden pool's cell with its broker, a registered cell principal")
+	By("starting the golden pool's cell with its broker, a registered cell principal, its cell scheduler and its cell controller manager")
 	pool, poolCell = testenv.StartPool(scheme, goldenPool)
 	startGoldenBroker()
 	DeferCleanup(func() { stopGoldenBroker() })
+	DeferCleanup(testenv.StartCellControllers(poolCell, scheme))
 
 	By("starting two computelets on fake hosts of 2 cpu and 2Gi each")
 	for _, name := range []string{"host-1", "host-2"} {
@@ -236,9 +239,9 @@ func cellConfiguration() runtimev1alpha1.CellConfigurationSpec {
 // startBroker runs, against cell with the broker's certificate and against
 // central as the registered principal of cellOf(name), what
 // cmd/ectobase-broker runs for pool name (broker.Assemble): the
-// registration, the heartbeat, the health report, the broker, the
-// capacity reporter, the host scheduler and the hostwatch, until the
-// returned func is called. It first sets the cell's configuration
+// registration, the heartbeat, the health report, the delivery and
+// reflection, and the capacity reporter, until the returned func is
+// called. It first sets the cell's configuration
 // (cellConfiguration), as its installer would. Every call builds a new
 // manager and mints a new token, so a spec can stop a pool's broker and
 // start it again. opts adjust the broker's configuration.
@@ -251,6 +254,18 @@ func startBroker(cell *testenv.Cell, name string, opts ...func(*broker.Config)) 
 		o(&c)
 	}
 	return testenv.StartBroker(cell, scheme, c)
+}
+
+// startCell runs cell's three processes for pool name: its broker
+// (startBroker, with opts), its cell scheduler and its cell controller
+// manager (testenv.StartCellControllers), until the returned func is called.
+func startCell(cell *testenv.Cell, name string, opts ...func(*broker.Config)) func() {
+	stopBroker := startBroker(cell, name, opts...)
+	stopControllers := testenv.StartCellControllers(cell, scheme)
+	return func() {
+		stopControllers()
+		stopBroker()
+	}
 }
 
 // brokerConfig is the configuration of pool name's broker in this suite.

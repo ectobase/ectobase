@@ -5,18 +5,15 @@ package testenv
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
-	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -68,34 +65,7 @@ func StartBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) (stop f
 type Broker struct {
 	// Registration is its registration loop.
 	Registration *broker.RegistrationLoop
-
-	probes string
-	cancel context.CancelFunc
-	done   chan struct{}
-	err    error
-	once   sync.Once
-}
-
-// Ready returns the HTTP status of the broker's readiness check named
-// check (its manager's /readyz/<check>), 0 if it cannot be reached.
-func (b *Broker) Ready(check string) int { return ReadyStatus(b.probes, check) }
-
-// Stop stops the broker and waits until it has.
-func (b *Broker) Stop() {
-	b.once.Do(func() {
-		b.cancel()
-		<-b.done
-	})
-}
-
-// Exited is closed once the broker stopped, by Stop or by itself.
-func (b *Broker) Exited() <-chan struct{} { return b.done }
-
-// Err is why the broker stopped: nil after Stop, the manager's error if it
-// stopped by itself. Read it once Exited is closed.
-func (b *Broker) Err() error {
-	<-b.done
-	return b.err
+	*Process
 }
 
 // RunBroker is StartBroker for a spec that expects the broker may stop by
@@ -128,21 +98,13 @@ func RunBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) *Broker {
 		// Brokers run one after another, or side by side, in this process:
 		// controller names are otherwise unique per process.
 		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
-		// The same manager options as cmd/ectobase-broker: Leases are cached
-		// in the lease namespace only.
-		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{c.LeaseNamespace: {}}},
-		}},
+		// The same cache as cmd/ectobase-broker: Leases in the lease and the
+		// election namespace only.
+		Cache: broker.CellCacheOptions(c.LeaseNamespace),
 	})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	loop, err := broker.Assemble(mgr, c)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	mctx, cancel := context.WithCancel(ctx)
-	b := &Broker{Registration: loop, probes: probes, cancel: cancel, done: make(chan struct{})}
-	go func() {
-		defer close(b.done)
-		b.err = mgr.Start(mctx)
-	}()
-	return b
+	return &Broker{Registration: loop, Process: runProcess(mgr, probes)}
 }
