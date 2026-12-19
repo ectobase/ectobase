@@ -17,7 +17,7 @@ import (
 func bound(host, rv string) *runtimeapi.MachineInstance {
 	i := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web", ResourceVersion: rv}}
 	if host != "" {
-		i.Spec.HostRef = &runtimeapi.LocalObjectReference{Name: host}
+		i.Spec.HostRef = &runtimeapi.HostReference{Name: host, UID: "host-uid"}
 	}
 	return i
 }

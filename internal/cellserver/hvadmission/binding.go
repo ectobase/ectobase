@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
@@ -85,28 +86,29 @@ func (p *Plugin) bindingTransitions(ctx context.Context, a admission.Attributes)
 	return nil
 }
 
-// instanceTransition: I3 for spec.hostRef, the host label naming it, and
-// a bound create only by the host scheduler. old is nil for a create.
+// instanceTransition: I3 for spec.hostRef, with the Host incarnation (name
+// and UID) as one value, the host label naming it, and a bound create only
+// by the host scheduler. old is nil for a create.
 func instanceTransition(a admission.Attributes, old, cur *runtimeapi.MachineInstance) error {
 	to, label := hostRefOf(cur), cur.Labels[runtimev1alpha1.LabelHost]
 	if old == nil {
-		if (to != "" || label != "") && fieldManager(a) != runtimev1alpha1.FieldManagerHostScheduler {
+		if (to.Name != "" || label != "") && fieldManager(a) != runtimev1alpha1.FieldManagerHostScheduler {
 			return fmt.Errorf("an instance is created bound (spec.hostRef or the %s label) only by the host scheduler", runtimev1alpha1.LabelHost)
 		}
-	} else if from := hostRefOf(old); from != "" && from != to {
+	} else if from := hostRefOf(old); from.Name != "" && from != to {
 		if binding.Holds(old) {
-			return fmt.Errorf("spec.hostRef stays host %s while the instance carries the finalizer %s: its host releases it first",
-				from, runtimev1alpha1.FinalizerComputelet)
+			return fmt.Errorf("spec.hostRef stays host %s (%s) while the instance carries the finalizer %s: its host releases it first",
+				from.Name, from.UID, runtimev1alpha1.FinalizerComputelet)
 		}
-		if to != "" {
-			return fmt.Errorf("spec.hostRef moves from host %s to host %s: unbind first", from, to)
+		if to.Name != "" {
+			return fmt.Errorf("spec.hostRef moves from host %s (%s) to host %s (%s): unbind first", from.Name, from.UID, to.Name, to.UID)
 		}
 	}
 	// A write that leaves the label and hostRef as they were (a status
 	// write, a finalizer) is not this rule's to refuse.
 	changed := old == nil || hostRefOf(old) != to || old.Labels[runtimev1alpha1.LabelHost] != label
-	if changed && label != to {
-		return fmt.Errorf("the %s label (%q) must name spec.hostRef (%q)", runtimev1alpha1.LabelHost, label, to)
+	if changed && label != to.Name {
+		return fmt.Errorf("the %s label (%q) must name spec.hostRef (%q)", runtimev1alpha1.LabelHost, label, to.Name)
 	}
 	return nil
 }
@@ -119,16 +121,22 @@ func fieldManager(a admission.Attributes) string {
 	return ""
 }
 
+// grantTransition: I3 and I4 for a grant copy, with its host label and its
+// host-uid annotation (the Host incarnation) as one value: set and removed
+// together, never changed while set.
 func grantTransition(old, cur metav1.Object) error {
-	from, to := old.GetLabels()[runtimev1alpha1.LabelHost], cur.GetLabels()[runtimev1alpha1.LabelHost]
-	if from != "" && from != to && binding.Holds(old) {
-		return fmt.Errorf("the host label stays host %s while the grant copy carries the finalizer %s: its host releases it first",
-			from, runtimev1alpha1.FinalizerComputelet)
+	from, to := grantHost(old), grantHost(cur)
+	if from != to && (to.Name == "") != (to.UID == "") {
+		return fmt.Errorf("the %s label and the %s annotation are set and removed together", runtimev1alpha1.LabelHost, runtimev1alpha1.AnnotationHostUID)
 	}
-	if from != "" && to != "" && from != to {
-		return fmt.Errorf("the host label moves from host %s to host %s: remove it first", from, to)
+	if from.Name != "" && from != to && binding.Holds(old) {
+		return fmt.Errorf("the host label stays host %s (%s) while the grant copy carries the finalizer %s: its host releases it first",
+			from.Name, from.UID, runtimev1alpha1.FinalizerComputelet)
 	}
-	if from == "" {
+	if from.Name != "" && to.Name != "" && from != to {
+		return fmt.Errorf("the host label moves from host %s (%s) to host %s (%s): remove it first", from.Name, from.UID, to.Name, to.UID)
+	}
+	if from.Name == "" {
 		return nil
 	}
 	if controller(old) != controller(cur) {
@@ -137,14 +145,17 @@ func grantTransition(old, cur metav1.Object) error {
 	return nil
 }
 
-// grantLabel: I1. A grant copy's host label is set to h (on a create, or an
-// update that adds it) only while its controller owner, read afresh by UID
-// (Options.Owner, on every validation), is bound to h in state Bound. old
-// is nil for a create.
+// grantLabel: I1. A grant copy's host label and host-uid annotation are set
+// to the incarnation {h, u} (on a create, or an update that adds them) only
+// while its controller owner, read afresh by UID (Options.Owner, on every
+// validation), is bound to {h, u} in state Bound. old is nil for a create.
 func (p *Plugin) grantLabel(ctx context.Context, old, cur metav1.Object) error {
-	to := cur.GetLabels()[runtimev1alpha1.LabelHost]
-	if to == "" || (old != nil && old.GetLabels()[runtimev1alpha1.LabelHost] == to) {
+	to := grantHost(cur)
+	if to.Name == "" || (old != nil && grantHost(old) == to) {
 		return nil
+	}
+	if to.UID == "" {
+		return fmt.Errorf("the %s label is set only with the %s annotation", runtimev1alpha1.LabelHost, runtimev1alpha1.AnnotationHostUID)
 	}
 	owner, err := p.grantOwner(ctx, cur)
 	if err != nil {
@@ -153,17 +164,26 @@ func (p *Plugin) grantLabel(ctx context.Context, old, cur metav1.Object) error {
 	if owner == nil {
 		return fmt.Errorf("the %s label is set only on a grant copy whose controller owner instance exists", runtimev1alpha1.LabelHost)
 	}
-	if f := binding.OfInternal(owner, false); f.Host != to || f.State() != binding.Bound {
-		return fmt.Errorf("the %s label is set to %s only while the grant copy's owner is bound to %s", runtimev1alpha1.LabelHost, to, to)
+	if f := binding.OfInternal(owner, false); f.Host != to.Name || f.HostUID != to.UID || f.State() != binding.Bound {
+		return fmt.Errorf("the %s label is set to %s (%s) only while the grant copy's owner is bound to that Host incarnation",
+			runtimev1alpha1.LabelHost, to.Name, to.UID)
 	}
 	return nil
 }
 
-func hostRefOf(i *runtimeapi.MachineInstance) string {
+// hostRefOf is i's spec.hostRef; the zero reference when unbound.
+func hostRefOf(i *runtimeapi.MachineInstance) runtimeapi.HostReference {
 	if i.Spec.HostRef == nil {
-		return ""
+		return runtimeapi.HostReference{}
 	}
-	return i.Spec.HostRef.Name
+	return *i.Spec.HostRef
+}
+
+// grantHost is the Host incarnation a grant copy's host label and host-uid
+// annotation name.
+func grantHost(g metav1.Object) runtimeapi.HostReference {
+	return runtimeapi.HostReference{Name: g.GetLabels()[runtimev1alpha1.LabelHost],
+		UID: types.UID(g.GetAnnotations()[runtimev1alpha1.AnnotationHostUID])}
 }
 
 // controller is o's controller reference as the boundary reads it: the

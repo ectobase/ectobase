@@ -114,6 +114,11 @@ func (in HostList) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostReference) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.HostReference"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in HostSpec) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.HostSpec"
 }

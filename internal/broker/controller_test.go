@@ -27,6 +27,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -78,14 +79,19 @@ var _ = Describe("broker", func() {
 	// bindCopy binds the instance copy name to host, as the host scheduler
 	// does: the cell labels a grant copy for a host only while its owner is
 	// bound there.
-	bindCopy := func(name, host string) {
+	bindCopy := func(name, host string) types.UID {
 		GinkgoHelper()
+		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host, Labels: map[string]string{runtimev1alpha1.LabelPool: servedPool}},
+			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}}}
+		if err := pool.Create(ctx, h); err == nil {
+			DeferCleanup(func(ctx context.Context) error { return client.IgnoreNotFound(pool.Delete(ctx, h)) })
+		} else {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
+		}
 		replica := &runtimev1alpha1.MachineInstance{}
 		Expect(pool.Get(ctx, key(name), replica)).To(Succeed())
-		Expect(pool.Apply(ctx, runtimeac.MachineInstance(name, ns.Name).WithUID(replica.UID).
-			WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
-			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(host))),
-			client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)).To(Succeed())
+		Expect(testenv.Bind(ctx, pool, replica, host)).To(Succeed())
+		return replica.Spec.HostRef.UID
 	}
 
 	// replicaUID returns the UID of the instance's copy, or "" if there is none.
@@ -160,9 +166,9 @@ var _ = Describe("broker", func() {
 		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
 
 		By("the host scheduler binding the instance copy, and the binding controller labelling the grant copy with its host")
-		bindCopy("web.e1", "h1")
+		h1 := bindCopy("web.e1", "h1")
 		label := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).
-			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h1"})
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h1"}).WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(h1)})
 		Expect(pool.Apply(ctx, label, client.FieldOwner("ectobase-host-binding"), client.ForceOwnership)).To(Succeed())
 
 		By("central changing an unrelated label, and setting a host label of its own")
@@ -450,10 +456,10 @@ var _ = Describe("broker", func() {
 		Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
-		bindCopy("web.e1", "h1")
+		h1 := bindCopy("web.e1", "h1")
 		Expect(pool.Get(ctx, key("web.e1"), replica)).To(Succeed())
 		label := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).
-			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h1"})
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h1"}).WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(h1)})
 		Expect(pool.Apply(ctx, label, client.FieldOwner("ectobase-host-binding"), client.ForceOwnership)).To(Succeed())
 
 		By("the instance copy going, and the broker re-creating it under a new UID")

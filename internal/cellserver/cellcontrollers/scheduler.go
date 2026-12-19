@@ -24,7 +24,7 @@ import (
 // scheduler admits the cell scheduler's writes (spec §5.4, plan B D-B3):
 // on an instance copy its binding (spec.hostRef, the host label, the
 // rejected-hosts annotation) and its HostScheduled condition, on a grant
-// copy the host label, and its own Leases. It creates and deletes nothing.
+// copy the host label with the host-uid annotation, and its own Leases. It creates and deletes nothing.
 // A bind (spec.hostRef from unset to a host) names a Host that exists and
 // is not Lost, read afresh (Options.Host): placement is this identity's
 // alone, so the check is here (an admin binds by name). Which binding
@@ -45,6 +45,7 @@ func (p *Plugin) scheduler(ctx context.Context, a admission.Attributes) error {
 		return schedulerGrant(a, old, cur, func() runtime.Object {
 			want := old.DeepCopy()
 			want.Labels = withKeys(old.Labels, cur.Labels, runtimev1alpha1.LabelHost)
+			want.Annotations = withKeys(old.Annotations, cur.Annotations, runtimev1alpha1.AnnotationHostUID)
 			return want
 		})
 	case *runtimeapi.VolumeAttachment:
@@ -55,6 +56,7 @@ func (p *Plugin) scheduler(ctx context.Context, a admission.Attributes) error {
 		return schedulerGrant(a, old, cur, func() runtime.Object {
 			want := old.DeepCopy()
 			want.Labels = withKeys(old.Labels, cur.Labels, runtimev1alpha1.LabelHost)
+			want.Annotations = withKeys(old.Annotations, cur.Annotations, runtimev1alpha1.AnnotationHostUID)
 			return want
 		})
 	case *coordinationv1.Lease:
@@ -108,13 +110,16 @@ func (p *Plugin) schedulerInstance(ctx context.Context, a admission.Attributes, 
 	return nil
 }
 
-// schedulerGrant: on a grant copy, the host label only.
+// schedulerGrant: on a grant copy, the host label and the host-uid
+// annotation only (hvadmission keeps them one value).
 func schedulerGrant(a admission.Attributes, old, cur metav1.Object, want func() runtime.Object) error {
 	if a.GetSubresource() != "" {
 		return fmt.Errorf("the cell scheduler writes no %s", what(a))
 	}
-	if err := same(want(), cur.(runtime.Object), "the cell scheduler changes only a grant copy's "+runtimev1alpha1.LabelHost+" label"); err != nil {
+	if err := same(want(), cur.(runtime.Object), "the cell scheduler changes only a grant copy's "+runtimev1alpha1.LabelHost+" label and "+
+		runtimev1alpha1.AnnotationHostUID+" annotation"); err != nil {
 		return err
 	}
-	return ownership("the cell scheduler", old, cur, []fieldpath.Path{fieldallow.Path("metadata", "labels", runtimev1alpha1.LabelHost)})
+	return ownership("the cell scheduler", old, cur, []fieldpath.Path{fieldallow.Path("metadata", "labels", runtimev1alpha1.LabelHost),
+		fieldallow.Path("metadata", "annotations", runtimev1alpha1.AnnotationHostUID)})
 }

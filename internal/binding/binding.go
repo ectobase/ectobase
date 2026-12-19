@@ -24,6 +24,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -43,6 +44,8 @@ const (
 type Facts struct {
 	// Host is spec.hostRef's name; "" when unbound.
 	Host string
+	// HostUID is spec.hostRef's UID: the Host incarnation bound to.
+	HostUID types.UID
 	// Deleting: the instance has a deletion timestamp.
 	Deleting bool
 	// Rejected: Host reported Ready=False/NoFit (status.host is Host).
@@ -74,20 +77,22 @@ func (f Facts) Leaving() bool { return f.Host != "" && (f.Deleting || f.Rejected
 // on inst or a grant copy it controls.
 func Of(inst *runtimev1alpha1.MachineInstance, held bool) Facts {
 	var host string
+	var uid types.UID
 	if inst.Spec.HostRef != nil {
-		host = inst.Spec.HostRef.Name
+		host, uid = inst.Spec.HostRef.Name, inst.Spec.HostRef.UID
 	}
-	return Facts{Host: host, Deleting: inst.DeletionTimestamp != nil,
+	return Facts{Host: host, HostUID: uid, Deleting: inst.DeletionTimestamp != nil,
 		Rejected: rejected(host, inst.Status.Host, inst.Status.Conditions), Held: held}
 }
 
 // OfInternal is Of for the internal type the cell's admission sees.
 func OfInternal(inst *runtimeapi.MachineInstance, held bool) Facts {
 	var host string
+	var uid types.UID
 	if inst.Spec.HostRef != nil {
-		host = inst.Spec.HostRef.Name
+		host, uid = inst.Spec.HostRef.Name, inst.Spec.HostRef.UID
 	}
-	return Facts{Host: host, Deleting: inst.DeletionTimestamp != nil,
+	return Facts{Host: host, HostUID: uid, Deleting: inst.DeletionTimestamp != nil,
 		Rejected: rejected(host, inst.Status.Host, inst.Status.Conditions), Held: held}
 }
 

@@ -62,12 +62,15 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 				Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
 		Expect(broker.Create(ctx, na, client.FieldOwner("ectobase-broker"))).To(Succeed())
 
+		h := &runtimev1alpha1.Host{}
+		Expect(admin.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
 		Expect(scheduler.Apply(ctx, runtimeac.MachineInstance(name, ns).WithUID(inst.UID).WithResourceVersion(inst.ResourceVersion).
 			WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
-			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(host))),
+			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host).WithUID(h.UID))),
 			client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)).To(Succeed())
 		Expect(scheduler.Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns).WithUID(na.UID).
-			WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}),
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
+			WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(h.UID)}),
 			client.FieldOwner("ectobase-host-binding"), client.ForceOwnership)).To(Succeed())
 
 		_, err := hostClient(host).RuntimeV1alpha1().MachineInstances(ns).Apply(ctx, runtimeac.MachineInstance(name, ns).WithUID(inst.UID).
@@ -95,7 +98,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 			Labels: map[string]string{runtimev1alpha1.LabelHost: h}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
 				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"},
-				HostRef: &runtimev1alpha1.LocalObjectReference{Name: h}}}
+				HostRef: &runtimev1alpha1.HostReference{Name: h, UID: "host-uid"}}}
 		err := broker.Create(ctx, bound, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))
 		Expect(refusedByAdmission(err)).To(BeTrue(), "a bound copy: %v", err)
 		Expect(err.Error()).To(ContainSubstring("unbound"))
@@ -139,7 +142,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		registerHost(ctx, lost)
 		inst, na := deliver(ctx, ns, "web.e1", h)
 		unbind := []byte(`{"spec":{"hostRef":null},"metadata":{"labels":{"runtime.ectobase.dev/host":null}}}`)
-		unlabel := []byte(`{"metadata":{"labels":{"runtime.ectobase.dev/host":null}}}`)
+		unlabel := []byte(`{"metadata":{"labels":{"runtime.ectobase.dev/host":null},"annotations":{"runtime.ectobase.dev/host-uid":null}}}`)
 
 		By("the cell scheduler unbinding the instance, or unlabelling the grant copy, while the computelet holds them")
 		err := scheduler.Patch(ctx, inst.DeepCopy(), client.RawPatch(types.MergePatchType, unbind))
@@ -165,9 +168,13 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 			WithLostAt(metav1.Now()).WithQuarantineUntil(metav1.NewTime(time.Now().Add(3*time.Hour)))),
 			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
 		bind := func(host string) error {
+			uid := types.UID("gone")
+			if h := (&runtimev1alpha1.Host{}); admin.Get(ctx, client.ObjectKey{Name: host}, h) == nil {
+				uid = h.UID
+			}
 			return scheduler.Apply(ctx, runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).
 				WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
-				WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(host))),
+				WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid))),
 				client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)
 		}
 		for _, host := range []string{"h-" + uuidShort(), lost} {

@@ -93,3 +93,9 @@ const FieldManagerHostScheduler = "ectobase-hostscheduler"
 // PlacedBeforeLost compares it with the pool's Lost time (cell-controllers
 // spec §3.4, plan A D-A9).
 const AnnotationPlacedAt = runtimeapi.AnnotationPlacedAt
+
+// AnnotationHostUID, on a pool-cluster grant copy, carries the UID of the
+// Host incarnation its host label names. The cell scheduler sets and
+// removes it in the same write as the label, and it never changes while
+// the label is set (cell allocation and fencing design §4.14).
+const AnnotationHostUID = "runtime.ectobase.dev/host-uid"

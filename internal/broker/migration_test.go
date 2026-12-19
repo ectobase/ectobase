@@ -17,6 +17,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -52,10 +53,7 @@ var _ = Describe("migration reflection", func() {
 		}
 		Expect(pool.Create(ctx, host)).To(Succeed())
 		DeferCleanup(pool.Delete, ctx, host)
-		bind := runtimeac.MachineInstance(copied.Name, ns.Name).WithUID(copied.UID).
-			WithLabels(map[string]string{runtimev1alpha1.LabelHost: host.Name}).
-			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(host.Name)))
-		Expect(pool.Apply(ctx, bind, client.FieldOwner("test-hostscheduler"), client.ForceOwnership)).To(Succeed())
+		Expect(testenv.Bind(ctx, pool, copied, host.Name)).To(Succeed())
 		Expect(pool.Get(ctx, key, copied)).To(Succeed())
 
 		By("reporting a source's migration and the hostwatch's drain request on the copy")
@@ -120,10 +118,7 @@ var _ = Describe("host facts reflection", func() {
 		}
 		Expect(pool.Create(ctx, host)).To(Succeed())
 		DeferCleanup(func() error { return client.IgnoreNotFound(pool.Delete(ctx, host)) })
-		bind := runtimeac.MachineInstance(copied.Name, ns.Name).WithUID(copied.UID).
-			WithLabels(map[string]string{runtimev1alpha1.LabelHost: host.Name}).
-			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(host.Name)))
-		Expect(pool.Apply(ctx, bind, client.FieldOwner("test-hostscheduler"), client.ForceOwnership)).To(Succeed())
+		Expect(testenv.Bind(ctx, pool, copied, host.Name)).To(Succeed())
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(central.Get(ctx, key, inst)).To(Succeed())

@@ -81,16 +81,16 @@ var _ = Describe("field ownership on a cell", func() {
 		By("the host co-owning them by applying their very values")
 		_, err = instances.Apply(ctx, runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).
 			WithLabels(map[string]string{runtimev1alpha1.LabelHost: h}).
-			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(h))), computeletApply)
+			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(h).WithUID(inst.Spec.HostRef.UID))), computeletApply)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "applying: %v", err)
 		_, err = hostClient(h).RuntimeV1alpha1().NetworkAttachments(ns).Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns).WithUID(na.UID).
-			WithLabels(map[string]string{runtimev1alpha1.LabelHost: h}), computeletApply)
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: h}).WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(inst.Spec.HostRef.UID)}), computeletApply)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "applying the grant's label: %v", err)
 
 		By("another manager the host cannot stop co-owning them too: the removals are explicit")
 		Expect(admin.Apply(ctx, runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).
 			WithLabels(map[string]string{runtimev1alpha1.LabelHost: h}).
-			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(h))),
+			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(h).WithUID(inst.Spec.HostRef.UID))),
 			client.FieldOwner("co-owner"))).To(Succeed())
 
 		By("the host rejecting the instance, and the host scheduler taking it back")

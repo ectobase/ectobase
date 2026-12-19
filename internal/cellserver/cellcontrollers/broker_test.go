@@ -30,7 +30,7 @@ func TestBroker(t *testing.T) {
 		// Creates: unbound instance copies, grant copies without the host label.
 		{"create an unbound instance copy", create(broker, inst), true},
 		{"create with spec.hostRef", create(broker, with(inst, func(i *runtimeapi.MachineInstance) {
-			i.Spec.HostRef = &runtimeapi.LocalObjectReference{Name: "a"}
+			i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "host-uid"}
 		})), false},
 		{"create with the host label", create(broker, with(inst, func(i *runtimeapi.MachineInstance) { i.Labels[runtimev1alpha1.LabelHost] = "a" })), false},
 		{"create with the rejected-hosts annotation", create(broker, with(inst, func(i *runtimeapi.MachineInstance) {

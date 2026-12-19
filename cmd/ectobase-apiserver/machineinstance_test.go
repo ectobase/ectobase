@@ -70,7 +70,7 @@ var _ = Describe("MachineInstance", func() {
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
 
 		bound := newInstance("host.e1")
-		bound.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: "host-1"}
+		bound.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "host-1", UID: "host-uid"}
 		err = k8sClient.Create(ctx, bound)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "expected Forbidden, got %v", err)
 	})

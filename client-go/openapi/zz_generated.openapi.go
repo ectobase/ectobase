@@ -84,6 +84,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.FenceVolume{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_FenceVolume(ref),
 		runtimev1alpha1.Host{}.OpenAPIModelName():                          schema_ectobase_api_runtime_v1alpha1_Host(ref),
 		runtimev1alpha1.HostList{}.OpenAPIModelName():                      schema_ectobase_api_runtime_v1alpha1_HostList(ref),
+		runtimev1alpha1.HostReference{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_HostReference(ref),
 		runtimev1alpha1.HostSpec{}.OpenAPIModelName():                      schema_ectobase_api_runtime_v1alpha1_HostSpec(ref),
 		runtimev1alpha1.HostStatus{}.OpenAPIModelName():                    schema_ectobase_api_runtime_v1alpha1_HostStatus(ref),
 		runtimev1alpha1.InstanceClass{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_InstanceClass(ref),
@@ -3059,6 +3060,34 @@ func schema_ectobase_api_runtime_v1alpha1_HostList(ref common.ReferenceCallback)
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_HostReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostReference names a Host incarnation: its name and the UID it had when the cell scheduler bound to it. A Host recreated under the same name is another incarnation (cell allocation and fencing design §4.14).",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"name", "uid"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_HostSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3615,8 +3644,8 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 					},
 					"hostRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HostRef is the host the host scheduler bound the instance to. It is set only on a pool-cluster copy.",
-							Ref:         ref(runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
+							Description: "HostRef is the host incarnation the host scheduler bound the instance to: the Host's name and UID. It is set only on a pool-cluster copy.",
+							Ref:         ref(runtimev1alpha1.HostReference{}.OpenAPIModelName()),
 						},
 					},
 					"migration": {
@@ -3684,7 +3713,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.InstanceClass{}.OpenAPIModelName(), runtimev1alpha1.InstanceInterface{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigration{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolume{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+			runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.InstanceClass{}.OpenAPIModelName(), runtimev1alpha1.InstanceInterface{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigration{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolume{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
 	}
 }
 

@@ -64,6 +64,11 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 	}
 	if ref := inst.Spec.HostRef; ref != nil {
 		errs = append(errs, validateHostName(ref.Name, spec.Child("hostRef", "name"))...)
+		if ref.UID == "" {
+			// A binding names the Host incarnation (cell allocation and
+			// fencing design §4.14).
+			errs = append(errs, field.Required(spec.Child("hostRef", "uid"), "a binding names the Host's UID"))
+		}
 	}
 	if r := inst.Spec.Class.Recovery; r != nil {
 		switch r.Policy {

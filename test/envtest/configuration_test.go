@@ -129,7 +129,7 @@ var _ = Describe("a cell without its CellConfiguration", func() {
 		const bound = 30 * time.Second
 		Eventually(b.Ready).WithArguments("cell-configuration").WithTimeout(bound).Should(Equal(http.StatusOK))
 		Eventually(func(g Gomega) {
-			g.Expect(copyOf(g).Spec.HostRef).To(HaveValue(Equal(runtimev1alpha1.LocalObjectReference{Name: h.name})))
+			g.Expect(copyOf(g).Spec.HostRef).To(HaveValue(HaveField("Name", h.name)))
 			g.Expect(condition(g, computev1alpha1.ConditionSchedulingReady).Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(condition(g, computev1alpha1.ConditionExecutionHealthy).Reason).NotTo(Equal(computev1alpha1.ReasonCellConfigurationMissing))
 			g.Expect(computeCell(g).Status.Health.Hosts.Schedulable).To(Equal(int32(1)))

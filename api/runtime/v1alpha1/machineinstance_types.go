@@ -28,10 +28,10 @@ type MachineInstanceSpec struct {
 	// scheduler prefers it among the pools that fit.
 	// +optional
 	PreviousPoolRef *LocalObjectReference `json:"previousPoolRef,omitempty"`
-	// HostRef is the host the host scheduler bound the instance to. It is
-	// set only on a pool-cluster copy.
+	// HostRef is the host incarnation the host scheduler bound the instance
+	// to: the Host's name and UID. It is set only on a pool-cluster copy.
 	// +optional
-	HostRef *LocalObjectReference `json:"hostRef,omitempty"`
+	HostRef *HostReference `json:"hostRef,omitempty"`
 	// Migration, on a live migration's source, carries the target's endpoint.
 	// +optional
 	Migration *InstanceMigration `json:"migration,omitempty"`

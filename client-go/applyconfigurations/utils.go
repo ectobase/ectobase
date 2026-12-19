@@ -129,6 +129,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.FenceVolumeApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("Host"):
 		return &applyconfigurationsruntimev1alpha1.HostApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostReference"):
+		return &applyconfigurationsruntimev1alpha1.HostReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostSpec"):
 		return &applyconfigurationsruntimev1alpha1.HostSpecApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostStatus"):

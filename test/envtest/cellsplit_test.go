@@ -34,7 +34,6 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/election"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
-	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -214,9 +213,9 @@ var _ = Describe("the cell split", Ordered, func() {
 
 		By("a filler instance bound to " + hostNames[1] + ": the pool has exactly one free slot, on " + hostNames[0])
 		filler := failoverInstance("failover-filler", "filler", failoverPool)
-		filler.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: hostNames[1]}
+		filler.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostNames[1], UID: "host-uid"}
 		filler.Labels[runtimev1alpha1.LabelHost] = hostNames[1]
-		Expect(admin.Create(ctx, filler, client.FieldOwner(hostscheduler.FieldManager))).To(Succeed())
+		Expect(testenv.CreateBound(ctx, admin, filler)).To(Succeed())
 	})
 
 	// §8: no double binding across a cell scheduler failover, and no late
@@ -393,10 +392,20 @@ var _ = Describe("the cell split", Ordered, func() {
 		inst.UID = chosen
 		Expect(admin.Create(ctx, inst)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) { Expect(admin.Delete(ctx, inst)).To(Succeed()) })
-		for _, obj := range []client.Object{&coordinationv1.Lease{}, &runtimev1alpha1.MachineInstance{}} {
+		// A Host's UID names its incarnation (cell allocation and fencing
+		// design §4.14, §10 A1): a recreated Host never takes a chosen one.
+		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "uid-check", UID: chosen,
+			Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-elsewhere"}},
+			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}}}
+		Expect(admin.Create(ctx, h)).To(Succeed())
+		DeferCleanup(func(ctx context.Context) { Expect(admin.Delete(ctx, h)).To(Succeed()) })
+		for _, obj := range []client.Object{&coordinationv1.Lease{}, &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.Host{}} {
 			key := client.ObjectKeyFromObject(l)
-			if _, ok := obj.(*runtimev1alpha1.MachineInstance); ok {
+			switch obj.(type) {
+			case *runtimev1alpha1.MachineInstance:
 				key = client.ObjectKeyFromObject(inst)
+			case *runtimev1alpha1.Host:
+				key = client.ObjectKeyFromObject(h)
 			}
 			Expect(admin.Get(ctx, key, obj)).To(Succeed())
 			Expect(obj.GetUID()).NotTo(Or(BeEmpty(), Equal(chosen)), "%T", obj)

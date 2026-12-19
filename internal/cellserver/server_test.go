@@ -68,7 +68,7 @@ func TestChainOrder(t *testing.T) {
 	bound := func(h string) *runtimeapi.MachineInstance {
 		i := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1", UID: "u1"}}
 		if h != "" {
-			i.Spec.HostRef = &runtimeapi.LocalObjectReference{Name: h}
+			i.Spec.HostRef = &runtimeapi.HostReference{Name: h, UID: "host-uid"}
 			i.Labels = map[string]string{runtimev1alpha1.LabelHost: h}
 		}
 		return i
@@ -86,6 +86,7 @@ func TestChainOrder(t *testing.T) {
 			Spec: runtimeapi.NetworkAttachmentSpec{InstanceName: "web.e1", Interface: "eth0", Epoch: 1}}
 		if h != "" {
 			g.Labels = map[string]string{runtimev1alpha1.LabelHost: h}
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: "host-uid"}
 		}
 		return g
 	}

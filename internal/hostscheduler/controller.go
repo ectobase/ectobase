@@ -80,7 +80,7 @@ type Reconciler struct {
 
 // assumption is a binding the scheduler made that its cache may not show yet.
 type assumption struct {
-	host      string
+	host      runtimev1alpha1.HostReference
 	resources corev1.ResourceList
 }
 
@@ -104,7 +104,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// does not show yet, is. The one exception, a copy its host rejected for
 	// want of room, is taken back above (see takeBack).
 	if host, ok := r.binding(inst); ok {
-		if inst.Spec.HostRef == nil || inst.Labels[runtimev1alpha1.LabelHost] != host {
+		if inst.Spec.HostRef == nil || inst.Labels[runtimev1alpha1.LabelHost] != host.Name {
 			if err := r.bind(ctx, inst, host); err != nil {
 				return ctrl.Result{}, ignoreGone(err)
 			}
@@ -114,7 +114,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.labelGrants(ctx, inst, host); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, "bound to host "+host)
+		return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, "bound to host "+host.Name)
 	}
 	if inst.Spec.PoolRef == nil {
 		return ctrl.Result{}, nil
@@ -153,7 +153,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	siblings := SiblingHosts(inst, instances)
 	fit, misfits := NetworkFit(Eligible(hosts, inst, siblings), NICs(inst, nets), used)
-	host, ok := Place(fit, inst, siblings)
+	name, ok := Place(fit, inst, siblings)
 	if !ok {
 		// Host changes, a Lease going live, instance deletions on the pool and
 		// configuration changes re-enqueue its bindable unbound instances. A
@@ -166,6 +166,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, UnplacedMessage(inst, pool, misfits))
 	}
+	// The binding names the Host incarnation, read past the cache: a Host
+	// the cache shows under an old UID is never bound to (allocation and
+	// fencing design §4.9, §4.14).
+	h := &runtimev1alpha1.Host{}
+	if err := r.reader().Get(ctx, client.ObjectKey{Name: name}, h); err != nil {
+		return ctrl.Result{}, fmt.Errorf("reading host %s: %w", name, err)
+	}
+	host := runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}
 	if err := r.bind(ctx, inst, host); err != nil {
 		return ctrl.Result{}, ignoreGone(err)
 	}
@@ -173,7 +181,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.labelGrants(ctx, inst, host); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, "bound to host "+host)
+	return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, "bound to host "+host.Name)
 }
 
 // grants loads the grant copies inst names, by name. A missing copy is left out.
@@ -273,7 +281,7 @@ func (r *Reconciler) usage(instances []runtimev1alpha1.MachineInstance) map[stri
 			delete(r.assumed, uid) // the instance is gone
 			continue
 		}
-		AddUsage(used, a.host, a.resources)
+		AddUsage(used, a.host.Name, a.resources)
 	}
 	return used
 }
@@ -287,16 +295,16 @@ func (r *Reconciler) foldAssumed(instances []runtimev1alpha1.MachineInstance) {
 	defer r.mu.Unlock()
 	for i := range instances {
 		if a, ok := r.assumed[instances[i].UID]; ok && instances[i].Spec.HostRef == nil {
-			instances[i].Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: a.host}
+			instances[i].Spec.HostRef = new(a.host)
 		}
 	}
 }
 
-// binding returns the host inst is bound to: its hostRef, or else the host
-// this scheduler assumed for it.
-func (r *Reconciler) binding(inst *runtimev1alpha1.MachineInstance) (string, bool) {
+// binding returns the host incarnation inst is bound to: its hostRef, or
+// else the one this scheduler assumed for it.
+func (r *Reconciler) binding(inst *runtimev1alpha1.MachineInstance) (runtimev1alpha1.HostReference, bool) {
 	if inst.Spec.HostRef != nil {
-		return inst.Spec.HostRef.Name, true
+		return *inst.Spec.HostRef, true
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -304,7 +312,7 @@ func (r *Reconciler) binding(inst *runtimev1alpha1.MachineInstance) (string, boo
 	return a.host, ok
 }
 
-func (r *Reconciler) assume(uid types.UID, host string, resources corev1.ResourceList) {
+func (r *Reconciler) assume(uid types.UID, host runtimev1alpha1.HostReference, resources corev1.ResourceList) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.assumed == nil {
@@ -321,14 +329,14 @@ func (r *Reconciler) assume(uid types.UID, host string, resources corev1.Resourc
 // The broker's spec apply never includes hostRef (InstanceReplica clears
 // it: central refuses one, and placement is this scheduler's alone), so the
 // two field managers never conflict over it.
-func (r *Reconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string) error {
+func (r *Reconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference) error {
 	binding := runtimeac.MachineInstance(inst.Name, inst.Namespace).
 		WithUID(inst.UID).
 		WithResourceVersion(inst.ResourceVersion).
-		WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
-		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.LocalObjectReference().WithName(host)))
+		WithLabels(map[string]string{runtimev1alpha1.LabelHost: host.Name}).
+		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host.Name).WithUID(host.UID)))
 	if err := r.Apply(ctx, binding, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return fmt.Errorf("binding instance to host %s: %w", host, err)
+		return fmt.Errorf("binding instance to host %s (%s): %w", host.Name, host.UID, err)
 	}
 	// A first binding bumps metadata.generation; stamp the condition with
 	// the generation the apiserver actually assigned.
@@ -370,19 +378,21 @@ func controlledBy(obj metav1.Object, uid types.UID) bool {
 }
 
 // hostLabel is the binding controller's apply on grant g: the host label set
-// to host, guarded by g's UID.
-func hostLabel(g client.Object, host string) runtime.ApplyConfiguration {
-	labels := map[string]string{runtimev1alpha1.LabelHost: host}
+// to host's name and the host-uid annotation to its UID, in one write,
+// guarded by g's UID.
+func hostLabel(g client.Object, host runtimev1alpha1.HostReference) runtime.ApplyConfiguration {
+	labels := map[string]string{runtimev1alpha1.LabelHost: host.Name}
+	annotations := map[string]string{runtimev1alpha1.AnnotationHostUID: string(host.UID)}
 	switch g.(type) {
 	case *runtimev1alpha1.NetworkAttachment:
-		return runtimeac.NetworkAttachment(g.GetName(), g.GetNamespace()).WithUID(g.GetUID()).WithLabels(labels)
+		return runtimeac.NetworkAttachment(g.GetName(), g.GetNamespace()).WithUID(g.GetUID()).WithLabels(labels).WithAnnotations(annotations)
 	default:
-		return runtimeac.VolumeAttachment(g.GetName(), g.GetNamespace()).WithUID(g.GetUID()).WithLabels(labels)
+		return runtimeac.VolumeAttachment(g.GetName(), g.GetNamespace()).WithUID(g.GetUID()).WithLabels(labels).WithAnnotations(annotations)
 	}
 }
 
 // removal is a merge patch that removes the host label and, for an
-// instance, spec.hostRef, whoever owns them (cell-apiserver spec §4.2: a
+// instance, spec.hostRef, for a grant copy the host-uid annotation, whoever owns them (cell-apiserver spec §4.2: a
 // removal by apply omission would leave a field another manager co-owns).
 // It carries the object's UID and resourceVersion rv, so it conflicts with
 // any change since rv, a replacement included.
@@ -393,6 +403,8 @@ func removal(uid types.UID, rv string, instance bool) client.Patch {
 	}}
 	if instance {
 		body["spec"] = map[string]any{"hostRef": nil}
+	} else {
+		body["metadata"].(map[string]any)["annotations"] = map[string]any{runtimev1alpha1.AnnotationHostUID: nil}
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -409,12 +421,12 @@ func removal(uid types.UID, rv string, instance bool) client.Patch {
 // (the binding invariant, plan B, Deviations, Phase 4). The read cannot race
 // an unbind: only this reconciler unbinds, and never for the same instance
 // at once.
-func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string) error {
+func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference) error {
 	fresh := &runtimev1alpha1.MachineInstance{}
 	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(inst), fresh); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if fresh.UID != inst.UID || fresh.Spec.HostRef == nil || fresh.Spec.HostRef.Name != host || Rejected(fresh) || !fresh.DeletionTimestamp.IsZero() {
+	if fresh.UID != inst.UID || fresh.Spec.HostRef == nil || *fresh.Spec.HostRef != host || Rejected(fresh) || !fresh.DeletionTimestamp.IsZero() {
 		return nil
 	}
 	grants, err := ownedGrants(ctx, r.Client, inst)
@@ -422,11 +434,11 @@ func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.Mach
 		return err
 	}
 	for _, g := range grants {
-		if g.GetLabels()[runtimev1alpha1.LabelHost] == host {
+		if g.GetLabels()[runtimev1alpha1.LabelHost] == host.Name && g.GetAnnotations()[runtimev1alpha1.AnnotationHostUID] == string(host.UID) {
 			continue
 		}
 		if err := r.Apply(ctx, hostLabel(g, host), client.FieldOwner(BindingFieldManager), client.ForceOwnership); ignoreGone(err) != nil {
-			return fmt.Errorf("labelling grant copy %s with host %s: %w", g.GetName(), host, err)
+			return fmt.Errorf("labelling grant copy %s with host %s (%s): %w", g.GetName(), host.Name, host.UID, err)
 		}
 	}
 	return nil

@@ -89,10 +89,10 @@ var _ = Describe("hostwatch", func() {
 				Epoch:      1,
 				Role:       runtimev1alpha1.RoleActive,
 				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
-				HostRef:    &runtimev1alpha1.LocalObjectReference{Name: host},
+				HostRef:    &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"},
 			},
 		}
-		Expect(pool.Create(ctx, inst, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))).To(Succeed())
+		Expect(testenv.CreateBound(ctx, pool, inst)).To(Succeed())
 		hold(inst)
 		return inst
 	}
@@ -106,6 +106,7 @@ var _ = Describe("hostwatch", func() {
 	newGrantCopies := func(inst *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.NetworkAttachment, *runtimev1alpha1.VolumeAttachment) {
 		copyMeta := func(name string) metav1.ObjectMeta {
 			return metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelHost: inst.Spec.HostRef.Name},
+				Annotations: testenv.HostUIDAnnotation(inst),
 				OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 					Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}}
 		}

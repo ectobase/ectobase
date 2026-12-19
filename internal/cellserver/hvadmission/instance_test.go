@@ -22,7 +22,7 @@ func boundInstance(host string) *runtimeapi.MachineInstance {
 	return &runtimeapi.MachineInstance{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "web", UID: types.UID("web-uid"), ResourceVersion: "10",
 			Labels: map[string]string{runtimev1alpha1.LabelHost: host}, Finalizers: []string{runtimev1alpha1.FinalizerBroker}},
-		Spec: runtimeapi.MachineInstanceSpec{Epoch: 1, HostRef: &runtimeapi.LocalObjectReference{Name: host}},
+		Spec: runtimeapi.MachineInstanceSpec{Epoch: 1, HostRef: &runtimeapi.HostReference{Name: host, UID: "host-uid"}},
 		Status: runtimeapi.MachineInstanceStatus{
 			HostAddresses: []string{"2001:db8::1"},
 			Conditions: []metav1.Condition{

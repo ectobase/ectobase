@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -78,12 +79,12 @@ var _ = Describe("host scheduler and migration", func() {
 		}
 		if host != "" {
 			inst.Labels[runtimev1alpha1.LabelHost] = host
-			inst.Spec.HostRef = &runtimev1alpha1.LocalObjectReference{Name: host}
+			inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"}
 		}
 		if mutate != nil {
 			mutate(inst)
 		}
-		Expect(pool.Create(ctx, inst, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))).To(Succeed())
+		Expect(testenv.CreateBound(ctx, pool, inst)).To(Succeed())
 		return inst
 	}
 	hostOf := func(name string) string {
