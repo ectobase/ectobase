@@ -196,7 +196,16 @@ func TestRestoreBarrier(t *testing.T) {
 	open.Spec.RestorePending = false
 	check(t, "the scheduler clears the barrier", clearCell(), update(scheduler, "", open, cleared(stored)), "cell admin")
 	check(t, "a broker clears the barrier", clearCell(), update(broker, "", open, cleared(stored)), "cell admin")
-	check(t, "an admin clears the barrier", clearCell(), update(admin, "", open, cleared(stored)), "")
+	// Restore clear (review I2): the barrier is lowered only under a
+	// quarantine the restore script set with it, and only once that
+	// quarantine could clear, so allocation consistency always runs.
+	check(t, "an admin clears the barrier of an unquarantined record", clearCell(), update(admin, "", open, cleared(stored)), "quarantine")
+	both := cleared(stored)
+	both.Spec.RestorePending = false
+	check(t, "an admin clears the barrier and the quarantine at once", clearCell(), update(admin, "", both, stored), "")
+	check(t, "an admin clears both at once on an inconsistent host", clearCell(func(c *cell) {
+		c.instances = append(c.instances, boundInstance("3", "h1", "hu1"))
+	}), update(admin, "", both, stored), "no entry")
 	// Restore clear: a quarantine still standing must be clearable.
 	stillQ := stored.DeepCopy()
 	stillQ.Spec.RestorePending = false
