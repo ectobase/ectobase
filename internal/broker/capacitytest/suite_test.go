@@ -47,7 +47,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	scheme := testenv.Scheme()
 
-	c, centralCfg := testenv.Start(scheme)
+	c, _ := testenv.Start(scheme)
 	central = c
 	Expect(central.Create(ctx, &computev1alpha1.MachineClass{
 		ObjectMeta: metav1.ObjectMeta{Name: "small"},
@@ -56,14 +56,19 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 			corev1.ResourceMemory: resource.MustParse("1Gi"),
 		}},
 	})).To(Succeed())
-	Expect(central.Create(ctx, &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: reportedPool}})).To(Succeed())
+	// The reporter runs as the registered principal of the pool's cell.
+	testenv.CellClusterRole(ctx, central)
+	testenv.CreateCellNamespaces(ctx, central, testenv.CellClusterRoleName)
+	cc, _ := testenv.CreateCell(ctx, central, "cell-"+reportedPool, reportedPool, nil)
+	principal, _ := testenv.CellPrincipal(ctx, cc.Name)
+	testenv.RegisterCell(ctx, central, cc, "identity-"+reportedPool)
 
 	p, cell := testenv.StartPool(scheme, reportedPool)
 	pool = p
 
 	mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
-	centralCluster, err := broker.NewCentralCluster(centralCfg, scheme, "cell-"+reportedPool, reportedPool)
+	centralCluster, err := broker.NewCentralCluster(principal, scheme, cc.Name, reportedPool)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(mgr.Add(centralCluster)).To(Succeed())
 	Expect((&broker.CapacityReporter{

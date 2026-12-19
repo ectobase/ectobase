@@ -39,11 +39,10 @@ func startOtherPool(ctx context.Context) *fakeHost {
 // startPool boots a cell serving the pool name, labelled
 // golden=<name> in central, with its own broker and one fake host,
 // hostName, until the spec ends, and returns that host once the pool
-// reports room. mutate adjusts the host before its computelet starts.
+// reports room and its cell takes placement. mutate adjusts the host before its computelet starts.
 func startPool(ctx context.Context, name, hostName string, mutate ...func(*fakeHost)) *fakeHost {
 	c, cell := testenv.StartPool(scheme, name)
-	mp := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"golden": name}}}
-	Expect(central.Create(ctx, mp)).To(Succeed())
+	_, mp := testenv.CreateCell(ctx, central, cellOf(name), name, map[string]string{"golden": name})
 	stopBroker := startBroker(cell, name)
 	h := newFakeHost(hostName, name, c, cell)
 	for _, m := range mutate {
@@ -53,18 +52,18 @@ func startPool(ctx context.Context, name, hostName string, mutate ...func(*fakeH
 	DeferCleanup(func(ctx SpecContext) {
 		h.stop()
 		stopBroker()
-		// Nothing renews the pool's Lease any more: remove the pool and its
-		// Lease before the lifecycle controller declares it Lost.
+		// Nothing renews the cell's heartbeat any more: remove the pool
+		// before the CellReconciler declares it Lost, then the cell, so a
+		// later spec can make it again.
 		Expect(client.IgnoreNotFound(central.Delete(ctx, mp))).To(Succeed())
-		Expect(client.IgnoreNotFound(central.Delete(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{
-			Namespace: runtimev1alpha1.DefaultPoolLeaseNamespace, Name: runtimev1alpha1.PoolLeaseName(name),
-		}}))).To(Succeed())
+		testenv.DeleteCell(ctx, central, cellOf(name))
 	})
 	Eventually(func(g Gomega) {
 		got := &computev1alpha1.MachinePool{}
 		g.Expect(central.Get(ctx, client.ObjectKey{Name: name}, got)).To(Succeed())
 		g.Expect(got.Status.Classes).To(ContainElement(computev1alpha1.MachinePoolClassStatus{Name: "small", Allocatable: 2, Allocated: 0}))
 	}).Should(Succeed())
+	expectPlaceable(name)
 	return h
 }
 
@@ -147,12 +146,13 @@ var _ = Describe("pool loss", func() {
 })
 
 // poolReturnsToService puts the MachinePool name back in service as an
-// operator would, once its broker renews its Lease again: it clears Lost.
+// operator would, once its cell's broker renews the heartbeat Lease again:
+// it clears Lost.
 func poolReturnsToService(name string) {
 	ctx := context.Background()
 	Eventually(func(g Gomega) {
 		lease := &coordinationv1.Lease{}
-		g.Expect(central.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultPoolLeaseNamespace, Name: runtimev1alpha1.PoolLeaseName(name)}, lease)).To(Succeed())
+		g.Expect(central.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(cellOf(name))}, lease)).To(Succeed())
 		g.Expect(testenv.LeaseLive(lease, time.Now())).To(BeTrue())
 	}).Should(Succeed())
 	lost := func(g Gomega) bool {

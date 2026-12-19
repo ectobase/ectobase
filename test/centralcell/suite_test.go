@@ -39,6 +39,9 @@ func TestCentralCell(t *testing.T) {
 	RunSpecs(t, "central cell-principal suite")
 }
 
+// The registration specs start cells.
+var _ = AfterSuite(testenv.CleanupCellBinaries)
+
 var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	central, centralCfg = testenv.Start(testenv.Scheme(), testenv.WithCentralFaults())

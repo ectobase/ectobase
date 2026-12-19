@@ -15,7 +15,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -286,8 +285,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Expect(central.Create(ctx, ns)).To(Succeed())
 
 		By("central: the slice pool, its classes, a networkprovider per plugin")
-		mp := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: slicePool, Labels: map[string]string{"slice": "true"}}}
-		Expect(central.Create(ctx, mp)).To(Succeed())
+		_, mp := testenv.CreateCell(ctx, central, cellOf(slicePool), slicePool, map[string]string{"slice": "true"})
 		newClass("slice-evpn", "evpn.test", `plugin.attributes["evpn.test/fabric"].string == "default"`)
 		newClass("slice-routed", "routed.test")
 		testnetwork.Start(central, centralCfg, "evpn.test")
@@ -299,12 +297,10 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		stopBroker := startBroker(cell, slicePool)
 		DeferCleanup(func(ctx SpecContext) {
 			stopBroker()
-			// Nothing renews the pool's Lease any more: remove the pool and
-			// its Lease before the lifecycle controller declares it Lost.
+			// Nothing renews the cell's heartbeat any more: remove the pool
+			// before the CellReconciler declares it Lost, then the cell.
 			Expect(client.IgnoreNotFound(central.Delete(ctx, mp))).To(Succeed())
-			Expect(client.IgnoreNotFound(central.Delete(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{
-				Namespace: runtimev1alpha1.DefaultPoolLeaseNamespace, Name: runtimev1alpha1.PoolLeaseName(slicePool),
-			}}))).To(Succeed())
+			testenv.DeleteCell(ctx, central, cellOf(slicePool))
 		})
 		evpnHost = newSliceHost(cell, "plugins-evpn", "evpn.test")
 		routedHst = newSliceHost(cell, "plugins-routed", "routed.test")
@@ -338,6 +334,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 			}).Should(Succeed())
 		})
 		Eventually(poolProfiles).Should(HaveLen(3), "evpn, routed, and both")
+		expectPlaceable(slicePool)
 	})
 
 	It("places a two-NIC Machine only on the host with both plugins, attaches each NIC through its own socket, and retries a failed second Attach with the same ids", func() {

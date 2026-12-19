@@ -93,10 +93,11 @@ var _ = Describe("a broker attaching central after its manager started", func() 
 		testenv.RunManager(mgr)
 		Eventually(func() bool { return mgr.GetCache().WaitForCacheSync(ctx) }).Should(BeTrue())
 
+		principal := registeredPrincipal(ctx, attachedPool)
 		By("attaching central to the started manager")
 		Expect(mgr.Add(&broker.CentralAttacher{
 			Attach: func() (cluster.Cluster, error) {
-				return broker.AttachCentral(centralCfg, scheme, "cell-"+attachedPool, attachedPool, 10*time.Second)
+				return broker.AttachCentral(principal, scheme, "cell-"+attachedPool, attachedPool, 10*time.Second)
 			},
 			Add: mgr.Add,
 			Setup: func(c cluster.Cluster) error {

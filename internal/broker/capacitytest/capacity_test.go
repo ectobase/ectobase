@@ -238,6 +238,10 @@ var _ = Describe("capacity reporter", func() {
 	})
 
 	It("counts a host whose computelet's clock lags far behind, as long as it renews", func() {
+		// An earlier spec's host is gone, but its room may still be reported
+		// for a moment: start from nothing, or the first Eventually below
+		// passes on that report.
+		Eventually(func() int64 { return capacity("small").Allocatable }).Should(BeZero())
 		h := newHost("2", "2Gi")
 		// Renewed every 200ms for two seconds each, by a clock three hours
 		// behind: every renewTime is long past by the local clock.

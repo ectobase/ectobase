@@ -151,3 +151,25 @@ func StartCellHeartbeat(ctx context.Context, c client.Client, cell, holder strin
 	ginkgo.DeferCleanup(stop)
 	return stop
 }
+
+// DeleteCell retires the ComputeCell name as an operator does (Active →
+// Cordoned → Draining → Retired), deletes it and waits until the
+// CellReconciler released it: its pool must be empty or gone. A spec that
+// recreates a cell of the same name calls it first.
+func DeleteCell(ctx context.Context, c client.Client, name string) {
+	for _, l := range []computev1alpha1.CellLifecycle{computev1alpha1.CellCordoned, computev1alpha1.CellDraining, computev1alpha1.CellRetired} {
+		gomega.Eventually(func(g gomega.Gomega) {
+			cc := &computev1alpha1.ComputeCell{}
+			g.Expect(c.Get(ctx, client.ObjectKey{Name: name}, cc)).To(gomega.Succeed())
+			if cc.Spec.Lifecycle == l {
+				return
+			}
+			cc.Spec.Lifecycle = l
+			g.Expect(c.Update(ctx, cc)).To(gomega.Succeed())
+		}).Should(gomega.Succeed())
+	}
+	gomega.Expect(client.IgnoreNotFound(c.Delete(ctx, &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name}}))).To(gomega.Succeed())
+	gomega.Eventually(func() bool {
+		return apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Name: name}, &computev1alpha1.ComputeCell{}))
+	}).Should(gomega.BeTrue(), "the CellReconciler releases a Retired, empty cell")
+}

@@ -29,7 +29,7 @@ var _ = Describe("the cell's heartbeat", func() {
 	// principal whose REST mapping knows coordination.k8s.io only: a
 	// heartbeat through it can never reach central's ectobase API.
 	heartbeatCell := func(ctx context.Context, name string) client.Client {
-		testenv.CreateCellNamespaces(ctx, central, "ectobase-cell-heartbeat")
+		testenv.CreateCellNamespaces(ctx, central, testenv.CellClusterRoleName)
 		cc, _ := testenv.CreateCell(ctx, central, name, "pool-"+name, nil)
 		for _, obj := range cell.Objects(cc) {
 			Expect(central.Create(ctx, obj)).To(Succeed())

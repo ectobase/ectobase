@@ -85,7 +85,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	var poolCfg = startPool(scheme)
 	mgr, err := ctrl.NewManager(poolCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
-	centralCluster, err := broker.NewCentralCluster(centralCfg, scheme, "cell-"+servedPool, servedPool)
+	centralCluster, err := broker.NewCentralCluster(registeredPrincipal(ctx, servedPool), scheme, "cell-"+servedPool, servedPool)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(mgr.Add(centralCluster)).To(Succeed())
 	Expect((&broker.Reconciler{
@@ -100,6 +100,8 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 func startCentral(scheme *runtime.Scheme) *rest.Config {
 	c, cfg := testenv.Start(scheme)
 	central = c
+	testenv.CellClusterRole(context.Background(), c)
+	testenv.CreateCellNamespaces(context.Background(), c, testenv.CellClusterRoleName)
 	testenv.CreateNetworkClass(context.Background(), c, "evpn", "evpn")
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
@@ -118,4 +120,17 @@ func startPool(scheme *runtime.Scheme) *rest.Config {
 	c, cell := testenv.StartPool(scheme, servedPool)
 	pool = c
 	return cell.BrokerConfig()
+}
+
+// registeredPrincipal returns a config of central as the principal of
+// pool's cell ("cell-<pool>", made by testenv.CreatePlaceablePool),
+// registered as its broker registers it. The suite runs no CellReconciler
+// and its brokers run no registration loop: the specs here are about
+// delivery and reflection, which central scopes to a registered cell.
+func registeredPrincipal(ctx context.Context, pool string) *rest.Config {
+	cfg, _ := testenv.CellPrincipal(ctx, "cell-"+pool)
+	cc := &computev1alpha1.ComputeCell{}
+	Expect(central.Get(ctx, client.ObjectKey{Name: "cell-" + pool}, cc)).To(Succeed())
+	testenv.RegisterCell(ctx, central, cc, "identity-"+pool)
+	return cfg
 }

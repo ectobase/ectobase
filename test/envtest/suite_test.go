@@ -6,9 +6,11 @@
 //     controllers (migration included), a networkprovider of the plugin evpn on
 //     a fake NetworkRuntime, the volume scheduler and a volumeprovider on a
 //     fake VolumeRuntime whose class allows live migration
-//   - the pool's cell runs the broker, with the host scheduler, the capacity
-//     reporter, the hostwatch and the pool Lease renewer, and two computelets on
-//     fake hosts
+//   - central runs the CellReconciler: every pool is a ComputeCell's
+//   - the pool's cell runs the broker as its cell's registered principal
+//     (broker.Assemble: registration, heartbeat, health report, delivery,
+//     capacity, host scheduler, hostwatch), and two computelets on fake
+//     hosts
 //
 // The pool loss spec starts a second cell of its own. The network-plugins
 // spec runs its first slice on a cell of its own, pool-slice: three hosts
@@ -33,11 +35,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/rest"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/config"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -55,7 +54,6 @@ import (
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
-	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/testnetwork"
 	"github.com/ectobase/ectobase/internal/teststorage"
@@ -77,6 +75,11 @@ const (
 	poolLease          = 6 * time.Second
 	poolGrace          = 4 * time.Second
 	lostHostQuarantine = 5 * time.Second
+	// A cell's broker reports its health every healthInterval; central
+	// turns HealthReported False once the sequence stood still for
+	// healthDeadline.
+	healthInterval = 2 * time.Second
+	healthDeadline = 10 * time.Second
 	// terminatedGrace is how long a machine stays TERMINATED before its
 	// computelet asks central to recover it.
 	terminatedGrace = 2 * time.Second
@@ -169,13 +172,17 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		RetryDelay:         retryDelay,
 		DrainConcurrency:   1,
 	}).SetupWithManager(centralMgr)).To(Succeed())
-	// The pools' Lost condition is the CellReconciler's now; this suite's
-	// pools get their cells and brokers in A5.6 (plan A).
-	testenv.CreateCellNamespaces(ctx, central, "ectobase-cell")
+	// Every pool is a cell's: the CellReconciler makes each cell's
+	// principal, writes Registered, Connected and HealthReported, and
+	// declares a pool Lost once its cell's heartbeat stayed expired for
+	// poolGrace (plan A interim).
+	testenv.CellClusterRole(ctx, central)
+	testenv.CreateCellNamespaces(ctx, central, testenv.CellClusterRoleName)
 	Expect((&cell.Reconciler{
-		Client:    centralMgr.GetClient(),
-		APIReader: centralMgr.GetAPIReader(),
-		PoolGrace: poolGrace,
+		Client:         centralMgr.GetClient(),
+		APIReader:      centralMgr.GetAPIReader(),
+		PoolGrace:      poolGrace,
+		HealthDeadline: healthDeadline,
 	}).SetupWithManager(centralMgr)).To(Succeed())
 	testenv.RunManager(centralMgr)
 
@@ -193,11 +200,9 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		}},
 	})).To(Succeed())
 	// No status: the pool's capacity reporter reports it.
-	Expect(central.Create(ctx, &computev1alpha1.MachinePool{
-		ObjectMeta: metav1.ObjectMeta{Name: goldenPool, Labels: map[string]string{"golden": goldenPool}},
-	})).To(Succeed())
+	testenv.CreateCell(ctx, central, cellOf(goldenPool), goldenPool, map[string]string{"golden": goldenPool})
 
-	By("starting the golden pool's cell with the broker, the host scheduler, the capacity reporter, the hostwatch and the pool Lease renewer")
+	By("starting the golden pool's cell with its broker, a registered cell principal")
 	pool, poolCell = testenv.StartPool(scheme, goldenPool)
 	startGoldenBroker()
 	DeferCleanup(func() { stopGoldenBroker() })
@@ -214,66 +219,31 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 // startGoldenBroker runs a new broker for the golden pool.
 func startGoldenBroker() { stopGoldenBroker = startBroker(poolCell, goldenPool) }
 
-// startBroker runs, against cell with the broker's certificate, what
-// cmd/ectobase-broker runs for pool name: the broker, the host scheduler, the capacity reporter,
-// the hostwatch and the pool Lease renewer, until the returned func is
-// called. Every call builds a new manager, so a spec can stop a pool's
-// broker and start it again.
-func startBroker(cell *testenv.Cell, name string) func() {
-	mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{
-		Scheme:  scheme,
-		Metrics: metricsserver.Options{BindAddress: "0"},
-		// Brokers run one after another, or side by side, in this process:
-		// controller names are otherwise unique per process.
-		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
-		// The same manager options as cmd/ectobase-broker: Leases are cached
-		// in the lease namespace only.
-		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{runtimev1alpha1.DefaultHostLeaseNamespace: {}}},
-		}},
-	})
-	Expect(err).NotTo(HaveOccurred())
-	centralCluster, err := broker.NewCentralCluster(centralCfg, scheme, "cell-"+name, name)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(mgr.Add(centralCluster)).To(Succeed())
-	Expect((&broker.Reconciler{
-		Central:       centralCluster.GetClient(),
-		CentralReader: centralCluster.GetAPIReader(),
-		Pool:          mgr.GetClient(),
-		PoolName:      name,
-	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
-	Expect((&hostscheduler.Reconciler{
-		Client:             mgr.GetClient(),
-		LeaseNamespace:     runtimev1alpha1.DefaultHostLeaseNamespace,
-		LostHostQuarantine: lostHostQuarantine,
-	}).SetupWithManager(mgr)).To(Succeed())
-	Expect((&broker.CapacityReporter{
-		Central:            centralCluster.GetClient(),
-		Pool:               mgr.GetClient(),
-		PoolName:           name,
-		LeaseNamespace:     runtimev1alpha1.DefaultHostLeaseNamespace,
-		LostHostQuarantine: lostHostQuarantine,
-	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
-	Expect((&hostwatch.Reconciler{
-		Client:         mgr.GetClient(),
-		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
-		Grace:          hostGrace,
-	}).SetupWithManager(mgr)).To(Succeed())
+// cellOf names the cell whose designated pool is pool.
+func cellOf(pool string) string { return "cell-" + pool }
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer GinkgoRecover()
-		defer close(done)
-		Expect(mgr.Start(ctx)).To(Succeed())
-	}()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			cancel()
-			<-done
-		})
+// startBroker runs, against cell with the broker's certificate and against
+// central as the registered principal of cellOf(name), what
+// cmd/ectobase-broker runs for pool name (broker.Assemble): the
+// registration, the heartbeat, the health report, the broker, the
+// capacity reporter, the host scheduler and the hostwatch, until the
+// returned func is called. Every call builds a new manager and mints a new
+// token, so a spec can stop a pool's broker and start it again. opts
+// adjust the broker's configuration.
+func startBroker(cell *testenv.Cell, name string, opts ...func(*broker.Config)) func() {
+	c := broker.Config{
+		Cell:               cellOf(name),
+		Pool:               name,
+		CentralConfig:      testenv.ReconciledCellPrincipal(context.Background(), central, cellOf(name)),
+		HostGrace:          hostGrace,
+		LostHostQuarantine: lostHostQuarantine,
+		HeartbeatDuration:  poolLease,
+		Health:             broker.Cadence{Interval: healthInterval},
 	}
+	for _, o := range opts {
+		o(&c)
+	}
+	return testenv.StartBroker(cell, scheme, c)
 }
 
 // hostSeq numbers the fake hosts, so each gets storage addresses of its own.
