@@ -27,7 +27,6 @@ type fakeConn struct {
 	mu      sync.Mutex
 	calls   []string
 	durable []bool
-	journal *Journal
 	dir     string
 	answer  func(ctx context.Context, method string, args, reply any) error
 }
@@ -227,15 +226,17 @@ func TestSessionQuiesces(t *testing.T) {
 	ended := make(chan error, 1)
 	go func() { ended <- s.End(time.Second) }()
 	// No new call once the session is ending.
-	for !s.Ending() {
-		time.Sleep(time.Millisecond)
+	for deadline := time.Now().Add(5 * time.Second); !s.Ending(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the session did not start ending")
+		}
 	}
 	if err := c.Invoke(t.Context(), mDelete, &machinev1alpha1.DeleteMachineRequest{Ref: createReq("x").Ref}, &machinev1alpha1.DeleteMachineResponse{}); status.Code(err) != codes.Unavailable {
 		t.Fatalf("a call after the end: %v", err)
 	}
 	select {
-	case <-ended:
-		t.Fatal("End returned while a call was in flight")
+	case err := <-ended:
+		t.Fatalf("End returned while a call was in flight: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(release)
