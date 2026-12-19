@@ -155,6 +155,14 @@ const (
 // with this identity and stopped synchronizing (cell-controllers spec §3.5).
 const ConditionIdentityConflict = "IdentityConflict"
 
+const (
+	// ReasonIdentityConflict: IdentityConflict True; the message says what
+	// differs.
+	ReasonIdentityConflict = "IdentityConflict"
+	// ReasonRegistered: IdentityConflict False; central records this cell.
+	ReasonRegistered = "Registered"
+)
+
 // BrokerReflectedConditions are the pool copy's conditions the broker
 // reflects to central: its host scheduler's and computelet's (Ready,
 // Promoted), and the hostwatch's requests to recover the instance from a
