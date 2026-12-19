@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command cellpki issues a cell's certificates into a directory (cell-apiserver
-// spec §5): ca.crt, serving.{crt,key}, broker.{crt,key}, admin.{crt,key},
-// hypervisor-<host>.{crt,key} per --host, and admin.kubeconfig for --server.
+// spec §5): ca.crt, serving.{crt,key}, broker.{crt,key}, scheduler.{crt,key},
+// controller-manager.{crt,key} (the three controller identities, CN = O),
+// admin.{crt,key}, hypervisor-<host>.{crt,key} per --host, and
+// admin.kubeconfig for --server.
 // A --host names its storage addresses after "=", which its certificate
 // carries as IP SANs: the only addresses the cell lets the host report
 // (spec §4.2). It is the kind smoke test's installer; production installers
@@ -96,6 +98,14 @@ func run(args []string) error {
 	}
 	crt, key, err = ca.Broker()
 	if err := add("broker", crt, key, err); err != nil {
+		return err
+	}
+	crt, key, err = ca.Scheduler()
+	if err := add("scheduler", crt, key, err); err != nil {
+		return err
+	}
+	crt, key, err = ca.ControllerManager()
+	if err := add("controller-manager", crt, key, err); err != nil {
 		return err
 	}
 	adminCrt, adminKey, err := ca.Admin("cell-admin")

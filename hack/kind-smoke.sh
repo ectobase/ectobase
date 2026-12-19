@@ -16,15 +16,18 @@
 # - a cell (ci/pool-values.yaml's profile: certificates hack/cellpki issues,
 #   the standalone cell-apiserver on a NodePort, a computelet Deployment for
 #   the node, cell-a's broker with its credential agent, bootstrapped with
-#   a token of ectobase-cell-agents/cell-a): waits until the cell-apiserver
-#   is ready, creates its CellConfiguration as the cell admin (the
-#   installer's step), checks that its health paths answer anonymously and
-#   nothing else does, sees the broker register the cell (its CellIdentity's UID in
-#   central), renew the cell's heartbeat Lease as that identity, turn
-#   Connected and HealthReported True and hold its election Lease in the
-#   cell, the principal kept from another pool's objects, and the
-#   computelet scheduled on its node (it has no providers to reach, so it
-#   may crash-loop);
+#   a token of ectobase-cell-agents/cell-a, and its cell scheduler and cell
+#   controller manager, each under its own certificate): waits until the
+#   cell-apiserver is ready, creates its CellConfiguration as the cell
+#   admin (the installer's step), checks that its health paths answer
+#   anonymously and nothing else does, sees the broker register the cell
+#   (its CellIdentity's UID in central), renew the cell's heartbeat Lease
+#   as that identity, turn Connected and HealthReported True; all three processes elected on
+#   Leases of their own with distinct holders, both progress Leases renewed
+#   by their election holders, and, with a Ready host the cell admin keeps,
+#   SchedulingReady and RecoveryControllerReady True; the principal kept
+#   from another pool's objects, and the computelet scheduled on its node
+#   (it has no providers to reach, so it may crash-loop);
 # - then that a helm upgrade keeps every generated certificate, and that
 #   Kubernetes' garbage collector deletes the cell's objects once its
 #   ComputeCell is gone (the controller manager stopped, so it does not
@@ -73,7 +76,7 @@ kind create cluster --name "$pool" --image "$node_image" --kubeconfig "$pool_kc"
 for image in ectobase-etcd ectobase-apiserver ectobase-controller-manager; do
   kind load docker-image --name "$central" "ghcr.io/ectobase/$image:$tag"
 done
-for image in ectobase-etcd ectobase-apiserver ectobase-broker ectobase-credential-agent ectobase-computelet; do
+for image in ectobase-etcd ectobase-apiserver ectobase-broker ectobase-cell-scheduler ectobase-cell-controller-manager ectobase-credential-agent ectobase-computelet; do
   kind load docker-image --name "$pool" "ghcr.io/ectobase/$image:$tag"
 done
 
@@ -197,6 +200,8 @@ cell_secret() { # NAME CERT
 }
 cell_secret ectobase-cell-tls serving
 cell_secret ectobase-cell-broker broker
+cell_secret ectobase-cell-scheduler scheduler
+cell_secret ectobase-cell-controller-manager controller-manager
 cell_secret "ectobase-hypervisor-$node" "hypervisor-$node"
 # The cell profile with generated etcd certificates (ci/pool-values.yaml
 # supplies them for the golden file), without waiting: the computelet has
@@ -249,6 +254,67 @@ until_ok 120 "cell-a is not Connected" condition_true Connected
 until_ok 120 "cell-a has not HealthReported" condition_true HealthReported
 ck get computecell cell-a -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
 cellk --namespace ectobase-election get lease -o name | grep -q . || fail "the broker holds no election Lease in the cell"
+
+# The cell's three processes (cell-controllers spec §5.1): each elected on
+# its own Lease, under its own certificate; the scheduler's and the
+# controller manager's progress Leases renewed, held by their election
+# holders; the broker reports both processes operational.
+pk --namespace "$ns" rollout status deployment/ectobase-cell-scheduler --timeout=120s
+pk --namespace "$ns" rollout status deployment/ectobase-cell-controller-manager --timeout=120s
+lease_field() { cellk --namespace ectobase-election get lease "$1" -o jsonpath="{.spec.$2}" 2>/dev/null; }
+elected() { [ -n "$(lease_field "$1" holderIdentity)" ]; }
+for lease in ectobase-broker.ectobase.dev ectobase-cell-scheduler.ectobase.dev ectobase-cell-controller-manager.ectobase.dev; do
+  until_ok 120 "no process holds the election Lease $lease" elected "$lease"
+done
+holders=$(for lease in ectobase-broker.ectobase.dev ectobase-cell-scheduler.ectobase.dev ectobase-cell-controller-manager.ectobase.dev; do
+  lease_field "$lease" holderIdentity; echo; done | sort -u | grep -c .)
+[ "$holders" = 3 ] || fail "the three election Leases have $holders distinct holders, want 3"
+progress_of() { # PROCESS: its progress Lease is held by its election holder
+  [ "$(lease_field "$1-progress" holderIdentity)" = "$(lease_field "$1.ectobase.dev" holderIdentity)" ]
+}
+for p in ectobase-cell-scheduler ectobase-cell-controller-manager; do
+  until_ok 120 "$p's progress Lease is not held by its election holder" progress_of "$p"
+  first=$(lease_field "$p-progress" renewTime)
+  renewed() { [ "$(lease_field "$p-progress" renewTime)" != "$first" ]; }
+  until_ok 30 "$p does not renew its progress Lease" renewed
+  echo "$p elected as $(lease_field "$p.ectobase.dev" holderIdentity), progress Lease renewed"
+done
+
+# A host the scheduler may bind to: the smoke's computelet has no providers
+# and may never turn Ready, so the cell admin keeps a Ready Host of the pool
+# and renews its Lease, as a computelet would; SchedulingReady needs one.
+cellk apply -f - <<EOF
+apiVersion: runtime.ectobase.dev/v1alpha1
+kind: Host
+metadata:
+  name: smoke-host
+  labels: {runtime.ectobase.dev/pool: pool-a}
+spec:
+  resources: {cpu: "1", memory: 1Gi}
+EOF
+cellk patch hosts.runtime.ectobase.dev smoke-host --subresource=status --type=merge -p \
+  "{\"status\":{\"conditions\":[{\"type\":\"Ready\",\"status\":\"True\",\"reason\":\"Smoke\",\"message\":\"the smoke test's host\",\"lastTransitionTime\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}]}}"
+renew_smoke_host() {
+  while true; do
+    cellk apply -f - >/dev/null 2>&1 <<EOF || true
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata: {name: smoke-host, namespace: ectobase-system}
+spec:
+  holderIdentity: smoke-host
+  leaseDurationSeconds: 40
+  renewTime: "$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)"
+EOF
+    sleep 2
+  done
+}
+renew_smoke_host &
+renewer=$!
+trap 'kill "$renewer" 2>/dev/null || true; cleanup' EXIT
+until_ok 180 "cell-a is not SchedulingReady" condition_true SchedulingReady
+until_ok 120 "cell-a is not RecoveryControllerReady" condition_true RecoveryControllerReady
+kill "$renewer" 2>/dev/null || true
+ck get computecell cell-a -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
 
 # Isolation: the principal reads its own cell, but not a grant of another
 # pool (NotFound: no existence oracle), and cannot list grants without
