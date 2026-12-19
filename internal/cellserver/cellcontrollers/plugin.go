@@ -1,0 +1,141 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package cellcontrollers is the cell's field ownership for its controller
+// identities (cell-controllers spec §5.4): which fields the broker, the
+// cell scheduler and the cell controller manager may change. Each rule is
+// an allowlist ("the stored object with the allowed fields taken from the
+// new one equals the new one", fieldallow.SameAfter) plus the managed-fields
+// ownership rule (fieldallow.Ownership); a field no rule names is protected,
+// including fields added to the API later. The authorizer has already
+// decided the verb, resource, subresource and Lease name (policy,
+// controllers.go); 2b's binding transitions stay hvadmission's, for every
+// writer, and run first.
+package cellcontrollers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apiserver/pkg/admission"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/fieldallow"
+)
+
+// PluginName is the plugin's name.
+const PluginName = "CellControllers"
+
+// Options are the plugin's settings.
+type Options struct {
+	// Host reads a Host as stored, from etcd and never from a cache
+	// (boundary.Boundary.Host): (nil, nil) if there is none. The forced
+	// release is admitted only for a Host that is gone or Lost; a read
+	// error refuses it (fail closed).
+	Host func(ctx context.Context, name string) (*runtimeapi.Host, error)
+}
+
+// Plugin is the validating admission plugin.
+type Plugin struct {
+	*admission.Handler
+	o Options
+}
+
+var _ admission.ValidationInterface = &Plugin{}
+
+// New returns the plugin.
+func New(o Options) *Plugin {
+	return &Plugin{Handler: admission.NewHandler(admission.Create, admission.Update, admission.Delete), o: o}
+}
+
+// Validate admits a controller identity's write iff its rules allow it.
+// Hypervisors are hvadmission's; admins write anything.
+func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
+	var err error
+	switch id := policy.Controller(a.GetUserInfo()); id {
+	case policy.GroupCellBroker:
+		err = p.broker(a)
+	case policy.GroupCellScheduler:
+		err = p.scheduler(a)
+	case policy.GroupCellControllerManager:
+		err = p.controllerManager(ctx, a)
+	default:
+		return nil
+	}
+	if err != nil {
+		return admission.NewForbidden(a, err)
+	}
+	return nil
+}
+
+// what names the resource a request writes.
+func what(a admission.Attributes) string {
+	r := a.GetResource().Resource
+	if a.GetSubresource() != "" {
+		r += "/" + a.GetSubresource()
+	}
+	return r
+}
+
+// same is fieldallow.SameAfter with an error that says what may change.
+func same(want, cur runtime.Object, msg string) error {
+	if !fieldallow.SameAfter(want, cur) {
+		return errors.New(msg)
+	}
+	return nil
+}
+
+// ownership is fieldallow.Ownership for identity's write.
+func ownership(identity string, old, cur metav1.Object, allowed []fieldpath.Path) error {
+	if err := fieldallow.Ownership(old, cur, allowed); err != nil {
+		return fmt.Errorf("%s %w", identity, err)
+	}
+	return nil
+}
+
+// withKeys returns base with keys taken from from: set as from has them, or
+// removed. Its result is nil when it is empty and base was nil.
+func withKeys(base, from map[string]string, keys ...string) map[string]string {
+	out := maps.Clone(base)
+	for _, k := range keys {
+		if v, ok := from[k]; ok {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[k] = v
+		} else {
+			delete(out, k)
+		}
+	}
+	return out
+}
+
+// keyPaths are the managed-fields paths of the keys of a map field
+// (metadata.labels or metadata.annotations) in old or cur, but except.
+func keyPaths(field string, old, cur map[string]string, except ...string) []fieldpath.Path {
+	var out []fieldpath.Path
+	for _, m := range []map[string]string{old, cur} {
+		for k := range m {
+			if !slices.Contains(except, k) {
+				out = append(out, fieldallow.Path("metadata", field, k))
+			}
+		}
+	}
+	return out
+}
+
+// fieldPaths are the paths of fields under parent.
+func fieldPaths(parent string, fields []string) []fieldpath.Path {
+	out := make([]fieldpath.Path, 0, len(fields))
+	for _, f := range fields {
+		out = append(out, fieldallow.Path(parent, f))
+	}
+	return out
+}

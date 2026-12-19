@@ -1,0 +1,192 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cellcontrollers
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/admission"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/fieldallow"
+)
+
+// The fields, by their JSON names, whose ownership the broker may change:
+// a copy's spec and its delivered status, field by field so that what a
+// list leaves out (spec.hostRef, a network grant's status.binding) stays
+// its owner's. TestBrokerPathsCoverTheTypes fails when a type gains a field
+// no list places.
+var (
+	instanceSpecFields = []string{"machineRef", "epoch", "role", "power", "class", "poolSelector", "poolRef", "previousPoolRef",
+		"migration", "migrationGroup", "targetHostRef", "interfaces", "volumes"} // not hostRef: the cell scheduler's
+	networkSpecFields = []string{"className", "instanceName", "instanceUID", "interface", "backendRef", "parameters", "poolRef",
+		"epoch", "mode", "plugin", "selectors", "deviceKinds", "liveMigration"}
+	volumeSpecFields    = []string{"volumeRef", "instanceName", "instanceUID", "volume", "poolRef", "epoch", "mode"}
+	networkStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "committedEpoch",
+		"conditions"} // not binding: the computelet's
+	volumeStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "conditions"}
+)
+
+// copyResources are the copies the broker delivers and deletes.
+var copyResources = []string{"machineinstances", "networkattachments", "volumeattachments"}
+
+// broker admits the broker's writes (spec §5.4, plan B D-B3): it creates
+// instance copies unbound and grant copies without the host label, changes
+// a copy's spec, labels, annotations, owner references and a grant copy's
+// delivered status, deletes copies, creates the CellIdentity and writes its
+// status, and renews its election Lease. The binding (spec.hostRef, the
+// host label, the rejected-hosts annotation), finalizers, an instance
+// copy's status and a network grant's status.binding are others'.
+func (p *Plugin) broker(a admission.Attributes) error {
+	if a.GetOperation() == admission.Delete {
+		if a.GetSubresource() == "" && slices.Contains(copyResources, a.GetResource().Resource) {
+			return nil
+		}
+		return fmt.Errorf("the broker deletes only instance and grant copies, not %s", what(a))
+	}
+	switch cur := a.GetObject().(type) {
+	case *runtimeapi.MachineInstance:
+		return brokerInstance(a, cur)
+	case *runtimeapi.NetworkAttachment:
+		return brokerNetworkGrant(a, cur)
+	case *runtimeapi.VolumeAttachment:
+		return brokerVolumeGrant(a, cur)
+	case *runtimeapi.CellIdentity:
+		return brokerCellIdentity(a, cur)
+	case *coordinationv1.Lease:
+		return lease(policy.GroupCellBroker, a, cur)
+	}
+	return fmt.Errorf("the broker writes no %s", what(a))
+}
+
+func brokerInstance(a admission.Attributes, cur *runtimeapi.MachineInstance) error {
+	old, _ := a.GetOldObject().(*runtimeapi.MachineInstance)
+	if old == nil {
+		if _, rejected := cur.Annotations[runtimev1alpha1.AnnotationRejectedHosts]; cur.Spec.HostRef != nil || cur.Labels[runtimev1alpha1.LabelHost] != "" || rejected {
+			return fmt.Errorf("the broker creates instance copies unbound: without spec.hostRef, the %s label and the %s annotation",
+				runtimev1alpha1.LabelHost, runtimev1alpha1.AnnotationRejectedHosts)
+		}
+		old = &runtimeapi.MachineInstance{ObjectMeta: fieldallow.CreatedMeta(cur)}
+	}
+	if a.GetSubresource() == "status" {
+		if err := same(old, cur, "the broker writes no instance copy status"); err != nil {
+			return err
+		}
+		return ownership("the broker", old, cur, nil)
+	}
+	want := old.DeepCopy()
+	want.Spec = *cur.Spec.DeepCopy()
+	want.Spec.HostRef = old.Spec.HostRef
+	want.Labels = withKeys(cur.Labels, old.Labels, runtimev1alpha1.LabelHost)
+	want.Annotations = withKeys(cur.Annotations, old.Annotations, runtimev1alpha1.AnnotationRejectedHosts)
+	want.OwnerReferences = cur.OwnerReferences
+	if err := same(want, cur, "the broker changes an instance copy's spec, labels, annotations and owner references, "+
+		"never spec.hostRef, the host label, the rejected-hosts annotation, its finalizers or its status"); err != nil {
+		return err
+	}
+	return ownership("the broker", old, cur, mainPaths(instanceSpecFields, old, cur,
+		[]string{runtimev1alpha1.LabelHost}, []string{runtimev1alpha1.AnnotationRejectedHosts}))
+}
+
+func brokerNetworkGrant(a admission.Attributes, cur *runtimeapi.NetworkAttachment) error {
+	old, _ := a.GetOldObject().(*runtimeapi.NetworkAttachment)
+	created := old == nil
+	if created {
+		if cur.Labels[runtimev1alpha1.LabelHost] != "" {
+			return errNoHostLabel
+		}
+		old = &runtimeapi.NetworkAttachment{ObjectMeta: fieldallow.CreatedMeta(cur)}
+	}
+	want := old.DeepCopy()
+	var paths []fieldpath.Path
+	if a.GetSubresource() == "" {
+		want.Spec = *cur.Spec.DeepCopy()
+		want.Labels = withKeys(cur.Labels, old.Labels, runtimev1alpha1.LabelHost)
+		want.Annotations = cur.Annotations
+		want.OwnerReferences = cur.OwnerReferences
+		paths = mainPaths(networkSpecFields, old, cur, []string{runtimev1alpha1.LabelHost}, nil)
+	}
+	if a.GetSubresource() == "status" || created {
+		want.Status = *cur.Status.DeepCopy()
+		want.Status.Binding = old.Status.Binding
+		paths = append(paths, fieldPaths("status", networkStatusFields)...)
+	}
+	if err := same(want, cur, "the broker changes a network grant copy's spec, labels but the host label, annotations, "+
+		"owner references and its status but status.binding, never its finalizers"); err != nil {
+		return err
+	}
+	return ownership("the broker", old, cur, paths)
+}
+
+func brokerVolumeGrant(a admission.Attributes, cur *runtimeapi.VolumeAttachment) error {
+	old, _ := a.GetOldObject().(*runtimeapi.VolumeAttachment)
+	created := old == nil
+	if created {
+		if cur.Labels[runtimev1alpha1.LabelHost] != "" {
+			return errNoHostLabel
+		}
+		old = &runtimeapi.VolumeAttachment{ObjectMeta: fieldallow.CreatedMeta(cur)}
+	}
+	want := old.DeepCopy()
+	var paths []fieldpath.Path
+	if a.GetSubresource() == "" {
+		want.Spec = *cur.Spec.DeepCopy()
+		want.Labels = withKeys(cur.Labels, old.Labels, runtimev1alpha1.LabelHost)
+		want.Annotations = cur.Annotations
+		want.OwnerReferences = cur.OwnerReferences
+		paths = mainPaths(volumeSpecFields, old, cur, []string{runtimev1alpha1.LabelHost}, nil)
+	}
+	if a.GetSubresource() == "status" || created {
+		want.Status = *cur.Status.DeepCopy()
+		paths = append(paths, fieldPaths("status", volumeStatusFields)...)
+	}
+	if err := same(want, cur, "the broker changes a volume grant copy's spec, labels but the host label, annotations, "+
+		"owner references and its status, never its finalizers"); err != nil {
+		return err
+	}
+	return ownership("the broker", old, cur, paths)
+}
+
+var errNoHostLabel = fmt.Errorf("the broker creates grant copies without the %s label", runtimev1alpha1.LabelHost)
+
+// brokerCellIdentity: the broker creates the CellIdentity once (its spec
+// is immutable by validation) and writes its status, nothing else.
+func brokerCellIdentity(a admission.Attributes, cur *runtimeapi.CellIdentity) error {
+	old, _ := a.GetOldObject().(*runtimeapi.CellIdentity)
+	switch {
+	case old == nil:
+		want := &runtimeapi.CellIdentity{ObjectMeta: fieldallow.CreatedMeta(cur), Spec: cur.Spec, Status: cur.Status}
+		want.Labels, want.Annotations = cur.Labels, cur.Annotations
+		if err := same(want, cur, "the broker creates the CellIdentity with its spec, status, labels and annotations"); err != nil {
+			return err
+		}
+		return ownership("the broker", nil, cur, []fieldpath.Path{fieldallow.Path("spec"), fieldallow.Path("status"),
+			fieldallow.Path("metadata", "labels"), fieldallow.Path("metadata", "annotations")})
+	case a.GetSubresource() == "status":
+		want := old.DeepCopy()
+		want.Status = *cur.Status.DeepCopy()
+		if err := same(want, cur, "the broker changes only the CellIdentity's status"); err != nil {
+			return err
+		}
+		return ownership("the broker", old, cur, []fieldpath.Path{fieldallow.Path("status")})
+	}
+	return errors.New("the broker creates the CellIdentity once and then writes only its status")
+}
+
+// mainPaths are the paths the broker may own on a copy's main resource:
+// the spec fields, every label and annotation key of old or cur but the
+// excluded ones, and the owner references.
+func mainPaths(specFields []string, old, cur metav1.Object, exceptLabels, exceptAnnotations []string) []fieldpath.Path {
+	return slices.Concat(fieldPaths("spec", specFields),
+		keyPaths("labels", old.GetLabels(), cur.GetLabels(), exceptLabels...),
+		keyPaths("annotations", old.GetAnnotations(), cur.GetAnnotations(), exceptAnnotations...),
+		[]fieldpath.Path{fieldallow.Path("metadata", "ownerReferences")})
+}
