@@ -81,7 +81,7 @@ func TestHost(t *testing.T) {
 			h.Status.Conditions[0].Status = metav1.ConditionFalse
 			h.Status.Conditions = append(h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionNetworkPluginsReady, Status: metav1.ConditionTrue})
 			h.Status.Addresses = []string{"2001:db8::2"}
-			h.Status.NetworkPlugins = []runtimeapi.NetworkPlugin{{Name: "evpn"}}
+			h.Status.NetworkPlugins = []runtimeapi.NetworkPlugin{{Name: "evpn", Unlimited: true}}
 		}), true},
 		{"conditions reordered", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
 			h.Status.Conditions[0], h.Status.Conditions[1] = h.Status.Conditions[1], h.Status.Conditions[0]

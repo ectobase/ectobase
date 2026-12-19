@@ -121,6 +121,17 @@ func validateHostAllocation(o *HostAllocation) field.ErrorList {
 	errs = append(errs, positive(o.Spec.Capacity.CPU, capacity.Child("cpu"))...)
 	errs = append(errs, positive(o.Spec.Capacity.Memory, capacity.Child("memory"))...)
 	errs = append(errs, nonNegativeSlots(o.Spec.Capacity.NICs, capacity.Child("nics"))...)
+	for i, p := range o.Spec.Capacity.UnlimitedNICs {
+		path := capacity.Child("unlimitedNICs").Index(i)
+		switch _, finite := o.Spec.Capacity.NICs[p]; {
+		case p == "":
+			errs = append(errs, field.Required(path, "a plugin name"))
+		case slices.Contains(o.Spec.Capacity.UnlimitedNICs[:i], p):
+			errs = append(errs, field.Duplicate(path, p))
+		case finite:
+			errs = append(errs, field.Invalid(path, p, "a plugin is unlimited or has slots (nics), not both"))
+		}
+	}
 	if rv := o.Spec.Capacity.HostResourceVersion; rv == "" {
 		errs = append(errs, field.Required(capacity.Child("hostResourceVersion"), "the Host revision the capacity was read from"))
 	} else if parseRV(rv) < 0 {

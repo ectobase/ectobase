@@ -53,7 +53,7 @@ var _ = Describe("allocation records", func() {
 		DeferCleanup(func(ctx context.Context) error { return client.IgnoreNotFound(pool.Delete(ctx, h)) }, ctx)
 		status := runtimeac.HostStatus().WithNetworkPlugins(
 			runtimeac.NetworkPlugin().WithName("evpn").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithCapacity(2),
-			runtimeac.NetworkPlugin().WithName("sriov").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP))
+			runtimeac.NetworkPlugin().WithName("sriov").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithUnlimited(true))
 		Expect(pool.Status().Apply(ctx, runtimeac.Host(h.Name).WithStatus(status), client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		Expect(pool.Get(ctx, client.ObjectKeyFromObject(h), h)).To(Succeed())
 		return h
@@ -189,8 +189,9 @@ var _ = Describe("allocation records", func() {
 			g.Expect(rec.Spec.HostUID).To(Equal(h.UID))
 			g.Expect(rec.Spec.Capacity.CPU.String()).To(Equal("4"))
 			g.Expect(rec.Spec.Capacity.Memory.String()).To(Equal("8Gi"))
-			// An unlimited plugin keeps its 0.
-			g.Expect(rec.Spec.Capacity.NICs).To(Equal(map[string]int64{"evpn": 2, "sriov": 0}))
+			// An unlimited plugin is named unlimited (B7.4b review, I5).
+			g.Expect(rec.Spec.Capacity.NICs).To(Equal(map[string]int64{"evpn": 2}))
+			g.Expect(rec.Spec.Capacity.UnlimitedNICs).To(Equal([]string{"sriov"}))
 			g.Expect(rec.Spec.Capacity.HostResourceVersion).To(Equal(h.ResourceVersion))
 			g.Expect(rec.Spec.Quarantine).NotTo(BeNil())
 			g.Expect(rec.Spec.Quarantine.Reason).To(Equal(runtimev1alpha1.QuarantineInventoryPending))

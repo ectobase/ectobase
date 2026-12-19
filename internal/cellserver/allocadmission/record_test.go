@@ -110,7 +110,7 @@ func testHost() *runtimeapi.Host {
 		ObjectMeta: metav1.ObjectMeta{Name: "h1", UID: "hu1", ResourceVersion: "100"},
 		Spec: runtimeapi.HostSpec{Resources: corev1.ResourceList{
 			corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}},
-		Status: runtimeapi.HostStatus{NetworkPlugins: []runtimeapi.NetworkPlugin{{Name: "evpn", Capacity: 2}, {Name: "sriov"}}},
+		Status: runtimeapi.HostStatus{NetworkPlugins: []runtimeapi.NetworkPlugin{{Name: "evpn", Capacity: 2}, {Name: "sriov", Unlimited: true}}},
 	}
 }
 
@@ -134,7 +134,7 @@ func newRecord() *runtimeapi.HostAllocation {
 		Spec: runtimeapi.HostAllocationSpec{
 			HostUID: "hu1",
 			Capacity: runtimeapi.AllocationCapacity{CPU: resource.MustParse("4"), Memory: resource.MustParse("8Gi"),
-				NICs: map[string]int64{"evpn": 2, "sriov": 0}, HostResourceVersion: "100"},
+				NICs: map[string]int64{"evpn": 2}, UnlimitedNICs: []string{"sriov"}, HostResourceVersion: "100"},
 			Quarantine: &runtimeapi.AllocationQuarantine{Reason: runtimeapi.QuarantineInventoryPending, InventoryNonce: "n1"},
 		},
 	}
@@ -203,7 +203,7 @@ func TestRecordCreate(t *testing.T) {
 			r.Spec.Capacity.CPU = resource.MustParse("8")
 		}), "capacity"},
 		{"NIC slots other than the Host's", testCell(), scheduler, with(func(r *runtimeapi.HostAllocation) {
-			r.Spec.Capacity.NICs = map[string]int64{"evpn": 2}
+			r.Spec.Capacity.UnlimitedNICs = nil
 		}), "capacity"},
 		{"another Host revision", testCell(), scheduler, with(func(r *runtimeapi.HostAllocation) {
 			r.Spec.Capacity.HostResourceVersion = "99"
@@ -394,6 +394,16 @@ func TestRecordCapacity(t *testing.T) {
 				r.Spec.ForeignUsage = runtimeapi.ForeignUsage{NICs: map[string]int64{"evpn": 1}, InventorySession: "s1", InventorySequence: 3}
 			}), "foreign usage"},
 		{"a Host read error", withCell(func(c *cell) { c.err = errors.New("etcd down") }), at("100", nil), "could not read"},
+		// B7.4b review, I5: unlimited is the Host's explicit marker.
+		{"an unlimited plugin recorded with 0 slots", testCell(), at("100", func(r *runtimeapi.HostAllocation) {
+			r.Spec.Capacity.UnlimitedNICs, r.Spec.Capacity.NICs["sriov"] = nil, 0
+		}), "capacity"},
+		{"a plugin of 0 slots recorded unlimited", withCell(func(c *cell) { c.hosts["h1"].Status.NetworkPlugins[1].Unlimited = false }),
+			at("100", nil), "capacity"},
+		{"a plugin of 0 slots, recorded so", withCell(func(c *cell) { c.hosts["h1"].Status.NetworkPlugins[1].Unlimited = false }),
+			at("100", func(r *runtimeapi.HostAllocation) {
+				r.Spec.Capacity.UnlimitedNICs, r.Spec.Capacity.NICs["sriov"] = nil, 0
+			}), ""},
 	} {
 		check(t, tc.name, tc.c, update(scheduler, "", tc.cur, stored()), tc.want)
 	}

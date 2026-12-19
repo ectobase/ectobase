@@ -112,6 +112,9 @@ func validateNetworkPlugins(plugins []NetworkPlugin, p *field.Path) field.ErrorL
 		if np.Capacity < 0 {
 			errs = append(errs, field.Invalid(pp.Child("capacity"), np.Capacity, "must not be negative"))
 		}
+		if np.Unlimited && np.Capacity != 0 {
+			errs = append(errs, field.Invalid(pp.Child("unlimited"), np.Unlimited, "an unlimited plugin has no capacity"))
+		}
 		errs = append(errs, netplugin.ValidateAttributes(np.Attributes, pp.Child("attributes"))...)
 	}
 	return errs

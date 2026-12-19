@@ -538,6 +538,10 @@ func TestValidateHostNetworkPlugins(t *testing.T) {
 		{name: "duplicate", mutate: func(h *Host) { h.Status.NetworkPlugins = append(h.Status.NetworkPlugins, plugin()) }, wantErr: "status.networkPlugins[1].name: Duplicate value"},
 		{name: "unknown kind", mutate: func(h *Host) { h.Status.NetworkPlugins[0].DeviceKinds = []DeviceKind{"DEVICE_KIND_TAP"} }, wantErr: "status.networkPlugins[0].deviceKinds[0]: Unsupported value"},
 		{name: "negative capacity", mutate: func(h *Host) { h.Status.NetworkPlugins[0].Capacity = -1 }, wantErr: "status.networkPlugins[0].capacity: Invalid value"},
+		// B7.4b review, I5: unlimited is said explicitly, never by a capacity of 0.
+		{name: "unlimited with a capacity", mutate: func(h *Host) { h.Status.NetworkPlugins[0].Unlimited = true }, wantErr: "status.networkPlugins[0].unlimited: Invalid value"},
+		{name: "unlimited", mutate: func(h *Host) { h.Status.NetworkPlugins[0].Capacity, h.Status.NetworkPlugins[0].Unlimited = 0, true }},
+		{name: "no slots", mutate: func(h *Host) { h.Status.NetworkPlugins[0].Capacity = 0 }},
 		{name: "bad key", mutate: func(h *Host) {
 			h.Status.NetworkPlugins[0].Attributes["bad key"] = NetworkPluginAttribute{Bool: ptr.To(true)}
 		}, wantErr: "status.networkPlugins[0].attributes[bad key]: Invalid value"},

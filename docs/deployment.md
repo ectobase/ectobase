@@ -683,7 +683,10 @@ The computelet advertises the network plugins of its
 plugin sets as `MachinePool.status.networkProfiles`. Central places an
 instance only on a pool with a profile that realizes every interface, and
 the host scheduler binds it only to a host whose plugins realize every
-interface within their capacity (`eri.ectobase.dev/capacity`).
+interface within their capacity (`eri.ectobase.dev/capacity`). A plugin
+that reports no capacity, or 0, is advertised `unlimited: true`; on the
+Host and its allocation record only that marker means unlimited, and a
+capacity of 0 is no slots.
 
 Every networkprovider, while it leads, renews a Lease
 `network-plugin.<plugin>`, held by its pod (`POD_NAME`, else the

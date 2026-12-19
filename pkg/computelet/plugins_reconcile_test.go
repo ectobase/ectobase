@@ -46,7 +46,7 @@ var _ = Describe("network plugin advertisement", func() {
 			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
 			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue(), "a plugin socket never fails the host")
 			g.Expect(host.Status.NetworkPlugins).To(ConsistOf(
-				runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}},
+				runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Unlimited: true},
 				runtimev1alpha1.NetworkPlugin{Name: "routed.test", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Capacity: 8,
 					Attributes: map[string]runtimev1alpha1.NetworkPluginAttribute{"routed.test/mtu": {Int: ptr.To(int64(9000))}}},
 			))
