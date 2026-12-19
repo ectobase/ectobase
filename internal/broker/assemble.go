@@ -113,7 +113,8 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 	}
 	// The copies whose delivery the cell refuses (B-frozen): reported on the
 	// CellIdentity and, through the health report, to central.
-	refusals := &DeliveryRefusals{}
+	// A broker that starts leading recomputes them (RefusalRecompute).
+	refusals := &DeliveryRefusals{Recompute: true}
 	if err := mgr.Add(&DeliveryConditionWriter{Cell: mgr.GetClient(), Refusals: refusals}); err != nil {
 		return nil, err
 	}
@@ -153,6 +154,9 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 				Refusals:      refusals,
 			}).SetupWithManager(mgr, cc); err != nil {
 				return fmt.Errorf("setting up the broker: %w", err)
+			}
+			if err := mgr.Add(&RefusalRecompute{Refusals: refusals, Central: cc.GetCache(), Pool: mgr.GetCache()}); err != nil {
+				return err
 			}
 			if err := (&CapacityReporter{
 				Central:        cc.GetClient(),
