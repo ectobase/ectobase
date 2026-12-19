@@ -58,5 +58,7 @@ var _ = Describe("the cell controller processes (§5.1)", func() {
 		},
 		Entry("the cell scheduler", "github.com/ectobase/ectobase/cmd/ectobase-cell-scheduler",
 			func() *rest.Config { return cell.SchedulerConfig() }, policy.LeaseScheduler, policy.LeaseSchedulerProgress),
+		Entry("the cell controller manager", "github.com/ectobase/ectobase/cmd/ectobase-cell-controller-manager",
+			func() *rest.Config { return cell.ControllerManagerConfig() }, policy.LeaseControllerManager, policy.LeaseControllerManagerProgress),
 	)
 })
