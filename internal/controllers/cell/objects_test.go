@@ -9,19 +9,30 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 )
 
 func TestObjectsOfACell(t *testing.T) {
-	objs := cell.Objects("cell-a", "ectobase-cell")
+	cc := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}}
+	objs := cell.Objects(cc)
 	byKind := map[string][]client.Object{}
 	for _, o := range objs {
 		k := reflect.TypeOf(o).Elem().Name()
 		byKind[k] = append(byKind[k], o)
-		if o.GetLabels()["compute.ectobase.dev/cell"] != "cell-a" || o.GetLabels()["app.kubernetes.io/managed-by"] != "ectobase-cell" {
+		if o.GetLabels()["compute.ectobase.dev/cell"] != "cell-a" || o.GetLabels()["compute.ectobase.dev/cell-uid"] != "c1" ||
+			o.GetLabels()["app.kubernetes.io/managed-by"] != "ectobase-cell" {
 			t.Errorf("%s %s labels %v", k, o.GetName(), o.GetLabels())
+		}
+		// Bound to the cell by UID, without blocking its deletion: the
+		// finalizer orders that.
+		if refs := o.GetOwnerReferences(); len(refs) != 1 || refs[0].Kind != "ComputeCell" || refs[0].APIVersion != "compute.ectobase.dev/v1alpha1" ||
+			refs[0].Name != "cell-a" || refs[0].UID != "c1" || refs[0].BlockOwnerDeletion == nil || *refs[0].BlockOwnerDeletion ||
+			(refs[0].Controller != nil && *refs[0].Controller) {
+			t.Errorf("%s %s owner references %+v", k, o.GetName(), refs)
 		}
 	}
 	sa := byKind["ServiceAccount"]
@@ -43,9 +54,8 @@ func TestObjectsOfACell(t *testing.T) {
 	if lease.Namespace != "ectobase-cells" || lease.Name != "cell-cell-a" || lease.Spec.HolderIdentity != nil {
 		t.Fatalf("lease %+v", lease)
 	}
-	crb := byKind["ClusterRoleBinding"][0].(*rbacv1.ClusterRoleBinding)
-	if crb.Name != "ectobase-cell-cell-a" || crb.RoleRef.Name != "ectobase-cell" || crb.Subjects[0].Namespace != "ectobase-cells" || crb.Subjects[0].Name != "cell-a" {
-		t.Fatalf("cluster role binding %+v", crb)
+	if len(byKind["ClusterRoleBinding"]) != 0 {
+		t.Fatal("a cell has no ClusterRoleBinding of its own: the chart binds the shared ClusterRole to the cells' namespace")
 	}
 	// The agent may only mint the cell's tokens.
 	var token *rbacv1.Role

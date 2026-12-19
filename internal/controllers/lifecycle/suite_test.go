@@ -128,10 +128,9 @@ var _ = BeforeSuite(func() {
 	}).SetupWithManager(mgr)).To(Succeed())
 	// The cells' heartbeats declare their pools Lost (plan A interim).
 	Expect((&cell.Reconciler{
-		Client:      mgr.GetClient(),
-		APIReader:   mgr.GetAPIReader(),
-		ClusterRole: "ectobase-cell",
-		PoolGrace:   poolGrace,
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		PoolGrace: poolGrace,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 	// The network provider of every Machine's interfaces, and the enforcer of

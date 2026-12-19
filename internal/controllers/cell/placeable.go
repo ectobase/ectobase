@@ -24,6 +24,8 @@ var PlaceableConditions = []string{
 // selectors, capacity, ...) are the scheduler's.
 func Placeable(cell *computev1alpha1.ComputeCell, pool *computev1alpha1.MachinePool) (bool, string) {
 	switch {
+	case cell == nil && pool != nil && pool.Spec.CellRef != nil:
+		return false, "cell " + pool.Spec.CellRef.Name + " no longer exists"
 	case cell == nil || pool == nil:
 		return false, "the pool has no cell"
 	case !computev1alpha1.BindingAgrees(cell, pool):

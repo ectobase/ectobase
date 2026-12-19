@@ -65,7 +65,7 @@ func TestPlaceable(t *testing.T) {
 		t.Error("nil: placeable")
 	}
 	_, mp := good()
-	if ok, _ := cell.Placeable(nil, mp); ok {
-		t.Error("a pool without its cell: placeable")
+	if ok, why := cell.Placeable(nil, mp); ok || why != "cell "+mp.Spec.CellRef.Name+" no longer exists" {
+		t.Errorf("a pool without its cell: placeable %v (%q)", ok, why)
 	}
 }

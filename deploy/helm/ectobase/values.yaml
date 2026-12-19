@@ -75,8 +75,8 @@ controllerManager:
   # The flags of ectobase-controller-manager, by name, with its defaults.
   flags:
     advance-backoff: 10s
-    cell-cluster-role: ectobase-cell   # the cells' shared ClusterRole (plan A D-A3)
     cell-health-deadline: 100s
+    cell-lease-duration-max: 2m
     drain-concurrency: 1
     health-probe-bind-address: ":8081"
     leader-elect: true

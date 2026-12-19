@@ -20,10 +20,11 @@ const DefaultHealthDeadline = 100 * time.Second
 // SequenceObserver times the progress of the cells' health sequences by
 // the local clock, as liveness.Observer times Lease renewals: per cell, the
 // highest sequence seen and the local time it was first seen. The broker's
-// reportedAt (its clock) is never compared with the local one. A sequence
-// first seen counts as progress now, so a restart, or a leadership change
-// (Reset), never reads as staleness; a lower sequence (a restored object)
-// is no progress.
+// reportedAt (its clock) is never compared with the local one. The gating
+// is asymmetric: a sequence first seen (after a restart or a leadership
+// change, Reset) is no evidence that the cell reports, so it is Unknown
+// until the sequence advances once, and False once the deadline passes
+// without that; a lower sequence (a restored object) is no progress.
 //
 // The zero SequenceObserver is ready to use; it is safe for concurrent use.
 type SequenceObserver struct {
@@ -34,11 +35,14 @@ type SequenceObserver struct {
 type progress struct {
 	sequence int64
 	at       time.Time
+	// advanced: the sequence was seen to advance, not only first seen.
+	advanced bool
 }
 
-// Reported reports whether cell's sequence made progress within deadline
-// before now (True), or not (False), and how long after now to look again
-// (0 once False: only a new report helps).
+// Reported reports whether cell's sequence was seen to advance within
+// deadline before now (True), was only first seen within it (Unknown), or
+// neither (False), and how long after now to look again (0 once False:
+// only a new report helps).
 func (o *SequenceObserver) Reported(cell string, sequence int64, now time.Time, deadline time.Duration) (metav1.ConditionStatus, time.Duration) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -47,10 +51,13 @@ func (o *SequenceObserver) Reported(cell string, sequence int64, now time.Time, 
 	}
 	p, ok := o.seen[cell]
 	if !ok || sequence > p.sequence {
-		p = progress{sequence: sequence, at: now}
+		p = progress{sequence: sequence, at: now, advanced: ok}
 		o.seen[cell] = p
 	}
 	if left := p.at.Add(deadline).Sub(now); left > 0 {
+		if !p.advanced {
+			return metav1.ConditionUnknown, left
+		}
 		return metav1.ConditionTrue, left
 	}
 	return metav1.ConditionFalse, 0
@@ -72,8 +79,8 @@ func (o *SequenceObserver) Reset() {
 
 // healthReported is the cell's HealthReported condition and when to look
 // again: NoReport without status.health, otherwise Reporting while its
-// sequence progresses within the deadline, ReportStale once it stood
-// still for longer.
+// sequence progresses within the deadline, Observing (Unknown) until it was
+// seen to advance once, ReportStale once it stood still for longer.
 func (r *Reconciler) healthReported(cc *computev1alpha1.ComputeCell, now time.Time) (metav1.Condition, time.Duration) {
 	c := metav1.Condition{Type: computev1alpha1.ConditionHealthReported, Status: metav1.ConditionFalse, ObservedGeneration: cc.Generation}
 	h := cc.Status.Health
@@ -83,8 +90,12 @@ func (r *Reconciler) healthReported(cc *computev1alpha1.ComputeCell, now time.Ti
 		return c, 0
 	}
 	st, next := r.reports.Reported(cc.Name, h.Sequence, now, r.healthDeadline())
-	if st == metav1.ConditionTrue {
+	switch st {
+	case metav1.ConditionTrue:
 		c.Status, c.Reason, c.Message = metav1.ConditionTrue, computev1alpha1.ReasonReporting, "the health report progresses"
+		return c, next
+	case metav1.ConditionUnknown:
+		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, computev1alpha1.ReasonObserving, "the health report has not been seen to progress since this controller started observing"
 		return c, next
 	}
 	c.Reason = computev1alpha1.ReasonReportStale

@@ -50,7 +50,6 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect((&cell.Reconciler{
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
-		ClusterRole:    clusterRole,
 		PoolGrace:      poolGrace,
 		HealthDeadline: healthDeadline,
 	}).SetupWithManager(mgr)).To(Succeed())
@@ -84,6 +83,22 @@ func condition(ctx context.Context, cc *computev1alpha1.ComputeCell, t string) f
 		for _, c := range got.Status.Conditions {
 			if c.Type == t {
 				return c.Status
+			}
+		}
+		return ""
+	}
+}
+
+// reason returns the reason of cc's condition t as it is now.
+func reason(ctx context.Context, cc *computev1alpha1.ComputeCell, t string) func() string {
+	return func() string {
+		got := &computev1alpha1.ComputeCell{}
+		if err := central.Get(ctx, client.ObjectKeyFromObject(cc), got); err != nil {
+			return ""
+		}
+		for _, c := range got.Status.Conditions {
+			if c.Type == t {
+				return c.Reason
 			}
 		}
 		return ""

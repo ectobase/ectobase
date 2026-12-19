@@ -27,8 +27,8 @@ func TestParseFlags(t *testing.T) {
 	if c.poolGrace != cell.DefaultPoolGrace || c.poolLeaseNamespace != runtimev1alpha1.DefaultPoolLeaseNamespace {
 		t.Errorf("defaults: pool grace %v, pool leases in %q", c.poolGrace, c.poolLeaseNamespace)
 	}
-	if c.cellClusterRole != "ectobase-cell" || c.cellHealthDeadline != cell.DefaultHealthDeadline {
-		t.Errorf("defaults: cell ClusterRole %q, health deadline %v", c.cellClusterRole, c.cellHealthDeadline)
+	if c.cellHealthDeadline != cell.DefaultHealthDeadline || c.cellLeaseDurationMax != cell.DefaultLeaseDurationMax {
+		t.Errorf("defaults: health deadline %v, lease duration max %v", c.cellHealthDeadline, c.cellLeaseDurationMax)
 	}
 	if c.metricsAddr != ":8080" || c.probeAddr != ":8081" {
 		t.Errorf("defaults: metrics %q, probes %q", c.metricsAddr, c.probeAddr)
@@ -38,12 +38,12 @@ func TestParseFlags(t *testing.T) {
 	}
 
 	c, err = parseFlags([]string{"--leader-elect=false", "--pool-grace=30s", "--pool-lease-namespace=leases", "--leader-election-namespace=kube-system",
-		"--advance-backoff=2s", "--max-advance-backoff=1m", "--cell-cluster-role=cells", "--cell-health-deadline=40s"})
+		"--advance-backoff=2s", "--max-advance-backoff=1m", "--cell-health-deadline=40s", "--cell-lease-duration-max=30s"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.leaderElect || c.poolGrace != 30*time.Second || c.poolLeaseNamespace != "leases" || c.leaderElectionNamespace != "kube-system" ||
-		c.advanceBackoff != 2*time.Second || c.maxAdvanceBackoff != time.Minute || c.cellClusterRole != "cells" || c.cellHealthDeadline != 40*time.Second {
+		c.advanceBackoff != 2*time.Second || c.maxAdvanceBackoff != time.Minute || c.cellHealthDeadline != 40*time.Second || c.cellLeaseDurationMax != 30*time.Second {
 		t.Errorf("set: %+v", c)
 	}
 	c, err = parseFlags(nil)
@@ -76,8 +76,8 @@ func TestParseFlagsRejects(t *testing.T) {
 		"a migration shorter than its preparing": {"--migration-prepare-timeout=10m", "--migration-timeout=5m"},
 		"no stop timeout":                        {"--offline-stop-timeout=0s"},
 		"no drain concurrency":                   {"--drain-concurrency=0"},
-		"no cell ClusterRole":                    {"--cell-cluster-role="},
 		"no cell health deadline":                {"--cell-health-deadline=0s"},
+		"no cell lease duration max":             {"--cell-lease-duration-max=0s"},
 	} {
 		if _, err := parseFlags(args); err == nil {
 			t.Errorf("%s: parseFlags accepted %v", name, args)
@@ -87,7 +87,7 @@ func TestParseFlagsRejects(t *testing.T) {
 
 func TestUsageNamesTheLifecycleFlags(t *testing.T) {
 	for _, flag := range []string{"--leader-elect", "--leader-election-namespace", "--pool-grace", "--pool-lease-namespace", "--advance-backoff", "--max-advance-backoff",
-		"--migration-prepare-timeout", "--migration-timeout", "--offline-stop-timeout", "--drain-concurrency", "--cell-cluster-role", "--cell-health-deadline"} {
+		"--migration-prepare-timeout", "--migration-timeout", "--offline-stop-timeout", "--drain-concurrency", "--cell-health-deadline", "--cell-lease-duration-max"} {
 		if !strings.Contains(usage, flag+"=") {
 			t.Errorf("the usage line does not name %s: %s", flag, usage)
 		}

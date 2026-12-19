@@ -24,8 +24,8 @@ type config struct {
 	leaderElectionNamespace string
 	poolGrace               time.Duration
 	poolLeaseNamespace      string
-	cellClusterRole         string
 	cellHealthDeadline      time.Duration
+	cellLeaseDurationMax    time.Duration
 	advanceBackoff          time.Duration
 	maxAdvanceBackoff       time.Duration
 	migrationPrepareTimeout time.Duration
@@ -58,8 +58,8 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.StringVar(&c.leaderElectionNamespace, "leader-election-namespace", "", "Namespace for the leader-election lease; required when running outside a cluster with --leader-elect.")
 	fs.DurationVar(&c.poolGrace, "pool-grace", cell.DefaultPoolGrace, "How long a cell's heartbeat Lease must stay expired before its pool is Lost.")
 	fs.StringVar(&c.poolLeaseNamespace, "pool-lease-namespace", runtimev1alpha1.DefaultPoolLeaseNamespace, "Namespace of the networkproviders' provider Leases.")
-	fs.StringVar(&c.cellClusterRole, "cell-cluster-role", "ectobase-cell", "The ClusterRole every cell's principal is bound to (the installer's).")
 	fs.DurationVar(&c.cellHealthDeadline, "cell-health-deadline", cell.DefaultHealthDeadline, "How long a cell's health report may stand still before HealthReported turns False.")
+	fs.DurationVar(&c.cellLeaseDurationMax, "cell-lease-duration-max", cell.DefaultLeaseDurationMax, "The longest heartbeat Lease duration of a cell that is trusted: a longer one counts as this long.")
 	fs.DurationVar(&c.advanceBackoff, "advance-backoff", lifecycle.DefaultAdvanceBackoff, "Shortest time between two automatic advances of one Machine whose new epochs keep getting lost.")
 	fs.DurationVar(&c.maxAdvanceBackoff, "max-advance-backoff", lifecycle.DefaultMaxAdvanceBackoff, "Longest time between two automatic advances of one Machine.")
 	fs.DurationVar(&c.migrationPrepareTimeout, "migration-prepare-timeout", lifecycle.DefaultMigrationPrepareTimeout, "How long a live migration's target may take to be bound, granted and prepared before the migration rolls back.")
@@ -73,10 +73,10 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 			return nil, errors.New("--pool-grace must be positive")
 		case c.poolLeaseNamespace == "":
 			return nil, errors.New("--pool-lease-namespace must not be empty")
-		case c.cellClusterRole == "":
-			return nil, errors.New("--cell-cluster-role must not be empty")
 		case c.cellHealthDeadline <= 0:
 			return nil, errors.New("--cell-health-deadline must be positive")
+		case c.cellLeaseDurationMax <= 0:
+			return nil, errors.New("--cell-lease-duration-max must be positive")
 		case c.advanceBackoff <= 0:
 			return nil, errors.New("--advance-backoff must be positive")
 		case c.maxAdvanceBackoff < c.advanceBackoff:
@@ -95,4 +95,4 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 }
 
 // usage is the command line, as printed when it does not parse.
-const usage = "usage: ectobase-controller-manager [--leader-elect=false] [--leader-election-namespace=NS] [--pool-grace=5m] [--pool-lease-namespace=NS] [--cell-cluster-role=ectobase-cell] [--cell-health-deadline=100s] [--advance-backoff=10s] [--max-advance-backoff=5m] [--migration-prepare-timeout=5m] [--migration-timeout=30m] [--offline-stop-timeout=2m] [--drain-concurrency=1]"
+const usage = "usage: ectobase-controller-manager [--leader-elect=false] [--leader-election-namespace=NS] [--pool-grace=5m] [--pool-lease-namespace=NS] [--cell-health-deadline=100s] [--cell-lease-duration-max=2m] [--advance-backoff=10s] [--max-advance-backoff=5m] [--migration-prepare-timeout=5m] [--migration-timeout=30m] [--offline-stop-timeout=2m] [--drain-concurrency=1]"

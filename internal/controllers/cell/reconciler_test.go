@@ -8,6 +8,8 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -46,15 +48,19 @@ var _ = Describe("the CellReconciler", func() {
 		renew(ctx, "cell-c1", "someone-else", 2) // holder ≠ registered: does not count
 		Consistently(condition(ctx, cc, computev1alpha1.ConditionConnected), "3s").ShouldNot(Equal(metav1.ConditionTrue))
 		renew(ctx, "cell-c1", "identity-1", 2)
-		Eventually(condition(ctx, cc, computev1alpha1.ConditionConnected)).Should(Equal(metav1.ConditionTrue))
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionConnected)).Should(Equal(metav1.ConditionUnknown), "a renewTime first seen: observing")
+		renew(ctx, "cell-c1", "identity-1", 2)
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionConnected)).Should(Equal(metav1.ConditionTrue), "a renewal seen")
 		Eventually(condition(ctx, cc, computev1alpha1.ConditionRegistered)).Should(Equal(metav1.ConditionTrue))
 	})
 
 	It("declares the pool Lost when the heartbeat stays expired for the pool grace (interim until plan C)", func(ctx SpecContext) {
 		cc, mp := newCell(ctx, "cell-c2", "pool-c2")
 		register(ctx, cc, "identity-2")
-		renew(ctx, "cell-c2", "identity-2", 1) // 1 s Lease, then silence
-		Eventually(condition(ctx, cc, computev1alpha1.ConditionConnected)).Should(Equal(metav1.ConditionFalse))
+		renew(ctx, "cell-c2", "identity-2", 10)
+		renew(ctx, "cell-c2", "identity-2", 1) // a renewal seen, for 1 s, then silence
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionConnected)).Should(Equal(metav1.ConditionTrue))
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionConnected)).Should(Equal(metav1.ConditionFalse), "a transition: it expired")
 		Eventually(lost(ctx, mp.Name), "20s").Should(BeTrue())
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(mp), mp)).To(Succeed())
 		Expect(meta.FindStatusCondition(mp.Status.Conditions, computev1alpha1.ConditionLost).Reason).To(Equal(computev1alpha1.ReasonHeartbeatLost))
@@ -92,7 +98,7 @@ var _ = Describe("the CellReconciler", func() {
 
 	// direct is a CellReconciler of its own, at a clock the spec sets.
 	direct := func(c client.Client, now *time.Time) *cell.Reconciler {
-		return &cell.Reconciler{Client: c, APIReader: central, ClusterRole: clusterRole, PoolGrace: time.Minute, Now: func() time.Time { return *now }}
+		return &cell.Reconciler{Client: c, APIReader: central, PoolGrace: time.Minute, Now: func() time.Time { return *now }}
 	}
 
 	It("declares nothing Lost before a whole Lease duration plus grace has passed since it first saw the Lease", func(ctx SpecContext) {
@@ -179,11 +185,77 @@ var _ = Describe("HealthReported", func() {
 			}).Should(Succeed())
 		}
 		report(1)
-		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported)).Should(Equal(metav1.ConditionTrue))
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported)).Should(Equal(metav1.ConditionUnknown), "first seen: observing")
 		report(2)
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported)).Should(Equal(metav1.ConditionTrue))
 		Consistently(condition(ctx, cc, computev1alpha1.ConditionHealthReported), "2s").Should(Equal(metav1.ConditionTrue))
 		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported), "10s").Should(Equal(metav1.ConditionFalse), "the sequence stopped")
 		report(3)
 		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported)).Should(Equal(metav1.ConditionTrue), "progress again")
+	})
+})
+
+var _ = Describe("a CellReconciler that starts observing", func() {
+	// After a restart or a leadership change the reconciler has seen no
+	// renewal and no report advance: a stale Lease (renewed once, long ago)
+	// and a stale sequence are no evidence of a live cell. A new cell is
+	// first seen alike.
+	It("leaves a cell with a stale Lease and a stale sequence unplaceable", func(ctx SpecContext) {
+		cc, mp := newCell(ctx, "cell-o1", "pool-o1")
+		register(ctx, cc, "identity-o1")
+		renew(ctx, "cell-o1", "identity-o1", 60)
+		Eventually(func() error {
+			if err := central.Get(ctx, client.ObjectKeyFromObject(cc), cc); err != nil {
+				return err
+			}
+			cc.Status.Health = &computev1alpha1.CellHealth{Sequence: 7, ReportedAt: metav1.Now()}
+			meta.SetStatusCondition(&cc.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionSchedulingReady, Status: metav1.ConditionTrue, Reason: "Test"})
+			return central.Status().Update(ctx, cc)
+		}).Should(Succeed())
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionConnected)).Should(Equal(metav1.ConditionUnknown))
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported)).Should(Equal(metav1.ConditionUnknown))
+		Consistently(func() bool {
+			got := &computev1alpha1.ComputeCell{}
+			Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), got)).To(Succeed())
+			ok, _ := cell.Placeable(got, mp)
+			return ok
+		}, "2s").Should(BeFalse())
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported), "10s").Should(Equal(metav1.ConditionFalse), "the sequence did not advance")
+	})
+})
+
+var _ = Describe("a recreated cell", func() {
+	// No principal carries over: a ServiceAccount (or any per-cell object)
+	// left behind by an earlier cell of the same name is replaced.
+	It("gets a new principal even when the earlier one survived", func(ctx SpecContext) {
+		cc, _ := newCell(ctx, "cell-x1", "pool-x1")
+		sa := &corev1.ServiceAccount{}
+		key := types.NamespacedName{Namespace: "ectobase-cells", Name: "cell-x1"}
+		Eventually(func() error { return central.Get(ctx, key, sa) }).Should(Succeed())
+		oldUID := sa.UID
+		Expect(sa.Labels["compute.ectobase.dev/cell-uid"]).To(Equal(string(cc.UID)))
+
+		// The cell goes without its finalizer's cleanup (an operator forced
+		// it): its objects stay behind.
+		Eventually(func() error {
+			if err := central.Get(ctx, client.ObjectKeyFromObject(cc), cc); err != nil {
+				return err
+			}
+			cc.Finalizers = nil
+			return central.Update(ctx, cc)
+		}).Should(Succeed())
+		Expect(central.Delete(ctx, cc)).To(Succeed())
+		Eventually(func() bool { return apierrors.IsNotFound(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)) }).Should(BeTrue())
+		Expect(central.Get(ctx, key, sa)).To(Succeed())
+		Expect(sa.UID).To(Equal(oldUID), "the earlier principal survived")
+
+		again := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-x1"},
+			Spec: computev1alpha1.ComputeCellSpec{Pool: "pool-x1", Lifecycle: computev1alpha1.CellActive}}
+		Expect(central.Create(ctx, again)).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, key, sa)).To(Succeed())
+			g.Expect(sa.UID).NotTo(Equal(oldUID))
+			g.Expect(sa.Labels["compute.ectobase.dev/cell-uid"]).To(Equal(string(again.UID)))
+		}).Should(Succeed())
 	})
 })

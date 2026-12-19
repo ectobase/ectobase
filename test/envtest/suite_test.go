@@ -174,10 +174,9 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	// pools get their cells and brokers in A5.6 (plan A).
 	testenv.CreateCellNamespaces(ctx, central, "ectobase-cell")
 	Expect((&cell.Reconciler{
-		Client:      centralMgr.GetClient(),
-		APIReader:   centralMgr.GetAPIReader(),
-		ClusterRole: "ectobase-cell",
-		PoolGrace:   poolGrace,
+		Client:    centralMgr.GetClient(),
+		APIReader: centralMgr.GetAPIReader(),
+		PoolGrace: poolGrace,
 	}).SetupWithManager(centralMgr)).To(Succeed())
 	testenv.RunManager(centralMgr)
 

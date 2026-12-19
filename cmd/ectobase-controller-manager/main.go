@@ -12,7 +12,6 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -67,11 +66,10 @@ func main() {
 		// ServiceAccounts and their RBAC objects (cell.Objects), and only
 		// those.
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&coordinationv1.Lease{}:      {Namespaces: map[string]cache.Config{c.poolLeaseNamespace: {}, computev1alpha1.CellNamespace: {}}},
-			&corev1.ServiceAccount{}:     {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}, computev1alpha1.CellAgentNamespace: {}}},
-			&rbacv1.Role{}:               {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
-			&rbacv1.RoleBinding{}:        {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
-			&rbacv1.ClusterRoleBinding{}: {Label: labels.SelectorFromSet(labels.Set{"app.kubernetes.io/managed-by": cell.ManagedBy})},
+			&coordinationv1.Lease{}:  {Namespaces: map[string]cache.Config{c.poolLeaseNamespace: {}, computev1alpha1.CellNamespace: {}}},
+			&corev1.ServiceAccount{}: {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}, computev1alpha1.CellAgentNamespace: {}}},
+			&rbacv1.Role{}:           {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
+			&rbacv1.RoleBinding{}:    {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
 		}},
 	})
 	if err != nil {
@@ -110,11 +108,11 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&cell.Reconciler{
-		Client:         mgr.GetClient(),
-		APIReader:      mgr.GetAPIReader(),
-		ClusterRole:    c.cellClusterRole,
-		PoolGrace:      c.poolGrace,
-		HealthDeadline: c.cellHealthDeadline,
+		Client:           mgr.GetClient(),
+		APIReader:        mgr.GetAPIReader(),
+		PoolGrace:        c.poolGrace,
+		HealthDeadline:   c.cellHealthDeadline,
+		LeaseDurationMax: c.cellLeaseDurationMax,
 	}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up the CellReconciler")
 		os.Exit(1)

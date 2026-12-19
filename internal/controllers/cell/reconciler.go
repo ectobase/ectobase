@@ -41,6 +41,9 @@ const (
 	// expired before its pool is Lost, unless configured otherwise
 	// (--pool-grace).
 	DefaultPoolGrace = 5 * time.Minute
+	// DefaultLeaseDurationMax is the longest heartbeat Lease duration
+	// trusted unless configured otherwise (--cell-lease-duration-max).
+	DefaultLeaseDurationMax = 2 * time.Minute
 )
 
 // Reconciler is the CellReconciler (cell-controllers spec §3, §4): per
@@ -61,11 +64,14 @@ type Reconciler struct {
 	client.Client
 	// APIReader reads past the cache (retirement's emptiness).
 	APIReader client.Reader
-	// ClusterRole is the shared ClusterRole of the cells' principals.
-	ClusterRole string
 	// PoolGrace is how long the heartbeat must stay expired before the
 	// pool is Lost (interim; DefaultPoolGrace if zero).
 	PoolGrace time.Duration
+	// LeaseDurationMax caps the heartbeat Lease duration a cell writes: a
+	// longer one counts as this long (DefaultLeaseDurationMax if zero), so
+	// a cell cannot stay Connected, or keep its pool from Lost, for longer
+	// by declaring a long Lease.
+	LeaseDurationMax time.Duration
 	// HealthDeadline is how long a health sequence may stand still before
 	// HealthReported turns False (DefaultHealthDeadline if zero).
 	HealthDeadline time.Duration
@@ -81,17 +87,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Get(ctx, req.NamespacedName, cc); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !cc.DeletionTimestamp.IsZero() {
-		return r.finalize(ctx, cc)
-	}
-	if !controllerutil.ContainsFinalizer(cc, computev1alpha1.FinalizerCellProtection) {
-		controllerutil.AddFinalizer(cc, computev1alpha1.FinalizerCellProtection)
-		if err := r.Update(ctx, cc); err != nil {
-			return ctrl.Result{}, client.IgnoreNotFound(err)
-		}
-	}
-	if err := ensure(ctx, r.Client, Objects(cc.Name, r.ClusterRole)); err != nil {
-		return ctrl.Result{}, err
+	deleting := !cc.DeletionTimestamp.IsZero()
+	if deleting && !controllerutil.ContainsFinalizer(cc, computev1alpha1.FinalizerCellProtection) {
+		return ctrl.Result{}, nil
 	}
 	pool := &computev1alpha1.MachinePool{}
 	if err := r.Get(ctx, client.ObjectKey{Name: cc.Spec.Pool}, pool); err != nil {
@@ -99,6 +97,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 		pool = nil
+	}
+	// A cell being deleted is released once it is Retired and empty; until
+	// then it stays a cell like any other: its objects, its conditions and
+	// (interim) its heartbeat loss go on.
+	if deleting {
+		if done, err := r.finalize(ctx, cc, pool); done || err != nil {
+			return ctrl.Result{}, err
+		}
+	} else if !controllerutil.ContainsFinalizer(cc, computev1alpha1.FinalizerCellProtection) {
+		controllerutil.AddFinalizer(cc, computev1alpha1.FinalizerCellProtection)
+		if err := r.Update(ctx, cc); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+	}
+	if err := ensure(ctx, r.Client, Objects(cc)); err != nil {
+		return ctrl.Result{}, err
 	}
 	sa := &corev1.ServiceAccount{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: cc.Name}, sa); err != nil {
@@ -115,14 +129,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		lease = nil
 	}
+	lease = CapLeaseDuration(lease, r.leaseDurationMax())
 
 	now := r.now()
 	registered := Registered(cc, pool, sa)
 	connected, next := r.connected(cc, lease, now)
 	reported, reportNext := r.healthReported(cc, now)
-	retired, err := r.retired(ctx, cc)
+	retired, err := r.retired(ctx, cc, pool, r.cachedWorkload)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if deleting && retired == nil {
+		retired = &metav1.Condition{Type: computev1alpha1.ConditionRetired, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonDeletionWaits,
+			ObservedGeneration: cc.Generation, Message: "the cell is being deleted: its deletion waits for lifecycle Retired and an empty pool"}
 	}
 	set := append([]metav1.Condition{registered, connected, reported}, conditionsOf(retired)...)
 	if err := r.writeConditions(ctx, cc, set, retiredUnlessSet(retired)); err != nil {
@@ -142,9 +161,12 @@ func registeredHolder(cc *computev1alpha1.ComputeCell, lease *coordinationv1.Lea
 	return reg != nil && lease != nil && lease.Spec.HolderIdentity != nil && *lease.Spec.HolderIdentity == string(reg.CellIdentityUID)
 }
 
-// connected is the cell's Connected condition: True while the heartbeat
-// Lease, renewed by the registered holder, is live by the local clock; and
-// when to look again (when it would expire).
+// connected is the cell's Connected condition, and when to look again:
+// True while the registered holder's renewals of the heartbeat Lease are
+// seen to happen and it is live by the local clock; Unknown (Observing)
+// while it is live only by a renewTime first seen (after a start or a
+// leadership change: an old renewTime is no evidence of a live cell);
+// False once it expired without a renewal seen.
 func (r *Reconciler) connected(cc *computev1alpha1.ComputeCell, lease *coordinationv1.Lease, now time.Time) (metav1.Condition, time.Duration) {
 	c := metav1.Condition{Type: computev1alpha1.ConditionConnected, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonHeartbeatStale, ObservedGeneration: cc.Generation}
 	key := types.NamespacedName{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(cc.Name)}
@@ -155,8 +177,12 @@ func (r *Reconciler) connected(cc *computev1alpha1.ComputeCell, lease *coordinat
 		c.Message = "no renewal of the heartbeat Lease from the registered holder"
 		return c, 0
 	}
-	if r.leases.Live(lease, now) {
+	if r.leases.Renewed(lease, now) {
 		c.Status, c.Reason, c.Message = metav1.ConditionTrue, computev1alpha1.ReasonHeartbeatFresh, "the registered holder renews the heartbeat Lease"
+		return c, r.leases.Next(lease, now, 0)
+	}
+	if r.leases.Live(lease, now) {
+		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, computev1alpha1.ReasonObserving, "no renewal of the heartbeat Lease seen yet since this controller started observing"
 		return c, r.leases.Next(lease, now, 0)
 	}
 	c.Message = "the heartbeat Lease expired by this clock"
@@ -231,6 +257,25 @@ func (r *Reconciler) writeConditions(ctx context.Context, cc *computev1alpha1.Co
 	return nil
 }
 
+// CapLeaseDuration returns lease with its duration at most max (a copy
+// when it caps; nil stays nil).
+func CapLeaseDuration(lease *coordinationv1.Lease, max time.Duration) *coordinationv1.Lease {
+	if lease == nil || lease.Spec.LeaseDurationSeconds == nil || time.Duration(*lease.Spec.LeaseDurationSeconds)*time.Second <= max {
+		return lease
+	}
+	capped := lease.DeepCopy()
+	seconds := int32(max / time.Second)
+	capped.Spec.LeaseDurationSeconds = &seconds
+	return capped
+}
+
+func (r *Reconciler) leaseDurationMax() time.Duration {
+	if r.LeaseDurationMax > 0 {
+		return r.LeaseDurationMax
+	}
+	return DefaultLeaseDurationMax
+}
+
 func (r *Reconciler) poolGrace() time.Duration {
 	if r.PoolGrace > 0 {
 		return r.PoolGrace
@@ -264,6 +309,11 @@ func minPositive(ds ...time.Duration) time.Duration {
 // report seen before this leadership began (Frozen, see liveness.Observer
 // and SequenceObserver).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	for _, obj := range []client.Object{&runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.NetworkAttachment{}, &runtimev1alpha1.VolumeAttachment{}} {
+		if err := mgr.GetFieldIndexer().IndexField(context.Background(), obj, poolIndex, poolsOf); err != nil {
+			return err
+		}
+	}
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
 		r.leases.Reset()
 		r.reports.Reset()

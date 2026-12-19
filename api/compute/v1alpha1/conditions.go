@@ -60,9 +60,16 @@ const (
 	ReasonHeartbeatStale    = "HeartbeatStale"
 	ReasonReporting         = "Reporting"
 	ReasonReportStale       = "ReportStale"
-	ReasonNoReport          = "NoReport"
-	ReasonEmpty             = "Empty"
-	ReasonNotEmpty          = "NotEmpty"
+	// ReasonObserving: since this controller started observing (a restart,
+	// a leadership change) the heartbeat or health report has not been
+	// seen to progress yet (Connected, HealthReported Unknown).
+	ReasonObserving = "Observing"
+	ReasonNoReport  = "NoReport"
+	ReasonEmpty     = "Empty"
+	ReasonNotEmpty  = "NotEmpty"
+	// ReasonDeletionWaits (Retired False): the cell is being deleted, and
+	// its deletion waits for lifecycle Retired and an empty pool.
+	ReasonDeletionWaits = "DeletionWaits"
 	// ReasonHeartbeatLost: a MachinePool is Lost because its cell's
 	// heartbeat Lease stayed expired for the pool grace (plan A interim,
 	// replaced by execution authority).
