@@ -513,4 +513,84 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		}).WithTimeout(stopWithin).Should(Succeed())
 		guestRunsOn(m)
 	})
+
+	It("keeps a drained host free and its migration request while central is down (§8)", func() {
+		expectPlaceable()
+		m := createMachine(ns.Name, "drained", "small", golden)
+		running := waitRunning(m, 1)
+		drained := hostNamed(hosts, running.Status.Host)
+		Expect(drained).NotTo(BeNil())
+		copyKey := client.ObjectKey{Namespace: ns.Name, Name: "drained.e1"}
+		setDrain := func(on bool) {
+			Eventually(func(g Gomega) {
+				h := &runtimev1alpha1.Host{}
+				g.Expect(pool.Get(ctx, client.ObjectKey{Name: drained.name}, h)).To(Succeed())
+				h.Spec.Drain = on
+				g.Expect(pool.Update(ctx, h)).To(Succeed())
+			}).Should(Succeed())
+		}
+		migrationRequested := func(g Gomega, c client.Client) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(c.Get(ctx, copyKey, inst)).To(Succeed())
+			cond := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(cond.Reason).To(Equal(runtimev1alpha1.ReasonDrain))
+		}
+
+		By("taking central's ectobase API down")
+		restore := breakAPIServices(ctx, runtimev1alpha1.SchemeGroupVersion.Group, computev1alpha1.SchemeGroupVersion.Group)
+		restored := false
+		DeferCleanup(func() {
+			if !restored {
+				restore()
+				stopGoldenBroker()
+				startGoldenBroker()
+			}
+		})
+		Eventually(func() error {
+			return central.Get(ctx, client.ObjectKey{Name: cellOf(goldenPool)}, &computev1alpha1.ComputeCell{})
+		}).Should(Satisfy(apierrors.IsServiceUnavailable))
+
+		By("a cell admin drains " + drained.name + ": the cell controller manager asks to migrate its instance, and the request stays")
+		setDrain(true)
+		DeferCleanup(func() { setDrain(false) })
+		Eventually(func(g Gomega) { migrationRequested(g, pool) }).Should(Succeed())
+		Consistently(func(g Gomega) { migrationRequested(g, pool) }).WithTimeout(5 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
+
+		By("an instance copy waiting in the cell is bound, never to the drained host")
+		fresh := failoverInstance(ns.Name, "fresh.e1", goldenPool)
+		Expect(pool.Create(ctx, fresh)).To(Succeed())
+		other := hosts[0].name
+		if other == drained.name {
+			other = hosts[1].name
+		}
+		Eventually(func(g Gomega) string {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(fresh), inst)).To(Succeed())
+			g.Expect(inst.Spec.HostRef).NotTo(BeNil())
+			return inst.Spec.HostRef.Name
+		}).Should(Equal(other), "the scheduler binds it, to the host not draining")
+		Consistently(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(fresh), inst)).To(Succeed())
+			if inst.Spec.HostRef != nil {
+				g.Expect(inst.Spec.HostRef.Name).NotTo(Equal(drained.name))
+			}
+		}).WithTimeout(5 * time.Second).WithPolling(200 * time.Millisecond).Should(Succeed())
+		Expect(pool.Delete(ctx, fresh)).To(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, client.ObjectKeyFromObject(fresh), &runtimev1alpha1.MachineInstance{}).
+			Should(Satisfy(apierrors.IsNotFound))
+
+		By("central comes back: the migration request is reflected, and the guest leaves the drained host")
+		restore()
+		restored = true
+		stopGoldenBroker()
+		startGoldenBroker()
+		expectPlaceable()
+		Eventually(func(g Gomega) { migrationRequested(g, central) }).Should(Succeed())
+		moved := waitRunning(m, 2)
+		Expect(moved.Status.Host).NotTo(Equal(drained.name))
+		releaseMachine(m, 2, pool, hosts)
+	})
 })
