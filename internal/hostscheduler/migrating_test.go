@@ -85,7 +85,7 @@ var _ = Describe("host scheduler and migration", func() {
 		if mutate != nil {
 			mutate(inst)
 		}
-		Expect(testenv.CreateBound(ctx, pool, inst)).To(Succeed())
+		Expect(testenv.CreateBoundReserved(ctx, pool, inst)).To(Succeed())
 		return inst
 	}
 	hostOf := func(name string) string {

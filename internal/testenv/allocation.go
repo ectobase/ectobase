@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -301,9 +302,21 @@ func Reserve(ctx context.Context, c client.Client, inst *runtimev1alpha1.Machine
 	if err := demandable(ctx, c, inst); err != nil {
 		return err
 	}
-	entry, plugins, err := entryOf(ctx, c, inst)
-	if err != nil {
-		return err
+	// Every interface's grant copy first: the reservation holds its slot,
+	// and the cell refuses one without it.
+	var entry runtimev1alpha1.AllocationEntry
+	var plugins []string
+	if err := retry(ctx, func(ctx context.Context) error {
+		var err error
+		if entry, plugins, err = entryOf(ctx, c, inst); err != nil {
+			return err
+		}
+		if len(entry.Interfaces) < len(inst.Spec.Interfaces) {
+			return errNotYet
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("waiting for the grant copies of instance %s/%s: %w", inst.Namespace, inst.Name, err)
 	}
 	if err := ReadyHost(ctx, c, host, plugins...); err != nil {
 		return err
@@ -489,6 +502,46 @@ func BindReserved(ctx context.Context, c client.Client, inst *runtimev1alpha1.Ma
 	}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
 		return err
+	}
+	return confirm(ctx, c, inst, host)
+}
+
+// CreateBoundReserved is CreateBound through a reservation: inst is
+// created unbound and without its pool, reserved on the record of the Host
+// its binding names (Reserve), then bound, with its pool, at the reserved
+// revision, and its entry confirmed. A Host that does not exist is bound
+// to as CreateBound does, for the cell to judge.
+func CreateBoundReserved(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance) error {
+	host := inst.Labels[runtimev1alpha1.LabelHost]
+	if inst.Spec.HostRef != nil {
+		host = inst.Spec.HostRef.Name
+	}
+	uid, err := HostUID(ctx, c, host)
+	if err != nil {
+		return err
+	}
+	if host == "" || strings.HasPrefix(string(uid), "absent-") {
+		return CreateBound(ctx, c, inst)
+	}
+	pool := inst.Spec.PoolRef
+	poolLabel, labelled := inst.Labels[runtimev1alpha1.LabelPool]
+	inst.Spec.HostRef, inst.Spec.PoolRef = nil, nil
+	delete(inst.Labels, runtimev1alpha1.LabelHost)
+	delete(inst.Labels, runtimev1alpha1.LabelPool)
+	if err := c.Create(ctx, inst); err != nil {
+		return err
+	}
+	if err := Reserve(ctx, c, inst, host); err != nil {
+		return fmt.Errorf("reserving instance %s/%s on host %s: %w", inst.Namespace, inst.Name, host, err)
+	}
+	inst.Labels[runtimev1alpha1.LabelHost] = host
+	if labelled {
+		inst.Labels[runtimev1alpha1.LabelPool] = poolLabel
+	}
+	inst.Spec.PoolRef = pool
+	inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: uid}
+	if err := c.Update(ctx, inst); err != nil {
+		return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
 	}
 	return confirm(ctx, c, inst, host)
 }
