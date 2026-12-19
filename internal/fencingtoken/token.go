@@ -280,7 +280,7 @@ func exempt(r *http.Request) bool {
 		return true
 	}
 	p := r.URL.Path
-	return strings.HasPrefix(p, "/apis/coordination.k8s.io/") && strings.Contains(p, "/leases/")
+	return strings.HasPrefix(p, "/apis/coordination.k8s.io/") && (strings.Contains(p, "/leases/") || strings.HasSuffix(p, "/leases"))
 }
 
 // closeBody closes a request's body that RoundTrip does not send, as a

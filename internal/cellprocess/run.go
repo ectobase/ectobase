@@ -106,23 +106,24 @@ func StartManager(ctx context.Context, mgr manager.Manager, tenure *election.Ten
 	return startUntil(ctx, mgr, tenure.Done(), tenure.Err)
 }
 
+// startUntil runs mgr until ctx ends (it then waits for mgr, which shuts
+// down gracefully) or until ended is closed: it then stops mgr and returns
+// why() at once, whatever mgr answers, without waiting for its runnables, as
+// controller-runtime gives a lost lead no graceful shutdown either: a
+// process whose tenure is over must not go on running its reconcilers. The
+// process exits right after.
 func startUntil(ctx context.Context, mgr interface{ Start(context.Context) error }, ended <-chan struct{}, why func() error) error {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	go func() {
-		select {
-		case <-ended:
-			cancel(why())
-		case <-ctx.Done():
-		}
-	}()
-	if err := mgr.Start(ctx); err != nil {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- mgr.Start(ctx) }()
+	select {
+	case <-ended:
+		cancel()
+		return why()
+	case err := <-result:
 		return err
 	}
-	if err := context.Cause(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		return err
-	}
-	return nil
 }
 
 // Main runs the process name: it parses args, makes a manager on the cell

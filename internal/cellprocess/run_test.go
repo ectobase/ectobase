@@ -182,3 +182,27 @@ func TestStopsWhenTheTenureEnds(t *testing.T) {
 		t.Errorf("the manager failed: %v", err)
 	}
 }
+
+// TestTenureEndStopsAtOnce: a process whose tenure ended does not wait for
+// its runnables to finish (as controller-runtime gives a lost lead no
+// graceful shutdown), and returns the tenure's error even when the manager
+// answers its stop with an error of its own (B7.4a review, minor 7).
+func TestTenureEndStopsAtOnce(t *testing.T) {
+	ended := errors.New("the leadership tenure changed (test)")
+	done := make(chan struct{})
+	close(done)
+	release := make(chan struct{})
+	defer close(release)
+	slow := runnable(func(ctx context.Context) error { <-ctx.Done(); <-release; return nil })
+	start := time.Now()
+	if err := startUntil(context.Background(), slow, done, func() error { return ended }); !errors.Is(err, ended) {
+		t.Errorf("a slow shutdown: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("waited %s for the runnables", d)
+	}
+	failing := runnable(func(ctx context.Context) error { <-ctx.Done(); return errors.New("leader election lost") })
+	if err := startUntil(context.Background(), failing, done, func() error { return ended }); !errors.Is(err, ended) {
+		t.Errorf("the manager's own error: %v, want the tenure's", err)
+	}
+}
