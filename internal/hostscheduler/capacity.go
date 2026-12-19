@@ -15,6 +15,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -27,6 +28,8 @@ import (
 // HostInfo is a live host as the host scheduler sees it.
 type HostInfo struct {
 	Name string
+	// UID is the Host's incarnation.
+	UID types.UID
 	// Capacity is the host's spec.resources.
 	Capacity corev1.ResourceList
 	// Used sums spec.class.resources over the instances bound to the host.
@@ -132,6 +135,14 @@ func AddUsage(used map[string]corev1.ResourceList, host string, resources corev1
 // cfg is the cell's configuration.
 func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool,
 	now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) []HostInfo {
+	return LiveRecordedHosts(pool, hosts, leases, nil, used, live, now, cfg)
+}
+
+// LiveRecordedHosts is LiveHosts that also leaves out a host whose
+// allocation record, in records by host name, runs a lost-host quarantine
+// (lostQuarantineUntil; hosteligibility.Eligible).
+func LiveRecordedHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, records map[string]*runtimev1alpha1.HostAllocation,
+	used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) []HostInfo {
 	byName := make(map[string]*coordinationv1.Lease, len(leases))
 	for i := range leases {
 		byName[leases[i].Name] = &leases[i]
@@ -139,10 +150,10 @@ func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv
 	var infos []HostInfo
 	for i := range hosts {
 		h := &hosts[i]
-		if h.Labels[runtimev1alpha1.LabelPool] != pool || !hosteligibility.Eligible(h, byName[h.Name], nil, live, now, cfg) {
+		if h.Labels[runtimev1alpha1.LabelPool] != pool || !hosteligibility.Eligible(h, byName[h.Name], records[h.Name], live, now, cfg) {
 			continue
 		}
-		info := HostInfo{Name: h.Name, Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels}
+		info := HostInfo{Name: h.Name, UID: h.UID, Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels}
 		for _, p := range h.Status.NetworkPlugins {
 			info.NetworkPlugins = append(info.NetworkPlugins, netclass.FromHost(p))
 		}

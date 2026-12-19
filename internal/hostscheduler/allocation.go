@@ -159,6 +159,11 @@ func (r *AllocationReconciler) keep(ctx context.Context, h *runtimev1alpha1.Host
 	want.Spec.Capacity = capacityOf(h)
 	want.Spec.ForeignUsage = foreignOf(h)
 	want.Spec.LostQuarantineUntil = later(rec.Spec.LostQuarantineUntil, h.Status.QuarantineUntil)
+	entries, err := r.settle(ctx, rec)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	want.Spec.Entries = entries
 	clearing := false
 	if q := rec.Spec.Quarantine; q != nil && clearsByInventory(q.Reason) {
 		ok, err := r.evidence(ctx, h, q)
@@ -172,7 +177,7 @@ func (r *AllocationReconciler) keep(ctx context.Context, h *runtimev1alpha1.Host
 	if apiequality.Semantic.DeepEqual(want.Spec, rec.Spec) {
 		return r.untilQuarantineEnds(rec), nil
 	}
-	err := r.Update(ctx, want, client.FieldOwner(FieldManager))
+	err = r.Update(ctx, want, client.FieldOwner(FieldManager))
 	if clearing && apierrors.IsForbidden(err) {
 		// The clear was refused (allocation consistency, or evidence the
 		// cell judges otherwise): write the rest without it, and look again.
@@ -490,12 +495,22 @@ func (r *AllocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}
-	byHost := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+	byHost := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		inst, ok := obj.(*runtimev1alpha1.MachineInstance)
 		if !ok {
 			return nil
 		}
 		var reqs []reconcile.Request
+		// The records holding an entry of it: an unbound instance's
+		// reservation goes with it.
+		recs := &runtimev1alpha1.HostAllocationList{}
+		if err := r.List(ctx, recs); err == nil {
+			for i := range recs.Items {
+				if slices.ContainsFunc(recs.Items[i].Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool { return e.InstanceUID == inst.UID }) {
+					reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: recs.Items[i].Name}})
+				}
+			}
+		}
 		if h := inst.Labels[runtimev1alpha1.LabelHost]; h != "" {
 			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: h}})
 		}
@@ -585,4 +600,65 @@ func (e *hostEvents) Delete(_ context.Context, ev event.DeleteEvent, q workqueue
 
 func (e *hostEvents) Generic(_ context.Context, ev event.GenericEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 	e.enqueue(q, ev.Object.GetName())
+}
+
+// settle is rec's entries with the releasable ones removed and the
+// confirmable ones Bound (design §4.5 Remove Reserved, Remove Bound,
+// Confirm; §4.7): an entry whose instance is gone; a Reserved one whose
+// instance moved past the reserved revision unbound; a Bound one whose
+// instance is neither bound to the incarnation nor held by its computelet;
+// and a Reserved one whose instance is bound to the incarnation is
+// confirmed. The cache proposes; each is decided on an uncached read, and
+// the cell admits each again. A Reserved entry still at its instance's
+// revision stays for the scheduler to bind (or the sweep to void, B7.4b.12).
+func (r *AllocationReconciler) settle(ctx context.Context, rec *runtimev1alpha1.HostAllocation) ([]runtimev1alpha1.AllocationEntry, error) {
+	var out []runtimev1alpha1.AllocationEntry
+	for _, e := range rec.Spec.Entries {
+		keep, err := r.settled(ctx, rec, &e, r.Client)
+		if err == nil && !keep.changed {
+			out = append(out, e)
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		// The cache suggests a change: decide on the instance as stored.
+		keep, err = r.settled(ctx, rec, &e, r.reader())
+		if err != nil {
+			return nil, err
+		}
+		if keep.keep {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+// settlement is what settled decided of one entry.
+type settlement struct{ keep, changed bool }
+
+// settled decides entry e of rec on its instance as read through reader;
+// it confirms e in place.
+func (r *AllocationReconciler) settled(ctx context.Context, rec *runtimev1alpha1.HostAllocation, e *runtimev1alpha1.AllocationEntry, reader client.Reader) (settlement, error) {
+	inst := &runtimev1alpha1.MachineInstance{}
+	err := reader.Get(ctx, client.ObjectKey{Namespace: e.Instance.Namespace, Name: e.Instance.Name}, inst)
+	switch {
+	case apierrors.IsNotFound(err):
+		return settlement{changed: true}, nil
+	case err != nil:
+		return settlement{}, fmt.Errorf("reading instance %s/%s: %w", e.Instance.Namespace, e.Instance.Name, err)
+	case inst.UID != e.InstanceUID:
+		return settlement{changed: true}, nil
+	}
+	here := inst.Spec.HostRef != nil && inst.Spec.HostRef.Name == rec.Name && inst.Spec.HostRef.UID == rec.Spec.HostUID
+	switch {
+	case e.State == runtimev1alpha1.AllocationReserved && here:
+		e.State = runtimev1alpha1.AllocationBound
+		return settlement{keep: true, changed: true}, nil
+	case e.State == runtimev1alpha1.AllocationReserved && inst.ResourceVersion != e.InstanceResourceVersion && !here:
+		return settlement{changed: true}, nil
+	case e.State == runtimev1alpha1.AllocationBound && !here && !slices.Contains(inst.Finalizers, runtimev1alpha1.FinalizerComputelet):
+		return settlement{changed: true}, nil
+	}
+	return settlement{keep: true}, nil
 }

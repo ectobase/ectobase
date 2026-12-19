@@ -5,8 +5,11 @@ package hostscheduler_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -101,13 +104,19 @@ var _ = Describe("host scheduler", func() {
 	renew := func(host string) {
 		renewIn(runtimev1alpha1.DefaultHostLeaseNamespace, host, time.Now(), 40)
 		renewIn(runtimev1alpha1.DefaultHostLeaseNamespace, host, time.Now(), 40)
+		// Its record clears on an inventory of the Lease's session (cell
+		// allocation and fencing design §4.19), as its computelet's would;
+		// a Lease written before its Host has none.
+		if pool.Get(ctx, client.ObjectKey{Name: host}, &runtimev1alpha1.Host{}) == nil {
+			Expect(testenv.ReadyHost(ctx, pool, host)).To(Succeed())
+		}
 	}
 
 	// newInstance creates an Active instance copy of the given size on this
 	// spec's pool, with one interface eth0 whose grant is <name>.eth0.
 	newInstance := func(name, cpu, mem string) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: poolName()}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: poolName(), runtimev1alpha1.LabelMachineUID: "m-" + name}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
 				Epoch:      1,
@@ -287,7 +296,7 @@ var _ = Describe("host scheduler", func() {
 		renew(routed)
 
 		target := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web", Labels: map[string]string{runtimev1alpha1.LabelPool: poolName()}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web", Labels: map[string]string{runtimev1alpha1.LabelPool: poolName(), runtimev1alpha1.LabelMachineUID: "m-web"}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef:     runtimev1alpha1.MachineReference{Name: "web", UID: types.UID("m-web")},
 				Epoch:          1,
@@ -369,6 +378,7 @@ var _ = Describe("host scheduler", func() {
 		// was down. Only a renewal this scheduler sees counts.
 		h := newHost("a", "2", "2Gi")
 		renewIn(hiddenLeases, h, time.Now(), 40)
+		Expect(testenv.ReadyHost(ctx, pool, h)).To(Succeed()) // its record cleared, under a Lease only found
 		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		r := &hostscheduler.Reconciler{Client: pool, LeaseNamespace: hiddenLeases, Config: cellconfig.NewReader(pool).Get}
 		reconcile := func() {
@@ -439,6 +449,10 @@ var _ = Describe("host scheduler", func() {
 
 	It("binds to a host whose computelet's clock lags far behind, as long as it renews", func() {
 		h := newHost("a", "2", "2Gi")
+		// Its record was cleared while its clock was right: a clear reads the
+		// Lease live by the cell's clock (allocadmission), which a lagging
+		// clock never makes it.
+		renew(h)
 		// Renewed every 200ms for a second each, by a clock three hours
 		// behind: every renewTime is long past by the local clock.
 		rctx, stop := context.WithCancel(ctx)
@@ -478,11 +492,14 @@ var _ = Describe("host scheduler", func() {
 		Expect(b).NotTo(BeEmpty())
 	})
 
-	It("counts its own bindings until its cache shows them, so a host is never double-booked", func() {
+	It("counts its own bindings in the record before its cache shows them, so a host is never double-booked", func() {
 		// The Lease is in a namespace the suite's scheduler does not read, so
 		// it sees the host without a Lease and leaves these instances alone.
 		h := newHost("a", "1", "1Gi")
 		renewIn(hiddenLeases, h, time.Now(), 40)
+		// Its record clears on an inventory under a Lease the suite's
+		// scheduler only finds (written once), so it takes nothing here.
+		Expect(testenv.ReadyHost(ctx, pool, h)).To(Succeed())
 		a, b := newInstance("a", "1", "1Gi"), newInstance("b", "1", "1Gi")
 		newGrant(a, 1, runtimev1alpha1.GrantPhaseReady)
 		newGrant(b, 1, runtimev1alpha1.GrantPhaseReady)
@@ -507,10 +524,9 @@ var _ = Describe("host scheduler", func() {
 		Expect(hostOf("b")).To(BeEmpty(), "the host's only room went to a, which the listed instances do not show bound")
 		Expect(hostScheduledReason("b")).To(Equal(runtimev1alpha1.ReasonNoFit))
 
-		By("deleting a, which drops the assumption")
+		By("deleting a, whose entry the record then releases")
 		Expect(pool.Delete(ctx, a)).To(Succeed())
-		reconcile(b)
-		Expect(hostOf("b")).To(Equal(h))
+		Eventually(func() string { reconcile(b); return hostOf("b") }).Should(Equal(h))
 	})
 
 	It("keeps two copies of one Machine off one host even before its cache shows the first bound", func() {
@@ -518,6 +534,8 @@ var _ = Describe("host scheduler", func() {
 		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
 		renewIn(hiddenLeases, a, time.Now(), 40)
 		renewIn(hiddenLeases, b, time.Now(), 40)
+		Expect(testenv.ReadyHost(ctx, pool, a)).To(Succeed())
+		Expect(testenv.ReadyHost(ctx, pool, b)).To(Succeed())
 		sibling := func(name string, epoch int64, role runtimev1alpha1.Role) *runtimev1alpha1.MachineInstance {
 			inst := newInstance(name, "1", "1Gi")
 			inst.Labels[runtimev1alpha1.LabelMachineUID] = "m-web"
@@ -548,7 +566,92 @@ var _ = Describe("host scheduler", func() {
 		Expect(hostOf("web-e1")).To(Equal(a), "the hosts tie, and a has the smaller name")
 		reconcile(e2)
 		Expect(hostOf("web-e2")).To(Equal(b),
-			"a is now the more allocated host and has room, but holds e1, which the listed instances do not show bound")
+			"a is now the more allocated host and has room, but its record holds e1, which the listed instances do not show bound")
+	})
+
+	// B7.4b.11 Step 2 (cell allocation and fencing design §4.4): a placement
+	// writes the reservation, the binding, the confirmation, the grant
+	// labels and the status, in that order. A conflict on the reservation
+	// reads the record again; a refusal leaves the host out for the pass; a
+	// conflict on the binding leaves the entry Reserved.
+	It("places through the host's record: reserve, bind, confirm, label, status", func() {
+		// As above, the Leases are hidden from the suite's scheduler, and the
+		// records cleared under Leases it only finds.
+		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
+		for _, h := range []string{a, b} {
+			renewIn(hiddenLeases, h, time.Now(), 40)
+			Expect(testenv.ReadyHost(ctx, pool, h)).To(Succeed())
+		}
+		w := &writeLog{Client: pool, fail: map[string]error{}}
+		r := &hostscheduler.Reconciler{Client: w, APIReader: pool, LeaseNamespace: hiddenLeases, Config: cellconfig.NewReader(pool).Get}
+		reconcile := func(inst *runtimev1alpha1.MachineInstance) {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		web := newInstance("web", "1", "1Gi")
+		newGrant(web, 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		reconcile(web) // finds the Leases
+		for _, h := range []string{a, b} {
+			renewIn(hiddenLeases, h, time.Now(), 40)
+		}
+		entries := func(host string) map[string]runtimev1alpha1.AllocationState {
+			rec := &runtimev1alpha1.HostAllocation{}
+			Expect(pool.Get(ctx, client.ObjectKey{Name: host}, rec)).To(Succeed())
+			out := map[string]runtimev1alpha1.AllocationState{}
+			for _, e := range rec.Spec.Entries {
+				out[e.Instance.Name] = e.State
+			}
+			return out
+		}
+
+		By("a conflict on the reservation reads the record again")
+		w.fail["update hostallocations/"+a] = apierrors.NewConflict(runtimev1alpha1.Resource("hostallocations"), a, errors.New("injected"))
+		before := len(w.log())
+		reconcile(web)
+		Expect(w.log()[before:]).To(Equal([]string{
+			"update hostallocations/" + a, // 409
+			"update hostallocations/" + a, // reserve
+			"apply machineinstances/web",  // bind
+			"update hostallocations/" + a, // confirm
+			"apply networkattachments/web.eth0",
+			"status machineinstances/web",
+		}))
+		Expect(hostOf("web")).To(Equal(a))
+		Expect(entries(a)).To(HaveKeyWithValue("web", runtimev1alpha1.AllocationBound))
+
+		By("a refusal leaves the host out for the pass")
+		db := newInstance("db", "1", "1Gi")
+		newGrant(db, 1, runtimev1alpha1.GrantPhaseReady)
+		// The suite's scheduler, which takes none of these hosts, says so
+		// first: its write would move the revision under the reservation.
+		Eventually(hostScheduledReason).WithArguments("db").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		w.fail["update hostallocations/"+a] = apierrors.NewForbidden(runtimev1alpha1.Resource("hostallocations"), a, errors.New("injected"))
+		reconcile(db)
+		Expect(hostOf("db")).To(Equal(b), "a, the more allocated, refused")
+		Expect(entries(b)).To(HaveKeyWithValue("db", runtimev1alpha1.AllocationBound))
+
+		By("a conflict on the binding leaves the entry Reserved")
+		x := newInstance("x", "1", "1Gi")
+		newGrant(x, 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostScheduledReason).WithArguments("x").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		w.fail["apply machineinstances/x"] = apierrors.NewConflict(runtimev1alpha1.Resource("machineinstances"), "x", errors.New("injected"))
+		reconcile(x)
+		Expect(hostOf("x")).To(BeEmpty())
+		ea, eb := entries(a), entries(b)
+		Expect([]runtimev1alpha1.AllocationState{ea["x"], eb["x"]}).To(ConsistOf(runtimev1alpha1.AllocationReserved, runtimev1alpha1.AllocationState("")))
+		By("the next pass binds it; one record holds it")
+		// (The suite's scheduler may write x's HostScheduled meanwhile, which
+		// moves its revision past the reservation: the record then releases
+		// it, and the pass reserves anew.)
+		Eventually(func() string { reconcile(x); return hostOf("x") }).ShouldNot(BeEmpty())
+		held := hostOf("x")
+		Eventually(func() map[string]runtimev1alpha1.AllocationState { return entries(held) }).Should(HaveKeyWithValue("x", runtimev1alpha1.AllocationBound))
+		for _, h := range []string{a, b} {
+			if h != held {
+				Eventually(func() map[string]runtimev1alpha1.AllocationState { return entries(h) }).ShouldNot(HaveKey("x"))
+			}
+		}
 	})
 
 	It("does not re-apply the binding of an instance its cache shows bound", func() {
@@ -642,6 +745,14 @@ var _ = Describe("host scheduler", func() {
 		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
 		Expect(inst.Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationRejectedHosts, a))
 		Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, b))
+		// B7.4b.11 Step 3: the takeback releases its entry on a.
+		holds := func(host string) bool {
+			rec := &runtimev1alpha1.HostAllocation{}
+			Expect(pool.Get(ctx, client.ObjectKey{Name: host}, rec)).To(Succeed())
+			return slices.ContainsFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool { return e.InstanceUID == inst.UID })
+		}
+		Expect(holds(a)).To(BeFalse(), "a's entry is released with the unbind")
+		Expect(holds(b)).To(BeTrue())
 
 		By("b rejecting it too: no host is left, and it waits")
 		rejectAs(b, "web")
@@ -973,9 +1084,13 @@ var _ = Describe("host scheduler", func() {
 		inst := newInstance("web", "1", "1Gi")
 		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
-		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
-		inst.Finalizers = append(inst.Finalizers, "test.ectobase.dev/hold")
-		Expect(pool.Update(ctx, inst)).To(Succeed())
+		Eventually(func() error {
+			if err := pool.Get(ctx, key("web"), inst); err != nil {
+				return err
+			}
+			inst.Finalizers = append(inst.Finalizers, "test.ectobase.dev/hold")
+			return pool.Update(ctx, inst)
+		}).Should(Succeed())
 		DeferCleanup(func() {
 			Eventually(func(g Gomega) {
 				cur := &runtimev1alpha1.MachineInstance{}
@@ -1068,4 +1183,89 @@ func (c staleInstanceClient) Get(ctx context.Context, key client.ObjectKey, obj 
 		return nil
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// writeLog records the scheduler's writes, as "<verb> <resource>/<name>",
+// and answers a write whose entry in fail names it with that error, once.
+type writeLog struct {
+	client.Client
+	mu     sync.Mutex
+	writes []string
+	fail   map[string]error
+}
+
+func (w *writeLog) record(verb, resource, name string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	k := verb + " " + resource + "/" + name
+	w.writes = append(w.writes, k)
+	if err, ok := w.fail[k]; ok {
+		delete(w.fail, k)
+		return err
+	}
+	return nil
+}
+
+func (w *writeLog) log() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.writes)
+}
+
+func resourceOf(obj any) string {
+	switch obj.(type) {
+	case *runtimev1alpha1.HostAllocation:
+		return "hostallocations"
+	case *runtimev1alpha1.MachineInstance, *runtimeac.MachineInstanceApplyConfiguration:
+		return "machineinstances"
+	case *runtimev1alpha1.NetworkAttachment, *runtimeac.NetworkAttachmentApplyConfiguration:
+		return "networkattachments"
+	case *runtimev1alpha1.VolumeAttachment, *runtimeac.VolumeAttachmentApplyConfiguration:
+		return "volumeattachments"
+	}
+	return fmt.Sprintf("%T", obj)
+}
+
+func applyName(obj runtime.ApplyConfiguration) string {
+	if o, ok := obj.(interface{ GetName() *string }); ok && o.GetName() != nil {
+		return *o.GetName()
+	}
+	return ""
+}
+
+func (w *writeLog) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if err := w.record("update", resourceOf(obj), obj.GetName()); err != nil {
+		return err
+	}
+	return w.Client.Update(ctx, obj, opts...)
+}
+
+func (w *writeLog) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	if err := w.record("apply", resourceOf(obj), applyName(obj)); err != nil {
+		return err
+	}
+	return w.Client.Apply(ctx, obj, opts...)
+}
+
+func (w *writeLog) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if err := w.record("patch", resourceOf(obj), obj.GetName()); err != nil {
+		return err
+	}
+	return w.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func (w *writeLog) Status() client.SubResourceWriter {
+	return statusLog{w: w, SubResourceWriter: w.Client.Status()}
+}
+
+type statusLog struct {
+	client.SubResourceWriter
+	w *writeLog
+}
+
+func (s statusLog) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+	if err := s.w.record("status", resourceOf(obj), applyName(obj)); err != nil {
+		return err
+	}
+	return s.SubResourceWriter.Apply(ctx, obj, opts...)
 }

@@ -1,0 +1,494 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package testenv
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostlease"
+)
+
+// The fixtures below write a host's allocation record as the cell scheduler
+// and a host's computelet would (cell allocation and fencing design §4.4,
+// §4.17, §4.19), through a client c of a cell admin, under the same
+// admission rules: a binding needs a Reserved entry in a cleared record of
+// the Host's incarnation (B-bind), and a record clears only on an inventory
+// of the current session echoing its quarantine's nonce.
+
+// fixtureTimeout bounds each wait of the fixtures.
+const fixtureTimeout = 30 * time.Second
+
+// retry runs f until it returns nil or an error other than a conflict, an
+// object created meanwhile, a retryable answer, or errNotYet, at most
+// fixtureTimeout. A refusal is returned at once.
+func retry(ctx context.Context, f func(context.Context) error) error {
+	var last error
+	err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, fixtureTimeout, true, func(ctx context.Context) (bool, error) {
+		last = f(ctx)
+		switch {
+		case last == nil:
+			return true, nil
+		case apierrors.IsConflict(last), apierrors.IsAlreadyExists(last),
+			apierrors.IsServiceUnavailable(last), apierrors.IsTooManyRequests(last), errors.Is(last, errNotYet):
+			return false, nil
+		}
+		return false, last
+	})
+	if err != nil && last != nil {
+		return last
+	}
+	return err
+}
+
+// errNotYet is a fixture condition not reached yet.
+var errNotYet = errors.New("not yet")
+
+// ReadyHost makes Host host's record clear as its computelet's first
+// inventory would (B7.4b.16 Step 4b), and returns once it is: it gives the
+// Host the network plugins plugins (unlimited) if it lacks them, creates
+// its record if it has none, reports a complete inventory of the Host's
+// incarnation with no machine and the record's nonce under the session of
+// a live Lease (writing one if a computelet does not hold it), and clears
+// the record as the scheduler would, unless one did. A Host whose Lease a
+// live computelet holds is left to it: its own inventory clears the
+// record.
+func ReadyHost(ctx context.Context, c client.Client, host string, plugins ...string) error {
+	if err := advertise(ctx, c, host, plugins); err != nil {
+		return err
+	}
+	return retry(ctx, func(ctx context.Context) error {
+		h := &runtimev1alpha1.Host{}
+		if err := c.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
+			return fmt.Errorf("reading host %s: %w", host, err)
+		}
+		rec, err := EnsureRecord(ctx, c, h)
+		if err != nil {
+			return err
+		}
+		if rec.Spec.Quarantine == nil {
+			return nil
+		}
+		if err := report(ctx, c, h, rec.Spec.Quarantine.InventoryNonce); err != nil {
+			return err
+		}
+		if err := c.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
+			return err
+		}
+		if inv := h.Status.Inventory; inv == nil || inv.AllocationNonce != rec.Spec.Quarantine.InventoryNonce {
+			return errNotYet
+		}
+		return clearRecord(ctx, c, h, rec)
+	})
+}
+
+// advertise adds plugins, unlimited, to host's network plugins where it
+// lacks them, under a field manager of its own.
+func advertise(ctx context.Context, c client.Client, host string, plugins []string) error {
+	if len(plugins) == 0 {
+		return nil
+	}
+	return retry(ctx, func(ctx context.Context) error {
+		h := &runtimev1alpha1.Host{}
+		if err := c.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
+			return err
+		}
+		changed := false
+		for _, p := range plugins {
+			if p != "" && !slices.ContainsFunc(h.Status.NetworkPlugins, func(n runtimev1alpha1.NetworkPlugin) bool { return n.Name == p }) {
+				h.Status.NetworkPlugins = append(h.Status.NetworkPlugins, runtimev1alpha1.NetworkPlugin{Name: p, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Unlimited: true})
+				changed = true
+			}
+		}
+		if !changed {
+			return nil
+		}
+		return c.Status().Update(ctx, h, client.FieldOwner("testenv-plugins"))
+	})
+}
+
+// EnsureRecord returns h's record, creating it as the scheduler would if
+// there is none: h's capacity and foreign usage, quarantined
+// InventoryPending (MissingRecord while instances are bound to h's
+// incarnation) under a fresh nonce, behind the restore barrier during a
+// restore, with the cell's lost-host quarantine while an earlier
+// incarnation of h still has bindings.
+func EnsureRecord(ctx context.Context, c client.Client, h *runtimev1alpha1.Host) (*runtimev1alpha1.HostAllocation, error) {
+	rec := &runtimev1alpha1.HostAllocation{}
+	err := c.Get(ctx, client.ObjectKey{Name: h.Name}, rec)
+	switch {
+	case err == nil && rec.Spec.HostUID == h.UID:
+		return rec, nil
+	case err == nil:
+		return nil, fmt.Errorf("host %s's record is of incarnation %s, not %s: %w", h.Name, rec.Spec.HostUID, h.UID, errNotYet)
+	case !apierrors.IsNotFound(err):
+		return nil, err
+	}
+	bound := &runtimev1alpha1.MachineInstanceList{}
+	if err := c.List(ctx, bound, client.MatchingLabels{runtimev1alpha1.LabelHost: h.Name}); err != nil {
+		return nil, err
+	}
+	current, other := 0, 0
+	for i := range bound.Items {
+		switch ref := bound.Items[i].Spec.HostRef; {
+		case ref == nil || ref.Name != h.Name:
+		case ref.UID == h.UID:
+			current++
+		default:
+			other++
+		}
+	}
+	reason := runtimev1alpha1.QuarantineInventoryPending
+	if current > 0 {
+		reason = runtimev1alpha1.QuarantineMissingRecord
+	}
+	cfg := &runtimev1alpha1.CellConfiguration{}
+	if err := c.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellConfigurationName}, cfg); client.IgnoreNotFound(err) != nil {
+		return nil, err
+	}
+	nonce := string(uuid.NewUUID())
+	rec = &runtimev1alpha1.HostAllocation{
+		ObjectMeta: metav1.ObjectMeta{Name: h.Name},
+		Spec: runtimev1alpha1.HostAllocationSpec{
+			HostUID:        h.UID,
+			Capacity:       Capacity(h),
+			ForeignUsage:   ForeignUsage(h),
+			Quarantine:     &runtimev1alpha1.AllocationQuarantine{Reason: reason, Message: "testenv", Since: metav1.Now(), InventoryNonce: nonce},
+			RestorePending: cfg.Spec.Restore != nil,
+		},
+	}
+	if other > 0 {
+		rec.Spec.LostQuarantineUntil = &metav1.Time{Time: time.Now().Add(cfg.Spec.LostHostQuarantine.Duration).Truncate(time.Second).Add(time.Second)}
+	}
+	if err := c.Create(ctx, rec); err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
+
+// Capacity is h's reported capacity at its revision, as a record holds it.
+func Capacity(h *runtimev1alpha1.Host) runtimev1alpha1.AllocationCapacity {
+	c := runtimev1alpha1.AllocationCapacity{CPU: h.Spec.Resources.Cpu().DeepCopy(), Memory: h.Spec.Resources.Memory().DeepCopy(),
+		NICs: map[string]int64{}, HostResourceVersion: h.ResourceVersion}
+	for _, p := range h.Status.NetworkPlugins {
+		if p.Unlimited {
+			c.UnlimitedNICs = append(c.UnlimitedNICs, p.Name)
+			continue
+		}
+		c.NICs[p.Name] = p.Capacity
+	}
+	slices.Sort(c.UnlimitedNICs)
+	return c
+}
+
+// ForeignUsage is the foreign usage h's current inventory reports.
+func ForeignUsage(h *runtimev1alpha1.Host) runtimev1alpha1.ForeignUsage {
+	out := runtimev1alpha1.ForeignUsage{}
+	inv := h.Status.Inventory
+	if inv == nil || inv.HostUID != h.UID {
+		return out
+	}
+	out.InventorySession, out.InventorySequence = inv.SessionUID, inv.Sequence
+	for _, f := range inv.ForeignAttachments {
+		if f.Kind == "Network" {
+			if out.NICs == nil {
+				out.NICs = map[string]int64{}
+			}
+			out.NICs[f.Plugin]++
+		}
+	}
+	return out
+}
+
+// report writes h's inventory echoing nonce, as a computelet with no
+// machine would, under the session of h's live Lease, which it writes
+// (testSession) unless a computelet of h's incarnation holds it: that
+// computelet reports its own.
+func report(ctx context.Context, c client.Client, h *runtimev1alpha1.Host, nonce string) error {
+	lease := &coordinationv1.Lease{}
+	err := c.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.Name}, lease)
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	session, live := testSession, false
+	if err == nil && lease.Spec.HolderIdentity != nil {
+		uid, s, ok := hostlease.Parse(*lease.Spec.HolderIdentity)
+		live = lease.Spec.RenewTime != nil && lease.Spec.LeaseDurationSeconds != nil &&
+			time.Since(lease.Spec.RenewTime.Time) < time.Duration(*lease.Spec.LeaseDurationSeconds)*time.Second-time.Second
+		switch {
+		case ok && uid == h.UID && s != testSession && live:
+			return nil // a computelet holds it, and reports its own inventory
+		case ok && uid == h.UID:
+			session = s
+		default:
+			live = false
+		}
+	}
+	// A Lease of the incarnation that is live is left as it is: a spec
+	// may time it.
+	if !live {
+		holder := hostlease.Holder(h.UID, session)
+		lease.Namespace, lease.Name = runtimev1alpha1.DefaultHostLeaseNamespace, h.Name
+		lease.Spec.HolderIdentity = &holder
+		if lease.Spec.LeaseDurationSeconds == nil {
+			lease.Spec.LeaseDurationSeconds = ptr.To(int32(40))
+		}
+		lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
+		if lease.ResourceVersion == "" {
+			err = c.Create(ctx, lease)
+		} else {
+			err = c.Update(ctx, lease)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if inv := h.Status.Inventory; inv != nil && inv.HostUID == h.UID && inv.SessionUID == session && inv.AllocationNonce == nonce {
+		return nil
+	}
+	var seq int64 = 1
+	if inv := h.Status.Inventory; inv != nil && inv.SessionUID == session {
+		seq = inv.Sequence + 1
+	}
+	h.Status.Inventory = &runtimev1alpha1.HostInventory{HostUID: h.UID, SessionUID: session, Sequence: seq, ObservedAt: metav1.Now(),
+		AllocationNonce: nonce}
+	meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionInventoryComplete, Status: metav1.ConditionTrue, Reason: "Complete", Message: "testenv"})
+	meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionForeignMachines, Status: metav1.ConditionFalse, Reason: "None", Message: "testenv"})
+	return c.Status().Update(ctx, h, client.FieldOwner("testenv-inventory"))
+}
+
+// clearRecord clears rec's quarantine with h's current capacity and
+// foreign usage, in one write, as the scheduler does.
+func clearRecord(ctx context.Context, c client.Client, h *runtimev1alpha1.Host, rec *runtimev1alpha1.HostAllocation) error {
+	if err := c.Get(ctx, client.ObjectKeyFromObject(rec), rec); err != nil {
+		return err
+	}
+	if rec.Spec.Quarantine == nil {
+		return nil
+	}
+	rec.Spec.Capacity = Capacity(h)
+	rec.Spec.ForeignUsage = ForeignUsage(h)
+	rec.Spec.Quarantine = nil
+	if err := c.Update(ctx, rec); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Reserve reserves inst on its host's record as the scheduler does (Reserve,
+// design §4.4 step 5): an entry of inst's demand, its interfaces on its
+// grant copies' plugins, at inst's revision as read; the record is made
+// ready first (ReadyHost). It returns inst as reserved.
+func Reserve(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string) error {
+	if err := demandable(ctx, c, inst); err != nil {
+		return err
+	}
+	entry, plugins, err := entryOf(ctx, c, inst)
+	if err != nil {
+		return err
+	}
+	if err := ReadyHost(ctx, c, host, plugins...); err != nil {
+		return err
+	}
+	return retry(ctx, func(ctx context.Context) error {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+			return err
+		}
+		entry.InstanceResourceVersion = inst.ResourceVersion
+		rec := &runtimev1alpha1.HostAllocation{}
+		if err := c.Get(ctx, client.ObjectKey{Name: host}, rec); err != nil {
+			return err
+		}
+		h := &runtimev1alpha1.Host{}
+		if err := c.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
+			return err
+		}
+		if h.ResourceVersion != rec.Spec.Capacity.HostResourceVersion {
+			// The capacity follows the Host (its plugins advertised above)
+			// in the same write, as the scheduler's capacity writes do.
+			rec.Spec.Capacity, rec.Spec.ForeignUsage = Capacity(h), ForeignUsage(h)
+		}
+		rec.Spec.Entries = slices.DeleteFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool {
+			return e.InstanceUID == entry.InstanceUID && e.Epoch == entry.Epoch
+		})
+		rec.Spec.Entries = append(rec.Spec.Entries, entry)
+		return c.Update(ctx, rec)
+	})
+}
+
+// entryOf is inst's Reserved entry and the plugins of its interfaces.
+func entryOf(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance) (runtimev1alpha1.AllocationEntry, []string, error) {
+	e := runtimev1alpha1.AllocationEntry{InstanceUID: inst.UID, Epoch: inst.Spec.Epoch,
+		Instance:   runtimev1alpha1.AllocationInstance{Namespace: inst.Namespace, Name: inst.Name},
+		MachineUID: types.UID(inst.Labels[runtimev1alpha1.LabelMachineUID]), Resources: inst.Spec.Class.Resources.DeepCopy(),
+		State: runtimev1alpha1.AllocationReserved, ReservedAt: ptr.To(metav1.Now())}
+	var plugins []string
+	for _, f := range inst.Spec.Interfaces {
+		g := &runtimev1alpha1.NetworkAttachment{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: f.AttachmentName}, g); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue // no grant yet: a NIC grow takes its slot (GrowNICs)
+			}
+			return e, nil, err
+		}
+		e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: g.Spec.Plugin})
+		plugins = append(plugins, g.Spec.Plugin)
+	}
+	return e, plugins, nil
+}
+
+// confirm turns inst's Reserved entry on host Bound (Confirm).
+func confirm(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string) error {
+	return retry(ctx, func(ctx context.Context) error {
+		rec := &runtimev1alpha1.HostAllocation{}
+		if err := c.Get(ctx, client.ObjectKey{Name: host}, rec); err != nil {
+			return err
+		}
+		i := slices.IndexFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool {
+			return e.InstanceUID == inst.UID && e.Epoch == inst.Spec.Epoch
+		})
+		if i < 0 || rec.Spec.Entries[i].State == runtimev1alpha1.AllocationBound {
+			return nil
+		}
+		rec.Spec.Entries[i].State = runtimev1alpha1.AllocationBound
+		return c.Update(ctx, rec)
+	})
+}
+
+// GrowNICs adds to inst's Bound entry on its host the interfaces whose
+// grant copies exist now, on their plugins (NIC grow, design §4.16): a grant
+// copy is labelled for its host only once its slot is held (G-label).
+func GrowNICs(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance) error {
+	if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+		return err
+	}
+	if inst.Spec.HostRef == nil {
+		return fmt.Errorf("instance %s/%s is not bound", inst.Namespace, inst.Name)
+	}
+	want, plugins, err := entryOf(ctx, c, inst)
+	if err != nil {
+		return err
+	}
+	if err := advertise(ctx, c, inst.Spec.HostRef.Name, plugins); err != nil {
+		return err
+	}
+	return retry(ctx, func(ctx context.Context) error {
+		rec := &runtimev1alpha1.HostAllocation{}
+		if err := c.Get(ctx, client.ObjectKey{Name: inst.Spec.HostRef.Name}, rec); err != nil {
+			return err
+		}
+		if rec.Spec.Quarantine != nil {
+			if err := ReadyHost(ctx, c, inst.Spec.HostRef.Name); err != nil {
+				return err
+			}
+			return errNotYet
+		}
+		h := &runtimev1alpha1.Host{}
+		if err := c.Get(ctx, client.ObjectKey{Name: rec.Name}, h); err != nil {
+			return err
+		}
+		changed := false
+		if cap := Capacity(h); !slices.Equal(cap.UnlimitedNICs, rec.Spec.Capacity.UnlimitedNICs) {
+			// The plugins advertised above: a slot on them needs them in
+			// the capacity, which follows the Host.
+			rec.Spec.Capacity, rec.Spec.ForeignUsage, changed = cap, ForeignUsage(h), true
+		}
+		for i := range rec.Spec.Entries {
+			e := &rec.Spec.Entries[i]
+			if e.InstanceUID != inst.UID || e.Epoch != inst.Spec.Epoch {
+				continue
+			}
+			for _, f := range want.Interfaces {
+				if !slices.Contains(e.Interfaces, f) {
+					e.Interfaces = slices.DeleteFunc(e.Interfaces, func(o runtimev1alpha1.AllocationInterface) bool { return o.Name == f.Name })
+					e.Interfaces = append(e.Interfaces, f)
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			return nil
+		}
+		return c.Update(ctx, rec)
+	})
+}
+
+// demandable reads inst and gives it, while it is unbound, what a
+// reservation keys on if a fixture left it out: a Machine UID
+// (spec.machineRef.uid and its machine-uid label, the same) and a class of
+// cpu and memory (1 and 1Gi). A bound instance's are frozen.
+func demandable(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance) error {
+	return retry(ctx, func(ctx context.Context) error {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+			return err
+		}
+		if inst.Spec.HostRef != nil {
+			return nil
+		}
+		changed := false
+		if inst.Spec.MachineRef.UID == "" {
+			inst.Spec.MachineRef.UID, changed = types.UID("m-"+string(inst.UID)), true
+		}
+		if inst.Labels[runtimev1alpha1.LabelMachineUID] != string(inst.Spec.MachineRef.UID) {
+			if inst.Labels == nil {
+				inst.Labels = map[string]string{}
+			}
+			inst.Labels[runtimev1alpha1.LabelMachineUID], changed = string(inst.Spec.MachineRef.UID), true
+		}
+		for name, q := range map[corev1.ResourceName]string{corev1.ResourceCPU: "1", corev1.ResourceMemory: "1Gi"} {
+			if v, ok := inst.Spec.Class.Resources[name]; !ok || v.Sign() <= 0 {
+				if inst.Spec.Class.Resources == nil {
+					inst.Spec.Class.Resources = corev1.ResourceList{}
+				}
+				inst.Spec.Class.Resources[name], changed = resource.MustParse(q), true
+			}
+		}
+		if !changed {
+			return nil
+		}
+		return c.Update(ctx, inst)
+	})
+}
+
+// BindReserved binds inst to the current incarnation of Host host, as the
+// cell scheduler does (design §4.4 steps 5 to 7): it reserves (Reserve),
+// applies spec.hostRef {host, its UID} and the host label conditional on
+// the reserved revision, and confirms the entry.
+func BindReserved(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string) error {
+	if err := Reserve(ctx, c, inst, host); err != nil {
+		return fmt.Errorf("reserving instance %s/%s on host %s: %w", inst.Namespace, inst.Name, host, err)
+	}
+	uid, err := HostUID(ctx, c, host)
+	if err != nil {
+		return err
+	}
+	apply := runtimeac.MachineInstance(inst.Name, inst.Namespace).
+		WithUID(inst.UID).WithResourceVersion(inst.ResourceVersion).
+		WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
+		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid)))
+	if err := c.Apply(ctx, apply, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership); err != nil {
+		return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+		return err
+	}
+	return confirm(ctx, c, inst, host)
+}
