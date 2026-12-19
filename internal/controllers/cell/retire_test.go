@@ -1,0 +1,101 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cell_test
+
+import (
+	"context"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("retirement", func() {
+	// placedInstance creates an instance committed to pool (its poolRef
+	// and its pool label), in a namespace of its own.
+	placedInstance := func(ctx context.Context, pool string) *runtimev1alpha1.MachineInstance {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "retire-"}}
+		Expect(central.Create(ctx, ns)).To(Succeed())
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1, Role: runtimev1alpha1.RoleActive,
+				Class: runtimev1alpha1.InstanceClass{Name: "small"}, PoolRef: &runtimev1alpha1.LocalObjectReference{Name: pool},
+			},
+		}
+		Expect(central.Create(ctx, inst)).To(Succeed())
+		return inst
+	}
+	exists := func(ctx context.Context, obj client.Object) func() bool {
+		return func() bool {
+			err := central.Get(ctx, client.ObjectKeyFromObject(obj), obj.DeepCopyObject().(client.Object))
+			Expect(client.IgnoreNotFound(err)).To(Succeed())
+			return !apierrors.IsNotFound(err)
+		}
+	}
+	setLifecycle := func(ctx context.Context, cc *computev1alpha1.ComputeCell, l computev1alpha1.CellLifecycle) {
+		patch := []byte(`{"spec":{"lifecycle":"` + string(l) + `"}}`)
+		Expect(central.Patch(ctx, cc, client.RawPatch(types.MergePatchType, patch))).To(Succeed())
+	}
+
+	It("blocks deletion until Retired and empty, then removes the cell's objects", func(ctx SpecContext) {
+		cc, _ := newCell(ctx, "cell-r1", "pool-r1")
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+			g.Expect(cc.Finalizers).To(ContainElement(computev1alpha1.FinalizerCellProtection))
+		}).Should(Succeed())
+		inst := placedInstance(ctx, "pool-r1")
+		Expect(central.Delete(ctx, cc)).To(Succeed())
+		Consistently(exists(ctx, cc), "2s").Should(BeTrue(), "an Active cell with workloads is not deleted")
+		setLifecycle(ctx, cc, computev1alpha1.CellCordoned)
+		setLifecycle(ctx, cc, computev1alpha1.CellDraining)
+		setLifecycle(ctx, cc, computev1alpha1.CellRetired)
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionRetired)).Should(Equal(metav1.ConditionFalse))
+		Consistently(exists(ctx, cc), "2s").Should(BeTrue(), "Retired but not empty")
+		Expect(central.Delete(ctx, inst)).To(Succeed())
+		Eventually(exists(ctx, cc)).Should(BeFalse())
+		Eventually(exists(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "ectobase-cells", Name: "cell-r1"}})).Should(BeFalse())
+		Eventually(exists(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "ectobase-cell-agents", Name: "cell-r1"}})).Should(BeFalse())
+		Eventually(exists(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "ectobase-cells", Name: "cell-cell-r1"}})).Should(BeFalse())
+		Eventually(exists(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "ectobase-cell-cell-r1"}})).Should(BeFalse())
+	})
+
+	It("finds a workload by its poolRef even when its pool label disagrees", func(ctx SpecContext) {
+		cc, _ := newCell(ctx, "cell-r3", "pool-r3")
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+			g.Expect(cc.Finalizers).To(ContainElement(computev1alpha1.FinalizerCellProtection))
+		}).Should(Succeed())
+		inst := placedInstance(ctx, "pool-r3")
+		inst.Labels[runtimev1alpha1.LabelPool] = "elsewhere"
+		Expect(central.Update(ctx, inst)).To(Succeed())
+		setLifecycle(ctx, cc, computev1alpha1.CellCordoned)
+		setLifecycle(ctx, cc, computev1alpha1.CellDraining)
+		setLifecycle(ctx, cc, computev1alpha1.CellRetired)
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionRetired)).Should(Equal(metav1.ConditionFalse))
+		Expect(central.Delete(ctx, inst)).To(Succeed())
+		Expect(central.Delete(ctx, cc)).To(Succeed())
+		Eventually(exists(ctx, cc)).Should(BeFalse())
+	})
+
+	It("revokes at once and separately from retirement", func(ctx SpecContext) {
+		cc, _ := newCell(ctx, "cell-r2", "pool-r2")
+		register(ctx, cc, "identity-r2")
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionRegistered)).Should(Equal(metav1.ConditionTrue))
+		Expect(central.Patch(ctx, cc, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"revoked":true}}`)))).To(Succeed())
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionRegistered)).Should(Equal(metav1.ConditionFalse))
+		Expect(cc.Spec.Lifecycle).To(Equal(computev1alpha1.CellActive), "revocation does not retire")
+		Expect(condition(ctx, cc, computev1alpha1.ConditionRetired)()).To(BeEmpty(), "Retired is written only for a Retired cell")
+	})
+})

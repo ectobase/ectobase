@@ -17,13 +17,17 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
@@ -116,7 +120,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	registered := Registered(cc, pool, sa)
 	connected, next := r.connected(cc, lease, now)
 	reported, reportNext := r.healthReported(cc, now)
-	if err := r.writeConditions(ctx, cc, registered, connected, reported); err != nil {
+	retired, err := r.retired(ctx, cc)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	set := append([]metav1.Condition{registered, connected, reported}, conditionsOf(retired)...)
+	if err := r.writeConditions(ctx, cc, set, retiredUnlessSet(retired)); err != nil {
 		return ctrl.Result{}, err
 	}
 	lossNext, err := r.heartbeatLoss(ctx, cc, pool, lease, now)
@@ -195,16 +204,20 @@ func (r *Reconciler) setLost(ctx context.Context, pool *computev1alpha1.MachineP
 	return nil
 }
 
-// writeConditions sets conds on the cell and writes its status if any of
-// them changed, at the resourceVersion it was read at: a conflict is
-// dropped, the change behind it enqueues the cell again.
-func (r *Reconciler) writeConditions(ctx context.Context, cc *computev1alpha1.ComputeCell, conds ...metav1.Condition) error {
+// writeConditions sets conds on the cell, removes the conditions of the
+// types in drop, and writes its status if anything changed, at the
+// resourceVersion it was read at: a conflict is dropped, the change behind
+// it enqueues the cell again.
+func (r *Reconciler) writeConditions(ctx context.Context, cc *computev1alpha1.ComputeCell, conds []metav1.Condition, drop []string) error {
 	updated := cc.DeepCopy()
 	changed := false
 	now := metav1.NewTime(r.now())
 	for _, c := range conds {
 		c.LastTransitionTime = now
 		changed = meta.SetStatusCondition(&updated.Status.Conditions, c) || changed
+	}
+	for _, t := range drop {
+		changed = meta.RemoveStatusCondition(&updated.Status.Conditions, t) || changed
 	}
 	if !changed {
 		return nil
@@ -216,12 +229,6 @@ func (r *Reconciler) writeConditions(ctx context.Context, cc *computev1alpha1.Co
 		return fmt.Errorf("writing the conditions of cell %s: %w", cc.Name, err)
 	}
 	return nil
-}
-
-// finalize handles a cell being deleted: its finalizer stays until it is
-// retired and empty (retire.go).
-func (r *Reconciler) finalize(_ context.Context, _ *computev1alpha1.ComputeCell) (ctrl.Result, error) {
-	return ctrl.Result{}, nil
 }
 
 func (r *Reconciler) poolGrace() time.Duration {
@@ -252,7 +259,8 @@ func minPositive(ds ...time.Duration) time.Duration {
 // SetupWithManager registers the CellReconciler. A MachinePool maps to the
 // cell its cellRef names and to every cell whose spec.pool names it; a
 // heartbeat Lease and a principal ServiceAccount (in CellNamespace) to
-// their cell. A leader-election runnable forgets every renewal and health
+// their cell; the deletion of an instance or grant to the Retired cells of
+// its pool. A leader-election runnable forgets every renewal and health
 // report seen before this leadership began (Frozen, see liveness.Observer
 // and SequenceObserver).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -296,11 +304,21 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: obj.GetName()}}}
 	})
+	// A workload leaving a Retired cell's pool may empty it.
+	byWorkload := handler.EnqueueRequestsFromMapFunc(r.cellsOfWorkload)
+	deletions := builder.WithPredicates(predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	})
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("cell").
 		For(&computev1alpha1.ComputeCell{}).
 		Watches(&computev1alpha1.MachinePool{}, byPool).
 		Watches(&coordinationv1.Lease{}, byLease).
 		Watches(&corev1.ServiceAccount{}, byName).
+		Watches(&runtimev1alpha1.MachineInstance{}, byWorkload, deletions).
+		Watches(&runtimev1alpha1.NetworkAttachment{}, byWorkload, deletions).
+		Watches(&runtimev1alpha1.VolumeAttachment{}, byWorkload, deletions).
 		Complete(r)
 }
