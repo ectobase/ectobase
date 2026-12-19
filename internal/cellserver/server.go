@@ -37,6 +37,7 @@ import (
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/allocadmission"
 	"github.com/ectobase/ectobase/internal/cellserver/authn"
 	"github.com/ectobase/ectobase/internal/cellserver/boundary"
 	"github.com/ectobase/ectobase/internal/cellserver/cellcontrollers"
@@ -168,23 +169,33 @@ func (o *Options) standalone() apiserver.Standalone {
 }
 
 // admission is the cell's admission chain: the hypervisor admission, whose
-// binding transitions (I1–I4) hold for every writer, then the controllers'
-// field ownership (cell-controllers spec §5.4).
+// binding transitions (I1–I4) hold for every writer, then the allocation
+// admission, whose rules hold for every writer too (cell allocation and
+// fencing design §4.18), then the controllers' field ownership and fencing
+// token (cell-controllers spec §5.4). The order changes only which refusal
+// a request sees first.
 func (o *Options) admission() admission.Interface {
-	return o.admissionReading(o.boundary.Owner, o.boundary.Host, o.lease)
+	b := o.boundary
+	return o.admissionReading(b.Owner, b.Host, o.lease, allocadmission.Options{
+		Host: b.Host, Record: b.Record, Instance: b.Owner, InstancesOnHost: b.InstancesOnHost,
+		NetworkAttachment: b.NetworkAttachment, VolumeAttachment: b.VolumeAttachment,
+		Lease: o.lease, HostLeaseNamespace: o.HostLeaseNamespace, CellConfiguration: b.CellConfiguration,
+	})
 }
 
 // admissionReading is the admission chain reading stored instances with
-// owner, stored Hosts with host and stored Leases with leases.
+// owner, stored Hosts with host and stored Leases with leases; the
+// allocation admission reads with alloc's readers.
 func (o *Options) admissionReading(owner func(ctx context.Context, namespace, name string) (*runtimeapi.MachineInstance, error),
 	host func(ctx context.Context, name string) (*runtimeapi.Host, error),
-	leases func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error)) admission.Interface {
+	leases func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error), alloc allocadmission.Options) admission.Interface {
 	return admission.NewChainHandler(
 		hvadmission.New(hvadmission.Options{
 			Pool: o.Pool, HostLabelKeys: o.HostLabelKeys, HostLeaseNamespace: o.HostLeaseNamespace,
 			LeaseDurationMin: o.HostLeaseDurationMin, LeaseDurationMax: o.HostLeaseDurationMax,
 			Owner: owner,
 		}),
+		allocadmission.New(alloc),
 		cellcontrollers.New(cellcontrollers.Options{Host: host, Lease: leases}),
 	)
 }

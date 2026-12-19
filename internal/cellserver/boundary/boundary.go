@@ -82,6 +82,9 @@ type Boundary struct {
 	hosts      *genericregistry.Store // the undecorated Host store, for the forced release
 	optsGetter generic.RESTOptionsGetter
 	owners     *fence.Reads
+	// stores are the undecorated stores of the runtime group, by resource,
+	// for the quorum reads of the cell's admission (reads.go).
+	stores map[string]*genericregistry.Store
 }
 
 // New returns a boundary with hooks (the zero Hooks in production).
@@ -106,6 +109,9 @@ func (b *Boundary) Decorate(group, path string, s rest.Storage) (rest.Storage, e
 		return s, nil
 	}
 	resource, sub, _ := strings.Cut(path, "/")
+	if sub == "" {
+		b.capture(resource, s)
+	}
 	k, ok := kinds[resource]
 	if !ok {
 		return s, nil

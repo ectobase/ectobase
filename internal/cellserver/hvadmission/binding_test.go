@@ -182,8 +182,9 @@ func TestGrantLabelOnlyForTheOwnersBinding(t *testing.T) {
 	}
 }
 
-// An instance is created bound only by the host scheduler, and its host
-// label always names its spec.hostRef.
+// An instance's host label always names its spec.hostRef. That no instance
+// is created bound at all is allocadmission's (B-create): this plugin does
+// not look at a create's field manager.
 func TestInstanceBinding(t *testing.T) {
 	labelOnly := boundTo("")
 	labelOnly.Labels = map[string]string{runtimev1alpha1.LabelHost: "a"}
@@ -197,10 +198,9 @@ func TestInstanceBinding(t *testing.T) {
 		ok   bool
 	}{
 		{"an unbound create by the broker", create(boundTo(""), "ectobase-broker"), true},
-		{"a bound create by the broker", create(boundTo("a"), "ectobase-broker"), false},
 		{"a create carrying only the label", create(labelOnly, "ectobase-broker"), false},
 		{"a create carrying only hostRef", create(hostRefOnly, "ectobase-broker"), false},
-		{"a bound create by the host scheduler", create(boundTo("a"), runtimev1alpha1.FieldManagerHostScheduler), true},
+		{"a consistent bound create (allocadmission refuses it)", create(boundTo("a"), runtimev1alpha1.FieldManagerHostScheduler), true},
 		{"a mismatched create by the host scheduler", create(mismatched, runtimev1alpha1.FieldManagerHostScheduler), false},
 		{"a bind without the label", attrs(broker, admission.Update, "", hostRefOnly, boundTo("")), false},
 		{"a label without the bind", attrs(broker, admission.Update, "", labelOnly, boundTo("")), false},
