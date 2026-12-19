@@ -196,16 +196,24 @@ var _ = Describe("central isolation of cell principals", func() {
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a revoked cell's resume: %v", err)
 	})
 
-	It("denies an object whose pool label disagrees with its poolRef", func(ctx SpecContext) {
-		a, b := newCell(ctx, "a"), newCell(ctx, "b")
+	It("denies an object whose pool label disagrees with its poolRef to the cells it names, and to no other", func(ctx SpecContext) {
+		a, b, c := newCell(ctx, "a"), newCell(ctx, "b"), newCell(ctx, "c")
 		inst := placed(ctx, b.Pool, uniq("web"))
 		ok := volumeGrant(ctx, placed(ctx, a.Pool, uniq("web")), uniq("va"))
-		// An operator (or a bug) labels another pool's instance with a's pool.
-		inst.Labels[runtimev1alpha1.LabelPool] = a.Pool
-		Expect(central.Update(ctx, inst)).To(Succeed())
+		mine := placed(ctx, c.Pool, uniq("web"))
 
-		err := a.C.Get(ctx, client.ObjectKeyFromObject(inst), &runtimev1alpha1.MachineInstance{})
-		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a get: %v", err)
+		By("validation keeps the label derived from spec.poolRef")
+		relabelled := inst.DeepCopy()
+		relabelled.Labels[runtimev1alpha1.LabelPool] = a.Pool
+		err := central.Update(ctx, relabelled)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "an operator's relabel: %v", err)
+
+		By("a restore (or a bug) labels another pool's instance with a's pool")
+		restore(ctx, "/"+ns+"/"+inst.Name, func(o map[string]any) {
+			o["metadata"].(map[string]any)["labels"].(map[string]any)[runtimev1alpha1.LabelPool] = a.Pool
+		})
+		err = a.C.Get(ctx, client.ObjectKeyFromObject(inst), &runtimev1alpha1.MachineInstance{})
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a get by the cell its label names: %v", err)
 		r := testenv.CentralReplica()
 		err = clientFor(a.On(r)).Get(ctx, client.ObjectKeyFromObject(inst), &runtimev1alpha1.MachineInstance{})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a get on another replica: %v", err)
@@ -214,7 +222,17 @@ var _ = Describe("central isolation of cell principals", func() {
 		Expect(metrics).To(ContainSubstring(`ectobase_central_cell_boundary_assignment_disagreements_total{resource="machineinstances"} 1`), "reported for reconciliation")
 		err = a.C.List(ctx, &runtimev1alpha1.MachineInstanceList{}, client.InNamespace(ns), client.MatchingLabels{runtimev1alpha1.LabelPool: a.Pool})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a list that would return it: %v", err)
+		Expect(err.Error()).NotTo(ContainSubstring(inst.Name), "a list's refusal names no object")
 		Expect(a.C.Get(ctx, client.ObjectKeyFromObject(ok), &runtimev1alpha1.VolumeAttachment{})).To(Succeed(), "the rest of its scope")
+		err = b.C.Get(ctx, client.ObjectKeyFromObject(inst), &runtimev1alpha1.MachineInstance{})
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a get by the cell its poolRef names: %v", err)
+
+		By("another cell: it does not exist, and its own objects are served")
+		err = c.C.Get(ctx, client.ObjectKeyFromObject(inst), &runtimev1alpha1.MachineInstance{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a get by a cell neither names: %v", err)
+		list := &runtimev1alpha1.MachineInstanceList{}
+		Expect(c.C.List(ctx, list, client.InNamespace(ns), client.MatchingLabels{runtimev1alpha1.LabelPool: c.Pool})).To(Succeed())
+		Expect(list.Items).To(ConsistOf(HaveField("Name", mine.Name)))
 	})
 
 	It("lets no principal change its pool assignment or a field it does not own", func(ctx SpecContext) {

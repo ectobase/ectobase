@@ -720,3 +720,71 @@ func TestInstanceUIDIsSetOnce(t *testing.T) {
 		t.Fatal("a VolumeAttachment's spec.instanceName is immutable")
 	}
 }
+
+// The pool label is derived from spec.poolRef (cell-controllers spec
+// §3.4): absent, or the poolRef's name. A mislabelled object would make
+// the central boundary deny a cell its whole list and every watch.
+func TestPoolLabelIsDerived(t *testing.T) {
+	ref := func(n string) *LocalObjectReference { return &LocalObjectReference{Name: n} }
+	labelled := func(v string) map[string]string {
+		if v == "" {
+			return nil
+		}
+		return map[string]string{LabelPool: v}
+	}
+	na := func(label string, pool *LocalObjectReference) *NetworkAttachment {
+		return &NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Labels: labelled(label)},
+			Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", PoolRef: pool, Epoch: 1}}
+	}
+	va := func(label string, pool *LocalObjectReference) *VolumeAttachment {
+		return &VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Labels: labelled(label)},
+			Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", PoolRef: pool, Epoch: 1}}
+	}
+	mi := func(label string, pool *LocalObjectReference) *MachineInstance {
+		i := validMachineInstance()
+		i.Labels, i.Spec.PoolRef = labelled(label), pool
+		return i
+	}
+	check := func(t *testing.T, what string, errs field.ErrorList, ok bool) {
+		t.Helper()
+		if (len(errs) == 0) != ok {
+			t.Errorf("%s: ok=%v, want %v (%v)", what, len(errs) == 0, ok, errs)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		label string
+		pool  *LocalObjectReference
+		ok    bool
+	}{
+		{"unlabelled, unplaced", "", nil, true},
+		{"unlabelled, placed", "", ref("a"), true},
+		{"labelled as placed", "a", ref("a"), true},
+		{"labelled, unplaced", "a", nil, false},
+		{"labelled with another pool", "b", ref("a"), false},
+	} {
+		t.Run("create: "+tc.name, func(t *testing.T) {
+			check(t, "NetworkAttachment", na(tc.label, tc.pool).Validate(context.Background()), tc.ok)
+			check(t, "VolumeAttachment", va(tc.label, tc.pool).Validate(context.Background()), tc.ok)
+			check(t, "MachineInstance", mi(tc.label, tc.pool).Validate(context.Background()), tc.ok)
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		old, cur string
+		ok       bool
+	}{
+		{"labelled with the commit", "", "a", true},
+		{"unchanged", "a", "a", true},
+		{"removed", "a", "", true},
+		{"restored", "", "a", true},
+		{"relabelled", "a", "b", false},
+	} {
+		t.Run("update: "+tc.name, func(t *testing.T) {
+			check(t, "NetworkAttachment", na(tc.cur, ref("a")).ValidateUpdate(context.Background(), na(tc.old, ref("a"))), tc.ok)
+			check(t, "VolumeAttachment", va(tc.cur, ref("a")).ValidateUpdate(context.Background(), va(tc.old, ref("a"))), tc.ok)
+			check(t, "MachineInstance", mi(tc.cur, ref("a")).ValidateUpdate(context.Background(), mi(tc.old, ref("a"))), tc.ok)
+		})
+	}
+	check(t, "a commit with its label", mi("a", ref("a")).ValidateUpdate(context.Background(), mi("", nil)), true)
+}

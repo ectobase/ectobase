@@ -87,7 +87,12 @@ func Judge(ctx context.Context, s Scope, obj runtime.Object, rv uint64, lookup I
 	return InScope, nil
 }
 
-// assignment judges an object's pool label and spec.poolRef.
+// assignment judges an object's pool label and spec.poolRef. A
+// disagreement is the concern of the cells whose pool either names: to
+// any other cell the object does not exist (NotFound, no existence
+// oracle), so a mislabelled object denies no other cell its lists and
+// watches. Validation keeps the label derived from spec.poolRef; a
+// disagreement is a restore or a bug.
 func assignment(s Scope, labels map[string]string, pool *runtimeapi.LocalObjectReference) Verdict {
 	label, labelled := labels[runtimev1alpha1.LabelPool]
 	ref := ""
@@ -97,10 +102,10 @@ func assignment(s Scope, labels map[string]string, pool *runtimeapi.LocalObjectR
 	switch {
 	case !labelled && ref == "":
 		return OutOfScope
-	case label != ref:
-		return Disagrees
-	case ref == s.Pool:
+	case label == ref && ref == s.Pool:
 		return InScope
+	case label != ref && ((labelled && label == s.Pool) || ref == s.Pool):
+		return Disagrees
 	}
 	return OutOfScope
 }

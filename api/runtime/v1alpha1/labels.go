@@ -16,7 +16,7 @@ const (
 	// spec.plugin); a networkprovider selects its grants by it.
 	LabelProvider = "runtime.ectobase.dev/provider"
 	// LabelPool carries the pool an instance or grant is placed on; brokers select by it.
-	LabelPool = "runtime.ectobase.dev/pool"
+	LabelPool = runtimeapi.LabelPool
 	// LabelCentralUID, on a pool-cluster copy, carries the UID of its central original.
 	LabelCentralUID = "runtime.ectobase.dev/central-uid"
 	// LabelHost, on a pool-cluster instance copy, carries the host the host

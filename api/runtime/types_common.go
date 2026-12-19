@@ -204,3 +204,21 @@ func validateInstanceImmutable(name, oldName string, uid, oldUID types.UID) fiel
 	errs := apimachineryvalidation.ValidateImmutableField(name, oldName, spec.Child("instanceName"))
 	return append(errs, apimachineryvalidation.ValidateImmutableField(uid, oldUID, spec.Child("instanceUID"))...)
 }
+
+// LabelPool carries the pool an instance or grant is placed on: an index
+// label derived from spec.poolRef, which is authoritative (cell-controllers
+// spec §3.4). Brokers and cell principals select by it.
+const LabelPool = "runtime.ectobase.dev/pool"
+
+// validatePoolLabel: the pool label is derived from spec.poolRef, so it is
+// absent or the poolRef's name. With poolRef set once, a label once set
+// can be removed and restored (the scheduler restores a lost one), never
+// changed. A label naming another pool would make the central boundary
+// deny either cell everything that lists or watches it.
+func validatePoolLabel(labels map[string]string, ref *LocalObjectReference) field.ErrorList {
+	label, ok := labels[LabelPool]
+	if !ok || (ref != nil && label == ref.Name) {
+		return nil
+	}
+	return field.ErrorList{field.Invalid(field.NewPath("metadata", "labels").Key(LabelPool), label, "is derived from spec.poolRef: absent, or its name")}
+}

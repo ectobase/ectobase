@@ -43,7 +43,7 @@ func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object)
 }
 
 func validateMachineInstance(inst *MachineInstance) field.ErrorList {
-	var errs field.ErrorList
+	errs := validatePoolLabel(inst.Labels, inst.Spec.PoolRef)
 	spec, status := field.NewPath("spec"), field.NewPath("status")
 	if v, ok := inst.Annotations[AnnotationPlacedAt]; ok {
 		if _, err := time.Parse(time.RFC3339, v); err != nil {

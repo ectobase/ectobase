@@ -71,6 +71,12 @@ func TestJudge(t *testing.T) {
 		{"pool without label", inst("pool-a", ""), nil, centralcell.Disagrees, false},
 		{"label says another pool", inst("pool-a", "pool-b"), nil, centralcell.Disagrees, false},
 		{"label says this pool, poolRef another", inst("pool-b", "pool-a"), nil, centralcell.Disagrees, false},
+		// A disagreement concerns only the cells whose pool the label or the
+		// poolRef names; to any other it does not exist (no oracle, and no
+		// cell denied its whole list by another pool's mislabelled object).
+		{"label and poolRef disagree, neither this pool", inst("pool-b", "pool-c"), nil, centralcell.OutOfScope, false},
+		{"another pool's label without pool", inst("", "pool-b"), nil, centralcell.OutOfScope, false},
+		{"another pool without label", inst("pool-b", ""), nil, centralcell.OutOfScope, false},
 		{"grant, its instance on the pool by UID", vol("pool-a", "pool-a", "i1"), lookup(inst("pool-a", "pool-a")), centralcell.InScope, false},
 		{"network grant, its instance on the pool by UID", net("pool-a", "i1"), lookup(inst("pool-a", "pool-a")), centralcell.InScope, false},
 		{"grant, its instance gone", vol("pool-a", "pool-a", "i1"), lookup(nil), centralcell.InScope, false},
@@ -84,6 +90,8 @@ func TestJudge(t *testing.T) {
 		{"unassigned grant", vol("", "", "i1"), failing, centralcell.OutOfScope, false},
 		{"grant, label without pool", vol("", "pool-a", "i1"), failing, centralcell.Disagrees, false},
 		{"grant, label disagrees", vol("pool-a", "pool-b", "i1"), failing, centralcell.Disagrees, false},
+		{"grant, label disagrees, this pool in the label", vol("pool-b", "pool-a", "i1"), failing, centralcell.Disagrees, false},
+		{"grant, label disagrees, neither this pool", vol("pool-b", "pool-c", "i1"), failing, centralcell.OutOfScope, false},
 		{"grant, its instance cannot be read", vol("pool-a", "pool-a", "i1"), failing, centralcell.OutOfScope, true},
 		{"grant judged on its payload (no lookup)", vol("pool-a", "pool-a", "i1"), nil, centralcell.InScope, false},
 	} {

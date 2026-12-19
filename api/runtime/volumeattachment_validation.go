@@ -19,6 +19,7 @@ import (
 // checked as on create.
 func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := append(validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch), validateInstanceUID(o.Spec.InstanceUID)...)
+	errs = append(errs, validatePoolLabel(o.Labels, o.Spec.PoolRef)...)
 	prev, ok := old.(*VolumeAttachment)
 	if !ok {
 		return errs
@@ -32,5 +33,6 @@ func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object
 
 // Validate implements apiserver-kit's Validater (create).
 func (o *VolumeAttachment) Validate(_ context.Context) field.ErrorList {
-	return append(validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch), validateInstanceUID(o.Spec.InstanceUID)...)
+	errs := append(validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch), validateInstanceUID(o.Spec.InstanceUID)...)
+	return append(errs, validatePoolLabel(o.Labels, o.Spec.PoolRef)...)
 }

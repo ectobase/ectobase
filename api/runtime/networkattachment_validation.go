@@ -41,6 +41,7 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 
 func (o *NetworkAttachment) validate() field.ErrorList {
 	errs := append(o.validateStatus(), o.validatePins()...)
+	errs = append(errs, validatePoolLabel(o.Labels, o.Spec.PoolRef)...)
 	return append(errs, validateInstanceUID(o.Spec.InstanceUID)...)
 }
 

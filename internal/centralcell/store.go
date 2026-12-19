@@ -442,8 +442,8 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 		case err != nil:
 			return nil, checkFailed(cell, fmt.Errorf("checking a %s: %w", s.resource, err))
 		case v == Disagrees:
-			m, _ := meta.Accessor(it)
-			return nil, s.disagreement(m.GetName())
+			// Named nowhere: the list's refusal tells no object's name.
+			return nil, s.disagreement("")
 		case v == InScope:
 			kept = append(kept, it)
 		}
