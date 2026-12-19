@@ -28,7 +28,7 @@ import (
 	"github.com/ectobase/ectobase/internal/applyutil"
 )
 
-// Reconciler delivers instances placed on Pools from central into this pool
+// Reconciler delivers instances placed on PoolName from central into this pool
 // cluster and keeps the copies in sync. It also reflects what each pool copy
 // reports (its host, state, migration report and conditions, and the facts of
 // its host) back onto the central instance's status, next to Delivered (see
@@ -56,8 +56,8 @@ type Reconciler struct {
 	// holder while this pool still uses it. SetupWithManager defaults it to
 	// the manager's.
 	PoolReader client.Reader
-	// Pools are the pools this broker serves.
-	Pools sets.Set[string]
+	// PoolName is the pool this broker serves, its cell's.
+	PoolName string
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -86,7 +86,7 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) error {
 		if grants, err = r.centralGrants(ctx, central); err != nil {
 			return err
 		}
-		deliverable = Deliverable(central, grants, r.Pools)
+		deliverable = Deliverable(central, grants, r.PoolName)
 	}
 
 	switch Decide(central, replica, deliverable) {
@@ -100,8 +100,8 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) error {
 			// Placement is sticky, so a live original the cache does not show
 			// has lost its pool label, or this broker serves the wrong pools.
 			// Either is misconfiguration, never a reason to delete or update.
-			log.FromContext(ctx).Info("keeping the copy: its central original is live but not on a served pool",
-				"pools", sets.List(r.Pools))
+			log.FromContext(ctx).Info("keeping the copy: its central original is live but not on the served pool",
+				"pool", r.PoolName)
 			return nil
 		}
 		// The deletion re-enqueues the instance, so a new incarnation is
@@ -461,8 +461,8 @@ func (r *Reconciler) pruneUnwanted(ctx context.Context, copied, original client.
 		return err
 	}
 	if !released {
-		log.FromContext(ctx).Info("keeping a grant copy: its central original is live but not on a served pool",
-			"grant", copied.GetName(), "pools", sets.List(r.Pools))
+		log.FromContext(ctx).Info("keeping a grant copy: its central original is live but not on the served pool",
+			"grant", copied.GetName(), "pool", r.PoolName)
 		return nil
 	}
 	return deleteExact(ctx, r.Pool, copied)

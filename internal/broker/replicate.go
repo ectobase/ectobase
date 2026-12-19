@@ -11,7 +11,6 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -28,14 +27,13 @@ type Grants struct {
 }
 
 // Deliverable reports whether inst may be delivered to this pool cluster for
-// the first time: it is placed on one of pools and every grant it names is
+// the first time: it is placed on pool and every grant it names is
 // Ready on that same pool and not being deleted. A grant's Ready is only
 // meaningful for the pool its provider made it Ready on.
-func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, pools sets.Set[string]) bool {
-	if inst.Spec.PoolRef == nil || !pools.Has(inst.Spec.PoolRef.Name) {
+func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, pool string) bool {
+	if inst.Spec.PoolRef == nil || inst.Spec.PoolRef.Name != pool {
 		return false
 	}
-	pool := inst.Spec.PoolRef.Name
 	readyOnPool := func(grant metav1.Object, phase runtimev1alpha1.GrantPhase, ref *runtimev1alpha1.LocalObjectReference) bool {
 		return grant.GetDeletionTimestamp().IsZero() && phase == runtimev1alpha1.GrantPhaseReady && ref != nil && ref.Name == pool
 	}

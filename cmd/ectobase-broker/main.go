@@ -8,12 +8,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/apimachinery/pkg/util/sets"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -22,7 +20,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -30,14 +27,12 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
-	"github.com/ectobase/ectobase/internal/hostscheduler"
-	"github.com/ectobase/ectobase/internal/hostwatch"
 )
 
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --cell-kubeconfig=PATH --pools=POOL[,POOL...] [--leader-elect=false] [--leader-election-namespace=ectobase-election] [--host-grace=2m] [--pool-lease-duration=40s] [--pool-lease-namespace=NS]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --cell-kubeconfig=PATH --cell=CELL --pool=POOL [--leader-elect=false] [--leader-election-namespace=ectobase-election] [--host-grace=2m] [--heartbeat-duration=40s] [--health-interval=30s] [--health-jitter=10s]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -47,7 +42,6 @@ func main() {
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&c.zap)))
 	log := ctrl.Log.WithName("setup")
-	served := c.pools
 
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
@@ -57,6 +51,14 @@ func main() {
 	centralCfg, err := clientcmd.BuildConfigFromFlags("", c.centralKubeconfig)
 	if err != nil {
 		log.Error(err, "loading central kubeconfig")
+		os.Exit(1)
+	}
+	// The cell verifies central against the configured CA; which central
+	// it is (server and CA hash) is recorded in its CellIdentity and
+	// compared at every registration pass (spec §3.5).
+	endpoint, err := broker.CentralEndpointOf(centralCfg)
+	if err != nil {
+		log.Error(err, "checking the central endpoint")
 		os.Exit(1)
 	}
 
@@ -94,67 +96,22 @@ func main() {
 	}
 
 	// Central's ectobase API may be down when the broker starts (a regional
-	// outage): the pool Leases (central's kube-apiserver) are renewed
-	// through a plain client from the start, and the controllers that need
-	// central's ectobase API are attached once it answers (CentralAttacher).
-	centralLeases, err := client.New(centralCfg, client.Options{Scheme: scheme})
-	if err != nil {
-		log.Error(err, "creating central's Lease client")
-		os.Exit(1)
-	}
-	if err := mgr.Add(&broker.CentralAttacher{
-		Attach: func() (cluster.Cluster, error) {
-			return broker.AttachCentral(centralCfg, scheme, sets.List(served), 10*time.Second)
-		},
-		Add: mgr.Add,
-		Setup: func(central cluster.Cluster) error {
-			if err := (&broker.Reconciler{
-				Central:       central.GetClient(),
-				CentralReader: central.GetAPIReader(),
-				Pool:          mgr.GetClient(),
-				PoolReader:    mgr.GetAPIReader(),
-				Pools:         served,
-			}).SetupWithManager(mgr, central); err != nil {
-				return fmt.Errorf("setting up broker: %w", err)
-			}
-			if err := (&broker.CapacityReporter{
-				Central:            central.GetClient(),
-				Pool:               mgr.GetClient(),
-				Pools:              served,
-				LeaseNamespace:     c.leaseNamespace,
-				LostHostQuarantine: c.lostHostQuarantine,
-			}).SetupWithManager(mgr, central); err != nil {
-				return fmt.Errorf("setting up the capacity reporter: %w", err)
-			}
-			return nil
-		},
-	}); err != nil {
-		log.Error(err, "adding the central attacher")
-		os.Exit(1)
-	}
-	if err := (&hostscheduler.Reconciler{
-		Client:             mgr.GetClient(),
+	// outage): the heartbeat Lease (central's kube-apiserver) is renewed
+	// from a previously confirmed registration, and the controllers that
+	// need central's ectobase API are attached once it confirms the
+	// registration (Assemble).
+	if err := broker.Assemble(mgr, broker.Config{
+		Cell:               c.cell,
+		Pool:               c.pool,
+		CentralConfig:      centralCfg,
+		CentralEndpoint:    endpoint,
 		LeaseNamespace:     c.leaseNamespace,
+		HostGrace:          c.hostGrace,
 		LostHostQuarantine: c.lostHostQuarantine,
-	}).SetupWithManager(mgr); err != nil {
-		log.Error(err, "setting up the host scheduler")
-		os.Exit(1)
-	}
-	if err := (&hostwatch.Reconciler{
-		Client:         mgr.GetClient(),
-		LeaseNamespace: c.leaseNamespace,
-		Grace:          c.hostGrace,
-	}).SetupWithManager(mgr); err != nil {
-		log.Error(err, "setting up the hostwatch")
-		os.Exit(1)
-	}
-	if err := mgr.Add(&broker.PoolLeaseRenewer{
-		Central:   centralLeases,
-		Pools:     served,
-		Namespace: c.poolLeaseNamespace,
-		Duration:  c.poolLeaseDuration,
+		HeartbeatDuration:  c.heartbeatDuration,
+		Health:             broker.Cadence{Interval: c.healthInterval, Jitter: c.healthJitter},
 	}); err != nil {
-		log.Error(err, "adding the pool Lease renewer")
+		log.Error(err, "assembling the broker")
 		os.Exit(1)
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

@@ -21,7 +21,7 @@ const chart = "../../deploy/helm/ectobase"
 // central, reaching its cell through a kubeconfig Secret, and access for
 // another.
 var everything = []string{
-	"--set-json", `brokers=[{"name":"pool-a","pools":["pool-a"],"cellKubeconfigSecret":"pool-a-cell"}]`,
+	"--set-json", `brokers=[{"name":"pool-a","pool":"pool-a","cellKubeconfigSecret":"pool-a-cell"}]`,
 	"--set-json", `brokerAccess=["pool-b"]`,
 }
 
@@ -283,10 +283,12 @@ func TestCellRejects(t *testing.T) {
 		"a host twice":                      {cell("--set-json", `cell.hosts=[{"name":"h","node":"n","storageAddresses":["10.0.0.1"]},{"name":"h","node":"m","storageAddresses":["10.0.0.2"]}]`), `cell.hosts: "h" twice`},
 		"the controller manager":            {cell("--set", "controllerManager.enabled=true"), "controllerManager.enabled needs apiserver.mode central"},
 		"broker access":                     {cell("--set-json", `brokerAccess=["pool-b"]`), "brokerAccess needs apiserver.mode central"},
-		"a cell broker without central":     {cell("--set-json", `brokers=[{"name":"pool-a","pools":["pool-a"]}]`), "brokers[].centralKubeconfigSecret is required in cell mode"},
+		"a cell broker without central":     {cell("--set-json", `brokers=[{"name":"pool-a","pool":"pool-a"}]`), "brokers[].centralKubeconfigSecret is required in cell mode"},
 		"a computelet in central":           {[]string{"--set", "computelet.enabled=true"}, "computelet.enabled needs apiserver.mode cell"},
-		"a central broker without its cell": {[]string{"--set-json", `brokers=[{"name":"pool-a","pools":["pool-a"]}]`}, "brokers[].cellKubeconfigSecret is required in central mode"},
-		"poolKubeconfigSecret":              {[]string{"--set-json", `brokers=[{"name":"pool-a","pools":["pool-a"],"poolKubeconfigSecret":"x"}]`}, "poolKubeconfigSecret was renamed cellKubeconfigSecret"},
+		"a central broker without its cell": {[]string{"--set-json", `brokers=[{"name":"pool-a","pool":"pool-a"}]`}, "brokers[].cellKubeconfigSecret is required in central mode"},
+		"poolKubeconfigSecret":              {[]string{"--set-json", `brokers=[{"name":"pool-a","pool":"pool-a","poolKubeconfigSecret":"x"}]`}, "poolKubeconfigSecret was renamed cellKubeconfigSecret"},
+		"several pools":                     {[]string{"--set-json", `brokers=[{"name":"pool-a","pools":["pool-a"],"cellKubeconfigSecret":"x"}]`}, "brokers[].pools was replaced by brokers[].pool"},
+		"a broker without a pool":           {[]string{"--set-json", `brokers=[{"name":"pool-a","cellKubeconfigSecret":"x"}]`}, "brokers[].pool is required"},
 	} {
 		if msg := charttest.RenderError(t, chart, tt.args...); !strings.Contains(msg, tt.want) {
 			t.Errorf("%s: render error %q lacks %q", name, msg, tt.want)

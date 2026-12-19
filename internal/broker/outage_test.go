@@ -10,7 +10,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
@@ -31,34 +31,37 @@ import (
 // A central whose ectobase apiserver is down serves only Kubernetes' own
 // groups, as a bare kube-apiserver does. The broker's main attaches the
 // central cluster in the background for that reason (CentralAttacher) and
-// renews the pool Leases through a plain client from the start.
+// renews the heartbeat Lease through a plain client from the start.
 var _ = Describe("a broker whose central serves no ectobase API", func() {
-	It("cannot attach central, and still renews its pools' Leases", func(ctx SpecContext) {
+	It("cannot attach central, and still renews its heartbeat Lease", func(ctx SpecContext) {
 		env := &envtest.Environment{}
 		cfg, err := env.Start()
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(env.Stop)
 
-		_, err = broker.NewCentralCluster(cfg, scheme, []string{servedPool})
+		_, err = broker.NewCentralCluster(cfg, scheme, "cell-"+servedPool, servedPool)
 		Expect(err).To(HaveOccurred(), "the central cluster's cache needs runtime.ectobase.dev; this is why the broker attaches it in the background")
 
 		start := time.Now()
-		_, err = broker.AttachCentral(cfg, scheme, []string{servedPool}, 10*time.Second)
+		_, err = broker.AttachCentral(cfg, scheme, "cell-"+servedPool, servedPool, 10*time.Second)
 		Expect(err).To(MatchError(ContainSubstring("central does not serve " + runtimev1alpha1.SchemeGroupVersion.String())))
 		Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second), "a central that answers without the group is told apart at once")
 
 		leases, err := client.New(cfg, client.Options{Scheme: scheme})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(leases.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ectobase-system"}})).To(Succeed())
+		Expect(leases.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: computev1alpha1.CellNamespace}})).To(Succeed())
+		leaseName := computev1alpha1.CellLeaseName("cell-" + servedPool)
+		Expect(leases.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: computev1alpha1.CellNamespace, Name: leaseName}})).To(Succeed())
 		rctx, cancel := context.WithCancel(ctx)
 		DeferCleanup(cancel)
 		go func() {
 			defer GinkgoRecover()
-			Expect((&broker.PoolLeaseRenewer{Central: leases, Pools: sets.New(servedPool), Namespace: "ectobase-system", Duration: 4 * time.Second}).Start(rctx)).To(Succeed())
+			Expect((&broker.Heartbeat{Kube: leases, Cell: "cell-" + servedPool, Duration: 4 * time.Second,
+				Holder: func() (types.UID, bool) { return "identity", true }}).Start(rctx)).To(Succeed())
 		}()
 		Eventually(func(g Gomega) {
 			var l coordinationv1.Lease
-			g.Expect(leases.Get(ctx, client.ObjectKey{Namespace: "ectobase-system", Name: "pool-" + servedPool}, &l)).To(Succeed())
+			g.Expect(leases.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: leaseName}, &l)).To(Succeed())
 			g.Expect(l.Spec.RenewTime).NotTo(BeNil())
 		}).Should(Succeed())
 	})
@@ -93,7 +96,7 @@ var _ = Describe("a broker attaching central after its manager started", func() 
 		By("attaching central to the started manager")
 		Expect(mgr.Add(&broker.CentralAttacher{
 			Attach: func() (cluster.Cluster, error) {
-				return broker.AttachCentral(centralCfg, scheme, []string{attachedPool}, 10*time.Second)
+				return broker.AttachCentral(centralCfg, scheme, "cell-"+attachedPool, attachedPool, 10*time.Second)
 			},
 			Add: mgr.Add,
 			Setup: func(c cluster.Cluster) error {
@@ -101,7 +104,7 @@ var _ = Describe("a broker attaching central after its manager started", func() 
 					Central:       c.GetClient(),
 					CentralReader: c.GetAPIReader(),
 					Pool:          mgr.GetClient(),
-					Pools:         sets.New(attachedPool),
+					PoolName:      attachedPool,
 				}).SetupWithManager(mgr, c)
 			},
 			Interval: 100 * time.Millisecond,

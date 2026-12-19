@@ -27,7 +27,7 @@ import (
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
-// CapacityReporter writes, for every pool the broker serves, what the pool's
+// CapacityReporter writes, for the pool the broker serves, what the pool's
 // live hosts offer per machine class to central's MachinePool.status.classes,
 // and the deduplicated network profiles of its live hosts
 // (status.networkProfiles). It runs in the pool cluster's manager, like the
@@ -38,8 +38,8 @@ type CapacityReporter struct {
 	Central client.Client
 	// Pool reads the pool cluster's Hosts, Leases and instance copies.
 	Pool client.Client
-	// Pools are the pools this broker serves.
-	Pools sets.Set[string]
+	// PoolName is the pool this broker serves, its cell's.
+	PoolName string
 	// LeaseNamespace holds the hosts' Leases.
 	LeaseNamespace string
 	// Now returns the current time; nil means time.Now.
@@ -56,7 +56,7 @@ type CapacityReporter struct {
 // Reconcile reports the capacity of the pool named by req.
 func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	name := req.Name
-	if !r.Pools.Has(name) {
+	if name != r.PoolName {
 		return ctrl.Result{}, nil
 	}
 	mp := &computev1alpha1.MachinePool{}
@@ -204,14 +204,10 @@ func sameCapacity(have []computev1alpha1.MachinePoolClassStatus, want []hostsche
 // and the pool cluster's Hosts, Leases and instance copies.
 func (r *CapacityReporter) SetupWithManager(mgr ctrl.Manager, centralCluster cluster.Cluster) error {
 	allPools := func() []reconcile.Request {
-		reqs := make([]reconcile.Request, 0, r.Pools.Len())
-		for _, p := range sets.List(r.Pools) {
-			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: p}})
-		}
-		return reqs
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: r.PoolName}}}
 	}
 	served := func(pool string) []reconcile.Request {
-		if !r.Pools.Has(pool) {
+		if pool != r.PoolName {
 			return nil
 		}
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: pool}}}

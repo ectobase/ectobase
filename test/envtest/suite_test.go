@@ -31,7 +31,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
@@ -234,15 +233,14 @@ func startBroker(cell *testenv.Cell, name string) func() {
 		}},
 	})
 	Expect(err).NotTo(HaveOccurred())
-	centralCluster, err := broker.NewCentralCluster(centralCfg, scheme, []string{name})
+	centralCluster, err := broker.NewCentralCluster(centralCfg, scheme, "cell-"+name, name)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(mgr.Add(centralCluster)).To(Succeed())
-	pools := sets.New(name)
 	Expect((&broker.Reconciler{
 		Central:       centralCluster.GetClient(),
 		CentralReader: centralCluster.GetAPIReader(),
 		Pool:          mgr.GetClient(),
-		Pools:         pools,
+		PoolName:      name,
 	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
 	Expect((&hostscheduler.Reconciler{
 		Client:             mgr.GetClient(),
@@ -252,7 +250,7 @@ func startBroker(cell *testenv.Cell, name string) func() {
 	Expect((&broker.CapacityReporter{
 		Central:            centralCluster.GetClient(),
 		Pool:               mgr.GetClient(),
-		Pools:              pools,
+		PoolName:           name,
 		LeaseNamespace:     runtimev1alpha1.DefaultHostLeaseNamespace,
 		LostHostQuarantine: lostHostQuarantine,
 	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
@@ -261,12 +259,6 @@ func startBroker(cell *testenv.Cell, name string) func() {
 		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 		Grace:          hostGrace,
 	}).SetupWithManager(mgr)).To(Succeed())
-	Expect(mgr.Add(&broker.PoolLeaseRenewer{
-		Central:   centralCluster.GetClient(),
-		Pools:     pools,
-		Namespace: runtimev1alpha1.DefaultPoolLeaseNamespace,
-		Duration:  poolLease,
-	})).To(Succeed())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

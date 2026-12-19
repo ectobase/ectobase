@@ -100,25 +100,27 @@ controllerManager:
 # cell through cellKubeconfigSecret (a broker outside its cell). Both
 # Secrets hold a complete kubeconfig under the key "kubeconfig".
 #   - name: pool-a
-#     pools: [pool-a]
+#     cell: cell-a                  # the ComputeCell; defaults to name
+#     pool: pool-a
 #     centralKubeconfigSecret: ""   # required in a cell
 #     cellKubeconfigSecret: ""      # required in central; in a cell, replaces cell.brokerSecret
 brokers: []
 broker:
   image: ectobase-broker
   # The flags of ectobase-broker, by name, with its defaults
-  # (--central-kubeconfig, --cell-kubeconfig and --pools come from
+  # (--central-kubeconfig, --cell-kubeconfig, --cell and --pool come from
   # brokers[] and the cell). The election Lease is in the cell.
   flags:
+    health-interval: 30s
+    health-jitter: 10s
     health-probe-bind-address: ":8081"
+    heartbeat-duration: 40s
     host-grace: 2m
     leader-elect: true
     leader-election-namespace: ectobase-election
     lease-namespace: ectobase-system
     lost-host-quarantine: 3h
     metrics-bind-address: ":8080"
-    pool-lease-duration: 40s
-    pool-lease-namespace: ectobase-system   # the networkproviders' provider Leases
   extraArgs: []
   resources:
     requests: {cpu: 100m, memory: 128Mi}

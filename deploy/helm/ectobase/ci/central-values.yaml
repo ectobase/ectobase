@@ -12,6 +12,6 @@ apiserver:
     caBundle: Y2EK
 brokers:
   - name: pool-a
-    pools: [pool-a]
+    pool: pool-a
     cellKubeconfigSecret: pool-a-cell-kubeconfig
 brokerAccess: [pool-b]

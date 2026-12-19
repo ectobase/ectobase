@@ -39,8 +39,8 @@ func TestFlagValuesAreQuoted(t *testing.T) {
 // the ServiceAccount <release>-broker-<name>.
 func TestBrokerNamesAreUnique(t *testing.T) {
 	for _, set := range [][]string{
-		{"--set-json", `brokers=[{"name":"a","pools":["a"]}]`, "--set-json", `brokerAccess=["a"]`},
-		{"--set-json", `brokers=[{"name":"a","pools":["a"]},{"name":"a","pools":["b"]}]`},
+		{"--set-json", `brokers=[{"name":"a","pool":"a"}]`, "--set-json", `brokerAccess=["a"]`},
+		{"--set-json", `brokers=[{"name":"a","pool":"a"},{"name":"a","pool":"b"}]`},
 		{"--set-json", `brokerAccess=["a","a"]`},
 	} {
 		if out := charttest.RenderError(t, chart, set...); !strings.Contains(out, `broker name "a" is used twice`) {

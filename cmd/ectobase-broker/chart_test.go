@@ -13,7 +13,7 @@ import (
 const chart = "../../deploy/helm/ectobase"
 
 // The flags the template sets from brokers[] and the cell.
-var templateSet = []string{"central-kubeconfig", "pools", "cell-kubeconfig"}
+var templateSet = []string{"central-kubeconfig", "cell", "pool", "cell-kubeconfig"}
 
 // The chart renders the binary's flags at their defaults, and has a value
 // for each of them.

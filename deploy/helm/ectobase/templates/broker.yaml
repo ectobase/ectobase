@@ -27,7 +27,9 @@ rules:
 {{- if and (not $cell) (not .cellKubeconfigSecret) }}{{ fail "brokers[].cellKubeconfigSecret is required in central mode: a broker reaches its cell through it" }}{{ end }}
 {{- $name := printf "%s-broker-%s" $.Release.Name .name }}
 {{- $flags := deepCopy $.Values.broker.flags }}
-{{- $_ := set $flags "pools" (join "," (required "brokers[].pools is required" .pools)) }}
+{{- if hasKey . "pools" }}{{ fail "brokers[].pools was replaced by brokers[].pool: a broker serves one cell and its one pool" }}{{ end }}
+{{- $_ := set $flags "cell" (.cell | default .name) }}
+{{- $_ := set $flags "pool" (required "brokers[].pool is required" .pool) }}
 {{- $_ := set $flags "central-kubeconfig" "/etc/ectobase/central/kubeconfig" }}
 {{- $_ := set $flags "cell-kubeconfig" "/etc/ectobase/cell-kubeconfig/kubeconfig" }}
 ---

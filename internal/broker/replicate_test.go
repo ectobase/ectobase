@@ -12,7 +12,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -79,7 +78,7 @@ func grants(netPhase, volPhase runtimev1alpha1.GrantPhase) Grants {
 }
 
 func TestDeliverable(t *testing.T) {
-	pools := sets.New("pool-a")
+	pools := "pool-a"
 	ready := runtimev1alpha1.GrantPhaseReady
 	// readyOn returns Ready grants whose volume grant is placed on pool ("" for unplaced).
 	readyOn := func(pool string) Grants {

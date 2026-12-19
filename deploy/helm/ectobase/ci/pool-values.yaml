@@ -34,5 +34,5 @@ computelet:
     volume-plugin-endpoint: unix:///run/ectobase/ceph-volume-plugin.sock
 brokers:
   - name: pool-a
-    pools: [pool-a]
+    pool: pool-a
     centralKubeconfigSecret: central-kubeconfig

@@ -15,7 +15,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -366,7 +365,7 @@ var _ = Describe("broker", func() {
 				CentralReader: central,
 				Pool:          poolAbsentClient{Client: pool},
 				PoolReader:    pool,
-				Pools:         sets.New(servedPool),
+				PoolName:      servedPool,
 			}
 			_, err := blind.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
 			Expect(err).NotTo(HaveOccurred())
@@ -495,7 +494,7 @@ var _ = Describe("broker", func() {
 			CentralReader: failingClient{Client: central},
 			Pool:          pool,
 			PoolReader:    pool,
-			Pools:         sets.New(servedPool),
+			PoolName:      servedPool,
 		}
 		_, err := unreachable.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
 		Expect(err).To(HaveOccurred(), "an unreadable central is an error, never absence")
@@ -507,7 +506,7 @@ var _ = Describe("broker", func() {
 			CentralReader: failingClient{Client: central},
 			Pool:          pool,
 			PoolReader:    pool,
-			Pools:         sets.New(servedPool),
+			PoolName:      servedPool,
 		}
 		_, err = unconfirmed.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
 		Expect(err).To(HaveOccurred(), "a failed live read is an error, never evidence of deletion")
@@ -561,7 +560,7 @@ var _ = Describe("broker", func() {
 			Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
 
 			By("attaching central filtered to a pool nothing is placed on")
-			wrong, err := broker.NewCentralCluster(centralCfg, scheme, []string{"pool-z"})
+			wrong, err := broker.NewCentralCluster(centralCfg, scheme, "cell-pool-z", "pool-z")
 			Expect(err).NotTo(HaveOccurred())
 			clusterCtx, cancel := context.WithCancel(ctx)
 			DeferCleanup(cancel)
@@ -573,7 +572,7 @@ var _ = Describe("broker", func() {
 				CentralReader: wrong.GetAPIReader(),
 				Pool:          pool,
 				PoolReader:    pool,
-				Pools:         sets.New("pool-z"),
+				PoolName:      "pool-z",
 			}
 			_, err = misconfigured.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
 			Expect(err).NotTo(HaveOccurred())

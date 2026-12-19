@@ -12,7 +12,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -86,14 +85,14 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	var poolCfg = startPool(scheme)
 	mgr, err := ctrl.NewManager(poolCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
-	centralCluster, err := broker.NewCentralCluster(centralCfg, scheme, []string{servedPool})
+	centralCluster, err := broker.NewCentralCluster(centralCfg, scheme, "cell-"+servedPool, servedPool)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(mgr.Add(centralCluster)).To(Succeed())
 	Expect((&broker.Reconciler{
 		Central:       centralCluster.GetClient(),
 		CentralReader: centralCluster.GetAPIReader(),
 		Pool:          mgr.GetClient(),
-		Pools:         sets.New(servedPool),
+		PoolName:      servedPool,
 	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
 	testenv.RunManager(mgr)
 })

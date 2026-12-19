@@ -13,16 +13,21 @@ import (
 	"github.com/ectobase/ectobase/internal/hostwatch"
 )
 
+// required are the flags every command line needs.
+var required = []string{"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a", "--pool=pool-a"}
+
+func with(args ...string) []string { return append(append([]string{}, required...), args...) }
+
 func TestParseFlags(t *testing.T) {
-	c, err := parseFlags([]string{"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=pool-a, pool-b"})
+	c, err := parseFlags(required)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.cellKubeconfig != "/etc/cell" {
-		t.Errorf("cell kubeconfig %q", c.cellKubeconfig)
+	if c.cellKubeconfig != "/etc/cell" || c.centralKubeconfig != "/etc/central" {
+		t.Errorf("cell kubeconfig %q, central %q", c.cellKubeconfig, c.centralKubeconfig)
 	}
-	if c.centralKubeconfig != "/etc/central" || c.pools.Len() != 2 || !c.pools.HasAll("pool-a", "pool-b") {
-		t.Errorf("central %q pools %v", c.centralKubeconfig, c.pools)
+	if c.cell != "cell-a" || c.pool != "pool-a" {
+		t.Errorf("cell %q pool %q", c.cell, c.pool)
 	}
 	if c.leaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace {
 		t.Errorf("lease namespace = %q", c.leaseNamespace)
@@ -38,7 +43,7 @@ func TestParseFlags(t *testing.T) {
 }
 
 func TestParseFlagsLeaderElectionCanBeTurnedOff(t *testing.T) {
-	c, err := parseFlags([]string{"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=pool-a", "--leader-elect=false"})
+	c, err := parseFlags(with("--leader-elect=false"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,21 +54,23 @@ func TestParseFlagsLeaderElectionCanBeTurnedOff(t *testing.T) {
 
 func TestParseFlagsRejects(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no central kubeconfig":   {"--cell-kubeconfig=/etc/cell", "--pools=pool-a"},
-		"no cell kubeconfig":      {"--central-kubeconfig=/etc/central", "--pools=pool-a"},
-		"no pools":                {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools= ,"},
-		"unknown flag":            {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=pool-a", "--bogus"},
-		"no host grace":           {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=pool-a", "--host-grace=0s"},
-		"no lost-host quarantine": {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=pool-a", "--lost-host-quarantine=0s"},
-		"a sub-second pool lease": {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=pool-a", "--pool-lease-duration=500ms"},
-		"no pool lease namespace": {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=pool-a", "--pool-lease-namespace="},
-		"no election namespace":   {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=pool-a", "--leader-election-namespace="},
-		// A pool name is a MachinePool name and a label value: a DNS-1123
-		// label. Central would never serve a pool named otherwise, and the
-		// broker would retry attaching central forever.
-		"a 64-character pool":       {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=" + strings.Repeat("p", 64)},
-		"an uppercase pool":         {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=Pool_A"},
-		"an empty pool in the list": {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=pool-a,,pool-b"},
+		"no central kubeconfig":   {"--cell-kubeconfig=/etc/cell", "--cell=cell-a", "--pool=pool-a"},
+		"no cell kubeconfig":      {"--central-kubeconfig=/etc/central", "--cell=cell-a", "--pool=pool-a"},
+		"no cell":                 {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pool=pool-a"},
+		"no pool":                 {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a"},
+		"unknown flag":            with("--bogus"),
+		"no host grace":           with("--host-grace=0s"),
+		"no lost-host quarantine": with("--lost-host-quarantine=0s"),
+		"a sub-second heartbeat":  with("--heartbeat-duration=500ms"),
+		"no health interval":      with("--health-interval=0s"),
+		"a negative jitter":       with("--health-jitter=-1s"),
+		"no election namespace":   with("--leader-election-namespace="),
+		// A pool is a MachinePool name and a label value, a cell a
+		// ComputeCell name and part of a ServiceAccount's: DNS-1123 labels.
+		"a 64-character pool": {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a", "--pool=" + strings.Repeat("p", 64)},
+		"an uppercase pool":   {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a", "--pool=Pool_A"},
+		"two pools":           {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a", "--pool=pool-a,pool-b"},
+		"an uppercase cell":   {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=Cell_A", "--pool=pool-a"},
 	} {
 		if _, err := parseFlags(args); err == nil {
 			t.Errorf("%s: parseFlags accepted %v", name, args)
@@ -71,34 +78,51 @@ func TestParseFlagsRejects(t *testing.T) {
 	}
 }
 
+// The pool Lease flags are gone (hard cutover): naming one says what
+// replaced it.
+func TestParseFlagsNamesWhatReplacedTheRemovedFlags(t *testing.T) {
+	for flag, want := range map[string]string{
+		"--pools=pool-a":                     "was replaced by --cell and --pool",
+		"--pool-lease-duration=40s":          "the heartbeat Lease is ectobase-cells/cell-<cell>",
+		"--pool-lease-namespace=ectobase-ns": "the heartbeat Lease is ectobase-cells/cell-<cell>",
+	} {
+		_, err := parseFlags(with(flag))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want it to say %q", flag, err, want)
+		}
+	}
+}
+
 func TestParseFlagsRecovery(t *testing.T) {
-	c, err := parseFlags([]string{"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=pool-a"})
+	c, err := parseFlags(required)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.hostGrace != hostwatch.DefaultGrace || c.poolLeaseDuration != broker.DefaultPoolLeaseDuration ||
-		c.poolLeaseNamespace != runtimev1alpha1.DefaultPoolLeaseNamespace || c.lostHostQuarantine != 3*time.Hour {
-		t.Errorf("defaults: host grace %v, pool lease %v in %q, lost-host quarantine %v", c.hostGrace, c.poolLeaseDuration, c.poolLeaseNamespace, c.lostHostQuarantine)
+	if c.hostGrace != hostwatch.DefaultGrace || c.heartbeatDuration != broker.DefaultHeartbeatDuration || c.lostHostQuarantine != 3*time.Hour ||
+		c.healthInterval != 30*time.Second || c.healthJitter != 10*time.Second {
+		t.Errorf("defaults: host grace %v, heartbeat %v, lost-host quarantine %v, health %v ± %v",
+			c.hostGrace, c.heartbeatDuration, c.lostHostQuarantine, c.healthInterval, c.healthJitter)
 	}
-	c, err = parseFlags([]string{"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=pool-a",
-		"--host-grace=30s", "--pool-lease-duration=8s", "--pool-lease-namespace=leases", "--lost-host-quarantine=6h"})
+	c, err = parseFlags(with("--host-grace=30s", "--heartbeat-duration=8s", "--lost-host-quarantine=6h", "--health-interval=1m", "--health-jitter=0s"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.hostGrace != 30*time.Second || c.poolLeaseDuration != 8*time.Second || c.poolLeaseNamespace != "leases" || c.lostHostQuarantine != 6*time.Hour {
-		t.Errorf("set: host grace %v, pool lease %v in %q, lost-host quarantine %v", c.hostGrace, c.poolLeaseDuration, c.poolLeaseNamespace, c.lostHostQuarantine)
+	if c.hostGrace != 30*time.Second || c.heartbeatDuration != 8*time.Second || c.lostHostQuarantine != 6*time.Hour ||
+		c.healthInterval != time.Minute || c.healthJitter != 0 {
+		t.Errorf("set: host grace %v, heartbeat %v, lost-host quarantine %v, health %v ± %v",
+			c.hostGrace, c.heartbeatDuration, c.lostHostQuarantine, c.healthInterval, c.healthJitter)
 	}
 }
 
 func TestParseFlagsEmptyElectionNamespaceWithoutLeaderElection(t *testing.T) {
-	if _, err := parseFlags([]string{"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pools=pool-a", "--leader-elect=false", "--leader-election-namespace="}); err != nil {
+	if _, err := parseFlags(with("--leader-elect=false", "--leader-election-namespace=")); err != nil {
 		t.Fatalf("an unused empty namespace: %v", err)
 	}
 }
 
 func TestParseFlagsNamesWhatIsRequired(t *testing.T) {
-	_, err := parseFlags([]string{"--central-kubeconfig=/etc/central", "--pools=pool-a"})
-	if err == nil || err.Error() != "--central-kubeconfig, --cell-kubeconfig and --pools are required" {
+	_, err := parseFlags([]string{"--central-kubeconfig=/etc/central", "--cell=cell-a", "--pool=pool-a"})
+	if err == nil || err.Error() != "--central-kubeconfig, --cell-kubeconfig, --cell and --pool are required" {
 		t.Errorf("parseFlags without --cell-kubeconfig: %v", err)
 	}
 }
