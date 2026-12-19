@@ -12,6 +12,8 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -273,4 +275,105 @@ func TestTenureEndsWhileClientGoLeadsOn(t *testing.T) {
 	if !le.IsLeader() {
 		t.Fatal("client-go no longer leads")
 	}
+}
+
+// TestTenureEndsOnAHolderChangeWhileClientGoRuns runs client-go's elector
+// on the lock: once leading, another contender takes the Lease over (a
+// holder change at transitions+1). The elector's next renewal sees it, and
+// the tenure ends.
+func TestTenureEndsOnAHolderChangeWhileClientGoRuns(t *testing.T) {
+	cs := fakeCell()
+	conditionalUpdates(cs)
+	lock, tenure := newFencedLock(cs.CoordinationV1(), ns, name, me)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	le, err := leaderelection.NewLeaderElector(leaderelection.LeaderElectionConfig{
+		Lock: lock, LeaseDuration: 3 * time.Second, RenewDeadline: 2 * time.Second, RetryPeriod: 50 * time.Millisecond,
+		Callbacks: leaderelection.LeaderCallbacks{
+			OnStartedLeading: func(context.Context) { close(started) },
+			OnStoppedLeading: func() {},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go le.Run(ctx)
+	<-started
+	got, err := tenure.Token()
+	if err != nil || got.Holder != me {
+		t.Fatalf("captured %+v, %v", got, err)
+	}
+
+	write(t, cs, false, "pod-2_b", got.Transitions+1)
+	select {
+	case <-tenure.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the tenure did not end")
+	}
+	if !errors.Is(tenure.Err(), ErrTenureChanged) {
+		t.Fatalf("Err %v", tenure.Err())
+	}
+}
+
+// TestTenureObservesEveryLeaseAnswer: a Patch's or an Apply's answer feeds
+// the tenure as a Get's, a Create's or an Update's does (B7.4a review,
+// minor 6): client-go's LeaseLock uses none of them today, but a lock that
+// did would otherwise renew on a tenure that is over unnoticed.
+func TestTenureObservesEveryLeaseAnswer(t *testing.T) {
+	for _, op := range []string{"patch", "apply"} {
+		ctx := context.Background()
+		cs := fakeCell()
+		lock, tenure := newFencedLock(cs.CoordinationV1(), ns, name, me)
+		if err := lock.Create(ctx, record(me, 0)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tenure.Token(); err != nil {
+			t.Fatal(err)
+		}
+		// Another holder, in the Lease the operation answers with (the fake
+		// clientset sends an Apply as a patch).
+		cs.PrependReactor("patch", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, UID: "uid-1"},
+				Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("pod-2_b"), LeaseTransitions: ptr.To[int32](1)}}, nil
+		})
+		leases := observedLeases{LeasesGetter: cs.CoordinationV1(), t: tenure}.Leases(ns)
+		var err error
+		if op == "patch" {
+			_, err = leases.Patch(ctx, name, types.MergePatchType, []byte(`{}`), metav1.PatchOptions{})
+		} else {
+			_, err = leases.Apply(ctx, coordinationv1ac.Lease(name, ns), metav1.ApplyOptions{FieldManager: "t", Force: true})
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", op, err)
+		}
+		if !ended(tenure) {
+			t.Errorf("%s: the answer with another holder did not end the tenure", op)
+		}
+	}
+}
+
+// conditionalUpdates makes cs's Lease writes behave as a server's do: each
+// write gets a new resourceVersion, and an Update conditional on another
+// one conflicts. client-go's fast-path renewal relies on that conflict to
+// notice another writer.
+func conditionalUpdates(cs *fake.Clientset) {
+	var rv atomic.Int64
+	stamp := func(l *coordinationv1.Lease) { l.ResourceVersion = fmt.Sprint(rv.Add(1)) }
+	cs.PrependReactor("create", "leases", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		stamp(a.(k8stesting.CreateAction).GetObject().(*coordinationv1.Lease))
+		return false, nil, nil
+	})
+	cs.PrependReactor("update", "leases", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		l := a.(k8stesting.UpdateAction).GetObject().(*coordinationv1.Lease)
+		cur, err := cs.Tracker().Get(coordinationv1.SchemeGroupVersion.WithResource("leases"), l.Namespace, l.Name)
+		if err != nil {
+			return true, nil, err
+		}
+		if stored := cur.(*coordinationv1.Lease).ResourceVersion; l.ResourceVersion != "" && l.ResourceVersion != stored {
+			return true, nil, apierrors.NewConflict(coordinationv1.Resource("leases"), l.Name, fmt.Errorf("resourceVersion %s, stored %s", l.ResourceVersion, stored))
+		}
+		stamp(l)
+		return false, nil, nil
+	})
 }

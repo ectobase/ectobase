@@ -13,6 +13,8 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	coordinationv1client "k8s.io/client-go/kubernetes/typed/coordination/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
@@ -180,4 +182,14 @@ func (t *Tenure) End(err error) {
 	if t.err == nil && t.token != nil {
 		t.endLocked(fmt.Errorf("%w: %w", ErrTenureChanged, err))
 	}
+}
+
+// Patch and Apply feed the tenure too: client-go's LeaseLock uses neither,
+// but a lock that did must not renew on a tenure that is over unnoticed.
+func (c observedLeaseClient) Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (*coordinationv1.Lease, error) {
+	return c.answer(c.LeaseInterface.Patch(ctx, name, pt, data, opts, subresources...))
+}
+
+func (c observedLeaseClient) Apply(ctx context.Context, l *coordinationv1ac.LeaseApplyConfiguration, opts metav1.ApplyOptions) (*coordinationv1.Lease, error) {
+	return c.answer(c.LeaseInterface.Apply(ctx, l, opts))
 }
