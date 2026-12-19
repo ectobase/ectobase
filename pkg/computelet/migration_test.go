@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
@@ -29,12 +30,19 @@ func TestMigrationLabels(t *testing.T) {
 		{name: "no capability", caps: nil, want: map[string]string{}},
 		{
 			name: "live migration in a group",
-			caps: map[string]string{CapabilityLiveMigration: "true", CapabilityMigrationGroup: "epyc-9004.ch-46"},
+			caps: map[string]string{capability.LiveMigration: "true", capability.MigrationDurableCancellation: "true", capability.MigrationGroup: "epyc-9004.ch-46"},
 			want: map[string]string{runtimev1alpha1.LabelLiveMigration: "true", runtimev1alpha1.LabelMigrationGroup: "epyc-9004.ch-46"},
 		},
 		{
+			// Without durable cancellation a lost Migrate could transfer the
+			// guest after a rollback ([af] §4.22.1): offline migration only.
+			name: "live migration without durable cancellation",
+			caps: map[string]string{capability.LiveMigration: "true", capability.MigrationGroup: "g1"},
+			want: map[string]string{runtimev1alpha1.LabelMigrationGroup: "g1"},
+		},
+		{
 			name: "a group without live migration",
-			caps: map[string]string{CapabilityLiveMigration: "false", CapabilityMigrationGroup: "g1"},
+			caps: map[string]string{capability.LiveMigration: "false", capability.MigrationDurableCancellation: "true", capability.MigrationGroup: "g1"},
 			want: map[string]string{runtimev1alpha1.LabelMigrationGroup: "g1"},
 		},
 	} {

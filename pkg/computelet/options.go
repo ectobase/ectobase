@@ -104,6 +104,10 @@ type Options struct {
 	// no lock: tests, and providers that run several hosts' computelets in
 	// one process, each host's alone.
 	HostLockFile string
+	// JournalDir is the migration journal's directory (see Journal):
+	// every Migrate and CancelMigration is recorded there before it is
+	// issued. Empty keeps the journal in memory: tests only.
+	JournalDir string
 }
 
 // NetworkPluginEndpoint is one NetworkPlugin socket of the host.

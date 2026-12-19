@@ -209,6 +209,7 @@ computelet:
     cpu: ""
     host-labels: ""
     host-lock-file: /run/ectobase/computelet.lock
+    journal-dir: /run/ectobase/journal
     lease-duration: 40s
     lease-namespace: ectobase-system
     machine-runtime-endpoint: unix:///run/ectobase/machine-runtime.sock

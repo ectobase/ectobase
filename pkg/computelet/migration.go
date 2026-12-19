@@ -19,6 +19,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
@@ -92,6 +93,15 @@ func MigrationReport(inst *runtimev1alpha1.MachineInstance, mig *runtimev1alpha1
 		}
 		if mig.Message != "" {
 			report.WithMessage(mig.Message)
+		}
+		if mig.AttemptID != "" {
+			report.WithAttemptID(mig.AttemptID)
+		}
+		if mig.TransferStarted {
+			report.WithTransferStarted(true)
+		}
+		if mig.Durable {
+			report.WithDurable(true)
 		}
 		status.WithMigration(report)
 	}
@@ -217,41 +227,55 @@ func (r *instanceReconciler) setMigration(ctx context.Context, inst *runtimev1al
 }
 
 // Withdrawn reports whether the lifecycle controller took inst's target
-// endpoint back (a rollback): it names the endpoint still, so the computelet
-// knows which one to answer for (see answerWithdrawn).
+// endpoint back (a rollback): it names the endpoint and its attempt still,
+// so the computelet knows which attempt to answer for (see answerWithdrawn).
 func Withdrawn(inst *runtimev1alpha1.MachineInstance) bool {
 	return inst.Spec.Migration != nil && inst.Spec.Migration.Withdrawn
 }
 
-// answerWithdrawn reports a definitive answer for the target endpoint the
-// lifecycle controller withdrew from inst, whose machine's migration is mig
-// (migration spec §3.8): a migration to it that still runs is cancelled,
-// and the machine's phase reported, Cancelled, or Succeeded if the transfer
-// won; an ended one is reported as it ended; an answer inst reports already
-// is kept. A machine with no migration to it gets the report Cancelled with
-// NotStartedMessage: written only once the endpoint is seen withdrawn, after
-// which no Migrate to it is ever called (see reportedMigration). The
-// lifecycle controller deletes the target only on such an answer, never on
-// silence.
-func (r *instanceReconciler) answerWithdrawn(ctx context.Context, inst *runtimev1alpha1.MachineInstance, ref *machinev1alpha1.MachineRef, endpoint string, mig *machinev1alpha1.MigrationStatus) (*runtimev1alpha1.InstanceMigrationStatus, error) {
-	if mig.GetTargetEndpoint() == endpoint {
-		if mig.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
-			resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CancelMigration, &machinev1alpha1.CancelMigrationRequest{Ref: ref})
-			if err != nil {
-				return nil, fmt.Errorf("cancelling the migration to withdrawn %s: %w", endpoint, err)
-			}
-			mig = resp.GetMigration()
-		}
-		if report := MigrationOf(mig); report != nil {
-			return report, nil
-		}
+// answerWithdrawn reports an answer for the attempt the lifecycle
+// controller withdrew from inst, to endpoint (migration spec §3.8, [af]
+// §4.22.1): what CancelMigration of the attempt returns, which the host
+// holds durably. For an attempt it never started, the host keeps a
+// tombstone, so a Migrate of it that is still on its way is refused. An
+// answer inst reports already that settles the attempt (Succeeded, or
+// positive evidence it never handed the machine over) is kept, without a
+// call. The computelet never infers that the attempt did not start from a
+// machine that shows no migration: a Migrate whose answer was lost may still
+// start one. Without an answer, the previous report stands, and the call is
+// repeated. The lifecycle controller lets the target go only on such
+// positive evidence, never on silence.
+func (r *instanceReconciler) answerWithdrawn(ctx context.Context, inst *runtimev1alpha1.MachineInstance, ref *machinev1alpha1.MachineRef, endpoint, attempt string) (*runtimev1alpha1.InstanceMigrationStatus, error) {
+	if settled(inst.Status.Migration, attempt) {
+		return inst.Status.Migration, nil
 	}
-	reported, err := r.reportedMigration(ctx, inst, endpoint)
-	if err != nil || reported != nil {
-		return reported, err
+	st, err := r.cancelMigration(ctx, ref, attempt, endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("cancelling attempt %s to withdrawn %s: %w", attempt, endpoint, err)
 	}
-	return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: runtimev1alpha1.InstanceMigrationCancelled,
-		Message: runtimev1alpha1.NotStartedMessage}, nil
+	if report := MigrationOf(st); report != nil {
+		return report, nil
+	}
+	return nil, fmt.Errorf("CancelMigration of attempt %s answered no outcome", attempt)
+}
+
+// settled reports whether r is an outcome of attempt the lifecycle
+// controller acts on, and no later answer changes: Succeeded, or positive
+// evidence the attempt never handed the machine over.
+func settled(r *runtimev1alpha1.InstanceMigrationStatus, attempt string) bool {
+	return r != nil && attempt != "" && r.AttemptID == attempt &&
+		(r.Phase == runtimev1alpha1.InstanceMigrationSucceeded || NeverHandedOver(r))
+}
+
+// NeverHandedOver reports whether the report r is positive evidence that
+// its attempt never handed the machine over, and never will: a durable
+// Cancelled, or a durable Failed before the transfer started ([af]
+// §4.22.1).
+func NeverHandedOver(r *runtimev1alpha1.InstanceMigrationStatus) bool {
+	if r == nil || !r.Durable {
+		return false
+	}
+	return r.Phase == runtimev1alpha1.InstanceMigrationCancelled || r.Phase == runtimev1alpha1.InstanceMigrationFailed && !r.TransferStarted
 }
 
 // TargetEndpoint is the endpoint the lifecycle controller asks inst, a live
@@ -263,13 +287,28 @@ func TargetEndpoint(inst *runtimev1alpha1.MachineInstance) string {
 	return inst.Spec.Migration.TargetEndpoint
 }
 
-// MigrationOf is the report of a machine's ERI migration m: the endpoint it
-// migrates to, its phase and message; nil without a migration.
+// AttemptID is the attempt the lifecycle controller asks inst, a live
+// migration's source, to migrate as; "" when it asks for none.
+func AttemptID(inst *runtimev1alpha1.MachineInstance) string {
+	if inst.Spec.Migration == nil {
+		return ""
+	}
+	return inst.Spec.Migration.AttemptID
+}
+
+// MigrationOf is the report of a machine's ERI migration attempt m: its
+// attempt, the endpoint it migrates to, its phase and message, whether its
+// transfer started, and, for a terminal phase, that the host holds it
+// durably (the ERI's migration attempts: a terminal phase of an attempt is
+// its last, persisted before it is answered); nil without a migration.
 func MigrationOf(m *machinev1alpha1.MigrationStatus) *runtimev1alpha1.InstanceMigrationStatus {
 	var phase runtimev1alpha1.InstanceMigrationPhase
+	terminal := true
 	switch m.GetPhase() {
 	case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING:
-		phase = runtimev1alpha1.InstanceMigrationRunning
+		phase, terminal = runtimev1alpha1.InstanceMigrationRunning, false
+	case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCEL_REQUESTED:
+		phase, terminal = runtimev1alpha1.InstanceMigrationCancelRequested, false
 	case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED:
 		phase = runtimev1alpha1.InstanceMigrationSucceeded
 	case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED:
@@ -279,121 +318,139 @@ func MigrationOf(m *machinev1alpha1.MigrationStatus) *runtimev1alpha1.InstanceMi
 	default:
 		return nil
 	}
-	return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: m.GetTargetEndpoint(), Phase: phase, Message: m.GetMessage()}
+	return &runtimev1alpha1.InstanceMigrationStatus{
+		TargetEndpoint: m.GetTargetEndpoint(), AttemptID: m.GetAttemptId(), Phase: phase, Message: m.GetMessage(),
+		TransferStarted: m.GetTransferStarted(), Durable: terminal && m.GetAttemptId() != "",
+	}
+}
+
+// running reports whether the ERI migration m has not ended: RUNNING, or
+// CANCEL_REQUESTED.
+func running(m *machinev1alpha1.MigrationStatus) bool {
+	switch m.GetPhase() {
+	case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING, machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCEL_REQUESTED:
+		return true
+	}
+	return false
 }
 
 // MigrationHolds reports whether a live migration holds inst's machine, as
 // the host reports it in machine, as it is: the computelet then neither
 // corrects its power nor hot-unplugs a volume from it. It holds:
-//   - while the machine reports a migration Running, whatever the
-//     instance's target endpoint
+//   - while the machine reports a migration Running or CancelRequested,
+//     whatever the instance's attempt
 //   - for good once the machine, or the instance's report, shows a migration
 //     Succeeded, even after the target endpoint is withdrawn: the Machine
 //     runs on the target, and powering the source on again would run a
 //     second copy. Only the prune of the source's epoch ends it.
-//   - while the instance has a target endpoint, until the migration to it
-//     ended Failed or Cancelled, as the machine reports it, or as the
-//     instance reports it when the machine reports no migration to it (a
-//     refused Migrate)
+//   - while the instance has a target endpoint, until its attempt ended with
+//     positive evidence that it never handed the machine over (see
+//     NeverHandedOver), as the machine reports it, or as the instance
+//     reports it when the machine reports no migration of it (a refused
+//     Migrate, a tombstone)
 //
 // Only the node tier's manager stands between a migrated-away source and its
 // power: the host never learns of the promotion elsewhere (ERI spec §7.3).
 func MigrationHolds(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) bool {
 	mig, report := machine.GetMigration(), inst.Status.Migration
-	switch mig.GetPhase() {
-	case machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING, machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED:
+	if running(mig) || mig.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED {
 		return true
 	}
 	if report != nil && report.Phase == runtimev1alpha1.InstanceMigrationSucceeded {
 		return true
 	}
-	endpoint := TargetEndpoint(inst)
-	if endpoint == "" {
+	if TargetEndpoint(inst) == "" {
 		return false
 	}
-	if mig.GetTargetEndpoint() == endpoint {
-		return !ended(MigrationOf(mig))
+	attempt := AttemptID(inst)
+	if attempt != "" && mig.GetAttemptId() == attempt {
+		return !NeverHandedOver(MigrationOf(mig))
 	}
-	return report == nil || report.TargetEndpoint != endpoint || !ended(report)
+	return report == nil || report.AttemptID != attempt || !NeverHandedOver(report)
 }
 
 // Migrating reports whether inst, a live migration's source, reports its
-// migration Running. The ERI has no watch, and the lifecycle controller
-// switches over, and the target's routes are promoted, only once the source
-// reports the migration Succeeded: while it runs, the machine is observed
-// every migration poll interval instead of every resync. A target needs no
-// poll: its promotion follows its role, which an event delivers.
+// migration Running or CancelRequested. The ERI has no watch, and the
+// lifecycle controller switches over, and the target's routes are promoted,
+// only once the source reports the migration Succeeded: while it runs, the
+// machine is observed every migration poll interval instead of every
+// resync. A target needs no poll: its promotion follows its role, which an
+// event delivers.
 func Migrating(inst *runtimev1alpha1.MachineInstance) bool {
-	return inst.Status.Migration != nil && inst.Status.Migration.Phase == runtimev1alpha1.InstanceMigrationRunning
-}
-
-// ended reports whether the migration report r ended Failed or Cancelled.
-func ended(r *runtimev1alpha1.InstanceMigrationStatus) bool {
-	return r != nil && (r.Phase == runtimev1alpha1.InstanceMigrationFailed || r.Phase == runtimev1alpha1.InstanceMigrationCancelled)
+	if inst.Status.Migration == nil {
+		return false
+	}
+	switch inst.Status.Migration.Phase {
+	case runtimev1alpha1.InstanceMigrationRunning, runtimev1alpha1.InstanceMigrationCancelRequested:
+		return true
+	}
+	return false
 }
 
 // migrateSource drives the source side of a live migration of inst, whose
-// machine, as realize observed it, is machine (migration spec §4):
-//   - a target endpoint the machine does not migrate to yet: Migrate, which
-//     is idempotent. A migration to the endpoint is never started again, a
-//     Failed one included: a terminal phase allows a new Migrate, and a
-//     repeated one would restart it before the lifecycle controller saw it.
-//     A refusal that is not transient is reported as Failed. Nor is Migrate
-//     called while the instance reports the migration to the endpoint ended
-//     (see reportedMigration): a refusal leaves the machine without one.
-//     A migration to another endpoint that still runs is cancelled first:
-//     a Migrate while one runs elsewhere is refused.
-//   - a withdrawn target endpoint: a definitive answer for it, never a
-//     Migrate (see answerWithdrawn)
+// machine, as realize observed it, is machine (migration spec §4, [af]
+// §4.22.1). Every Migrate and CancelMigration names an attempt, and is
+// journalled (see Journal):
+//   - a target endpoint the machine does not migrate to as its attempt yet:
+//     Migrate, which is idempotent per attempt. An attempt is never started
+//     again once the instance reports it ended (see reportedMigration): the
+//     host keeps its outcome. A Migrate the host refuses for a cancelled
+//     attempt (CANCELLED) is reported durably Cancelled; another refusal
+//     that is not transient is tombstoned first (CancelMigration of the
+//     attempt), so a Migrate of it still on its way cannot start it, and is
+//     reported Failed with the host's answer. Another attempt that still
+//     runs is cancelled first: a Migrate while one runs is refused.
+//   - a withdrawn target endpoint: an answer for its attempt from
+//     CancelMigration, never a Migrate (see answerWithdrawn)
 //   - no target endpoint while the machine's migration runs: CancelMigration
+//     of its attempt
 //
 // It returns the report to write: the machine's migration, or what inst
-// shows while the machine reports none. An error comes without a report to
-// retry with backoff, and with one, the Failed report of a Migrate answered
-// STALE_EPOCH or FENCED, for fail to report Superseded once the report is
-// written.
+// shows while the machine reports none of the attempt. An error comes
+// without a report to retry with backoff, and with one, the Failed report
+// of a Migrate answered STALE_EPOCH or FENCED, for fail to report
+// Superseded once the report is written.
 func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) (*runtimev1alpha1.InstanceMigrationStatus, error) {
 	ref, err := MachineRef(inst)
 	if err != nil {
 		return inst.Status.Migration, nil // realize found it valid; nothing ran under another ref
 	}
-	endpoint, mig := TargetEndpoint(inst), machine.GetMigration()
+	endpoint, attempt, mig := TargetEndpoint(inst), AttemptID(inst), machine.GetMigration()
 	switch {
+	case endpoint != "" && attempt == "":
+		// The apiserver refuses it; met anyway, nothing is called.
+		return inst.Status.Migration, fmt.Errorf("%w: target endpoint %s comes without an attempt id", ErrInvalid, endpoint)
 	case endpoint != "" && Withdrawn(inst):
-		return r.answerWithdrawn(ctx, inst, ref, endpoint, mig)
-	case endpoint != "" && mig.GetTargetEndpoint() != endpoint:
-		reported, err := r.reportedMigration(ctx, inst, endpoint)
+		return r.answerWithdrawn(ctx, inst, ref, endpoint, attempt)
+	case endpoint != "" && mig.GetAttemptId() != attempt:
+		reported, err := r.reportedMigration(ctx, inst, attempt)
 		if err != nil {
 			return nil, err
 		}
 		if reported != nil {
 			return reported, nil
 		}
-		if mig.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
-			// The endpoint was replaced while the migration to the old one
-			// runs: a Migrate to another endpoint would be refused.
-			if _, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CancelMigration, &machinev1alpha1.CancelMigrationRequest{Ref: ref}); err != nil {
-				return nil, fmt.Errorf("cancelling the migration to %s: %w", mig.GetTargetEndpoint(), err)
+		if running(mig) {
+			// Another attempt still runs: a Migrate would be refused.
+			st, err := r.cancelMigration(ctx, ref, mig.GetAttemptId(), mig.GetTargetEndpoint())
+			if err != nil {
+				return nil, fmt.Errorf("cancelling attempt %s to %s: %w", mig.GetAttemptId(), mig.GetTargetEndpoint(), err)
+			}
+			if running(st) {
+				return nil, fmt.Errorf("attempt %s to %s still stops (%s)", mig.GetAttemptId(), mig.GetTargetEndpoint(), st.GetPhase())
 			}
 		}
-		resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Migrate, &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint})
-		if err != nil {
-			err = fmt.Errorf("migrating to %s: %w", endpoint, err)
-			switch Classify(err) {
-			case Transient:
-				return nil, err
-			case Superseded:
-				return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: runtimev1alpha1.InstanceMigrationFailed, Message: err.Error()}, err
-			}
-			return &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, Phase: runtimev1alpha1.InstanceMigrationFailed, Message: err.Error()}, nil
+		st, report, err := r.migrate(ctx, ref, attempt, endpoint)
+		if err != nil || report != nil {
+			return report, err
 		}
-		mig = resp.GetMigration()
-	case endpoint == "" && mig.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING:
-		resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CancelMigration, &machinev1alpha1.CancelMigrationRequest{Ref: ref})
+		mig = st
+	case endpoint == "" && running(mig):
+		st, err := r.cancelMigration(ctx, ref, mig.GetAttemptId(), mig.GetTargetEndpoint())
 		if err != nil {
 			return nil, fmt.Errorf("cancelling the migration: %w", err)
 		}
-		mig = resp.GetMigration()
+		mig = st
 	}
 	if report := MigrationOf(mig); report != nil {
 		return report, nil
@@ -401,16 +458,98 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 	return inst.Status.Migration, nil
 }
 
-// reportedMigration returns inst's migration report when it shows the
-// migration to endpoint ended (Succeeded, Failed or Cancelled), and nil
-// otherwise. A refused Migrate is reported Failed in the instance's status
-// alone, so a report the cache does not show yet is read past it: a
+// migrate calls Migrate of attempt to endpoint, journalled, and returns the
+// attempt's status, or, for a refusal, the report to write (see
+// migrateSource) with the error to return.
+func (r *instanceReconciler) migrate(ctx context.Context, ref *machinev1alpha1.MachineRef, attempt, endpoint string) (*machinev1alpha1.MigrationStatus, *runtimev1alpha1.InstanceMigrationStatus, error) {
+	if err := r.journal.Begin(JournalMigrate, attempt, ref, endpoint); err != nil {
+		return nil, nil, fmt.Errorf("journalling Migrate of attempt %s: %w", attempt, err)
+	}
+	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Migrate, &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint, AttemptId: attempt})
+	if jerr := r.journal.End(JournalMigrate, attempt, journalState(err), resp.GetMigration().GetPhase(), errMessage(err)); jerr != nil {
+		return nil, nil, fmt.Errorf("journalling the outcome of Migrate of attempt %s: %w", attempt, jerr)
+	}
+	if err == nil {
+		return resp.GetMigration(), nil, nil
+	}
+	err = fmt.Errorf("migrating to %s as attempt %s: %w", endpoint, attempt, err)
+	report := &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, AttemptID: attempt, Phase: runtimev1alpha1.InstanceMigrationFailed, Message: err.Error()}
+	switch {
+	case eristatus.Reason(err) == eristatus.ReasonCancelled:
+		report.Phase, report.Durable = runtimev1alpha1.InstanceMigrationCancelled, true
+		return nil, report, nil
+	case Classify(err) == Transient:
+		return nil, nil, err
+	case Classify(err) == Superseded:
+		// The host refuses the epoch for good; a report the lifecycle
+		// controller holds on, and Superseded once it is written.
+		return nil, report, err
+	}
+	// A definite refusal: the attempt is tombstoned before it is reported,
+	// so a Migrate of it still on its way cannot start it after all.
+	st, cerr := r.cancelMigration(ctx, ref, attempt, endpoint)
+	if cerr != nil {
+		return nil, nil, fmt.Errorf("%w; tombstoning the attempt: %w", err, cerr)
+	}
+	if st.GetPhase() != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED {
+		// A Migrate of the attempt started after all: report it.
+		return st, nil, nil
+	}
+	report.Durable = true
+	return nil, report, nil
+}
+
+// cancelMigration calls CancelMigration of attempt to endpoint, journalled,
+// and returns the attempt's established outcome.
+func (r *instanceReconciler) cancelMigration(ctx context.Context, ref *machinev1alpha1.MachineRef, attempt, endpoint string) (*machinev1alpha1.MigrationStatus, error) {
+	if err := r.journal.Begin(JournalCancelMigration, attempt, ref, endpoint); err != nil {
+		return nil, fmt.Errorf("journalling CancelMigration of attempt %s: %w", attempt, err)
+	}
+	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CancelMigration,
+		&machinev1alpha1.CancelMigrationRequest{Ref: ref, AttemptId: attempt, TargetEndpoint: endpoint})
+	if jerr := r.journal.End(JournalCancelMigration, attempt, journalState(err), resp.GetMigration().GetPhase(), errMessage(err)); jerr != nil {
+		return nil, fmt.Errorf("journalling the outcome of CancelMigration of attempt %s: %w", attempt, jerr)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if got := resp.GetMigration().GetAttemptId(); got != attempt {
+		return nil, fmt.Errorf("CancelMigration of attempt %s answered for attempt %q", attempt, got)
+	}
+	return resp.GetMigration(), nil
+}
+
+// journalState is the journal's state of a call answered err: Completed
+// when answered, Failed when refused definitely, Uncertain otherwise (the
+// call may have taken effect).
+func journalState(err error) JournalState {
+	switch {
+	case err == nil:
+		return JournalCompleted
+	case eristatus.Reason(err) == eristatus.ReasonCancelled, Classify(err) != Transient:
+		return JournalFailed
+	}
+	return JournalUncertain
+}
+
+// errMessage is err's message, "" for none.
+func errMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// reportedMigration returns inst's migration report when it shows attempt
+// ended (Succeeded, or with positive evidence it never handed the machine
+// over), and nil otherwise. A refused Migrate is reported in the instance's
+// status alone, so a report the cache does not show yet is read past it: a
 // reconcile queued before the report was written must not call Migrate
 // again, and ends with errLagging, as it would undo what was written since,
 // a Superseded Ready included.
-func (r *instanceReconciler) reportedMigration(ctx context.Context, inst *runtimev1alpha1.MachineInstance, endpoint string) (*runtimev1alpha1.InstanceMigrationStatus, error) {
+func (r *instanceReconciler) reportedMigration(ctx context.Context, inst *runtimev1alpha1.MachineInstance, attempt string) (*runtimev1alpha1.InstanceMigrationStatus, error) {
 	endedAt := func(m *runtimev1alpha1.InstanceMigrationStatus) bool {
-		return m != nil && m.TargetEndpoint == endpoint && (m.Phase == runtimev1alpha1.InstanceMigrationSucceeded || ended(m))
+		return settled(m, attempt) || m != nil && m.AttemptID == attempt && m.Phase == runtimev1alpha1.InstanceMigrationFailed
 	}
 	if endedAt(inst.Status.Migration) {
 		return inst.Status.Migration, nil

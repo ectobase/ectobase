@@ -40,6 +40,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
@@ -54,25 +55,19 @@ var ErrInvalid = errors.New("invalid")
 // device kinds an endpoint plumbs or consumes, as comma-separated DeviceKind names.
 const CapabilityDeviceKinds = "eri.ectobase.dev/device-kinds"
 
-// CapabilityLiveMigration and CapabilityMigrationGroup are the MachineRuntime
-// capabilities that make a host a live migration's source or target
-// (migration spec §2): "true" when it supports live migration, and an opaque
-// group two endpoints share when live migration between them is supported.
-const (
-	CapabilityLiveMigration  = "eri.ectobase.dev/live-migration"
-	CapabilityMigrationGroup = "eri.ectobase.dev/migration-group"
-)
-
 // MigrationLabels are the Host labels a MachineRuntime's capabilities give:
-// runtime.ectobase.dev/live-migration=true when it supports live migration,
-// and runtime.ectobase.dev/migration-group with its group (see
-// GroupLabelValue). The host scheduler matches a live target by both.
+// runtime.ectobase.dev/live-migration=true when it supports live migration
+// and cancels its attempts durably (capability.LiveMigrationEligible, [af]
+// §4.22.1), and runtime.ectobase.dev/migration-group with its group (see
+// GroupLabelValue). The host scheduler matches a live target by both, and
+// the lifecycle controller migrates a source live only from a host with the
+// first.
 func MigrationLabels(capabilities map[string]string) map[string]string {
 	labels := map[string]string{}
-	if capabilities[CapabilityLiveMigration] == "true" {
+	if capability.LiveMigrationEligible(capabilities) {
 		labels[runtimev1alpha1.LabelLiveMigration] = "true"
 	}
-	if group := capabilities[CapabilityMigrationGroup]; group != "" {
+	if group := capabilities[capability.MigrationGroup]; group != "" {
 		labels[runtimev1alpha1.LabelMigrationGroup] = GroupLabelValue(group)
 	}
 	return labels

@@ -67,6 +67,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.DurationVar(&c.options.TerminatedGrace, "terminated-grace", computelet.DefaultTerminatedGrace, "How long a machine must stay TERMINATED while it should run before the computelet asks central to recover it.")
 	fs.StringVar(&c.options.LeaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the Host's Lease.")
 	fs.StringVar(&c.options.HostLockFile, "host-lock-file", computelet.DefaultHostLockFile, "The host lock's file: one computelet per host reconciles at a time.")
+	fs.StringVar(&c.options.JournalDir, "journal-dir", computelet.DefaultJournalDir, "The migration journal's directory: every Migrate and CancelMigration is recorded there before it is issued.")
 	fs.StringVar(&c.options.MetricsBindAddress, "metrics-bind-address", "0", "Address the metrics endpoint binds to; 0 disables it.")
 	fs.Func("storage-address", "A storage-network (underlay) address of this host, a plain IP, never a CIDR; repeat it for each. A lost host is fenced at them. Default: the host's global unicast addresses, detected; configure it in production.", func(s string) error {
 		c.options.StorageAddresses = append(c.options.StorageAddresses, s)

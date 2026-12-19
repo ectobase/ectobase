@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/computelet"
 
@@ -151,7 +152,7 @@ var _ = Describe("host registration", func() {
 		Eventually(func(g Gomega) { g.Expect(labels(g)).NotTo(HaveKey(runtimev1alpha1.LabelMigrationGroup)) }).Should(Succeed())
 		Expect(labels(Default)).To(HaveKeyWithValue(runtimev1alpha1.LabelLiveMigration, "true"))
 
-		h.machines.SetCapability(computelet.CapabilityLiveMigration, "")
+		h.machines.SetCapability(capability.LiveMigration, "")
 		Eventually(func(g Gomega) { g.Expect(labels(g)).NotTo(HaveKey(runtimev1alpha1.LabelLiveMigration)) }).Should(Succeed())
 		Expect(labels(Default)).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, testPool))
 	})

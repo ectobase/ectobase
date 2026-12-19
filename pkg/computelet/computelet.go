@@ -79,6 +79,10 @@ func New(opts Options) (*Computelet, error) {
 	if opts.VolumePlugin != nil {
 		volumePlugin = volumepluginv1alpha1.NewVolumePluginClient(opts.VolumePlugin)
 	}
+	journal, err := OpenJournal(opts.JournalDir)
+	if err != nil {
+		return nil, err
+	}
 	if err := (&instanceReconciler{
 		Client:          mgr.GetClient(),
 		reader:          mgr.GetAPIReader(),
@@ -90,6 +94,7 @@ func New(opts Options) (*Computelet, error) {
 		machines:        machinev1alpha1.NewMachineRuntimeClient(opts.MachineRuntime),
 		volumePlugin:    volumePlugin,
 		terminatedGrace: opts.TerminatedGrace,
+		journal:         journal,
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the instance reconciler: %w", err)
 	}

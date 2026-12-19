@@ -60,10 +60,10 @@ func TestTerminated(t *testing.T) {
 		{"held as a migration target", boundInstance(), deadMachine(func(m *machinev1alpha1.Machine) { m.Mode = corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET }), false},
 		{"held at another epoch", boundInstance(), deadMachine(func(m *machinev1alpha1.Machine) { m.Ref.Epoch = 2 }), false},
 		{"a source handed a target endpoint", boundInstance(func(i *runtimev1alpha1.MachineInstance) {
-			i.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://t"}
+			i.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://t", AttemptID: "a1"}
 		}), deadMachine(), false},
 		{"a source whose endpoint was withdrawn", boundInstance(func(i *runtimev1alpha1.MachineInstance) {
-			i.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://t", Withdrawn: true}
+			i.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://t", AttemptID: "a1", Withdrawn: true}
 		}), deadMachine(), false},
 		{"a source migrating", boundInstance(), deadMachine(running), false},
 		{"a source that migrated away", boundInstance(), deadMachine(succeeded), false},

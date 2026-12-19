@@ -62,6 +62,8 @@ type instanceReconciler struct {
 	terminatedGrace time.Duration
 	terminated      terminations
 	now             func() time.Time
+	// journal records the migration calls (see Journal).
+	journal *Journal
 }
 
 // Reconcile drives one instance (see reconcile). A returned error, which
@@ -728,6 +730,11 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 	default:
 		if _, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.DeleteMachine, del); ignoreERINotFound(err) != nil {
 			return fmt.Errorf("deleting machine: %w", err)
+		}
+		// The source epoch is retired: its attempts' records go, as their
+		// tombstones do on the host.
+		if err := r.journal.Forget(del.GetRef().GetId()); err != nil {
+			return fmt.Errorf("forgetting the machine's migration attempts: %w", err)
 		}
 	}
 	// gone are the interfaces held for want of their plugin.

@@ -5,6 +5,8 @@ package computelet
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
@@ -28,6 +31,18 @@ import (
 // only by chance.
 
 const testEndpoint = "fake://target"
+
+// attemptFor is the attempt id a test migrates to endpoint as: testAttempt
+// to testEndpoint, and one of its own to any other.
+func attemptFor(endpoint string) string {
+	if endpoint == testEndpoint {
+		return testAttempt
+	}
+	return "attempt-" + strings.NewReplacer(":", "", "/", "").Replace(endpoint)
+}
+
+// testAttempt is the attempt a test migrates to testEndpoint as.
+const testAttempt = "attempt-1"
 
 var (
 	updatePower     = machinev1alpha1.MachineRuntime_UpdatePower_FullMethodName
@@ -47,7 +62,7 @@ var (
 // migratingTo makes boundInstance a source asked to migrate to endpoint.
 func migratingTo(endpoint string) func(*runtimev1alpha1.MachineInstance) {
 	return func(inst *runtimev1alpha1.MachineInstance) {
-		inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint}
+		inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, AttemptID: attemptFor(endpoint)}
 	}
 }
 
@@ -74,7 +89,7 @@ func (h *harness) migrate(t *testing.T, endpoint string, outcome fake.MigrationO
 		t.Fatal(err)
 	}
 	h.machines.SetMigrationHook(func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome { return outcome })
-	resp, err := h.machineC.Migrate(context.Background(), &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint})
+	resp, err := h.machineC.Migrate(context.Background(), &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint, AttemptId: attemptFor(endpoint)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,14 +98,14 @@ func (h *harness) migrate(t *testing.T, endpoint string, outcome fake.MigrationO
 	}
 }
 
-// cancel cancels the fake host's running migration of boundInstance.
+// cancel cancels the fake host's migration of boundInstance to testEndpoint.
 func (h *harness) cancel(t *testing.T) {
 	t.Helper()
 	ref, err := MachineRef(boundInstance())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.machineC.CancelMigration(context.Background(), &machinev1alpha1.CancelMigrationRequest{Ref: ref}); err != nil {
+	if _, err := h.machineC.CancelMigration(context.Background(), &machinev1alpha1.CancelMigrationRequest{Ref: ref, AttemptId: testAttempt, TargetEndpoint: testEndpoint}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -167,12 +182,20 @@ func TestSourcePowerFollowsItsMigration(t *testing.T) {
 			corrected: true,
 		},
 		{
-			name: "refused, which the instance reports Failed",
+			name: "refused and tombstoned, which the instance reports durably Failed",
 			inst: boundInstance(migratingTo(testEndpoint), reporting(runtimev1alpha1.InstanceMigrationStatus{
-				TargetEndpoint: testEndpoint, Phase: runtimev1alpha1.InstanceMigrationFailed, Message: "refused",
+				TargetEndpoint: testEndpoint, AttemptID: testAttempt, Phase: runtimev1alpha1.InstanceMigrationFailed, Message: "refused", Durable: true,
 			})),
 			setup:     func(*testing.T, *harness) {},
 			corrected: true,
+		},
+		{
+			// A host that holds no outcome may still transfer the machine.
+			name: "reported Failed, not durably",
+			inst: boundInstance(migratingTo(testEndpoint), reporting(runtimev1alpha1.InstanceMigrationStatus{
+				TargetEndpoint: testEndpoint, AttemptID: testAttempt, Phase: runtimev1alpha1.InstanceMigrationFailed, Message: "refused",
+			})),
+			setup: func(*testing.T, *harness) {},
 		},
 		{
 			name:      "no migration",
@@ -426,7 +449,7 @@ func TestEndedMigrationIsNotStartedAgain(t *testing.T) {
 	} {
 		t.Run(string(phase), func(t *testing.T) {
 			h := newHarness(t, boundInstance(migratingTo(testEndpoint), reporting(runtimev1alpha1.InstanceMigrationStatus{
-				TargetEndpoint: testEndpoint, Phase: phase, Message: "refused",
+				TargetEndpoint: testEndpoint, AttemptID: testAttempt, Phase: phase, Message: "refused", Durable: true,
 			})), boundGrant())
 			h.acquire(t)
 			// An earlier attempt's migration, which the machine still reports.
@@ -582,36 +605,37 @@ func TestPromoteHoldsEveryGrantCopy(t *testing.T) {
 // back by a rollback.
 func withdrawn(endpoint string) func(*runtimev1alpha1.MachineInstance) {
 	return func(inst *runtimev1alpha1.MachineInstance) {
-		inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, Withdrawn: true}
+		inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, AttemptID: attemptFor(endpoint), Withdrawn: true}
 	}
 }
 
-// A target endpoint withdrawn (a rollback) gets a definitive answer from
-// the source: a migration to it that still runs is cancelled and reported
-// Cancelled; one that won the race is reported Succeeded and not cancelled;
-// a machine with no migration to it is reported Cancelled with
-// NotStartedMessage, written only now that the computelet has seen the endpoint
-// withdrawn. Migrate is never called for a withdrawn endpoint. The lifecycle
-// controller keeps the target until one of these answers, so it never
-// deletes the only running copy of the Machine.
+// A withdrawn attempt (a rollback) is answered from CancelMigration of it,
+// which the host holds durably ([af] §4.22.1): a migration that still runs
+// is cancelled and reported Cancelled; one that won the race is reported
+// Succeeded; a failed one Failed. A machine that shows no migration of the
+// attempt is never taken as "not started": CancelMigration leaves a
+// tombstone, so a Migrate of it still on its way cannot start it, and that
+// is the durable answer. Migrate is never called for a withdrawn endpoint.
+// The lifecycle controller keeps the target until one of these answers, so
+// it never deletes the only running copy of the Machine.
 func TestWithdrawnEndpointGetsADefinitiveAnswer(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		setup   func(*testing.T, *harness)
 		phase   runtimev1alpha1.InstanceMigrationPhase
 		message string
-		cancels int
+		durable bool
 	}{
 		{"running", func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationNeverFinishes) },
-			runtimev1alpha1.InstanceMigrationCancelled, "cancelled by CancelMigration", 1},
+			runtimev1alpha1.InstanceMigrationCancelled, "cancelled by CancelMigration", true},
 		{"succeeded", func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationSucceeds) },
-			runtimev1alpha1.InstanceMigrationSucceeded, "", 0},
+			runtimev1alpha1.InstanceMigrationSucceeded, "", true},
 		{"failed", func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationFails) },
-			runtimev1alpha1.InstanceMigrationFailed, "the fake's migration hook failed the migration", 0},
+			runtimev1alpha1.InstanceMigrationFailed, "the fake's migration hook failed the migration", true},
 		{"never started", func(*testing.T, *harness) {},
-			runtimev1alpha1.InstanceMigrationCancelled, runtimev1alpha1.NotStartedMessage, 0},
+			runtimev1alpha1.InstanceMigrationCancelled, "cancelled by CancelMigration before it started", true},
 		{"only an earlier attempt's migration", func(t *testing.T, h *harness) { h.migrate(t, "fake://earlier", fake.MigrationFails) },
-			runtimev1alpha1.InstanceMigrationCancelled, runtimev1alpha1.NotStartedMessage, 0},
+			runtimev1alpha1.InstanceMigrationCancelled, "cancelled by CancelMigration before it started", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t, boundInstance(withdrawn(testEndpoint)), boundGrant())
@@ -623,28 +647,170 @@ func TestWithdrawnEndpointGetsADefinitiveAnswer(t *testing.T) {
 			if got := h.calls.count(migrateMethod) - migrates; got != 0 {
 				t.Errorf("%d Migrate calls for a withdrawn endpoint, want none", got)
 			}
-			if got := h.calls.count(cancelMethod); got != tt.cancels {
-				t.Errorf("%d CancelMigration calls, want %d", got, tt.cancels)
+			if got := h.calls.count(cancelMethod); got != 1 {
+				t.Errorf("%d CancelMigration calls, want 1", got)
 			}
 			report, _ := h.migrationReport()
-			if report == nil || *report.TargetEndpoint != testEndpoint || *report.Phase != tt.phase ||
-				(tt.message != "" && (report.Message == nil || *report.Message != tt.message)) {
-				t.Errorf("migration report %+v, want the migration to %s %s (%q)", report, testEndpoint, tt.phase, tt.message)
+			if report == nil || *report.TargetEndpoint != testEndpoint || *report.AttemptID != testAttempt || *report.Phase != tt.phase ||
+				(tt.message != "" && (report.Message == nil || *report.Message != tt.message)) || (report.Durable != nil && *report.Durable) != tt.durable {
+				t.Errorf("migration report %+v, want attempt %s to %s %s (%q), durable %v", report, testAttempt, testEndpoint, tt.phase, tt.message, tt.durable)
 			}
 		})
 	}
 }
 
-// A withdrawn endpoint's answer is final: once reported, a pass that reads
-// the endpoint still handed off (a stale cache) never starts a migration to
-// it.
+// A withdrawn attempt's answer is final: once reported, a pass that reads
+// the endpoint still handed off (a stale cache) never starts it, and a pass
+// that reads it withdrawn calls nothing more.
 func TestWithdrawnAnswerIsFinal(t *testing.T) {
-	h := newHarness(t, boundInstance(migratingTo(testEndpoint), reporting(runtimev1alpha1.InstanceMigrationStatus{
-		TargetEndpoint: testEndpoint, Phase: runtimev1alpha1.InstanceMigrationCancelled, Message: runtimev1alpha1.NotStartedMessage,
-	})), boundGrant())
-	h.acquire(t)
-	h.reconcileOK(t)
-	if got := h.calls.count(migrateMethod); got != 0 {
-		t.Errorf("%d Migrate calls after the endpoint was answered not started, want none", got)
+	answer := reporting(runtimev1alpha1.InstanceMigrationStatus{
+		TargetEndpoint: testEndpoint, AttemptID: testAttempt, Phase: runtimev1alpha1.InstanceMigrationCancelled,
+		Message: "cancelled by CancelMigration before it started", Durable: true,
+	})
+	for name, inst := range map[string]*runtimev1alpha1.MachineInstance{
+		"handed off (a stale cache)": boundInstance(migratingTo(testEndpoint), answer),
+		"withdrawn":                  boundInstance(withdrawn(testEndpoint), answer),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, inst, boundGrant())
+			h.acquire(t)
+			h.reconcileOK(t)
+			if got := h.calls.count(migrateMethod) + h.calls.count(cancelMethod); got != 0 {
+				t.Errorf("%d Migrate or CancelMigration calls after the attempt was answered, want none", got)
+			}
+		})
 	}
+}
+
+// MCMigrationRB as a unit spec ([af] §4.22.1, spec 44): a Migrate whose
+// answer the computelet never got (its call timed out, the host has not run
+// it yet), then the endpoint withdrawn. The machine shows no migration, and
+// the answer comes from CancelMigration, which tombstones the attempt: the
+// late Migrate, once the host runs it, is refused, and the source runs on.
+func TestWithdrawnAfterALostMigrate(t *testing.T) {
+	h := newHarness(t, boundInstance(migratingTo(testEndpoint)), boundGrant())
+	h.acquire(t)
+	h.r.callTimeout = 100 * time.Millisecond
+	release := h.machines.HoldMigrate()
+	defer release()
+	if _, err := h.reconcile(t); err == nil {
+		t.Fatal("the reconcile whose Migrate times out succeeded")
+	}
+	if rec, _, _ := h.r.journal.Get(testAttempt); rec.Ops[JournalMigrate].State != JournalUncertain {
+		t.Errorf("the timed-out Migrate is journalled %+v, want Uncertain", rec.Ops[JournalMigrate])
+	}
+
+	h.setInstance(t, boundInstance(withdrawn(testEndpoint)))
+	h.reconcileOK(t)
+	report, _ := h.migrationReport()
+	if report == nil || *report.Phase != runtimev1alpha1.InstanceMigrationCancelled || report.Durable == nil || !*report.Durable {
+		t.Fatalf("migration report %+v, want the attempt durably Cancelled", report)
+	}
+
+	release()
+	ref, _ := MachineRef(boundInstance())
+	if _, err := h.machineC.Migrate(context.Background(), &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: testEndpoint, AttemptId: testAttempt}); eristatus.Reason(err) != eristatus.ReasonCancelled {
+		t.Errorf("the late Migrate: %v, want CANCELLED", err)
+	}
+	got, err := h.machineC.GetMachine(context.Background(), &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := got.GetMachine(); m.GetMigration() != nil || m.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
+		t.Errorf("the source is %v with migration %v, want RUNNING with none", m.GetState(), m.GetMigration())
+	}
+}
+
+// A CancelMigration whose answer is lost changes nothing reported: the next
+// pass repeats it, and reports the established outcome (spec 42).
+func TestWithdrawnCancelAnswerLost(t *testing.T) {
+	h := newHarness(t, boundInstance(withdrawn(testEndpoint)), boundGrant())
+	h.acquire(t)
+	h.migrate(t, testEndpoint, fake.MigrationNeverFinishes)
+	h.machines.DropAnswers("CancelMigration", 1)
+	if _, err := h.reconcile(t); err == nil {
+		t.Fatal("the reconcile whose CancelMigration answer is lost succeeded")
+	}
+	if report, applied := h.migrationReport(); applied {
+		t.Fatalf("a report %+v without an answer", report)
+	}
+	h.reconcileOK(t)
+	if got := h.calls.count(cancelMethod); got != 2 {
+		t.Errorf("%d CancelMigration calls, want 2", got)
+	}
+	report, _ := h.migrationReport()
+	if report == nil || *report.Phase != runtimev1alpha1.InstanceMigrationCancelled || report.Durable == nil || !*report.Durable {
+		t.Errorf("migration report %+v, want the established durable Cancelled", report)
+	}
+}
+
+// A refused Migrate is tombstoned before it is reported: a Migrate of the
+// attempt still on its way can no longer start it, so its Failed report is
+// durable, which lets the lifecycle controller roll back.
+func TestRefusedMigrateIsTombstoned(t *testing.T) {
+	h := newHarness(t, boundInstance(migratingTo(testEndpoint)), boundGrant())
+	h.acquire(t)
+	h.calls.failWith(migrateMethod, eristatus.Unsupported("the machine does not run"))
+	h.reconcileOK(t)
+	if got := h.calls.count(cancelMethod); got != 1 {
+		t.Errorf("%d CancelMigration calls, want 1", got)
+	}
+	report, _ := h.migrationReport()
+	if report == nil || *report.Phase != runtimev1alpha1.InstanceMigrationFailed || report.Durable == nil || !*report.Durable ||
+		(report.TransferStarted != nil && *report.TransferStarted) {
+		t.Errorf("migration report %+v, want a durable Failed before the transfer", report)
+	}
+	if rec, _, _ := h.r.journal.Get(testAttempt); rec.Ops[JournalMigrate].State != JournalFailed || rec.Ops[JournalCancelMigration].Phase != "MIGRATION_PHASE_CANCELLED" {
+		t.Errorf("journal %+v, want Migrate Failed and CancelMigration answered CANCELLED", rec)
+	}
+}
+
+// Every Migrate is journalled before it is issued: a journal that cannot
+// record it stops the call.
+func TestMigrateIsJournalledFirst(t *testing.T) {
+	h := newHarness(t, boundInstance(migratingTo(testEndpoint)), boundGrant())
+	h.acquire(t)
+	file := t.TempDir() + "/not-a-dir"
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.r.journal = &Journal{dir: file, session: "s", mem: map[string]JournalRecord{}}
+	if _, err := h.reconcile(t); err == nil {
+		t.Fatal("a reconcile whose journal fails succeeded")
+	}
+	if got := h.calls.count(migrateMethod); got != 0 {
+		t.Errorf("%d Migrate calls without a journal record, want none", got)
+	}
+
+	h.r.journal = must(OpenJournal(t.TempDir()))
+	h.reconcileOK(t)
+	rec, ok, err := h.r.journal.Get(testAttempt)
+	if err != nil || !ok {
+		t.Fatalf("no journal record of the attempt: %v", err)
+	}
+	if e := rec.Ops[JournalMigrate]; e.State != JournalCompleted || e.Phase != "MIGRATION_PHASE_SUCCEEDED" || rec.TargetEndpoint != testEndpoint {
+		t.Errorf("journal record %+v, want Migrate Completed SUCCEEDED to %s", rec, testEndpoint)
+	}
+}
+
+// setInstance replaces the spec of the instance the reconciler reads, as a
+// delivery from central would.
+func (h *harness) setInstance(t *testing.T, want *runtimev1alpha1.MachineInstance) {
+	t.Helper()
+	cur := &runtimev1alpha1.MachineInstance{}
+	if err := h.r.Get(context.Background(), client.ObjectKeyFromObject(want), cur); err != nil {
+		t.Fatal(err)
+	}
+	cur.Spec = want.Spec
+	if err := h.r.Update(context.Background(), cur); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// must returns v, panicking on err.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }

@@ -6,6 +6,7 @@ package computelet_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -1135,7 +1136,7 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
 			inst.Spec.Migration = nil
 			if endpoint != "" {
-				inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint}
+				inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, AttemptID: "attempt-" + strings.NewReplacer(":", "", "/", "", ".", "-").Replace(endpoint)}
 			}
 			g.Expect(pool.Update(ctx, inst)).To(Succeed())
 		}).Should(Succeed())
