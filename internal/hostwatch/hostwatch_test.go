@@ -663,6 +663,32 @@ var _ = Describe("hostwatch", func() {
 		Expect(finalizersOf(Default, inst)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet), "a Lost Host's copies stay held until it is deleted")
 	})
 
+	It("skips a grant copy the cell will not release, and releases the rest of a deleted Host's copies", func() {
+		h := newHost("s")
+		renew(h, 0, 40)
+		inst := newCopy("web.e1", h)
+		na, va := newGrantCopies(inst)
+		By("a held network grant copy that names no host, which the cell refuses to release")
+		stray := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth1",
+				OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
+					Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{
+				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth1", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			},
+		}
+		Expect(pool.Create(ctx, stray)).To(Succeed())
+		hold(stray)
+
+		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
+		Eventually(func(g Gomega) {
+			for _, obj := range []client.Object{inst, na, va} {
+				g.Expect(finalizersOf(g, obj)).To(BeEmpty(), "%s released", obj.GetName())
+			}
+		}).Should(Succeed())
+		Expect(finalizersOf(Default, stray)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet), "left for the operator")
+	})
+
 	It("asks for recovery before it releases a deleted Host's copies, by what the apiserver shows", func() {
 		h := newHost("o")
 		renew(h, 0, 40)

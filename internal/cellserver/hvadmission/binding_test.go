@@ -13,10 +13,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/utils/ptr"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
 // boundTo is instance ns/web (UID u1) bound to host with its host label;
@@ -175,6 +177,50 @@ func TestInstanceBinding(t *testing.T) {
 	} {
 		if err := validate(testPlugin(), tt.a); (err == nil) != tt.ok {
 			t.Errorf("%s: %v, want admitted=%v", tt.name, err, tt.ok)
+		}
+	}
+}
+
+// TestNoBindingChangeWhileHeld: the 2b rule "the binding may not change
+// while Bound or Releasing" for every writer but a hypervisor (cell-apiserver
+// spec §4.4): an instance that carries the computelet's finalizer keeps its
+// spec.hostRef (no unbind, no rebind), and a grant copy that carries it
+// keeps its host label (a label is never removed while a computelet
+// finalizer is present). A copy whose hold is gone (released, or forced
+// out by the cell controller manager for a deleted Host) may change; a
+// bind of an unbound copy, or a label set on an unlabelled one, is not
+// this rule's.
+func TestNoBindingChangeWhileHeld(t *testing.T) {
+	admin := &user.DefaultInfo{Name: "op", Groups: []string{policy.GroupCellAdmins, user.AllAuthenticated}}
+	scheduler := &user.DefaultInfo{Name: policy.GroupCellScheduler, Groups: []string{policy.GroupCellScheduler, user.AllAuthenticated}}
+	held := func(obj metav1.Object) {
+		obj.SetFinalizers(append(obj.GetFinalizers(), runtimev1alpha1.FinalizerComputelet))
+	}
+	heldInstance := func(host string) *runtimeapi.MachineInstance { i := boundTo(host); held(i); return i }
+	heldGrant := func(host string) *runtimeapi.NetworkAttachment { g := labelled(host, "u1"); held(g); return g }
+	heldVolume := func(host string) *runtimeapi.VolumeAttachment { g := volLabelled(host, "u1"); held(g); return g }
+	for _, u := range []user.Info{scheduler, broker, admin} {
+		for _, tt := range []struct {
+			name     string
+			sub      string
+			old, cur runtime.Object
+			ok       bool
+		}{
+			{"unbind a held instance", "", heldInstance("a"), heldInstance(""), false},
+			{"unbind a held instance, dropping the hold in the same write", "", heldInstance("a"), boundTo(""), false},
+			{"unbind an instance no longer held", "", boundTo("a"), boundTo(""), true},
+			{"bind an unbound instance a stale hold remains on", "", heldInstance(""), heldInstance("a"), true},
+			{"a status write to a held instance", "status", heldInstance("a"), heldInstance("a"), true},
+			{"release a held instance", "", heldInstance("a"), boundTo("a"), true},
+			{"unlabel a held grant", "", heldGrant("a"), heldGrant(""), false},
+			{"unlabel a held volume grant", "", heldVolume("a"), heldVolume(""), false},
+			{"unlabel a grant no longer held", "", labelled("a", "u1"), labelled("", "u1"), true},
+			{"label an unlabelled held grant", "", heldGrant(""), heldGrant("a"), true},
+		} {
+			err := validate(testPlugin(boundTo("a")), attrs(u, admission.Update, tt.sub, tt.cur, tt.old))
+			if (err == nil) != tt.ok {
+				t.Errorf("%s by %s: %v, want admitted=%v", tt.name, u.GetName(), err, tt.ok)
+			}
 		}
 	}
 }

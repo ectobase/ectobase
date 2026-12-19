@@ -33,7 +33,16 @@ import (
 //     by the host scheduler (FieldManagerHostScheduler): placement is the
 //     cell's, never a replica's;
 //   - I4: a grant copy that carries a host label keeps its controller owner
-//     reference (API version, kind, name and UID): the label was set for that owner's binding.
+//     reference (API version, kind, name and UID): the label was set for that owner's binding;
+//   - the binding does not change while Bound or Releasing (cell-apiserver
+//     spec §4.4): an instance that carries the computelet's finalizer keeps
+//     its spec.hostRef, and a grant copy that carries it keeps its host
+//     label (a label is never removed while a computelet finalizer is
+//     present), so a copy mid-cleanup stays its host's. Only the hold's
+//     release (its host's, or the cell controller manager's forced release
+//     for a deleted Host) lets them change. Judged on the object itself, as
+//     stored: no read. A bind of an unbound copy, or a label set on an
+//     unlabelled one, is I1's and I3's.
 func (p *Plugin) bindingTransitions(ctx context.Context, a admission.Attributes) error {
 	op := a.GetOperation()
 	if op != admission.Create && op != admission.Update {
@@ -84,8 +93,14 @@ func instanceTransition(a admission.Attributes, old, cur *runtimeapi.MachineInst
 		if (to != "" || label != "") && fieldManager(a) != runtimev1alpha1.FieldManagerHostScheduler {
 			return fmt.Errorf("an instance is created bound (spec.hostRef or the %s label) only by the host scheduler", runtimev1alpha1.LabelHost)
 		}
-	} else if from := hostRefOf(old); from != "" && to != "" && from != to {
-		return fmt.Errorf("spec.hostRef moves from host %s to host %s: unbind first", from, to)
+	} else if from := hostRefOf(old); from != "" && from != to {
+		if binding.Holds(old) {
+			return fmt.Errorf("spec.hostRef stays host %s while the instance carries the finalizer %s: its host releases it first",
+				from, runtimev1alpha1.FinalizerComputelet)
+		}
+		if to != "" {
+			return fmt.Errorf("spec.hostRef moves from host %s to host %s: unbind first", from, to)
+		}
 	}
 	// A write that leaves the label and hostRef as they were (a status
 	// write, a finalizer) is not this rule's to refuse.
@@ -106,6 +121,10 @@ func fieldManager(a admission.Attributes) string {
 
 func grantTransition(old, cur metav1.Object) error {
 	from, to := old.GetLabels()[runtimev1alpha1.LabelHost], cur.GetLabels()[runtimev1alpha1.LabelHost]
+	if from != "" && from != to && binding.Holds(old) {
+		return fmt.Errorf("the host label stays host %s while the grant copy carries the finalizer %s: its host releases it first",
+			from, runtimev1alpha1.FinalizerComputelet)
+	}
 	if from != "" && to != "" && from != to {
 		return fmt.Errorf("the host label moves from host %s to host %s: remove it first", from, to)
 	}
