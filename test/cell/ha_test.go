@@ -475,15 +475,20 @@ var _ = Describe("a host's informer under churn", func() {
 		Eventually(inf.HasSynced).Should(BeTrue())
 
 		By("deleting the host's instances continuously in the background")
+		// The loop stops on its own flag, and is waited for before the
+		// informer's context is cancelled: its writes and their assertions
+		// run on the spec's context, which nothing cancels under them.
 		var wg sync.WaitGroup
+		var stop atomic.Bool
+		defer func() { stop.Store(true); wg.Wait() }() // also when a foreground assertion fails; before cancel
 		wg.Add(1)
 		go func() {
 			defer GinkgoRecover()
 			defer wg.Done()
-			for i := 0; ictx.Err() == nil; i++ {
-				inst := bindInstance(ictx, ns, fmt.Sprintf("bg%d", i), "churn")
+			for i := 0; !stop.Load(); i++ {
+				inst := bindInstance(ctx, ns, fmt.Sprintf("bg%d", i), "churn")
 				time.Sleep(50 * time.Millisecond)
-				_ = admin.Delete(ictx, inst)
+				_ = admin.Delete(ctx, inst)
 			}
 		}()
 		var lags []time.Duration
@@ -497,8 +502,9 @@ var _ = Describe("a host's informer under churn", func() {
 			Expect(admin.Delete(ctx, inst)).To(Succeed())
 			time.Sleep(200 * time.Millisecond)
 		}
-		cancel()
+		stop.Store(true)
 		wg.Wait()
+		cancel()
 		GinkgoWriter.Printf("binding lags under churn: %v; relists: %d\n", lags, relists.Load())
 		for i, l := range lags {
 			Expect(l).To(BeNumerically("<", 2*time.Second), "binding %d", i)
