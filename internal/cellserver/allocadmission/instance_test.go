@@ -113,6 +113,17 @@ func TestGrantLabel(t *testing.T) {
 		{"no record", func() *cell { c := withEntry("evpn", true); c.records = nil; return c }(), labelled, unlabelled, "record"},
 		{"a volume grant needs no slot", withEntry("evpn", false), volumeGrant(inst, true), volumeGrant(inst, false), ""},
 		{"an unlabel is not this rule's", withEntry("evpn", false), unlabelled, labelled, ""},
+		// A grant copy names its central original's instance (spec.instanceUID):
+		// its owner, by UID, is the copy the entry keys on.
+		{"the grant names the central instance; its owner is the copy", withEntry("evpn", true), func() *runtimeapi.NetworkAttachment {
+			g := labelled.DeepCopy()
+			g.Spec.InstanceUID = "central-uid"
+			return g
+		}(), func() *runtimeapi.NetworkAttachment {
+			g := unlabelled.DeepCopy()
+			g.Spec.InstanceUID = "central-uid"
+			return g
+		}(), ""},
 		// Review minor 11: only the entry of the grant's own epoch counts.
 		{"the entry is of another epoch of the instance", func() *cell {
 			c := withEntry("evpn", true)
