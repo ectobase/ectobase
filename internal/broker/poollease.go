@@ -5,7 +5,6 @@ package broker
 
 import (
 	"context"
-	"math"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -91,12 +90,3 @@ func (r *PoolLeaseRenewer) interval() time.Duration {
 	return max(r.duration()/4, time.Millisecond)
 }
 
-// durationSeconds is d in whole seconds, rounded up and at least one, so the
-// Lease never claims less time than the renewal relies on.
-func durationSeconds(d time.Duration) int32 {
-	secs := int64(d / time.Second)
-	if d%time.Second > 0 {
-		secs++
-	}
-	return int32(min(max(secs, 1), math.MaxInt32))
-}
