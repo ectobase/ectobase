@@ -186,6 +186,13 @@ type heartbeat struct {
 	session string
 	hostUID types.UID
 
+	// machines is the MachineRuntime the inventory lists (report);
+	// sequence numbers this session's reports, reported is the last one
+	// written.
+	machines machinev1alpha1.MachineRuntimeClient
+	sequence int64
+	reported *inventoryReport
+
 	// readyStatus is the Host's Ready status, and readySince when it took it.
 	readyStatus metav1.ConditionStatus
 	readySince  metav1.Time
@@ -263,6 +270,11 @@ func (h *heartbeat) beat(ctx context.Context) {
 	}
 	if err := h.renew(ctx); err != nil {
 		log.Error(err, "renewing the host's lease")
+		return
+	}
+	// The inventory is of the session the renewed Lease names.
+	if err := h.report(ctx); err != nil {
+		log.Error(err, "reporting the runtime inventory")
 	}
 }
 
