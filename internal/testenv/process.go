@@ -93,8 +93,8 @@ func RunCellScheduler(cellEnv *Cell, scheme *runtime.Scheme, o CellProcessOption
 	if o.Config == nil {
 		o.Config = cellEnv.SchedulerConfig()
 	}
-	return runCellProcess(scheme, o, policy.LeaseScheduler, func(mgr manager.Manager, f *cellprocess.Flags) error {
-		return hostscheduler.Assemble(mgr, hostscheduler.Options{LeaseNamespace: f.LeaseNamespace, StallBound: f.ProgressStallBound})
+	return runCellProcess(scheme, o, policy.LeaseScheduler, func(mgr manager.Manager, f *cellprocess.Flags, identity string) error {
+		return hostscheduler.Assemble(mgr, hostscheduler.Options{LeaseNamespace: f.LeaseNamespace, StallBound: f.ProgressStallBound, Holder: identity})
 	})
 }
 
@@ -105,12 +105,12 @@ func RunCellControllerManager(cellEnv *Cell, scheme *runtime.Scheme, o CellProce
 	if o.Config == nil {
 		o.Config = cellEnv.ControllerManagerConfig()
 	}
-	return runCellProcess(scheme, o, policy.LeaseControllerManager, func(mgr manager.Manager, f *cellprocess.Flags) error {
-		return hostwatch.Assemble(mgr, hostwatch.Options{LeaseNamespace: f.LeaseNamespace, StallBound: f.ProgressStallBound})
+	return runCellProcess(scheme, o, policy.LeaseControllerManager, func(mgr manager.Manager, f *cellprocess.Flags, identity string) error {
+		return hostwatch.Assemble(mgr, hostwatch.Options{LeaseNamespace: f.LeaseNamespace, StallBound: f.ProgressStallBound, Holder: identity})
 	})
 }
 
-func runCellProcess(scheme *runtime.Scheme, o CellProcessOptions, electionID string, assemble func(manager.Manager, *cellprocess.Flags) error) *Process {
+func runCellProcess(scheme *runtime.Scheme, o CellProcessOptions, electionID string, assemble func(manager.Manager, *cellprocess.Flags, string) error) *Process {
 	if o.LeaseNamespace == "" {
 		o.LeaseNamespace = runtimev1alpha1.DefaultHostLeaseNamespace
 	}
@@ -133,7 +133,7 @@ func runCellProcess(scheme *runtime.Scheme, o CellProcessOptions, electionID str
 	}
 	mgr, err := ctrl.NewManager(o.Config, opts)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Expect(assemble(mgr, f)).To(gomega.Succeed())
+	gomega.Expect(assemble(mgr, f, opts.LeaderElectionResourceLockInterface.Identity())).To(gomega.Succeed())
 	return runProcess(mgr, probes)
 }
 

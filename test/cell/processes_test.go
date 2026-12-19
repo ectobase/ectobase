@@ -48,6 +48,7 @@ var _ = Describe("the cell controller processes (§5.1)", func() {
 
 			Eventually(func() string { return holder(ctx, electionLease) }).WithTimeout(30 * time.Second).ShouldNot(BeEmpty())
 			Eventually(func() string { return holder(ctx, progressLease) }).WithTimeout(30 * time.Second).ShouldNot(BeEmpty())
+			Expect(holder(ctx, progressLease)).To(Equal(holder(ctx, electionLease)), "the progress Lease is renewed as the election's holder")
 			for _, check := range []string{"progress", "cell-configuration"} {
 				Eventually(func() int { return testenv.ReadyStatus(probes, check) }).WithTimeout(30*time.Second).Should(Equal(http.StatusOK), check)
 			}

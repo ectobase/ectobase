@@ -80,19 +80,30 @@ type Controllers struct {
 // it is renewed.
 // A Lease without a holder (handed back by a process that stopped) counts
 // for nothing either.
+// A progress Lease counts only while its holder is its election Lease's
+// (the renewer holds it as its election identity).
 func ControllerLiveness(leases []coordinationv1.Lease, obs *liveness.Observer, now time.Time) Controllers {
-	live := map[string]bool{}
+	// holder is the holder of each Lease live by a renewal seen, "" for
+	// the others.
+	holder := map[string]string{}
 	for i := range leases {
 		l := &leases[i]
 		// A released Lease (no holder) leads no one, though it was just
 		// written.
-		live[l.Name] = obs.Renewed(l, now) && l.Spec.HolderIdentity != nil && *l.Spec.HolderIdentity != ""
+		if obs.Renewed(l, now) && l.Spec.HolderIdentity != nil {
+			holder[l.Name] = *l.Spec.HolderIdentity
+		}
+	}
+	// A progress Lease counts only as its election Lease's holder's: a
+	// deposed leader's late renewal is no progress of the leader.
+	progressing := func(election, progress string) bool {
+		return holder[election] != "" && holder[progress] == holder[election]
 	}
 	return Controllers{
-		SchedulerElected:             live[policy.LeaseScheduler],
-		SchedulerProgressing:         live[policy.LeaseSchedulerProgress],
-		ControllerManagerElected:     live[policy.LeaseControllerManager],
-		ControllerManagerProgressing: live[policy.LeaseControllerManagerProgress],
+		SchedulerElected:             holder[policy.LeaseScheduler] != "",
+		SchedulerProgressing:         progressing(policy.LeaseScheduler, policy.LeaseSchedulerProgress),
+		ControllerManagerElected:     holder[policy.LeaseControllerManager] != "",
+		ControllerManagerProgressing: progressing(policy.LeaseControllerManager, policy.LeaseControllerManagerProgress),
 	}
 }
 
