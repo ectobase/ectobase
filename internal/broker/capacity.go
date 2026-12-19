@@ -114,12 +114,21 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// A host counts once a renewal of its Lease was seen: a renewTime only
 	// found (at a start) may have been written by a computelet long gone.
 	// Without a configuration the cell binds nothing, so no host counts.
-	var live []hostscheduler.HostInfo
+	var live, roomy []hostscheduler.HostInfo
 	if configured {
+		// The room is the records' (cell allocation and fencing design
+		// §4.13): a host offers its record's capacity less what it holds, and
+		// nothing without a cleared record of its incarnation, quarantined,
+		// behind the restore barrier, Overcommitted or full.
+		records, err := r.records(ctx)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 		isLive := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
-		live = hostscheduler.LiveHosts(name, hosts.Items, leases.Items, hostscheduler.Usage(instances.Items), isLive, now, cfg)
+		live = hostscheduler.LiveRecordedHosts(name, hosts.Items, leases.Items, records, nil, isLive, now, cfg)
+		roomy, _ = hostscheduler.FromRecords(live, records, "")
 	}
-	report := hostscheduler.Capacity(live, onPool, classes)
+	report := hostscheduler.Capacity(roomy, onPool, classes)
 	profiles := NetworkProfiles(live)
 
 	// A host going stale, or leaving quarantine, makes no event; look again
@@ -280,5 +289,21 @@ func (r *CapacityReporter) SetupWithManager(mgr ctrl.Manager, centralCluster clu
 		WatchesRawSource(source.Kind(mgr.GetCache(), &coordinationv1.Lease{}, byLease, observe)).
 		WatchesRawSource(source.Kind(mgr.GetCache(), &runtimev1alpha1.MachineInstance{}, byInstance)).
 		WatchesRawSource(source.Kind(mgr.GetCache(), &runtimev1alpha1.CellConfiguration{}, byConfiguration)).
+		// A record changing (cleared, its capacity, an entry) changes the room.
+		WatchesRawSource(source.Kind(mgr.GetCache(), &runtimev1alpha1.HostAllocation{}, handler.TypedEnqueueRequestsFromMapFunc(
+			func(context.Context, *runtimev1alpha1.HostAllocation) []reconcile.Request { return allPools() }))).
 		Complete(r)
+}
+
+// records are the cell's allocation records, by host name.
+func (r *CapacityReporter) records(ctx context.Context) (map[string]*runtimev1alpha1.HostAllocation, error) {
+	list := &runtimev1alpha1.HostAllocationList{}
+	if err := r.Pool.List(ctx, list); err != nil {
+		return nil, fmt.Errorf("listing allocation records: %w", err)
+	}
+	out := make(map[string]*runtimev1alpha1.HostAllocation, len(list.Items))
+	for i := range list.Items {
+		out[list.Items[i].Name] = &list.Items[i]
+	}
+	return out, nil
 }
