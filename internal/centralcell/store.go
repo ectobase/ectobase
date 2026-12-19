@@ -236,6 +236,38 @@ func busy(err error) error {
 	return apierrors.NewTooManyRequests(r.Msg, retryAfter)
 }
 
+// unchangedSince refuses, retryably, a get, a list or a write decided at
+// the barrier's revision rv but served or committed later, when the fence
+// has applied a revocation of cell since rv: its retry is decided afresh (403 for a cell
+// that lost its scope, served for one that kept it).
+func (s *Store) unchangedSince(cell string, rv uint64) error {
+	if !s.b.table.RevokedSince(cell, rv) {
+		return nil
+	}
+	fenceMetrics.Refused(fence.RefusedRevoked)
+	err := apierrors.NewServiceUnavailable("the cell's authorization changed during the request: retry")
+	err.ErrStatus.Details = &metav1.StatusDetails{RetryAfterSeconds: retryAfter}
+	return err
+}
+
+// listedUnchanged: a list is at its own resourceVersion, after the
+// barrier's revision at: it is served only once the fence has applied that
+// resourceVersion and knows no revocation of cell since at. So a list is
+// linearized at its read, as if decided there.
+func (s *Store) listedUnchanged(ctx context.Context, cell string, at uint64, list runtime.Object) error {
+	if l, err := meta.ListAccessor(list); err == nil {
+		if rv, err := (storage.APIObjectVersioner{}).ParseResourceVersion(l.GetResourceVersion()); err == nil {
+			switch err := s.b.table.WaitProgressBounded(ctx, rv, barrierTimeout); {
+			case errors.Is(err, fence.ErrQueueFull):
+				return busy(err)
+			case err != nil:
+				return lagging(fmt.Errorf("the fence did not reach the list's revision %d in time: %w", rv, err))
+			}
+		}
+	}
+	return s.unchangedSince(cell, at)
+}
+
 // checkFailed is the answer to a request whose decision failed (an
 // instance read): a 500 that says nothing of the cause, which is logged.
 func checkFailed(cell string, err error) error {
@@ -342,7 +374,7 @@ func (s *Store) Get(ctx context.Context, name string, opts *metav1.GetOptions) (
 	if !ok {
 		return s.Store.Get(ctx, name, opts)
 	}
-	scope, _, err := s.scope(ctx, cell, uid)
+	scope, at, err := s.scope(ctx, cell, uid)
 	if err != nil {
 		return nil, err
 	}
@@ -365,6 +397,9 @@ func (s *Store) Get(ctx context.Context, name string, opts *metav1.GetOptions) (
 		return nil, apierrors.NewNotFound(s.DefaultQualifiedResource, name)
 	case v == Disagrees:
 		return nil, s.disagreement(name)
+	}
+	if err := s.unchangedSince(cell, at); err != nil {
+		return nil, err
 	}
 	return obj, nil
 }
@@ -403,7 +438,7 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 	if !ok {
 		return s.Store.List(ctx, opts)
 	}
-	scope, _, err := s.scope(ctx, cell, uid)
+	scope, at, err := s.scope(ctx, cell, uid)
 	if err != nil {
 		return nil, err
 	}
@@ -452,6 +487,9 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 		case v == InScope:
 			kept = append(kept, it)
 		}
+	}
+	if err := s.listedUnchanged(ctx, cell, at, list); err != nil {
+		return nil, err
 	}
 	return list, meta.SetList(list, kept)
 }
@@ -590,13 +628,28 @@ func (s *Store) writable() bool {
 // whatever the request carries; the new object must stay in scope. A
 // principal writes its ComputeCell's status only by compare-and-swap: an
 // update (not a patch) carrying the resourceVersion it read.
+//
+// Linearization: a write is decided at the barrier's revision R and
+// commits at a later revision R' (etcd's compare-and-swap of the stored
+// object). Its last check, in GuaranteedUpdate just before that
+// compare-and-swap (and again on each of its retries), refuses it
+// retryably when the fence has applied a revocation of the cell since R;
+// a revocation committed in etcd after R but not yet applied by then is
+// not seen, and once the write commits it cannot be taken back. So a write
+// takes effect on its decision at R as the fence still upheld it at that
+// last check: the window it may outrun a revocation by is the fence's lag
+// behind etcd at that moment, not the request's duration. The inputs bound to the
+// written object itself are checked on the stored object at the
+// compare-and-swap: the own cell and pool by name and UID (a pool's
+// cellRef is set once, so a rebinding is a new pool UID), an instance or
+// grant by its spec.poolRef (set once).
 func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObjectInfo, createValidation rest.ValidateObjectFunc,
 	updateValidation rest.ValidateObjectUpdateFunc, forceAllowCreate bool, opts *metav1.UpdateOptions) (runtime.Object, bool, error) {
 	cell, uid, ok := principalFrom(ctx)
 	if !ok {
 		return s.Store.Update(ctx, name, objInfo, createValidation, updateValidation, forceAllowCreate, opts)
 	}
-	scope, _, err := s.scope(ctx, cell, uid)
+	scope, at, err := s.scope(ctx, cell, uid)
 	if err != nil {
 		return nil, false, err
 	}
@@ -640,7 +693,8 @@ func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObj
 			case v == Disagrees:
 				return s.disagreement(name)
 			}
-			return nil
+			// The linearization point: see Update.
+			return s.unchangedSince(cell, at)
 		}}
 	return s.Store.Update(ctx, name, info, guardCreate, guardUpdate, false, opts)
 }
