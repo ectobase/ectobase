@@ -118,3 +118,20 @@ func TestController(t *testing.T) {
 		}
 	}
 }
+
+// TestElectionLease: each fenced role's token is checked against its own
+// election Lease, named explicitly; any other identity has none.
+func TestElectionLease(t *testing.T) {
+	for id, want := range map[string]string{
+		GroupCellScheduler:         LeaseScheduler,
+		GroupCellControllerManager: LeaseControllerManager,
+		GroupCellBroker:            LeaseBroker,
+		GroupCellAdmins:            "",
+		GroupHypervisors:           "",
+		"":                         "",
+	} {
+		if got := ElectionLease(id); got != want {
+			t.Errorf("ElectionLease(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
