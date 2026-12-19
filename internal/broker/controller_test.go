@@ -166,12 +166,17 @@ var _ = Describe("broker", func() {
 	// backs the copy off, and goes on reflecting its status; the copy's
 	// deletion is never held back.
 	It("reports, counts and backs off a delivery the cell refuses for a bound copy's frozen fields, and still reflects and deletes it", func() {
-		m := newMachine("web", servedPool)
+		// A central instance of no Machine: no instance controller re-applies
+		// its spec, so central's change below stands until the spec takes it
+		// back.
+		Expect(central.Create(ctx, &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{runtimev1alpha1.LabelPool: servedPool}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-frozen"}, Epoch: 1,
+				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
+					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
+				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: servedPool}},
+		})).To(Succeed())
 		Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue())
-		// Delivered whole: its grant copies too, so central's change is what the
-		// broker delivers next.
-		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
-		Eventually(pool.Get).WithArguments(ctx, key("web.e1.root"), &runtimev1alpha1.VolumeAttachment{}).Should(Succeed())
 		bindCopy("web.e1", "h-frozen")
 		delivery := func(g Gomega) *metav1.Condition {
 			local := &runtimev1alpha1.CellIdentity{}
@@ -222,10 +227,9 @@ var _ = Describe("broker", func() {
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
 		}).WithTimeout(broker.DeliveryBackoffBase + 20*time.Second).Should(Succeed())
 
-		By("a refused copy is still deleted with its Machine")
+		By("a refused copy is still deleted with its central original")
 		resize("4")
 		Eventually(func(g Gomega) { g.Expect(delivery(g).Status).To(Equal(metav1.ConditionFalse)) }).Should(Succeed())
-		Expect(central.Delete(ctx, m)).To(Succeed())
 		Expect(central.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
 		Eventually(replicaExists).WithArguments("web.e1").Should(BeFalse())
 		Eventually(func(g Gomega) { g.Expect(delivery(g).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
