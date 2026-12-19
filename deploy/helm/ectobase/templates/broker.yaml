@@ -1,82 +1,147 @@
+{{- /*
+A cell's broker (cell-controllers plan A D-A10, D-A16): one per cell, the
+cell's principal ectobase-cells/<cell.name> in central, with its credential
+agent as a sidecar. The agent writes the principal's token into a memory
+emptyDir that the broker reads; the bootstrap credential is the agent's
+alone.
+*/ -}}
 {{- $cell := eq (include "ectobase.mode" .) "cell" }}
 {{- if .Values.brokerAccess }}{{ fail "brokerAccess was removed: a cell's broker is its cell principal (ectobase-cells/<cell>)" }}{{ end }}
 {{- if and (not $cell) .Values.brokers }}{{ fail "brokers run in their cell (apiserver.mode cell)" }}{{ end }}
-{{- $names := list }}
-{{- range .Values.brokers }}{{ $names = append $names (required "brokers[].name is required" .name) }}{{ end }}
-{{- range $i, $n := $names }}
-{{- if has $n (slice $names 0 $i) }}
-{{- fail (printf "broker name %q is used twice in brokers[]" $n) }}
-{{- end }}
-{{- end }}
-{{- range .Values.brokers }}
-{{- if not .centralKubeconfigSecret }}{{ fail "brokers[].centralKubeconfigSecret is required in cell mode" }}{{ end }}
-{{- $name := printf "%s-broker-%s" $.Release.Name .name }}
-{{- $flags := deepCopy $.Values.broker.flags }}
-{{- if hasKey . "pools" }}{{ fail "brokers[].pools was replaced by brokers[].pool: a broker serves one cell and its one pool" }}{{ end }}
-{{- $_ := set $flags "cell" (.cell | default .name) }}
-{{- $_ := set $flags "pool" (required "brokers[].pool is required" .pool) }}
-{{- $_ := set $flags "central-kubeconfig" "/etc/ectobase/central/kubeconfig" }}
+{{- if and $cell .Values.brokers }}{{ fail "brokers was removed: one broker per cell: set cell.name" }}{{ end }}
+{{- if $cell }}
+{{- $name := printf "%s-broker" .Release.Name }}
+{{- $cellName := required "cell.name is required in cell mode" .Values.cell.name }}
+{{- $central := required "cell.central.server is required in cell mode" .Values.cell.central.server }}
+{{- $tokenDir := "/var/run/ectobase/central" }}
+{{- $flags := deepCopy .Values.broker.flags }}
+{{- $_ := set $flags "cell" $cellName }}
+{{- $_ := set $flags "pool" (required "cell.pool is required in cell mode" .Values.cell.pool) }}
+{{- $_ := set $flags "central-kubeconfig" "/etc/ectobase/central-kubeconfig/kubeconfig" }}
 {{- $_ := set $flags "cell-kubeconfig" "/etc/ectobase/cell-kubeconfig/kubeconfig" }}
----
+{{- $agentFlags := deepCopy .Values.credentialAgent.flags }}
+{{- $_ := set $agentFlags "bootstrap-kubeconfig" "/etc/ectobase/bootstrap/kubeconfig" }}
+{{- $_ := set $agentFlags "service-account" $cellName }}
+{{- $_ := set $agentFlags "token-file" (printf "%s/token" $tokenDir) }}
+{{- $_ := set $agentFlags "lifetime" .Values.cell.central.tokenLifetime }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ $name }}
-  namespace: {{ $.Release.Namespace }}
+  namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "ectobase.labels" (list $ "broker") | nindent 4 }}
+    {{- include "ectobase.labels" (list . "broker") | nindent 4 }}
 automountServiceAccountToken: false
+---
+# The broker's kubeconfig of central: the cell principal's token, which
+# the credential agent keeps fresh (client-go re-reads a tokenFile).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-central-kubeconfig
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "broker") | nindent 4 }}
+data:
+  kubeconfig: |
+    {{- include "ectobase.centralKubeconfig" (list $central (printf "%s/token" $tokenDir)) | nindent 4 }}
+---
+# The credential agent's kubeconfig of central: the bootstrap token of
+# ectobase-cell-agents/<cell>, which may only request the cell's tokens.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-bootstrap-kubeconfig
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "broker") | nindent 4 }}
+data:
+  kubeconfig: |
+    {{- include "ectobase.centralKubeconfig" (list $central "/etc/ectobase/bootstrap/token") | nindent 4 }}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ $name }}
-  namespace: {{ $.Release.Namespace }}
+  namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "ectobase.labels" (list $ "broker") | nindent 4 }}
-    ectobase.dev/broker: {{ .name }}
+    {{- include "ectobase.labels" (list . "broker") | nindent 4 }}
 spec:
   replicas: 1
   selector:
     matchLabels:
-      {{- include "ectobase.selectorLabels" (list $ "broker") | nindent 6 }}
-      ectobase.dev/broker: {{ .name }}
+      {{- include "ectobase.selectorLabels" (list . "broker") | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "ectobase.labels" (list $ "broker") | nindent 8 }}
-        ectobase.dev/broker: {{ .name }}
+        {{- include "ectobase.labels" (list . "broker") | nindent 8 }}
     spec:
       serviceAccountName: {{ $name }}
       automountServiceAccountToken: false
       securityContext:
+        # One user for both containers: the token and its status file are
+        # mode 0600.
         runAsNonRoot: true
         runAsUser: 65532
         # The group of the mounted Secrets: a cell certificate is mode 0440.
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-      containers:
-        - name: broker
-          image: {{ include "ectobase.image" (list $ $.Values.broker.image) }}
-          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+      initContainers:
+        # A sidecar (restartPolicy Always): it starts before the broker,
+        # which needs the token it writes, and runs beside it.
+        - name: credential-agent
+          image: {{ include "ectobase.image" (list . .Values.credentialAgent.image) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          restartPolicy: Always
           args:
-            {{- include "ectobase.flags" $flags | trim | nindent 12 }}
-            {{- with $.Values.broker.extraArgs }}
+            {{- include "ectobase.flags" $agentFlags | trim | nindent 12 }}
+            {{- with .Values.credentialAgent.extraArgs }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- include "ectobase.controllerProbes" (list "ports" $flags) | nindent 10 }}
-          {{- include "ectobase.controllerProbes" (list "probes" $flags) | nindent 10 }}
           resources:
-            {{- toYaml $.Values.broker.resources | nindent 12 }}
+            {{- toYaml .Values.credentialAgent.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
           volumeMounts:
-            - name: central
-              mountPath: /etc/ectobase/central
+            - name: central-token
+              mountPath: {{ $tokenDir }}
+            - name: central-ca
+              mountPath: /etc/ectobase/central-ca
+              readOnly: true
+            - name: bootstrap
+              mountPath: /etc/ectobase/bootstrap
+              readOnly: true
+      containers:
+        - name: broker
+          image: {{ include "ectobase.image" (list . .Values.broker.image) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            {{- include "ectobase.flags" $flags | trim | nindent 12 }}
+            {{- with .Values.broker.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- include "ectobase.controllerProbes" (list "ports" $flags) | nindent 10 }}
+          {{- include "ectobase.controllerProbes" (list "probes" $flags) | nindent 10 }}
+          resources:
+            {{- toYaml .Values.broker.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: central-token
+              mountPath: {{ $tokenDir }}
+              readOnly: true
+            - name: central-ca
+              mountPath: /etc/ectobase/central-ca
+              readOnly: true
+            - name: central-kubeconfig
+              mountPath: /etc/ectobase/central-kubeconfig
               readOnly: true
             - name: cell-kubeconfig
               mountPath: /etc/ectobase/cell-kubeconfig
@@ -85,15 +150,33 @@ spec:
               mountPath: /etc/ectobase/cell
               readOnly: true
       volumes:
-        - name: central
+        - name: central-token
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: central-ca
           secret:
-            secretName: {{ .centralKubeconfigSecret }}
+            secretName: {{ .Values.cell.central.caSecret }}
+        - name: central-kubeconfig
+          configMap:
+            name: {{ .Release.Name }}-central-kubeconfig
+        - name: bootstrap
+          projected:
+            defaultMode: 0440
+            sources:
+              - configMap:
+                  name: {{ .Release.Name }}-bootstrap-kubeconfig
+              - secret:
+                  name: {{ .Values.cell.central.bootstrapSecret }}
+                  items:
+                    - key: token
+                      path: token
         - name: cell-kubeconfig
           configMap:
-            name: {{ $.Release.Name }}-cell-kubeconfig
+            name: {{ .Release.Name }}-cell-kubeconfig
         # The broker's certificate (cell-apiserver spec §5).
         - name: cell
           secret:
-            secretName: {{ $.Values.cell.brokerSecret }}
+            secretName: {{ .Values.cell.brokerSecret }}
             defaultMode: 0440
 {{- end }}

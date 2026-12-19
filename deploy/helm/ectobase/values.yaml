@@ -93,20 +93,14 @@ controllerManager:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 512Mi}
 
-# The brokers of a cell (apiserver.mode cell), one Deployment each. A
-# broker reaches its cell with the certificate in cell.brokerSecret and
-# central through centralKubeconfigSecret (a complete kubeconfig under the
-# key "kubeconfig"). Brokers run in their cell only.
-#   - name: pool-a
-#     cell: cell-a                  # the ComputeCell; defaults to name
-#     pool: pool-a
-#     centralKubeconfigSecret: ""   # required
-brokers: []
+# A cell's broker (apiserver.mode cell): one Deployment, <release>-broker,
+# the cell's principal in central (cell.name), with its credential agent
+# beside it. It reaches its cell with the certificate in cell.brokerSecret.
 broker:
   image: ectobase-broker
   # The flags of ectobase-broker, by name, with its defaults
-  # (--central-kubeconfig, --cell-kubeconfig, --cell and --pool come from
-  # brokers[] and the cell). The election Lease is in the cell.
+  # (--central-kubeconfig, --cell-kubeconfig, --cell and --pool come from the
+  # cell). The election Lease is in the cell.
   flags:
     health-interval: 30s
     health-jitter: 10s
@@ -123,15 +117,51 @@ broker:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 512Mi}
 
+# The broker's credential agent (a sidecar): it requests the cell
+# principal's tokens from central with the bootstrap credential
+# (cell.central.bootstrapSecret) and replaces the token the broker reads,
+# atomically, after half of each token's lifetime.
+credentialAgent:
+  image: ectobase-credential-agent
+  # The flags of ectobase-credential-agent, by name, with its defaults
+  # (--bootstrap-kubeconfig, --service-account, --token-file and --lifetime
+  # come from the cell).
+  flags:
+    audience: ""   # empty: central kube-apiserver's default audience
+    metrics-bind-address: ":8082"
+    namespace: ectobase-cells
+  extraArgs: []
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+
 # cell configures a cell (apiserver.mode: cell). Its certificates are
 # installer-issued (cell-apiserver spec §5): the chart issues none.
 cell:
+  # name is the cell's ComputeCell (required in cell mode): its broker is
+  # system:serviceaccount:ectobase-cells:<name> in central.
+  name: ""
   # server is the URL every cell client (the broker, the computelets)
   # reaches the cell-apiserver at; its host is a SAN of the serving
   # certificate. Required in cell mode.
   server: ""
   # pool is the cell's pool (--pool); it is also the computelets' --pool.
   pool: ""
+  # central is where the broker reaches central's kube-apiserver, as the
+  # cell's principal.
+  central:
+    # server is central's kube-apiserver URL (required in cell mode).
+    server: ""
+    # caSecret holds ca.crt: the CA the broker and its credential agent
+    # verify central with.
+    caSecret: ectobase-central-ca
+    # bootstrapSecret holds token: a token of
+    # ectobase-cell-agents/<name>, which may only request the cell's tokens
+    # (kubectl -n ectobase-cell-agents create token <name> --duration=…).
+    bootstrapSecret: ectobase-cell-bootstrap
+    # tokenLifetime is each cell principal token's lifetime (at least 10m,
+    # TokenRequest's minimum); a new one is requested after half of it.
+    tokenLifetime: 10m
   # hostLabelKeys are the labels a host may set on its Host besides the pool
   # and migration labels (--host-label-keys); the computelets' host-labels
   # must stay within them.

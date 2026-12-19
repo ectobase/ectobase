@@ -1,8 +1,10 @@
 # A cell: the standalone cell-apiserver, a computelet per host and the
-# pool's broker reaching central through a kubeconfig Secret. Every
-# certificate is installer-issued (the Secrets ectobase-cell-tls,
-# ectobase-cell-broker and ectobase-hypervisor-<host>); the etcd
-# certificates are supplied too (deterministic output).
+# cell's broker, the principal of ComputeCell cell-a in central, with its
+# credential agent. Every certificate is installer-issued (the Secrets
+# ectobase-cell-tls, ectobase-cell-broker and ectobase-hypervisor-<host>;
+# central's CA in ectobase-central-ca, the agent's bootstrap token in
+# ectobase-cell-bootstrap); the etcd certificates are supplied too
+# (deterministic output).
 apiserver:
   mode: cell
   etcdTLS:
@@ -13,8 +15,11 @@ etcd:
 controllerManager:
   enabled: false
 cell:
+  name: cell-a
   server: https://172.18.0.2:30443
   pool: pool-a
+  central:
+    server: https://172.18.0.5:6443
   hosts:
     - name: host-1
       node: kind-worker
@@ -32,7 +37,3 @@ computelet:
     machine-runtime-endpoint: unix:///run/ectobase/eri/machine.sock
     network-plugin-endpoint: [unix:///run/ectobase/evpn-node.sock]
     volume-plugin-endpoint: unix:///run/ectobase/ceph-volume-plugin.sock
-brokers:
-  - name: pool-a
-    pool: pool-a
-    centralKubeconfigSecret: central-kubeconfig

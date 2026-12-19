@@ -124,3 +124,26 @@ contexts:
       user: cell
 current-context: cell
 {{- end -}}
+
+{{/* ectobase.centralKubeconfig is a kubeconfig of central's kube-apiserver
+at server, verified with the CA mounted at /etc/ectobase/central-ca, with
+the token in tokenFile: (list server tokenFile). */}}
+{{- define "ectobase.centralKubeconfig" -}}
+apiVersion: v1
+kind: Config
+clusters:
+  - name: central
+    cluster:
+      server: {{ index . 0 }}
+      certificate-authority: /etc/ectobase/central-ca/ca.crt
+users:
+  - name: cell
+    user:
+      tokenFile: {{ index . 1 }}
+contexts:
+  - name: central
+    context:
+      cluster: central
+      user: cell
+current-context: central
+{{- end -}}

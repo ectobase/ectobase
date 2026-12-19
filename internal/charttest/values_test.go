@@ -35,18 +35,6 @@ func TestFlagValuesAreQuoted(t *testing.T) {
 	}
 }
 
-// Broker names are unique: each makes the ServiceAccount
-// <release>-broker-<name>.
-func TestBrokerNamesAreUnique(t *testing.T) {
-	for _, set := range [][]string{
-		{"-f", cellValues, "--set-json", `brokers=[{"name":"a","pool":"a","centralKubeconfigSecret":"c"},{"name":"a","pool":"b","centralKubeconfigSecret":"c"}]`},
-	} {
-		if out := charttest.RenderError(t, chart, set...); !strings.Contains(out, `broker name "a" is used twice`) {
-			t.Errorf("%v: render error %q does not name the duplicate", set, out)
-		}
-	}
-}
-
 // workloads returns the render's Deployments, StatefulSets and DaemonSets.
 func workloads(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
 	var w []*unstructured.Unstructured
@@ -75,6 +63,8 @@ func TestEveryPodHasSeccompAndResources(t *testing.T) {
 			t.Errorf("%s %s: seccompProfile %q, want RuntimeDefault", w.GetKind(), w.GetName(), p)
 		}
 		cs, _, _ := unstructured.NestedSlice(w.Object, "spec", "template", "spec", "containers")
+		inits, _, _ := unstructured.NestedSlice(w.Object, "spec", "template", "spec", "initContainers")
+		cs = append(cs, inits...)
 		for _, c := range cs {
 			c := c.(map[string]any)
 			for _, path := range [][]string{{"requests", "cpu"}, {"requests", "memory"}, {"limits", "memory"}} {
@@ -91,7 +81,7 @@ func TestEveryPodHasSeccompAndResources(t *testing.T) {
 func TestControllersHaveProbes(t *testing.T) {
 	for _, c := range []struct{ values, deployment, container string }{
 		{"", charttest.Release + "-controller-manager", "controller-manager"},
-		{cellValues, charttest.Release + "-broker-pool-a", "broker"},
+		{cellValues, charttest.Release + "-broker", "broker"},
 	} {
 		var args []string
 		if c.values != "" {

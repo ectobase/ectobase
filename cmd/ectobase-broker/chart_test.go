@@ -12,14 +12,14 @@ import (
 
 const chart = "../../deploy/helm/ectobase"
 
-// The flags the template sets from brokers[] and the cell.
+// The flags the template sets from the cell.
 var templateSet = []string{"central-kubeconfig", "cell", "pool", "cell-kubeconfig"}
 
 // The chart renders the binary's flags at their defaults, and has a value
 // for each of them.
 func TestChartFlags(t *testing.T) {
 	objs := charttest.Render(t, chart, "-f", chart+"/ci/pool-values.yaml")
-	d := charttest.Find(t, objs, "Deployment", charttest.Release+"-broker-pool-a")
+	d := charttest.Find(t, objs, "Deployment", charttest.Release+"-broker")
 	args := charttest.ContainerArgs(t, d, "broker")
 	charttest.FlagsAreTheDefaults(t, args, parseFlags, templateSet...)
 	// The broker elects in its cell's ectobase-election, the binary's

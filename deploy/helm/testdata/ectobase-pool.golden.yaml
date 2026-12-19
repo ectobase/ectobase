@@ -51,7 +51,7 @@ automountServiceAccountToken: false
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: ectobase-broker-pool-a
+  name: ectobase-broker
   namespace: ectobase-system
   labels:
     app.kubernetes.io/instance: ectobase
@@ -76,6 +76,76 @@ metadata:
     app.kubernetes.io/managed-by: Helm
 # A cell grants its components nothing in the pool's Kubernetes.
 automountServiceAccountToken: false
+
+---
+# Source: ectobase/templates/broker.yaml
+# The broker's kubeconfig of central: the cell principal's token, which
+# the credential agent keeps fresh (client-go re-reads a tokenFile).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ectobase-central-kubeconfig
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: broker
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+data:
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: central
+        cluster:
+          server: https://172.18.0.5:6443
+          certificate-authority: /etc/ectobase/central-ca/ca.crt
+    users:
+      - name: cell
+        user:
+          tokenFile: /var/run/ectobase/central/token
+    contexts:
+      - name: central
+        context:
+          cluster: central
+          user: cell
+    current-context: central
+
+---
+# Source: ectobase/templates/broker.yaml
+# The credential agent's kubeconfig of central: the bootstrap token of
+# ectobase-cell-agents/<cell>, which may only request the cell's tokens.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ectobase-bootstrap-kubeconfig
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: broker
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+data:
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: central
+        cluster:
+          server: https://172.18.0.5:6443
+          certificate-authority: /etc/ectobase/central-ca/ca.crt
+    users:
+      - name: cell
+        user:
+          tokenFile: /etc/ectobase/bootstrap/token
+    contexts:
+      - name: central
+        context:
+          cluster: central
+          user: cell
+    current-context: central
 
 ---
 # Source: ectobase/templates/cell.yaml
@@ -260,7 +330,7 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: ectobase-broker-pool-a
+  name: ectobase-broker
   namespace: ectobase-system
   labels:
     app.kubernetes.io/instance: ectobase
@@ -268,14 +338,12 @@ metadata:
     app.kubernetes.io/name: ectobase
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
-    ectobase.dev/broker: pool-a
 spec:
   replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/instance: ectobase
       app.kubernetes.io/component: broker
-      ectobase.dev/broker: pool-a
   template:
     metadata:
       labels:
@@ -284,25 +352,60 @@ spec:
         app.kubernetes.io/name: ectobase
         app.kubernetes.io/version: "dev"
         app.kubernetes.io/managed-by: Helm
-        ectobase.dev/broker: pool-a
     spec:
-      serviceAccountName: ectobase-broker-pool-a
+      serviceAccountName: ectobase-broker
       automountServiceAccountToken: false
       securityContext:
+        # One user for both containers: the token and its status file are
+        # mode 0600.
         runAsNonRoot: true
         runAsUser: 65532
         # The group of the mounted Secrets: a cell certificate is mode 0440.
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        # A sidecar (restartPolicy Always): it starts before the broker,
+        # which needs the token it writes, and runs beside it.
+        - name: credential-agent
+          image: ghcr.io/ectobase/ectobase-credential-agent:dev
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          args:
+            - "--bootstrap-kubeconfig=/etc/ectobase/bootstrap/kubeconfig"
+            - "--lifetime=10m"
+            - "--metrics-bind-address=:8082"
+            - "--namespace=ectobase-cells"
+            - "--service-account=cell-a"
+            - "--token-file=/var/run/ectobase/central/token"
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: central-token
+              mountPath: /var/run/ectobase/central
+            - name: central-ca
+              mountPath: /etc/ectobase/central-ca
+              readOnly: true
+            - name: bootstrap
+              mountPath: /etc/ectobase/bootstrap
+              readOnly: true
       containers:
         - name: broker
           image: ghcr.io/ectobase/ectobase-broker:dev
           imagePullPolicy: IfNotPresent
           args:
-            - "--cell=pool-a"
+            - "--cell=cell-a"
             - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
-            - "--central-kubeconfig=/etc/ectobase/central/kubeconfig"
+            - "--central-kubeconfig=/etc/ectobase/central-kubeconfig/kubeconfig"
             - "--health-interval=30s"
             - "--health-jitter=10s"
             - "--health-probe-bind-address=:8081"
@@ -337,8 +440,14 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
-            - name: central
-              mountPath: /etc/ectobase/central
+            - name: central-token
+              mountPath: /var/run/ectobase/central
+              readOnly: true
+            - name: central-ca
+              mountPath: /etc/ectobase/central-ca
+              readOnly: true
+            - name: central-kubeconfig
+              mountPath: /etc/ectobase/central-kubeconfig
               readOnly: true
             - name: cell-kubeconfig
               mountPath: /etc/ectobase/cell-kubeconfig
@@ -347,9 +456,27 @@ spec:
               mountPath: /etc/ectobase/cell
               readOnly: true
       volumes:
-        - name: central
+        - name: central-token
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: central-ca
           secret:
-            secretName: central-kubeconfig
+            secretName: ectobase-central-ca
+        - name: central-kubeconfig
+          configMap:
+            name: ectobase-central-kubeconfig
+        - name: bootstrap
+          projected:
+            defaultMode: 0440
+            sources:
+              - configMap:
+                  name: ectobase-bootstrap-kubeconfig
+              - secret:
+                  name: ectobase-cell-bootstrap
+                  items:
+                    - key: token
+                      path: token
         - name: cell-kubeconfig
           configMap:
             name: ectobase-cell-kubeconfig
