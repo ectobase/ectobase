@@ -68,7 +68,7 @@ var _ admission.ValidationInterface = &Plugin{}
 
 // New returns the plugin.
 func New(o Options) *Plugin {
-	return &Plugin{Handler: admission.NewHandler(admission.Create, admission.Update, admission.Delete), o: o}
+	return &Plugin{Handler: admission.NewHandler(admission.Create, admission.Update, admission.Delete, admission.Connect), o: o}
 }
 
 // Validate admits a controller identity's write iff its rules allow it.
@@ -81,6 +81,13 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	id, claims := policy.ControllerIdentity(a.GetUserInfo())
 	if claims && id == "" {
 		return admission.NewForbidden(a, errors.New("not a well-formed controller identity"))
+	}
+	if a.GetOperation() == admission.Connect {
+		if claims {
+			// A proxy or an exec would carry writes past every rule here.
+			return admission.NewForbidden(a, errors.New("a controller identity connects to nothing"))
+		}
+		return nil
 	}
 	switch id {
 	case policy.GroupCellScheduler, policy.GroupCellControllerManager:
