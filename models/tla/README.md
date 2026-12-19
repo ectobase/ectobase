@@ -1,6 +1,6 @@
 # Protocol models (TLA+)
 
-Two TLA+ models of the cell protocols in
+Three TLA+ models of the cell protocols in
 `docs/specs/2026-12-19-ectobase-cell-allocation-fencing-design.md` (cited as
 **[af]**), checked with TLC. They are the first step of the verification track
 for B7.4b.10–.16. The randomized envtest simulator comes later and is not here.
@@ -10,11 +10,12 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 |---|---|---|
 | `Allocation.tla` | fencing tokens, `HostAllocation` reserve / bind / confirm / void / remove, capacity, Host incarnations, quarantine and inventory, the computelet's activation gate | [af] §3, §4.4–4.8, §4.14–4.19 |
 | `Migration.tla` | live migration: two attempts, hand-off, cancellation, the point of no return, switch-over, paused receive and promotion, rollback, recovery, the destination's eligibility, and the approved fixes M1–M3 as switches | [af] §4.8 (T1), §4.22, the decision "paused receive mode", plan B B7.4b.13, and the code (below) |
+| `WriterHandoff.tla` | effective storage writer authority across hops A → B → C → A, separately from guest execution: the Ceph writer handoff, fence release on evidence, and the four irreversible milestones | [af] §4.24, §4.25 |
 
 ## Running
 
 ```
-make models-quick      # the quick set (about 3 minutes on 16 cores)
+make models-quick      # the quick set (about 5 minutes on 16 cores)
 make models            # every configuration (about 45 minutes on 16 cores)
 make models-mutations  # the mutation checks (about 1 minute)
 ```
@@ -29,16 +30,16 @@ when an outcome differs. One configuration by hand:
 nix shell nixpkgs#tlaplus18 -c models/tla/run.sh MCMigration ScnDeathBeforeCommit -difftrace
 ```
 
-`MCAllocation.tla` and `MCMigration.tla` are the model-checking modules; each
-`.cfg` is one configuration.
+`MCAllocation.tla`, `MCMigration.tla` and `MCWriterHandoff.tla` are the
+model-checking modules; each `.cfg` is one configuration.
 
 ### CI policy ([af] §4.23)
 
 | When | What runs |
 |---|---|
-| a PR that touches a modelled protocol (allocation admission; the scheduler's reserve, bind and confirm; the gate; the inventory and journal; migration in central's lifecycle, the computelet or the ERI) | `make models-quick` |
+| a PR that touches a modelled protocol (allocation admission; the scheduler's reserve, bind and confirm; the gate; the inventory and journal; migration in central's lifecycle, the computelet or the ERI; a storage or network provider's handoff, fence or release) | `make models-quick` |
 | nightly, and before an architectural cutover (B7.5, plan C's merge) | `make models` (the full set) |
-| a change to a safety mechanism (an admission check, the gate, quarantine, tombstones, the pause, the promotion state) | `make models-mutations`: each mutation must still make its property fail |
+| a change to a safety mechanism (an admission check, the gate, quarantine, tombstones, the pause, the promotion state, a handoff step, fence release) | `make models-mutations`: each mutation must still make its property fail |
 | a counterexample found | kept as a regression fixture: a `Scn*.cfg` that must keep failing on the unfixed variant and a `Scn*Fixed.cfg` that must pass, written up under "Counterexample scenarios" below |
 
 When a fix lands in the code, its finding's configuration moves from "fails"
@@ -71,6 +72,12 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `MigrationFixedPaused` | full | the fixes under destination faults: VMM death, target provider restart, lost answers, foreign machine, recovery; the three death scenarios | pass | 490,653 | 1 min 34 s |
 | `MigrationFixedTwo` | full | the fixes, two attempts, cancel and provider faults (time-out, duplicate Migrate, target lost, lost cancel answer, provider restart) | pass | 3,941,894 | 11 min 03 s |
 | `Scn*` | quick (`ScnLateOldRequestFixed`: full) | the counterexample scenarios, below | as listed | ≤ 71,029 (`ScnLateOldRequestFixed`: 3,209,814) | ≤ 8 s (`ScnLateOldRequestFixed`: 9 min 02 s) |
+| `WriterHandoff` | quick | the fixed Ceph handoff, A → B → C → A, one volume, 3 of: partition (reconnect, delayed I/O), provider downtime, reboot, host reuse, remap; liveness and cleanup | pass | 292,318 | 20 s |
+| `WriterHandoffTwoVolumes` | quick | the same with two volumes and two hops (partial promotion) | pass | 863,283 | 1 min 04 s |
+| `WriterHandoffOob` | quick | a blocklist entry removed out of band: every breach is detectable, execution stays authorized | pass | 57,084 | 1 s |
+| `WriterHandoffOobBreach` | quick | the same: an out-of-band removal is a breach | fails (S2) | 673 (to the violation) | < 1 s |
+| `WriterHandoffExpiry` | quick | today's expiring fence, a partitioned old writer | fails (S1) | 329 (to the violation) | < 1 s |
+| `WriterHandoffRenew` | quick | fences renewed while the provider is up, lapsing in an outage | fails (S1) | 277 (to the violation) | < 1 s |
 
 ### Model validation by mutation
 
@@ -99,6 +106,14 @@ name the property; the table names the one the configuration checks.
 | `gateIgnoresQuarantine`: an open completion skips the quarantine check | M1: only its own quarantine is waived | `MigrationFixed` | `IssuesOnlyWithPermission` fails |
 | `noTombstone`: a cancel of an unknown attempt writes nothing | M3: tombstones | `ScnCancelRespLostFixed` | `NoTransferAfterRollback` fails |
 | `cancelNotPersisted`: a tombstone is acknowledged before it is written | M3: persist, then acknowledge | `ScnRestartAfterCancelFixed` | `ScnRestartAfterCancel` fails |
+| `stageReadWrite`: the target staged with a normal read-write map (today's provider) | [af] §4.24: staged without writer authority | `WriterHandoff` | `WriterAuthority` fails |
+| `skipVerify`: the destination is granted before the blocklist is read back | [af] §4.24 Promote step 2 | `WriterHandoff` | `OnlyAuthorizedWriter` fails |
+| `noRevoke`: the old attachment's credentials are kept | [af] §4.24 Promote step 3 | `WriterHandoff` | `OnlyAuthorizedWriter` fails (the old node remaps rw into the lock-free window) |
+| `incarnationIsEvidence`: a new Host incarnation counts as evidence for release | [af] §4.25, requirement 13 | `WriterHandoff` | `OnlyAuthorizedWriter` fails |
+| `hostWideBlocklist`: the old host is blocklisted, not the old instance | requirement 18 | `WriterHandoff` | `ExecutionAuthorized` fails (A → B → C → A: the returning host's new client is fenced) |
+| `partialResume`: the runtime `Promote` after some volumes | [af] §4.24, requirement 16 | `WriterHandoffTwoVolumes` | `ExecutionAuthorized` fails |
+| `breakAnyLock`: the lock is broken whoever holds it | [af] §4.24 Promote step 4 | `WriterHandoff` | passes (note N8; not in `make models-mutations`) |
+| `FenceMode = "expiry"` / `"renew"` (a constant, not a mutation) | [af] §4.25 release on evidence | `WriterHandoffExpiry`, `WriterHandoffRenew` | `WriterAuthority` fails (in the quick set as fixtures) |
 
 Without the rogue writer, `bindIgnoresEntry` and `reserveIgnoresCapacity` pass
 too: an honest scheduler never sends such a write, and the record CAS stops
@@ -253,6 +268,79 @@ window until `vm.resume`. The model checks it in the `Resume` step, which is
 what Stage 4 must implement: the resume itself is conditional on authority
 that is revoked before a restriction takes effect.
 
+### Storage writer authority (`WriterHandoff.tla`)
+
+The model follows [af] §4.24's mechanism. Each hop k has its own attachment
+epoch, CephX user per volume and krbd client instance per volume;
+blocklisting is per instance. A client has **effective write authority** when
+it is mapped read-write, or has a write in flight, and is not blocklisted.
+Its caps and the exclusive lock do not matter: krbd has no blocklist latch.
+A delayed write lands unless its client is blocklisted when it arrives.
+
+| Property | Meaning |
+|---|---|
+| `WriterAuthority` | ∀ v: at most one effective writer ([af] §4.24) |
+| `OnlyAuthorizedWriter` | every effective writer is the one the provider's durable record names (stronger: also catches a single wrong writer) |
+| `NoStaleWrite` | no write lands from a client that is not the authorized writer (delayed I/O, a reconnecting old client, a remapped instance) |
+| `ExecutionAuthorized` | a running guest has execution ownership (central's epoch), the network identity, and every volume authorized to it, mapped rw and not fenced ([af] §4.24) |
+| `MilestoneOrder` | central commits only after source success; a volume is granted only after the commit; the guest runs only with every volume granted |
+| `BreachDetectable` | any breach of `WriterAuthority` shows in durable state: an owed fence entry is missing |
+| `Completes` (liveness) | the hops complete and leave no stale map, fence entry, obligation, credential or authority (requirement 17) |
+
+The four irreversible milestones are separate actions: `SourceSuccess`,
+`Commit`, the per-volume handoff (`Intent`, `BlAdd`, `Verify`, `Revoke`,
+`BreakLock`, `Grant`, then the node's `NodePromote`), and `RuntimePromote`.
+No action passes two of them.
+
+**Result.** With fences released on evidence only (`FenceMode = "evidence"`:
+entries never lapse, are removed only on a verified unmap or a reboot, and
+are re-established while their obligation stands), `WriterAuthority` and the
+other properties hold under partitions and reconnects, delayed I/O, provider
+downtime, host reboots, host reuse with a new incarnation and old-node
+remaps, across A → B → C → A (`WriterHandoff`, `WriterHandoffTwoVolumes`).
+
+#### S1. An expiring fence lets the old writer back (existing provider; the fixture)
+
+Trace (`WriterHandoffExpiry`, `WriterAuthority`): `Stage`, `SourceSuccess`,
+`Commit`, `Partition` (the old host h1), `Intent`, `BlAdd`, `BlApply`,
+`Verify`, `Revoke`, `BreakLock`, `Grant`, `NodePromote`, `Expire`: the
+partition outlasts the entry's derived duration; the old krbd client (still
+mapped rw, its user deleted) has write authority again, next to the
+destination's. On reconnect its delayed writes land.
+
+Renewing entries while the provider is up does not fix it
+(`WriterHandoffRenew`): `… Grant`, `ProviderDown`, `NodePromote`, `Expire`,
+because a provider outage longer than the duration lets the entry lapse.
+Only entries that never lapse, released on evidence, hold. This is [af]
+§4.25's fix; both configurations stay in the quick set as counterexample
+fixtures.
+
+#### S2. An out-of-band blocklist removal is a breach no fence design prevents (precision)
+
+Trace (`WriterHandoffOobBreach`, `WriterAuthority`): the handoff completes
+(`… NodePromote`), then `OobRemove` of the old instance's entry while the old
+client is still mapped (not yet retired, or partitioned). The old client has
+write authority at once. What the fixed design does guarantee is
+`BreachDetectable` (`WriterHandoffOob` passes): the durable obligation
+shows the missing entry, the provider re-establishes it and reports the
+incident (requirement 19). Under an expiring fence there is no obligation,
+so the same breach is undetectable. [af] §4.24's "at every instant" should
+say: "at every instant, unless an owed entry is removed out of band; such a
+removal is detected and reported as a safety failure".
+
+#### S3. A release can race a pending blocklist addition and leak the entry (new, minor)
+
+Found while building the model: a release on evidence (here, a reboot of the
+old host during the handoff) removed the obligation while the handoff's own
+blocklist addition was still on its way. The addition then applied with no
+obligation left, so nothing would ever remove it: a stale blocklist entry
+(requirement 17), found as a `Completes` failure. **Fix (modelled):** release
+an entry only after any pending addition of it has applied (`Release` needs
+`j ∉ blq`), or have the provider serialize adds and removes per entry. The
+same race shows that `Verify` must also accept the evidence that the old
+client is gone: a release on that evidence may already have removed the
+entry, and a verify that only reads the blocklist would then never pass.
+
 ### Counterexample scenarios (regression fixtures)
 
 Each scenario has an event recorded in `ev` when it happens, and a property
@@ -391,6 +479,12 @@ corrected wording.
   supersedes the epoch, quarantines the host as `Uncertain`, and the
   operator's `journal resolve` (fair in the model) clears it. In practice it
   saves an operator action on every destination VMM death.
+- **N8. Breaking only the verified holder's lock is not load-bearing in the
+  model.** With credentials revoked first, no client other than the
+  verified old holder can hold the lock when it is broken, so
+  `breakAnyLock` still passes. The check guards against holders the model
+  does not have (a third party, an old instance of an earlier hop that got
+  its entry back out of band).
 
 ## What the models abstract away
 
@@ -441,7 +535,25 @@ corrected wording.
   journalled separately; the journal holds the runtime `Promote`.
 - Before `FixM2`, nothing is assumed to report a dead destination VMM.
 
-**Neither model covers** the boundary and credentials (§4.20), the snapshot
+
+**WriterHandoff.tla**
+
+- One Machine; hops start from a promoted guest (no abort, no rollback, no
+  recovery handoff: `Migration.tla` covers those). Hosts h1, h2, h3; hop 3
+  returns to h1.
+- Ceph's blocklist application is asynchronous (`BlApply`); "read back" is
+  taken to mean the entry is in effect at every OSD (the OSD map barrier).
+- The dm table swap is one step; a crash around `suspend`/`load`/`resume`
+  (requirement 14) is not modelled. The read-only map, its unmap after the
+  swap, and the dm error table at retire are folded into the krbd states.
+- The network identity is one value (the hop that holds it).
+- `FenceMode = "expiry"` stands for today's derived duration; an entry lapses
+  only while its host is partitioned or stalled (otherwise the retire's
+  unmap would remove the client first).
+- One storage provider; per-volume handoffs run independently and in any
+  interleaving.
+
+**None of the models covers** the boundary and credentials (§4.20), the snapshot
 sweep (§4.11), the restore procedure (§4.17), the journal's durability states,
 or central's Reserve/Commit (Stage 3).
 
@@ -518,3 +630,17 @@ or central's Reserve/Commit (Stage 3).
 | `Requarantine`, `ClearQuarantine` | the scheduler's quarantine set and clear ([af] §4.17) |
 | `ForeignAppears`, `Overcommit`, `OperatorRemovesForeign`, `OperatorResolvesJournal` | destination eligibility changes; `journal resolve` |
 | `ReplaceDest`, `TargetLost` | the destination Host deleted and recreated ([af] §4.14); the destination host lost |
+
+### WriterHandoff.tla
+
+| Model action | Design ([af] §4.24, §4.25) |
+|---|---|
+| `Stage` | `Publish` of a `MIGRATION_TARGET` attachment and `Stage`: read-only caps, read-only map, dm-linear device |
+| `SourceSuccess`, `Commit`, `RuntimePromote` | milestones 1, 2 and 4 |
+| `Intent`, `BlAdd`, `BlApply`, `Verify`, `Revoke`, `BreakLock`, `Grant` | `VolumeRuntime.Promote` steps 1–5 (milestone 3) |
+| `NodePromote` | `VolumePlugin.Promote`: map rw `-o exclusive`, dm swap |
+| `NetPromote` | the network attachment's `Promote` |
+| `Issue`, `Land`, `RemapWrite` | guest writes, delayed I/O, a remapped instance's writes |
+| `Retire` | source retire: dm error table, unmap, the evidence |
+| `Release`, `Reestablish`, `Expire` | release on evidence, durable obligations, an entry lapsing (expiry/renew only) |
+| `OobRemove`, `Partition`/`Heal`, `ProviderDown`/`ProviderUp`, `Reboot`, `Reuse`, `Remap` | the faults: out-of-band removal, partition and reconnect, provider outage, host reboot, host reuse with a new incarnation, an old node mapping rw again |

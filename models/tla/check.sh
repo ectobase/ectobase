@@ -40,6 +40,12 @@ quick=(
   "MCMigration ScnDeathBeforePromoteFixed pass"
   "MCMigration ScnDeathAfterResume ScnDeathAfterResume"
   "MCMigration ScnDeathAfterResumeFixed pass"
+  "MCWriterHandoff WriterHandoff pass"
+  "MCWriterHandoff WriterHandoffTwoVolumes pass"
+  "MCWriterHandoff WriterHandoffOob pass"
+  "MCWriterHandoff WriterHandoffOobBreach WriterAuthority"
+  "MCWriterHandoff WriterHandoffExpiry WriterAuthority"
+  "MCWriterHandoff WriterHandoffRenew WriterAuthority"
   "MCAllocation MCAllocationRogue pass"
   "MCAllocation MCAllocationIncSmall pass"
   "MCAllocation MCAllocationNoHoldAddedAfterRetirement NoHoldAddedAfterRetirement"
@@ -75,6 +81,12 @@ mutations=(
   "MCMigration ScnDeathAfterResumeFixed CommittedDestinationExecutes resumeNotIdempotent"
   "MCMigration ScnCancelRespLostFixed NoTransferAfterRollback noTombstone"
   "MCMigration ScnRestartAfterCancelFixed ScnRestartAfterCancel cancelNotPersisted"
+  "MCWriterHandoff WriterHandoff WriterAuthority stageReadWrite"
+  "MCWriterHandoff WriterHandoff OnlyAuthorizedWriter skipVerify"
+  "MCWriterHandoff WriterHandoff OnlyAuthorizedWriter noRevoke"
+  "MCWriterHandoff WriterHandoff OnlyAuthorizedWriter incarnationIsEvidence"
+  "MCWriterHandoff WriterHandoff ExecutionAuthorized hostWideBlocklist"
+  "MCWriterHandoff WriterHandoffTwoVolumes ExecutionAuthorized partialResume"
 )
 
 case $mode in
