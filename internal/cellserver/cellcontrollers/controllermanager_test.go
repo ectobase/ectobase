@@ -88,6 +88,31 @@ func TestControllerManager(t *testing.T) {
 			x.ManagedFields = []metav1.ManagedFieldsEntry{managed("ectobase-hostwatch", "status",
 				`{"f:status":{"f:conditions":{"k:{\"type\":\"Lost\"}":{".":{},"f:status":{}}},"f:lostAt":{},"f:quarantineUntil":{}}}`)}
 		}), h), true},
+		// Never backwards: Lost is cleared by a cell admin alone, and a
+		// stamped lostAt or quarantine end never moves earlier.
+		{"clear Lost", update(controllerManager, "status", storedHost("lost"), lostHost("lost")), false},
+		{"set Lost False", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
+			x.Status.Conditions[1].Status = metav1.ConditionFalse
+		}), lostHost("lost")), false},
+		{"drop the Lost condition, keeping the stamps", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
+			x.Status.Conditions = x.Status.Conditions[:1]
+		}), lostHost("lost")), false},
+		{"shorten the quarantine", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
+			x.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(2*3600, 0)}
+		}), lostHost("lost")), false},
+		{"clear the quarantine end", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
+			x.Status.QuarantineUntil = nil
+		}), lostHost("lost")), false},
+		{"move lostAt earlier", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
+			x.Status.LostAt = &metav1.Time{Time: time.Unix(-60, 0)}
+		}), with(lostHost("lost"), func(x *runtimeapi.Host) { x.Status.LostAt = &metav1.Time{Time: time.Unix(0, 0)} })), false},
+		{"clear lostAt", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
+			x.Status.LostAt = nil
+		}), lostHost("lost")), false},
+		{"declare a cleared Host Lost again, later", update(controllerManager, "status", with(lostHost("recovered"), func(x *runtimeapi.Host) {
+			x.Status.LostAt = &metav1.Time{Time: time.Unix(3600, 0)}
+			x.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(4*3600, 0)}
+		}), with(lostHost("recovered"), func(x *runtimeapi.Host) { x.Status.Conditions[1].Status = metav1.ConditionFalse })), true},
 		{"Drained", update(controllerManager, "status", with(h, func(x *runtimeapi.Host) {
 			x.Status.Conditions = append(x.Status.Conditions, cond(runtimev1alpha1.ConditionDrained, metav1.ConditionFalse, runtimev1alpha1.ReasonDraining))
 		}), h), true},
@@ -137,9 +162,11 @@ func TestControllerManager(t *testing.T) {
 				`{"f:status":{"f:conditions":{"k:{\"type\":\"Ready\"}":{".":{},"f:status":{}}}}}`)}
 		}), b), false},
 
-		// The forced release: the computelet's finalizer alone, for a Host gone or Lost.
+		// The forced release: the computelet's finalizer alone, for a Host gone.
 		{"release an instance bound to a gone Host", update(controllerManager, "", with(bound("gone"), released), with(bound("gone"), holding)), true},
-		{"release an instance bound to a Lost Host", update(controllerManager, "", with(bound("lost"), released), with(bound("lost"), holding)), true},
+		// A Lost Host is not enough: the controller manager declares Lost
+		// itself; the operator's deletion is the trusted trigger (§5.4).
+		{"release an instance bound to a Lost Host", update(controllerManager, "", with(bound("lost"), released), with(bound("lost"), holding)), false},
 		{"release an instance bound to a live Host", update(controllerManager, "", with(bound("live"), released), with(bound("live"), holding)), false},
 		{"release an instance whose Host is no longer Lost", update(controllerManager, "", with(bound("recovered"), released), with(bound("recovered"), holding)), false},
 		{"release an unbound instance", update(controllerManager, "", with(instance(), released), with(instance(), holding)), false},
@@ -161,7 +188,7 @@ func TestControllerManager(t *testing.T) {
 		{"add the computelet's finalizer", update(controllerManager, "", with(bound("gone"), holding), bound("gone")), false},
 		{"a write that releases nothing", update(controllerManager, "", bound("gone"), bound("gone")), false},
 		{"release a grant labelled with a gone Host", update(controllerManager, "", with(netGrant("gone"), released), with(netGrant("gone"), holding)), true},
-		{"release a volume grant labelled with a Lost Host", update(controllerManager, "", with(volGrant("lost"), released), with(volGrant("lost"), holding)), true},
+		{"release a volume grant labelled with a Lost Host", update(controllerManager, "", with(volGrant("lost"), released), with(volGrant("lost"), holding)), false},
 		{"release a grant labelled with a live Host", update(controllerManager, "", with(netGrant("live"), released), with(netGrant("live"), holding)), false},
 		{"release a grant without the host label", update(controllerManager, "", with(volGrant(""), released), with(volGrant(""), holding)), false},
 		{"release a grant, and unlabel it", update(controllerManager, "", with(netGrant(""), released), with(netGrant("gone"), holding)), false},

@@ -37,8 +37,9 @@ const PluginName = "CellControllers"
 type Options struct {
 	// Host reads a Host as stored, from etcd and never from a cache
 	// (boundary.Boundary.Host): (nil, nil) if there is none. The forced
-	// release is admitted only for a Host that is gone or Lost; a read
-	// error refuses it (fail closed).
+	// release is admitted only for a Host that is gone, and a
+	// RecoveryRequested=True/HostLost upgrade only for one that is gone or
+	// Lost; a read error refuses either (fail closed).
 	Host func(ctx context.Context, name string) (*runtimeapi.Host, error)
 }
 
