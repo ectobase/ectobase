@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -64,6 +65,28 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		Config:         cellconfig.NewReader(mgr.GetClient()).Get,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
+
+	// The scheduler's workers run only once its caches synced: once it
+	// has looked at a probe instance, a spec's Lease writes are seen as
+	// they happen, not only found at its start (a renewTime only found
+	// counts for nothing, see liveness.Observer.Renewed).
+	probe := &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "suite-probe", Name: "probe"},
+		Spec: runtimev1alpha1.MachineInstanceSpec{
+			MachineRef: runtimev1alpha1.MachineReference{Name: "probe", UID: "m-probe"},
+			Epoch:      1,
+			Role:       runtimev1alpha1.RoleActive,
+			Class:      runtimev1alpha1.InstanceClass{Name: "probe"},
+			PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: "suite-probe"},
+		},
+	}
+	Expect(pool.Create(ctx, probe)).To(Succeed())
+	Eventually(func(g Gomega) {
+		got := &runtimev1alpha1.MachineInstance{}
+		g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(probe), got)).To(Succeed())
+		g.Expect(meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)).NotTo(BeNil())
+	}).Should(Succeed())
+	Expect(pool.Delete(ctx, probe)).To(Succeed())
 })
 
 // suiteConfiguration is the suite's CellConfiguration: the default with
