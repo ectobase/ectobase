@@ -26,7 +26,7 @@ func Placeable(cell *computev1alpha1.ComputeCell, pool *computev1alpha1.MachineP
 	switch {
 	case cell == nil || pool == nil:
 		return false, "the pool has no cell"
-	case !BindingAgrees(cell, pool):
+	case !computev1alpha1.BindingAgrees(cell, pool):
 		return false, "the pool and its cell " + cell.Name + " do not name each other"
 	case cell.Spec.Revoked:
 		return false, "cell " + cell.Name + " is revoked"

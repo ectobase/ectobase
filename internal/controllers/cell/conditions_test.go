@@ -49,7 +49,4 @@ func TestRegistered(t *testing.T) {
 			}
 		})
 	}
-	if !cell.BindingAgrees(cc(), mp("cell-a", "c1")) || cell.BindingAgrees(cc(), mp("cell-a", "c0")) || cell.BindingAgrees(cc(), nil) || cell.BindingAgrees(nil, mp("cell-a", "c1")) {
-		t.Error("BindingAgrees")
-	}
 }

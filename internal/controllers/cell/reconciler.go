@@ -168,7 +168,7 @@ func (r *Reconciler) connected(cc *computev1alpha1.ComputeCell, lease *coordinat
 // renewals stayed away for PoolGrace beyond the Lease's expiry. It returns
 // when to look again.
 func (r *Reconciler) heartbeatLoss(ctx context.Context, cc *computev1alpha1.ComputeCell, pool *computev1alpha1.MachinePool, lease *coordinationv1.Lease, now time.Time) (time.Duration, error) {
-	if !registeredHolder(cc, lease) || !BindingAgrees(cc, pool) ||
+	if !registeredHolder(cc, lease) || !computev1alpha1.BindingAgrees(cc, pool) ||
 		meta.IsStatusConditionTrue(pool.Status.Conditions, computev1alpha1.ConditionLost) {
 		return 0, nil
 	}
