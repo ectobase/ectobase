@@ -164,3 +164,26 @@ func (c stalePool) Get(ctx context.Context, key client.ObjectKey, obj client.Obj
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
 }
+
+var _ = Describe("HealthReported", func() {
+	It("turns HealthReported False when the sequence stops", func(ctx SpecContext) {
+		cc, _ := newCell(ctx, "cell-h1", "pool-h1")
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported)).Should(Equal(metav1.ConditionFalse), "no report yet")
+		report := func(seq int64) {
+			Eventually(func() error {
+				if err := central.Get(ctx, client.ObjectKeyFromObject(cc), cc); err != nil {
+					return err
+				}
+				cc.Status.Health = &computev1alpha1.CellHealth{Sequence: seq, ReportedAt: metav1.Now()}
+				return central.Status().Update(ctx, cc)
+			}).Should(Succeed())
+		}
+		report(1)
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported)).Should(Equal(metav1.ConditionTrue))
+		report(2)
+		Consistently(condition(ctx, cc, computev1alpha1.ConditionHealthReported), "2s").Should(Equal(metav1.ConditionTrue))
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported), "10s").Should(Equal(metav1.ConditionFalse), "the sequence stopped")
+		report(3)
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported)).Should(Equal(metav1.ConditionTrue), "progress again")
+	})
+})

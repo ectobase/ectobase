@@ -62,10 +62,14 @@ type Reconciler struct {
 	// PoolGrace is how long the heartbeat must stay expired before the
 	// pool is Lost (interim; DefaultPoolGrace if zero).
 	PoolGrace time.Duration
+	// HealthDeadline is how long a health sequence may stand still before
+	// HealthReported turns False (DefaultHealthDeadline if zero).
+	HealthDeadline time.Duration
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
 
-	leases liveness.Observer
+	leases  liveness.Observer
+	reports SequenceObserver
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -111,14 +115,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	now := r.now()
 	registered := Registered(cc, pool, sa)
 	connected, next := r.connected(cc, lease, now)
-	if err := r.writeConditions(ctx, cc, registered, connected); err != nil {
+	reported, reportNext := r.healthReported(cc, now)
+	if err := r.writeConditions(ctx, cc, registered, connected, reported); err != nil {
 		return ctrl.Result{}, err
 	}
 	lossNext, err := r.heartbeatLoss(ctx, cc, pool, lease, now)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: minPositive(next, lossNext)}, nil
+	return ctrl.Result{RequeueAfter: minPositive(next, reportNext, lossNext)}, nil
 }
 
 // registeredHolder reports whether lease is renewed by the cell's
@@ -247,11 +252,13 @@ func minPositive(ds ...time.Duration) time.Duration {
 // SetupWithManager registers the CellReconciler. A MachinePool maps to the
 // cell its cellRef names and to every cell whose spec.pool names it; a
 // heartbeat Lease and a principal ServiceAccount (in CellNamespace) to
-// their cell. A leader-election runnable forgets every renewal seen before
-// this leadership began (Frozen, see liveness.Observer).
+// their cell. A leader-election runnable forgets every renewal and health
+// report seen before this leadership began (Frozen, see liveness.Observer
+// and SequenceObserver).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
 		r.leases.Reset()
+		r.reports.Reset()
 		<-ctx.Done()
 		return nil
 	})); err != nil {

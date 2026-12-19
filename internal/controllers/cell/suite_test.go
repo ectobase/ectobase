@@ -48,10 +48,11 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&cell.Reconciler{
-		Client:      mgr.GetClient(),
-		APIReader:   mgr.GetAPIReader(),
-		ClusterRole: clusterRole,
-		PoolGrace:   poolGrace,
+		Client:         mgr.GetClient(),
+		APIReader:      mgr.GetAPIReader(),
+		ClusterRole:    clusterRole,
+		PoolGrace:      poolGrace,
+		HealthDeadline: healthDeadline,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 })
