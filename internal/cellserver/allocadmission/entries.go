@@ -309,9 +309,3 @@ func boundTo(inst *runtimeapi.MachineInstance, rec *runtimeapi.HostAllocation) b
 	ref := inst.Spec.HostRef
 	return ref != nil && ref.Name == rec.Name && ref.UID == rec.Spec.HostUID
 }
-
-// adopt refuses an adopted entry: a cell admin's repair is admitted from
-// B7.4b.7 on.
-func (p *Plugin) adopt(context.Context, admission.Attributes, *runtimeapi.HostAllocation, *runtimeapi.HostAllocation, *runtimeapi.AllocationEntry) error {
-	return errors.New("adopting an entry is not admitted")
-}
