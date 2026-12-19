@@ -4,11 +4,96 @@
 package cellcontrollers
 
 import (
+	"errors"
 	"fmt"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/admission"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
+// scheduler admits the cell scheduler's writes (spec §5.4, plan B D-B3):
+// on an instance copy its binding (spec.hostRef, the host label, the
+// rejected-hosts annotation) and its HostScheduled condition, on a grant
+// copy the host label, and its own Leases. It creates and deletes nothing.
+// Which binding transitions are allowed (I1–I4) is hvadmission's.
 func (p *Plugin) scheduler(a admission.Attributes) error {
+	if a.GetOperation() == admission.Delete {
+		return errors.New("the cell scheduler deletes nothing")
+	}
+	switch cur := a.GetObject().(type) {
+	case *runtimeapi.MachineInstance:
+		return schedulerInstance(a, cur)
+	case *runtimeapi.NetworkAttachment:
+		old, _ := a.GetOldObject().(*runtimeapi.NetworkAttachment)
+		if old == nil {
+			return errNoCopies
+		}
+		return schedulerGrant(a, old, cur, func() runtime.Object {
+			want := old.DeepCopy()
+			want.Labels = withKeys(old.Labels, cur.Labels, runtimev1alpha1.LabelHost)
+			return want
+		})
+	case *runtimeapi.VolumeAttachment:
+		old, _ := a.GetOldObject().(*runtimeapi.VolumeAttachment)
+		if old == nil {
+			return errNoCopies
+		}
+		return schedulerGrant(a, old, cur, func() runtime.Object {
+			want := old.DeepCopy()
+			want.Labels = withKeys(old.Labels, cur.Labels, runtimev1alpha1.LabelHost)
+			return want
+		})
+	case *coordinationv1.Lease:
+		return lease(policy.GroupCellScheduler, a, cur)
+	}
 	return fmt.Errorf("the cell scheduler writes no %s", what(a))
+}
+
+var errNoCopies = errors.New("the cell scheduler creates no copies: the broker delivers them")
+
+func schedulerInstance(a admission.Attributes, cur *runtimeapi.MachineInstance) error {
+	old, _ := a.GetOldObject().(*runtimeapi.MachineInstance)
+	if old == nil {
+		return errNoCopies
+	}
+	want := old.DeepCopy()
+	if a.GetSubresource() == "status" {
+		if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
+			return err
+		}
+		want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+		if err := same(want, cur, "the cell scheduler reports only an instance's HostScheduled condition"); err != nil {
+			return err
+		}
+		return ownership("the cell scheduler", old, cur, fieldallow.ConditionPaths(runtimev1alpha1.ConditionHostScheduled))
+	}
+	want.Spec.HostRef = cur.Spec.HostRef
+	want.Labels = withKeys(old.Labels, cur.Labels, runtimev1alpha1.LabelHost)
+	want.Annotations = withKeys(old.Annotations, cur.Annotations, runtimev1alpha1.AnnotationRejectedHosts)
+	if err := same(want, cur, "the cell scheduler changes only an instance's binding: spec.hostRef, the "+
+		runtimev1alpha1.LabelHost+" label and the "+runtimev1alpha1.AnnotationRejectedHosts+" annotation"); err != nil {
+		return err
+	}
+	return ownership("the cell scheduler", old, cur, []fieldpath.Path{fieldallow.Path("spec", "hostRef"),
+		fieldallow.Path("metadata", "labels", runtimev1alpha1.LabelHost),
+		fieldallow.Path("metadata", "annotations", runtimev1alpha1.AnnotationRejectedHosts)})
+}
+
+// schedulerGrant: on a grant copy, the host label only.
+func schedulerGrant(a admission.Attributes, old, cur metav1.Object, want func() runtime.Object) error {
+	if a.GetSubresource() != "" {
+		return fmt.Errorf("the cell scheduler writes no %s", what(a))
+	}
+	if err := same(want(), cur.(runtime.Object), "the cell scheduler changes only a grant copy's "+runtimev1alpha1.LabelHost+" label"); err != nil {
+		return err
+	}
+	return ownership("the cell scheduler", old, cur, []fieldpath.Path{fieldallow.Path("metadata", "labels", runtimev1alpha1.LabelHost)})
 }
