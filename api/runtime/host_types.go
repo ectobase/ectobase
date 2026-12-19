@@ -5,7 +5,9 @@ package runtime
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // HostSpec is what a host offers to instances.
@@ -34,7 +36,11 @@ type HostStatus struct {
 	// last declared the host Lost; the host stays in quarantine until the
 	// later of it and LostAt plus the quarantine now in force.
 	QuarantineUntil *metav1.Time
-	Conditions      []metav1.Condition
+	// Inventory is the runtime inventory of the host's current session,
+	// written by its computelet (cell allocation and fencing design §4.19):
+	// the evidence that clears an inventory quarantine of its record.
+	Inventory *HostInventory
+	Conditions []metav1.Condition
 }
 
 // +genclient
@@ -74,4 +80,65 @@ type NetworkPlugin struct {
 	// Capacity is how many NICs the plugin takes on the host; 0 is
 	// unlimited.
 	Capacity int64
+}
+
+// HostInventory is a computelet session's runtime inventory (cell
+// allocation and fencing design §4.19).
+type HostInventory struct {
+	// HostUID is the Host incarnation it was taken for.
+	HostUID types.UID
+	// SessionUID is the computelet session that took it, as in the host
+	// Lease's holder.
+	SessionUID string
+	// Sequence increases strictly within a session.
+	Sequence   int64
+	ObservedAt metav1.Time
+	// Journal mirrors the host Lease's journal annotation.
+	Journal *InventoryJournal
+	// AllocationNonce echoes the record's quarantine.inventoryNonce.
+	AllocationNonce string
+	// Machines are listed, Explained of them map to an entry of this
+	// incarnation.
+	Machines  int32
+	Explained int32
+	// ForeignMachines are at most 64.
+	ForeignMachines []ForeignMachine
+	// ForeignAttachments are open attachments of no explained copy.
+	ForeignAttachments []ForeignAttachment
+	// UnresolvedOperations are runtime operations of uncertain outcome.
+	UnresolvedOperations []UnresolvedOperation
+}
+
+// InventoryJournal names a computelet's operation journal.
+type InventoryJournal struct {
+	JournalID  string
+	Generation int64
+}
+
+// ForeignMachine is a machine no entry of the incarnation explains.
+type ForeignMachine struct {
+	ID     string
+	Name   string
+	CPU    *resource.Quantity
+	Memory *resource.Quantity
+	// Reason is NoCopy, OtherIncarnation, NoEntry or Mismatch.
+	Reason string
+}
+
+// ForeignAttachment is an open attachment of no explained copy.
+type ForeignAttachment struct {
+	// Kind is Network or Volume.
+	Kind    string
+	Plugin  string
+	Target  string
+	Session string
+}
+
+// UnresolvedOperation is a journal entry of uncertain outcome.
+type UnresolvedOperation struct {
+	Entry   int64
+	Op      string
+	Target  string
+	Session string
+	Since   metav1.Time
 }

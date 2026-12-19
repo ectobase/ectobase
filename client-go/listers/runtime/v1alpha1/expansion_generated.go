@@ -25,6 +25,10 @@ type FenceNamespaceListerExpansion interface{}
 // HostLister.
 type HostListerExpansion interface{}
 
+// HostAllocationListerExpansion allows custom methods to be added to
+// HostAllocationLister.
+type HostAllocationListerExpansion interface{}
+
 // MachineInstanceListerExpansion allows custom methods to be added to
 // MachineInstanceLister.
 type MachineInstanceListerExpansion interface{}

@@ -5,7 +5,9 @@ package v1alpha1
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // HostSpec is what a host offers to instances.
@@ -54,6 +56,11 @@ type HostStatus struct {
 	// it.
 	// +optional
 	QuarantineUntil *metav1.Time `json:"quarantineUntil,omitempty"`
+	// Inventory is the runtime inventory of the host's current session,
+	// written by its computelet (cell allocation and fencing design §4.19):
+	// the evidence that clears an inventory quarantine of its record.
+	// +optional
+	Inventory *HostInventory `json:"inventory,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -101,4 +108,78 @@ type NetworkPlugin struct {
 	// unlimited.
 	// +optional
 	Capacity int64 `json:"capacity,omitempty"`
+}
+
+// HostInventory is a computelet session's runtime inventory (cell
+// allocation and fencing design §4.19).
+type HostInventory struct {
+	// HostUID is the Host incarnation it was taken for.
+	HostUID types.UID `json:"hostUID"`
+	// SessionUID is the computelet session that took it, as in the host
+	// Lease's holder.
+	SessionUID string `json:"sessionUID"`
+	// Sequence increases strictly within a session.
+	Sequence   int64       `json:"sequence"`
+	ObservedAt metav1.Time `json:"observedAt"`
+	// Journal mirrors the host Lease's journal annotation.
+	// +optional
+	Journal *InventoryJournal `json:"journal,omitempty"`
+	// AllocationNonce echoes the record's quarantine.inventoryNonce.
+	// +optional
+	AllocationNonce string `json:"allocationNonce,omitempty"`
+	// Machines are listed, Explained of them map to an entry of this
+	// incarnation.
+	Machines  int32 `json:"machines"`
+	Explained int32 `json:"explained"`
+	// ForeignMachines are at most 64.
+	// +optional
+	// +listType=atomic
+	ForeignMachines []ForeignMachine `json:"foreignMachines,omitempty"`
+	// ForeignAttachments are open attachments of no explained copy.
+	// +optional
+	// +listType=atomic
+	ForeignAttachments []ForeignAttachment `json:"foreignAttachments,omitempty"`
+	// UnresolvedOperations are runtime operations of uncertain outcome.
+	// +optional
+	// +listType=atomic
+	UnresolvedOperations []UnresolvedOperation `json:"unresolvedOperations,omitempty"`
+}
+
+// InventoryJournal names a computelet's operation journal.
+type InventoryJournal struct {
+	JournalID  string `json:"journalID"`
+	Generation int64  `json:"generation"`
+}
+
+// ForeignMachine is a machine no entry of the incarnation explains.
+type ForeignMachine struct {
+	ID string `json:"id"`
+	// +optional
+	Name string `json:"name,omitempty"`
+	// +optional
+	CPU *resource.Quantity `json:"cpu,omitempty"`
+	// +optional
+	Memory *resource.Quantity `json:"memory,omitempty"`
+	// Reason is NoCopy, OtherIncarnation, NoEntry or Mismatch.
+	Reason string `json:"reason"`
+}
+
+// ForeignAttachment is an open attachment of no explained copy.
+type ForeignAttachment struct {
+	// Kind is Network or Volume.
+	Kind   string `json:"kind"`
+	Plugin string `json:"plugin,omitempty"`
+	Target string `json:"target"`
+	// +optional
+	Session string `json:"session,omitempty"`
+}
+
+// UnresolvedOperation is a journal entry of uncertain outcome.
+type UnresolvedOperation struct {
+	Entry  int64  `json:"entry"`
+	Op     string `json:"op"`
+	Target string `json:"target"`
+	// +optional
+	Session string      `json:"session,omitempty"`
+	Since   metav1.Time `json:"since"`
 }

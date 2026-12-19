@@ -19,6 +19,7 @@ type RuntimeV1alpha1Interface interface {
 	CellIdentitiesGetter
 	FencesGetter
 	HostsGetter
+	HostAllocationsGetter
 	MachineInstancesGetter
 	NetworkAttachmentsGetter
 	VolumeAttachmentsGetter
@@ -43,6 +44,10 @@ func (c *RuntimeV1alpha1Client) Fences(namespace string) FenceInterface {
 
 func (c *RuntimeV1alpha1Client) Hosts() HostInterface {
 	return newHosts(c)
+}
+
+func (c *RuntimeV1alpha1Client) HostAllocations() HostAllocationInterface {
+	return newHostAllocations(c)
 }
 
 func (c *RuntimeV1alpha1Client) MachineInstances(namespace string) MachineInstanceInterface {

@@ -11,6 +11,7 @@ package runtime
 var CentralOnlyKinds = []string{"Fence"}
 
 // CellOnlyKinds are the runtime.ectobase.dev kinds that only a cell serves:
-// a CellIdentity is the cell's own (cell-controllers spec §3.5), and so is
-// its CellConfiguration (§5.5).
-var CellOnlyKinds = []string{"CellIdentity", "CellConfiguration"}
+// a CellIdentity is the cell's own (cell-controllers spec §3.5), and so are
+// its CellConfiguration (§5.5) and its hosts' HostAllocations (cell
+// allocation and fencing design §4.2).
+var CellOnlyKinds = []string{"CellIdentity", "CellConfiguration", "HostAllocation"}

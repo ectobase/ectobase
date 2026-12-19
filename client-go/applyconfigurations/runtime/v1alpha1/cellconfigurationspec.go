@@ -27,6 +27,10 @@ type CellConfigurationSpecApplyConfiguration struct {
 	// ActivationMargin is the least remaining authority an activating
 	// operation needs.
 	ActivationMargin *v1.Duration `json:"activationMargin,omitempty"`
+	// Restore, while present, marks a restore of the cell's etcd in
+	// progress (cell allocation and fencing design §4.17): every
+	// HostAllocation created meanwhile carries restorePending.
+	Restore *CellRestoreApplyConfiguration `json:"restore,omitempty"`
 }
 
 // CellConfigurationSpecApplyConfiguration constructs a declarative configuration of the CellConfigurationSpec type for use with
@@ -64,5 +68,13 @@ func (b *CellConfigurationSpecApplyConfiguration) WithMaxClockSkew(value v1.Dura
 // If called multiple times, the ActivationMargin field is set to the value of the last call.
 func (b *CellConfigurationSpecApplyConfiguration) WithActivationMargin(value v1.Duration) *CellConfigurationSpecApplyConfiguration {
 	b.ActivationMargin = &value
+	return b
+}
+
+// WithRestore sets the Restore field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Restore field is set to the value of the last call.
+func (b *CellConfigurationSpecApplyConfiguration) WithRestore(value *CellRestoreApplyConfiguration) *CellConfigurationSpecApplyConfiguration {
+	b.Restore = value
 	return b
 }

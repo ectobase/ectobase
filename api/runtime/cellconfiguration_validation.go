@@ -5,6 +5,7 @@ package runtime
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	kruntime "k8s.io/apimachinery/pkg/runtime"
@@ -42,6 +43,11 @@ func validateCellConfiguration(c *CellConfiguration) field.ErrorList {
 	}
 	if d := c.Spec.ActivationMargin.Duration; d < 0 {
 		errs = append(errs, field.Invalid(spec.Child("activationMargin"), d.String(), "must not be negative"))
+	}
+	if r := c.Spec.Restore; r != nil {
+		if phases := []CellRestorePhase{CellRestoreEstablishing, CellRestoreEstablished}; !slices.Contains(phases, r.Phase) {
+			errs = append(errs, field.NotSupported(spec.Child("restore", "phase"), r.Phase, phases))
+		}
 	}
 	// lostAt and quarantineUntil are stamped by the hostwatch's clock and
 	// compared by the other processes': the quarantine and the grace period

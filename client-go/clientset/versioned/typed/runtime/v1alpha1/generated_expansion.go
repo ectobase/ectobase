@@ -13,6 +13,8 @@ type FenceExpansion interface{}
 
 type HostExpansion interface{}
 
+type HostAllocationExpansion interface{}
+
 type MachineInstanceExpansion interface{}
 
 type NetworkAttachmentExpansion interface{}

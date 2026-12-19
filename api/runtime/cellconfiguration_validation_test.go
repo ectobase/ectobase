@@ -42,6 +42,8 @@ func TestCellConfigurationValidation(t *testing.T) {
 		"quarantine below the skew": func(c *CellConfiguration) { c.Spec.LostHostQuarantine.Duration = time.Second },
 		"grace at the skew":         func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = c.Spec.MaxClockSkew.Duration },
 		"grace below the skew":      func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = time.Second },
+		"a restore of no phase":      func(c *CellConfiguration) { c.Spec.Restore = &CellRestore{StartedAt: metav1.Now()} },
+		"a restore of another phase": func(c *CellConfiguration) { c.Spec.Restore = &CellRestore{Phase: "Done", StartedAt: metav1.Now()} },
 	} {
 		c := validCellConfiguration()
 		spoil(c)
@@ -57,5 +59,13 @@ func TestCellConfigurationValidation(t *testing.T) {
 	changed.Spec.HostGracePeriod.Duration = 30 * time.Second
 	if errs := changed.ValidateUpdate(ctx, validCellConfiguration()); len(errs) > 0 {
 		t.Fatalf("tuning the grace period: %v", errs)
+	}
+	// The restore marker (cell allocation and fencing design §4.17).
+	for _, phase := range []CellRestorePhase{CellRestoreEstablishing, CellRestoreEstablished} {
+		c := validCellConfiguration()
+		c.Spec.Restore = &CellRestore{Phase: phase, StartedAt: metav1.Now(), Reason: "etcd restored from the 02:00 snapshot"}
+		if errs := c.Validate(ctx); len(errs) > 0 {
+			t.Errorf("a restore %s: %v", phase, errs)
+		}
 	}
 }
