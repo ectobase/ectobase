@@ -4,6 +4,7 @@
 package testenv
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -20,6 +21,8 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	"github.com/onsi/gomega/gexec"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -67,6 +70,8 @@ type cellConfig struct {
 	env       []string
 	faults    bool
 	waitReady bool
+	// bare: no CellConfiguration is created (WithoutCellConfiguration).
+	bare bool
 }
 
 // WithArgs adds apiserver flags after the defaults: a later value of a
@@ -85,11 +90,17 @@ func WithFaults(env ...string) CellOption {
 // sees /readyz before it is 200.
 func NotWaitingForReady() CellOption { return func(c *cellConfig) { c.waitReady = false } }
 
+// WithoutCellConfiguration makes StartCell create no CellConfiguration, so
+// a spec sees the cell before its installer configured it.
+func WithoutCellConfiguration() CellOption { return func(c *cellConfig) { c.bare = true } }
+
 var cellFaultsBinary = sync.OnceValues(func() (string, error) {
 	return gexec.Build("github.com/ectobase/ectobase/cmd/ectobase-apiserver", "-tags=cellfaults")
 })
 
-// StartCell starts a cell and registers its shutdown with Ginkgo. Call it
+// StartCell starts a cell and registers its shutdown with Ginkgo. Unless
+// WithoutCellConfiguration, it creates the cell's CellConfiguration
+// (DefaultCellConfiguration) as the cell admin, as an installer does. Call it
 // from BeforeSuite or BeforeAll; call CleanupCellBinaries from AfterSuite.
 func StartCell(opts ...CellOption) *Cell {
 	cfg := cellConfig{waitReady: true}
@@ -126,6 +137,16 @@ func StartCell(opts ...CellOption) *Cell {
 	}, cfg: cfg}
 	c.args = append(slices.Clone(c.base), cfg.args...)
 	c.launch()
+	if !cfg.bare {
+		// The installer's step (cell-controllers plan B D-B4), as the cell
+		// admin; retried while the cell is not ready yet.
+		cl, err := client.New(c.AdminConfig(), client.Options{Scheme: CellScheme()})
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Eventually(func(ctx context.Context) error {
+			return client.IgnoreAlreadyExists(cl.Create(ctx, &runtimev1alpha1.CellConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellConfigurationName}, Spec: DefaultCellConfiguration()}))
+		}).WithContext(context.Background()).WithTimeout(time.Minute).Should(gomega.Succeed())
+	}
 	return c
 }
 
@@ -360,4 +381,35 @@ func (c *Cell) Metrics() string {
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	gomega.Expect(resp.StatusCode).To(gomega.Equal(http.StatusOK), string(b))
 	return string(b)
+}
+
+// DefaultCellConfiguration is the configuration StartCell creates: a 3h
+// lost-host quarantine, a 2m host grace period, 2s clock skew and a 10s
+// activation margin (cell-controllers spec §5.5).
+func DefaultCellConfiguration() runtimev1alpha1.CellConfigurationSpec {
+	return runtimev1alpha1.CellConfigurationSpec{
+		LostHostQuarantine: metav1.Duration{Duration: 3 * time.Hour},
+		HostGracePeriod:    metav1.Duration{Duration: 2 * time.Minute},
+		MaxClockSkew:       metav1.Duration{Duration: 2 * time.Second},
+		ActivationMargin:   metav1.Duration{Duration: 10 * time.Second},
+	}
+}
+
+// SetCellConfiguration sets the cell's CellConfiguration to spec through c
+// (a cell admin's client), creating it if there is none: a suite tunes the
+// quarantine or the host grace period this way.
+func SetCellConfiguration(ctx context.Context, c client.Client, spec runtimev1alpha1.CellConfigurationSpec) {
+	gomega.Eventually(func(ctx context.Context) error {
+		cc := &runtimev1alpha1.CellConfiguration{}
+		err := c.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellConfigurationName}, cc)
+		if apierrors.IsNotFound(err) {
+			cc = &runtimev1alpha1.CellConfiguration{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellConfigurationName}, Spec: spec}
+			return c.Create(ctx, cc)
+		}
+		if err != nil {
+			return err
+		}
+		cc.Spec = spec
+		return c.Update(ctx, cc)
+	}).WithContext(ctx).WithTimeout(time.Minute).Should(gomega.Succeed())
 }
