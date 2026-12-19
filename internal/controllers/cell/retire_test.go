@@ -5,6 +5,7 @@ package cell_test
 
 import (
 	"context"
+	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -60,9 +61,13 @@ var _ = Describe("retirement", func() {
 		Eventually(reason(ctx, cc, computev1alpha1.ConditionRetired)).Should(Equal(computev1alpha1.ReasonDeletionWaits), "it says why")
 		By("a cell being deleted is still reconciled: its heartbeat counts")
 		register(ctx, cc, "identity-r1")
-		renew(ctx, "cell-r1", "identity-r1", 10)
-		renew(ctx, "cell-r1", "identity-r1", 10)
-		Eventually(condition(ctx, cc, computev1alpha1.ConditionConnected)).Should(Equal(metav1.ConditionTrue))
+		// Connected needs a renewal seen to happen: two renewals the
+		// CellReconciler's cache may coalesce into one are not enough, so
+		// keep renewing until it is seen.
+		Eventually(func() metav1.ConditionStatus {
+			renew(ctx, "cell-r1", "identity-r1", 10)
+			return condition(ctx, cc, computev1alpha1.ConditionConnected)()
+		}).WithPolling(time.Second).Should(Equal(metav1.ConditionTrue))
 		setLifecycle(ctx, cc, computev1alpha1.CellCordoned)
 		setLifecycle(ctx, cc, computev1alpha1.CellDraining)
 		setLifecycle(ctx, cc, computev1alpha1.CellRetired)
@@ -75,15 +80,15 @@ var _ = Describe("retirement", func() {
 		Eventually(exists(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "ectobase-cells", Name: "cell-cell-r1"}})).Should(BeFalse())
 	})
 
-	It("finds a workload by its poolRef even when its pool label disagrees", func(ctx SpecContext) {
+	// A workload's pool label always equals its poolRef now (validation):
+	// the pass finds it by either.
+	It("frees a Retired cell once its last workload is deleted", func(ctx SpecContext) {
 		cc, _ := newCell(ctx, "cell-r3", "pool-r3")
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
 			g.Expect(cc.Finalizers).To(ContainElement(computev1alpha1.FinalizerCellProtection))
 		}).Should(Succeed())
 		inst := placedInstance(ctx, "pool-r3")
-		inst.Labels[runtimev1alpha1.LabelPool] = "elsewhere"
-		Expect(central.Update(ctx, inst)).To(Succeed())
 		setLifecycle(ctx, cc, computev1alpha1.CellCordoned)
 		setLifecycle(ctx, cc, computev1alpha1.CellDraining)
 		setLifecycle(ctx, cc, computev1alpha1.CellRetired)
@@ -95,13 +100,16 @@ var _ = Describe("retirement", func() {
 	})
 
 	It("counts a cell bound to no pool as empty", func(ctx SpecContext) {
+		// Central refuses to delete a pool an instance is assigned to
+		// (PoolReferences): the pool goes while empty, and an instance
+		// named after it afterwards is no workload of the unbound cell.
 		cc, mp := newCell(ctx, "cell-r4", "pool-r4")
+		Expect(central.Delete(ctx, mp)).To(Succeed()) // the pool, and with it the binding, is gone
+		Eventually(exists(ctx, mp)).Should(BeFalse())
 		placedInstance(ctx, "pool-r4")
 		setLifecycle(ctx, cc, computev1alpha1.CellCordoned)
 		setLifecycle(ctx, cc, computev1alpha1.CellDraining)
 		setLifecycle(ctx, cc, computev1alpha1.CellRetired)
-		Eventually(reason(ctx, cc, computev1alpha1.ConditionRetired)).Should(Equal(computev1alpha1.ReasonNotEmpty))
-		Expect(central.Delete(ctx, mp)).To(Succeed()) // the pool, and with it the binding, is gone
 		Eventually(reason(ctx, cc, computev1alpha1.ConditionRetired)).Should(Equal(computev1alpha1.ReasonEmpty),
 			"nothing of a pool is a cell's once the binding is gone")
 	})
