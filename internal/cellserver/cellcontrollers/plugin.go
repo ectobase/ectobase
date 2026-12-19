@@ -56,10 +56,17 @@ func New(o Options) *Plugin {
 }
 
 // Validate admits a controller identity's write iff its rules allow it.
-// Hypervisors are hvadmission's; admins write anything.
+// Hypervisors are hvadmission's; admins write anything. A user that carries
+// a controller group (or the retired one) without being a well-formed
+// controller identity is refused everything: it is no admin, whatever
+// other groups it has (authentication and the authorizer refuse it first).
 func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
 	var err error
-	switch id := policy.Controller(a.GetUserInfo()); id {
+	id, claims := policy.ControllerIdentity(a.GetUserInfo())
+	if claims && id == "" {
+		return admission.NewForbidden(a, errors.New("not a well-formed controller identity"))
+	}
+	switch id {
 	case policy.GroupCellBroker:
 		err = p.broker(a)
 	case policy.GroupCellScheduler:

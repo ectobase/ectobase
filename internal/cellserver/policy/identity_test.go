@@ -32,6 +32,12 @@ func TestValidateIdentity(t *testing.T) {
 		{"the retired group", "ectobase:broker", []string{"ectobase:cell-controllers"}, false},
 		{"the retired group with an admin", "alice", []string{"ectobase:cell-admins", "ectobase:cell-controllers"}, false},
 		{"an admin", "alice", []string{"ectobase:cell-admins"}, true},
+		// A controller's CN is its identity's alone: with any other groups
+		// it is rejected, as a system:hypervisor: CN without its group is.
+		{"a controller CN with the admin group", "ectobase:cell-broker", []string{"ectobase:cell-admins"}, false},
+		{"a controller CN without groups", "ectobase:cell-scheduler", nil, false},
+		{"a controller CN with a foreign group", "ectobase:cell-controller-manager", []string{"example:ops"}, false},
+		{"the retired group's name as the CN", "ectobase:cell-controllers", []string{"ectobase:cell-admins"}, false},
 		{"hypervisor and admin groups", "system:hypervisor:host-1", []string{GroupCellAdmins, GroupHypervisors}, false},
 		{"hypervisor group twice", "system:hypervisor:host-1", []string{GroupHypervisors, GroupHypervisors}, false},
 		{"hypervisor CN without the group", "system:hypervisor:host-1", []string{GroupCellAdmins}, false},
@@ -62,6 +68,32 @@ func TestHypervisor(t *testing.T) {
 	} {
 		if host, ok := Hypervisor(tt.u); host != tt.host || ok != tt.ok {
 			t.Errorf("Hypervisor(%v) = %q, %v", tt.u, host, ok)
+		}
+	}
+}
+
+// TestControllerIdentity: a user that carries a controller group or the
+// retired one is a controller identity only when it is well-formed (CN =
+// its one controller group, nothing else); otherwise it claims one and is
+// none, so it is denied and never taken for an admin.
+func TestControllerIdentity(t *testing.T) {
+	for _, tt := range []struct {
+		u      user.Info
+		want   string
+		claims bool
+	}{
+		{&user.DefaultInfo{Name: GroupCellBroker, Groups: []string{GroupCellBroker, user.AllAuthenticated}}, GroupCellBroker, true},
+		{&user.DefaultInfo{Name: GroupCellScheduler, Groups: []string{GroupCellScheduler}}, GroupCellScheduler, true},
+		{&user.DefaultInfo{Name: "alice", Groups: []string{GroupCellBroker, GroupCellAdmins, user.AllAuthenticated}}, "", true},
+		{&user.DefaultInfo{Name: "alice", Groups: []string{GroupRetiredCellControllers, GroupCellAdmins}}, "", true},
+		{&user.DefaultInfo{Name: GroupCellBroker, Groups: []string{GroupCellBroker, GroupCellAdmins}}, "", true},
+		{&user.DefaultInfo{Name: GroupCellBroker, Groups: []string{GroupCellBroker, GroupCellScheduler}}, "", true},
+		{&user.DefaultInfo{Name: "alice", Groups: []string{GroupCellAdmins, user.AllAuthenticated}}, "", false},
+		{&user.DefaultInfo{Name: "system:hypervisor:h", Groups: []string{GroupHypervisors}}, "", false},
+		{nil, "", false},
+	} {
+		if got, claims := ControllerIdentity(tt.u); got != tt.want || claims != tt.claims {
+			t.Errorf("ControllerIdentity(%v) = %q, %v; want %q, %v", tt.u, got, claims, tt.want, tt.claims)
 		}
 	}
 }

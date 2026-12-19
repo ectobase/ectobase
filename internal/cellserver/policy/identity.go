@@ -72,6 +72,30 @@ func Controller(u user.Info) string {
 	return ""
 }
 
+// ControllerIdentity classifies u for the authorizer and admission: claims
+// reports whether u carries a controller group or the retired
+// GroupRetiredCellControllers; id is the controller identity u is when it
+// is well-formed (Controller(u), and no group but it and
+// system:authenticated), else "". A user that claims a controller identity
+// and is none is denied everything and never taken for an admin
+// (authentication already rejects it, ValidateIdentity).
+func ControllerIdentity(u user.Info) (id string, claims bool) {
+	if u == nil {
+		return "", false
+	}
+	groups := u.GetGroups()
+	if !slices.ContainsFunc(groups, func(g string) bool {
+		return g == GroupRetiredCellControllers || slices.Contains(controllerGroups, g)
+	}) {
+		return "", false
+	}
+	id = Controller(u)
+	if id == "" || slices.ContainsFunc(groups, func(g string) bool { return g != id && g != user.AllAuthenticated }) {
+		return "", true
+	}
+	return id, true
+}
+
 // HypervisorPrefix starts a hypervisor's user name: system:hypervisor:<host>.
 const HypervisorPrefix = "system:hypervisor:"
 
@@ -103,7 +127,9 @@ func Hypervisor(u user.Info) (string, bool) {
 //   - the retired GroupRetiredCellControllers;
 //   - more than one controller group (or one twice), a controller group
 //     with GroupHypervisors or GroupCellAdmins, or a controller group whose
-//     CN is not that group (cell-controllers spec §5.2).
+//     CN is not that group (cell-controllers spec §5.2);
+//   - a controller identity's CN (or the retired group's name) without its
+//     controller group.
 func ValidateIdentity(name string, groups []string) error {
 	if slices.Contains(groups, GroupRetiredCellControllers) {
 		return fmt.Errorf("%s is retired: a cell controller is one of %s", GroupRetiredCellControllers, strings.Join(controllerGroups, ", "))
@@ -121,6 +147,9 @@ func ValidateIdentity(name string, groups []string) error {
 		return fmt.Errorf("a controller certificate (%s) has no hypervisor or admin group", ctrls[0])
 	case len(ctrls) == 1 && name != ctrls[0]:
 		return fmt.Errorf("a controller certificate's CN is its group %s, not %s", ctrls[0], name)
+	case len(ctrls) == 0 && (slices.Contains(controllerGroups, name) || name == GroupRetiredCellControllers):
+		// The counterpart of a system:hypervisor: CN without its group.
+		return fmt.Errorf("the CN %s is a controller identity's, and the certificate is not in its group", name)
 	}
 	host, hypervisorName := strings.CutPrefix(name, HypervisorPrefix)
 	hypervisorGroup := slices.Contains(groups, GroupHypervisors)

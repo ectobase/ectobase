@@ -202,6 +202,25 @@ func TestOthersAreNotThisPluginsToJudge(t *testing.T) {
 	})
 }
 
+// TestMixedIdentitiesAreNoAdmins: a user carrying a controller group, or
+// the retired one, without being a well-formed controller identity is
+// refused everything, never treated as an admin (authentication and the
+// authorizer refuse it first).
+func TestMixedIdentitiesAreNoAdmins(t *testing.T) {
+	p := testPlugin(nil)
+	cfg := &runtimeapi.CellConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "local"}}
+	for _, u := range []user.Info{
+		&user.DefaultInfo{Name: "alice", Groups: []string{policy.GroupCellBroker, policy.GroupCellAdmins, user.AllAuthenticated}},
+		&user.DefaultInfo{Name: "alice", Groups: []string{policy.GroupRetiredCellControllers, policy.GroupCellAdmins, user.AllAuthenticated}},
+		&user.DefaultInfo{Name: policy.GroupCellScheduler, Groups: []string{policy.GroupCellScheduler, policy.GroupCellAdmins}},
+	} {
+		check(t, p, []row{
+			{u.GetName() + " " + u.GetGroups()[0] + " binds", update(u, "", bound("a"), instance()), false},
+			{u.GetName() + " " + u.GetGroups()[0] + " writes the configuration", create(u, cfg), false},
+		})
+	}
+}
+
 // TestNoControllerWritesTheConfiguration: a cell admin is the
 // configuration's only writer (spec §5.4).
 func TestNoControllerWritesTheConfiguration(t *testing.T) {
