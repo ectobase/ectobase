@@ -11,8 +11,10 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/admission"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -78,6 +80,22 @@ func TestControllerManager(t *testing.T) {
 			i.Status.Conditions = append(i.Status.Conditions, cond(typ, metav1.ConditionTrue, reason))
 		}
 	}
+	// recovery sets RecoveryRequested with status and reason, stamped at
+	// generation; hostLost is the hostwatch's request.
+	recovery := func(status metav1.ConditionStatus, reason string, generation int64) func(*runtimeapi.MachineInstance) {
+		return func(i *runtimeapi.MachineInstance) {
+			c := cond(runtimev1alpha1.ConditionRecoveryRequested, status, reason)
+			c.ObservedGeneration = generation
+			meta.SetStatusCondition(&i.Status.Conditions, c)
+		}
+	}
+	hostLost := func(generation int64) func(*runtimeapi.MachineInstance) {
+		return recovery(metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost, generation)
+	}
+	at := func(i *runtimeapi.MachineInstance, generation int64) *runtimeapi.MachineInstance {
+		return with(i, func(i *runtimeapi.MachineInstance) { i.Generation = generation })
+	}
+	bl, bg := bound("lost"), bound("gone")
 	check(t, p, []row{
 		// Hosts: Lost, lostAt, Drained.
 		{"declare a Host Lost, with lostAt", update(controllerManager, "status", lostHost("live"), h), true},
@@ -135,19 +153,43 @@ func TestControllerManager(t *testing.T) {
 		{"create a Host", create(controllerManager, h), false},
 		{"delete a Host", del(controllerManager, h), false},
 
-		// Instance status: RecoveryRequested/HostLost, MigrationRequested/Drain.
-		{"RecoveryRequested/HostLost", update(controllerManager, "status", with(b, request(runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost)), b), true},
-		{"RecoveryRequested/HostLost, owned", update(controllerManager, "status", with(b, func(i *runtimeapi.MachineInstance) {
-			request(runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost)(i)
+		// Instance status: RecoveryRequested=True/HostLost, only for a copy
+		// whose stored host is gone or Lost (read afresh), over a request
+		// of any other reason or status, never cleared or turned into
+		// another (C1); MigrationRequested/Drain.
+		{"RecoveryRequested/HostLost on a Lost Host", update(controllerManager, "status", with(bl, hostLost(1)), bl), true},
+		{"RecoveryRequested/HostLost on a gone Host", update(controllerManager, "status", with(bg, hostLost(1)), bg), true},
+		{"RecoveryRequested/HostLost on a live Host", update(controllerManager, "status", with(b, hostLost(1)), b), false},
+		{"RecoveryRequested/HostLost on a Host no longer Lost", update(controllerManager, "status", with(bound("recovered"), hostLost(1)), bound("recovered")), false},
+		{"RecoveryRequested/HostLost on an unbound copy", update(controllerManager, "status", with(instance(), hostLost(1)), instance()), false},
+		{"RecoveryRequested/HostLost, owned", update(controllerManager, "status", with(bl, func(i *runtimeapi.MachineInstance) {
+			hostLost(1)(i)
 			i.ManagedFields = []metav1.ManagedFieldsEntry{managed("ectobase-hostwatch", "status",
 				`{"f:status":{"f:conditions":{"k:{\"type\":\"RecoveryRequested\"}":{".":{},"f:status":{}}}}}`)}
-		}), b), true},
-		{"RecoveryRequested/Terminated", update(controllerManager, "status", with(b, request(runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonTerminated)), b), false},
-		{"overwrite RecoveryRequested/Terminated", update(controllerManager, "status",
-			with(b, request(runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost)),
-			with(b, request(runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonTerminated))), false},
-		{"clear RecoveryRequested/NetworkRebind", update(controllerManager, "status", b,
-			with(b, request(runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonNetworkRebind))), false},
+		}), bl), true},
+		{"RecoveryRequested/Terminated", update(controllerManager, "status", with(bl, request(runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonTerminated)), bl), false},
+		{"RecoveryRequested=False/HostLost", update(controllerManager, "status", with(bl, recovery(metav1.ConditionFalse, runtimev1alpha1.ReasonHostLost, 1)), bl), false},
+		{"upgrade Terminated to HostLost on a Lost Host", update(controllerManager, "status", with(bl, hostLost(1)),
+			with(bl, recovery(metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated, 1))), true},
+		{"upgrade NetworkRebind to HostLost on a gone Host", update(controllerManager, "status", with(bg, hostLost(1)),
+			with(bg, recovery(metav1.ConditionTrue, runtimev1alpha1.ReasonNetworkRebind, 1))), true},
+		{"upgrade False/Terminated to HostLost", update(controllerManager, "status", with(bl, hostLost(1)),
+			with(bl, recovery(metav1.ConditionFalse, runtimev1alpha1.ReasonTerminated, 1))), true},
+		{"re-stamp a stale-generation Terminated as HostLost", update(controllerManager, "status", with(at(bl, 2), hostLost(2)),
+			with(at(bl, 2), recovery(metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated, 1))), true},
+		{"re-stamp HostLost at a new generation", update(controllerManager, "status", with(at(bl, 2), hostLost(2)), with(at(bl, 2), hostLost(1))), true},
+		{"upgrade Terminated to HostLost on a live Host", update(controllerManager, "status", with(b, hostLost(1)),
+			with(b, recovery(metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated, 1))), false},
+		{"turn HostLost into Terminated", update(controllerManager, "status", with(bl, recovery(metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated, 1)),
+			with(bl, hostLost(1))), false},
+		{"turn HostLost False", update(controllerManager, "status", with(bl, recovery(metav1.ConditionFalse, runtimev1alpha1.ReasonHostLost, 1)),
+			with(bl, hostLost(1))), false},
+		{"clear RecoveryRequested/HostLost", update(controllerManager, "status", bl, with(bl, hostLost(1))), false},
+		{"clear RecoveryRequested/NetworkRebind", update(controllerManager, "status", bl,
+			with(bl, request(runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonNetworkRebind))), false},
+		{"a drain on a live Host's copy leaves its request alone", update(controllerManager, "status",
+			with(with(b, recovery(metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated, 1)), request(runtimev1alpha1.ConditionMigrationRequested, runtimev1alpha1.ReasonDrain)),
+			with(b, recovery(metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated, 1))), true},
 		{"MigrationRequested/Drain", update(controllerManager, "status", with(b, request(runtimev1alpha1.ConditionMigrationRequested, runtimev1alpha1.ReasonDrain)), b), true},
 		{"clear MigrationRequested/Drain", update(controllerManager, "status", b, with(b, request(runtimev1alpha1.ConditionMigrationRequested, runtimev1alpha1.ReasonDrain))), true},
 		{"MigrationRequested with another reason", update(controllerManager, "status", with(b, request(runtimev1alpha1.ConditionMigrationRequested, "Rebalance")), b), false},
@@ -210,18 +252,27 @@ func TestControllerManager(t *testing.T) {
 	})
 }
 
-// TestReleaseReadFailsClosed: a forced release whose Host cannot be read
-// is refused, and the answer discloses nothing of the cause.
+// TestReleaseReadFailsClosed: a forced release or a HostLost recovery
+// request whose Host cannot be read is refused, and the answer discloses
+// nothing of the cause.
 func TestReleaseReadFailsClosed(t *testing.T) {
 	p := New(Options{Host: func(context.Context, string) (*runtimeapi.Host, error) {
 		return nil, errors.New("etcd: secret detail")
 	}})
-	err := p.Validate(context.Background(), update(controllerManager, "", with(bound("gone"), released), with(bound("gone"), holding)), nil)
-	if err == nil {
-		t.Fatal("admitted")
-	}
-	if strings.Contains(err.Error(), "secret detail") {
-		t.Errorf("the refusal discloses the cause: %v", err)
+	requested := with(bound("gone"), func(i *runtimeapi.MachineInstance) {
+		i.Status.Conditions = []metav1.Condition{cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost)}
+	})
+	for name, a := range map[string]admission.Attributes{
+		"release":            update(controllerManager, "", with(bound("gone"), released), with(bound("gone"), holding)),
+		"HostLost requested": update(controllerManager, "status", requested, bound("gone")),
+	} {
+		err := p.Validate(context.Background(), a, nil)
+		if err == nil {
+			t.Fatalf("%s: admitted", name)
+		}
+		if strings.Contains(err.Error(), "secret detail") {
+			t.Errorf("%s: the refusal discloses the cause: %v", name, err)
+		}
 	}
 }
 

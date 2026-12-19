@@ -30,8 +30,10 @@ var hostLossConditions = []string{runtimev1alpha1.ConditionLost, runtimev1alpha1
 
 // controllerManager admits the cell controller manager's writes (spec
 // §5.4, plan B D-B3): a Host's Lost and Drained conditions, lostAt and
-// quarantineUntil; an instance copy's RecoveryRequested with reason HostLost and
-// MigrationRequested with reason Drain, never a request of another reason;
+// quarantineUntil, forward only (hostLoss); an instance copy's
+// RecoveryRequested=True/HostLost, an upgrade over any other request for a
+// copy whose Host is gone or Lost, and MigrationRequested with reason Drain
+// (instanceRequests);
 // the forced release (release); and its own Leases. It creates and
 // deletes nothing.
 func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) error {
@@ -57,7 +59,7 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 			return fmt.Errorf("the cell controller manager writes no %s", what(a))
 		}
 		if a.GetSubresource() == "status" {
-			return instanceRequests(old, cur)
+			return p.instanceRequests(ctx, old, cur)
 		}
 		var host string
 		if old.Spec.HostRef != nil {
@@ -133,15 +135,24 @@ func earlier(cur, old *metav1.Time) bool {
 	return old != nil && (cur == nil || cur.Before(old))
 }
 
-// instanceRequests: RecoveryRequested with reason HostLost and
-// MigrationRequested with reason Drain, neither overwriting nor clearing a
-// request of another reason (another writer's: 2b's reason-level
-// ownership).
-func instanceRequests(old, cur *runtimeapi.MachineInstance) error {
+// instanceRequests: RecoveryRequested=True/HostLost and MigrationRequested
+// with reason Drain. A RecoveryRequested write is a monotonic upgrade to
+// True/HostLost: it may replace a request of any other reason or status
+// (the computelet's Terminated or NetworkRebind, which central fences
+// without the host's storage-network addresses, or a False the hypervisor
+// wrote to hold recovery back) or re-stamp HostLost at a new generation,
+// and only for a copy whose stored spec.hostRef names a Host that is gone
+// or Lost, read afresh (Options.Host); it never clears the request or turns
+// HostLost into anything else. A HostLost request only adds fencing, so a
+// Lost the controller manager asserted itself releases nothing. A
+// MigrationRequested of another reason is neither overwritten nor cleared
+// (another writer's: 2b's reason-level ownership).
+func (p *Plugin) instanceRequests(ctx context.Context, old, cur *runtimeapi.MachineInstance) error {
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
 	}
-	if err := ownReason(old, cur, runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost); err != nil {
+	upgrade, err := hostLostRequest(old, cur)
+	if err != nil {
 		return err
 	}
 	if err := ownReason(old, cur, runtimev1alpha1.ConditionMigrationRequested, runtimev1alpha1.ReasonDrain); err != nil {
@@ -153,7 +164,39 @@ func instanceRequests(old, cur *runtimeapi.MachineInstance) error {
 	if err := same(want, cur, "the cell controller manager reports only an instance's RecoveryRequested and MigrationRequested conditions"); err != nil {
 		return err
 	}
-	return ownership("the cell controller manager", old, cur, fieldallow.ConditionPaths(types...))
+	if err := ownership("the cell controller manager", old, cur, fieldallow.ConditionPaths(types...)); err != nil {
+		return err
+	}
+	if !upgrade {
+		return nil
+	}
+	if old.Spec.HostRef == nil {
+		return errors.New("the cell controller manager requests recovery (HostLost) only of a copy bound to a host")
+	}
+	host := old.Spec.HostRef.Name
+	h, err := p.host(ctx, host, "a HostLost recovery request")
+	if err != nil {
+		return err
+	}
+	if h != nil && !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost) {
+		return fmt.Errorf("the cell controller manager requests recovery (HostLost) only of a copy whose Host is gone or Lost: host %s is neither", host)
+	}
+	return nil
+}
+
+// hostLostRequest: RecoveryRequested is unchanged (false), or set to
+// True/HostLost (true) over whatever was there; anything else is refused.
+func hostLostRequest(old, cur *runtimeapi.MachineInstance) (bool, error) {
+	o := meta.FindStatusCondition(old.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
+	c := meta.FindStatusCondition(cur.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
+	switch {
+	case apiequality.Semantic.DeepEqual(o, c):
+		return false, nil
+	case c == nil || c.Status != metav1.ConditionTrue || c.Reason != runtimev1alpha1.ReasonHostLost:
+		return false, fmt.Errorf("the cell controller manager sets %s only to True with reason %s, and never clears it",
+			runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost)
+	}
+	return true, nil
 }
 
 // ownReason: condition typ changes only with reason, and a condition of
@@ -172,15 +215,30 @@ func ownReason(old, cur *runtimeapi.MachineInstance, typ, reason string) error {
 	return nil
 }
 
+// host reads Host name afresh (Options.Host) for the decision what: nil if
+// it is gone. A read error refuses (fail closed): its cause goes to the
+// server log, the answer says only "retry later".
+func (p *Plugin) host(ctx context.Context, name, what string) (*runtimeapi.Host, error) {
+	if p.o.Host == nil {
+		return nil, fmt.Errorf("the cell cannot read Hosts: no %s", what)
+	}
+	h, err := p.o.Host(ctx, name)
+	if err != nil {
+		utilruntime.HandleError(fmt.Errorf("%s on host %s: reading the Host: %w", what, name, err))
+		return nil, fmt.Errorf("the cell could not read host %s: retry later", name)
+	}
+	return h, nil
+}
+
 // release admits the forced release (spec §5.4): the removal of the
 // computelet's finalizer, and nothing else, from a copy whose host (an
 // instance's spec.hostRef, a grant's host label, as stored) names a Host
 // that is gone (deleted), read afresh (Options.Host) on every validation.
 // The operator's deletion of the Host is the trusted trigger: a Lost Host
-// is not enough, since the cell controller manager declares Lost itself; the release frees
-// cell-side holds only, and does not wait for central's Fence, which the
-// cell cannot observe: backend exclusion stays the Fence's. A read error
-// refuses (fail closed).
+// is not enough, since the cell controller manager declares Lost itself.
+// The release frees cell-side holds only, and does not wait for central's
+// Fence, which the cell cannot observe: backend exclusion stays the
+// Fence's. A read error refuses (fail closed).
 func (p *Plugin) release(ctx context.Context, old, cur metav1.Object, host string, want func() runtime.Object) error {
 	if f, ok := fieldallow.Twice(cur.GetFinalizers()); ok {
 		return fmt.Errorf("finalizer %s given twice", f)
@@ -195,13 +253,9 @@ func (p *Plugin) release(ctx context.Context, old, cur metav1.Object, host strin
 	if host == "" {
 		return errors.New("the computelet's finalizer is released only from a copy that names its host")
 	}
-	if p.o.Host == nil {
-		return errors.New("the cell cannot read Hosts: no release")
-	}
-	h, err := p.o.Host(ctx, host)
+	h, err := p.host(ctx, host, "the forced release of a copy")
 	if err != nil {
-		utilruntime.HandleError(fmt.Errorf("the forced release of a copy on host %s: reading the Host: %w", host, err))
-		return fmt.Errorf("the cell could not read host %s: retry later", host)
+		return err
 	}
 	if h != nil {
 		return fmt.Errorf("the computelet's finalizer is released only for a Host that is gone: host %s is there (a cell admin deletes a lost Host to release its holds)", host)
