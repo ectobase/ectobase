@@ -5,8 +5,10 @@ package cellprocess
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/election"
+	"github.com/ectobase/ectobase/internal/fencingtoken"
 )
 
 func TestManagerOptions(t *testing.T) {
@@ -25,7 +28,7 @@ func TestManagerOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := ManagerOptions(f, &rest.Config{Host: "https://cell"}, Scheme(), "ectobase-cell-scheduler.ectobase.dev")
+	o, _, err := ManagerOptions(f, &rest.Config{Host: "https://cell"}, Scheme(), "ectobase-cell-scheduler.ectobase.dev")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,13 +80,19 @@ func TestManagerClientTimesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &rest.Config{Host: srv.URL}
-	o, err := ManagerOptions(f, cfg, Scheme(), "x")
+	o, _, err := ManagerOptions(f, cfg, Scheme(), "x")
 	if err != nil {
 		t.Fatal(err)
 	}
 	mapper := meta.NewDefaultRESTMapper(nil)
 	mapper.Add(coordinationv1.SchemeGroupVersion.WithKind("Lease"), meta.RESTScopeNamespace)
-	c, err := o.NewClient(cfg, client.Options{Scheme: Scheme(), Mapper: mapper})
+	// controller-runtime passes the HTTP client it shares between the cache
+	// and the client (cluster.New): the client must not use it.
+	shared, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := o.NewClient(cfg, client.Options{Scheme: Scheme(), Mapper: mapper, HTTPClient: shared})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,5 +106,79 @@ func TestManagerClientTimesOut(t *testing.T) {
 	}
 	if took := time.Since(start); took > ClientTimeout+2*time.Second || ClientTimeout != election.RenewDeadline/2 {
 		t.Errorf("the write was given up after %v, ClientTimeout %v", took, ClientTimeout)
+	}
+}
+
+// The manager's client sends the tenure's fencing token on every write but
+// a Lease's, and sends no other write at all while it holds no tenure (cell
+// allocation and fencing design §3.2: fail closed).
+func TestManagerClientIsFenced(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.Path+" "+r.Header.Get(fencingtoken.Header))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	f, err := parse("--cell-kubeconfig=/etc/cell")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &rest.Config{Host: srv.URL}
+	o, tenure, err := ManagerOptions(f, cfg, Scheme(), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tenure == nil || tenure.Identity() != o.LeaderElectionResourceLockInterface.Identity() {
+		t.Fatalf("the tenure is not the lock's: %v", tenure)
+	}
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(coordinationv1.SchemeGroupVersion.WithKind("Lease"), meta.RESTScopeNamespace)
+	mapper.Add(runtimev1alpha1.SchemeGroupVersion.WithKind("Host"), meta.RESTScopeRoot)
+	// controller-runtime passes the HTTP client it shares between the cache
+	// and the client (cluster.New): the client must not use it.
+	shared, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := o.NewClient(cfg, client.Options{Scheme: Scheme(), Mapper: mapper, HTTPClient: shared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	err = c.Create(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h"}})
+	if !errors.Is(err, fencingtoken.ErrNoTenure) {
+		t.Errorf("a write without a tenure: %v", err)
+	}
+	_ = c.Get(ctx, client.ObjectKey{Name: "h"}, &runtimev1alpha1.Host{})
+	_ = c.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "l"}})
+	want := []string{"GET /apis/runtime.ectobase.dev/v1alpha1/hosts/h ", "POST /apis/coordination.k8s.io/v1/namespaces/ns/leases "}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("sent\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+type runnable func(context.Context) error
+
+func (r runnable) Start(ctx context.Context) error { return r(ctx) }
+
+// A process stops, with the tenure's error, when its tenure ends; a signal
+// stops it without one.
+func TestStopsWhenTheTenureEnds(t *testing.T) {
+	waits := runnable(func(ctx context.Context) error { <-ctx.Done(); return nil })
+	ended := errors.New("the leadership tenure changed (test)")
+	done := make(chan struct{})
+	close(done)
+	if err := startUntil(context.Background(), waits, done, func() error { return ended }); !errors.Is(err, ended) {
+		t.Errorf("the tenure ended: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := startUntil(ctx, waits, make(chan struct{}), func() error { return nil }); err != nil {
+		t.Errorf("stopped: %v", err)
+	}
+	failed := errors.New("leader election lost")
+	if err := startUntil(context.Background(), runnable(func(context.Context) error { return failed }), make(chan struct{}), func() error { return nil }); !errors.Is(err, failed) {
+		t.Errorf("the manager failed: %v", err)
 	}
 }

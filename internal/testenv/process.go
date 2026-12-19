@@ -35,13 +35,14 @@ type Process struct {
 	once   sync.Once
 }
 
-// runProcess starts mgr, whose probes answer at probes.
-func runProcess(mgr manager.Manager, probes string) *Process {
+// runProcess runs start, the process's manager whose probes answer at
+// probes, until the process is stopped.
+func runProcess(start func(context.Context) error, probes string) *Process {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &Process{probes: probes, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(p.done)
-		p.err = mgr.Start(ctx)
+		p.err = start(ctx)
 	}()
 	return p
 }
@@ -122,7 +123,7 @@ func runCellProcess(scheme *runtime.Scheme, o CellProcessOptions, electionID str
 		MetricsAddr:             "0",
 		ProbeAddr:               probes,
 	}
-	opts, err := cellprocess.ManagerOptions(f, o.Config, scheme, electionID)
+	opts, tenure, err := cellprocess.ManagerOptions(f, o.Config, scheme, electionID)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	// Processes of one kind run one after another, or side by side, in this
 	// test process: controller names are otherwise unique per process.
@@ -133,8 +134,8 @@ func runCellProcess(scheme *runtime.Scheme, o CellProcessOptions, electionID str
 	}
 	mgr, err := ctrl.NewManager(o.Config, opts)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Expect(assemble(mgr, f, opts.LeaderElectionResourceLockInterface.Identity())).To(gomega.Succeed())
-	return runProcess(mgr, probes)
+	gomega.Expect(assemble(mgr, f, tenure.Identity())).To(gomega.Succeed())
+	return runProcess(func(ctx context.Context) error { return cellprocess.StartManager(ctx, mgr, tenure) }, probes)
 }
 
 // StartCellControllers runs a cell scheduler and a cell controller manager
