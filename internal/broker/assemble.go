@@ -54,6 +54,9 @@ type Config struct {
 	// AttachInterval paces the central attacher; zero means
 	// DefaultAttachInterval.
 	AttachInterval time.Duration
+	// CredentialStatus is the credential agent's status file of the
+	// central token; empty: none (CredentialRenewal Unknown).
+	CredentialStatus string
 	// DisableHealthReports runs no health reporter: a test seam for a
 	// broker that renews its heartbeat but cannot report.
 	DisableHealthReports bool
@@ -102,7 +105,7 @@ func Assemble(mgr ctrl.Manager, c Config) error {
 		if err := mgr.Add(&HealthReporter{
 			Central: central, Reader: central, Cell: mgr.GetClient(),
 			CellName: c.Cell, Pool: c.Pool, LeaseNamespace: c.LeaseNamespace,
-			Quarantine: c.LostHostQuarantine, Cadence: cadence, Registered: loop.Confirmed,
+			Quarantine: c.LostHostQuarantine, Cadence: cadence, Registered: loop.Confirmed, CredentialStatus: c.CredentialStatus,
 		}); err != nil {
 			return err
 		}

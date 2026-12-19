@@ -36,6 +36,7 @@ type config struct {
 	heartbeatDuration       time.Duration
 	healthInterval          time.Duration
 	healthJitter            time.Duration
+	credentialStatus        string
 	zap                     zap.Options
 }
 
@@ -86,6 +87,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.DurationVar(&c.heartbeatDuration, "heartbeat-duration", broker.DefaultHeartbeatDuration, "Duration of the cell's heartbeat Lease in central (ectobase-cells/cell-<cell>); it is renewed every quarter of it.")
 	fs.DurationVar(&c.healthInterval, "health-interval", broker.DefaultHealthInterval, "How often the cell's health is reported to its ComputeCell when nothing meaningful changed (a change is reported at once).")
 	fs.DurationVar(&c.healthJitter, "health-jitter", broker.DefaultHealthJitter, "Bound of the per-cell jitter added to --health-interval.")
+	fs.StringVar(&c.credentialStatus, "central-credential-status", broker.DefaultCredentialStatus, "Status file the credential agent writes next to the central token: the broker reports it as its ComputeCell's CredentialRenewal.")
 	c.zap.BindFlags(fs)
 	return fs, func() (*config, error) {
 		if c.centralKubeconfig == "" || c.cellKubeconfig == "" || c.cell == "" || c.pool == "" {

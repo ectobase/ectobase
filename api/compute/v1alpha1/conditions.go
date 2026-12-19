@@ -95,6 +95,26 @@ const (
 	// ReasonLeading (RecoveryControllerReady True): the broker, which runs
 	// the hostwatch until plan B moves it out, leads its cell.
 	ReasonLeading = "Leading"
+
+	// ConditionCredentialRenewal is the broker's report of its central
+	// credential (spec §12): informational, not a placement input. Once
+	// the credential has expired the broker cannot write, so the last
+	// RenewalFailing or CredentialExpiring stays (and Connected turns
+	// False).
+	ConditionCredentialRenewal = "CredentialRenewal"
+	// ReasonRenewing (True): the credential agent renews the token.
+	ReasonRenewing = "Renewing"
+	// ReasonRenewalFailing (False): the agent's last attempt failed after
+	// its last success.
+	ReasonRenewalFailing = "RenewalFailing"
+	// ReasonCredentialExpiring (False): under a quarter of the token's
+	// lifetime is left.
+	ReasonCredentialExpiring = "CredentialExpiring"
+	// ReasonCredentialExpired (False): the token has expired.
+	ReasonCredentialExpired = "CredentialExpired"
+	// ReasonNoCredentialStatus (Unknown): the broker reads no status from
+	// a credential agent.
+	ReasonNoCredentialStatus = "NoCredentialStatus"
 )
 
 // CellLeaseName is a cell's heartbeat Lease in CellNamespace.
@@ -104,4 +124,4 @@ func CellLeaseName(cell string) string { return "cell-" + cell }
 // writes (spec §5.4: cell-owned conditions); every other condition has a
 // central writer (the CellReconciler), and a cell principal may not touch
 // it (the CellPrincipalWrites admission plugin).
-var CellOwnedConditions = []string{ConditionSchedulingReady, ConditionExecutionHealthy, ConditionRecoveryControllerReady}
+var CellOwnedConditions = []string{ConditionSchedulingReady, ConditionExecutionHealthy, ConditionRecoveryControllerReady, ConditionCredentialRenewal}

@@ -5,6 +5,8 @@ package envtest_test
 
 import (
 	"context"
+	"encoding/json"
+	"path/filepath"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -19,6 +21,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/credagent"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -210,3 +213,55 @@ func breakAPIServices(ctx context.Context, groups ...string) (restore func()) {
 		}).WithTimeout(time.Minute).Should(Succeed())
 	}
 }
+
+var _ = Describe("the central credential", func() {
+	It("reports a failing credential renewal before the token expires", func() {
+		expectPlaceable()
+		credential := func(g Gomega) *metav1.Condition {
+			c := meta.FindStatusCondition(goldenCell(g).Status.Conditions, computev1alpha1.ConditionCredentialRenewal)
+			g.Expect(c).NotTo(BeNil())
+			return c
+		}
+		By("without a credential agent, the broker reports no status")
+		Eventually(func(g Gomega) {
+			g.Expect(credential(g).Reason).To(Equal(computev1alpha1.ReasonNoCredentialStatus))
+		}).Should(Succeed())
+
+		By("restarting the golden broker with a credential agent's status file")
+		token := filepath.Join(GinkgoT().TempDir(), "token")
+		write := func(st credagent.Status) {
+			b, err := json.Marshal(st)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(credagent.WriteAtomic(token+credagent.StatusSuffix, b)).To(Succeed())
+		}
+		now := time.Now()
+		write(credagent.Status{ExpiresAt: now.Add(9 * time.Minute), Lifetime: "10m0s", LastSuccess: now, LastAttempt: now})
+		stopGoldenBroker()
+		stopGoldenBroker = startBroker(poolCell, goldenPool, func(c *broker.Config) { c.CredentialStatus = token + credagent.StatusSuffix })
+		DeferCleanup(func() {
+			stopGoldenBroker()
+			startGoldenBroker()
+			expectPlaceable()
+		})
+		Eventually(func(g Gomega) {
+			c := credential(g)
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRenewing))
+		}).Should(Succeed())
+
+		By("the agent's renewals fail: the broker, whose token still works, says so at once")
+		write(credagent.Status{ExpiresAt: now.Add(9 * time.Minute), Lifetime: "10m0s", LastSuccess: now, LastAttempt: time.Now(), LastError: "bootstrap token expired"})
+		Eventually(func(g Gomega) {
+			c := credential(g)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRenewalFailing))
+			g.Expect(c.Message).To(ContainSubstring("bootstrap token expired"))
+		}).WithTimeout(10 * time.Second).Should(Succeed())
+
+		By("a renewal succeeds again")
+		write(credagent.Status{ExpiresAt: time.Now().Add(10 * time.Minute), Lifetime: "10m0s", LastSuccess: time.Now(), LastAttempt: time.Now()})
+		Eventually(func(g Gomega) {
+			g.Expect(credential(g).Status).To(Equal(metav1.ConditionTrue))
+		}).WithTimeout(10 * time.Second).Should(Succeed())
+	})
+})

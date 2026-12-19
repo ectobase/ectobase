@@ -40,11 +40,13 @@ type HealthReport struct {
 	SchedulingReady         metav1.Condition
 	ExecutionHealthy        metav1.Condition
 	RecoveryControllerReady metav1.Condition
+	// Credential is CredentialRenewal (spec §12).
+	Credential metav1.Condition
 }
 
 // conditions are the report's conditions, in the order they are written.
 func (r HealthReport) conditions() []metav1.Condition {
-	return []metav1.Condition{r.SchedulingReady, r.ExecutionHealthy, r.RecoveryControllerReady}
+	return []metav1.Condition{r.SchedulingReady, r.ExecutionHealthy, r.RecoveryControllerReady, r.Credential}
 }
 
 // Report computes the health of a cell's hosts (plan A D-A15): hosts are
@@ -95,6 +97,8 @@ func Report(hosts []runtimev1alpha1.Host, live map[string]bool, now time.Time, q
 			Reason: computev1alpha1.ReasonHostsSchedulable, Message: fmt.Sprintf("%d of %d hosts schedulable", c.Schedulable, c.Total)},
 		RecoveryControllerReady: metav1.Condition{Type: computev1alpha1.ConditionRecoveryControllerReady, Status: metav1.ConditionTrue,
 			Reason: computev1alpha1.ReasonLeading, Message: "the broker leads its cell and runs the hostwatch"},
+		// The reporter sets it from the credential agent's status.
+		Credential: CredentialCondition(nil, now),
 	}
 	if c.Schedulable == 0 {
 		rep.SchedulingReady.Status, rep.SchedulingReady.Reason = metav1.ConditionFalse, computev1alpha1.ReasonNoSchedulableHost
@@ -175,6 +179,9 @@ type HealthReporter struct {
 	// hostscheduler.DefaultLostHostQuarantine.
 	Quarantine time.Duration
 	Cadence    Cadence
+	// CredentialStatus is the credential agent's status file of the
+	// broker's central token; empty: none (CredentialRenewal Unknown).
+	CredentialStatus string
 	// Registered reports whether the registration is confirmed now.
 	Registered func() bool
 	// Now returns the current time; nil means time.Now.
@@ -258,7 +265,14 @@ func (r *HealthReporter) observe(ctx context.Context) (HealthReport, error) {
 	// Lease duration has passed since the reporter started, liveness is
 	// not established (Frozen).
 	observed := !now.Before(r.started.Add(longest))
-	return Report(hosts.Items, live, now, r.quarantine(), observed), nil
+	rep := Report(hosts.Items, live, now, r.quarantine(), observed)
+	st, err := ReadCredentialStatus(r.CredentialStatus)
+	if err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "reading the credential agent's status")
+	}
+	rep.Credential = CredentialCondition(st, now)
+	observeCredential(st, rep.Credential)
+	return rep, nil
 }
 
 // Write writes rep as the next report: sequence+1 of the stored one, with

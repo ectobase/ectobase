@@ -110,6 +110,7 @@ func main() {
 		LostHostQuarantine: c.lostHostQuarantine,
 		HeartbeatDuration:  c.heartbeatDuration,
 		Health:             broker.Cadence{Interval: c.healthInterval, Jitter: c.healthJitter},
+		CredentialStatus:   c.credentialStatus,
 	}); err != nil {
 		log.Error(err, "assembling the broker")
 		os.Exit(1)

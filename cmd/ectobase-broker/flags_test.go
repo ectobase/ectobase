@@ -99,7 +99,7 @@ func TestParseFlagsRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.hostGrace != hostwatch.DefaultGrace || c.heartbeatDuration != broker.DefaultHeartbeatDuration || c.lostHostQuarantine != 3*time.Hour ||
-		c.healthInterval != 30*time.Second || c.healthJitter != 10*time.Second {
+		c.healthInterval != 30*time.Second || c.healthJitter != 10*time.Second || c.credentialStatus != "/var/run/ectobase/central/token.status.json" {
 		t.Errorf("defaults: host grace %v, heartbeat %v, lost-host quarantine %v, health %v ± %v",
 			c.hostGrace, c.heartbeatDuration, c.lostHostQuarantine, c.healthInterval, c.healthJitter)
 	}

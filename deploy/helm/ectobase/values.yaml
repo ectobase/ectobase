@@ -111,6 +111,7 @@ broker:
   # (--central-kubeconfig, --cell-kubeconfig, --cell and --pool come from
   # brokers[] and the cell). The election Lease is in the cell.
   flags:
+    central-credential-status: /var/run/ectobase/central/token.status.json
     health-interval: 30s
     health-jitter: 10s
     health-probe-bind-address: ":8081"
