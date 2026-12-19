@@ -100,7 +100,7 @@ func brokerNetworkGrant(a admission.Attributes, cur *runtimeapi.NetworkAttachmen
 	old, _ := a.GetOldObject().(*runtimeapi.NetworkAttachment)
 	created := old == nil
 	if created {
-		if cur.Labels[runtimev1alpha1.LabelHost] != "" {
+		if cur.Labels[runtimev1alpha1.LabelHost] != "" || cur.Annotations[runtimev1alpha1.AnnotationHostUID] != "" {
 			return errNoHostLabel
 		}
 		old = &runtimeapi.NetworkAttachment{ObjectMeta: fieldallow.CreatedMeta(cur)}
@@ -110,16 +110,16 @@ func brokerNetworkGrant(a admission.Attributes, cur *runtimeapi.NetworkAttachmen
 	if a.GetSubresource() == "" {
 		want.Spec = *cur.Spec.DeepCopy()
 		want.Labels = withKeys(cur.Labels, old.Labels, runtimev1alpha1.LabelHost)
-		want.Annotations = cur.Annotations
+		want.Annotations = withKeys(cur.Annotations, old.Annotations, runtimev1alpha1.AnnotationHostUID)
 		want.OwnerReferences = cur.OwnerReferences
-		paths = mainPaths(networkSpecFields, old, cur, []string{runtimev1alpha1.LabelHost}, nil)
+		paths = mainPaths(networkSpecFields, old, cur, []string{runtimev1alpha1.LabelHost}, []string{runtimev1alpha1.AnnotationHostUID})
 	}
 	if a.GetSubresource() == "status" || created {
 		want.Status = *cur.Status.DeepCopy()
 		want.Status.Binding = old.Status.Binding
 		paths = append(paths, fieldPaths("status", networkStatusFields)...)
 	}
-	if err := same(want, cur, "the broker changes a network grant copy's spec, labels but the host label, annotations, "+
+	if err := same(want, cur, "the broker changes a network grant copy's spec, labels but the host label, annotations but host-uid, "+
 		"owner references and its status but status.binding, never its finalizers"); err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func brokerVolumeGrant(a admission.Attributes, cur *runtimeapi.VolumeAttachment)
 	old, _ := a.GetOldObject().(*runtimeapi.VolumeAttachment)
 	created := old == nil
 	if created {
-		if cur.Labels[runtimev1alpha1.LabelHost] != "" {
+		if cur.Labels[runtimev1alpha1.LabelHost] != "" || cur.Annotations[runtimev1alpha1.AnnotationHostUID] != "" {
 			return errNoHostLabel
 		}
 		old = &runtimeapi.VolumeAttachment{ObjectMeta: fieldallow.CreatedMeta(cur)}
@@ -140,22 +140,22 @@ func brokerVolumeGrant(a admission.Attributes, cur *runtimeapi.VolumeAttachment)
 	if a.GetSubresource() == "" {
 		want.Spec = *cur.Spec.DeepCopy()
 		want.Labels = withKeys(cur.Labels, old.Labels, runtimev1alpha1.LabelHost)
-		want.Annotations = cur.Annotations
+		want.Annotations = withKeys(cur.Annotations, old.Annotations, runtimev1alpha1.AnnotationHostUID)
 		want.OwnerReferences = cur.OwnerReferences
-		paths = mainPaths(volumeSpecFields, old, cur, []string{runtimev1alpha1.LabelHost}, nil)
+		paths = mainPaths(volumeSpecFields, old, cur, []string{runtimev1alpha1.LabelHost}, []string{runtimev1alpha1.AnnotationHostUID})
 	}
 	if a.GetSubresource() == "status" || created {
 		want.Status = *cur.Status.DeepCopy()
 		paths = append(paths, fieldPaths("status", volumeStatusFields)...)
 	}
-	if err := same(want, cur, "the broker changes a volume grant copy's spec, labels but the host label, annotations, "+
+	if err := same(want, cur, "the broker changes a volume grant copy's spec, labels but the host label, annotations but host-uid, "+
 		"owner references and its status, never its finalizers"); err != nil {
 		return err
 	}
 	return ownership("the broker", old, cur, paths)
 }
 
-var errNoHostLabel = fmt.Errorf("the broker creates grant copies without the %s label", runtimev1alpha1.LabelHost)
+var errNoHostLabel = fmt.Errorf("the broker creates grant copies without the %s label and the %s annotation", runtimev1alpha1.LabelHost, runtimev1alpha1.AnnotationHostUID)
 
 // brokerCellIdentity: the broker creates the CellIdentity once (its spec
 // is immutable by validation) and writes its status, nothing else.

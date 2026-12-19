@@ -143,3 +143,57 @@ func TestBindReadFailsClosed(t *testing.T) {
 		t.Errorf("the refusal discloses the cause: %v", err)
 	}
 }
+
+// record is h1's allocation record as the scheduler writes it.
+func record() *runtimeapi.HostAllocation {
+	return &runtimeapi.HostAllocation{ObjectMeta: metav1.ObjectMeta{Name: "h1"}, Spec: runtimeapi.HostAllocationSpec{HostUID: "hu1",
+		Quarantine: &runtimeapi.AllocationQuarantine{Reason: runtimeapi.QuarantineInventoryPending, InventoryNonce: "n1"}}}
+}
+
+// TestSchedulerAllocation: the HostAllocation rows of field ownership
+// (cell allocation and fencing design §4.3, §8): the cell scheduler writes a
+// record's spec, all of it, and nothing else; it binds with the Host's UID,
+// labels a grant with its host-uid annotation and reports
+// InterfacesReserved. The broker never touches a grant's host-uid, and the
+// scheduler writes no other annotation.
+func TestSchedulerAllocation(t *testing.T) {
+	p := testPlugin(hosts{"a": storedHost("a")})
+	inst, b := instance(), bound("a")
+	quarantine := func(r *runtimeapi.HostAllocation) { r.Spec.Quarantine.Reason = runtimeapi.QuarantineMissingReservation }
+	check(t, p, []row{
+		{"create a record", create(scheduler, record()), true},
+		{"change a record's spec", update(scheduler, "", with(record(), quarantine), record()), true},
+		{"change a record's spec, owning it", update(scheduler, "", with(with(record(), quarantine), func(r *runtimeapi.HostAllocation) {
+			r.ManagedFields = []metav1.ManagedFieldsEntry{managed(runtimev1alpha1.FieldManagerHostScheduler, "", `{"f:spec":{"f:quarantine":{"f:reason":{}}}}`)}
+		}), record()), true},
+		{"delete a record", del(scheduler, record()), true},
+		{"a record's label", update(scheduler, "", with(record(), func(r *runtimeapi.HostAllocation) { r.Labels = map[string]string{"x": "y"} }), record()), false},
+		{"a record's annotation", update(scheduler, "", with(record(), func(r *runtimeapi.HostAllocation) {
+			r.Annotations = map[string]string{runtimev1alpha1.AnnotationQuarantineReleaseReason: "mine"}
+		}), record()), false},
+		{"a record's finalizer", update(scheduler, "", with(record(), func(r *runtimeapi.HostAllocation) { r.Finalizers = []string{"x/y"} }), record()), false},
+		{"the controller manager writes a record", update(controllerManager, "", with(record(), quarantine), record()), false},
+		{"the broker writes a record", update(broker, "", with(record(), quarantine), record()), false},
+
+		{"bind with the Host's UID", update(scheduler, "", b, inst), true},
+		{"InterfacesReserved", update(scheduler, "status", with(b, func(i *runtimeapi.MachineInstance) {
+			i.Status.Conditions = []metav1.Condition{cond(runtimev1alpha1.ConditionInterfacesReserved, metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit)}
+		}), b), true},
+		{"label a grant with its host-uid", update(scheduler, "", netGrant("a"), netGrant("")), true},
+		{"another annotation on a grant", update(scheduler, "", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) {
+			g.Annotations["x"] = "y"
+		}), netGrant("")), false},
+		{"the broker sets a grant's host-uid", update(broker, "", with(netGrant(""), func(g *runtimeapi.NetworkAttachment) {
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: "h-a"}
+		}), netGrant("")), false},
+		{"the broker drops a grant's host-uid", update(broker, "", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) {
+			delete(g.Annotations, runtimev1alpha1.AnnotationHostUID)
+		}), netGrant("a")), false},
+		{"the broker re-syncs a labelled grant, keeping its host-uid", update(broker, "", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) {
+			g.Annotations["central"] = "x"
+		}), netGrant("a")), true},
+		{"the broker creates a grant with a host-uid", create(broker, with(netGrant(""), func(g *runtimeapi.NetworkAttachment) {
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: "h-a"}
+		})), false},
+	})
+}

@@ -45,6 +45,7 @@ var matrix = func() map[string][]rule {
 	m := map[string][]rule{
 		GroupCellBroker: {
 			rtRule("hosts", "", readVerbs),
+			rtRule("hostallocations", "", readVerbs),
 			rtRule("cellconfigurations", "", readVerbs),
 			rtRule("cellidentities", "", readVerbs, []string{"create"}),
 			rtRule("cellidentities", "status", writeVerbs),
@@ -52,12 +53,16 @@ var matrix = func() map[string][]rule {
 		},
 		GroupCellScheduler: {
 			rtRule("hosts", "", readVerbs),
+			// The scheduler is the allocation records' one controller writer
+			// (cell allocation and fencing design §4.3).
+			rtRule("hostallocations", "", readVerbs, writeVerbs, []string{"create", "delete"}),
 			rtRule("cellconfigurations", "", readVerbs),
 			rtRule("machineinstances", "status", writeVerbs),
 			{group: coordinationv1.GroupName, resource: "leases", verbs: []string{"create", "update", "patch"}, leases: ControllerLeases(GroupCellScheduler)},
 		},
 		GroupCellControllerManager: {
 			rtRule("hosts", "", readVerbs),
+			rtRule("hostallocations", "", readVerbs),
 			rtRule("hosts", "status", writeVerbs),
 			rtRule("cellconfigurations", "", readVerbs),
 			rtRule("machineinstances", "status", writeVerbs),
