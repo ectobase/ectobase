@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	"github.com/ectobase/ectobase/internal/fieldallow"
 )
@@ -58,5 +57,4 @@ func TestOwnership(t *testing.T) {
 	if !fieldallow.FinalizerPath("x").Equals(append(fieldallow.Path("metadata", "finalizers"), fieldallow.FinalizerPath("x")[2])) || len(fieldallow.Path("a", "b")) != 2 {
 		t.Fatal("paths")
 	}
-	var _ []fieldpath.Path = allowed
 }
