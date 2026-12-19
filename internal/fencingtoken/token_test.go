@@ -142,12 +142,15 @@ func TestTransport(t *testing.T) {
 	if err := do(http.MethodPut, lease); err != nil {
 		t.Errorf("a Lease write without a tenure: %v", err)
 	}
+	if err := do(http.MethodPost, "/apis/coordination.k8s.io/v1/namespaces/ectobase-election/leases"); err != nil {
+		t.Errorf("a Lease create without a tenure: %v", err)
+	}
 	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		if err := do(m, inst); !errors.Is(err, ErrNoTenure) {
 			t.Errorf("%s without a tenure: %v", m, err)
 		}
 	}
-	if len(sent) != 2 || strings.Contains(sent[0], "forged") || strings.Contains(sent[1], "forged") {
+	if len(sent) != 3 || strings.Contains(strings.Join(sent, " "), "forged") {
 		t.Fatalf("sent %q", sent)
 	}
 
