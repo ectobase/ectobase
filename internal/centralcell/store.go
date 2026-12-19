@@ -238,8 +238,10 @@ func busy(err error) error {
 
 // unchangedSince refuses, retryably, a get, a list or a write decided at
 // the barrier's revision rv but served or committed later, when the fence
-// has applied a revocation of cell since rv: its retry is decided afresh (403 for a cell
-// that lost its scope, served for one that kept it).
+// has applied a revocation of cell since rv: its retry is decided afresh
+// (403 for a cell that lost its scope, served for one that kept it). A
+// revocation the fence has not applied yet is not seen: the window left
+// is the fence's lag at that moment.
 func (s *Store) unchangedSince(cell string, rv uint64) error {
 	if !s.b.table.RevokedSince(cell, rv) {
 		return nil
