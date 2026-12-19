@@ -134,12 +134,22 @@ func (p *Plugin) recordUpdate(ctx context.Context, a admission.Attributes, old, 
 }
 
 // recordDelete: the Delete row. An empty record of a retired incarnation
-// (its Host gone, or recreated) is deleted; a cell admin may also delete
-// an empty record of the current one, whose replacement is created
-// quarantined.
+// (its Host gone, or recreated) is deleted once its lost-host quarantine
+// (lostQuarantineUntil) has passed; a cell admin may also delete an empty
+// record of the current one, whose replacement is created quarantined.
 func (p *Plugin) recordDelete(ctx context.Context, a admission.Attributes, old *runtimeapi.HostAllocation) error {
 	if n := len(old.Spec.Entries); n > 0 {
 		return fmt.Errorf("a record is deleted only once it has no entries: it has %d", n)
+	}
+	// The record is the one place the name's lost-host quarantine lives,
+	// and its replacement has the same name, so no create could check a
+	// value carried from it once it is gone (review minor 4). It stays
+	// until the quarantine ends: the name gets no record, so no placement,
+	// for exactly that long. A cell admin releases it early by lowering
+	// lostQuarantineUntil first.
+	if u := old.Spec.LostQuarantineUntil; u != nil && p.now().Before(u.Time) {
+		return fmt.Errorf("a record is deleted only once its lostQuarantineUntil (%s) has passed: lower it first, as a cell admin, to release the name early",
+			u.UTC().Format(time.RFC3339))
 	}
 	h, err := p.host(ctx, old.Name)
 	if err != nil {
