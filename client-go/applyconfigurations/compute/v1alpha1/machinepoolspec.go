@@ -12,6 +12,8 @@ package v1alpha1
 type MachinePoolSpecApplyConfiguration struct {
 	// CellRef is the ComputeCell the pool is designated to, by name and
 	// UID; set once. The cell's spec.pool names the pool back.
+	// Rebinding a pool to another cell means deleting and recreating the
+	// pool (and the cell, whose spec.pool is immutable too).
 	CellRef *CellReferenceApplyConfiguration `json:"cellRef,omitempty"`
 }
 

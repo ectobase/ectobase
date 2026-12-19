@@ -1510,7 +1510,7 @@ func schema_ectobase_api_compute_v1alpha1_MachinePoolSpec(ref common.ReferenceCa
 				Properties: map[string]spec.Schema{
 					"cellRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "CellRef is the ComputeCell the pool is designated to, by name and UID; set once. The cell's spec.pool names the pool back.",
+							Description: "CellRef is the ComputeCell the pool is designated to, by name and UID; set once. The cell's spec.pool names the pool back. Rebinding a pool to another cell means deleting and recreating the pool (and the cell, whose spec.pool is immutable too).",
 							Ref:         ref(v1alpha1.CellReference{}.OpenAPIModelName()),
 						},
 					},
