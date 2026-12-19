@@ -154,6 +154,24 @@ func TestDecide(t *testing.T) {
 	}
 }
 
+// DecideResume refuses a resume from after etcd's current revision: the
+// classification is at current, and a revocation in (current, rv] would
+// not end a watch whose view starts at rv.
+func TestDecideResume(t *testing.T) {
+	w := newTestTable()
+	w.RevokeAll(5)
+	w.Revoke("a", 10)
+	for _, tt := range []struct {
+		host        string
+		rv, current uint64
+		want        Decision
+	}{{"a", 9, 20, Revoked}, {"a", 10, 20, Resume}, {"a", 20, 20, Resume}, {"a", 21, 20, Future}, {"b", 4, 20, BelowFloor}, {"b", 30, 20, Future}} {
+		if got := w.DecideResume(tt.host, tt.rv, tt.current); got != tt.want {
+			t.Errorf("DecideResume(%s, %d, %d) = %v, want %v", tt.host, tt.rv, tt.current, got, tt.want)
+		}
+	}
+}
+
 // waiters is the number of requests waiting for w's progress.
 func waiters(w *Table) int { w.mu.Lock(); defer w.mu.Unlock(); return len(w.waiting) }
 

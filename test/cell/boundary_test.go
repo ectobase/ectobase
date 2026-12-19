@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
 	"github.com/ectobase/ectobase/client-go/informers/externalversions"
+	"github.com/ectobase/ectobase/internal/fence"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -212,6 +214,42 @@ var _ = Describe("the resource boundary", func() {
 			metav1.ListOptions{LabelSelector: hostSel + "a", ResourceVersion: list.ResourceVersion})
 		Expect(err).NotTo(HaveOccurred(), "a resume of a from after its revocation is allowed too: its relist dropped the grant")
 		w.Stop()
+	})
+
+	It("answers a watch resumed from after etcd's current revision with 410 Gone: a reassignment before it would not end it", func(ctx SpecContext) {
+		inst := bindInstance(ctx, ns, "web.e1", "a")
+		g := grantFor(ctx, inst, "a", "eth0")
+		a := hostClient("a").RuntimeV1alpha1().NetworkAttachments(ns)
+		list, err := a.List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
+		Expect(err).NotTo(HaveOccurred())
+		now, err := strconv.ParseUint(list.ResourceVersion, 10, 64)
+		Expect(err).NotTo(HaveOccurred())
+		future := now + 40 // every change below commits within it
+		w, err := a.Watch(ctx, metav1.ListOptions{LabelSelector: hostSel + "a", ResourceVersion: strconv.FormatUint(future, 10), AllowWatchBookmarks: true})
+		var seen []watch.Event
+		done := make(chan struct{})
+		if err == nil {
+			go func() {
+				defer close(done)
+				seen, _ = collect(w, 5*time.Second)
+			}()
+		} else {
+			close(done)
+		}
+
+		bindInstance(ctx, ns, "web.e1", "b") // rebound before future; the grant is unchanged
+		var at uint64
+		for i := 0; at <= future; i++ {
+			// Later changes the old host must not see.
+			at = fence.ResourceVersion(annotate(ctx, admin, g, "touched", strconv.Itoa(i)))
+		}
+		<-done
+		for _, ev := range seen {
+			if na, ok := ev.Object.(*runtimev1alpha1.NetworkAttachment); ok {
+				Expect(na.Annotations).NotTo(HaveKey("touched"), "a disclosure after the rebind")
+			}
+		}
+		Expect(apierrors.IsResourceExpired(err) || apierrors.IsGone(err)).To(BeTrue(), "a resume from after etcd's current revision: %v", err)
 	})
 
 	It("closes the previous host's watch when the owner is rebound with the grant unchanged; its relist drops the grant (§8.2)", func(ctx SpecContext) {

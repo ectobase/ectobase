@@ -214,7 +214,9 @@ func busy(err error) error {
 //     it is connected to) and waits until its revocation watch has reached
 //     it; then a revocation of the host after r is 410 Gone, and so is an r
 //     below the replica's floor (history it does not have: a restart,
-//     compaction); otherwise the watch resumes. A replica that cannot
+//     compaction), and so is an r after etcd's current revision (no
+//     client saw it; a revocation between the two would not end a watch
+//     from r); otherwise the watch resumes. A replica that cannot
 //     catch up in time answers a retryable 503, too many waiting requests
 //     a retryable 429;
 //   - a watch-list and a watch from "" or "0" start from current state:
@@ -270,7 +272,10 @@ func (s *Store) watch(ctx context.Context, host string, opts *metainternalversio
 		case err != nil:
 			return nil, lagging(host, fmt.Errorf("the revocation watch did not reach revision %d in time: %w", current, err))
 		}
-		switch s.b.Fence.Decide(host, r) {
+		switch s.b.Fence.DecideResume(host, r, current) {
+		case fence.Future:
+			fenceMetrics.Refused(fence.RefusedFuture)
+			return nil, apierrors.NewResourceExpired("this resourceVersion is after etcd's current revision: list afresh")
 		case fence.Revoked:
 			fenceMetrics.Refused(fence.RefusedRevoked)
 			return nil, apierrors.NewResourceExpired("the host lost authority since this resourceVersion: list afresh")

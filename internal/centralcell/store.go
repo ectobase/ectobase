@@ -458,8 +458,10 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 //   - a resume from resourceVersion r (not a watch-list, not "" or "0"):
 //     the barrier has applied etcd's current revision, so a revocation of
 //     the cell after r is known: 410 Gone, and so is an r below the
-//     fence's floor (a restart, a relist after compaction); otherwise it
-//     resumes from r;
+//     fence's floor (a restart, a relist after compaction), and an r after
+//     the barrier's revision (no client saw it; a revocation between the
+//     two would be neither in the classification nor end a watch from r);
+//     otherwise it resumes from r;
 //   - a watch-list and a watch from "" or "0" start from current state,
 //     at the barrier's revision, each a relist holding one of the cell's
 //     relist slots until its initial events end.
@@ -507,7 +509,10 @@ func (s *Store) watch(ctx context.Context, cell string, scope Scope, current uin
 		if err != nil {
 			return nil, apierrors.NewBadRequest(fmt.Sprintf("resourceVersion %q: %v", rv, err))
 		}
-		switch s.b.table.Decide(cell, r) {
+		switch s.b.table.DecideResume(cell, r, current) {
+		case fence.Future:
+			fenceMetrics.Refused(fence.RefusedFuture)
+			return nil, apierrors.NewResourceExpired("this resourceVersion is after etcd's current revision: list afresh")
 		case fence.Revoked:
 			fenceMetrics.Refused(fence.RefusedRevoked)
 			return nil, apierrors.NewResourceExpired("the cell's authorization changed since this resourceVersion: list afresh")

@@ -44,6 +44,9 @@ const (
 	// RefusedFloor: a resume from before the follower's history (a
 	// restart, compaction; 410).
 	RefusedFloor = "floor"
+	// RefusedFuture: a resume from after etcd's current revision, which no
+	// client saw (410).
+	RefusedFuture = "future"
 	// RefusedLagging: the replica is behind etcd, or unhealthy (503).
 	RefusedLagging = "lagging"
 	// RefusedQueue: too many requests wait for the follower (429).

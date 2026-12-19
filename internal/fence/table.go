@@ -456,7 +456,23 @@ const (
 	Revoked
 	// BelowFloor: the table does not reach back that far (410).
 	BelowFloor
+	// Future: a resume from after etcd's current revision (410). No client
+	// saw that revision (the barrier's read is linearizable), and the
+	// decision is on state at the current revision: a revocation between
+	// the two would neither be in it nor end a watch whose view starts
+	// later (Revoke ends the watches from before the revocation).
+	Future
 )
+
+// DecideResume decides a resume of subject from revision rv once the
+// revocation watch has applied current, etcd's current revision read
+// linearizably: Future for an rv after current, otherwise Decide.
+func (t *Table) DecideResume(subject string, rv, current uint64) Decision {
+	if rv > current {
+		return Future
+	}
+	return t.Decide(subject, rv)
+}
 
 // Decide decides a resume of subject from revision rv; callers wait for the
 // revocation watch to reach etcd's current revision first.
