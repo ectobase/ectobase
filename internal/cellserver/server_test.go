@@ -18,6 +18,8 @@ import (
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
+	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/utils/ptr"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
@@ -185,8 +187,9 @@ func with[T runtime.Object](obj T, f func(metav1.Object)) T {
 }
 
 // TestFencingTokenFilter: the filter carries the Ectobase-Fencing-Token
-// header into the request's context for a controller identity, and drops
-// it for everyone (cell allocation and fencing design §3.4).
+// header into the request's context for the two fenced controller identities,
+// the cell scheduler and the cell controller manager, and drops it for
+// everyone (cell allocation and fencing design §3.4).
 func TestFencingTokenFilter(t *testing.T) {
 	tok := fencingtoken.Token{LeaseUID: "u", Transitions: 1, Holder: "pod-1_a"}
 	var presented error
@@ -201,7 +204,8 @@ func TestFencingTokenFilter(t *testing.T) {
 	}{
 		{&user.DefaultInfo{Name: policy.GroupCellScheduler, Groups: []string{policy.GroupCellScheduler, user.AllAuthenticated}}, true},
 		{&user.DefaultInfo{Name: policy.GroupCellControllerManager, Groups: []string{policy.GroupCellControllerManager}}, true},
-		{&user.DefaultInfo{Name: policy.GroupCellBroker, Groups: []string{policy.GroupCellBroker}}, true},
+		// The broker is not fenced (plan C): its header is dropped too.
+		{&user.DefaultInfo{Name: policy.GroupCellBroker, Groups: []string{policy.GroupCellBroker}}, false},
 		{&user.DefaultInfo{Name: "op", Groups: []string{policy.GroupCellAdmins}}, false},
 		{&user.DefaultInfo{Name: policy.HypervisorPrefix + "a", Groups: []string{policy.GroupHypervisors}}, false},
 		{&user.DefaultInfo{Name: policy.GroupCellScheduler, Groups: []string{policy.GroupCellScheduler, policy.GroupCellAdmins}}, false},
@@ -219,5 +223,20 @@ func TestFencingTokenFilter(t *testing.T) {
 		if header != "" {
 			t.Errorf("%v: the header went on: %q", tc.u, header)
 		}
+	}
+}
+
+// TestLeaseStoreRequired: a cell whose Lease storage is not the generic
+// registry store the fencing token's quorum reads need does not start (B7.4a
+// review, minor 2): its post-start check fails, rather than every fenced
+// write failing later.
+func TestLeaseStoreRequired(t *testing.T) {
+	o := &Options{}
+	if err := o.leaseStoreInstalled(genericapiserver.PostStartHookContext{}); err == nil {
+		t.Error("no Lease store: the check passed")
+	}
+	o.leases = &genericregistry.Store{}
+	if err := o.leaseStoreInstalled(genericapiserver.PostStartHookContext{}); err != nil {
+		t.Errorf("a Lease store: %v", err)
 	}
 }
