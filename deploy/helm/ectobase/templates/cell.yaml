@@ -1,7 +1,8 @@
 {{- /*
-The kubeconfig every cell client of this release (the broker, the
-computelets) reaches the cell-apiserver with, its certificate mounted at
-/etc/ectobase/cell.
+The kubeconfig every cell client of this release (the broker, the cell
+scheduler, the cell controller manager, the computelets) reaches the
+cell-apiserver with, its certificate mounted at /etc/ectobase/cell from its
+own Secret.
 */ -}}
 {{- if eq (include "ectobase.mode" .) "cell" }}
 apiVersion: v1
