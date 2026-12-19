@@ -513,7 +513,8 @@ The broker's flags (`broker.flags`; the chart sets the first four):
 `--pools`, `--pool-lease-duration`, `--pool-lease-namespace`,
 `--central-credential-status`, `--host-grace` and `--lost-host-quarantine`
 were removed and are refused by name (the last two are the cell's
-`CellConfiguration`). The
+`CellConfiguration`; the chart also refuses `broker.flags.host-grace` and
+`broker.flags.lost-host-quarantine`). The
 broker reads the credential agent's status file beside the central
 kubeconfig's `tokenFile` (`<tokenFile>.status.json`).
 

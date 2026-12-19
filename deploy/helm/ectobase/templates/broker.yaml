@@ -9,6 +9,7 @@ alone.
 {{- if .Values.brokerAccess }}{{ fail "brokerAccess was removed: a cell's broker is its cell principal (ectobase-cells/<cell>)" }}{{ end }}
 {{- if and (not $cell) .Values.brokers }}{{ fail "brokers run in their cell (apiserver.mode cell)" }}{{ end }}
 {{- if and $cell .Values.brokers }}{{ fail "brokers was removed: one broker per cell: set cell.name" }}{{ end }}
+{{- range $f := list "host-grace" "lost-host-quarantine" }}{{ if hasKey $.Values.broker.flags $f }}{{ fail (printf "broker.flags.%s moved to CellConfiguration: a cell admin sets it on the cell's CellConfiguration local" $f) }}{{ end }}{{ end }}
 {{- if $cell }}
 {{- $name := printf "%s-broker" .Release.Name }}
 {{- $cellName := required "cell.name is required in cell mode" .Values.cell.name }}
