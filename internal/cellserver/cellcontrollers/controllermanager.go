@@ -29,8 +29,8 @@ import (
 var hostLossConditions = []string{runtimev1alpha1.ConditionLost, runtimev1alpha1.ConditionDrained}
 
 // controllerManager admits the cell controller manager's writes (spec
-// §5.4, plan B D-B3): a Host's Lost and Drained conditions and lostAt; an
-// instance copy's RecoveryRequested with reason HostLost and
+// §5.4, plan B D-B3): a Host's Lost and Drained conditions, lostAt and
+// quarantineUntil; an instance copy's RecoveryRequested with reason HostLost and
 // MigrationRequested with reason Drain, never a request of another reason;
 // the forced release (release); and its own Leases. It creates and
 // deletes nothing.
@@ -94,7 +94,8 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 	return fmt.Errorf("the cell controller manager writes no %s", what(a))
 }
 
-// hostLoss: a Host's Lost and Drained conditions and its lostAt.
+// hostLoss: a Host's Lost and Drained conditions, its lostAt and its
+// quarantineUntil (the quarantine end stamped when it was declared Lost).
 func hostLoss(old, cur *runtimeapi.Host) error {
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
@@ -102,11 +103,12 @@ func hostLoss(old, cur *runtimeapi.Host) error {
 	want := old.DeepCopy()
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, hostLossConditions...)
 	want.Status.LostAt = cur.Status.LostAt
-	if err := same(want, cur, "the cell controller manager reports only a Host's Lost and Drained conditions and its lostAt"); err != nil {
+	want.Status.QuarantineUntil = cur.Status.QuarantineUntil
+	if err := same(want, cur, "the cell controller manager reports only a Host's Lost and Drained conditions, its lostAt and its quarantineUntil"); err != nil {
 		return err
 	}
 	return ownership("the cell controller manager", old, cur,
-		append(fieldallow.ConditionPaths(hostLossConditions...), fieldallow.Path("status", "lostAt")))
+		append(fieldallow.ConditionPaths(hostLossConditions...), fieldallow.Path("status", "lostAt"), fieldallow.Path("status", "quarantineUntil")))
 }
 
 // instanceRequests: RecoveryRequested with reason HostLost and
