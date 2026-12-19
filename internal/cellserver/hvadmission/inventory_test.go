@@ -13,8 +13,10 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
 // TestInventory: a host reports its runtime inventory on its Host's status
@@ -77,6 +79,36 @@ func TestInventory(t *testing.T) {
 			t.Errorf("%s: %v, want a refusal with %q", tc.name, err, tc.want)
 		case tc.want == "could not read" && !apierrors.IsServiceUnavailable(err):
 			t.Errorf("%s: %v, want 503", tc.name, err)
+		}
+	}
+}
+
+// TestRetiredCredential (B7.4b.15 Step 6; design §4.20): a hypervisor's
+// write is refused when its certificate's fingerprint is retired, by a
+// quorum read of RevokedHostCredential/<fingerprint>, even when the
+// replica's table (authentication's fast path) has not seen it yet.
+func TestRetiredCredential(t *testing.T) {
+	u := hypervisor("a").(*user.DefaultInfo)
+	u.Extra[policy.ExtraCredentialFingerprint] = []string{"sha256-aa"}
+	o := storedHost()
+	c := o.DeepCopy()
+	c.Status.Conditions[0].Status = metav1.ConditionFalse
+	for name, tc := range map[string]struct {
+		read func(context.Context, string) (bool, error)
+		want string
+	}{
+		"retired":    {func(_ context.Context, fp string) (bool, error) { return fp == "sha256-aa", nil }, "retired"},
+		"current":    {func(context.Context, string) (bool, error) { return false, nil }, ""},
+		"read error": {func(context.Context, string) (bool, error) { return false, errors.New("etcd down") }, "could not read"},
+	} {
+		p := testPlugin()
+		p.o.CredentialRevoked = tc.read
+		err := validate(p, attrs(u, admission.Update, "status", c, o))
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		}
 	}
 }

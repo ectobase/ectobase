@@ -184,6 +184,10 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "patch", resource: "cellidentities", sub: "status", name: runtimev1alpha1.CellIdentityName},
 			},
 			[]request{
+				// B7.4b.15: a cell admin's alone.
+				{verb: "list", resource: "revokedhostcredentials"},
+				{verb: "get", resource: "revokedhostcredentials", name: "x"},
+				{verb: "create", resource: "revokedhostcredentials", body: credentialBody()},
 				{verb: "patch", resource: "hostallocations", name: "x"},
 				{verb: "delete", resource: "hostallocations", name: "x"},
 				{verb: "deletecollection", resource: "machineinstances", ns: ns},
@@ -225,6 +229,10 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "watch", resource: "cellconfigurations"},
 			},
 			[]request{
+				// B7.4b.15: a cell admin's alone.
+				{verb: "list", resource: "revokedhostcredentials"},
+				{verb: "get", resource: "revokedhostcredentials", name: "x"},
+				{verb: "create", resource: "revokedhostcredentials", body: credentialBody()},
 				{verb: "create", resource: "machineinstances", ns: ns, body: instanceBody(ns, "web.e1")},
 				{verb: "delete", resource: "machineinstances", ns: ns, name: "x"},
 				{verb: "patch", resource: "networkattachments", sub: "status", ns: ns, name: "x"},
@@ -258,6 +266,10 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "get", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
 			},
 			[]request{
+				// B7.4b.15: a cell admin's alone.
+				{verb: "list", resource: "revokedhostcredentials"},
+				{verb: "get", resource: "revokedhostcredentials", name: "x"},
+				{verb: "create", resource: "revokedhostcredentials", body: credentialBody()},
 				{verb: "patch", resource: "hosts", name: "x"},
 				{verb: "delete", resource: "hosts", name: "x"},
 				{verb: "patch", resource: "hostallocations", name: "x"},
@@ -322,3 +334,9 @@ var _ = Describe("a controller's Lease name, however the Lease is created (cell-
 		}
 	})
 })
+
+// credentialBody is a RevokedHostCredential of host a.
+func credentialBody() map[string]any {
+	return obj(runtimeGroup.String(), "RevokedHostCredential", "", "sha256-"+strings.Repeat("ab", 32),
+		map[string]any{"spec": map[string]any{"host": "a", "revokedAt": "2026-12-19T10:00:00Z", "notAfter": "2027-12-19T10:00:00Z"}})
+}

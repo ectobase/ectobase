@@ -125,6 +125,9 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_NetworkPlugin(ref),
 		runtimev1alpha1.NetworkPluginAttribute{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_NetworkPluginAttribute(ref),
 		runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_NetworkPluginSelector(ref),
+		runtimev1alpha1.RevokedHostCredential{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_RevokedHostCredential(ref),
+		runtimev1alpha1.RevokedHostCredentialList{}.OpenAPIModelName():     schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialList(ref),
+		runtimev1alpha1.RevokedHostCredentialSpec{}.OpenAPIModelName():     schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialSpec(ref),
 		runtimev1alpha1.TypedObjectReference{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_TypedObjectReference(ref),
 		runtimev1alpha1.UnresolvedOperation{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_UnresolvedOperation(ref),
 		runtimev1alpha1.VolumeAttachment{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_VolumeAttachment(ref),
@@ -5269,6 +5272,139 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkPluginSelector(ref common.Refer
 		},
 		Dependencies: []string{
 			runtimev1alpha1.CELSelector{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_RevokedHostCredential(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "RevokedHostCredential retires one hypervisor certificate (cell allocation and fencing design §4.20, T3), named \"sha256-\" and the lowercase hex SHA-256 of the certificate's DER encoding. Only a cell serves it, and only a cell admin writes it. Its creation ends every open watch of its host and refuses the certificate from then on; renewed certificates of the host have other fingerprints and are unaffected.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.RevokedHostCredentialSpec{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.RevokedHostCredentialSpec{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "RevokedHostCredentialList is a list of RevokedHostCredential objects.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.RevokedHostCredential{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.RevokedHostCredential{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "RevokedHostCredentialSpec is immutable.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"host": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Host is the host name the certificate authenticates (its CN).",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"revokedAt": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RevokedAt is when the credential was retired.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Reason says why, for the operator.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"notAfter": {
+						SchemaProps: spec.SchemaProps{
+							Description: "NotAfter is the certificate's expiry: the object may be deleted once it and the cell's clock skew bound have passed.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"host", "revokedAt", "notAfter"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
 	}
 }
 

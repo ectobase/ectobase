@@ -319,6 +319,21 @@ func (in NetworkPluginSelector) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in RevokedHostCredential) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.RevokedHostCredential"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in RevokedHostCredentialList) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.RevokedHostCredentialList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in RevokedHostCredentialSpec) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.RevokedHostCredentialSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in TypedObjectReference) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.TypedObjectReference"
 }

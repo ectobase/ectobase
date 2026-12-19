@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -96,6 +97,9 @@ type Boundary struct {
 	// uids is the fenced Host table: each Host's current UID, as the
 	// follower's Host source applied it (incarnation.go).
 	uids map[string]types.UID
+	// revoked are the fingerprints of the retired credentials, as the
+	// follower's RevokedHostCredential source applied them.
+	revoked map[string]bool
 }
 
 // New returns a boundary with hooks (the zero Hooks in production).
@@ -226,4 +230,30 @@ func (b *Boundary) Host(ctx context.Context, name string) (*runtimeapi.Host, err
 		return nil, err
 	}
 	return obj.(*runtimeapi.Host), nil
+}
+
+// FenceCheck is the readyz check "fence" (cell allocation and fencing
+// design §4.20): /readyz/fence?revision=R answers OK iff the revocation
+// watch is healthy and has applied revision R. A credential's retirement
+// is complete once every serving replica answers OK for the revision of
+// its RevokedHostCredential (hack/cell-retire-credential.sh). Without a
+// revision it is the revocation watch's health.
+func (b *Boundary) FenceCheck() healthz.HealthChecker {
+	return healthz.NamedCheck("fence", func(r *http.Request) error {
+		if b.Fence.Healthy() != nil {
+			return errNotReady
+		}
+		v := r.URL.Query().Get("revision")
+		if v == "" {
+			return nil
+		}
+		rev, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			return errors.New("revision must be an etcd revision")
+		}
+		if b.Fence.Progress() < rev {
+			return errors.New("the revocation watch has not applied that revision yet")
+		}
+		return nil
+	})
 }

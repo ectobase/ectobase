@@ -120,3 +120,11 @@ func (b *Boundary) failRead(name string) error {
 	}
 	return nil
 }
+
+// CredentialRevoked reads RevokedHostCredential/<fingerprint> as stored
+// (a quorum read): whether a hypervisor certificate is retired, for the
+// admission of its writes (cell allocation and fencing design §4.20).
+func (b *Boundary) CredentialRevoked(ctx context.Context, fingerprint string) (bool, error) {
+	obj, err := b.get(ctx, "revokedhostcredentials", metav1.NamespaceNone, fingerprint)
+	return obj != nil, err
+}

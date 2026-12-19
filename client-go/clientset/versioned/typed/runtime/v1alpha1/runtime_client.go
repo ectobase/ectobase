@@ -22,6 +22,7 @@ type RuntimeV1alpha1Interface interface {
 	HostAllocationsGetter
 	MachineInstancesGetter
 	NetworkAttachmentsGetter
+	RevokedHostCredentialsGetter
 	VolumeAttachmentsGetter
 }
 
@@ -56,6 +57,10 @@ func (c *RuntimeV1alpha1Client) MachineInstances(namespace string) MachineInstan
 
 func (c *RuntimeV1alpha1Client) NetworkAttachments(namespace string) NetworkAttachmentInterface {
 	return newNetworkAttachments(c, namespace)
+}
+
+func (c *RuntimeV1alpha1Client) RevokedHostCredentials() RevokedHostCredentialInterface {
+	return newRevokedHostCredentials(c)
 }
 
 func (c *RuntimeV1alpha1Client) VolumeAttachments(namespace string) VolumeAttachmentInterface {

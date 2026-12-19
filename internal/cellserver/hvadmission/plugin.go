@@ -23,6 +23,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
@@ -59,6 +60,11 @@ type Options struct {
 	// Lease reads a Lease as stored (a quorum read): (nil, nil) if there is
 	// none. A host's inventory is of the session its Lease names.
 	Lease func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error)
+	// CredentialRevoked reports, by a quorum read of
+	// RevokedHostCredential/<fingerprint>, whether a certificate is retired
+	// (cell allocation and fencing design §4.20): every write of a
+	// hypervisor is refused for one, however late the replica's table is.
+	CredentialRevoked func(ctx context.Context, fingerprint string) (bool, error)
 }
 
 // Plugin is the validating admission plugin.
@@ -81,6 +87,9 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	host, ok := policy.Hypervisor(a.GetUserInfo())
 	if !ok {
 		return refusal.Answer(a, p.bindingTransitions(ctx, a))
+	}
+	if err := p.credential(ctx, a.GetUserInfo()); err != nil {
+		return refusal.Answer(a, err)
 	}
 	var err error
 	switch a.GetOperation() {
@@ -109,6 +118,29 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 func ownership(old, cur metav1.Object, allowed []fieldpath.Path) error {
 	if err := fieldallow.Ownership(old, cur, allowed); err != nil {
 		return fmt.Errorf("a host %w", err)
+	}
+	return nil
+}
+
+// credential refuses a hypervisor whose certificate is retired, by a quorum
+// read of its RevokedHostCredential (CredentialRevoked); a read error
+// answers 503.
+func (p *Plugin) credential(ctx context.Context, u user.Info) error {
+	fps := u.GetExtra()[policy.ExtraCredentialFingerprint]
+	if len(fps) == 0 {
+		return nil
+	}
+	if p.o.CredentialRevoked == nil {
+		return errors.New("the cell cannot read retired credentials: no hypervisor write is admitted")
+	}
+	for _, fp := range fps {
+		retired, err := p.o.CredentialRevoked(ctx, fp)
+		if err != nil {
+			return refusal.ReadFailed("the retired credentials", err)
+		}
+		if retired {
+			return fmt.Errorf("the certificate %s is retired", fp)
+		}
 	}
 	return nil
 }

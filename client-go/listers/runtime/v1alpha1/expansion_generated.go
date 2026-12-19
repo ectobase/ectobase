@@ -45,6 +45,10 @@ type NetworkAttachmentListerExpansion interface{}
 // NetworkAttachmentNamespaceLister.
 type NetworkAttachmentNamespaceListerExpansion interface{}
 
+// RevokedHostCredentialListerExpansion allows custom methods to be added to
+// RevokedHostCredentialLister.
+type RevokedHostCredentialListerExpansion interface{}
+
 // VolumeAttachmentListerExpansion allows custom methods to be added to
 // VolumeAttachmentLister.
 type VolumeAttachmentListerExpansion interface{}

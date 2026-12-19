@@ -43,6 +43,10 @@ func (c *FakeRuntimeV1alpha1) NetworkAttachments(namespace string) v1alpha1.Netw
 	return newFakeNetworkAttachments(c, namespace)
 }
 
+func (c *FakeRuntimeV1alpha1) RevokedHostCredentials() v1alpha1.RevokedHostCredentialInterface {
+	return newFakeRevokedHostCredentials(c)
+}
+
 func (c *FakeRuntimeV1alpha1) VolumeAttachments(namespace string) v1alpha1.VolumeAttachmentInterface {
 	return newFakeVolumeAttachments(c, namespace)
 }

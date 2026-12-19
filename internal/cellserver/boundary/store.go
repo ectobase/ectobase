@@ -102,6 +102,9 @@ func (s *Store) Get(ctx context.Context, name string, opts *metav1.GetOptions) (
 	if err != nil {
 		return nil, err
 	}
+	if err := revokedFenced(ctx, s.b); err != nil {
+		return nil, err
+	}
 	fresh := *opts
 	fresh.ResourceVersion = ""
 	obj, err := s.Store.Get(ctx, name, &fresh)
@@ -163,6 +166,9 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 		if err := s.wait(ctx, host, at); err != nil {
 			return nil, err
 		}
+	}
+	if err := revokedFenced(ctx, s.b); err != nil {
+		return nil, err
 	}
 	uid := s.b.HostUID(host)
 	items, err := meta.ExtractList(list)
@@ -329,6 +335,9 @@ func (s *Store) watch(ctx context.Context, host string, opts *metainternalversio
 	// The incarnation the watch serves, from the table caught up to etcd's
 	// current revision: a Host revocation (its deletion, recreation or a
 	// retired credential) ends the watch, so it never changes under it.
+	if err := revokedFenced(ctx, s.b); err != nil {
+		return nil, err
+	}
 	uid := s.b.HostUID(host)
 	in, err := s.Store.Watch(ctx, opts)
 	if err != nil {
