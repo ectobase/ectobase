@@ -276,8 +276,13 @@ type recorder struct {
 
 var identityMethods = "/" + identityv1alpha1.Identity_ServiceDesc.ServiceName + "/"
 
+// listMachines is the heartbeat's runtime inventory call (B7.4b.16's minimal
+// path), left out of the log as the endpoint checks are: the instance
+// reconciler never lists.
+var listMachines = "/" + machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName + "/ListMachines"
+
 func (r *recorder) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
-	if msg, ok := args.(proto.Message); ok && !strings.HasPrefix(method, identityMethods) {
+	if msg, ok := args.(proto.Message); ok && !strings.HasPrefix(method, identityMethods) && method != listMachines {
 		r.log.add(call{Method: method, Request: proto.Clone(msg)})
 	}
 	if err := r.log.fault(method); err != nil {

@@ -62,8 +62,9 @@ func New(opts Options) (*Computelet, error) {
 			&runtimev1alpha1.NetworkAttachment{}: {Label: own},
 			&runtimev1alpha1.VolumeAttachment{}:  {Label: own},
 		}},
-		// A host may neither list nor watch Hosts but its own, nor Leases.
-		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&runtimev1alpha1.Host{}, &coordinationv1.Lease{}}}},
+		// A host may neither list nor watch Hosts but its own, nor Leases, nor
+		// HostAllocations (it gets its own record).
+		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&runtimev1alpha1.Host{}, &coordinationv1.Lease{}, &runtimev1alpha1.HostAllocation{}}}},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("creating the computelet's manager: %w", err)
@@ -73,7 +74,8 @@ func New(opts Options) (*Computelet, error) {
 	for _, ep := range opts.NetworkPlugins {
 		clients[ep.Endpoint] = networkpluginv1alpha1.NewNetworkPluginClient(ep.Conn)
 	}
-	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), opts: opts, eps: eps, clients: clients, session: hostlease.NewSession()}); err != nil {
+	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), opts: opts, eps: eps, clients: clients, session: hostlease.NewSession(),
+		machines: machinev1alpha1.NewMachineRuntimeClient(opts.MachineRuntime)}); err != nil {
 		return nil, fmt.Errorf("adding the heartbeat: %w", err)
 	}
 	var volumePlugin volumepluginv1alpha1.VolumePluginClient
