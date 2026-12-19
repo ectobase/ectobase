@@ -21,7 +21,6 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -39,6 +38,9 @@ const lostHostQuarantine = 4 * time.Second
 
 var pool client.Client
 
+// probes is the address of the suite scheduler's health probes.
+var probes string
+
 func TestHostScheduler(t *testing.T) {
 	SetDefaultEventuallyPollingInterval(100 * time.Millisecond)
 	SetDefaultEventuallyTimeout(20 * time.Second)
@@ -54,18 +56,20 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	c, cell := testenv.StartPool(scheme, "pool-a")
 	pool = c
 
-	// The host scheduler runs as the cell scheduler (cell-controllers spec §5.1).
+	// The host scheduler runs as the cell scheduler (cell-controllers spec
+	// §5.1), assembled as cmd/ectobase-cell-scheduler assembles it: with its
+	// progress Lease and its readiness checks.
+	probes = testenv.ProbeAddress()
 	mgr, err := ctrl.NewManager(cell.SchedulerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
-		Cache: testenv.LeaseCache(runtimev1alpha1.DefaultHostLeaseNamespace)})
+		HealthProbeBindAddress: probes,
+		Cache:                  testenv.LeaseCache(runtimev1alpha1.DefaultHostLeaseNamespace, runtimev1alpha1.DefaultElectionNamespace)})
 	Expect(err).NotTo(HaveOccurred())
 	late.Reader = mgr.GetAPIReader()
 	testenv.SetCellConfiguration(ctx, pool, suiteConfiguration())
-	Expect((&hostscheduler.Reconciler{
-		Client:         mgr.GetClient(),
-		APIReader:      late,
+	Expect(hostscheduler.Assemble(mgr, hostscheduler.Options{
 		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
-		Config:         cellconfig.NewReader(mgr.GetClient()).Get,
-	}).SetupWithManager(mgr)).To(Succeed())
+		APIReader:      late,
+	})).To(Succeed())
 	testenv.RunManager(mgr)
 
 	// The scheduler's workers run only once its caches synced: once it

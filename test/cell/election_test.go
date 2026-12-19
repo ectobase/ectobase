@@ -17,6 +17,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/election"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -47,7 +48,7 @@ var _ = Describe("the broker's leader election", func() {
 		cfg := cell.BrokerConfig()
 		seen := &paths{}
 		cfg.Wrap(seen.wrap)
-		lock, err := broker.LeaderElectionLock(rest.CopyConfig(cfg), runtimev1alpha1.DefaultElectionNamespace, broker.LeaderElectionID, broker.LeaderElectionRenewDeadline)
+		lock, err := election.Lock(rest.CopyConfig(cfg), runtimev1alpha1.DefaultElectionNamespace, broker.LeaderElectionID, election.RenewDeadline)
 		Expect(err).NotTo(HaveOccurred())
 		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 			Scheme:                              testenv.CellScheme(),

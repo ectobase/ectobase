@@ -5,8 +5,6 @@ package testenv
 
 import (
 	"context"
-	"fmt"
-	"net/http"
 	"sync"
 	"time"
 
@@ -80,14 +78,7 @@ type Broker struct {
 
 // Ready returns the HTTP status of the broker's readiness check named
 // check (its manager's /readyz/<check>), 0 if it cannot be reached.
-func (b *Broker) Ready(check string) int {
-	resp, err := http.Get(fmt.Sprintf("http://%s/readyz/%s", b.probes, check))
-	if err != nil {
-		return 0
-	}
-	defer func() { _ = resp.Body.Close() }()
-	return resp.StatusCode
-}
+func (b *Broker) Ready(check string) int { return ReadyStatus(b.probes, check) }
 
 // Stop stops the broker and waits until it has.
 func (b *Broker) Stop() {
@@ -129,7 +120,7 @@ func RunBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) *Broker {
 		c.AttachInterval = 200 * time.Millisecond
 	}
 	// Its readiness checks answer on a port of its own (Broker.Ready).
-	probes := fmt.Sprintf("127.0.0.1:%d", freePort())
+	probes := ProbeAddress()
 	mgr, err := ctrl.NewManager(cellEnv.BrokerConfig(), ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"},

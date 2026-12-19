@@ -27,6 +27,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/election"
 )
 
 func main() {
@@ -70,7 +71,7 @@ func main() {
 	}
 	var lock resourcelock.Interface
 	if c.leaderElect {
-		if lock, err = broker.LeaderElectionLock(rest.CopyConfig(cellCfg), c.leaderElectionNamespace, broker.LeaderElectionID, broker.LeaderElectionRenewDeadline); err != nil {
+		if lock, err = election.Lock(rest.CopyConfig(cellCfg), c.leaderElectionNamespace, broker.LeaderElectionID, election.RenewDeadline); err != nil {
 			log.Error(err, "creating the leader-election lock")
 			os.Exit(1)
 		}
@@ -85,7 +86,7 @@ func main() {
 		LeaderElection:                      c.leaderElect,
 		LeaderElectionID:                    broker.LeaderElectionID,
 		LeaderElectionNamespace:             c.leaderElectionNamespace,
-		RenewDeadline:                       ptr.To(broker.LeaderElectionRenewDeadline),
+		RenewDeadline:                       ptr.To(election.RenewDeadline),
 		LeaderElectionResourceLockInterface: lock, // no Events (cell-apiserver spec §3.4)
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
 			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{c.leaseNamespace: {}}},

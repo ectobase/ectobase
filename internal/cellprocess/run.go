@@ -1,0 +1,116 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cellprocess
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/election"
+)
+
+// Scheme is what a cell controller process reads and writes: the cell's
+// runtime API and Leases.
+func Scheme() *runtime.Scheme {
+	scheme := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(runtimev1alpha1.AddToScheme(scheme))
+	return scheme
+}
+
+// ManagerOptions are the manager options of a process with flags f that
+// elects on the Lease electionID, through cfg: Leases cached in the host
+// Lease namespace and the election namespace only (the cell lets a
+// controller list and watch them nowhere else), and a leader-election lock
+// that emits no Events (a cell serves none, cell-apiserver spec §3.4) and
+// is released when the process stops, so a successor takes over at once.
+func ManagerOptions(f *Flags, cfg *rest.Config, scheme *runtime.Scheme, electionID string) (ctrl.Options, error) {
+	o := ctrl.Options{
+		Scheme:                        scheme,
+		Metrics:                       metricsserver.Options{BindAddress: f.MetricsAddr},
+		HealthProbeBindAddress:        f.ProbeAddr,
+		LeaderElection:                f.LeaderElect,
+		LeaderElectionID:              electionID,
+		LeaderElectionNamespace:       f.LeaderElectionNamespace,
+		LeaderElectionReleaseOnCancel: true,
+		RenewDeadline:                 ptr.To(election.RenewDeadline),
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{f.LeaseNamespace: {}, f.LeaderElectionNamespace: {}}},
+		}},
+	}
+	if f.LeaderElect {
+		lock, err := election.Lock(rest.CopyConfig(cfg), f.LeaderElectionNamespace, electionID, election.RenewDeadline)
+		if err != nil {
+			return ctrl.Options{}, fmt.Errorf("the leader-election lock: %w", err)
+		}
+		o.LeaderElectionResourceLockInterface = lock
+	}
+	return o, nil
+}
+
+// Main runs the process name: it parses args, makes a manager on the cell
+// (ManagerOptions), lets assemble add the process's controllers, adds a
+// liveness check, and runs the manager until a signal stops it. It exits
+// with 0 on --help, 2 on bad flags, 1 on any other failure.
+func Main(name, usage, electionID string, args []string, assemble func(ctrl.Manager, *Flags) error) {
+	fs, finish := NewFlagSet(name)
+	err := fs.Parse(args)
+	var f *Flags
+	if err == nil {
+		f, err = finish()
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(0)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&f.Zap)))
+	if err := run(ctrl.SetupSignalHandler(), f, electionID, assemble); err != nil {
+		ctrl.Log.WithName("setup").Error(err, "running "+name)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, f *Flags, electionID string, assemble func(ctrl.Manager, *Flags) error) error {
+	cfg, err := clientcmd.BuildConfigFromFlags("", f.CellKubeconfig)
+	if err != nil {
+		return fmt.Errorf("loading the cell kubeconfig: %w", err)
+	}
+	opts, err := ManagerOptions(f, cfg, Scheme(), electionID)
+	if err != nil {
+		return err
+	}
+	mgr, err := ctrl.NewManager(cfg, opts)
+	if err != nil {
+		return fmt.Errorf("creating the manager: %w", err)
+	}
+	if err := assemble(mgr, f); err != nil {
+		return err
+	}
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		return err
+	}
+	return mgr.Start(ctx)
+}

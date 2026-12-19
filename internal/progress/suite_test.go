@@ -38,3 +38,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = AfterSuite(testenv.CleanupCellBinaries)
+
+// specWait bounds a wait given the spec's context, which Gomega's default
+// timeout does not bound.
+const specWait = 20 * time.Second
