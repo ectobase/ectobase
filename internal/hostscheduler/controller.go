@@ -79,6 +79,9 @@ type Reconciler struct {
 	// classification of this tenure has completed (Sweep.Classified):
 	// until then nothing is placed (design §4.17).
 	Classified func() bool
+	// Records, when set, serializes this process's writes of a host's record
+	// with the AllocationReconciler's (RecordLocks).
+	Records *RecordLocks
 
 	// leases times the hosts' Lease renewals by the local clock.
 	leases liveness.Observer
@@ -270,6 +273,7 @@ func (r *Reconciler) growNICs(ctx context.Context, inst *runtimev1alpha1.Machine
 			want = append(want, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: na.Spec.Plugin})
 		}
 	}
+	defer r.Records.Lock(host.Name)()
 	reader, uncached := client.Reader(r.Client), false
 	for range placeAttempts {
 		rec := &runtimev1alpha1.HostAllocation{}
@@ -438,6 +442,7 @@ func (r *Reconciler) entryOf(inst *runtimev1alpha1.MachineInstance, nets map[str
 // it holds the same demand, else released first (N3). A conflict reads
 // the record again.
 func (r *Reconciler) reserve(ctx context.Context, host string, entry runtimev1alpha1.AllocationEntry) (*runtimev1alpha1.HostReference, error) {
+	defer r.Records.Lock(host)()
 	for range placeAttempts {
 		h := &runtimev1alpha1.Host{}
 		if err := r.reader().Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
@@ -516,6 +521,7 @@ func fits(rec *runtimev1alpha1.HostAllocation) error {
 // conflict reads it again. A record of another incarnation, or without the
 // entry, is the sweep's (B7.4b.12).
 func (r *Reconciler) confirm(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference) error {
+	defer r.Records.Lock(host.Name)()
 	for range placeAttempts {
 		rec := &runtimev1alpha1.HostAllocation{}
 		if err := r.reader().Get(ctx, client.ObjectKey{Name: host.Name}, rec); err != nil {
@@ -852,6 +858,7 @@ func (r *Reconciler) unbind(ctx context.Context, inst *runtimev1alpha1.MachineIn
 // release removes inst's entry from host's record, read uncached,
 // conditional on its revision; a conflict reads it again.
 func (r *Reconciler) release(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string) error {
+	defer r.Records.Lock(host)()
 	for range placeAttempts {
 		rec := &runtimev1alpha1.HostAllocation{}
 		if err := r.reader().Get(ctx, client.ObjectKey{Name: host}, rec); err != nil {

@@ -74,6 +74,7 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 	if err := progress.Add(mgr, renewer); err != nil {
 		return fmt.Errorf("adding the progress Lease: %w", err)
 	}
+	records := &RecordLocks{}
 	if err := (&Reconciler{
 		Client:         mgr.GetClient(),
 		APIReader:      o.APIReader,
@@ -81,6 +82,7 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 		Config:         cellConfig.Get,
 		Tracker:        renewer.Tracker,
 		Classified:     sweep.Classified,
+		Records:        records,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the host scheduler: %w", err)
 	}
@@ -90,6 +92,7 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 		LeaseNamespace: o.LeaseNamespace,
 		Config:         cellConfig.Get,
 		Tracker:        renewer.Tracker,
+		Records:        records,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the allocation records: %w", err)
 	}

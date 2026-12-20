@@ -75,6 +75,9 @@ type AllocationReconciler struct {
 	// Tracker, when set, records every Reconcile in flight for the
 	// process's progress Lease.
 	Tracker *progress.Tracker
+	// Records, when set, serializes its pass over a host's record with the
+	// Reconciler's writes of it (RecordLocks).
+	Records *RecordLocks
 
 	mu sync.Mutex
 	// final is, per host name, the last object of a Host incarnation whose
@@ -93,6 +96,7 @@ func (r *AllocationReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	defer r.Records.Lock(req.Name)()
 	h := &runtimev1alpha1.Host{}
 	if err := r.reader().Get(ctx, client.ObjectKey{Name: req.Name}, h); apierrors.IsNotFound(err) {
 		h = nil

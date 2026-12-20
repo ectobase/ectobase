@@ -194,6 +194,37 @@ var _ = Describe("host scheduler", func() {
 		}).Should(Succeed())
 	})
 
+	// The scheduler's instance reconciler confirms the entry it reserved
+	// while its record reconciler settles the same entry: unserialized,
+	// one of the two writes failed on the record's revision (33 % of
+	// record writes at a burst, B7.4b.13). RecordLocks makes them take
+	// turns; the later one finds the entry confirmed and writes nothing.
+	It("places a burst without its own record writes conflicting", func() {
+		hosts := []string{newHost("a", "100", "100Gi"), newHost("b", "100", "100Gi")}
+		for _, h := range hosts {
+			renew(h)
+		}
+		before := cellEnv.Metrics()
+		const n = 16
+		for i := range n {
+			newGrant(newInstance(fmt.Sprintf("b%d", i), "100m", "64Mi"), 1, runtimev1alpha1.GrantPhaseReady)
+		}
+		for i := range n {
+			Eventually(hostScheduledReason).WithArguments(fmt.Sprintf("b%d", i)).Should(Equal(runtimev1alpha1.ReasonHostScheduled))
+		}
+		writes, conflicts := 0.0, 0.0
+		for k, v := range requests(cellEnv.Metrics(), before) {
+			if k.resource == "hostallocations" && writeVerb(k.verb) {
+				writes += v
+				if k.code == "409" {
+					conflicts += v
+				}
+			}
+		}
+		Expect(writes).To(BeNumerically(">=", 2*n), "a reserve and a confirm per placement")
+		Expect(conflicts).To(BeZero(), "of %v record writes", writes)
+	})
+
 	It("binds nothing to a live host that is not Ready, and binds once it is", func() {
 		h := newHost("a", "2", "2Gi")
 		setReady(h, metav1.ConditionFalse)
