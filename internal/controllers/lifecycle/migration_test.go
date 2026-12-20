@@ -16,6 +16,7 @@ import (
 	"github.com/ectobase/ectobase/api/compute"
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
 
 const (
@@ -200,6 +201,70 @@ func TestLiveRefusal(t *testing.T) {
 		if (tt.want == "") != (got == "") || !strings.Contains(got, tt.want) {
 			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
 		}
+	}
+}
+
+// TestLiveEligibility (design §4.24, LG.3): every failing level is listed,
+// in a fixed order, not only the first; a volume grant refused for its
+// provider's missing writer handoff names the attachment, its pool and the
+// capability key, and says what to do.
+func TestLiveEligibility(t *testing.T) {
+	inst := sourceInstance([]runtimev1alpha1.MigrationMode{runtimev1alpha1.MigrationModeOffline})
+	inst.Status.HostCapabilities, inst.Status.HostMigrationGroup = nil, ""
+	inst.Spec.Volumes = []runtimev1alpha1.InstanceVolume{{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}}}
+	m := migratingMachine(nil)
+	// The same EmptyDisk on the Machine is one level, not two.
+	m.Spec.Volumes = []computev1alpha1.MachineVolume{{Name: "scratch", EmptyDisk: &computev1alpha1.EmptyDiskSource{}}}
+	nets := []runtimev1alpha1.NetworkAttachment{{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.eth0"},
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn-pinned"}}}
+	vol := func(name string, why runtimev1alpha1.LiveMigrationRefusal) runtimev1alpha1.VolumeAttachment {
+		return runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{storagev1alpha1.LabelVolumePool: "ceph"}},
+			Status: runtimev1alpha1.VolumeAttachmentStatus{LiveMigrationRefusal: why}}
+	}
+	vols := []runtimev1alpha1.VolumeAttachment{
+		vol("web.e2.root", runtimev1alpha1.LiveMigrationRefusalProviderLacksWriterHandoff),
+		vol("web.e2.data", runtimev1alpha1.LiveMigrationRefusalClassDisallows),
+		vol("web.e2.logs", runtimev1alpha1.LiveMigrationRefusalPoolUnknown),
+		vol("web.e2.old", ""),
+		{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.ok"}, Status: runtimev1alpha1.VolumeAttachmentStatus{LiveMigration: true}},
+	}
+	want := []string{
+		"class small does not allow Live",
+		"network attachment web.e2.eth0 is of network class evpn-pinned, which does not allow live migration",
+		"network attachment web.e2.eth0 cannot be held from two hosts: its network provider does not support the transfer",
+		"volume attachment web.e2.root: the storage provider of volume pool ceph does not support writer handoff (eri.ectobase.dev/volume-writer-handoff); request Offline",
+		"volume attachment web.e2.data: its VolumeClass does not allow live migration",
+		"volume attachment web.e2.logs: its volume pool is unknown, and so is its writer handoff (eri.ectobase.dev/volume-writer-handoff)",
+		"volume attachment web.e2.old cannot be held from two hosts",
+		"volume scratch is an EmptyDisk, local to host host-1",
+		"host host-1 does not support live migration: its MachineRuntime lacks eri.ectobase.dev/live-migration, " +
+			"eri.ectobase.dev/migration-durable-cancellation or eri.ectobase.dev/migration-paused-receive",
+		"host host-1 reports no migration group",
+	}
+	if got := LiveEligibility(m, inst, nets, vols); !slices.Equal(got, want) {
+		t.Errorf("LiveEligibility:\n got %q\nwant %q", got, want)
+	}
+	if got := LiveRefusal(m, inst, nets, vols); got != strings.Join(want, "; ") {
+		t.Errorf("LiveRefusal = %q", got)
+	}
+	if got := LiveEligibility(migratingMachine(nil), sourceInstance(nil), nil, vols[4:]); got != nil {
+		t.Errorf("an eligible migration: %q", got)
+	}
+
+	// Explicit Live is Blocked with every reason; Auto goes Offline with
+	// them, or is Blocked with them when the class allows no Offline.
+	refusal := LiveRefusal(migratingMachine(nil), sourceInstance(nil), nil, vols[:1])
+	if mode, _, blocked := ChooseMode(live, refusal, true, false, false); mode != "" || blocked != "Live was asked for, but "+refusal {
+		t.Errorf("explicit Live: %q, blocked %q", mode, blocked)
+	}
+	if mode, reason, blocked := ChooseMode(auto, refusal, true, false, false); mode != offline || reason != "live refused: "+refusal || blocked != "" {
+		t.Errorf("Auto, Offline allowed: %q (%q), blocked %q", mode, reason, blocked)
+	}
+	if mode, _, blocked := ChooseMode(auto, refusal, false, false, false); mode != "" || blocked != refusal+", and the class does not allow Offline" {
+		t.Errorf("Auto, no Offline: %q, blocked %q", mode, blocked)
+	}
+	if mode, _, blocked := ChooseMode(offline, refusal, true, false, false); mode != offline || blocked != "" {
+		t.Errorf("explicit Offline: %q, blocked %q", mode, blocked)
 	}
 }
 
@@ -392,6 +457,15 @@ func TestRollbackCause(t *testing.T) {
 				a.Phase, a.Endpoint, a.Now = computev1alpha1.MigrationPhasePreparing, "", start.Add(5*time.Minute)
 			}),
 			want: "no compatible target became Ready within 5m0s", timedOut: true,
+		},
+		{
+			// LG.4: the pool's scheduler said why (design §4.24).
+			name: "no target in time, no host able to receive it",
+			a: attempt(func(a *LiveAttempt) {
+				a.Phase, a.Endpoint, a.Now = computev1alpha1.MigrationPhasePreparing, "", start.Add(5*time.Minute)
+				a.TargetUnplaced = `no host in migration group "g1" supports live migration: h-b: its MachineRuntime does not support live migration`
+			}),
+			want: `no compatible target became Ready within 5m0s: no host in migration group "g1" supports live migration: h-b`, timedOut: true,
 		},
 		{
 			name: "prepared, the hand-off pending",
@@ -733,6 +807,28 @@ func TestTargetRefusal(t *testing.T) {
 		got := TargetRefusal(tt.target)
 		if (tt.want == "") != (got == "") || !strings.Contains(got, tt.want) {
 			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestTargetUnplaced (LG.4): an unplaced target's HostScheduled=False
+// message, which a prepare timeout reports; nothing for a placed target,
+// one without the condition, or a True one.
+func TestTargetUnplaced(t *testing.T) {
+	unplaced := func(status metav1.ConditionStatus, host string) *runtimev1alpha1.MachineInstance {
+		inst := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Host: host,
+			Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionHostScheduled, Status: status, Message: "no host in migration group"}}}}
+		return inst
+	}
+	if got := TargetUnplaced(unplaced(metav1.ConditionFalse, "")); got != "no host in migration group" {
+		t.Errorf("an unplaced target: %q", got)
+	}
+	for name, inst := range map[string]*runtimev1alpha1.MachineInstance{
+		"none": nil, "placed": unplaced(metav1.ConditionFalse, "h-a"), "scheduled": unplaced(metav1.ConditionTrue, ""),
+		"no condition": {},
+	} {
+		if got := TargetUnplaced(inst); got != "" {
+			t.Errorf("%s: %q", name, got)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -16,6 +17,8 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
 )
 
 // Request is what asks a Machine to migrate away from its current epoch.
@@ -125,50 +128,84 @@ func ModeAllowed(inst *runtimev1alpha1.MachineInstance, mode computev1alpha1.Mig
 	return slices.Contains(mig.Modes, runtimev1alpha1.MigrationMode(mode))
 }
 
-// LiveRefusal names the level that refuses a live migration of m from inst,
-// whose grants at its epoch are nets and vols, or returns "" when Live is
-// possible (migration spec §2a): the class; every network grant's pinned
-// class policy (spec.liveMigration) and its provider's
-// (status.liveMigration), both of which must allow it (network-plugins
-// spec §4.4); every volume grant's data plane; the EmptyDisks of the
-// instance and of m (host-local scratch, which no host can hold from two
-// hosts; m's own catch one just hot-plugged that the cached instance does
-// not show yet); and the source host, which must report the live-migration
-// capability and a migration group, as the broker reflects them.
-func LiveRefusal(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) string {
+// LiveEligibility lists every level that refuses a live migration of m from
+// inst, whose grants at its epoch are nets and vols, in a fixed order, or
+// none when Live is possible (cell allocation and fencing design §4.24;
+// migration spec §2a). Policy and provider facts are both levels: each can
+// only take live migration away.
+//   - the class (ModeAllowed)
+//   - each network grant: its pinned class policy (spec.liveMigration) and
+//     its provider's fact (status.liveMigration) (network-plugins spec §4.4)
+//   - each volume grant: status.liveMigration, which its provider sets to
+//     the VolumeClass's policy AND the pool's writer handoff, with
+//     status.liveMigrationRefusal saying which failed
+//   - the EmptyDisks of the instance and of m (host-local scratch, which no
+//     host can hold from two hosts; m's own catch one just hot-plugged that
+//     the cached instance does not show yet)
+//   - the source host's live-migration capability, as the broker reflects
+//     its label, which its computelet sets only for a runtime with the whole
+//     protocol (live migration, durable cancellation, paused receive)
+//   - the source host's migration group
+func LiveEligibility(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) []string {
+	var refused []string
 	if !ModeAllowed(inst, computev1alpha1.MigrationModeLive) {
-		return fmt.Sprintf("class %s does not allow Live", inst.Spec.Class.Name)
+		refused = append(refused, fmt.Sprintf("class %s does not allow Live", inst.Spec.Class.Name))
 	}
 	for i := range nets {
 		if !nets[i].Spec.LiveMigration {
-			return fmt.Sprintf("network attachment %s is of network class %s, which does not allow live migration", nets[i].Name, nets[i].Spec.ClassName)
+			refused = append(refused, fmt.Sprintf("network attachment %s is of network class %s, which does not allow live migration", nets[i].Name, nets[i].Spec.ClassName))
 		}
 		if !nets[i].Status.LiveMigration {
-			return fmt.Sprintf("network attachment %s cannot be held from two hosts", nets[i].Name)
+			refused = append(refused, fmt.Sprintf("network attachment %s cannot be held from two hosts: its network provider does not support the transfer", nets[i].Name))
 		}
 	}
 	for i := range vols {
 		if !vols[i].Status.LiveMigration {
-			return fmt.Sprintf("volume attachment %s cannot be held from two hosts", vols[i].Name)
+			refused = append(refused, volumeRefusal(&vols[i]))
 		}
 	}
+	empty := map[string]bool{}
 	for _, v := range inst.Spec.Volumes {
-		if v.EmptyDisk != nil {
-			return fmt.Sprintf("volume %s is an EmptyDisk, local to host %s", v.Name, inst.Status.Host)
+		if v.EmptyDisk != nil && !empty[v.Name] {
+			empty[v.Name] = true
+			refused = append(refused, fmt.Sprintf("volume %s is an EmptyDisk, local to host %s", v.Name, inst.Status.Host))
 		}
 	}
 	for _, v := range m.Spec.Volumes {
-		if v.EmptyDisk != nil {
-			return fmt.Sprintf("volume %s is an EmptyDisk, local to host %s", v.Name, inst.Status.Host)
+		if v.EmptyDisk != nil && !empty[v.Name] {
+			empty[v.Name] = true
+			refused = append(refused, fmt.Sprintf("volume %s is an EmptyDisk, local to host %s", v.Name, inst.Status.Host))
 		}
 	}
 	if !slices.Contains(inst.Status.HostCapabilities, runtimev1alpha1.HostCapabilityLiveMigration) {
-		return fmt.Sprintf("host %s does not support live migration", inst.Status.Host)
+		refused = append(refused, fmt.Sprintf("host %s does not support live migration: its MachineRuntime lacks %s, %s or %s",
+			inst.Status.Host, capability.LiveMigration, capability.MigrationDurableCancellation, capability.MigrationPausedReceive))
 	}
 	if inst.Status.HostMigrationGroup == "" {
-		return fmt.Sprintf("host %s reports no migration group", inst.Status.Host)
+		refused = append(refused, fmt.Sprintf("host %s reports no migration group", inst.Status.Host))
 	}
-	return ""
+	return refused
+}
+
+// volumeRefusal says why the volume grant va, which shows no liveMigration,
+// cannot be held from two hosts, by its liveMigrationRefusal.
+func volumeRefusal(va *runtimev1alpha1.VolumeAttachment) string {
+	switch va.Status.LiveMigrationRefusal {
+	case runtimev1alpha1.LiveMigrationRefusalProviderLacksWriterHandoff:
+		return fmt.Sprintf("volume attachment %s: the storage provider of volume pool %s does not support writer handoff (%s); request Offline",
+			va.Name, va.Labels[storagev1alpha1.LabelVolumePool], capability.VolumeWriterHandoff)
+	case runtimev1alpha1.LiveMigrationRefusalClassDisallows:
+		return fmt.Sprintf("volume attachment %s: its VolumeClass does not allow live migration", va.Name)
+	case runtimev1alpha1.LiveMigrationRefusalPoolUnknown:
+		return fmt.Sprintf("volume attachment %s: its volume pool is unknown, and so is its writer handoff (%s)", va.Name, capability.VolumeWriterHandoff)
+	}
+	return fmt.Sprintf("volume attachment %s cannot be held from two hosts", va.Name)
+}
+
+// LiveRefusal is LiveEligibility's levels, joined, or "" when Live is
+// possible: what ChooseMode takes.
+func LiveRefusal(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) string {
+	return strings.Join(LiveEligibility(m, inst, nets, vols), "; ")
 }
 
 // StoppedMessage is why a stopped Machine is Blocked when Live is asked for.
@@ -322,6 +359,10 @@ type LiveAttempt struct {
 	// TargetRefusal), "" if it does not: its computelet reports
 	// MigrationTargetReady=False ([af] §4.8, §4.22.2).
 	TargetRefused string
+	// TargetUnplaced is the target's HostScheduled=False message (see
+	// TargetUnplaced), "" while it is placed or has none: a prepare timeout
+	// says why no target became Ready.
+	TargetUnplaced string
 	// Endpoint is the endpoint the target reports now, "" until it is
 	// prepared (or once its report is gone).
 	Endpoint string
@@ -433,7 +474,11 @@ func rollbackCause(a LiveAttempt) (Cause, bool) {
 	}
 	elapsed := a.Now.Sub(a.Started)
 	if a.preparing() && elapsed >= a.PrepareTimeout {
-		return Cause{Message: fmt.Sprintf("no compatible target became Ready within %s", a.PrepareTimeout), TargetTimedOut: true}, true
+		msg := fmt.Sprintf("no compatible target became Ready within %s", a.PrepareTimeout)
+		if a.TargetUnplaced != "" {
+			msg += ": " + a.TargetUnplaced
+		}
+		return Cause{Message: msg, TargetTimedOut: true}, true
 	}
 	if elapsed >= a.MigrationTimeout {
 		return Cause{Message: fmt.Sprintf("the migration did not finish within %s", a.MigrationTimeout),
@@ -630,4 +675,19 @@ func TargetRefusal(target *runtimev1alpha1.MachineInstance) string {
 		return ""
 	}
 	return fmt.Sprintf("the target refuses the attempt (%s): %s", c.Reason, c.Message)
+}
+
+// TargetUnplaced is the message of the live target's HostScheduled=False,
+// or "": its pool's scheduler names the hosts that cannot receive it and
+// what they lack (design §4.24). An explicit Live reports it when it rolls
+// back, and never turns into Offline.
+func TargetUnplaced(target *runtimev1alpha1.MachineInstance) string {
+	if target == nil || target.Status.Host != "" {
+		return ""
+	}
+	c := meta.FindStatusCondition(target.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+	if c == nil || c.Status != metav1.ConditionFalse {
+		return ""
+	}
+	return c.Message
 }
