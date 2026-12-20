@@ -350,6 +350,23 @@ func TestRollbackCause(t *testing.T) {
 		{name: "the source is gone", a: attempt(func(a *LiveAttempt) { a.SourceGone = true }), want: "the source instance is gone"},
 		{name: "the source's host is lost", a: attempt(func(a *LiveAttempt) { a.SourceRecovery = runtimev1alpha1.FenceReasonHostLost }), want: "being recovered (HostLost)"},
 		{name: "the target's host is lost", a: attempt(func(a *LiveAttempt) { a.TargetLost = "the target's host host-2 is lost" }), want: "host-2 is lost"},
+		// The target refuses the attempt (MigrationTargetReady=False, B7.4b.13
+		// Step 3c): a rollback in every phase before the source's success,
+		// so no hand-off follows; once the source succeeded, none.
+		{name: "the target refuses while Preparing", a: attempt(func(a *LiveAttempt) {
+			a.Phase, a.TargetRefused = computev1alpha1.MigrationPhasePreparing, "the target refuses the attempt (Overcommitted): no room"
+		}), want: "refuses the attempt (Overcommitted)"},
+		{name: "the target refuses while Preparing, before its endpoint", a: attempt(func(a *LiveAttempt) {
+			a.Phase, a.Endpoint, a.TargetRefused = computev1alpha1.MigrationPhasePreparing, "", "the target refuses the attempt (AllocationQuarantined): x"
+		}), want: "refuses the attempt (AllocationQuarantined)"},
+		{name: "the target refuses after the hand-off", a: attempt(func(a *LiveAttempt) {
+			a.TargetRefused = "the target refuses the attempt (ExecutionStateLost): lost"
+			a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationRunning)
+		}), want: "refuses the attempt (ExecutionStateLost)"},
+		{name: "the target refuses, but the source succeeded: roll forward", a: attempt(func(a *LiveAttempt) {
+			a.TargetRefused = "the target refuses the attempt (ExecutionStateLost): lost"
+			a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationSucceeded)
+		})},
 		{name: "cancelled", a: attempt(func(a *LiveAttempt) { a.Requested = false }), want: "cancelled"},
 		{name: "Migrate failed", a: attempt(func(a *LiveAttempt) { a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationFailed) }), want: "Migrate failed: boom", failed: true},
 		{name: "Migrate cancelled", a: attempt(func(a *LiveAttempt) { a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationCancelled) }), want: "Migrate was cancelled"},
@@ -688,6 +705,34 @@ func TestStopped(t *testing.T) {
 		inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Power: tt.iPower}, Status: runtimev1alpha1.MachineInstanceStatus{State: tt.state}}
 		if got := Stopped(m, inst); got != tt.stopped {
 			t.Errorf("%s: Stopped = %v, want %v", tt.name, got, tt.stopped)
+		}
+	}
+}
+
+// TestTargetRefusal: a target refuses its attempt while its computelet
+// reports MigrationTargetReady=False, with the condition's reason; True or
+// none is no refusal.
+func TestTargetRefusal(t *testing.T) {
+	with := func(cs ...metav1.Condition) *runtimev1alpha1.MachineInstance {
+		return &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Conditions: cs}}
+	}
+	ready := func(s metav1.ConditionStatus, reason string) metav1.Condition {
+		return metav1.Condition{Type: runtimev1alpha1.ConditionMigrationTargetReady, Status: s, Reason: reason, Message: "m"}
+	}
+	for _, tt := range []struct {
+		name   string
+		target *runtimev1alpha1.MachineInstance
+		want   string
+	}{
+		{"no target", nil, ""},
+		{"not reported yet", with(), ""},
+		{"prepared", with(ready(metav1.ConditionTrue, runtimev1alpha1.ReasonTargetPrepared)), ""},
+		{"its received state lost", with(ready(metav1.ConditionFalse, runtimev1alpha1.ReasonExecutionStateLost)), "(ExecutionStateLost): m"},
+		{"its host turned ineligible", with(ready(metav1.ConditionFalse, runtimev1alpha1.ReasonAllocationQuarantined)), "(AllocationQuarantined): m"},
+	} {
+		got := TargetRefusal(tt.target)
+		if (tt.want == "") != (got == "") || !strings.Contains(got, tt.want) {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
 		}
 	}
 }
