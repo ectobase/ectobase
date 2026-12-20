@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -24,6 +25,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/teststorage"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -532,6 +534,83 @@ var _ = Describe("recovery", func() {
 			Expect(st.LiveAttempts).To(BeZero(), "a dead VM never migrates live")
 		}
 		Expect(violation()).NotTo(HaveOccurred())
+	})
+
+	// B7.4b.14 Step 4 (cell allocation and fencing design §4.21; §7 #26 in
+	// its envtest form): a Host deleted and recreated while the cell
+	// controller manager is down shows the hostwatch only a new UID. A copy
+	// bound to the old incarnation is a lost incarnation all the same; the
+	// new incarnation and its Lease are left alone.
+	It("recovers a Machine whose Host was recreated while the controller manager was down, and leaves the new incarnation alone", func() {
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		m := waitRunning(recoveryMachine(ns.Name, "inc", "small", vol, goldenOnly), 1)
+		h := hostNamed(hosts, m.Status.Host)
+		old := &runtimev1alpha1.Host{}
+		Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, old)).To(Succeed())
+
+		By("stopping the cell controller manager")
+		goldenControllerManager.Stop()
+		running := false
+		DeferCleanup(func() {
+			if !running {
+				startGoldenControllerManager()
+			}
+		})
+
+		By("deleting the Host: its computelet registers a new incarnation, Ready, renewing its Lease")
+		Expect(pool.Delete(ctx, old)).To(Succeed())
+		cur := &runtimev1alpha1.Host{}
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, cur)).To(Succeed())
+			g.Expect(cur.UID).NotTo(Equal(old.UID))
+			g.Expect(meta.IsStatusConditionTrue(cur.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+			lease := &coordinationv1.Lease{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)).To(Succeed())
+			g.Expect(hostlease.Of(cur.UID, lease)).NotTo(BeNil(), "the Lease names the new incarnation")
+		}).Should(Succeed())
+		copyRecovery := func(g Gomega) *metav1.Condition {
+			c := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("inc.e1"), c)).To(Succeed())
+			return meta.FindStatusCondition(c.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
+		}
+		Consistently(func(g Gomega) {
+			c := copyRecovery(g)
+			g.Expect(c == nil || c.Reason != runtimev1alpha1.ReasonHostLost).To(BeTrue(), "nothing declares the loss while the controller manager is down")
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		By("starting the cell controller manager: the old incarnation's copy asks for recovery at once")
+		startGoldenControllerManager()
+		running = true
+		m = waitRunning(m, 2)
+		f := &runtimev1alpha1.Fence{}
+		Expect(central.Get(ctx, key("inc.e1"), f)).To(Succeed())
+		Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+
+		By("the new incarnation: neither Lost nor replaced, its Lease untouched, the new epoch not asked to recover")
+		Consistently(func(g Gomega) {
+			now := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, now)).To(Succeed())
+			g.Expect(now.UID).To(Equal(cur.UID))
+			g.Expect(meta.IsStatusConditionTrue(now.Status.Conditions, runtimev1alpha1.ConditionLost)).To(BeFalse())
+			lease := &coordinationv1.Lease{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)).To(Succeed())
+			g.Expect(hostlease.Of(cur.UID, lease)).NotTo(BeNil())
+			second := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("inc.e2"), second)).To(Succeed())
+			g.Expect(meta.FindStatusCondition(second.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)).To(BeNil())
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		By("an operator removing the old incarnation's VM, which the new one keeps as foreign")
+		resp, err := h.machines.ListMachines(ctx, &machinev1alpha1.ListMachinesRequest{})
+		Expect(err).NotTo(HaveOccurred())
+		for _, vm := range resp.GetMachines() {
+			if vm.GetRef().GetMachineId() == string(m.UID) && vm.GetRef().GetEpoch() == 1 {
+				_, err := h.machines.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: vm.GetRef()})
+				Expect(err).NotTo(HaveOccurred())
+			}
+		}
+		releaseMachine(m, 2, pool, hosts)
+		deleteVolume(vol)
 	})
 })
 
