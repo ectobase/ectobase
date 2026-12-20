@@ -1608,6 +1608,12 @@ var _ = Describe("instance reconciler", func() {
 
 	It("asks central to recover an instance whose machine stays TERMINATED past the grace, and never powers it on", func() {
 		h := runningWithGrace()
+		// The grace runs from the computelet's first observation of the
+		// machine TERMINATED, which cannot come before this. Its report of
+		// the state may become visible later (an apiserver write that
+		// stalls), so "not before the grace ends" is anchored here, never at
+		// the state's visibility.
+		terminatedAt := time.Now()
 		Expect(h.machines.SetTerminated("ci-web", true)).To(BeTrue())
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
@@ -1615,7 +1621,9 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(inst.Status.State).To(Equal(runtimev1alpha1.InstanceStateTerminated))
 		}).Should(Succeed())
 		powers := updatePowers(h)()
-		Consistently(notRequested).WithTimeout(terminatedGrace/2).Should(Succeed(), "not before the grace period ends")
+		if wait := time.Until(terminatedAt.Add(terminatedGrace / 2)); wait > 0 {
+			Consistently(notRequested).WithTimeout(wait).Should(Succeed(), "not before the grace period ends")
+		}
 
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
@@ -1625,6 +1633,9 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonTerminated))
 			g.Expect(c.ObservedGeneration).To(Equal(inst.Generation), "stamped so the broker reflects it")
+			// The request's time is the computelet's, at second precision.
+			g.Expect(c.LastTransitionTime.Time).NotTo(BeTemporally("<", terminatedAt.Add(terminatedGrace).Truncate(time.Second)),
+				"not before the grace period ends")
 		}).WithTimeout(2 * terminatedGrace).Should(Succeed())
 		Consistently(updatePowers(h)).WithTimeout(2*time.Second).Should(Equal(powers), "a TERMINATED machine is never powered on")
 		Consistently(func(g Gomega) {
