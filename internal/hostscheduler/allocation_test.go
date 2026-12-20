@@ -216,6 +216,136 @@ var _ = Describe("allocation records", func() {
 		Eventually(quarantine).WithArguments(h.Name).Should(BeEmpty())
 	})
 
+	// The continuous re-quarantine (design §4.17, §4.19; the user's decision
+	// of 2026-12-20, B7.5 gate): later inventories of the incarnation
+	// quarantine a cleared record again, each reason independent.
+	Describe("re-quarantined by later inventories", func() {
+		// reportWith writes h's inventory at seq as report does, echoing
+		// nonce, then has mutate change it: foreign machines, unresolved
+		// operations.
+		// The computelet renews its Lease all along: a clear, or a reason's
+		// removal, needs a renewal since the record was written (§4.28).
+		reportWith := func(h *runtimev1alpha1.Host, seq int64, nonce string, mutate func(*runtimev1alpha1.Host)) {
+			GinkgoHelper()
+			renew(h)
+			Expect(pool.Get(ctx, client.ObjectKeyFromObject(h), h)).To(Succeed())
+			h.Status.Inventory = &runtimev1alpha1.HostInventory{HostUID: h.UID, SessionUID: session, Sequence: seq, ObservedAt: metav1.Now(),
+				AllocationNonce: nonce, Machines: 1, Explained: 1}
+			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionInventoryComplete, Status: metav1.ConditionTrue, Reason: "Complete"})
+			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionForeignMachines, Status: metav1.ConditionFalse, Reason: "None"})
+			if mutate != nil {
+				mutate(h)
+			}
+			hc, err := client.New(cellEnv.HostConfig(h.Name), client.Options{Scheme: testenv.CellScheme()})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(hc.Status().Update(ctx, h)).To(Succeed())
+		}
+		foreignMachine := func(h *runtimev1alpha1.Host) {
+			h.Status.Inventory.Machines = 2
+			h.Status.Inventory.ForeignMachines = []runtimev1alpha1.ForeignMachine{{ID: "x", Name: "m-x", Reason: "NoCopy"}}
+			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionForeignMachines, Status: metav1.ConditionTrue, Reason: "Foreign"})
+		}
+		unresolvedOp := func(h *runtimev1alpha1.Host) {
+			h.Status.Inventory.UnresolvedOperations = []runtimev1alpha1.UnresolvedOperation{{Entry: 7, Op: "AttachInterface", Target: "machine x, name eth1", Since: metav1.Now()}}
+		}
+		both := func(h *runtimev1alpha1.Host) { foreignMachine(h); unresolvedOp(h) }
+		// state is the record's quarantine: its reasons and nonce.
+		type state struct {
+			Reasons []runtimev1alpha1.QuarantineReason
+			Nonce   string
+		}
+		stateOf := func(name string) state {
+			rec := record(name)
+			if rec == nil || rec.Spec.Quarantine == nil {
+				return state{}
+			}
+			return state{Reasons: rec.Spec.Quarantine.All(), Nonce: rec.Spec.Quarantine.InventoryNonce}
+		}
+		reasons := func(name string) []runtimev1alpha1.QuarantineReason { return stateOf(name).Reasons }
+		const fm, uo = runtimev1alpha1.QuarantineForeignMachines, runtimev1alpha1.QuarantineUnresolvedOperations
+
+		It("quarantines a cleared record when a later inventory finds a foreign machine, under a new nonce, and leaves its entries and guests alone", func() {
+			h := newHost("a", "4", "8Gi")
+			cleared(h)
+			inst := newInstance("web")
+			reserve(h.Name, inst)
+			reportWith(h, 2, "", foreignMachine)
+			Eventually(reasons).WithArguments(h.Name).Should(Equal([]runtimev1alpha1.QuarantineReason{fm}))
+			got := stateOf(h.Name)
+			Expect(got.Nonce).NotTo(BeEmpty())
+			rec := record(h.Name)
+			Expect(meta.IsStatusConditionFalse(rec.Status.Conditions, runtimev1alpha1.ConditionAllocationConsistent)).To(BeTrue())
+			Expect(entries(h.Name)).To(Equal([]runtimev1alpha1.AllocationState{runtimev1alpha1.AllocationReserved}), "a quarantine releases nothing")
+			By("a placement on the quarantined host is refused: it has no room")
+			other := newInstance("db")
+			Eventually(func() error {
+				rec := record(h.Name)
+				rec.Spec.Entries = append(rec.Spec.Entries, runtimev1alpha1.AllocationEntry{InstanceUID: other.UID, Epoch: 1,
+					Instance: runtimev1alpha1.AllocationInstance{Namespace: other.Namespace, Name: other.Name}, MachineUID: other.Spec.MachineRef.UID,
+					Resources: other.Spec.Class.Resources, State: runtimev1alpha1.AllocationReserved, InstanceResourceVersion: other.ResourceVersion})
+				return pool.Update(ctx, rec)
+			}).Should(MatchError(ContainSubstring("quarantined")))
+			By("the inventory taken after it, without the machine, clears it")
+			reportWith(h, 3, got.Nonce, nil)
+			Eventually(reasons).WithArguments(h.Name).Should(BeEmpty())
+		})
+
+		It("keeps a foreign machine and an unresolved operation apart: resolving one clears neither the other nor the quarantine", func() {
+			h := newHost("a", "4", "8Gi")
+			cleared(h)
+			reportWith(h, 2, "", both)
+			Eventually(reasons).WithArguments(h.Name).Should(Equal([]runtimev1alpha1.QuarantineReason{fm, uo}))
+			n := stateOf(h.Name).Nonce
+			By("the operation resolved, the machine still foreign")
+			reportWith(h, 3, n, foreignMachine)
+			Eventually(reasons).WithArguments(h.Name).Should(Equal([]runtimev1alpha1.QuarantineReason{fm}))
+			Consistently(stateOf).WithArguments(h.Name).WithTimeout(2*time.Second).Should(Equal(state{Reasons: []runtimev1alpha1.QuarantineReason{fm}, Nonce: n}),
+				"a reason that leaves changes no nonce")
+			By("the operation uncertain again: a reason entered, a new nonce")
+			reportWith(h, 4, n, both)
+			Eventually(reasons).WithArguments(h.Name).Should(Equal([]runtimev1alpha1.QuarantineReason{fm, uo}))
+			n2 := stateOf(h.Name).Nonce
+			Expect(n2).NotTo(Equal(n))
+			By("the machine explained, the operation still uncertain")
+			reportWith(h, 5, n2, unresolvedOp)
+			Eventually(reasons).WithArguments(h.Name).Should(Equal([]runtimev1alpha1.QuarantineReason{uo}))
+			Consistently(reasons).WithArguments(h.Name).WithTimeout(2 * time.Second).Should(Equal([]runtimev1alpha1.QuarantineReason{uo}))
+			By("both resolved")
+			reportWith(h, 6, n2, nil)
+			Eventually(reasons).WithArguments(h.Name).Should(BeEmpty())
+		})
+
+		It("never clears a re-quarantine by an inventory taken before it", func() {
+			h := newHost("a", "4", "8Gi")
+			cleared(h)
+			reportWith(h, 2, "", foreignMachine)
+			Eventually(reasons).WithArguments(h.Name).Should(Equal([]runtimev1alpha1.QuarantineReason{fm}))
+			n := stateOf(h.Name).Nonce
+			By("a clean inventory that echoes no nonce, or an older one")
+			for seq, stale := range map[int64]string{3: "", 4: "n-older"} {
+				reportWith(h, seq, stale, nil)
+				Consistently(reasons).WithArguments(h.Name).WithTimeout(time.Second).Should(Equal([]runtimev1alpha1.QuarantineReason{fm}))
+			}
+			By("a clean inventory echoing the re-quarantine's nonce")
+			reportWith(h, 5, n, nil)
+			Eventually(reasons).WithArguments(h.Name).Should(BeEmpty())
+		})
+
+		It("keeps its nonce while the same inventory repeats, so that the next one can clear it", func() {
+			h := newHost("a", "4", "8Gi")
+			cleared(h)
+			reportWith(h, 2, "", both)
+			Eventually(reasons).WithArguments(h.Name).Should(Equal([]runtimev1alpha1.QuarantineReason{fm, uo}))
+			want := stateOf(h.Name)
+			for seq := int64(3); seq <= 6; seq++ {
+				reportWith(h, seq, want.Nonce, both)
+				Consistently(stateOf).WithArguments(h.Name).WithTimeout(500 * time.Millisecond).Should(Equal(want))
+			}
+			reportWith(h, 7, want.Nonce, nil)
+			Eventually(reasons).WithArguments(h.Name).Should(BeEmpty())
+		})
+	})
+
 	It("follows the Host's capacity, and copies its inventory's foreign usage in the same write", func() {
 		h := newHost("a", "4", "8Gi")
 		cleared(h)

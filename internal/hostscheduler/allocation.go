@@ -170,7 +170,7 @@ func (r *AllocationReconciler) keep(ctx context.Context, h *runtimev1alpha1.Host
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if ok && HostClass(q.Reason).Inconsistent() {
+		if ok && slices.ContainsFunc(q.All(), func(r runtimev1alpha1.QuarantineReason) bool { return HostClass(r).Inconsistent() }) {
 			ok, err = r.consistent(ctx, h, rec)
 			if err != nil {
 				return ctrl.Result{}, err
@@ -180,15 +180,28 @@ func (r *AllocationReconciler) keep(ctx context.Context, h *runtimev1alpha1.Host
 			want.Spec.Quarantine, clearing = nil, true
 		}
 	}
+	relaxing := clearing
+	if !clearing {
+		q, err := r.inventoryReasons(ctx, h, rec.Spec.Quarantine, true)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		want.Spec.Quarantine = q
+		relaxing = slices.ContainsFunc(rec.Spec.Quarantine.All(), func(reason runtimev1alpha1.QuarantineReason) bool { return !q.Has(reason) })
+	}
 	if apiequality.Semantic.DeepEqual(want.Spec, rec.Spec) {
 		return r.untilQuarantineEnds(rec), nil
 	}
 	err = r.Update(ctx, want, client.FieldOwner(FieldManager))
-	if clearing && apierrors.IsForbidden(err) {
-		// The clear was refused (allocation consistency, or evidence the
-		// cell judges otherwise): write the rest without it, and look again.
+	if relaxing && apierrors.IsForbidden(err) {
+		// The clear, or a reason's removal, was refused (allocation
+		// consistency, or evidence the cell judges otherwise): write the
+		// rest without it, reasons added included, and look again.
 		logf.FromContext(ctx).Info("the cell refused the clear of the record's quarantine", "host", h.Name, "err", err.Error())
-		want.Spec.Quarantine = rec.Spec.Quarantine
+		want.Spec.Quarantine, err = r.inventoryReasons(ctx, h, rec.Spec.Quarantine, false)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 		if apiequality.Semantic.DeepEqual(want.Spec, rec.Spec) {
 			return ctrl.Result{RequeueAfter: clearRetry}, nil
 		}
@@ -255,6 +268,13 @@ func (r *AllocationReconciler) evidence(ctx context.Context, h *runtimev1alpha1.
 		len(inv.ForeignMachines) > 0 || inv.Explained != inv.Machines || len(inv.UnresolvedOperations) > 0 {
 		return false, nil
 	}
+	return r.currentSession(ctx, h)
+}
+
+// currentSession says whether h's inventory is of the session h's Lease
+// names for its incarnation. Admission decides again, against the Lease's
+// renewal since the record was stored.
+func (r *AllocationReconciler) currentSession(ctx context.Context, h *runtimev1alpha1.Host) (bool, error) {
 	lease := &coordinationv1.Lease{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: r.LeaseNamespace, Name: h.Name}, lease); apierrors.IsNotFound(err) {
 		return false, nil
@@ -265,8 +285,98 @@ func (r *AllocationReconciler) evidence(ctx context.Context, h *runtimev1alpha1.
 		return false, nil
 	}
 	_, session, _ := hostlease.Parse(*lease.Spec.HolderIdentity)
-	return session == inv.SessionUID, nil
+	return session == h.Status.Inventory.SessionUID, nil
 }
+
+// inventoryReasons is the quarantine q as h's inventory of its current
+// incarnation calls for it, continuously (design §4.17, §4.19; the user's
+// decision of 2026-12-20): a record, cleared or quarantined, is
+// quarantined ForeignMachines while the inventory reports a machine
+// nothing explains, and UnresolvedOperations while it reports an operation
+// of uncertain outcome. A reason set anew carries a new nonce, so that only
+// an inventory taken after it clears it; while the same reasons hold, q is
+// returned as it is (no nonce churn, so the next inventory can echo it).
+// An inventory reason leaves a quarantine that stays on its own evidence:
+// the current session's complete inventory echoing q's nonce, which
+// explains every machine (ForeignMachines), resolves every operation
+// (UnresolvedOperations), or is all InventoryPending waits for. The
+// whole quarantine clears only by the clear (keep); without remove, no
+// reason leaves (the cell refused a removal). Running guests are
+// never touched.
+func (r *AllocationReconciler) inventoryReasons(ctx context.Context, h *runtimev1alpha1.Host, q *runtimev1alpha1.AllocationQuarantine, remove bool) (*runtimev1alpha1.AllocationQuarantine, error) {
+	inv := h.Status.Inventory
+	if inv == nil || inv.HostUID != h.UID {
+		return q, nil
+	}
+	foreign := len(inv.ForeignMachines) > 0 || inv.Explained != inv.Machines ||
+		meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionForeignMachines)
+	unresolved := len(inv.UnresolvedOperations) > 0
+	reasons := slices.Clone(q.All())
+	if remove && q != nil && inv.AllocationNonce == q.InventoryNonce &&
+		meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionInventoryComplete) {
+		current, err := r.currentSession(ctx, h)
+		if err != nil {
+			return nil, err
+		}
+		if current {
+			reasons = slices.DeleteFunc(reasons, func(reason runtimev1alpha1.QuarantineReason) bool {
+				switch reason {
+				case runtimev1alpha1.QuarantineInventoryPending:
+					return true
+				case runtimev1alpha1.QuarantineForeignMachines:
+					return !foreign && meta.IsStatusConditionFalse(h.Status.Conditions, runtimev1alpha1.ConditionForeignMachines)
+				case runtimev1alpha1.QuarantineUnresolvedOperations:
+					return !unresolved
+				}
+				return false
+			})
+		}
+	}
+	var added []runtimev1alpha1.QuarantineReason
+	for reason, holds := range map[runtimev1alpha1.QuarantineReason]bool{
+		runtimev1alpha1.QuarantineForeignMachines: foreign, runtimev1alpha1.QuarantineUnresolvedOperations: unresolved} {
+		if holds && !slices.Contains(reasons, reason) {
+			added = append(added, reason)
+			reasons = append(reasons, reason)
+		}
+	}
+	switch {
+	case len(reasons) == 0:
+		// Every reason is satisfied: that is the clear's to decide, with
+		// its foreign usage and consistency.
+		return q, nil
+	case len(added) == 0 && len(reasons) == len(q.All()):
+		return q, nil
+	}
+	slices.SortFunc(reasons, func(a, b runtimev1alpha1.QuarantineReason) int {
+		return slices.Index(reasonOrder, a) - slices.Index(reasonOrder, b)
+	})
+	out := &runtimev1alpha1.AllocationQuarantine{Reason: reasons[0], Since: metav1.NewTime(r.now()),
+		Message: fmt.Sprintf("the inventory of session %s (sequence %d) reports %d machines nothing explains and %d operations of uncertain outcome",
+			inv.SessionUID, inv.Sequence, len(inv.ForeignMachines), len(inv.UnresolvedOperations))}
+	if q != nil {
+		out.Since, out.InventoryNonce = q.Since, q.InventoryNonce
+		if slices.Contains(reasons, q.Reason) {
+			// The reason stays first.
+			reasons = append([]runtimev1alpha1.QuarantineReason{q.Reason}, slices.DeleteFunc(reasons, func(x runtimev1alpha1.QuarantineReason) bool { return x == q.Reason })...)
+			out.Reason = q.Reason
+		}
+	}
+	if len(reasons) > 1 {
+		out.Reasons = reasons
+	}
+	if len(added) > 0 {
+		// Entering a reason: a new nonce, which no inventory echoes yet.
+		out.Since, out.InventoryNonce = metav1.NewTime(r.now()), r.nonce(h)
+	}
+	return out, nil
+}
+
+// reasonOrder orders a quarantine's reasons: the one that admits the least
+// first.
+var reasonOrder = []runtimev1alpha1.QuarantineReason{runtimev1alpha1.QuarantineForeignMachines, runtimev1alpha1.QuarantineInventoryPending,
+	runtimev1alpha1.QuarantineUnresolvedOperations, runtimev1alpha1.QuarantineMissingRecord, runtimev1alpha1.QuarantineMissingReservation,
+	runtimev1alpha1.QuarantineEntryMismatch}
 
 // retire releases a retired record (design §4.14): it voids each Reserved
 // entry, removes each Bound entry whose copy is gone or released, and
