@@ -150,6 +150,14 @@ func TestControllersMatrix(t *testing.T) {
 		{r(m, "patch", co, "leases", "", "ectobase-election", "ectobase-cell-controller-manager-progress"), allow},
 		{r(m, "update", co, "leases", "", "ectobase-election", "ectobase-cell-scheduler-progress"), deny},
 		{r(m, "create", co, "leases", "", "ectobase-system", "h1"), deny},
+		// The lost marker (design §4.21): an update of a host Lease by name,
+		// nothing else.
+		{r(m, "update", co, "leases", "", "ectobase-system", "h1"), allow},
+		{r(m, "patch", co, "leases", "", "ectobase-system", "h1"), deny},
+		{r(m, "delete", co, "leases", "", "ectobase-system", "h1"), deny},
+		{r(m, "update", co, "leases", "", "ectobase-system", ""), deny},
+		{r(m, "update", co, "leases", "status", "ectobase-system", "h1"), deny},
+		{r(m, "update", co, "leases", "", "default", "h1"), deny},
 	} {
 		got, why, err := Authorizer(o).Authorize(context.Background(), tc.a)
 		if err != nil || got != tc.want {

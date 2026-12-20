@@ -244,14 +244,21 @@ at again and the capacity is reported anew. The hostwatch reads the grace
 period at its next look at each host; for a host whose Lease already
 expired that is when it would have been Lost under the grace period it
 last read. The hostwatch times a Lease by its own clock from the moment
-it first saw each renewal, never by the renewTime the host wrote, reads
-the Lease past its cache before it declares the host Lost, and names that
-Lease's resourceVersion (`status.lostLeaseResourceVersion`): the
-cell-apiserver admits the declaration only while the Lease is still at
-it, so a host whose clock runs fast or slow is declared Lost exactly when
-it stops renewing for the Lease duration plus the grace period, and a
-host that never renewed a Lease of its incarnation is never declared
-Lost. A host declared Lost has the end of its quarantine stamped
+it first saw each renewal, never by the renewTime the host wrote, and
+reads the Lease past its cache before it decides. It records the decision
+on the Lease itself, the annotation `runtime.ectobase.dev/lost`
+(`<hostUID>/<sessionUID>@<resourceVersion>`), by an update conditional on
+the resourceVersion it read: a renewal and the decision are writes of the
+same key, so exactly one of them wins. Once the marker is on the Lease the
+cell-apiserver refuses every renewal of that incarnation (the computelet
+ends its session), and it admits the Host's Lost only while the Lease
+carries the marker. A host whose clock runs fast or slow is therefore
+declared Lost exactly when it stops renewing for the Lease duration plus
+the grace period, a host whose renewal commits first is never declared
+Lost, and a host that never renewed a Lease of its incarnation is never
+declared Lost. To put the same incarnation back in service, a cell admin
+removes the marker (or deletes the Lease), then clears Lost. A host
+declared Lost has the end of its quarantine stamped
 (`status.quarantineUntil`, lostAt plus the quarantine then in force); it
 stays in quarantine until the later of that and lostAt plus the quarantine
 now in force, so shortening the quarantine never shortens the protection

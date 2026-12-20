@@ -17,6 +17,8 @@ import (
 	"k8s.io/utils/ptr"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
 func lease(ns, name, holder string, seconds int32) *coordinationv1.Lease {
@@ -146,6 +148,60 @@ func TestLeaseJournal(t *testing.T) {
 		}
 		if err := validate(p, attrs(hypervisor("a"), tt.op, "", tt.cur, old)); (err == nil) != tt.admit {
 			t.Errorf("%s: %v, want admitted=%v", tt.name, err, tt.admit)
+		}
+	}
+}
+
+// TestLeaseLostMarker (design §4.21): once the hostwatch marked a host's
+// Lease lost for an incarnation, no session of that incarnation writes the
+// Lease again, and the refusal names hostlease.CauseLost, which ends the
+// computelet's session; a host never sets, changes or removes the marker.
+// A marker of an incarnation that is gone stays, inert, under the new one.
+func TestLeaseLostMarker(t *testing.T) {
+	p := testPlugin()
+	const session, next = "0f6c1e2a-8a3b-4c5d-9e7f-102030405060", "1a2b3c4d-0000-4000-8000-000000000001"
+	holder := string(hostUID("a")) + "/" + session
+	marked := func(l *coordinationv1.Lease, marker string) *coordinationv1.Lease {
+		l = l.DeepCopy()
+		l.Annotations = map[string]string{runtimev1alpha1.AnnotationLost: marker}
+		return l
+	}
+	renewed := func(l *coordinationv1.Lease) *coordinationv1.Lease {
+		l = l.DeepCopy()
+		l.ResourceVersion = "3"
+		l.Spec.RenewTime = ptr.To(metav1.NewMicroTime(time.Unix(200, 0)))
+		return l
+	}
+	own := lease("ectobase-system", "a", holder, 40)
+	mine := hostlease.Marker(holder, "1")
+	gone := hostlease.Marker("hu-a-old/"+session, "1")
+	for _, tt := range []struct {
+		name     string
+		cur, old *coordinationv1.Lease
+		admit    bool
+		lost     bool // refused with hostlease.CauseLost
+	}{
+		{"renew a marked Lease", renewed(marked(own, mine)), marked(own, mine), false, true},
+		{"renew a marked Lease in a new session", renewed(marked(lease("ectobase-system", "a", string(hostUID("a"))+"/"+next, 40), mine)),
+			marked(own, mine), false, true},
+		{"remove the marker", renewed(own), marked(own, mine), false, false},
+		{"remove the marker without renewing", own, marked(own, mine), false, false},
+		{"change the marker", renewed(marked(own, gone)), marked(own, mine), false, false},
+		{"set a marker", renewed(marked(own, mine)), own, false, false},
+		{"create a marked Lease", marked(own, mine), nil, false, false},
+		{"renew a Lease marked for an incarnation that is gone", renewed(marked(own, gone)), marked(own, gone), true, false},
+	} {
+		var old runtime.Object
+		op := admission.Create
+		if tt.old != nil {
+			old, op = tt.old, admission.Update
+		}
+		err := validate(p, attrs(hypervisor("a"), op, "", tt.cur, old))
+		if (err == nil) != tt.admit {
+			t.Errorf("%s: %v, want admitted=%v", tt.name, err, tt.admit)
+		}
+		if got := hostlease.RefusedLost(err); got != tt.lost {
+			t.Errorf("%s: refused for the loss %t, want %t: %v", tt.name, got, tt.lost, err)
 		}
 	}
 }

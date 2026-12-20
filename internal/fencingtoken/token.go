@@ -35,6 +35,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
 // Header is the request header that carries the token.
@@ -212,10 +214,12 @@ var ErrNoTenure = errors.New("no leadership tenure: the write is not sent")
 
 // Transport returns a transport wrapper (rest.Config.Wrap) that sends
 // current's token on every write, and refuses a write, unsent, when current
-// returns an error (fail closed: no tenure yet, or the tenure ended). Reads
-// and writes of Leases are exempt (design §3.3: the election Lease
-// establishes the tenure, the progress Lease is a liveness signal): they go
-// without a token. A header the caller set is never sent. A write the cell
+// returns an error (fail closed: no tenure yet, or the tenure ended). Reads,
+// and writes of Leases in the election namespace, are exempt (design §3.3:
+// the election Lease establishes the tenure, the progress Lease is a
+// liveness signal): they go without a token. A host Lease's lost marker is
+// a decision, and carries it (§4.21). A header the caller set is never
+// sent. A write the cell
 // refuses for a stale token (IsStale) ends the tenure: stale is called with
 // the refusal, so a leader whose clock runs slow, refused while client-go
 // renews on, stops instead of being refused forever. A refusal for another
@@ -269,14 +273,21 @@ func refusedStale(resp *http.Response) (metav1.Status, bool) {
 }
 
 // exempt: a read, or a write of a Lease (coordination.k8s.io leases, and
-// nothing else of that group).
+// nothing else of that group) in the election namespace. A write of a
+// Lease elsewhere (a host Lease's lost marker, design §4.21) carries the
+// token.
 func exempt(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
 	}
-	p := r.URL.Path
-	return strings.HasPrefix(p, "/apis/coordination.k8s.io/") && (strings.Contains(p, "/leases/") || strings.HasSuffix(p, "/leases"))
+	p, ok := strings.CutPrefix(r.URL.Path, "/apis/coordination.k8s.io/")
+	if !ok {
+		return false
+	}
+	_, p, _ = strings.Cut(p, "/") // the version
+	p, ok = strings.CutPrefix(p, "namespaces/"+runtimev1alpha1.DefaultElectionNamespace+"/leases")
+	return ok && (p == "" || strings.HasPrefix(p, "/"))
 }
 
 // closeBody closes a request's body that RoundTrip does not send, as a

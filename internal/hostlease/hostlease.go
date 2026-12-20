@@ -10,11 +10,17 @@
 package hostlease
 
 import (
+	"errors"
+	"net/http"
 	"strings"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
 // Holder is the holder of the Lease of the Host incarnation hostUID,
@@ -64,4 +70,55 @@ func isUUID(s string) bool {
 		}
 	}
 	return true
+}
+
+// Marker is the lost marker (runtimev1alpha1.AnnotationLost) of a Lease
+// held by holder and seen unrenewed at resourceVersion rv:
+// <hostUID>/<sessionUID>@<resourceVersion>.
+func Marker(holder, rv string) string { return holder + "@" + rv }
+
+// Marked returns the incarnation lease's lost marker names
+// (runtimev1alpha1.AnnotationLost, Marker): "" if it has none, or none
+// that parses.
+func Marked(lease *coordinationv1.Lease) types.UID {
+	if lease == nil {
+		return ""
+	}
+	holder, rv, found := strings.Cut(lease.Annotations[runtimev1alpha1.AnnotationLost], "@")
+	u, _, ok := Parse(holder)
+	if !found || rv == "" || !ok {
+		return ""
+	}
+	return u
+}
+
+// MarkedLost reports whether lease is the Lease of the incarnation hostUID
+// (Of) and carries the lost marker for it: the hostwatch decided that
+// incarnation lost, and nothing renewed the Lease in between.
+func MarkedLost(hostUID types.UID, lease *coordinationv1.Lease) bool {
+	return Of(hostUID, lease) != nil && Marked(lease) == hostUID
+}
+
+// CauseLost is the cause of the cell's refusal of a host's Lease write
+// because the Lease carries the lost marker of the incarnation the host
+// writes for: that incarnation was declared lost, and its computelet's
+// session is over (no later session of it renews the Lease either).
+const CauseLost metav1.CauseType = "ectobase.dev/HostLost"
+
+// RefusedLost reports whether err is the cell's refusal with CauseLost.
+func RefusedLost(err error) bool {
+	var s apierrors.APIStatus
+	if !errors.As(err, &s) {
+		return false
+	}
+	st := s.Status()
+	if st.Code != http.StatusForbidden || st.Details == nil {
+		return false
+	}
+	for _, c := range st.Details.Causes {
+		if c.Type == CauseLost {
+			return true
+		}
+	}
+	return false
 }

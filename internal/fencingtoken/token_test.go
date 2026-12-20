@@ -190,6 +190,9 @@ func TestTransport(t *testing.T) {
 	lease := "/apis/coordination.k8s.io/v1/namespaces/ectobase-election/leases/x"
 	// Another coordination.k8s.io resource is no Lease: it is not exempt.
 	candidate := "/apis/coordination.k8s.io/v1alpha2/namespaces/ectobase-election/leasecandidates/x"
+	// A Lease outside the election namespace (a host Lease's lost marker,
+	// design §4.21) is a fenced decision: it is not exempt.
+	hostLease := "/apis/coordination.k8s.io/v1/namespaces/ectobase-system/leases/h1"
 
 	// Without a tenure: reads and Lease writes go; every other write is
 	// refused here, unsent.
@@ -207,11 +210,15 @@ func TestTransport(t *testing.T) {
 			t.Errorf("%s without a tenure: %v", m, err)
 		}
 	}
+	if err := do(http.MethodPut, hostLease); !errors.Is(err, ErrNoTenure) {
+		t.Errorf("a host Lease write without a tenure: %v", err)
+	}
 	if len(sent) != 3 || strings.Contains(strings.Join(sent, " "), "forged") {
 		t.Fatalf("sent %q", sent)
 	}
 
-	// With one: every write carries it, reads and Lease writes do not.
+	// With one: every write carries it, reads and election Lease writes do
+	// not.
 	sent, current = nil, nil
 	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		if err := do(m, inst); err != nil {
@@ -224,8 +231,11 @@ func TestTransport(t *testing.T) {
 	if err := do(http.MethodPatch, candidate); err != nil {
 		t.Errorf("a LeaseCandidate write: %v", err)
 	}
+	if err := do(http.MethodPut, hostLease); err != nil {
+		t.Errorf("a host Lease write: %v", err)
+	}
 	want := []string{"GET " + inst + " ", "POST " + inst + " " + tok.String(), "PUT " + inst + " " + tok.String(),
-		"PATCH " + inst + " " + tok.String(), "DELETE " + inst + " " + tok.String(), "PATCH " + lease + " ", "PATCH " + candidate + " " + tok.String()}
+		"PATCH " + inst + " " + tok.String(), "DELETE " + inst + " " + tok.String(), "PATCH " + lease + " ", "PATCH " + candidate + " " + tok.String(), "PUT " + hostLease + " " + tok.String()}
 	if strings.Join(sent, "\n") != strings.Join(want, "\n") {
 		t.Errorf("sent\n%s\nwant\n%s", strings.Join(sent, "\n"), strings.Join(want, "\n"))
 	}

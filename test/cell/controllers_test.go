@@ -144,7 +144,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		ns, h, lost := "ecto-"+uuidShort(), "h-"+uuidShort(), "h-"+uuidShort()
 		registerHost(ctx, h)
 		registerHost(ctx, lost)
-		lostLease := expireLease(ctx, lost)
+		Expect(markLost(ctx, manager, expireLease(ctx, lost))).To(Succeed())
 		inst, na := deliver(ctx, ns, "web.e1", h)
 		unbind := []byte(`{"spec":{"hostRef":null},"metadata":{"labels":{"runtime.ectobase.dev/host":null}}}`)
 		unlabel := []byte(`{"metadata":{"labels":{"runtime.ectobase.dev/host":null},"annotations":{"runtime.ectobase.dev/host-uid":null}}}`)
@@ -170,7 +170,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		By("the cell scheduler binding to a Host that is gone, or Lost")
 		Expect(manager.Status().Apply(ctx, runtimeac.Host(lost).WithStatus(runtimeac.HostStatus().
 			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)).
-			WithLostAt(metav1.Now()).WithQuarantineUntil(metav1.NewTime(time.Now().Add(3*time.Hour))).WithLostLeaseResourceVersion(lostLease)),
+			WithLostAt(metav1.Now()).WithQuarantineUntil(metav1.NewTime(time.Now().Add(3*time.Hour)))),
 			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
 		bind := func(host string) error {
 			uid := types.UID("gone")
@@ -196,13 +196,13 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		inst, na := deliver(ctx, ns, "web.e1", h)
 
 		By("the cell controller manager declaring the host Lost")
-		lostLease := expireLease(ctx, h)
+		lease := expireLease(ctx, h)
 		lostAt := metav1.NewTime(time.Now().Truncate(time.Second))
 		until := metav1.NewTime(lostAt.Add(3 * time.Hour))
 		declare := func(at, end metav1.Time) error {
 			return manager.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().
 				WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)).
-				WithLostAt(at).WithQuarantineUntil(end).WithLostLeaseResourceVersion(lostLease)),
+				WithLostAt(at).WithQuarantineUntil(end)),
 				client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)
 		}
 		requestRecovery := func(c client.Client, owner string, status metav1.ConditionStatus, reason string) error {
@@ -216,14 +216,9 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 			computeletApply)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(refusedByAdmission(requestRecovery(manager, "ectobase-hostwatch", metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost))).To(BeTrue(), "the host is live")
-		By("refusing a declaration at a resourceVersion the Lease moved past, or none (design §4.21, §4.28)")
-		for _, rv := range []string{"1", ""} {
-			err := manager.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().
-				WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)).
-				WithLostAt(lostAt).WithQuarantineUntil(until).WithLostLeaseResourceVersion(rv)),
-				client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)
-			Expect(refusedByAdmission(err)).To(BeTrue(), "Lost at resourceVersion %q: %v", rv, err)
-		}
+		By("refusing a declaration while the Lease carries no lost marker (design §4.21, §4.28)")
+		Expect(refusedByAdmission(declare(lostAt, until))).To(BeTrue(), "Lost without the marker")
+		Expect(markLost(ctx, manager, lease)).To(Succeed())
 		Expect(declare(lostAt, until)).To(Succeed())
 		Expect(requestRecovery(manager, "ectobase-hostwatch", metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost)).To(Succeed(), "the upgrade on a Lost host")
 		Expect(refusedByAdmission(requestRecovery(manager, "ectobase-hostwatch", metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated))).To(BeTrue(), "HostLost turned back")

@@ -97,6 +97,9 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 			return want
 		})
 	case *coordinationv1.Lease:
+		if cur.Namespace == p.o.HostLeaseNamespace {
+			return p.markLost(a, cur)
+		}
 		return lease(policy.GroupCellControllerManager, a, cur)
 	}
 	return fmt.Errorf("the cell controller manager writes no %s", what(a))
@@ -128,16 +131,11 @@ func hostLoss(old, cur *runtimeapi.Host) error {
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, hostLossConditions...)
 	want.Status.LostAt = cur.Status.LostAt
 	want.Status.QuarantineUntil = cur.Status.QuarantineUntil
-	if declaresLost(old, cur) {
-		// The evidence goes with the declaration, and only with it.
-		want.Status.LostLeaseResourceVersion = cur.Status.LostLeaseResourceVersion
-	}
-	if err := same(want, cur, "the cell controller manager reports only a Host's Lost and Drained conditions, its lostAt and its quarantineUntil, and the Lease's resourceVersion it declares Lost at, with that declaration"); err != nil {
+	if err := same(want, cur, "the cell controller manager reports only a Host's Lost and Drained conditions, its lostAt and its quarantineUntil"); err != nil {
 		return err
 	}
 	return ownership("the cell controller manager", old, cur,
-		append(fieldallow.ConditionPaths(hostLossConditions...), fieldallow.Path("status", "lostAt"), fieldallow.Path("status", "quarantineUntil"),
-			fieldallow.Path("status", "lostLeaseResourceVersion")))
+		append(fieldallow.ConditionPaths(hostLossConditions...), fieldallow.Path("status", "lostAt"), fieldallow.Path("status", "quarantineUntil")))
 }
 
 // earlier reports whether cur moves a stamped time back: cleared, or before
@@ -281,29 +279,29 @@ func declaresLost(old, cur *runtimeapi.Host) bool {
 }
 
 // lostRevalidated: Q5, strengthened (cell allocation and fencing design
-// §10), clock-free (§4.21, §4.28; user decision 2026-12-20). The
-// hostwatch declares a Host Lost once its own observer saw the host's
-// Lease, held by the Host's current incarnation, carry one renewal for the
-// Lease's duration plus the grace period, by the controller manager's own
-// clock, and it read the Lease past its cache once more; the declaration
-// carries that read's resourceVersion (status.lostLeaseResourceVersion).
-// The cell admits it only while the Lease, read now from etcd (a quorum
-// read), is still at that resourceVersion and held by the Host's current
-// incarnation: nothing wrote the Lease, so nothing renewed it, since the
-// hostwatch's observation. No renewTime is compared with any clock, so
-// neither the host's skew nor the server's declares or withholds a loss.
-// A Host without a Lease of its incarnation is never declared Lost (it
-// never renewed one, so it never ran anything of this incarnation). This
-// narrows a late Lost to the admission-to-commit gap; the write's UID
-// precondition keeps it off a recreated Host. A Host already Lost is not
-// declared again. A Lease that cannot be read refuses (fail closed).
+// §10), clock-free (§4.21, §4.28; user decision 2026-12-20), serialized on
+// the Lease. The hostwatch decides a Host lost once its own observer saw
+// the host's Lease, held by the Host's current incarnation, carry one
+// renewal for the Lease's duration plus the grace period, by the
+// controller manager's own clock, and it read the Lease past its cache once
+// more; it then records the decision on the Lease itself, the lost marker
+// (markLost), by an update conditional on that read's resourceVersion. A
+// renewal and the decision are writes of the same key, so exactly one of
+// them wins: a renewal that commits first fails the marker's
+// precondition, and once the marker committed the cell refuses the
+// incarnation's every renewal (hvadmission). The Host's Lost only
+// publishes the decision: the cell admits it only while the Lease, read now
+// from etcd (a quorum read), is held by the Host's current incarnation and
+// carries the marker naming it. No renewTime is compared with any clock,
+// and no Lost lands on a host whose renewal committed: the check reads a
+// fact that no later write of the host can undo. A Host without a Lease of
+// its incarnation is never declared Lost (it never renewed one, so it never
+// ran anything of this incarnation); the write's UID precondition keeps
+// the declaration off a recreated Host. A Host already Lost is not declared
+// again. A Lease that cannot be read refuses (fail closed).
 func (p *Plugin) lostRevalidated(ctx context.Context, old, cur *runtimeapi.Host) error {
 	if !declaresLost(old, cur) {
 		return nil
-	}
-	at := cur.Status.LostLeaseResourceVersion
-	if at == "" {
-		return fmt.Errorf("host %s is declared Lost only with the resourceVersion of the Lease seen unrenewed (status.lostLeaseResourceVersion)", cur.Name)
 	}
 	if p.o.Lease == nil {
 		return errors.New("the cell cannot read host Leases: no Host is declared Lost")
@@ -315,10 +313,52 @@ func (p *Plugin) lostRevalidated(ctx context.Context, old, cur *runtimeapi.Host)
 	switch {
 	case l == nil || hostlease.Of(cur.UID, l) == nil:
 		return fmt.Errorf("host %s has no Lease of its incarnation %s: it is not declared Lost", cur.Name, cur.UID)
-	case l.ResourceVersion != at:
-		return fmt.Errorf("host %s's Lease was written since the hostwatch saw it unrenewed (resourceVersion %s, not %s): it is not declared Lost", cur.Name, l.ResourceVersion, at)
+	case !hostlease.MarkedLost(cur.UID, l):
+		return fmt.Errorf("host %s's Lease carries no lost marker (%s) for its incarnation %s: the hostwatch marks the Lease first, and only an unrenewed one", cur.Name, runtimev1alpha1.AnnotationLost, cur.UID)
 	}
 	return nil
+}
+
+// markLost admits the cell controller manager's lost marker on a host's
+// Lease (runtimev1alpha1.AnnotationLost, design §4.21): an update (the
+// authorizer allows no other verb on a host Lease) that adds the marker
+// hostlease.Marker(holder, resourceVersion) for the Lease as stored, and
+// changes nothing else. Admission runs on the stored Lease the write
+// commits over, by a compare-and-swap on its resourceVersion (a write that
+// lost the race is validated again on the newer Lease): the marker names
+// the resourceVersion the hostwatch saw unrenewed, so it lands only while
+// nothing wrote the Lease since, whatever precondition the request
+// carried. A renewal that commits first moves the resourceVersion, and the
+// marker is refused. The Lease must be held by a well-formed incarnation
+// and session that carries no marker for that incarnation yet: the cell
+// controller manager never removes or moves the marker of the holder's
+// incarnation (a cell admin removes it); one naming another incarnation
+// (gone) is replaced.
+func (p *Plugin) markLost(a admission.Attributes, cur *coordinationv1.Lease) error {
+	old, _ := a.GetOldObject().(*coordinationv1.Lease)
+	switch {
+	case a.GetOperation() != admission.Update || old == nil || a.GetSubresource() != "":
+		return errors.New("the cell controller manager only updates a host's Lease, to mark it lost")
+	case old.Spec.HolderIdentity == nil:
+		return fmt.Errorf("lease %s has no holder: nothing to mark lost", old.Name)
+	}
+	holder := *old.Spec.HolderIdentity
+	uid, _, ok := hostlease.Parse(holder)
+	switch {
+	case !ok:
+		return fmt.Errorf("lease %s is held by %q, no incarnation and session: nothing to mark lost", old.Name, holder)
+	case hostlease.Marked(old) == uid:
+		return fmt.Errorf("lease %s is marked lost for incarnation %s already: the marker never changes", old.Name, uid)
+	case cur.Annotations[runtimev1alpha1.AnnotationLost] != hostlease.Marker(holder, old.ResourceVersion):
+		return fmt.Errorf("lease %s was written since the hostwatch saw it unrenewed: the cell controller manager marks it lost (%s) only as %s, its holder at its current resourceVersion",
+			old.Name, runtimev1alpha1.AnnotationLost, hostlease.Marker(holder, old.ResourceVersion))
+	}
+	want := old.DeepCopy()
+	want.Annotations = withKeys(want.Annotations, cur.Annotations, runtimev1alpha1.AnnotationLost)
+	if err := same(want, cur, "the cell controller manager only adds the lost marker ("+runtimev1alpha1.AnnotationLost+") to a host's Lease"); err != nil {
+		return err
+	}
+	return ownership("the cell controller manager", old, cur, []fieldpath.Path{fieldallow.Path("metadata", "annotations", runtimev1alpha1.AnnotationLost)})
 }
 
 // grantHost is the Host incarnation a grant copy records: its host label
