@@ -112,3 +112,48 @@ func TestRetiredCredential(t *testing.T) {
 		}
 	}
 }
+
+// TestInventoryIsTheHostsAlone (B7.4b.16 Step 4; design §4.19): a Host's
+// inventory, InventoryComplete and ForeignMachines are the evidence a
+// quarantine clears on; no identity but the host's own computelet writes
+// them, a cell admin and the cell controllers included. Their other status
+// writes go on.
+func TestInventoryIsTheHostsAlone(t *testing.T) {
+	inv := &runtimeapi.HostInventory{HostUID: "host-uid", SessionUID: "s1", Sequence: 1}
+	admin := &user.DefaultInfo{Name: "cell-admin", Groups: []string{policy.GroupCellAdmins, user.AllAuthenticated}}
+	manager := &user.DefaultInfo{Name: policy.GroupCellControllerManager, Groups: []string{policy.GroupCellControllerManager, user.AllAuthenticated}}
+	write := func(u user.Info, change func(h *runtimeapi.Host)) error {
+		o := storedHost()
+		o.Status.Inventory = inv.DeepCopy()
+		c := o.DeepCopy()
+		change(c)
+		return validate(testPlugin(), attrs(u, admission.Update, "status", c, o))
+	}
+	for _, u := range []user.Info{admin, manager} {
+		for name, change := range map[string]func(h *runtimeapi.Host){
+			"the inventory changed": func(h *runtimeapi.Host) { h.Status.Inventory.Sequence = 2 },
+			"the inventory removed": func(h *runtimeapi.Host) { h.Status.Inventory = nil },
+			"InventoryComplete set": func(h *runtimeapi.Host) {
+				h.Status.Conditions = append(h.Status.Conditions, metav1.Condition{Type: "InventoryComplete", Status: metav1.ConditionTrue, Reason: "Complete"})
+			},
+			"ForeignMachines set": func(h *runtimeapi.Host) {
+				h.Status.Conditions = append(h.Status.Conditions, metav1.Condition{Type: "ForeignMachines", Status: metav1.ConditionFalse, Reason: "None"})
+			},
+		} {
+			if err := write(u, change); err == nil || !strings.Contains(err.Error(), "own computelet") {
+				t.Errorf("%s: %s: %v, want a refusal", u.GetName(), name, err)
+			}
+		}
+		if err := write(u, func(h *runtimeapi.Host) {
+			h.Status.Conditions = append(h.Status.Conditions, metav1.Condition{Type: "Lost", Status: metav1.ConditionTrue, Reason: "LeaseExpired"})
+		}); err != nil {
+			t.Errorf("%s: another status write: %v", u.GetName(), err)
+		}
+	}
+	o := storedHost()
+	c := o.DeepCopy()
+	c.Status.Inventory = inv
+	if err := validate(testPlugin(), attrs(admin, admission.Create, "", c, nil)); err == nil {
+		t.Error("a cell admin created a Host with an inventory")
+	}
+}

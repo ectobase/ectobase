@@ -138,6 +138,7 @@ func StartCell(opts ...CellOption) *Cell {
 	}, cfg: cfg}
 	c.args = append(slices.Clone(c.base), cfg.args...)
 	c.launch()
+	register(c)
 	if !cfg.bare {
 		// The installer's step (cell-controllers plan B D-B4), as the cell
 		// admin; retried while the cell is not ready yet.
@@ -163,6 +164,7 @@ func (c *Cell) StartReplica(opts ...CellOption) *Cell {
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	r := &Cell{CA: c.CA, dir: dir, EtcdURL: c.EtcdURL, base: c.base, args: append(slices.Clone(c.base), cfg.args...), cfg: cfg}
 	r.launch()
+	register(r)
 	return r
 }
 

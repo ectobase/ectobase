@@ -291,6 +291,11 @@ func writeInventory(ctx context.Context, c client.Client, h *runtimev1alpha1.Hos
 		AllocationNonce: nonce}
 	meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionInventoryComplete, Status: metav1.ConditionTrue, Reason: "Complete", Message: "testenv"})
 	meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionForeignMachines, Status: metav1.ConditionFalse, Reason: "None", Message: "testenv"})
+	// Only the host's own computelet reports its inventory (B7.4b.16
+	// Step 4): written as the host, in the cell that holds it.
+	if w := hostWriter(ctx, h); w != nil {
+		c = w
+	}
 	return c.Status().Update(ctx, h, client.FieldOwner("testenv-inventory"))
 }
 
