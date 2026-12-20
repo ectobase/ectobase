@@ -158,8 +158,8 @@ func startUntil(parent context.Context, mgr interface{ Start(context.Context) er
 // liveness check, and runs the manager until a signal stops it or its
 // leadership tenure ends (StartManager). It exits
 // with 0 on --help, 2 on bad flags, 1 on any other failure.
-func Main(name, usage, electionID string, args []string, assemble func(ctrl.Manager, *Flags, string) error) {
-	fs, finish := NewFlagSet(name)
+func Main(name, usage, electionID string, args []string, own Own, assemble func(ctrl.Manager, *Flags, string) error) {
+	fs, finish := NewFlagSet(name, own)
 	err := fs.Parse(args)
 	var f *Flags
 	if err == nil {

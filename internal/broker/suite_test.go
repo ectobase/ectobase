@@ -24,6 +24,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
 	"github.com/ectobase/ectobase/internal/fakes"
@@ -98,6 +99,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		Pool:          mgr.GetClient(),
 		PoolName:      servedPool,
 		Refusals:      refusals,
+		Config:        cellconfig.NewReader(mgr.GetClient()).Get,
 	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
 	// The cell's CellIdentity, which carries DeliveryHealthy (the suite runs no
 	// registration loop to create it).

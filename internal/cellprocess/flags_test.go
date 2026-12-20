@@ -14,7 +14,7 @@ import (
 )
 
 func parse(args ...string) (*Flags, error) {
-	fs, finish := NewFlagSet("ectobase-cell-scheduler")
+	fs, finish := NewFlagSet("ectobase-cell-scheduler", nil)
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}

@@ -34,9 +34,14 @@ type Flags struct {
 	Zap                     zap.Options
 }
 
-// NewFlagSet returns the flags of the process name, and a function that
-// checks them once parsed and returns them.
-func NewFlagSet(name string) (*flag.FlagSet, func() (*Flags, error)) {
+// Own registers a process's own flags, beyond the ones it shares with the
+// other cell controller (Flags), on its flag set and returns their check,
+// run once they are parsed. Nil: the process has none.
+type Own func(*flag.FlagSet) func() error
+
+// NewFlagSet returns the flags of the process name, with its own, and a
+// function that checks them once parsed and returns the shared ones.
+func NewFlagSet(name string, own Own) (*flag.FlagSet, func() (*Flags, error)) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	f := &Flags{}
@@ -51,6 +56,10 @@ func NewFlagSet(name string) (*flag.FlagSet, func() (*Flags, error)) {
 	fs.StringVar(&f.MetricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
 	fs.StringVar(&f.ProbeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
 	f.Zap.BindFlags(fs)
+	check := func() error { return nil }
+	if own != nil {
+		check = own(fs)
+	}
 	return fs, func() (*Flags, error) {
 		switch {
 		case !leaderElect:
@@ -65,6 +74,9 @@ func NewFlagSet(name string) (*flag.FlagSet, func() (*Flags, error)) {
 		// election and progress Leases there and nowhere else (spec §5.3).
 		case f.LeaderElectionNamespace != runtimev1alpha1.DefaultElectionNamespace:
 			return nil, fmt.Errorf("--leader-election-namespace must be %s: the cell admits the controllers' Leases only there", runtimev1alpha1.DefaultElectionNamespace)
+		}
+		if err := check(); err != nil {
+			return nil, err
 		}
 		return f, nil
 	}

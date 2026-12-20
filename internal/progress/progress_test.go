@@ -174,6 +174,34 @@ var _ = Describe("the progress Lease", func() {
 		synced.Store(true)
 		Eventually(w.renewed).WithContext(ctx).WithTimeout(specWait).Should(BeTrue())
 	})
+
+	// The cell scheduler holds its progress Lease until its first
+	// allocation classification (design §4.11): Ready.
+	It("is renewed by no process before it is Ready, caches synced or not", func(ctx SpecContext) {
+		mgr := electedManager(cell.ControllerManagerConfig(), policy.LeaseControllerManager)
+		writer, err := client.New(cell.ControllerManagerConfig(), client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		var ready atomic.Bool
+		Expect(mgr.Add(&progress.Renewer{
+			Client:    writer,
+			Namespace: runtimev1alpha1.DefaultElectionNamespace,
+			Name:      policy.LeaseControllerManagerProgress,
+			Duration:  3 * time.Second,
+			Interval:  200 * time.Millisecond,
+			Bound:     2 * time.Second,
+			Tracker:   &progress.Tracker{},
+			Synced:    func() bool { return true },
+			Ready:     ready.Load,
+		})).To(Succeed())
+		start(ctx, mgr)
+
+		w := &watcher{key: client.ObjectKey{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: policy.LeaseControllerManagerProgress}}
+		// A Lease an earlier spec left is not renewed.
+		Consistently(w.renewed).WithContext(ctx).WithTimeout(2 * time.Second).Should(BeFalse())
+
+		ready.Store(true)
+		Eventually(w.renewed).WithContext(ctx).WithTimeout(specWait).Should(BeTrue())
+	})
 })
 
 var _ = Describe("a stalled leader", func() {
