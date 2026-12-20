@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/clientrate"
 	"github.com/ectobase/ectobase/internal/progress"
 )
 
@@ -32,6 +33,9 @@ type Flags struct {
 	MetricsAddr             string
 	ProbeAddr               string
 	Zap                     zap.Options
+	// CellAPI is --cell-api-qps and --cell-api-burst: the client-side rate
+	// limit of every client of the cell-apiserver (clientrate).
+	CellAPI clientrate.Limit
 }
 
 // Own registers a process's own flags, beyond the ones it shares with the
@@ -55,6 +59,7 @@ func NewFlagSet(name string, own Own) (*flag.FlagSet, func() (*Flags, error)) {
 	fs.DurationVar(&f.ProgressStallBound, "progress-stall-bound", progress.DefaultStallBound, "How long one reconcile may be in flight before the process stops renewing its progress Lease.")
 	fs.StringVar(&f.MetricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
 	fs.StringVar(&f.ProbeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
+	f.CellAPI.Register(fs, "cell-api", "the cell-apiserver", clientrate.Controllers)
 	f.Zap.BindFlags(fs)
 	check := func() error { return nil }
 	if own != nil {
@@ -74,6 +79,9 @@ func NewFlagSet(name string, own Own) (*flag.FlagSet, func() (*Flags, error)) {
 		// election and progress Leases there and nowhere else (spec §5.3).
 		case f.LeaderElectionNamespace != runtimev1alpha1.DefaultElectionNamespace:
 			return nil, fmt.Errorf("--leader-election-namespace must be %s: the cell admits the controllers' Leases only there", runtimev1alpha1.DefaultElectionNamespace)
+		}
+		if err := f.CellAPI.Check("cell-api"); err != nil {
+			return nil, err
 		}
 		if err := check(); err != nil {
 			return nil, err

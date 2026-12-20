@@ -185,6 +185,7 @@ func run(ctx context.Context, f *Flags, electionID string, assemble func(ctrl.Ma
 	if err != nil {
 		return fmt.Errorf("loading the cell kubeconfig: %w", err)
 	}
+	f.CellAPI.Apply(cfg)
 	opts, tenure, err := ManagerOptions(f, cfg, Scheme(), electionID)
 	if err != nil {
 		return err

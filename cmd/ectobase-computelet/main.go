@@ -30,7 +30,7 @@ func main() {
 	}
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-computelet --cell-kubeconfig=PATH --host-name=NAME --pool=POOL --cpu=CPU --memory=MEMORY [--machine-runtime-endpoint=unix:///...] [--network-plugin-endpoint=unix:///... ...] [--volume-plugin-endpoint=unix:///...]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-computelet --cell-kubeconfig=PATH --host-name=NAME --pool=POOL --cpu=CPU --memory=MEMORY [--machine-runtime-endpoint=unix:///...] [--network-plugin-endpoint=unix:///... ...] [--volume-plugin-endpoint=unix:///...] [--cell-api-qps=20] [--cell-api-burst=40]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -47,6 +47,7 @@ func main() {
 		log.Error(err, "loading the cell kubeconfig")
 		os.Exit(1)
 	}
+	c.cellAPI.Apply(opts.Config)
 	machineConn, err := socket.Dial(c.machineRuntime)
 	if err != nil {
 		log.Error(err, "dialing the MachineRuntime endpoint", "endpoint", c.machineRuntime)

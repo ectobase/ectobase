@@ -41,6 +41,10 @@ func TestFlagsDefaults(t *testing.T) {
 	if f.MetricsAddr != ":8080" || f.ProbeAddr != ":8081" {
 		t.Errorf("metrics %q, probes %q", f.MetricsAddr, f.ProbeAddr)
 	}
+	// Not client-go's default of 5 and 10 (design §4.11 measurements).
+	if f.CellAPI.QPS != 50 || f.CellAPI.Burst != 100 {
+		t.Errorf("--cell-api-qps %v, --cell-api-burst %v", f.CellAPI.QPS, f.CellAPI.Burst)
+	}
 }
 
 func TestFlagsSet(t *testing.T) {
@@ -55,12 +59,14 @@ func TestFlagsSet(t *testing.T) {
 
 func TestFlagsReject(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no cell kubeconfig":    {},
-		"unknown flag":          {"--cell-kubeconfig=/etc/cell", "--bogus"},
-		"no stall bound":        {"--cell-kubeconfig=/etc/cell", "--progress-stall-bound=0s"},
-		"a negative bound":      {"--cell-kubeconfig=/etc/cell", "--progress-stall-bound=-1s"},
-		"no lease namespace":    {"--cell-kubeconfig=/etc/cell", "--lease-namespace="},
-		"no election namespace": {"--cell-kubeconfig=/etc/cell", "--leader-election-namespace="},
+		"no cell kubeconfig":     {},
+		"unknown flag":           {"--cell-kubeconfig=/etc/cell", "--bogus"},
+		"no stall bound":         {"--cell-kubeconfig=/etc/cell", "--progress-stall-bound=0s"},
+		"a negative bound":       {"--cell-kubeconfig=/etc/cell", "--progress-stall-bound=-1s"},
+		"no lease namespace":     {"--cell-kubeconfig=/etc/cell", "--lease-namespace="},
+		"no election namespace":  {"--cell-kubeconfig=/etc/cell", "--leader-election-namespace="},
+		"no rate":                {"--cell-kubeconfig=/etc/cell", "--cell-api-qps=0"},
+		"a burst below the rate": {"--cell-kubeconfig=/etc/cell", "--cell-api-qps=50", "--cell-api-burst=10"},
 		// The cell's permission matrix lets the controllers write their
 		// Leases in ectobase-election only (cell-controllers spec §5.3).
 		"another election namespace": {"--cell-kubeconfig=/etc/cell", "--leader-election-namespace=kube-system"},

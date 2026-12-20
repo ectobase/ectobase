@@ -321,6 +321,7 @@ the chart sets `--cell-kubeconfig`):
 | `--leader-elect` | `true` | must stay true |
 | `--leader-election-namespace` | `ectobase-election` | must stay `ectobase-election` |
 | `--progress-stall-bound` | `2m` | how long one reconcile may run before the progress Lease stops being renewed |
+| `--cell-api-qps`, `--cell-api-burst` | `50`, `100` | the client-side rate limit of the process's cell-apiserver clients; a placement costs the scheduler about 8 requests |
 | `--metrics-bind-address`, `--health-probe-bind-address` | `:8080`, `:8081` | |
 
 Neither takes `--pool`: the scheduler binds each instance copy by its own
@@ -548,6 +549,7 @@ The broker's flags (`broker.flags`; the chart sets the first four):
 | `--cell-kubeconfig` | `/etc/ectobase/cell-kubeconfig/kubeconfig` | the cell-apiserver, with `cell.brokerSecret` |
 | `--heartbeat-duration` | `40s` | the heartbeat Lease's duration, at most 2m (the longest central trusts); renewed every quarter of it |
 | `--health-interval`, `--health-jitter` | `30s`, `10s` | how often the health report is written when nothing changed; their sum must stay below central's health deadline (100s) |
+| `--cell-api-qps`, `--cell-api-burst`, `--central-api-qps`, `--central-api-burst` | `50`, `100`, `50`, `100` | the client-side rate limits of the broker's clients of its cell and of central |
 
 `--pools`, `--pool-lease-duration`, `--pool-lease-namespace`,
 `--central-credential-status`, `--host-grace` and `--lost-host-quarantine`

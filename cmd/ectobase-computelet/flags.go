@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/clientrate"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -26,6 +27,7 @@ type config struct {
 	machineRuntime string
 	networkPlugins []string
 	volumePlugin   string
+	cellAPI        clientrate.Limit
 	options        computelet.Options
 	zap            zap.Options
 }
@@ -73,10 +75,14 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 		c.options.StorageAddresses = append(c.options.StorageAddresses, s)
 		return nil
 	})
+	c.cellAPI.Register(fs, "cell-api", "the cell-apiserver", clientrate.Host)
 	c.zap.BindFlags(fs)
 	return fs, func() (*config, error) {
 		if c.cellKubeconfig == "" || c.options.HostName == "" || c.options.Pool == "" || cpu == "" || memory == "" {
 			return nil, errors.New("--cell-kubeconfig, --host-name, --pool, --cpu and --memory are required")
+		}
+		if err := c.cellAPI.Check("cell-api"); err != nil {
+			return nil, err
 		}
 		cpuQ, err := resource.ParseQuantity(cpu)
 		if err != nil {

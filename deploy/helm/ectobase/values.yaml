@@ -104,6 +104,10 @@ broker:
   # lost-host quarantine are the cell's CellConfiguration, which its installer
   # creates.
   flags:
+    cell-api-burst: 100
+    cell-api-qps: 50
+    central-api-burst: 100
+    central-api-qps: 50
     health-interval: 30s
     health-jitter: 10s
     health-probe-bind-address: ":8081"
@@ -129,6 +133,8 @@ cellScheduler:
   # and leader-election-namespace ectobase-election.
   flags:
     allocation-sweep-period: 10m
+    cell-api-burst: 100
+    cell-api-qps: 50
     health-probe-bind-address: ":8081"
     leader-elect: true
     leader-election-namespace: ectobase-election
@@ -148,6 +154,8 @@ cellControllerManager:
   image: ectobase-cell-controller-manager
   replicas: 1
   flags:
+    cell-api-burst: 100
+    cell-api-qps: 50
     health-probe-bind-address: ":8081"
     leader-elect: true
     leader-election-namespace: ectobase-election
@@ -255,6 +263,8 @@ computelet:
   # and its hosts; --cpu and --memory are required.
   flags:
     call-timeout: 30s
+    cell-api-burst: 40
+    cell-api-qps: 20
     cpu: ""
     host-labels: ""
     host-lock-file: /run/ectobase/computelet.lock

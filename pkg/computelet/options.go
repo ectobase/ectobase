@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/clientrate"
 )
 
 const (
@@ -192,6 +193,10 @@ func (o *Options) complete() error {
 	if o.MetricsBindAddress == "" {
 		o.MetricsBindAddress = "0"
 	}
+	// The clients are rate limited explicitly, not at client-go's default of
+	// 5 requests per second, unless the caller set a limit of its own.
+	o.Config = rest.CopyConfig(o.Config)
+	clientrate.Default(o.Config, clientrate.Host)
 	if err := validateStorageAddresses(o.StorageAddresses); err != nil {
 		return err
 	}

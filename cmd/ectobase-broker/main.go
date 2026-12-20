@@ -30,7 +30,7 @@ import (
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --cell-kubeconfig=PATH --cell=CELL --pool=POOL [--leader-elect=false] [--leader-election-namespace=ectobase-election] [--heartbeat-duration=40s] [--health-interval=30s] [--health-jitter=10s] [--lease-namespace=ectobase-system] [--metrics-bind-address=:8080] [--health-probe-bind-address=:8081] [--zap-log-level=info] [--zap-devel] [--zap-encoder=json|console] [--zap-stacktrace-level=error] [--zap-time-encoding=epoch]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --cell-kubeconfig=PATH --cell=CELL --pool=POOL [--leader-elect=false] [--leader-election-namespace=ectobase-election] [--heartbeat-duration=40s] [--health-interval=30s] [--health-jitter=10s] [--lease-namespace=ectobase-system] [--cell-api-qps=50] [--cell-api-burst=100] [--central-api-qps=50] [--central-api-burst=100] [--metrics-bind-address=:8080] [--health-probe-bind-address=:8081] [--zap-log-level=info] [--zap-devel] [--zap-encoder=json|console] [--zap-stacktrace-level=error] [--zap-time-encoding=epoch]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -51,6 +51,7 @@ func main() {
 		log.Error(err, "loading central kubeconfig")
 		os.Exit(1)
 	}
+	c.centralAPI.Apply(centralCfg)
 	// The cell verifies central against the configured CA; which central
 	// it is (the normalized server and the CA bundle's trust anchors) is
 	// recorded in its CellIdentity and compared at every registration pass
@@ -66,6 +67,7 @@ func main() {
 		log.Error(err, "loading the cell kubeconfig")
 		os.Exit(1)
 	}
+	c.cellAPI.Apply(cellCfg)
 	var lock resourcelock.Interface
 	if c.leaderElect {
 		if lock, err = election.Lock(rest.CopyConfig(cellCfg), c.leaderElectionNamespace, broker.LeaderElectionID, election.RenewDeadline); err != nil {

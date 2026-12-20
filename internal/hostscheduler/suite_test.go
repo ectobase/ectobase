@@ -24,6 +24,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/clientrate"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -86,9 +87,10 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	// progress Lease and its readiness checks.
 	probes = testenv.ProbeAddress()
 	schedCfg := cell.Fenced(ctx, cell.SchedulerConfig(), policy.GroupCellScheduler)
-	// The measurement (measure_test.go) may lift the scheduler's client-side
-	// rate limit, which cmd/ectobase-cell-scheduler leaves at client-go's
-	// default (5 QPS, burst 10), to see what it costs.
+	// The scheduler's client-side rate limit is cmd/ectobase-cell-scheduler's
+	// default (--cell-api-qps, --cell-api-burst); the measurement
+	// (measure_test.go) may set another, to see what it costs.
+	clientrate.Controllers.Apply(schedCfg)
 	if v := os.Getenv("ECTOBASE_CELL_MEASURE_SCHEDULER_QPS"); v != "" {
 		qps, err := strconv.ParseFloat(v, 32)
 		Expect(err).NotTo(HaveOccurred())

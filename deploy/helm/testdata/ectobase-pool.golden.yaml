@@ -434,7 +434,11 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - "--cell=cell-a"
+            - "--cell-api-burst=100"
+            - "--cell-api-qps=50"
             - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
+            - "--central-api-burst=100"
+            - "--central-api-qps=50"
             - "--central-kubeconfig=/etc/ectobase/central-kubeconfig/kubeconfig"
             - "--health-interval=30s"
             - "--health-jitter=10s"
@@ -560,6 +564,8 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - "--allocation-sweep-period=10m"
+            - "--cell-api-burst=100"
+            - "--cell-api-qps=50"
             - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
             - "--health-probe-bind-address=:8081"
             - "--leader-elect=true"
@@ -651,6 +657,8 @@ spec:
           image: ghcr.io/ectobase/ectobase-cell-controller-manager:dev
           imagePullPolicy: IfNotPresent
           args:
+            - "--cell-api-burst=100"
+            - "--cell-api-qps=50"
             - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
             - "--health-probe-bind-address=:8081"
             - "--leader-elect=true"
@@ -788,6 +796,8 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - "--call-timeout=30s"
+            - "--cell-api-burst=40"
+            - "--cell-api-qps=20"
             - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
             - "--cpu=4"
             - "--host-lock-file=/run/ectobase/computelet.lock"
@@ -939,6 +949,8 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - "--call-timeout=30s"
+            - "--cell-api-burst=40"
+            - "--cell-api-qps=20"
             - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
             - "--cpu=4"
             - "--host-lock-file=/run/ectobase/computelet.lock"

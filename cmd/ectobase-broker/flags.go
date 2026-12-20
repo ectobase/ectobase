@@ -17,6 +17,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/clientrate"
 )
 
 // config is the parsed command line.
@@ -33,6 +34,8 @@ type config struct {
 	heartbeatDuration       time.Duration
 	healthInterval          time.Duration
 	healthJitter            time.Duration
+	cellAPI                 clientrate.Limit
+	centralAPI              clientrate.Limit
 	zap                     zap.Options
 }
 
@@ -85,6 +88,8 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.DurationVar(&c.heartbeatDuration, "heartbeat-duration", broker.DefaultHeartbeatDuration, "Duration of the cell's heartbeat Lease in central (ectobase-cells/cell-<cell>); it is renewed every quarter of it.")
 	fs.DurationVar(&c.healthInterval, "health-interval", broker.DefaultHealthInterval, "How often the cell's health is reported to its ComputeCell when nothing meaningful changed (a change is reported at once).")
 	fs.DurationVar(&c.healthJitter, "health-jitter", broker.DefaultHealthJitter, "Bound of the per-cell jitter added to --health-interval.")
+	c.cellAPI.Register(fs, "cell-api", "the cell-apiserver", clientrate.Controllers)
+	c.centralAPI.Register(fs, "central-api", "central", clientrate.Controllers)
 	c.zap.BindFlags(fs)
 	return fs, func() (*config, error) {
 		if c.centralKubeconfig == "" || c.cellKubeconfig == "" || c.cell == "" || c.pool == "" {
@@ -117,6 +122,12 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 		// broker reads the cell processes' Leases there (CellCacheOptions).
 		case c.leaderElectionNamespace != runtimev1alpha1.DefaultElectionNamespace:
 			return nil, fmt.Errorf("--leader-election-namespace must be %s: the cell admits the controllers' Leases only there", runtimev1alpha1.DefaultElectionNamespace)
+		}
+		if err := c.cellAPI.Check("cell-api"); err != nil {
+			return nil, err
+		}
+		if err := c.centralAPI.Check("central-api"); err != nil {
+			return nil, err
 		}
 		return c, nil
 	}

@@ -11,6 +11,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/clientrate"
 )
 
 // required are the flags every command line needs.
@@ -40,6 +41,10 @@ func TestParseFlags(t *testing.T) {
 	if !c.leaderElect {
 		t.Error("leader election is off by default")
 	}
+	// Explicit client rate limits, not client-go's 5 and 10 (design §4.11).
+	if c.cellAPI != clientrate.Controllers || c.centralAPI != clientrate.Controllers {
+		t.Errorf("cell API %+v, central API %+v", c.cellAPI, c.centralAPI)
+	}
 }
 
 func TestParseFlagsLeaderElectionCanBeTurnedOff(t *testing.T) {
@@ -67,6 +72,8 @@ func TestParseFlagsRejects(t *testing.T) {
 		"a heartbeat longer than central trusts": with("--heartbeat-duration=2m1s"),
 		"health reports past the deadline":       with("--health-interval=90s", "--health-jitter=10s"),
 		"no election namespace":                  with("--leader-election-namespace="),
+		"no cell API rate":                       with("--cell-api-qps=0"),
+		"a central API burst below its rate":     with("--central-api-qps=20", "--central-api-burst=5"),
 		// A pool is a MachinePool name and a label value, a cell a
 		// ComputeCell name and part of a ServiceAccount's: DNS-1123 labels.
 		"a 64-character pool": {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a", "--pool=" + strings.Repeat("p", 64)},
