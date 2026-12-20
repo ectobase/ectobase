@@ -737,6 +737,8 @@ var _ = Describe("host incarnations", Ordered, func() {
 
 		By("(c) a cell admin releases it with a reason: lowered, the reason kept")
 		const reason = "fenced by the operator (§7 #40)"
+		records := watchRecords(ctx, admin)
+		var releasedAt string
 		Eventually(func(g Gomega) {
 			rec := record(ctx, g)
 			g.Expect(rec.Spec.HostUID).To(Equal(lost.UID))
@@ -749,18 +751,20 @@ var _ = Describe("host incarnations", Ordered, func() {
 			// The write as stored.
 			g.Expect(rec.Spec.LostQuarantineUntil).To(BeNil())
 			g.Expect(rec.Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationQuarantineReleaseReason, reason))
+			releasedAt = rec.ResourceVersion
 		}).Should(Succeed())
-		// Open (reported): the scheduler's retire raises the carried
-		// quarantine again from the final Host it saw; the name then waits
-		// for the old deadline after all.
-		Eventually(func(g Gomega) {
-			rec := &runtimev1alpha1.HostAllocation{}
-			err := admin.Get(ctx, client.ObjectKey{Name: host}, rec)
-			if err == nil && rec.Spec.HostUID == lost.UID && rec.Spec.LostQuarantineUntil != nil {
-				GinkgoWriter.Printf("RERAISED the released quarantine to %s\n", rec.Spec.LostQuarantineUntil)
+		By("(c) the release is durable: no later version of the retired record raises it again, and the record goes before the old deadline")
+		Eventually(admin.Get).WithArguments(ctx, client.ObjectKey{Name: host}, &runtimev1alpha1.HostAllocation{}).
+			WithTimeout(time.Until(lost.Status.QuarantineUntil.Time)).Should(Satisfy(apierrors.IsNotFound), "the retired record drains and goes")
+		after := false
+		for _, rec := range records.of(lost.UID) {
+			after = after || rec.ResourceVersion == releasedAt
+			if after {
+				Expect(rec.Spec.LostQuarantineUntil).To(BeNil(), "revision %s raised the released quarantine again", rec.ResourceVersion)
+				Expect(rec.Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationQuarantineReleaseReason, reason))
 			}
-			g.Expect(err).To(Satisfy(apierrors.IsNotFound), "the retired record drains and goes")
-		}).WithTimeout(time.Minute).Should(Succeed())
+		}
+		Expect(after).To(BeTrue(), "the watch saw the release")
 		returnToService(ctx)
 		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "l40"}}
 		Expect(admin.Delete(ctx, inst)).To(Succeed())
