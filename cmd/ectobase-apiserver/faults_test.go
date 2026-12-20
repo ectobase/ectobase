@@ -20,4 +20,7 @@ func TestProductionInjectsNoFaults(t *testing.T) {
 	if central.Hooks != (fence.Hooks{}) {
 		t.Fatalf("a production build injects central faults: %+v", central.Hooks)
 	}
+	if cellOptions.AfterAdmission != nil {
+		t.Fatalf("a production build pauses admitted requests: %T", cellOptions.AfterAdmission)
+	}
 }

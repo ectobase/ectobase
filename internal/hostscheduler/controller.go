@@ -79,6 +79,10 @@ type Reconciler struct {
 	// classification of this tenure has completed (Sweep.Classified):
 	// until then nothing is placed (design §4.17).
 	Classified func() bool
+	// AfterWrite, when set, is called after each reservation (StepReserve)
+	// and each binding (StepBind) the cell answered 2xx: a test seam for
+	// the cellfaults build's crash hook; nil in production.
+	AfterWrite func(step string)
 
 	// leases times the hosts' Lease renewals by the local clock.
 	leases liveness.Observer
@@ -397,6 +401,7 @@ func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineIns
 		}
 		return true, err
 	}
+	r.afterWrite(StepBind)
 	if fresh.Labels == nil {
 		fresh.Labels = map[string]string{}
 	}
@@ -470,6 +475,7 @@ func (r *Reconciler) reserve(ctx context.Context, host string, entry runtimev1al
 		err := r.Update(ctx, rec, client.FieldOwner(FieldManager))
 		switch {
 		case err == nil:
+			r.afterWrite(StepReserve)
 			return &runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}, nil
 		case apierrors.IsConflict(err):
 			continue
@@ -1043,4 +1049,17 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&runtimev1alpha1.HostAllocation{}, byLeaseHost).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r.tracked())
+}
+
+// The writes AfterWrite reports.
+const (
+	StepReserve = "reserve"
+	StepBind    = "bind"
+)
+
+// afterWrite reports a write of step the cell answered 2xx to AfterWrite.
+func (r *Reconciler) afterWrite(step string) {
+	if r.AfterWrite != nil {
+		r.AfterWrite(step)
+	}
 }

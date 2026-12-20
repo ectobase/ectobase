@@ -21,6 +21,10 @@ import (
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 )
 
+// afterWrite is the scheduler's crash hook; only the cellfaults build sets
+// it (faults.go).
+var afterWrite func(step string)
+
 const usage = "usage: ectobase-cell-scheduler --cell-kubeconfig=PATH [--allocation-sweep-period=10m] [--lease-namespace=ectobase-system] [--leader-election-namespace=ectobase-election] [--progress-stall-bound=2m] [--metrics-bind-address=:8080] [--health-probe-bind-address=:8081] [--zap-log-level=info] [--zap-devel] [--zap-encoder=json|console] [--zap-stacktrace-level=error] [--zap-time-encoding=epoch]"
 
 func main() {
@@ -34,6 +38,6 @@ func main() {
 	o := &options{}
 	cellprocess.Main(name, usage, policy.LeaseScheduler, os.Args[1:], o.register, func(mgr ctrl.Manager, f *cellprocess.Flags, identity string) error {
 		return hostscheduler.Assemble(mgr, hostscheduler.Options{LeaseNamespace: f.LeaseNamespace, StallBound: f.ProgressStallBound, Holder: identity,
-			SweepPeriod: o.SweepPeriod})
+			SweepPeriod: o.SweepPeriod, AfterWrite: afterWrite})
 	})
 }

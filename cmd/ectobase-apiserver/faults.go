@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/ectobase/ectobase/internal/cellfaults"
 	"github.com/ectobase/ectobase/internal/cellserver/boundary"
 	"github.com/ectobase/ectobase/internal/fence"
 )
@@ -37,6 +38,15 @@ func init() {
 		},
 		FailOwnerReads:     os.Getenv("ECTOBASE_CELL_FAIL_OWNER_READS"),
 		FailAdmissionReads: os.Getenv("ECTOBASE_CELL_FAIL_ADMISSION_READS"),
+	}
+	// The admission pause hook (cell allocation and fencing design §7,
+	// Mechanisms): the last plugin of the cell's chain.
+	pause, err := cellfaults.PauseFromEnv()
+	if err != nil {
+		panic(err)
+	}
+	if pause != nil {
+		cellOptions.AfterAdmission = pause
 	}
 	// Central's cell boundary (cell-controllers spec §12; test/centralcell):
 	// a replica whose fence lags, stalls or is interrupted.
