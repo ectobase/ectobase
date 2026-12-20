@@ -46,7 +46,7 @@ var _ = Describe("host scheduler", func() {
 
 	// Hosts are cluster-scoped, so every spec gets its own pool, named after
 	// its namespace, and its own host names.
-	poolName := func() string { return ns.Name }
+	poolName := func() string { return cellPool }
 	hostName := func(suffix string) string { return ns.Name + "-" + suffix }
 
 	resources := func(cpu, mem string) corev1.ResourceList {
@@ -173,6 +173,7 @@ var _ = Describe("host scheduler", func() {
 	BeforeEach(func() {
 		// A cell has no Namespace objects (cell-apiserver spec §3.4): a namespace is a name.
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: names.SimpleNameGenerator.GenerateName("hostsched-")}}
+		deleteInstances(ns.Name)
 	})
 
 	It("binds an instance to a live host that fits and reports HostScheduled", func() {
@@ -613,14 +614,25 @@ var _ = Describe("host scheduler", func() {
 		w.fail["update hostallocations/"+a] = apierrors.NewConflict(runtimev1alpha1.Resource("hostallocations"), a, errors.New("injected"))
 		before := len(w.log())
 		reconcile(web)
-		Expect(w.log()[before:]).To(Equal([]string{
+		// The suite's scheduler follows the binding as soon as it sees it,
+		// and may label the grant first: then this one finds it labelled.
+		Expect(w.log()[before:]).To(Or(Equal([]string{
 			"update hostallocations/" + a, // 409
 			"update hostallocations/" + a, // reserve
 			"apply machineinstances/web",  // bind
 			"update hostallocations/" + a, // confirm
 			"apply networkattachments/web.eth0",
 			"status machineinstances/web",
-		}))
+		}), Equal([]string{
+			"update hostallocations/" + a,
+			"update hostallocations/" + a,
+			"apply machineinstances/web",
+			"update hostallocations/" + a,
+			"status machineinstances/web",
+		})))
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+		Expect(na.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, a))
 		Expect(hostOf("web")).To(Equal(a))
 		Expect(entries(a)).To(HaveKeyWithValue("web", runtimev1alpha1.AllocationBound))
 
@@ -842,6 +854,147 @@ var _ = Describe("host scheduler", func() {
 			}
 		}
 		Expect(managers).To(ConsistOf(hostscheduler.BindingFieldManager))
+	})
+
+	// appendNIC appends interface iface to bound instance name, with its
+	// grant copy name.iface (plugin evpn, Ready, controlled by the
+	// instance), as the broker delivers an interface added to a running
+	// Machine (design §4.16 step 1).
+	appendNIC := func(name, iface string) {
+		inst := &runtimev1alpha1.MachineInstance{}
+		Eventually(func() error {
+			if err := pool.Get(ctx, key(name), inst); err != nil {
+				return err
+			}
+			inst.Spec.Interfaces = append(inst.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: iface, AttachmentName: name + "." + iface})
+			return pool.Update(ctx, inst)
+		}).Should(Succeed())
+		na := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name + "." + iface, OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
+			}}},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, Plugin: "evpn",
+				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: poolName()}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+		}
+		Expect(pool.Create(ctx, na)).To(Succeed())
+		na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")}
+		Expect(pool.Status().Update(ctx, na)).To(Succeed())
+	}
+	// slotsOf is the interfaces of name's entry in host's record.
+	slotsOf := func(g Gomega, host, name string) []runtimev1alpha1.AllocationInterface {
+		inst := &runtimev1alpha1.MachineInstance{}
+		g.Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
+		rec := &runtimev1alpha1.HostAllocation{}
+		g.Expect(pool.Get(ctx, client.ObjectKey{Name: host}, rec)).To(Succeed())
+		for _, e := range rec.Spec.Entries {
+			if e.InstanceUID == inst.UID {
+				return e.Interfaces
+			}
+		}
+		return nil
+	}
+	interfacesReserved := func(g Gomega, name string) *metav1.Condition {
+		inst := &runtimev1alpha1.MachineInstance{}
+		g.Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
+		return meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionInterfacesReserved)
+	}
+
+	It("reserves a NIC slot for an interface added to a bound instance before it labels its grant copy (§4.16 NIC delta)", func() {
+		h := newHost("a", "2", "2Gi")
+		renew(h)
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+		Eventually(labelOf).WithArguments("web.eth0").Should(Equal(h))
+
+		appendNIC("web", "eth1")
+		Eventually(func(g Gomega) {
+			g.Expect(slotsOf(g, h, "web")).To(ContainElement(runtimev1alpha1.AllocationInterface{Name: "eth1", Attachment: "web.eth1", Plugin: "evpn"}))
+			g.Expect(labelOf("web.eth1")).To(Equal(h), "labelled once its slot is reserved")
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(interfacesReserved(g, "web")).To(BeNil(), "no slot was ever missing for long")
+		}).
+			WithTimeout(time.Second).Should(Succeed())
+
+		By("the interface removed and its grant copy deleted: the slot is released (NIC shrink)")
+		Eventually(func() error {
+			inst := &runtimev1alpha1.MachineInstance{}
+			if err := pool.Get(ctx, key("web"), inst); err != nil {
+				return err
+			}
+			inst.Spec.Interfaces = inst.Spec.Interfaces[:1]
+			return pool.Update(ctx, inst)
+		}).Should(Succeed())
+		Expect(pool.Delete(ctx, &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth1"}})).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(slotsOf(g, h, "web")).To(Equal([]runtimev1alpha1.AllocationInterface{{Name: "eth0", Attachment: "web.eth0", Plugin: "evpn"}}))
+		}).Should(Succeed())
+	})
+
+	It("reports InterfacesReserved=False/NoFit and labels nothing while the plugin is full, and reserves once it has room (§4.16)", func() {
+		h := newHost("a", "4", "4Gi")
+		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Capacity: 1})
+		renew(h)
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+
+		appendNIC("web", "eth1")
+		Eventually(func(g Gomega) {
+			c := interfacesReserved(g, "web")
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
+			g.Expect(c.Message).To(ContainSubstring("eth1 (evpn)"))
+		}).Should(Succeed())
+		Consistently(labelOf).WithArguments("web.eth1").WithTimeout(2*time.Second).Should(BeEmpty(), "no label without a slot")
+		Expect(hostOf("web")).To(Equal(h), "the instance runs on without the NIC")
+
+		By("the plugin gaining room")
+		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Capacity: 2})
+		Eventually(func(g Gomega) {
+			c := interfacesReserved(g, "web")
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(labelOf("web.eth1")).To(Equal(h))
+		}).Should(Succeed())
+	})
+
+	It("reserves no NIC slot on a record over its capacity in another dimension (§4.15 N2, §4.16)", func() {
+		h := newHost("a", "2", "2Gi")
+		renew(h)
+		newGrant(newInstance("web", "2", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+
+		By("the host's cpu shrinking below what is allocated: the record is Overcommitted")
+		setCPU := func(cpu string) {
+			Eventually(func() error {
+				host := &runtimev1alpha1.Host{}
+				if err := pool.Get(ctx, client.ObjectKey{Name: h}, host); err != nil {
+					return err
+				}
+				host.Spec.Resources = resources(cpu, "2Gi")
+				return pool.Update(ctx, host)
+			}).Should(Succeed())
+		}
+		setCPU("1")
+		Eventually(func(g Gomega) {
+			rec := &runtimev1alpha1.HostAllocation{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h}, rec)).To(Succeed())
+			g.Expect(rec.Spec.Capacity.CPU.String()).To(Equal("1"))
+		}).Should(Succeed())
+
+		appendNIC("web", "eth1")
+		Eventually(func(g Gomega) {
+			c := interfacesReserved(g, "web")
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
+		}).Should(Succeed())
+		Consistently(labelOf).WithArguments("web.eth1").WithTimeout(2 * time.Second).Should(BeEmpty())
+
+		By("the cpu restored")
+		setCPU("2")
+		Eventually(labelOf).WithArguments("web.eth1").Should(Equal(h))
 	})
 
 	It("labels a grant copy delivered after the binding, and none another instance controls (§4.4)", func() {
