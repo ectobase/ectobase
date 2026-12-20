@@ -5,8 +5,11 @@ package computelet_test
 
 import (
 	"context"
+	"fmt"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -100,6 +103,47 @@ var _ = Describe("runtime inventory", func() {
 		}).Should(Succeed())
 		Consistently(h.machineCount).WithTimeout(2*time.Second).Should(Equal(1), "a foreign machine is never deleted")
 
+	})
+
+	// incomplete is h's InventoryComplete condition once it is False.
+	incomplete := func(g Gomega, name string) *metav1.Condition {
+		c := meta.FindStatusCondition(host(name).Status.Conditions, runtimev1alpha1.ConditionInventoryComplete)
+		g.Expect(c).NotTo(BeNil())
+		g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		return c
+	}
+
+	It("reports an incomplete inventory while the runtime cannot list its machines, and a complete one again after (B7.4b.16 Step 3)", func() {
+		h := newFakeHost()
+		h.calls.failWith(listMachines, status.Error(codes.Unavailable, "the runtime is down"))
+		h.start()
+		Eventually(func(g Gomega) { g.Expect(incomplete(g, h.name).Reason).To(Equal("RuntimeUnavailable")) }).Should(Succeed())
+		h.calls.failWith(listMachines, nil)
+		Eventually(func() bool {
+			return meta.IsStatusConditionTrue(host(h.name).Status.Conditions, runtimev1alpha1.ConditionInventoryComplete)
+		}).Should(BeTrue())
+	})
+
+	It("lists at most 64 foreign machines, reports the inventory incomplete beyond, and stops none (B7.4b.16 Step 3)", func() {
+		h := newFakeHost()
+		for i := range 65 {
+			_, err := h.rawMachines.CreateMachine(ctx, &machinev1alpha1.CreateMachineRequest{
+				Ref:  &machinev1alpha1.MachineRef{Id: fmt.Sprintf("stray-%d", i), MachineId: fmt.Sprintf("m-stray-%d", i), Epoch: 1},
+				Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+				Spec: &machinev1alpha1.MachineSpec{Power: machinev1alpha1.Power_POWER_ON, Resources: &machinev1alpha1.Resources{CpuMillis: 100, MemoryBytes: 1 << 20}}})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		h.start()
+		Eventually(func(g Gomega) {
+			g.Expect(incomplete(g, h.name).Reason).To(Equal("TooManyForeign"))
+			inv := host(h.name).Status.Inventory
+			g.Expect(inv).NotTo(BeNil())
+			g.Expect(inv.Machines).To(Equal(int32(65)))
+			g.Expect(inv.ForeignMachines).To(HaveLen(64))
+		}).Should(Succeed())
+		Consistently(h.machineCount).WithTimeout(2*time.Second).Should(Equal(65), "a foreign machine is never stopped or deleted")
+		Expect(h.calls.count("/" + machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName + "/DeleteMachine")).To(BeZero())
+		Expect(h.calls.count("/" + machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName + "/UpdatePower")).To(BeZero())
 	})
 })
 

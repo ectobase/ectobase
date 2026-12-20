@@ -36,6 +36,7 @@ var _ = Describe("allocation records", func() {
 
 	BeforeEach(func() {
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: names.SimpleNameGenerator.GenerateName("alloc-")}}
+		deleteInstances(ns.Name)
 		// A cell has no Namespace objects: a namespace is a name.
 	})
 
@@ -45,7 +46,7 @@ var _ = Describe("allocation records", func() {
 	// slots and sriov unlimited.
 	newHost := func(suffix, cpu, mem string) *runtimev1alpha1.Host {
 		h := &runtimev1alpha1.Host{
-			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{runtimev1alpha1.LabelPool: ns.Name}},
+			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{runtimev1alpha1.LabelPool: cellPool}},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(mem)}},
 		}
@@ -96,9 +97,9 @@ var _ = Describe("allocation records", func() {
 	}
 	// report writes h's inventory, of session at seq, echoing the nonce of
 	// h's record, complete and explaining every machine, with foreign
-	// leftover attachments on plugin, as its computelet would (written
-	// here as the cell admin: the computelet's own path is B7.4b.16's).
-	report := func(h *runtimev1alpha1.Host, seq int64, foreign map[string]int) {
+	// leftover attachments on plugin, as its computelet would, under its
+	// identity: only it reports its inventory (B7.4b.16 Step 4).
+	tryReport := func(h *runtimev1alpha1.Host, seq int64, foreign map[string]int) error {
 		rec := record(h.Name)
 		Expect(rec).NotTo(BeNil())
 		nonce := ""
@@ -116,7 +117,13 @@ var _ = Describe("allocation records", func() {
 		}
 		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionInventoryComplete, Status: metav1.ConditionTrue, Reason: "Complete"})
 		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionForeignMachines, Status: metav1.ConditionFalse, Reason: "None"})
-		Expect(pool.Status().Update(ctx, h)).To(Succeed())
+		hc, err := client.New(cellEnv.HostConfig(h.Name), client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		return hc.Status().Update(ctx, h)
+	}
+	report := func(h *runtimev1alpha1.Host, seq int64, foreign map[string]int) {
+		GinkgoHelper()
+		Expect(tryReport(h, seq, foreign)).To(Succeed())
 	}
 	// cleared waits for h's record to be cleared by an inventory.
 	cleared := func(h *runtimev1alpha1.Host) {
@@ -201,10 +208,11 @@ var _ = Describe("allocation records", func() {
 		// Nothing but an inventory of its incarnation clears it.
 		Consistently(quarantine).WithArguments(h.Name).WithTimeout(time.Second).Should(Equal(runtimev1alpha1.QuarantineInventoryPending))
 
-		// An inventory of a session the Lease does not name clears nothing.
-		report(h, 1, nil)
+		// An inventory of a session the Lease does not name is refused.
+		Expect(tryReport(h, 1, nil)).NotTo(Succeed(), "an inventory of no Lease's session")
 		Consistently(quarantine).WithArguments(h.Name).WithTimeout(time.Second).Should(Equal(runtimev1alpha1.QuarantineInventoryPending))
 		renew(h)
+		report(h, 1, nil)
 		Eventually(quarantine).WithArguments(h.Name).Should(BeEmpty())
 	})
 

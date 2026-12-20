@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
@@ -49,6 +51,9 @@ func (p *Plugin) bindingTransitions(ctx context.Context, a admission.Attributes)
 		return nil
 	}
 	switch cur := a.GetObject().(type) {
+	case *runtimeapi.Host:
+		old, _ := a.GetOldObject().(*runtimeapi.Host)
+		return inventoryUnchanged(old, cur)
 	case *runtimeapi.MachineInstance:
 		var old *runtimeapi.MachineInstance
 		if op == admission.Update {
@@ -181,4 +186,26 @@ func controller(o metav1.Object) metav1.OwnerReference {
 		return metav1.OwnerReference{APIVersion: c.APIVersion, Kind: c.Kind, Name: c.Name, UID: c.UID}
 	}
 	return metav1.OwnerReference{}
+}
+
+// inventoryUnchanged: a Host's inventory and the two conditions that judge
+// it (InventoryComplete, ForeignMachines) are its own computelet's to
+// report (cell allocation and fencing design §4.19, B7.4b.16 Step 4):
+// they are the evidence a quarantine clears on, so no other identity, a
+// cell admin included, sets or changes them. old is nil on a create.
+func inventoryUnchanged(old, cur *runtimeapi.Host) error {
+	var was *runtimeapi.HostInventory
+	var wasConds []metav1.Condition
+	if old != nil {
+		was, wasConds = old.Status.Inventory, old.Status.Conditions
+	}
+	if !apiequality.Semantic.DeepEqual(was, cur.Status.Inventory) {
+		return errors.New("only the host's own computelet reports its inventory (status.inventory)")
+	}
+	for _, t := range []string{runtimev1alpha1.ConditionInventoryComplete, runtimev1alpha1.ConditionForeignMachines} {
+		if !apiequality.Semantic.DeepEqual(meta.FindStatusCondition(wasConds, t), meta.FindStatusCondition(cur.Status.Conditions, t)) {
+			return fmt.Errorf("only the host's own computelet reports its %s condition", t)
+		}
+	}
+	return nil
 }
