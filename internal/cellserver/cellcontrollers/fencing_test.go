@@ -254,7 +254,7 @@ func TestFencingIsClockFree(t *testing.T) {
 		switch {
 		case tc.admit && err != nil:
 			t.Errorf("%s: %v", tc.name, err)
-		case !tc.admit && !(retryable(apierrors.IsTooManyRequests)(err) && strings.Contains(err.Error(), "the election Lease expired")):
+		case !tc.admit && (!retryable(apierrors.IsTooManyRequests)(err) || !strings.Contains(err.Error(), "the election Lease expired")):
 			t.Errorf("%s: %v, want 429 (the election Lease expired)", tc.name, err)
 		}
 	}

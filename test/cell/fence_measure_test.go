@@ -76,7 +76,7 @@ var _ = Describe("the fenced boundary's measurement", Ordered, func() {
 		if rep.Len() == 0 {
 			return
 		}
-		fmt.Fprint(GinkgoWriter, rep.String())
+		_, _ = fmt.Fprint(GinkgoWriter, rep.String())
 		if out := os.Getenv("ECTOBASE_CELL_MEASURE_OUT"); out != "" {
 			f, err := os.OpenFile(out, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 			Expect(err).NotTo(HaveOccurred())
