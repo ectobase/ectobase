@@ -800,11 +800,3 @@ func (h *harness) setInstance(t *testing.T, want *runtimev1alpha1.MachineInstanc
 		t.Fatal(err)
 	}
 }
-
-// must returns v, panicking on err.
-func must[T any](v T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-	return v
-}
