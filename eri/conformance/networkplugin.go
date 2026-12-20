@@ -214,6 +214,16 @@ func NetworkPlugin(t *testing.T, f NetworkPluginFixture) {
 				t.Fatal("the delayed Attach of the detached attachment succeeded: it must never be attached again")
 			}
 		})
+		t.Run("safe retry: an Attach that arrives only after its Detach, on a subject never attached, is refused", func(t *testing.T) {
+			// Stronger than ERI spec §7.9, which records nothing for an
+			// unknown subject: the original may be the subject's first.
+			req := attachReq(newNetwork(t), unique("att"), 1, active)
+			_, err := client(t).Detach(t.Context(), &networkpluginv1alpha1.DetachRequest{AttachmentId: req.GetAttachmentId(), Subject: req.GetSubject(), Epoch: req.GetEpoch()})
+			expectOK(t, err, "Detach before any Attach")
+			if _, err := attach(t, req); err == nil {
+				t.Fatal("the Attach that the Detach overtook succeeded: it must never be attached")
+			}
+		})
 	}
 
 	grantRows(t, grants[network]{

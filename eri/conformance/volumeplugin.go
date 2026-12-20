@@ -137,6 +137,16 @@ func VolumePlugin(t *testing.T, f VolumePluginFixture) {
 				t.Fatal("the delayed Stage of the unstaged attachment succeeded: it must never be staged again")
 			}
 		})
+		t.Run("safe retry: a Stage that arrives only after its Unstage, on a volume never staged, is refused", func(t *testing.T) {
+			// Stronger than ERI spec §7.9, which records nothing for an
+			// unknown subject: the original may be the volume's first.
+			req := stageReq(t, newVolume(t), unique("att"), 1, active)
+			_, err := client(t).Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch()})
+			expectOK(t, err, "Unstage before any Stage")
+			if _, err := stage(t, req); err == nil {
+				t.Fatal("the Stage that the Unstage overtook succeeded: it must never be staged")
+			}
+		})
 	}
 
 	grantRows(t, grants[*volume]{

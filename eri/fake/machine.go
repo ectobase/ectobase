@@ -484,7 +484,7 @@ func (f *MachineRuntime) DeleteMachine(_ context.Context, req *machinev1alpha1.D
 		}
 		delete(f.machines, ref.GetId())
 	} else if ref.GetMachineId() != "" {
-		f.tracker.Release(ref.GetMachineId(), ref.GetId())
+		f.tracker.Tombstone(ref.GetMachineId(), ref.GetId())
 	}
 	return &machinev1alpha1.DeleteMachineResponse{}, nil
 }

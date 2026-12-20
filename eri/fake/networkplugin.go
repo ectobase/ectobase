@@ -174,7 +174,7 @@ func (f *NetworkPlugin) Detach(_ context.Context, req *networkpluginv1alpha1.Det
 		delete(f.attachments, req.GetAttachmentId())
 		f.released[req.GetAttachmentId()] = released{subject: subj, epoch: epoch}
 	} else if subj, err := networkSubject(req.GetSubject()); err == nil {
-		f.tracker.Release(subj, req.GetAttachmentId())
+		f.tracker.Tombstone(subj, req.GetAttachmentId())
 	}
 	return &networkpluginv1alpha1.DetachResponse{}, nil
 }

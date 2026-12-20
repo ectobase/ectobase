@@ -129,7 +129,7 @@ func (f *VolumePlugin) Unstage(_ context.Context, req *volumepluginv1alpha1.Unst
 		f.released[req.GetAttachmentId()] = released{subject: vol, epoch: epoch}
 	}
 	if volumeID != "" {
-		f.tracker.Release(volumeID, req.GetAttachmentId())
+		f.tracker.Tombstone(volumeID, req.GetAttachmentId())
 	}
 	return &volumepluginv1alpha1.UnstageResponse{}, nil
 }

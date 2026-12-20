@@ -44,6 +44,15 @@ func (s *machineSuite) safeRetryRows(t *testing.T, caps map[string]string) {
 				t.Fatal("the deleted machine exists again after a delayed CreateMachine")
 			}
 		})
+		t.Run("safe retry: a CreateMachine that arrives only after its DeleteMachine is refused", func(t *testing.T) {
+			c := s.source(t)
+			req := s.createReq(t, unique("m"), unique("machine"), 1, active)
+			_, err := c.DeleteMachine(t.Context(), &machinev1alpha1.DeleteMachineRequest{Ref: req.GetRef()})
+			expectOK(t, err, "DeleteMachine before any CreateMachine")
+			if _, err := s.create(t, c, req); err == nil {
+				t.Fatal("the CreateMachine that its DeleteMachine overtook created the machine")
+			}
+		})
 	}
 	if capability.SafeRetries(caps, capability.SafeRetryUpdatePower) {
 		t.Run("safe retry: a delayed UpdatePower never undoes a later generation", func(t *testing.T) {
