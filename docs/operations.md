@@ -118,6 +118,39 @@ A removed interface is not gated. Its slot stays held until its grant copy
 is gone (or no longer the instance's) and carries neither the host label
 nor the computelet's finalizer; the scheduler then shrinks the entry.
 
+## Uncertain operations and foreign machines
+
+A host's inventory (`kubectl get host H -o yaml`, `status.inventory`)
+lists what keeps its record's inventory quarantine on:
+
+- `unresolvedOperations`: calls the computelet journalled whose effect is
+  unknown, for example a `CreateMachine` whose answer was lost. Most
+  resolve on their own: a create whose machine the runtime lists, a
+  `Migrate` or `CancelMigration` whose attempt a machine of the call's id,
+  Machine and epoch reports, in any phase, a `PrepareMigration` whose
+  target reports a receive of its attempt, an attachment released with
+  the same key, and every migration call of a machine once its
+  `DeleteMachine` succeeded. A `Promote` of a committed migration that is
+  left open is never unresolved: it is repeated until it completes.
+- `foreignMachines`: machines the runtime holds that no copy bound to the
+  current incarnation, with an entry, explains. The computelet never stops
+  or deletes them. A paused migration target that is the host's own, and
+  one whose received guest is lost, are explained like any other machine.
+
+To resolve an entry the computelet cannot:
+
+1. Find out what the runtime holds, for example by restarting the runtime
+   provider and checking that no unit or process of the machine remains.
+2. Stop the computelet: the command takes the host lock.
+3. Run, on the host,
+   `ectobase-computelet journal resolve --entry <id> --outcome absent|present --reason "<what you checked>"`.
+   It appends an audit record (you, the time, the boot); the next
+   inventory lists it under `resolutions`.
+4. Start the computelet.
+
+A foreign machine is removed by its operator through the runtime, never by
+the cell; the next inventory no longer lists it.
+
 ## Restoring a cell's etcd
 
 The cell detects no restore by itself: a restored record may claim to be

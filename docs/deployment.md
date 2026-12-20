@@ -763,6 +763,77 @@ A renewed certificate has another fingerprint and is unaffected. A
 `RevokedHostCredential` can be deleted once its certificate has expired
 (`spec.notAfter` plus the cell's clock skew bound).
 
+### Activation needs an allocation
+
+Each Host incarnation has a `HostAllocation` record, named after the
+host, that the cell scheduler writes: the incarnation's capacity and one
+entry per instance copy it bound there. The computelet makes no call that
+adds consumption on the host unless the copy's entry is on the record of
+its **current** incarnation, with the copy's Machine, epoch and resources
+and, for an interface, its plugin. The gated calls are `CreateMachine` of
+a machine the host does not have, `Attach` of a new interface, `Stage` of
+a new volume, `UpdatePower` from off to on, a migration target's
+`PrepareMigration`, and every `Promote`. Releases (stop, `Detach`,
+`Unstage`, `DeleteMachine`), adoption of what the host already holds, and
+a source's `Migrate` and `CancelMigration` are never gated.
+
+A refused call is reported on the instance as `Ready=False`:
+
+| Reason | Meaning | What to do |
+|---|---|---|
+| `AllocationMissing` | no record, a record of another incarnation, no entry, or an entry that differs | usually transient: the scheduler reserves before it binds. If it stays, see [Repairing an inconsistent host](operations.md#repairing-an-inconsistent-host) |
+| `AllocationQuarantined` | the record has an inventory quarantine, or `restorePending` | wait for the host's inventory to clear it, or resolve what it reports ([Operating a cell](operations.md)) |
+| `Overcommitted` | the record is over its capacity; nothing new starts on it | free capacity, or wait for the scheduler to move instances away |
+
+An `Overcommitted` record, or an allocation quarantine whose entry
+matches, still lets a committed live migration complete its promotion on
+the target.
+
+**Deleting a Host retires its allocations.** The record, and every entry
+on it, belong to the deleted incarnation. The computelet registers the
+Host again as a new incarnation, which starts with a new record; nothing
+bound to the old incarnation is activated under the new one.
+
+The computelet's operation journal (`--journal-dir`, default
+`/var/lib/ectobase/computelet/journal`, persistent across reboots and
+initialised once by `ectobase-computelet journal init`) records each such
+call before it is made, and the host's runtime inventory on
+`Host.status.inventory` reports what the runtime holds. An unresolved
+call, or a machine nothing on the record explains, keeps the host
+quarantined until an operator resolves it: see
+[Uncertain operations and foreign machines](operations.md#uncertain-operations-and-foreign-machines).
+
+### Live migration and paused receive
+
+A host takes part in live migration (`live-migration=true` on its Host)
+only when its MachineRuntime advertises all three of
+`eri.ectobase.dev/live-migration`, `migration-durable-cancellation` and
+`migration-paused-receive`. Without them the host keeps offline
+migration. Paused receive means that the target's runtime receives the
+guest without running it: the received target reports
+`MACHINE_STATE_PAUSED` and stays paused until the computelet's runtime
+`Promote`, which it issues only after central committed the migration,
+after the network and storage promotions, and after the allocation check
+above passed on the target's current incarnation. The computelet never
+sends `UpdatePower` to a received target; the runtime refuses it with
+`PROMOTION_REQUIRED`.
+
+The Cloud Hypervisor provider does not advertise paused receive yet: it
+is part of its live-migration qualification, and live migration is off in
+its default configuration.
+
+A target reports `MigrationTargetReady` on its instance: `True` once it is
+prepared for its attempt, `False` when its host turned ineligible before
+it was prepared, or when its runtime lost the received guest (its VMM
+ended). Before central commits, `False` rolls the attempt back on the
+source's answer; a source that already reported success rolls it forward.
+After the commit, a target whose received guest is lost is never
+promoted: it asks central for recovery (`RecoveryRequested=True`, reason
+`Terminated`, message `ExecutionStateLost`), and central fences its epoch
+and recovers the Machine as its recovery policy says. Live migration
+keeps a guest's memory only through a successful transfer; a target
+whose VMM dies afterwards restarts cold.
+
 ## RBAC
 
 In central, the controller manager gets the four ectobase API groups (all
