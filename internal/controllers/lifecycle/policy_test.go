@@ -85,6 +85,18 @@ func TestTrigger(t *testing.T) {
 		}}}}
 	}
 	fenced := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Reason: runtimev1alpha1.FenceReasonPoolLost}}
+	// lostTarget is a migration target turned Active at epoch 2 (central
+	// committed), never promoted, whose computelet found its received
+	// execution state lost ([af] §4.22.2, "The recovery path").
+	lostTarget := &runtimev1alpha1.MachineInstance{
+		Spec: runtimev1alpha1.MachineInstanceSpec{Epoch: 2, Role: runtimev1alpha1.RoleActive},
+		Status: runtimev1alpha1.MachineInstanceStatus{
+			Migration: &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://t"},
+			Conditions: []metav1.Condition{{
+				Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonTerminated, Message: "ExecutionStateLost: the host reports it lost",
+			}},
+		},
+	}
 
 	tests := []struct {
 		name     string
@@ -109,6 +121,8 @@ func TestTrigger(t *testing.T) {
 		{name: "the machine terminated", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonTerminated), want: runtimev1alpha1.FenceReasonTerminated},
 		{name: "an interface was rebound", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonNetworkRebind), want: runtimev1alpha1.FenceReasonNetworkRebind},
 		{name: "the machine terminated, and the pool is lost", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonTerminated), poolLost: true, want: runtimev1alpha1.FenceReasonTerminated},
+		{name: "a committed, unpromoted target whose received execution state is lost asks for Terminated recovery, not HostLost", m: machine(2, ""),
+			inst: lostTarget, want: runtimev1alpha1.FenceReasonTerminated},
 		{name: "a reason this controller does not know reads as a lost host", m: machine(1, ""), inst: requestedFor("Unheard"), want: runtimev1alpha1.FenceReasonHostLost},
 	}
 	for _, tt := range tests {

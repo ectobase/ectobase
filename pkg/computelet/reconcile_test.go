@@ -66,6 +66,10 @@ func boundInstance(mutate ...func(*runtimev1alpha1.MachineInstance)) *runtimev1a
 	for _, m := range mutate {
 		m(inst)
 	}
+	if (inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget || inst.Status.Migration != nil && inst.Status.Migration.Endpoint != "") && inst.Spec.Migration == nil {
+		// A migration target receives the attempt central started it for.
+		inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: receivedAttempt}
+	}
 	return inst
 }
 

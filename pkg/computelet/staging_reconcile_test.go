@@ -287,27 +287,32 @@ func TestAStageWithoutADeviceIsRefused(t *testing.T) {
 // machine read again before staging. A plain instance, and a target
 // promoted on this host (its report names only its own endpoint), are read
 // once a pass, by realize, which tells adoption from a gated operation
-// (design §4.8), and no more.
+// (design §4.8), and, while the target awaits its promotion (the harness
+// never shows it Promoted), by the promotion, which reads its receive
+// (design §4.22.2); no more.
 func TestStagingReadsTheMachineOnlyForASourceMigration(t *testing.T) {
 	getMachine := machinev1alpha1.MachineRuntime_GetMachine_FullMethodName
-	for name, newH := range map[string]func(*testing.T) *harness{
-		"a plain instance": func(t *testing.T) *harness {
+	for name, tc := range map[string]struct {
+		newH func(*testing.T) *harness
+		reads int
+	}{
+		"a plain instance": {reads: 2, newH: func(t *testing.T) *harness {
 			h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
 			h.withVolumePlugin(t)
 			return h
-		},
-		"a promoted target": promotableWithRoot,
+		}},
+		"a promoted target": {reads: 4, newH: promotableWithRoot},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newH(t)
+			h := tc.newH(t)
 			for range 2 {
 				h.reconcileOK(t)
 			}
 			if n := h.calls.count(stageMethod); n == 0 {
 				t.Fatal("nothing was staged")
 			}
-			if n := h.calls.count(getMachine); n != 2 {
-				t.Fatalf("%d GetMachine calls in 2 passes, want 2: realize's", n)
+			if n := h.calls.count(getMachine); n != tc.reads {
+				t.Fatalf("%d GetMachine calls in 2 passes, want %d: realize's, and the promotion's", n, tc.reads)
 			}
 		})
 	}

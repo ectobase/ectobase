@@ -34,9 +34,11 @@ const (
 // it with Link. It holds each target's receive, as the target's provider
 // persists it: a Restart of either fake keeps it.
 //
-// A transfer starts only to a target prepared for its attempt (the
-// target's receive is PREPARING for it); otherwise it fails before it
-// started. A transfer that succeeds makes the target RECEIVED_PAUSED before
+// A transfer to a target on the link starts only when the target is
+// prepared for its attempt (its receive is PREPARING for it); otherwise it
+// fails before it started. A transfer to an endpoint no target on the link
+// serves (one outside the test) ends as MigrationHook says, as without a
+// link. A transfer that succeeds makes the target RECEIVED_PAUSED before
 // the source reports SUCCEEDED, as the provider persists the paused
 // completion before the reception is acknowledged. A failed or cancelled
 // transfer leaves the target PREPARING; one that failed after its transfer
@@ -56,6 +58,9 @@ func NewMigrationLink() *MigrationLink {
 
 // receiveRecord is a target's receive.
 type receiveRecord struct {
+	// target is the machine that receives: an endpoint names one machine
+	// of one fake, and a record of another is none of this one's.
+	target  *machineEntry
 	attempt string
 	state   machinev1alpha1.MigrationReceiveState
 }
@@ -78,11 +83,20 @@ func (l *MigrationLink) set(endpoint string, r receiveRecord) {
 	l.receives[endpoint] = &r
 }
 
-// drop removes endpoint's receive.
-func (l *MigrationLink) drop(endpoint string) {
+// serves reports whether a target on l is behind endpoint.
+func (l *MigrationLink) serves(endpoint string) bool {
+	_, ok := l.get(endpoint)
+	return ok
+}
+
+// drop discards endpoint's receive by target: the endpoint stays known to
+// the link, served by no machine, so a transfer to it fails.
+func (l *MigrationLink) drop(endpoint string, target *machineEntry) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.receives, endpoint)
+	if r, ok := l.receives[endpoint]; ok && r.target == target {
+		l.receives[endpoint] = &receiveRecord{}
+	}
 }
 
 // move sets endpoint's receive of attempt to state when it is in one of
@@ -129,7 +143,11 @@ func (f *MachineRuntime) receiveOf(e *machineEntry) (receiveRecord, bool) {
 	if f.link == nil {
 		return receiveRecord{}, false
 	}
-	return f.link.get(migrationEndpoint(e.ref.GetId()))
+	r, ok := f.link.get(migrationEndpoint(e.ref.GetId()))
+	if !ok || r.target != e {
+		return receiveRecord{}, false
+	}
+	return r, true
 }
 
 // received reports whether e is a received target that only Promote (or
@@ -172,11 +190,10 @@ func (f *MachineRuntime) prepare(e *machineEntry, attempt string) error {
 	if err := validAttempt(attempt); err != nil {
 		return err
 	}
-	endpoint := migrationEndpoint(e.ref.GetId())
-	r, ok := f.link.get(endpoint)
+	r, ok := f.receiveOf(e)
 	switch {
 	case !ok || r.state == receivePreparing:
-		f.link.set(endpoint, receiveRecord{attempt: attempt, state: receivePreparing})
+		f.link.set(migrationEndpoint(e.ref.GetId()), receiveRecord{target: e, attempt: attempt, state: receivePreparing})
 	case r.attempt != attempt:
 		return eristatus.Conflict("machine %s received attempt %s (%v), not %s", e.ref.GetId(), r.attempt, r.state, attempt)
 	}
@@ -230,7 +247,7 @@ func (f *MachineRuntime) promotePaused(req *machinev1alpha1.PromoteRequest) (*ma
 		}
 	}
 	endpoint := migrationEndpoint(ref.GetId())
-	r, ok := f.link.get(endpoint)
+	r, ok := f.receiveOf(e)
 	if !ok {
 		return nil, status.Errorf(codes.FailedPrecondition, "machine %s has received no migration", ref.GetId())
 	}
@@ -336,4 +353,22 @@ func (f *MachineRuntime) SetUnreadable(id string, unreadable bool) bool {
 		e.unreadable = unreadable
 	}
 	return ok
+}
+
+// Receive makes machine id, a target on f's link prepared for attempt
+// (PREPARING), RECEIVED_PAUSED, as a successful transfer of the attempt
+// from a source on the link does. It reports whether it did. It is safe
+// while the fake serves.
+func (f *MachineRuntime) Receive(id, attempt string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, ok := f.machines[id]
+	if f.link == nil || !ok {
+		return false
+	}
+	if _, ok := f.receiveOf(e); !ok {
+		return false
+	}
+	endpoint := migrationEndpoint(id)
+	return f.link.move(endpoint, attempt, receiveReceiving, receivePreparing) && f.link.move(endpoint, attempt, receivePaused, receiveReceiving)
 }

@@ -6,6 +6,7 @@ package computelet
 import (
 	"errors"
 	"maps"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,33 +22,26 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
+// TestMigrationLabels: live-migration=true only when the runtime supports
+// live migration, cancels its attempts durably ([af] §4.22.1) and receives
+// paused (§4.22.2), every combination of the three; the migration group is
+// labelled whatever they say.
 func TestMigrationLabels(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		caps map[string]string
-		want map[string]string
-	}{
-		{name: "no capability", caps: nil, want: map[string]string{}},
-		{
-			name: "live migration in a group",
-			caps: map[string]string{capability.LiveMigration: "true", capability.MigrationDurableCancellation: "true", capability.MigrationGroup: "epyc-9004.ch-46"},
-			want: map[string]string{runtimev1alpha1.LabelLiveMigration: "true", runtimev1alpha1.LabelMigrationGroup: "epyc-9004.ch-46"},
-		},
-		{
-			// Without durable cancellation a lost Migrate could transfer the
-			// guest after a rollback ([af] §4.22.1): offline migration only.
-			name: "live migration without durable cancellation",
-			caps: map[string]string{capability.LiveMigration: "true", capability.MigrationGroup: "g1"},
-			want: map[string]string{runtimev1alpha1.LabelMigrationGroup: "g1"},
-		},
-		{
-			name: "a group without live migration",
-			caps: map[string]string{capability.LiveMigration: "false", capability.MigrationDurableCancellation: "true", capability.MigrationGroup: "g1"},
-			want: map[string]string{runtimev1alpha1.LabelMigrationGroup: "g1"},
-		},
-	} {
-		if got := MigrationLabels(tt.caps); !maps.Equal(got, tt.want) {
-			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+	if got := MigrationLabels(nil); len(got) != 0 {
+		t.Errorf("no capability: %v, want none", got)
+	}
+	keys := []string{capability.LiveMigration, capability.MigrationDurableCancellation, capability.MigrationPausedReceive}
+	for mask := range 1 << len(keys) {
+		caps := map[string]string{capability.MigrationGroup: "epyc-9004.ch-46"}
+		for i, k := range keys {
+			caps[k] = strconv.FormatBool(mask&(1<<i) != 0)
+		}
+		want := map[string]string{runtimev1alpha1.LabelMigrationGroup: "epyc-9004.ch-46"}
+		if mask == 1<<len(keys)-1 {
+			want[runtimev1alpha1.LabelLiveMigration] = "true"
+		}
+		if got := MigrationLabels(caps); !maps.Equal(got, want) {
+			t.Errorf("%v: %v, want %v", caps, got, want)
 		}
 	}
 }

@@ -248,11 +248,12 @@ func ParsePlugin(info *identityv1alpha1.GetInfoResponse) (Plugin, error) {
 }
 
 // LiveMigrationEligible reports whether a MachineRuntime whose capabilities
-// are caps may take part in a live migration: it supports live migration
-// and cancels its attempts durably. Without durable cancellation, a
-// Migrate whose answer was lost could transfer the machine after its
-// manager gave the attempt up, so such a host is eligible for offline
-// migration only.
+// are caps may take part in a live migration: it supports live migration,
+// cancels its attempts durably, and receives paused. Without durable
+// cancellation, a Migrate whose answer was lost could transfer the machine
+// after its manager gave the attempt up; without paused receive, a received
+// guest could run before its manager promoted it. Such a host is eligible
+// for offline migration only.
 func LiveMigrationEligible(caps map[string]string) bool {
-	return caps[LiveMigration] == "true" && caps[MigrationDurableCancellation] == "true"
+	return caps[LiveMigration] == "true" && caps[MigrationDurableCancellation] == "true" && caps[MigrationPausedReceive] == "true"
 }

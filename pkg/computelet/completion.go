@@ -23,8 +23,8 @@ type CompletionConditions struct {
 	// the copy's role is Active at its epoch, and it is not promoted yet.
 	Committed bool
 	// Attempt: the attempt, the Machine UID and the target epoch match:
-	// the target copy names the migration's attempt, and its machine
-	// reports having received that attempt.
+	// its machine (of the copy's ref, so of its Machine UID and epoch)
+	// reports having received the attempt the copy receives.
 	Attempt bool
 	// Entry: the target has a valid entry on the host's current
 	// incarnation (see allocation.entryOf).
@@ -70,15 +70,12 @@ func (c CompletionConditions) Missing() string {
 // completionConditions checks the conditions for the target inst, whose
 // grant copies are nets and vols, against the allocation a read past the
 // cache, and the attempt its machine reports received, paused
-// (receivedPaused, "" when it reports none). The ERI reports no receive
-// state yet: paused receive (design §4.22.2) brings it, so until then no
-// Promote is a completion, and an open one is Uncertain.
+// (receivedPaused, "" when it reports none; see ReceivedAttempt). A host
+// without paused receive (design §4.22.2) reports none, so none of its
+// Promotes is a completion, and an open one is Uncertain.
 func completionConditions(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment,
 	vols map[string]*runtimev1alpha1.VolumeAttachment, a allocation, receivedPaused string) CompletionConditions {
-	attempt := ""
-	if inst.Spec.Migration != nil {
-		attempt = inst.Spec.Migration.AttemptID
-	}
+	attempt := ReceiveAttempt(inst)
 	_, why := a.entryOf(inst)
 	return CompletionConditions{
 		Committed:  NeedsPromote(inst),

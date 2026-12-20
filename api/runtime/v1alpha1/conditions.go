@@ -119,6 +119,20 @@ const (
 	// migration's target.
 	ReasonMigrationTarget = "MigrationTarget"
 
+	// ConditionMigrationTargetReady reports, on a live migration's target,
+	// whether its computelet holds it ready to receive and be promoted. The
+	// computelet sets it True once PrepareMigration of the attempt the target
+	// receives succeeded, and False when the target can no longer complete the
+	// attempt ([af] §4.22.2): before central commits the epoch, the lifecycle
+	// controller then rolls back on the source's outcome.
+	ConditionMigrationTargetReady = "MigrationTargetReady"
+	// ReasonTargetPrepared (True): the target is prepared to receive its
+	// attempt.
+	ReasonTargetPrepared = "TargetPrepared"
+	// ReasonExecutionStateLost (False): the target's host reports the received
+	// execution state lost (its VMM ended): it is never promoted.
+	ReasonExecutionStateLost = "ExecutionStateLost"
+
 	// ConditionMigrationRequested reports, on an instance, that its pool asks
 	// central to migrate it away from its host. The hostwatch sets it on a
 	// pool copy while the host drains; the broker reflects it to central.

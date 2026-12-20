@@ -57,6 +57,11 @@ func TestTerminated(t *testing.T) {
 			i.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://web"}
 			i.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionPromoted, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonPromoted}}
 		}), deadMachine(), true},
+		{"a promoted target, which keeps the attempt it received", boundInstance(func(i *runtimev1alpha1.MachineInstance) {
+			i.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://web"}
+			i.Spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: "a1"}
+			i.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionPromoted, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonPromoted}}
+		}), deadMachine(), true},
 		{"held as a migration target", boundInstance(), deadMachine(func(m *machinev1alpha1.Machine) { m.Mode = corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET }), false},
 		{"held at another epoch", boundInstance(), deadMachine(func(m *machinev1alpha1.Machine) { m.Ref.Epoch = 2 }), false},
 		{"a source handed a target endpoint", boundInstance(func(i *runtimev1alpha1.MachineInstance) {

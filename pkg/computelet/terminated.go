@@ -37,7 +37,7 @@ func Terminated(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.
 	return machine.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED &&
 		inst.Spec.Role == runtimev1alpha1.RoleActive && inst.Spec.Power != runtimev1alpha1.PowerOff && !NeedsPromote(inst) &&
 		machine.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE && machine.GetRef().GetEpoch() == inst.Spec.Epoch &&
-		inst.Spec.Migration == nil && !MigrationHolds(inst, machine)
+		TargetEndpoint(inst) == "" && !MigrationHolds(inst, machine)
 }
 
 // terminations times, by the local clock, since when each instance's

@@ -117,7 +117,7 @@ func TestCompletionConditions(t *testing.T) {
 	target := func(mutate ...func(*runtimev1alpha1.MachineInstance)) *runtimev1alpha1.MachineInstance {
 		inst := boundInstance(promotable, func(i *runtimev1alpha1.MachineInstance) {
 			i.Labels[runtimev1alpha1.LabelMachineUID] = "m-web"
-			i.Spec.Migration = &runtimev1alpha1.InstanceMigration{AttemptID: "a1"}
+			i.Spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: "a1"}
 		})
 		for _, m := range mutate {
 			m(inst)
@@ -146,7 +146,7 @@ func TestCompletionConditions(t *testing.T) {
 		{"all hold", target(), own, good, "a1", CompletionConditions.Holds},
 		{"still a target: not committed", target(func(i *runtimev1alpha1.MachineInstance) { i.Spec.Role = runtimev1alpha1.RoleMigrationTarget }),
 			own, good, "a1", func(c CompletionConditions) bool { return !c.Committed }},
-		{"no paused receive reported (the ERI has none yet)", target(), own, good, "",
+		{"no paused receive reported (a host without paused receive)", target(), own, good, "",
 			func(c CompletionConditions) bool { return !c.Attempt && !c.Accounted && c.Entry }},
 		{"another attempt received", target(), own, good, "a2", func(c CompletionConditions) bool { return !c.Attempt }},
 		{"the target names no attempt", target(func(i *runtimev1alpha1.MachineInstance) { i.Spec.Migration = nil }), own, good, "a1",

@@ -89,3 +89,39 @@ func TestForeignAttachments(t *testing.T) {
 		t.Fatalf("foreign %+v: names the session that attached it", got[0])
 	}
 }
+
+// TestClassifyReceivedTargets (B7.4b.16 Step 3b, [af] §4.22.3): a paused
+// received migration target is explained by the same rule as any machine,
+// its receive state RECEIVED_PAUSED or PROMOTING (PAUSED), never taken for
+// a stopped VM; a target whose received state is LOST is explained too, and
+// left for recovery. Without its entry, each is foreign.
+func TestClassifyReceivedTargets(t *testing.T) {
+	received := func(id string, state machinev1alpha1.MigrationReceiveState) *machinev1alpha1.Machine {
+		m := &machinev1alpha1.Machine{Ref: &machinev1alpha1.MachineRef{Id: id, MachineId: "m-" + id, Epoch: 2},
+			State: machinev1alpha1.MachineState_MACHINE_STATE_PAUSED, Receive: &machinev1alpha1.MigrationReceive{State: state, AttemptId: "a1"}}
+		if state == machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_LOST {
+			m.State, m.ExecutionState = machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED, machinev1alpha1.ExecutionState_EXECUTION_STATE_LOST
+		}
+		return m
+	}
+	copies := []runtimev1alpha1.MachineInstance{copyOf("t", "m-t", 2, "u1")}
+	withEntry := &runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{HostUID: "u1", Entries: []runtimev1alpha1.AllocationEntry{
+		{InstanceUID: "copy-t", MachineUID: "m-t", Epoch: 2},
+	}}}
+	noEntry := &runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{HostUID: "u1"}}
+	for _, state := range []machinev1alpha1.MigrationReceiveState{
+		machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_RECEIVED_PAUSED,
+		machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_PROMOTING,
+		machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_LOST,
+	} {
+		t.Run(state.String(), func(t *testing.T) {
+			if explained, foreign, _ := classifyMachines([]*machinev1alpha1.Machine{received("t", state)}, withEntry, "u1", copies); explained != 1 || len(foreign) != 0 {
+				t.Fatalf("with its entry: explained %d, foreign %+v; want explained", explained, foreign)
+			}
+			explained, foreign, _ := classifyMachines([]*machinev1alpha1.Machine{received("t", state)}, noEntry, "u1", copies)
+			if explained != 0 || len(foreign) != 1 || foreign[0].Reason != ReasonForeignNoEntry {
+				t.Fatalf("without its entry: explained %d, foreign %+v; want foreign, %s", explained, foreign, ReasonForeignNoEntry)
+			}
+		})
+	}
+}
