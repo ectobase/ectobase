@@ -26,6 +26,7 @@ import (
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
@@ -128,7 +129,20 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 	var (
 		schedMu   sync.Mutex
 		scheduled = map[string]time.Time{}
+		// The phases of a placement, as watched: the instance's entry first
+		// seen on a record (reserve), its hostRef set (bind), its entry
+		// Bound (confirm).
+		reservedSeen, boundSeen, confirmedSeen = map[string]time.Time{}, map[string]time.Time{}, map[string]time.Time{}
+		// readyAt is each placed instance's last write.
+		readyAt = map[string]time.Time{}
 	)
+	firstSeen := func(m map[string]time.Time, name string, at time.Time) {
+		schedMu.Lock()
+		if _, ok := m[name]; !ok {
+			m[name] = at
+		}
+		schedMu.Unlock()
+	}
 	BeforeAll(func() {
 		cs := versioned.NewForConfigOrDie(cellEnv.AdminConfig())
 		w, err := cs.RuntimeV1alpha1().MachineInstances(ns).Watch(ctx, metav1.ListOptions{})
@@ -140,6 +154,9 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 				if !ok || ev.Type == watch.Deleted {
 					continue
 				}
+				if inst.Spec.HostRef != nil {
+					firstSeen(boundSeen, inst.Name, time.Now())
+				}
 				if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled); c != nil && c.Status == metav1.ConditionTrue {
 					now := time.Now()
 					schedMu.Lock()
@@ -147,6 +164,30 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 						scheduled[inst.Name] = now
 					}
 					schedMu.Unlock()
+				}
+			}
+		}()
+	})
+	BeforeAll(func() {
+		cs := versioned.NewForConfigOrDie(cellEnv.AdminConfig())
+		w, err := cs.RuntimeV1alpha1().HostAllocations().Watch(ctx, metav1.ListOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(w.Stop)
+		go func() {
+			for ev := range w.ResultChan() {
+				rec, ok := ev.Object.(*runtimev1alpha1.HostAllocation)
+				if !ok || ev.Type == watch.Deleted {
+					continue
+				}
+				now := time.Now()
+				for _, e := range rec.Spec.Entries {
+					if e.Instance.Namespace != ns {
+						continue
+					}
+					firstSeen(reservedSeen, e.Instance.Name, now)
+					if e.State == runtimev1alpha1.AllocationBound {
+						firstSeen(confirmedSeen, e.Instance.Name, now)
+					}
 				}
 			}
 		}()
@@ -206,6 +247,11 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 			})
 		}
 		wg.Wait()
+		schedMu.Lock()
+		for i, n := range names {
+			readyAt[n] = ready[i]
+		}
+		schedMu.Unlock()
 		var last time.Time
 		lat := make([]time.Duration, len(names))
 		Eventually(func(g Gomega) {
@@ -225,12 +271,71 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 		slices.Sort(s)
 		return s[min(len(s)-1, int(float64(len(s))*q))]
 	}
+	// phases reports, for instances placed one at a time, each from its
+	// last write (readyAt), the p50, p99 and max of each phase of
+	// the placement as watched, and the slowest placement's phases.
+	phases := func(names []string) {
+		schedMu.Lock()
+		defer schedMu.Unlock()
+		from := readyAt
+		steps := []struct {
+			name     string
+			from, to map[string]time.Time
+		}{
+			{"grant Ready -> entry Reserved seen", from, reservedSeen},
+			{"Reserved -> hostRef seen (bind)", reservedSeen, boundSeen},
+			{"bind -> entry Bound seen (confirm)", boundSeen, confirmedSeen},
+			{"Bound -> HostScheduled=True seen", confirmedSeen, scheduled},
+		}
+		slowest, worst, at := "", time.Duration(0), 0
+		for i, n := range names {
+			if d := scheduled[n].Sub(from[n]); d > worst {
+				slowest, worst, at = n, d, i
+			}
+		}
+		report("  the slowest placement is number %d of %d", at+1, len(names))
+		for _, s := range steps {
+			var d []time.Duration
+			for _, n := range names {
+				d = append(d, s.to[n].Sub(s.from[n]))
+			}
+			report("  phase %s: p50 %v p99 %v max %v; in the slowest placement (%v): %v", s.name,
+				pct(d, 0.5).Round(100*time.Microsecond), pct(d, 0.99).Round(100*time.Microsecond), pct(d, 1).Round(100*time.Microsecond),
+				worst.Round(100*time.Microsecond), s.to[slowest].Sub(s.from[slowest]).Round(100*time.Microsecond))
+		}
+	}
 	names := func(prefix string, n int) []string {
 		out := make([]string, n)
 		for i := range out {
 			out[i] = fmt.Sprintf("%s%d", prefix, seq.Add(1))
 		}
 		return out
+	}
+	// idle waits until the suite scheduler's two work queues are empty and
+	// stay so for a second: the follow-up reconciles of an earlier phase
+	// (each placement's own writes enqueue its instance once more) must
+	// not be counted in the next phase's latency.
+	idle := func() {
+		depth := func() float64 {
+			families, err := crmetrics.Registry.Gather()
+			Expect(err).NotTo(HaveOccurred())
+			total := 0.0
+			for _, f := range families {
+				if f.GetName() != "workqueue_depth" && f.GetName() != "workqueue_unfinished_work_seconds" {
+					continue
+				}
+				for _, m := range f.GetMetric() {
+					for _, l := range m.GetLabel() {
+						if l.GetName() == "name" && (l.GetValue() == "host-scheduler" || l.GetValue() == "host-allocation") {
+							total += m.GetGauge().GetValue()
+						}
+					}
+				}
+			}
+			return total
+		}
+		Eventually(depth).WithTimeout(5 * time.Minute).Should(BeZero())
+		Consistently(depth).WithTimeout(time.Second).Should(BeZero())
 	}
 	entries := func(host string) int {
 		rec := &runtimev1alpha1.HostAllocation{}
@@ -311,17 +416,22 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 		recordWrites(128)
 		fillTo(255)
 		recordWrites(256)
+		idle()
 
 		By("placing 64 instances one at a time at 256 entries and above")
 		var lat []time.Duration
+		var one []string
 		for range 64 {
-			l, _ := placeAll(names("p", 1), "10m", "16Mi", 1)
+			n := names("p", 1)
+			l, _ := placeAll(n, "10m", "16Mi", 1)
 			lat = append(lat, l...)
+			one = append(one, n...)
 		}
 		report("placement latency (grant Ready -> HostScheduled=True observed: reserve+bind+confirm+label+status plus watch delivery), "+
 			"one at a time at 255..318 entries, n=%d: p50 %v p95 %v p99 %v max %v [proposed: p99 < 100ms]",
 			len(lat), pct(lat, 0.5).Round(100*time.Microsecond), pct(lat, 0.95).Round(100*time.Microsecond), pct(lat, 0.99).Round(100*time.Microsecond),
 			pct(lat, 1).Round(100*time.Microsecond))
+		phases(one)
 
 		fillTo(511)
 		recordWrites(512)
@@ -335,6 +445,7 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 
 	It("bursts 50 instances onto 4 hosts: the conflict-retry rate", func() {
 		newHosts(4, "1000", "10000Gi")
+		idle()
 		before := cellEnv.Metrics()
 		_, wall := placeAll(names("b", 50), "10m", "16Mi", 50)
 		after := cellEnv.Metrics()
@@ -355,6 +466,7 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 		for _, n := range []int{1, 8, 64} {
 			per := 64 / n
 			newHosts(n, strconv.Itoa(per), strconv.Itoa(per)+"Gi")
+			idle()
 			before := cellEnv.Metrics()
 			lat, wall := placeAll(names(fmt.Sprintf("n%d-", n), 64), "1", "1Gi", 8)
 			after := cellEnv.Metrics()
