@@ -284,9 +284,10 @@ func TestAStageWithoutADeviceIsRefused(t *testing.T) {
 
 // Only a source's migration can have moved its machine away, so only an
 // instance with a target endpoint, or a source's migration report, has its
-// machine read before staging. A plain instance, and a target promoted on
-// this host (its report names only its own endpoint), are not read on
-// every resync for life.
+// machine read again before staging. A plain instance, and a target
+// promoted on this host (its report names only its own endpoint), are read
+// once a pass, by realize, which tells adoption from a gated operation
+// (design §4.8), and no more.
 func TestStagingReadsTheMachineOnlyForASourceMigration(t *testing.T) {
 	getMachine := machinev1alpha1.MachineRuntime_GetMachine_FullMethodName
 	for name, newH := range map[string]func(*testing.T) *harness{
@@ -305,8 +306,8 @@ func TestStagingReadsTheMachineOnlyForASourceMigration(t *testing.T) {
 			if n := h.calls.count(stageMethod); n == 0 {
 				t.Fatal("nothing was staged")
 			}
-			if n := h.calls.count(getMachine); n != 0 {
-				t.Fatalf("%d GetMachine calls, want none", n)
+			if n := h.calls.count(getMachine); n != 2 {
+				t.Fatalf("%d GetMachine calls in 2 passes, want 2: realize's", n)
 			}
 		})
 	}
