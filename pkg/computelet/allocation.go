@@ -7,9 +7,12 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -91,4 +94,131 @@ func canonical(rl corev1.ResourceList) map[string]string {
 		out[string(k)] = q.String()
 	}
 	return out
+}
+
+// gateRetry is how soon an instance a gate refused is looked at again
+// (design §4.8: none of the refusals rejects or releases it).
+const gateRetry = 5 * time.Second
+
+// gatedOp is an operation of the D-C9 classification that needs the
+// allocation check (design §4.8, "Gated operations").
+type gatedOp int
+
+const (
+	// opCreate: CreateMachine when the host has no machine of the ref at
+	// its epoch.
+	opCreate gatedOp = iota
+	// opAttach: Attach of an interface the existing machine does not have.
+	opAttach
+	// opStage: Stage of a volume the existing machine does not have, or any
+	// Stage when there is no machine.
+	opStage
+	// opPowerOn: UpdatePower to POWER_ON of a machine that is off.
+	opPowerOn
+	// opPrepare: a target's PrepareMigration.
+	opPrepare
+	// opPromote: a Promote (network, volume or runtime).
+	opPromote
+)
+
+func (o gatedOp) String() string {
+	return [...]string{"CreateMachine", "Attach", "Stage", "UpdatePower on", "PrepareMigration", "Promote"}[o]
+}
+
+// gateRefusal is a gated operation the gate refused: the instance reports
+// Ready=False with Reason, and is looked at again after gateRetry.
+type gateRefusal struct {
+	Reason  string
+	Message string
+}
+
+func (g *gateRefusal) Error() string { return g.Message }
+
+// check decides the gated operation op on inst against a, per design §4.8
+// ("The check" and N2's table): nil when it may be made. iface and plugin
+// name the interface of an Attach or a network Promote, and its grant's
+// plugin; "" otherwise.
+//   - no record of the host's current incarnation, or inst recorded with
+//     another: AllocationMissing;
+//   - an inventory quarantine or restorePending: AllocationQuarantined,
+//     whatever the operation, a committed migration's Promote included;
+//   - no matching entry, or (an interface) no slot on the grant's plugin:
+//     AllocationMissing. An allocation quarantine admits a matching entry;
+//   - an Overcommitted record admits only what keeps established execution
+//     or completes a committed migration: never CreateMachine, a power-on,
+//     a new interface, a PrepareMigration, or anything on a migration
+//     target central has not advanced (a Promote of an instance whose role
+//     turned Active is admitted).
+func (a allocation) check(inst *runtimev1alpha1.MachineInstance, op gatedOp, iface, plugin string) *gateRefusal {
+	refuse := func(reason, format string, args ...any) *gateRefusal {
+		return &gateRefusal{Reason: reason, Message: fmt.Sprintf("%s is not made: ", op) + fmt.Sprintf(format, args...)}
+	}
+	rec := a.record
+	if rec != nil && rec.Spec.HostUID == a.hostUID && a.hostUID != "" {
+		switch {
+		case rec.Spec.RestorePending:
+			return refuse(runtimev1alpha1.ReasonAllocationQuarantined, "the host's allocation record awaits the restore procedure")
+		case rec.Spec.Quarantine != nil && inventoryQuarantine(rec.Spec.Quarantine.Reason):
+			return refuse(runtimev1alpha1.ReasonAllocationQuarantined, "the host's allocation record is quarantined (%s)", rec.Spec.Quarantine.Reason)
+		}
+	}
+	e, why := a.entryOf(inst)
+	if e == nil {
+		return refuse(runtimev1alpha1.ReasonAllocationMissing, "%s", why)
+	}
+	if iface != "" {
+		i := slices.IndexFunc(e.Interfaces, func(s runtimev1alpha1.AllocationInterface) bool { return s.Name == iface })
+		switch {
+		case i < 0:
+			return refuse(runtimev1alpha1.ReasonAllocationMissing, "the instance's entry holds no slot for interface %s", iface)
+		case e.Interfaces[i].Plugin != plugin:
+			return refuse(runtimev1alpha1.ReasonAllocationMissing, "the instance's entry holds interface %s on plugin %s, its grant is on %s",
+				iface, e.Interfaces[i].Plugin, plugin)
+		}
+	}
+	if meta.IsStatusConditionTrue(rec.Status.Conditions, runtimev1alpha1.ConditionOvercommitted) {
+		target := inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget
+		if target || op == opCreate || op == opAttach || op == opPowerOn || op == opPrepare {
+			return refuse(runtimev1alpha1.ReasonOvercommitted, "the host's allocation record is Overcommitted")
+		}
+	}
+	return nil
+}
+
+// inventoryQuarantine says whether reason is an inventory quarantine, under
+// which no gated operation is made, rather than an allocation one, under
+// which a matching entry still is (design §4.8).
+func inventoryQuarantine(reason runtimev1alpha1.QuarantineReason) bool {
+	switch reason {
+	case runtimev1alpha1.QuarantineInventoryPending, runtimev1alpha1.QuarantineForeignMachines, runtimev1alpha1.QuarantineUnresolvedOperations:
+		return true
+	}
+	return false
+}
+
+// gate decides an instance's gated operations of one pass: it reads the
+// allocation past the cache at its first check, after the finalizers went
+// on (design §4.8, "Stability"), and before the operation; later checks of
+// the pass use that read.
+type gate struct {
+	r    *instanceReconciler
+	inst *runtimev1alpha1.MachineInstance
+	read bool
+	a    allocation
+}
+
+// check returns nil when op may be made, the *gateRefusal that refuses it,
+// or the error of the read.
+func (g *gate) check(ctx context.Context, op gatedOp, iface, plugin string) error {
+	if !g.read {
+		a, err := g.r.readAllocation(ctx)
+		if err != nil {
+			return err
+		}
+		g.a, g.read = a, true
+	}
+	if refusal := g.a.check(g.inst, op, iface, plugin); refusal != nil {
+		return refusal
+	}
+	return nil
 }

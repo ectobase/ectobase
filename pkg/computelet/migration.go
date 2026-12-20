@@ -184,6 +184,9 @@ func (r *instanceReconciler) prepare(ctx context.Context, inst *runtimev1alpha1.
 	if err != nil {
 		return err
 	}
+	if err := (&gate{r: r, inst: inst}).check(ctx, opPrepare, "", ""); err != nil {
+		return err
+	}
 	key := machineCallKey(ref)
 	id, err := r.journal.Begin(JournalPrepareMigration, key)
 	if err != nil {
@@ -731,6 +734,14 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	// The ERI reports no paused receive yet (design §4.22.2): no received
 	// attempt counts, and every open Promote is Uncertain.
 	cond := completionConditions(inst, nets, vols, a, "")
+	for _, iface := range inst.Spec.Interfaces {
+		if refusal := a.check(inst, opPromote, iface.Name, nets[iface.AttachmentName].Spec.Plugin); refusal != nil {
+			return refusal
+		}
+	}
+	if refusal := a.check(inst, opPromote, "", ""); refusal != nil {
+		return refusal
+	}
 	for i, iface := range inst.Spec.Interfaces {
 		key := JournalKey{Kind: AttachmentNetwork, Attachment: reqs[i].GetAttachmentId(), Machine: ref.GetId(), MachineUID: ref.GetMachineId(),
 			Epoch: reqs[i].GetEpoch(), Name: iface.Name, Plugin: via[i].name}
@@ -759,6 +770,14 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 		if err != nil {
 			return fmt.Errorf("promoting volume %s: %w", p.name, err)
 		}
+	}
+	// The runtime Promote lets the machine run here: the gate is evaluated
+	// again, past the cache, right before it (design §4.22.2, step 10).
+	if a, err = r.readAllocation(ctx); err != nil {
+		return err
+	}
+	if refusal := a.check(inst, opPromote, "", ""); refusal != nil {
+		return refusal
 	}
 	id, err := r.beginPromote(machineKey, cond)
 	if err != nil {

@@ -99,6 +99,19 @@ const (
 	// new epoch with new grants. Its computelet sets it.
 	ReasonNetworkRebind = "NetworkRebind"
 
+	// ReasonAllocationMissing (Ready False): a gated operation is not made
+	// (cell allocation and fencing design §4.8): the host's record of its
+	// current incarnation holds no matching entry for the instance, or (for
+	// an interface) no slot on its grant's plugin; or the record is missing
+	// or another incarnation's.
+	ReasonAllocationMissing = "AllocationMissing"
+	// ReasonAllocationQuarantined (Ready False): a gated operation is not
+	// made while the host's record is under an inventory quarantine or
+	// restorePending.
+	ReasonAllocationQuarantined = "AllocationQuarantined"
+	// (Ready False for a gated operation that would add consumption on an
+	// Overcommitted record is ReasonOvercommitted.)
+
 	// ReasonAwaitingMigration: a migration target's machine waits to receive
 	// its live migration.
 	ReasonAwaitingMigration = "AwaitingMigration"

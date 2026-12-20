@@ -334,26 +334,24 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	if err != nil {
 		return nil, nil, err
 	}
+	// existing is the host's machine (nil: the host has none). What it has
+	// already is adopted without the allocation check; whatever it lacks is
+	// gated (design §4.8, "Gated operations").
+	existing, err := r.existingMachine(ctx, ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	own := existing != nil && existing.GetRef().GetMachineId() == ref.GetMachineId() && existing.GetRef().GetEpoch() == ref.GetEpoch()
+	g := &gate{r: r, inst: inst}
 	// attaches[i] is nil for an interface kept without its plugin.
 	attaches := make([]*networkpluginv1alpha1.AttachRequest, len(inst.Spec.Interfaces))
 	via := make([]pluginConn, len(inst.Spec.Interfaces))
 	var kept []string
-	// existing is the host's machine, read once an interface's plugin is
-	// missing (nil: the host has none).
-	var existing *machinev1alpha1.Machine
-	read := false
 	for i, iface := range inst.Spec.Interfaces {
 		na := nets[iface.AttachmentName]
 		p, kinds, err := r.pluginFor(iface.Name, na)
 		if errors.Is(err, errPluginUnavailable) && inst.Spec.Role == runtimev1alpha1.RoleActive &&
 			controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerComputelet) {
-			if !read {
-				var gerr error
-				if existing, gerr = r.existingMachine(ctx, ref); gerr != nil {
-					return nil, nil, gerr
-				}
-				read = true
-			}
 			if keeps(existing, ref, iface.Name, na) {
 				kept = append(kept, fmt.Sprintf("%s: the running machine keeps it, and nothing is attached or detached for it until the plugin is back",
 					problem(err, errPluginUnavailable)))
@@ -397,6 +395,11 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		if attaches[i] == nil {
 			continue
 		}
+		if !own || !slices.ContainsFunc(existing.GetInterfaces(), func(m *machinev1alpha1.Interface) bool { return m.GetName() == iface.Name }) {
+			if err := g.check(ctx, opAttach, iface.Name, nets[iface.AttachmentName].Spec.Plugin); err != nil {
+				return nil, nil, err
+			}
+		}
 		attached, err := eriCall(ctx, r, via[i].eriEndpoint(), via[i].client.Attach, attaches[i])
 		if err != nil {
 			return nil, nil, fmt.Errorf("attaching interface %s: %w", iface.Name, err)
@@ -405,7 +408,12 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		create.Spec.Interfaces = append(create.Spec.Interfaces, Interface(iface.Name, attached))
 	}
 	if len(stages) > 0 {
-		staged, err := r.stage(ctx, inst, ref, stages)
+		staged, err := r.stage(ctx, inst, ref, stages, func(name string) error {
+			if own && slices.ContainsFunc(existing.GetVolumes(), func(v *machinev1alpha1.Volume) bool { return v.GetName() == name }) {
+				return nil
+			}
+			return g.check(ctx, opStage, "", "")
+		})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -414,6 +422,11 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 
 	machine := existing
 	if len(kept) == 0 {
+		if !own {
+			if err := g.check(ctx, opCreate, "", ""); err != nil {
+				return nil, nil, err
+			}
+		}
 		// A repeated CreateMachine returns the machine the host has.
 		created, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CreateMachine, create)
 		if err != nil {
@@ -427,6 +440,11 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	// its recovery is central's (see watchTerminated).
 	if want := Power(inst.Spec.Power); inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget && !MigrationHolds(inst, machine) &&
 		machine.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED && machine.GetPower() != want {
+		if want == machinev1alpha1.Power_POWER_ON {
+			if err := g.check(ctx, opPowerOn, "", ""); err != nil {
+				return nil, nil, err
+			}
+		}
 		updated, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.UpdatePower, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: want})
 		if err != nil {
 			return nil, nil, fmt.Errorf("updating power: %w", err)
@@ -438,13 +456,22 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 }
 
 // existingMachine reads the host's machine of ref, nil when it has none.
+// The read is an observation, as the heartbeat's probe is: one that times
+// out counts toward the runtime's stall, one that returns does not clear
+// it, so a hanging CreateMachine after it is still noticed (see
+// endpoints.stalled).
 func (r *instanceReconciler) existingMachine(ctx context.Context, ref *machinev1alpha1.MachineRef) (*machinev1alpha1.Machine, error) {
-	got, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.GetMachine, &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
+	callCtx, cancel := context.WithTimeout(ctx, r.callTimeout)
+	defer cancel()
+	got, err := r.machines.GetMachine(callCtx, &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
+	if errors.Is(callCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		r.eps.called(endpointMachineRuntime, true)
+	}
 	switch {
 	case status.Code(err) == codes.NotFound:
 		return nil, nil
 	case err != nil:
-		return nil, fmt.Errorf("reading the machine of an interface whose network plugin is missing: %w", err)
+		return nil, fmt.Errorf("reading the machine: %w", err)
 	}
 	return got.GetMachine(), nil
 }
@@ -583,13 +610,17 @@ func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance
 // stage stages every volume of stages, in order, and returns the staged
 // devices by volume name. A source whose machine migrated away stages
 // nothing (see MigratedAway), and gets none.
-func (r *instanceReconciler) stage(ctx context.Context, inst *runtimev1alpha1.MachineInstance, ref *machinev1alpha1.MachineRef, stages []volumeStage) (map[string]*corev1alpha1.VolumeDevice, error) {
+func (r *instanceReconciler) stage(ctx context.Context, inst *runtimev1alpha1.MachineInstance, ref *machinev1alpha1.MachineRef, stages []volumeStage,
+	check func(name string) error) (map[string]*corev1alpha1.VolumeDevice, error) {
 	away, err := r.migratedAway(ctx, inst, ref)
 	if err != nil || away {
 		return nil, err
 	}
 	staged := make(map[string]*corev1alpha1.VolumeDevice, len(stages))
 	for _, s := range stages {
+		if err := check(s.name); err != nil {
+			return nil, err
+		}
 		resp, err := eriCall(ctx, r, endpointVolumePlugin, r.volumePlugin.Stage, s.req)
 		if err != nil {
 			return nil, fmt.Errorf("staging volume %s: %w", s.name, err)
@@ -640,6 +671,14 @@ var errCreateMachine = errors.New("creating machine")
 // in place and retried after the resync interval, like a Conflict: a machine
 // the host has is never released for want of room.
 func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.MachineInstance, err error) (ctrl.Result, error) {
+	// A gated operation the allocation check refused (design §4.8): not
+	// made; the instance is neither rejected nor released, and is looked at
+	// again soon.
+	if refusal, ok := errors.AsType[*gateRefusal](err); ok {
+		return ctrl.Result{RequeueAfter: min(gateRetry, r.resync)}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
+			Status: metav1.ConditionFalse, Reason: refusal.Reason, Message: refusal.Message,
+		})
+	}
 	if errors.Is(err, errPluginUnavailable) {
 		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
 			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonPluginUnavailable, Message: err.Error(),

@@ -197,7 +197,9 @@ var _ = Describe("instance reconciler", func() {
 		Expect(inst.Status.Host).To(Equal(h.name))
 		Expect(inst.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
 
-		calls := h.calls.all()
+		// Its machine is read first (an observation, ungated), to tell what
+		// the host has from what the allocation must allow (design §4.8).
+		calls := slices.DeleteFunc(h.calls.all(), func(c call) bool { return c.Method == machinev1alpha1.MachineRuntime_GetMachine_FullMethodName })
 		Expect(len(calls)).To(BeNumerically(">=", 2))
 		Expect(calls[0].Method).To(Equal(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName))
 		Expect(calls[1].Method).To(Equal(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName))

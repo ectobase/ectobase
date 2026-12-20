@@ -109,6 +109,12 @@ type harness struct {
 	mu       sync.Mutex
 	applyErr func(obj runtime.ApplyConfiguration) error
 	applied  []runtime.ApplyConfiguration
+	// allocation, when set, changes the record the reconciler reads of
+	// testHost (see allocationView); nil leaves it allocating every
+	// instance as it is.
+	allocation func(*runtimev1alpha1.HostAllocation)
+	// allocationRead, when set, is called on each read of the record.
+	allocationRead func()
 }
 
 func newHarness(t *testing.T, objs ...client.Object) *harness {
@@ -132,6 +138,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
 		WithStatusSubresource(&runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.NetworkAttachment{}).
 		WithInterceptorFuncs(interceptor.Funcs{
+			Get: h.allocationView,
 			Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
 				return apply(obj)
 			},
@@ -264,7 +271,7 @@ func (h *harness) apiserver(t *testing.T, objs ...client.Object) {
 	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	h.r.reader = crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+	h.r.reader = crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithInterceptorFuncs(interceptor.Funcs{Get: h.allocationView}).Build()
 }
 
 // finalizerApplied reports whether the last finalizer apply to the grant
@@ -784,4 +791,55 @@ func tapPlugin(name string, conn grpc.ClientConnInterface) pluginConn {
 // check passed would.
 func (r *instanceReconciler) servePlugins(plugins map[string]pluginConn) {
 	r.eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP}, plugins)
+}
+
+// testHostUID is testHost's current incarnation.
+const testHostUID = "host-uid"
+
+// allocationView answers the reconciler's reads of testHost and its
+// HostAllocation, which the fake client does not hold: the Host at
+// testHostUID, and a cleared record of that incarnation with an entry for
+// every instance c holds, as it is, each interface on its grant copy's
+// plugin, then changed by h.allocation. Every other read goes to c.
+func (h *harness) allocationView(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	switch o := obj.(type) {
+	case *runtimev1alpha1.Host:
+		if key.Name != testHost {
+			break
+		}
+		*o = runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: testHost, UID: testHostUID}}
+		return nil
+	case *runtimev1alpha1.HostAllocation:
+		if key.Name != testHost {
+			break
+		}
+		rec := runtimev1alpha1.HostAllocation{ObjectMeta: metav1.ObjectMeta{Name: testHost}, Spec: runtimev1alpha1.HostAllocationSpec{HostUID: testHostUID}}
+		insts := &runtimev1alpha1.MachineInstanceList{}
+		if err := c.List(ctx, insts); err != nil {
+			return err
+		}
+		for _, inst := range insts.Items {
+			e := runtimev1alpha1.AllocationEntry{InstanceUID: inst.UID, Epoch: inst.Spec.Epoch, MachineUID: types.UID(inst.Labels[runtimev1alpha1.LabelMachineUID]),
+				Resources: inst.Spec.Class.Resources.DeepCopy(), State: runtimev1alpha1.AllocationBound}
+			for _, iface := range inst.Spec.Interfaces {
+				na := &runtimev1alpha1.NetworkAttachment{}
+				if err := c.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: iface.AttachmentName}, na); err == nil {
+					e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: iface.Name, Plugin: na.Spec.Plugin})
+				}
+			}
+			rec.Spec.Entries = append(rec.Spec.Entries, e)
+		}
+		h.mu.Lock()
+		change, read := h.allocation, h.allocationRead
+		h.mu.Unlock()
+		if read != nil {
+			read()
+		}
+		if change != nil {
+			change(&rec)
+		}
+		*o = rec
+		return nil
+	}
+	return c.Get(ctx, key, obj, opts...)
 }
