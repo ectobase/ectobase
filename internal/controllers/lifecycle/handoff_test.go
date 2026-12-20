@@ -185,6 +185,57 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		Expect(next.HandedOff).To(Equal("fake://web.e3"))
 	})
 
+	// refuses reflects the target name's MigrationTargetReady=False/reason,
+	// as its computelet reports it and the broker reflects it, with the
+	// endpoint it reports ("" before it was prepared).
+	refuses := func(name, endpoint, reason string) {
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+		r := reflection{host: "host-2", state: runtimev1alpha1.InstanceStatePending, conditions: []*metav1ac.ConditionApplyConfiguration{
+			metav1ac.Condition().WithType(runtimev1alpha1.ConditionMigrationTargetReady).WithStatus(metav1.ConditionFalse).WithReason(reason).
+				WithMessage(reason).WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now()),
+		}}
+		if endpoint != "" {
+			r.migration = &runtimev1alpha1.InstanceMigrationStatus{Endpoint: endpoint}
+		}
+		reflectOnto(name, r)
+	}
+
+	It("never hands off a target that refuses its attempt while Preparing, and rolls back releasing it (B7.4b.13 Step 3b, row 1)", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		targetOf(m, 2)
+		refuses("web.e2", "", runtimev1alpha1.ReasonAllocationQuarantined)
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "refuses the attempt (AllocationQuarantined)")
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		src := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), src)).To(Succeed())
+		Expect(src.Spec.Migration).To(BeNil(), "the source was never handed the target")
+		Expect(epochOf(Default, m)).To(Equal(int64(1)))
+	})
+
+	It("rolls back an attempt whose target refuses it after the hand-off on the source's durable Cancelled, keeping the target until then (row 2)", func() {
+		m := newMachine("small")
+		handedOff(m, nil)
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationRunning))
+		refuses("web.e2", "fake://web.e2", runtimev1alpha1.ReasonExecutionStateLost)
+		expectMigration(m, computev1alpha1.ReasonRollingBack, "refuses the attempt (ExecutionStateLost)")
+		Consistently(targetKept).WithTimeout(2*time.Second).Should(Succeed(), "the source's transfer may have won")
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationCancelled))
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "")
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Expect(epochOf(Default, m)).To(Equal(int64(1)))
+	})
+
+	It("rolls an attempt forward when the source reports Succeeded although its target refuses it (row 4)", func() {
+		m := newMachine("small")
+		handedOff(m, nil)
+		refuses("web.e2", "fake://web.e2", runtimev1alpha1.ReasonExecutionStateLost)
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationSucceeded))
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+	})
+
 	It("keeps the target while the source gives no answer, however long, and rolls forward on a late Succeeded", func() {
 		m := newMachine("small")
 		handedOff(m, nil)
