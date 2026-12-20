@@ -184,7 +184,7 @@ func (e *JournalEntry) closed() bool {
 	return !e.Open && !e.unresolved() && e.State != JournalPending && e.State != JournalCompletionPending
 }
 
-// How the computelet resolves an uncertain migration call (design §4.19,
+// How the computelet resolves an uncertain call (design §4.19,
 // §4.22.1).
 const (
 	// resolvedAnswered: a later call of the same attempt was answered, which
@@ -193,6 +193,9 @@ const (
 	// resolvedRetired: the attempt's source machine was deleted; its epoch
 	// is retired, and no call names the attempt again.
 	resolvedRetired = "retired"
+	// resolvedListed: the runtime lists what the call would have done: the
+	// machine a create made, or the attempt a Migrate started (ResolveListed).
+	resolvedListed = "listed"
 )
 
 // The audit record kinds.
@@ -785,19 +788,52 @@ type MachineKey struct {
 	Epoch int64
 }
 
-// ResolveListed resolves every uncertain CreateMachine whose machine is
-// listed: it exists, and is inventoried as usual. An absent machine
-// resolves nothing: the create may still complete (design §4.19).
-func (j *Journal) ResolveListed(listed map[MachineKey]bool) error {
+// ResolveListed resolves the uncertain entries the machines the runtime
+// lists establish (design §4.19, "Resolving an uncertain operation"):
+//   - a CreateMachine whose machine is listed: it exists, and is
+//     inventoried as usual. An absent machine resolves nothing: the create
+//     may still complete.
+//   - a Migrate or CancelMigration whose attempt is listed: the machine of
+//     the call's ERI id, Machine UID and epoch reports a migration of the
+//     call's attempt and endpoint, in any phase, terminal ones included.
+//     The provider holds the attempt, and Migrate and CancelMigration are
+//     idempotent per attempt ([af] §4.22.1): a copy of the call still on
+//     its way cannot start a second transfer, and the attempt's outcome is
+//     the provider's to report from then on. A machine that reports no
+//     migration, or another attempt, resolves nothing: the Migrate may
+//     still start the attempt.
+//
+// Both hold whatever session, incarnation or boot made the call: the
+// evidence is the provider's, keyed by the machine and the attempt, not by
+// who asked. An entry nothing listed resolves stays unresolved, however
+// old: no reboot resolves it; only an answered call of its attempt, its
+// source's retirement (Forget) or an operator does.
+func (j *Journal) ResolveListed(machines []*machinev1alpha1.Machine) error {
+	created := map[MachineKey]bool{}
+	attempts := map[JournalKey]bool{}
+	for _, m := range machines {
+		ref := m.GetRef()
+		created[MachineKey{ID: ref.GetId(), Epoch: ref.GetEpoch()}] = true
+		if a := m.GetMigration().GetAttemptId(); a != "" {
+			attempts[JournalKey{Machine: ref.GetId(), MachineUID: ref.GetMachineId(), Epoch: ref.GetEpoch(), Attempt: a,
+				Endpoint: m.GetMigration().GetTargetEndpoint()}] = true
+		}
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for _, id := range slices.Sorted(maps.Keys(j.entries)) {
 		e := j.entries[id]
-		if e.Op != JournalCreateMachine || !e.unresolved() || !listed[MachineKey{ID: e.Key.Machine, Epoch: e.Key.Epoch}] {
+		if !e.unresolved() {
+			continue
+		}
+		switch {
+		case e.Op == JournalCreateMachine && created[MachineKey{ID: e.Key.Machine, Epoch: e.Key.Epoch}]:
+		case (e.Op == JournalMigrate || e.Op == JournalCancelMigration) && attempts[e.Key]:
+		default:
 			continue
 		}
 		c := *e
-		c.Resolved = "listed"
+		c.Resolved = resolvedListed
 		if err := j.append(journalLine{Entry: &c}); err != nil {
 			return err
 		}
