@@ -131,8 +131,8 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		t.Fatal("conformance.MachineFixture: Source and Target return the same connection; they must dial two different hosts")
 	}
 	s := &machineSuite{
-		f:     f,
-		tm:    newTiming(f.CallTimeout, f.Eventually, f.PollInterval, f.MigrationTimeout),
+		f:       f,
+		tm:      newTiming(f.CallTimeout, f.Eventually, f.PollInterval, f.MigrationTimeout),
 		specs:   map[string]*machinev1alpha1.MachineSpec{},
 		targets: map[string]*machineMigration{},
 	}

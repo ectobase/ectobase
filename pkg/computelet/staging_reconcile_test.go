@@ -293,7 +293,7 @@ func TestAStageWithoutADeviceIsRefused(t *testing.T) {
 func TestStagingReadsTheMachineOnlyForASourceMigration(t *testing.T) {
 	getMachine := machinev1alpha1.MachineRuntime_GetMachine_FullMethodName
 	for name, tc := range map[string]struct {
-		newH func(*testing.T) *harness
+		newH  func(*testing.T) *harness
 		reads int
 	}{
 		"a plain instance": {reads: 2, newH: func(t *testing.T) *harness {
