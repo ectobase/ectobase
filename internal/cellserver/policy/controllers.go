@@ -89,6 +89,9 @@ func controllers(o Options, identity string, a authorizer.Attributes) (authorize
 			slices.Contains(readVerbs, a.GetVerb()) && leaseReadable(o, a.GetNamespace()) {
 			return authorizer.DecisionAllow, "", nil
 		}
+		if identity == GroupCellControllerManager && markLost(o, a) {
+			return authorizer.DecisionAllow, "", nil
+		}
 		for _, r := range matrix[identity] {
 			if r.allows(a) {
 				return authorizer.DecisionAllow, "", nil
@@ -96,6 +99,15 @@ func controllers(o Options, identity string, a authorizer.Attributes) (authorize
 		}
 	}
 	return authorizer.DecisionDeny, fmt.Sprintf("%s may not %s %s", identity, a.GetVerb(), describe(a)), nil
+}
+
+// markLost: the cell controller manager updates a host's Lease, by name, in
+// the host Lease namespace, to mark it lost (cell allocation and fencing
+// design §4.21); it never creates, patches or deletes one. Which change the
+// update may make is the cellcontrollers admission's.
+func markLost(o Options, a authorizer.Attributes) bool {
+	return a.GetAPIGroup() == coordinationv1.GroupName && a.GetResource() == "leases" && a.GetSubresource() == "" &&
+		a.GetVerb() == "update" && a.GetName() != "" && o.HostLeaseNamespace != "" && a.GetNamespace() == o.HostLeaseNamespace
 }
 
 // leaseReadable: the controllers read Leases in the host Lease namespace

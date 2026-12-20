@@ -105,3 +105,18 @@ const AnnotationHostUID = runtimeapi.AnnotationHostUID
 // filesystem. The hypervisor sets it when absent and raises its
 // generation; only a cell admin changes its journal or removes it.
 const AnnotationJournal = "runtime.ectobase.dev/journal"
+
+// AnnotationLost, on a host Lease, is the hostwatch's decision that the
+// incarnation the Lease's holder names is lost (cell allocation and
+// fencing design §4.21): <hostUID>/<sessionUID>@<resourceVersion>, the
+// holder it saw unrenewed and the Lease's resourceVersion it saw. The cell
+// controller manager adds it, and the cell admits it only while the Lease
+// is still at that resourceVersion, a check the commit's compare-and-swap
+// on the Lease carries: the decision and every renewal serialize on the
+// Lease, and exactly one of them wins. The cell then refuses every write
+// of that incarnation's computelet to the Lease, and admits the Host's
+// Lost only while its Lease carries the marker. No host sets, changes or
+// removes it; a cell admin removes it (or deletes the Lease) to put the
+// same incarnation back in service, and a new incarnation's holder leaves
+// it naming an incarnation that is gone.
+const AnnotationLost = "runtime.ectobase.dev/lost"

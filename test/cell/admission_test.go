@@ -26,6 +26,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
 	runtimev1alpha1client "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -325,10 +326,10 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 
 // expireLease gives host a Lease of its current incarnation that expired
 // an hour ago, written over the one a fixture renewed if there is one
-// (ReadyHost, for a reservation), and returns its resourceVersion: a Host
-// is declared Lost only at the resourceVersion of a Lease of its
-// incarnation that it still has (design §4.21, §4.28).
-func expireLease(ctx context.Context, host string) string {
+// (ReadyHost, for a reservation), and returns it as stored: a Host is
+// declared Lost only once the hostwatch marked such a Lease lost
+// (markLost; design §4.21, §4.28).
+func expireLease(ctx context.Context, host string) *coordinationv1.Lease {
 	GinkgoHelper()
 	lease := &coordinationv1.Lease{}
 	err := admin.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}, lease)
@@ -338,8 +339,19 @@ func expireLease(ctx context.Context, host string) string {
 		RenewTime: &metav1.MicroTime{Time: time.Now().Add(-time.Hour)}}
 	if apierrors.IsNotFound(err) {
 		Expect(admin.Create(ctx, lease)).To(Succeed())
-		return lease.ResourceVersion
+		return lease
 	}
 	Expect(admin.Update(ctx, lease)).To(Succeed())
-	return lease.ResourceVersion
+	return lease
+}
+
+// markLost has c mark lease lost as the hostwatch does: its holder at the
+// resourceVersion read, by an update conditional on it (design §4.21).
+func markLost(ctx context.Context, c client.Client, lease *coordinationv1.Lease) error {
+	l := lease.DeepCopy()
+	if l.Annotations == nil {
+		l.Annotations = map[string]string{}
+	}
+	l.Annotations[runtimev1alpha1.AnnotationLost] = hostlease.Marker(*l.Spec.HolderIdentity, l.ResourceVersion)
+	return c.Update(ctx, l, client.FieldOwner("ectobase-hostwatch"))
 }

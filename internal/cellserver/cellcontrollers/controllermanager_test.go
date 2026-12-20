@@ -39,7 +39,6 @@ func lostHost(name string) *runtimeapi.Host {
 	h := storedHost(name)
 	h.Status.Conditions = append(h.Status.Conditions, cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired))
 	h.Status.LostAt = &metav1.Time{}
-	h.Status.LostLeaseResourceVersion = testLeaseRV
 	h.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(3*3600, 0)}
 	return h
 }
@@ -332,12 +331,13 @@ func TestReleasePerIncarnation(t *testing.T) {
 	})
 }
 
-// TestLostRevalidated: Q5 (design §10, strengthened), clock-free (§4.21,
-// §4.28; user decision 2026-12-20). The controller manager declares a Host
-// Lost with the resourceVersion of the Lease its hostwatch saw unrenewed;
-// the cell admits it only while the Lease, read now, is still at it and
-// held by the Host's incarnation. The renewTime decides nothing, whatever
-// clock wrote it; a Lease that cannot be read refuses.
+// TestLostRevalidated: Q5 (design §10, strengthened), clock-free and
+// serialized on the Lease (§4.21, §4.28; user decision 2026-12-20). The
+// controller manager declares a Host Lost only while its Lease, read now,
+// is held by the Host's incarnation and carries the lost marker for it,
+// which the hostwatch wrote conditional on the Lease being unrenewed. The
+// renewTime decides nothing, whatever clock wrote it; a Lease that cannot
+// be read refuses.
 func TestLostRevalidated(t *testing.T) {
 	type stored struct {
 		lease *coordinationv1.Lease
@@ -363,9 +363,7 @@ func TestLostRevalidated(t *testing.T) {
 		}
 		return l
 	}
-	declare := func(rv string) admission.Attributes {
-		return update(controllerManager, "status", with(lostHost("live"), func(h *runtimeapi.Host) { h.Status.LostLeaseResourceVersion = rv }), storedHost("live"))
-	}
+	declare := update(controllerManager, "status", lostHost("live"), storedHost("live"))
 	for _, tc := range []struct {
 		name  string
 		s     stored
@@ -373,42 +371,78 @@ func TestLostRevalidated(t *testing.T) {
 		admit bool
 	}{
 		// The host's clock runs an hour fast: its renewTime lies ahead of
-		// any clock here, and it still is Lost once the hostwatch saw it
-		// unrenewed (a server-clock expiry would never admit this).
-		{"at the Lease seen unrenewed, its renewTime an hour ahead", stored{lease: lease(func(l *coordinationv1.Lease) {
+		// any clock here, and it still is Lost once the hostwatch marked
+		// its Lease (a server-clock expiry would never admit this).
+		{"marked, its renewTime an hour ahead", stored{lease: lease(func(l *coordinationv1.Lease) {
 			l.Spec.RenewTime = ptr.To(metav1.NewMicroTime(testNow.Add(time.Hour)))
-		})}, declare(testLeaseRV), true},
-		{"at the Lease seen unrenewed, its renewTime now", stored{lease: lease(nil)}, declare(testLeaseRV), true},
-		// The Lease was written after the hostwatch's read: a renewal came
-		// between, whatever its renewTime says (an hour behind here).
-		{"the Lease written since", stored{lease: lease(func(l *coordinationv1.Lease) {
-			l.ResourceVersion = "8"
-			l.Spec.RenewTime = ptr.To(metav1.NewMicroTime(testNow.Add(-time.Hour)))
-		})}, declare(testLeaseRV), false},
-		{"no resourceVersion named", stored{lease: lease(nil)}, declare(""), false},
+		})}, declare, true},
+		{"marked, its renewTime now", stored{lease: lease(nil)}, declare, true},
+		// No marker: the hostwatch's decision did not land (a renewal won
+		// the race on the Lease), whatever the renewTime says (an hour
+		// behind here).
+		{"not marked, its renewTime an hour behind", stored{lease: unmarkedLeaseOf("live", testNow.Add(-time.Hour))}, declare, false},
+		{"marked for another incarnation", stored{lease: lease(func(l *coordinationv1.Lease) {
+			l.Annotations[runtimev1alpha1.AnnotationLost] = hostlease.Marker(hostlease.Holder("h-old", testSession), "3")
+		})}, declare, false},
+		{"a marker that does not parse", stored{lease: lease(func(l *coordinationv1.Lease) {
+			l.Annotations[runtimev1alpha1.AnnotationLost] = string(storedHost("live").UID)
+		})}, declare, false},
 		{"the Lease held by another incarnation", stored{lease: lease(func(l *coordinationv1.Lease) {
 			l.Spec.HolderIdentity = ptr.To(hostlease.Holder("h-old", testSession))
-		})}, declare(testLeaseRV), false},
-		{"no Lease", stored{}, declare(testLeaseRV), false},
+		})}, declare, false},
+		{"no Lease", stored{}, declare, false},
 		// A Host already Lost is not declared again: its stamps go forward,
 		// whatever its Lease does meanwhile.
-		{"a Host already Lost, its quarantine extended", stored{lease: lease(func(l *coordinationv1.Lease) { l.ResourceVersion = "9" })},
+		{"a Host already Lost, its quarantine extended", stored{lease: unmarkedLeaseOf("live", testNow)},
 			update(controllerManager, "status", with(lostHost("live"), func(h *runtimeapi.Host) {
 				h.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(4*3600, 0)}
 			}), lostHost("live")), true},
-		// The evidence goes with a declaration, and only with it.
-		{"a Host already Lost, its resourceVersion changed", stored{lease: lease(nil)},
-			update(controllerManager, "status", with(lostHost("live"), func(h *runtimeapi.Host) {
-				h.Status.LostLeaseResourceVersion = "9"
-			}), lostHost("live")), false},
 	} {
 		if got := admitted(t, plugin(tc.s), tc.a); got != tc.admit {
 			t.Errorf("%s: admitted %t, want %t", tc.name, got, tc.admit)
 		}
 	}
-	if err := plugin(stored{err: errors.New("etcd down")}).Validate(current(declare(testLeaseRV)), declare(testLeaseRV), nil); !apierrors.IsServiceUnavailable(err) {
+	if err := plugin(stored{err: errors.New("etcd down")}).Validate(current(declare), declare, nil); !apierrors.IsServiceUnavailable(err) {
 		t.Errorf("the Lease cannot be read: %v, want 503 with Retry-After (B7.4b review, I3)", err)
 	}
+}
+
+// TestMarkLost (design §4.21): the controller manager's one write of a host
+// Lease adds the lost marker naming the Lease's holder at the
+// resourceVersion it is stored at, so a marker the hostwatch decided on a
+// Lease renewed since never lands; it changes nothing else, never moves or
+// removes a marker of the holder's incarnation, and creates nothing.
+func TestMarkLost(t *testing.T) {
+	p := testPlugin(hosts{"a": storedHost("a")})
+	stored := unmarkedLeaseOf("a", testNow)
+	renewed := with(unmarkedLeaseOf("a", testNow.Add(time.Second)), func(l *coordinationv1.Lease) { l.ResourceVersion = "8" })
+	marked := markedLost(stored)
+	atNine := with(markedLost(stored), func(l *coordinationv1.Lease) { l.ResourceVersion = "9" })
+	gone := with(markedLost(stored), func(l *coordinationv1.Lease) {
+		l.Annotations[runtimev1alpha1.AnnotationLost] = hostlease.Marker(hostlease.Holder("h-old", testSession), "3")
+	})
+	check(t, p, []row{
+		{"mark the Lease at its resourceVersion", update(controllerManager, "", marked, stored), true},
+		// The hostwatch saw resourceVersion 7; a renewal wrote 8 before the
+		// marker's write was validated.
+		{"mark a Lease renewed since", update(controllerManager, "", with(markedLost(stored), func(l *coordinationv1.Lease) { l.ResourceVersion = "8" }), renewed), false},
+		{"mark with another holder", update(controllerManager, "", with(markedLost(stored), func(l *coordinationv1.Lease) {
+			l.Annotations[runtimev1alpha1.AnnotationLost] = hostlease.Marker(hostlease.Holder("h-a", "5f0e7a52-2b54-4c55-9d4a-2a1d3c4b5e6f"), testLeaseRV)
+		}), stored), false},
+		{"mark and renew", update(controllerManager, "", with(markedLost(stored), func(l *coordinationv1.Lease) {
+			l.Spec.RenewTime = ptr.To(metav1.NewMicroTime(testNow.Add(time.Minute)))
+		}), stored), false},
+		{"remove the marker", update(controllerManager, "", stored, marked), false},
+		{"move the marker to a later resourceVersion", update(controllerManager, "", markedLost(atNine), atNine), false},
+		{"mark a marked Lease again", update(controllerManager, "", atNine, atNine), false},
+		{"replace a marker of an incarnation that is gone", update(controllerManager, "", marked, gone), true},
+		{"mark a Lease of no well-formed holder", update(controllerManager, "", with(markedLost(stored), func(l *coordinationv1.Lease) {
+			l.Spec.HolderIdentity = ptr.To("a")
+			l.Annotations[runtimev1alpha1.AnnotationLost] = hostlease.Marker("a", testLeaseRV)
+		}), with(stored, func(l *coordinationv1.Lease) { l.Spec.HolderIdentity = ptr.To("a") })), false},
+		{"create a host Lease", create(controllerManager, marked), false},
+		{"delete a host Lease", del(controllerManager, stored), false},
+	})
 }
 
 // TestReleaseRefusalNamesItsCause (B7.4b review, I3): a forced release the

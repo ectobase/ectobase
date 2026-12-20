@@ -213,11 +213,13 @@ func fieldPaths(parent string, fields []string) []fieldpath.Path {
 	return out
 }
 
-// leases is the Lease resource. Lease writes are exempt from the fencing
-// token: the authorizer lets a controller write its election and progress
-// Leases only (policy.ControllerLeases), the election Lease establishes the
-// tenure, and the progress Lease is a liveness signal (cell allocation and
-// fencing design §3.3).
+// leases is the Lease resource. Lease writes in the election namespace are
+// exempt from the fencing token: there the authorizer lets a controller
+// write its election and progress Leases only (policy.ControllerLeases),
+// the election Lease establishes the tenure, and the progress Lease is a
+// liveness signal (cell allocation and fencing design §3.3). A host
+// Lease's lost marker is a decision of the cell controller manager, as
+// fenced as any other (§4.21): a deposed hostwatch marks no Lease.
 var leases = schema.GroupResource{Group: coordinationv1.GroupName, Resource: "leases"}
 
 // fenced admits a write of the fenced identity id (the cell scheduler, the
@@ -235,7 +237,7 @@ var leases = schema.GroupResource{Group: coordinationv1.GroupName, Resource: "le
 // cell cannot read, or one whose renewal expired, is a retryable answer
 // (fencingtoken.Retry): neither ends a tenure, and the client retries.
 func (p *Plugin) fenced(ctx context.Context, a admission.Attributes, id string) error {
-	if a.GetResource().GroupResource() == leases {
+	if a.GetResource().GroupResource() == leases && a.GetNamespace() == runtimev1alpha1.DefaultElectionNamespace {
 		return nil
 	}
 	refuse := func(err error) error {

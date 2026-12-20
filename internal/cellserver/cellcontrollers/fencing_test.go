@@ -136,6 +136,7 @@ func writes(u user.Info) []row {
 	case controllerManager:
 		return []row{
 			{"Host loss (status)", update(u, "status", lostHost("a"), storedHost("a")), true},
+			{"a host Lease's lost marker", update(u, "", markedLost(unmarkedLeaseOf("a", testNow)), unmarkedLeaseOf("a", testNow)), true},
 			{"create", create(u, instance()), false},
 			{"delete", del(u, instance()), false},
 		}
@@ -403,13 +404,28 @@ const testHostLeaseNamespace = "ectobase-system"
 // testSession is the session of every test host Lease.
 const testSession = "0b9d3f1e-6c2a-4f7e-9a51-2d8c7e4b1a90"
 
-// hostLeaseOf is host name's Lease as the test plugin stores it: held by
+// unmarkedLeaseOf is host name's Lease as its computelet renews it: held by
 // storedHost(name)'s incarnation, renewed at renewed, at resourceVersion
-// testLeaseRV, which lostHost's declaration names.
-func hostLeaseOf(name string, renewed time.Time) *coordinationv1.Lease {
+// testLeaseRV.
+func unmarkedLeaseOf(name string, renewed time.Time) *coordinationv1.Lease {
 	return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: testHostLeaseNamespace, Name: name, ResourceVersion: testLeaseRV},
 		Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To(hostlease.Holder(storedHost(name).UID, testSession)),
 			LeaseDurationSeconds: ptr.To[int32](40), RenewTime: ptr.To(metav1.NewMicroTime(renewed))}}
+}
+
+// hostLeaseOf is host name's Lease as the test plugin stores it:
+// unmarkedLeaseOf(name, renewed) marked lost at testLeaseRV, which
+// lostHost(name)'s declaration publishes.
+func hostLeaseOf(name string, renewed time.Time) *coordinationv1.Lease {
+	return markedLost(unmarkedLeaseOf(name, renewed))
+}
+
+// markedLost is l with the hostwatch's lost marker at its resourceVersion,
+// as the marker's write leaves it.
+func markedLost(l *coordinationv1.Lease) *coordinationv1.Lease {
+	l = l.DeepCopy()
+	l.Annotations = map[string]string{runtimev1alpha1.AnnotationLost: hostlease.Marker(*l.Spec.HolderIdentity, l.ResourceVersion)}
+	return l
 }
 
 // testLeaseRV is the resourceVersion of every test host Lease.

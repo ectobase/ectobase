@@ -8,7 +8,9 @@
 //     copy bound to it asks central for recovery
 //     (RecoveryRequested=True/HostLost), which the broker reflects up
 //   - a Lost Host stays Lost when it returns: its instances may have moved.
-//     An operator clears the condition to put it back in service.
+//     An operator removes the Lease's lost marker (runtime.ectobase.dev/lost,
+//     which the hostwatch set when it decided the loss) and clears the
+//     condition to put it back in service.
 //     Its status.lostAt records when it was declared Lost, and
 //     status.quarantineUntil the quarantine's end under the configuration
 //     then in force (never moved earlier); the host scheduler keeps it in
@@ -161,34 +163,72 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		grace := cfg.HostGracePeriod.Duration
 		now := r.now()
-		if !r.leases.Lost(lease, now, grace) {
-			// A Lease lapsing makes no event: look again when it would be Lost.
-			return ctrl.Result{RequeueAfter: r.leases.Next(lease, now, grace)}, nil
-		}
-		// The cache only proposes the loss (it may lag, or have stopped):
-		// the Lease read past it decides, and is observed like any other
-		// copy, so a renewal the cache missed restarts the count, and a
-		// cache that stays behind never delays the loss for longer than one
-		// more duration and grace (design §4.21, §4.28).
-		fresh := &coordinationv1.Lease{}
-		if err := r.reader().Get(ctx, leaseKey, fresh); err != nil {
-			if apierrors.IsNotFound(err) {
-				r.leases.Forget(leaseKey)
+		// A Lease marked lost for this incarnation is a decision taken
+		// already (its Lost write failed, or another leader took it): the
+		// marker never goes while the incarnation lasts, so it is published.
+		decided := lease
+		if !hostlease.MarkedLost(host.UID, lease) {
+			if !r.leases.Lost(lease, now, grace) {
+				// A Lease lapsing makes no event: look again when it would be Lost.
+				return ctrl.Result{RequeueAfter: r.leases.Next(lease, now, grace)}, nil
 			}
-			return ctrl.Result{}, client.IgnoreNotFound(err)
+			// The cache only proposes the loss (it may lag, or have stopped):
+			// the Lease read past it decides, and is observed like any other
+			// copy, so a renewal the cache missed restarts the count, and a
+			// cache that stays behind never delays the loss for longer than one
+			// more duration and grace (design §4.21, §4.28).
+			fresh := &coordinationv1.Lease{}
+			if err := r.reader().Get(ctx, leaseKey, fresh); err != nil {
+				if apierrors.IsNotFound(err) {
+					r.leases.Forget(leaseKey)
+				}
+				return ctrl.Result{}, client.IgnoreNotFound(err)
+			}
+			if hostlease.Of(host.UID, fresh) == nil {
+				return ctrl.Result{}, nil
+			}
+			if !hostlease.MarkedLost(host.UID, fresh) {
+				if !r.leases.Lost(fresh, now, grace) {
+					return ctrl.Result{RequeueAfter: r.leases.Next(fresh, now, grace)}, nil
+				}
+				if marked, err := r.markLost(ctx, fresh); err != nil || !marked {
+					return ctrl.Result{}, err
+				}
+			}
+			decided = fresh
 		}
-		if hostlease.Of(host.UID, fresh) == nil {
-			return ctrl.Result{}, nil
-		}
-		if !r.leases.Lost(fresh, now, grace) {
-			return ctrl.Result{RequeueAfter: r.leases.Next(fresh, now, grace)}, nil
-		}
-		if err := r.setLost(ctx, host, fresh, now, cfg); err != nil {
+		if err := r.setLost(ctx, host, decided, now, cfg); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 	lostMsg := func(*runtimev1alpha1.MachineInstance) string { return fmt.Sprintf("host %s is lost", host.Name) }
 	return ctrl.Result{}, r.requestRecovery(ctx, r.Client, host.Name, lostMsg, nil)
+}
+
+// markLost records the loss of the incarnation lease's holder names on the
+// Lease itself (runtimev1alpha1.AnnotationLost, design §4.21): the holder
+// and lease's resourceVersion, by an update conditional on that
+// resourceVersion. The Lease is the key every renewal writes, so the
+// decision and a renewal serialize there: false, and no decision, if the
+// Lease was written since (renewed: the next look observes the renewal) or
+// is gone. Once the marker committed, the cell refuses every renewal of
+// that incarnation, and admits the Host's Lost only while the Lease carries
+// it.
+func (r *Reconciler) markLost(ctx context.Context, lease *coordinationv1.Lease) (bool, error) {
+	marked := lease.DeepCopy()
+	if marked.Annotations == nil {
+		marked.Annotations = map[string]string{}
+	}
+	marked.Annotations[runtimev1alpha1.AnnotationLost] = hostlease.Marker(*lease.Spec.HolderIdentity, lease.ResourceVersion)
+	err := r.Update(ctx, marked, client.FieldOwner(FieldManager))
+	switch {
+	case err == nil:
+		return true, nil
+	case apierrors.IsConflict(err) || apierrors.IsNotFound(err):
+		ctrl.LoggerFrom(ctx).Info("not marking a host Lease lost: it was written since it was read", "lease", lease.Name, "resourceVersion", lease.ResourceVersion)
+		return false, nil
+	}
+	return false, fmt.Errorf("marking host Lease %s lost: %w", lease.Name, err)
 }
 
 // lostIncarnations: a copy bound to an incarnation of host other than its
@@ -248,11 +288,9 @@ func (r *Reconciler) hostGone(ctx context.Context, name string) (bool, error) {
 // in it (cell-controllers spec §6.3). host shows any earlier stamp: a host
 // is declared Lost again only once the cache shows an operator's clear,
 // which came after it. A Host gone meanwhile is done: its deletion is
-// reconciled on its own. The declaration names lease's resourceVersion,
-// the copy read past the cache that the hostwatch saw unrenewed: the cell
-// admits it only while the Lease is still at it, so no renewal came between
-// (cell allocation and fencing design §4.21, §4.28); refused, the next look
-// reads the renewal.
+// reconciled on its own. It publishes the decision markLost recorded on
+// lease: the cell admits it only while the Lease carries the marker for
+// the Host's incarnation (cell allocation and fencing design §4.21, §4.28).
 func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) error {
 	expiry, _ := r.leases.Expiry(lease, now)
 	grace := cfg.HostGracePeriod.Duration
@@ -268,7 +306,7 @@ func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, le
 		until = prev.Time
 	}
 	obj := runtimeac.Host(host.Name).WithUID(host.UID).WithStatus(runtimeac.HostStatus().WithConditions(lost).
-		WithLostAt(metav1.NewTime(now)).WithQuarantineUntil(metav1.NewTime(until)).WithLostLeaseResourceVersion(lease.ResourceVersion))
+		WithLostAt(metav1.NewTime(now)).WithQuarantineUntil(metav1.NewTime(until)))
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) || otherIncarnation(err) {
 			return nil

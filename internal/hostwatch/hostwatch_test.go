@@ -224,7 +224,11 @@ var _ = Describe("hostwatch", func() {
 		renew(h, 0, 40)
 		Consistently(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).WithTimeout(2 * grace).Should(Succeed())
 
-		By("clearing Lost as an operator once the Lease is live")
+		By("removing the Lease's lost marker, then clearing Lost, as an operator once the Lease is live")
+		// The marker is the decision (design §4.21): while it names the
+		// incarnation, the hostwatch declares it Lost again.
+		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h}}
+		Expect(pool.Patch(ctx, lease, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+runtimev1alpha1.AnnotationLost+`":null}}}`)))).To(Succeed())
 		clear := runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithConditions(metav1ac.Condition().
 			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason("Returned").
 			WithMessage("back in service").WithLastTransitionTime(metav1.Now())))
@@ -529,7 +533,7 @@ var _ = Describe("hostwatch", func() {
 	// Design §4.21, §4.28 (user decision 2026-12-20): no clock judges a
 	// renewTime, neither here nor in the cell's admission. A renewTime three
 	// hours ahead of every clock delays nothing.
-	It("declares a host Lost whose computelet's clock runs far ahead once it stops renewing, at the Lease it saw unrenewed", func() {
+	It("declares a host Lost whose computelet's clock runs far ahead once it stops renewing, having marked the Lease it saw unrenewed", func() {
 		h := newHost("ahead")
 		newCopy("web.e1", h)
 		renew(h, -3*time.Hour, 1)
@@ -537,7 +541,7 @@ var _ = Describe("hostwatch", func() {
 		host, lease := &runtimev1alpha1.Host{}, &coordinationv1.Lease{}
 		Expect(pool.Get(ctx, client.ObjectKey{Name: h}, host)).To(Succeed())
 		Expect(pool.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h}, lease)).To(Succeed())
-		Expect(host.Status.LostLeaseResourceVersion).To(Equal(lease.ResourceVersion), "the declaration names the Lease it saw unrenewed")
+		Expect(hostlease.MarkedLost(host.UID, lease)).To(BeTrue(), "the decision is on the Lease it saw unrenewed: %v", lease.Annotations)
 	})
 
 	// finalizersOf returns the finalizers of the copy obj names, as the

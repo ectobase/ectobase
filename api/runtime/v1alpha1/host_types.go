@@ -56,17 +56,6 @@ type HostStatus struct {
 	// it.
 	// +optional
 	QuarantineUntil *metav1.Time `json:"quarantineUntil,omitempty"`
-	// LostLeaseResourceVersion is the resourceVersion of the host's Lease at
-	// which the hostwatch last declared the host Lost: the Lease it saw
-	// carry one renewal, held by the host's current incarnation, for the
-	// Lease's duration plus the host grace period, by its own clock, and
-	// read uncached once more before declaring. The cell admits a Lost
-	// declaration only while the Lease is still at this resourceVersion, so
-	// no renewal came between (cell allocation and fencing design §4.21,
-	// §4.28): no renewTime is compared with any clock. Only the hostwatch
-	// writes it, together with Lost.
-	// +optional
-	LostLeaseResourceVersion string `json:"lostLeaseResourceVersion,omitempty"`
 	// Inventory is the runtime inventory of the host's current session,
 	// written by its computelet (cell allocation and fencing design §4.19):
 	// the evidence that clears an inventory quarantine of its record.
