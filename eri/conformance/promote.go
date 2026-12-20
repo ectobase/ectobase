@@ -20,7 +20,7 @@ import (
 func (s *machineSuite) executionLostRows(t *testing.T) {
 	lost := func(t *testing.T, m *machineMigration, what string) {
 		t.Helper()
-		_, err := m.target.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: m.dst.GetRef()})
+		_, err := m.target.Promote(t.Context(), promoteReq(m))
 		expectCode(t, err, codes.FailedPrecondition, what)
 		expectReason(t, err, eristatus.ReasonExecutionStateLost, what)
 		s.eventuallyMachine(t, m.target, m.dst, "the target whose VMM ended", func(got *machinev1alpha1.Machine) error {
@@ -54,9 +54,9 @@ func (s *machineSuite) executionLostRows(t *testing.T) {
 
 	t.Run("a repeated Promote of a promoted machine whose VMM ended since is EXECUTION_STATE_LOST", func(t *testing.T) {
 		m := received(t)
-		_, err := m.target.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: m.dst.GetRef()})
+		_, err := m.target.Promote(t.Context(), promoteReq(m))
 		expectOK(t, err, "Promote")
-		_, err = m.target.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: m.dst.GetRef()})
+		_, err = m.target.Promote(t.Context(), promoteReq(m))
 		expectOK(t, err, "a repeated Promote of the running machine (idempotent)")
 		s.f.LoseExecution(t, m.dst.GetRef().GetId())
 		lost(t, m, "a repeated Promote after the VMM ended")

@@ -17,8 +17,10 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
@@ -79,6 +81,29 @@ type MachineFixture struct {
 	// that dies does: its execution state is lost. Optional: without it, the
 	// rows that check EXECUTION_STATE_LOST are skipped.
 	LoseExecution func(t *testing.T, id string)
+
+	// The paused-receive rows run when Target advertises
+	// eri.ectobase.dev/migration-paused-receive. These optional hooks reach
+	// into Target's host; a row that needs a hook the fixture lacks is
+	// skipped.
+	//
+	// RestartTarget restarts Target's MachineRuntime as an agent restart
+	// would (its VMMs keep running), and returns once it serves again.
+	RestartTarget func(t *testing.T)
+	// Executes reports whether the guest of Target's machine id executes
+	// instructions (from the VMM's own state, not the ERI's).
+	Executes func(t *testing.T, id string) bool
+	// Resumes reports how often Target's provider resumed the guest of
+	// machine id.
+	Resumes func(t *testing.T, id string) int
+	// CrashPromote makes Target's next Promote of machine id end as a
+	// provider crash: once it persisted PROMOTING, before (afterResume
+	// false) or after (true) it resumed the guest, before it persisted
+	// PROMOTED.
+	CrashPromote func(t *testing.T, id string, afterResume bool)
+	// HangVMM makes the VMM of Target's machine id stop answering (hang
+	// true), or answer again.
+	HangVMM func(t *testing.T, id string, hang bool)
 }
 
 // machineSuite is the state of one MachineRuntime run.
@@ -88,6 +113,11 @@ type machineSuite struct {
 
 	mu    sync.Mutex
 	specs map[string]*machinev1alpha1.MachineSpec
+	// targets are the prepared migrations, by endpoint (see migrate).
+	targets map[string]*machineMigration
+	// pausedReceive: Target advertises
+	// eri.ectobase.dev/migration-paused-receive.
+	pausedReceive bool
 }
 
 // MachineRuntime checks a MachineRuntime endpoint against ERI spec §3, as
@@ -103,10 +133,14 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	s := &machineSuite{
 		f:     f,
 		tm:    newTiming(f.CallTimeout, f.Eventually, f.PollInterval, f.MigrationTimeout),
-		specs: map[string]*machinev1alpha1.MachineSpec{},
+		specs:   map[string]*machinev1alpha1.MachineSpec{},
+		targets: map[string]*machineMigration{},
 	}
 	sd := machinev1alpha1.File_ectobase_eri_machine_v1alpha1_machine_proto.Services().ByName("MachineRuntime")
 	identityRows(t, f.Source, s.tm, string(sd.FullName()))
+	info, err := identityv1alpha1.NewIdentityClient(connect(t, f.Target, s.tm.call)).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+	expectOK(t, err, "GetInfo of Target")
+	s.pausedReceive = info.GetCapabilities()[capability.MigrationPausedReceive] == "true"
 
 	t.Run("CreateMachine is idempotent", func(t *testing.T) {
 		c := s.source(t)
@@ -335,7 +369,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		// is the target host's local finalization, and the source host never
 		// learns about it: the computelet retires the source with DeleteMachine.
 		m := s.migrated(t)
-		_, err := m.target.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: m.dst.GetRef()})
+		_, err := m.target.Promote(t.Context(), promoteReq(m))
 		expectOK(t, err, "repeated Promote (no-op)")
 		_, err = m.target.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: m.dst.GetRef(), Power: machinev1alpha1.Power_POWER_ON})
 		expectOK(t, err, "UpdatePower of the promoted machine")
@@ -363,7 +397,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		m := s.migrated(t)
 		_, err := s.create(t, m.target, s.createReq(t, unique("m"), m.dst.GetRef().GetMachineId(), 3, target))
 		expectOK(t, err, "CreateMachine of a new target at epoch 3")
-		_, err = m.target.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: m.dst.GetRef()})
+		_, err = m.target.Promote(t.Context(), promoteReq(m))
 		expectOK(t, err, "repeated Promote after a new target")
 	})
 
@@ -372,7 +406,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		m := s.migrated(t)
 		_, err := m.target.DeleteMachine(t.Context(), &machinev1alpha1.DeleteMachineRequest{Ref: m.dst.GetRef()})
 		expectOK(t, err, "DeleteMachine of the promoted machine")
-		_, err = m.target.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: m.dst.GetRef()})
+		_, err = m.target.Promote(t.Context(), promoteReq(m))
 		expectOK(t, err, "repeated Promote after DeleteMachine")
 	})
 
@@ -408,10 +442,11 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		}
 		// The cancelled transfer may have torn down the target's receiver, so
 		// the computelet prepares the target again.
-		prep, err := m.target.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: m.dst.GetRef()})
+		m.attempt = unique("attempt")
+		prep, err := m.target.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: m.dst.GetRef(), AttemptId: m.attempt})
 		expectOK(t, err, "PrepareMigration again after CancelMigration")
 		m.endpoint = prep.GetEndpoint()
-		resp, err := s.migrate(t, m.source, attemptReq(m, unique("attempt")))
+		resp, err := s.migrate(t, m.source, attemptReq(m, m.attempt))
 		expectOK(t, err, "Migrate of a new attempt after CANCELLED")
 		if got := resp.GetMigration().GetPhase(); got == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED {
 			t.Fatalf("Migrate after CANCELLED reports %v; it must start a new migration", got)
@@ -479,6 +514,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 
 	s.migrationAttemptRows(t)
 	s.executionLostRows(t)
+	s.pausedReceiveRows(t)
 
 	noFenceVerbs(t, f.Source, s.tm, sd)
 }
@@ -623,6 +659,9 @@ type machineMigration struct {
 	source, target machinev1alpha1.MachineRuntimeClient
 	src, dst       *machinev1alpha1.CreateMachineRequest
 	endpoint       string
+	// attempt is the attempt dst was last prepared for, which its Promote
+	// names.
+	attempt string
 }
 
 // prepared creates src@1 ACTIVE on Source and dst@2 MIGRATION_TARGET on
@@ -642,12 +681,16 @@ func (s *machineSuite) prepared(t *testing.T) *machineMigration {
 	_, err = s.create(t, m.target, m.dst)
 	expectOK(t, err, "CreateMachine of the target on Target")
 	s.eventuallyMachine(t, m.target, m.dst, "the migration target", awaitingMigration)
-	prep, err := m.target.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: m.dst.GetRef()})
+	m.attempt = unique("attempt")
+	prep, err := m.target.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: m.dst.GetRef(), AttemptId: m.attempt})
 	expectOK(t, err, "PrepareMigration on Target")
 	if prep.GetEndpoint() == "" {
 		t.Fatal("PrepareMigration must return the target's endpoint")
 	}
 	m.endpoint = prep.GetEndpoint()
+	s.mu.Lock()
+	s.targets[m.endpoint] = m
+	s.mu.Unlock()
 	return m
 }
 
@@ -655,7 +698,7 @@ func (s *machineSuite) prepared(t *testing.T) *machineMigration {
 func (s *machineSuite) migrated(t *testing.T) *machineMigration {
 	t.Helper()
 	m := s.prepared(t)
-	migrate := attemptReq(m, unique("attempt"))
+	migrate := attemptReq(m, m.attempt)
 	_, err := s.migrate(t, m.source, migrate)
 	expectOK(t, err, "Migrate on Source")
 	_, err = s.migrate(t, m.source, migrate)
@@ -675,7 +718,7 @@ func (s *machineSuite) finishMigration(t *testing.T, m *machineMigration) {
 	if st.GetTargetEndpoint() != m.endpoint {
 		t.Fatalf("migration target endpoint = %q, want %q", st.GetTargetEndpoint(), m.endpoint)
 	}
-	promoted, err := m.target.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: m.dst.GetRef()})
+	promoted, err := m.target.Promote(t.Context(), promoteReq(m))
 	expectOK(t, err, "Promote on Target")
 	if got := promoted.GetMachine().GetMode(); got != active {
 		t.Fatalf("a promoted machine's mode is %v, want %v", got, active)
@@ -726,6 +769,7 @@ func (s *machineSuite) create(t *testing.T, c machinev1alpha1.MachineRuntimeClie
 // machines on either host are deleted.
 func (s *machineSuite) migrate(t *testing.T, c machinev1alpha1.MachineRuntimeClient, req *machinev1alpha1.MigrateRequest) (*machinev1alpha1.MigrateResponse, error) {
 	cleanupAttempt(t, s.tm, c, req)
+	s.bindTarget(t, req)
 	return c.Migrate(t.Context(), req)
 }
 
@@ -740,4 +784,33 @@ func cleanupAttempt(t *testing.T, tm timing, c machinev1alpha1.MachineRuntimeCli
 		}
 		return err
 	})
+}
+
+// promoteReq is the Promote of m's target, naming the attempt it was
+// prepared for.
+func promoteReq(m *machineMigration) *machinev1alpha1.PromoteRequest {
+	return &machinev1alpha1.PromoteRequest{Ref: proto.CloneOf(m.dst.GetRef()), AttemptId: m.attempt}
+}
+
+// bindTarget prepares the target req migrates to for req's attempt, when
+// Target receives paused and the suite prepared it for another attempt: a
+// paused receive is bound to the attempt it was prepared for, and a
+// transfer of another one is not received. A target that received an
+// attempt already keeps it (CONFLICT), and the Migrate then shows what
+// that means. Targets without paused receive are never prepared again: the
+// ERI does not promise PrepareMigration is idempotent.
+func (s *machineSuite) bindTarget(t *testing.T, req *machinev1alpha1.MigrateRequest) {
+	t.Helper()
+	if !s.pausedReceive {
+		return
+	}
+	s.mu.Lock()
+	m := s.targets[req.GetTargetEndpoint()]
+	s.mu.Unlock()
+	if m == nil || m.attempt == req.GetAttemptId() || req.GetAttemptId() == "" {
+		return
+	}
+	if _, err := m.target.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: m.dst.GetRef(), AttemptId: req.GetAttemptId()}); err == nil {
+		m.attempt = req.GetAttemptId()
+	}
 }

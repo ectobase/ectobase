@@ -87,7 +87,13 @@ type MachineRuntimeClient interface {
 	// stay in GetMachine. The caller retries, and must not unstage the
 	// volume (VolumePlugin) before an OK (ERI spec §7).
 	DetachVolume(ctx context.Context, in *DetachVolumeRequest, opts ...grpc.CallOption) (*DetachVolumeResponse, error)
-	// PrepareMigration readies a MIGRATION_TARGET machine to receive and returns its endpoint.
+	// PrepareMigration readies a MIGRATION_TARGET machine to receive the
+	// attempt attempt_id and returns its endpoint. A provider advertising
+	// eri.ectobase.dev/migration-paused-receive binds the receive to the
+	// attempt (receive state PREPARING): a transfer of another attempt is not
+	// received. A PrepareMigration naming another attempt binds a target that
+	// has received nothing to it anew, and is CONFLICT once a transfer
+	// reached the target.
 	PrepareMigration(ctx context.Context, in *PrepareMigrationRequest, opts ...grpc.CallOption) (*PrepareMigrationResponse, error)
 	// Migrate starts (idempotently) transferring an active machine to a target
 	// endpoint, as the attempt attempt_id; progress is reported by GetMachine.
@@ -133,6 +139,33 @@ type MachineRuntimeClient interface {
 	// EXECUTION_STATE_LOST. A provider that cannot tell now (its VMM does not
 	// answer) answers UNAVAILABLE: a timeout or a failed inspection is never
 	// evidence of the loss.
+	//
+	// Paused receive. A runtime advertising
+	// eri.ectobase.dev/migration-paused-receive MUST complete migration
+	// reception without permitting destination guest execution. The received
+	// state MUST remain paused until an authorized, explicit Promote.
+	// Receiving, observing, reconnecting to or restarting the provider MUST
+	// NOT resume it. Promote MUST be idempotent and scoped to the migration
+	// attempt and the execution epoch. In detail, such a runtime:
+	//   - persists RECEIVED_PAUSED before it acknowledges the reception, and
+	//     keeps it across its own restart while the VMM lives;
+	//   - never resumes a received target on GetMachine, ListMachines, a
+	//     reconnect, a restart, UpdatePower or DeleteMachine; UpdatePower,
+	//     either value, of a machine whose receive state is RECEIVED_PAUSED or
+	//     PROMOTING is FAILED_PRECONDITION with reason PROMOTION_REQUIRED;
+	//   - validates Promote against the machine id, machine_id, epoch and
+	//     attempt_id: a request naming another epoch is STALE_EPOCH, another
+	//     attempt or machine_id CONFLICT;
+	//   - persists PROMOTING before it resumes the guest; with PROMOTING and a
+	//     paused guest a Promote continues (resumes), with a running guest it
+	//     confirms without a second resume; PROMOTED answers OK without a call
+	//     to the VMM;
+	//   - answers EXECUTION_STATE_LOST (and reports receive state LOST) when
+	//     the received state is gone, and for a machine it has no record of
+	//     unless it holds durable evidence that this machine_id, epoch and
+	//     attempt reached PROMOTED; UNAVAILABLE while its VMM does not answer;
+	//   - after its own restart, resumes nothing until the next validated
+	//     Promote.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	// Exec attaches to the machine's serial console. It is epoch-checked like
 	// any other use of the machine.
@@ -339,7 +372,13 @@ type MachineRuntimeServer interface {
 	// stay in GetMachine. The caller retries, and must not unstage the
 	// volume (VolumePlugin) before an OK (ERI spec §7).
 	DetachVolume(context.Context, *DetachVolumeRequest) (*DetachVolumeResponse, error)
-	// PrepareMigration readies a MIGRATION_TARGET machine to receive and returns its endpoint.
+	// PrepareMigration readies a MIGRATION_TARGET machine to receive the
+	// attempt attempt_id and returns its endpoint. A provider advertising
+	// eri.ectobase.dev/migration-paused-receive binds the receive to the
+	// attempt (receive state PREPARING): a transfer of another attempt is not
+	// received. A PrepareMigration naming another attempt binds a target that
+	// has received nothing to it anew, and is CONFLICT once a transfer
+	// reached the target.
 	PrepareMigration(context.Context, *PrepareMigrationRequest) (*PrepareMigrationResponse, error)
 	// Migrate starts (idempotently) transferring an active machine to a target
 	// endpoint, as the attempt attempt_id; progress is reported by GetMachine.
@@ -385,6 +424,33 @@ type MachineRuntimeServer interface {
 	// EXECUTION_STATE_LOST. A provider that cannot tell now (its VMM does not
 	// answer) answers UNAVAILABLE: a timeout or a failed inspection is never
 	// evidence of the loss.
+	//
+	// Paused receive. A runtime advertising
+	// eri.ectobase.dev/migration-paused-receive MUST complete migration
+	// reception without permitting destination guest execution. The received
+	// state MUST remain paused until an authorized, explicit Promote.
+	// Receiving, observing, reconnecting to or restarting the provider MUST
+	// NOT resume it. Promote MUST be idempotent and scoped to the migration
+	// attempt and the execution epoch. In detail, such a runtime:
+	//   - persists RECEIVED_PAUSED before it acknowledges the reception, and
+	//     keeps it across its own restart while the VMM lives;
+	//   - never resumes a received target on GetMachine, ListMachines, a
+	//     reconnect, a restart, UpdatePower or DeleteMachine; UpdatePower,
+	//     either value, of a machine whose receive state is RECEIVED_PAUSED or
+	//     PROMOTING is FAILED_PRECONDITION with reason PROMOTION_REQUIRED;
+	//   - validates Promote against the machine id, machine_id, epoch and
+	//     attempt_id: a request naming another epoch is STALE_EPOCH, another
+	//     attempt or machine_id CONFLICT;
+	//   - persists PROMOTING before it resumes the guest; with PROMOTING and a
+	//     paused guest a Promote continues (resumes), with a running guest it
+	//     confirms without a second resume; PROMOTED answers OK without a call
+	//     to the VMM;
+	//   - answers EXECUTION_STATE_LOST (and reports receive state LOST) when
+	//     the received state is gone, and for a machine it has no record of
+	//     unless it holds durable evidence that this machine_id, epoch and
+	//     attempt reached PROMOTED; UNAVAILABLE while its VMM does not answer;
+	//   - after its own restart, resumes nothing until the next validated
+	//     Promote.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	// Exec attaches to the machine's serial console. It is epoch-checked like
 	// any other use of the machine.

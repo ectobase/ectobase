@@ -54,6 +54,14 @@ const (
 	// PromoteLostAfter: the VM dies right after the Promote took effect and
 	// answered: a later Promote answers EXECUTION_STATE_LOST.
 	PromoteLostAfter
+	// PromoteCrashBeforeResume: on a link, the provider crashes once it
+	// persisted PROMOTING, before it resumed the guest: the Promote is
+	// UNAVAILABLE, and the guest stays paused.
+	PromoteCrashBeforeResume
+	// PromoteCrashAfterResume: on a link, the provider crashes once it resumed
+	// the guest, before it persisted PROMOTED: the Promote is UNAVAILABLE, and
+	// the guest runs.
+	PromoteCrashAfterResume
 )
 
 // MachineRuntime is a fake MachineRuntime on one host (ERI spec §7.8). Its
@@ -82,6 +90,14 @@ const (
 // cancelled transfer stop late (CANCEL_REQUESTED meanwhile), DropAnswers
 // loses answers after their calls took effect, and HoldMigrate delays
 // Migrate calls on their way to the host.
+//
+// On a MigrationLink (Link) it receives migrations paused, as a runtime
+// advertising eri.ectobase.dev/migration-paused-receive does: a received
+// target executes nothing until a Promote of its attempt, which resumes it
+// once (Executes, Resumes). PromoteHook can crash the provider around the
+// resume, and SetUnreadable makes a VMM stop answering. Without a link it
+// receives nothing, and Promote starts the target as a runtime without
+// paused receive does.
 type MachineRuntime struct {
 	machinev1alpha1.UnimplementedMachineRuntimeServer
 	Identity
@@ -143,6 +159,12 @@ type MachineRuntime struct {
 	// the calls it holds.
 	migrateGate chan struct{}
 	held        int
+
+	// link, when set (Link), receives migrations paused; promoted is the
+	// durable evidence of each promotion on it, by machine id, kept across
+	// DeleteMachine and Restart.
+	link     *MigrationLink
+	promoted map[string]promotion
 }
 
 type machineEntry struct {
@@ -170,6 +192,14 @@ type machineEntry struct {
 	// terminated reports the machine TERMINATED, as a host reports one whose
 	// VM died (SetTerminated).
 	terminated bool
+
+	// link is the fake's MigrationLink when the machine was created.
+	link *MigrationLink
+	// resumed: a Promote resumed the received guest, resumes times (paused
+	// receive). unreadable: its VMM does not answer (SetUnreadable).
+	resumed    bool
+	resumes    int
+	unreadable bool
 }
 
 // NewMachineRuntime returns an empty fake MachineRuntime.
@@ -180,6 +210,7 @@ func NewMachineRuntime() *MachineRuntime {
 		released: map[string]released{},
 		attempts: map[string]string{},
 		drop:     map[string]int{},
+		promoted: map[string]promotion{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName},
@@ -232,7 +263,13 @@ func (e *machineEntry) refresh(now time.Time) {
 		e.observed = e.power
 	}
 	for _, a := range e.attempts {
-		if a.refresh(now) {
+		was := a.running()
+		succeeded := a.refresh(now)
+		if was && !a.running() && a.linked {
+			// The target's receive settles before the source reports it.
+			e.link.endTransfer(a.status.GetTargetEndpoint(), a.status.GetAttemptId(), a.status.GetPhase(), a.status.GetTransferStarted())
+		}
+		if succeeded {
 			// The Machine runs on the target now: the hypervisor stops the
 			// source, as a real one does once the transfer completes.
 			e.power, e.observed = machinev1alpha1.Power_POWER_OFF, machinev1alpha1.Power_POWER_OFF
@@ -248,6 +285,10 @@ type migrationAttempt struct {
 	// it at stopAt, should that come first.
 	outcome        MigrationOutcome
 	settle, stopAt time.Time
+	// linked: its transfer reached a target on the source's link, which
+	// receives it (MigrationLink). refused: a target on the link does not
+	// receive it, so it fails before it started.
+	linked, refused bool
 }
 
 // running reports whether a's transfer has not ended: RUNNING, or
@@ -276,6 +317,9 @@ func (a *migrationAttempt) refresh(now time.Time) bool {
 			return true
 		case MigrationFails:
 			st.Phase, st.Message = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED, "the fake's migration hook failed the migration"
+			if a.refused {
+				st.Message = "the target does not receive attempt " + st.GetAttemptId()
+			}
 		case MigrationFailsAfterTransfer:
 			st.Phase, st.Message, st.TransferStarted = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED,
 				"the fake's migration hook failed the migration after its transfer started", true
@@ -294,8 +338,8 @@ const (
 	msgTombstone = "cancelled by CancelMigration before it started"
 )
 
-// snapshot returns e as the host observes it now.
-func (e *machineEntry) snapshot(now time.Time) *machinev1alpha1.Machine {
+// snapshot returns e as the host observes it now. The caller holds f.mu.
+func (f *MachineRuntime) snapshot(e *machineEntry, now time.Time) *machinev1alpha1.Machine {
 	e.refresh(now)
 	m := &machinev1alpha1.Machine{
 		Ref:       proto.CloneOf(e.ref),
@@ -317,6 +361,7 @@ func (e *machineEntry) snapshot(now time.Time) *machinev1alpha1.Machine {
 	default:
 		m.State = machinev1alpha1.MachineState_MACHINE_STATE_PENDING
 	}
+	f.observeReceive(e, m)
 	for _, name := range slices.Sorted(maps.Keys(e.interfaces)) {
 		m.Interfaces = append(m.Interfaces, proto.CloneOf(e.interfaces[name]))
 	}
@@ -360,7 +405,7 @@ func (f *MachineRuntime) CreateMachine(_ context.Context, req *machinev1alpha1.C
 		if !proto.Equal(stored.resources, req.GetSpec().GetResources()) || !bytes.Equal(stored.ignition, req.GetSpec().GetIgnition()) {
 			return nil, eristatus.Conflict("machine %s already exists with different resources or ignition", ref.GetId())
 		}
-		return &machinev1alpha1.CreateMachineResponse{Machine: stored.snapshot(now)}, nil
+		return &machinev1alpha1.CreateMachineResponse{Machine: f.snapshot(stored, now)}, nil
 	}
 
 	e := &machineEntry{
@@ -371,6 +416,7 @@ func (f *MachineRuntime) CreateMachine(_ context.Context, req *machinev1alpha1.C
 		interfaces: map[string]*machinev1alpha1.Interface{},
 		volumes:    map[string]*machinev1alpha1.Volume{},
 		attempts:   map[string]*migrationAttempt{},
+		link:       f.link,
 	}
 	f.setPower(e, req.GetSpec().GetPower(), now)
 	for _, i := range req.GetSpec().GetInterfaces() {
@@ -380,7 +426,7 @@ func (f *MachineRuntime) CreateMachine(_ context.Context, req *machinev1alpha1.C
 		e.volumes[v.GetName()] = proto.CloneOf(v)
 	}
 	f.machines[ref.GetId()] = e
-	return &machinev1alpha1.CreateMachineResponse{Machine: e.snapshot(now)}, nil
+	return &machinev1alpha1.CreateMachineResponse{Machine: f.snapshot(e, now)}, nil
 }
 
 // use checks that the holder named by ref may act, and returns its entry.
@@ -407,6 +453,10 @@ func (f *MachineRuntime) DeleteMachine(_ context.Context, req *machinev1alpha1.D
 	if e, ok := f.machines[ref.GetId()]; ok {
 		f.tracker.Release(e.ref.GetMachineId(), ref.GetId())
 		f.released[ref.GetId()] = released{subject: e.ref.GetMachineId(), epoch: e.ref.GetEpoch()}
+		if f.link != nil {
+			// A received target is discarded, never resumed.
+			f.link.drop(migrationEndpoint(ref.GetId()))
+		}
 		// The source epoch is retired: its attempts' tombstones go with it.
 		for id := range e.attempts {
 			delete(f.attempts, id)
@@ -425,7 +475,7 @@ func (f *MachineRuntime) GetMachine(_ context.Context, req *machinev1alpha1.GetM
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "machine %s not found", req.GetId())
 	}
-	return &machinev1alpha1.GetMachineResponse{Machine: e.snapshot(time.Now())}, nil
+	return &machinev1alpha1.GetMachineResponse{Machine: f.snapshot(e, time.Now())}, nil
 }
 
 func (f *MachineRuntime) ListMachines(context.Context, *machinev1alpha1.ListMachinesRequest) (*machinev1alpha1.ListMachinesResponse, error) {
@@ -434,7 +484,7 @@ func (f *MachineRuntime) ListMachines(context.Context, *machinev1alpha1.ListMach
 	now := time.Now()
 	resp := &machinev1alpha1.ListMachinesResponse{}
 	for _, e := range f.machines {
-		resp.Machines = append(resp.Machines, e.snapshot(now))
+		resp.Machines = append(resp.Machines, f.snapshot(e, now))
 	}
 	slices.SortFunc(resp.Machines, func(a, b *machinev1alpha1.Machine) int {
 		return strings.Compare(a.GetRef().GetId(), b.GetRef().GetId())
@@ -452,6 +502,11 @@ func (f *MachineRuntime) UpdatePower(_ context.Context, req *machinev1alpha1.Upd
 	if err != nil {
 		return nil, err
 	}
+	if f.received(e) {
+		// Only Promote resumes a received target, and only DeleteMachine
+		// discards it.
+		return nil, eristatus.PromotionRequired("machine %s is a received migration target: only Promote resumes it", e.ref.GetId())
+	}
 	// A migration target keeps AWAITING_MIGRATION until promoted.
 	now := time.Now()
 	if e.terminated && req.GetPower() == machinev1alpha1.Power_POWER_ON {
@@ -459,7 +514,7 @@ func (f *MachineRuntime) UpdatePower(_ context.Context, req *machinev1alpha1.Upd
 		return nil, status.Errorf(codes.FailedPrecondition, "machine %s is TERMINATED: its VM ended, and the fake never starts it again", e.ref.GetId())
 	}
 	f.setPower(e, req.GetPower(), now)
-	return &machinev1alpha1.UpdatePowerResponse{Machine: e.snapshot(now)}, nil
+	return &machinev1alpha1.UpdatePowerResponse{Machine: f.snapshot(e, now)}, nil
 }
 
 func (f *MachineRuntime) AttachInterface(_ context.Context, req *machinev1alpha1.AttachInterfaceRequest) (*machinev1alpha1.AttachInterfaceResponse, error) {
@@ -595,6 +650,11 @@ func (f *MachineRuntime) PrepareMigration(_ context.Context, req *machinev1alpha
 	if e.mode != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
 		return nil, eristatus.ModeConflict("machine %s is not a migration target", req.GetRef().GetId())
 	}
+	if f.link != nil {
+		if err := f.prepare(e, req.GetAttemptId()); err != nil {
+			return nil, err
+		}
+	}
 	return &machinev1alpha1.PrepareMigrationResponse{Endpoint: migrationEndpoint(req.GetRef().GetId())}, nil
 }
 
@@ -689,6 +749,11 @@ func (f *MachineRuntime) migrate(req *machinev1alpha1.MigrateRequest) (*machinev
 	}
 	if f.MigrationHook != nil {
 		a.outcome = f.MigrationHook(proto.CloneOf(e.ref), req.GetTargetEndpoint())
+	}
+	if f.link != nil {
+		if a.linked = f.startTransfer(req.GetTargetEndpoint(), id); !a.linked {
+			a.outcome, a.refused = MigrationFails, true
+		}
 	}
 	e.attempts[id], e.latest, f.attempts[id] = a, id, e.ref.GetId()
 	e.refresh(now)
@@ -818,7 +883,10 @@ func (f *MachineRuntime) AnswersToDrop(method string) int {
 // becomes ACTIVE and starts. Other machines are untouched; a source on this
 // same host becomes stale through the tracker, and is retired by
 // DeleteMachine. Promote of an already promoted machine is a no-op, even
-// after it was deleted; the response then carries no machine.
+// after it was deleted; the response then carries no machine. A fake on a
+// MigrationLink promotes as a runtime with paused receive does (see
+// promotePaused): it resumes the received guest of the request's attempt
+// once.
 func (f *MachineRuntime) Promote(_ context.Context, req *machinev1alpha1.PromoteRequest) (*machinev1alpha1.PromoteResponse, error) {
 	ref := req.GetRef()
 	if err := machineRef(ref); err != nil {
@@ -826,6 +894,9 @@ func (f *MachineRuntime) Promote(_ context.Context, req *machinev1alpha1.Promote
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.link != nil {
+		return f.promotePaused(req)
+	}
 	live := func(id string) (string, int64, bool) {
 		e, ok := f.machines[id]
 		if !ok {
@@ -865,7 +936,7 @@ func (f *MachineRuntime) Promote(_ context.Context, req *machinev1alpha1.Promote
 		e.mode = corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
 		e.observed, e.power, e.settle = machinev1alpha1.Power_POWER_UNSPECIFIED, machinev1alpha1.Power_POWER_ON, now.Add(f.StateDelay)
 	}
-	resp := &machinev1alpha1.PromoteResponse{Machine: e.snapshot(now)}
+	resp := &machinev1alpha1.PromoteResponse{Machine: f.snapshot(e, now)}
 	if fault == PromoteLostAfter {
 		e.terminated = true
 	}
