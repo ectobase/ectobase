@@ -25,9 +25,14 @@ type VolumeAttachmentStatusApplyConfiguration struct {
 	AllowedTopology []v1.LabelSelectorApplyConfiguration `json:"allowedTopology,omitempty"`
 	// Context is the protobuf-encoded ERI VolumeConnection, written once the grant is Ready.
 	Context []byte `json:"context,omitempty"`
-	// LiveMigration says the provider can hold the grant from two hosts at
-	// once (dual-hold), as a live migration needs.
+	// LiveMigration says a live migration may hold the grant from two hosts
+	// at once (dual-hold): its VolumeClass allows it AND its pool's
+	// VolumeRuntime implements the writer handoff (cell allocation and
+	// fencing design §4.24). Policy can only take it away.
 	LiveMigration *bool `json:"liveMigration,omitempty"`
+	// LiveMigrationRefusal says why liveMigration is false; empty when it is
+	// true.
+	LiveMigrationRefusal *runtimev1alpha1.LiveMigrationRefusal `json:"liveMigrationRefusal,omitempty"`
 	// PromotedEpoch is the epoch at which the provider promoted the grant
 	// from a migration target to active.
 	PromotedEpoch *int64 `json:"promotedEpoch,omitempty"`
@@ -77,6 +82,14 @@ func (b *VolumeAttachmentStatusApplyConfiguration) WithContext(values ...byte) *
 // If called multiple times, the LiveMigration field is set to the value of the last call.
 func (b *VolumeAttachmentStatusApplyConfiguration) WithLiveMigration(value bool) *VolumeAttachmentStatusApplyConfiguration {
 	b.LiveMigration = &value
+	return b
+}
+
+// WithLiveMigrationRefusal sets the LiveMigrationRefusal field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the LiveMigrationRefusal field is set to the value of the last call.
+func (b *VolumeAttachmentStatusApplyConfiguration) WithLiveMigrationRefusal(value runtimev1alpha1.LiveMigrationRefusal) *VolumeAttachmentStatusApplyConfiguration {
+	b.LiveMigrationRefusal = &value
 	return b
 }
 

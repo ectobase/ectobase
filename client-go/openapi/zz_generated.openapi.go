@@ -5778,8 +5778,15 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref common.Refe
 					},
 					"liveMigration": {
 						SchemaProps: spec.SchemaProps{
-							Description: "LiveMigration says the provider can hold the grant from two hosts at once (dual-hold), as a live migration needs.",
+							Description: "LiveMigration says a live migration may hold the grant from two hosts at once (dual-hold): its VolumeClass allows it AND its pool's VolumeRuntime implements the writer handoff (cell allocation and fencing design §4.24). Policy can only take it away.",
 							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"liveMigrationRefusal": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LiveMigrationRefusal says why liveMigration is false; empty when it is true.",
+							Type:        []string{"string"},
 							Format:      "",
 						},
 					},

@@ -41,16 +41,17 @@ func grantedAsTarget() metav1.Condition {
 }
 
 // grantFacts are what a VolumeAttachment's status says beyond its
-// publication: whether a live migration can hold it from two hosts (its
-// VolumeClass's liveMigration), and the epoch it was promoted at.
+// publication: whether a live migration can hold it from two hosts (see
+// LiveMigration), why not, and the epoch it was promoted at.
 type grantFacts struct {
 	liveMigration bool
+	refusal       runtimev1alpha1.LiveMigrationRefusal
 	promotedEpoch int64
 }
 
 // factsOf returns the facts va shows.
 func factsOf(va *runtimev1alpha1.VolumeAttachment) grantFacts {
-	return grantFacts{liveMigration: va.Status.LiveMigration, promotedEpoch: va.Status.PromotedEpoch}
+	return grantFacts{liveMigration: va.Status.LiveMigration, refusal: va.Status.LiveMigrationRefusal, promotedEpoch: va.Status.PromotedEpoch}
 }
 
 // PromoteOnConflict reports whether publishErr, from an ACTIVE Publish of
@@ -197,6 +198,9 @@ func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.Gra
 	// A false or zero fact is left out, which removes it.
 	if facts.liveMigration {
 		status.WithLiveMigration(true)
+	}
+	if facts.refusal != "" {
+		status.WithLiveMigrationRefusal(facts.refusal)
 	}
 	if facts.promotedEpoch > 0 {
 		status.WithPromotedEpoch(facts.promotedEpoch)

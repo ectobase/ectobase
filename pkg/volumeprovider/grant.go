@@ -95,8 +95,8 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if HeldGrant(va) {
 		return ctrl.Result{}, nil
 	}
-	live, classErr := r.liveMigration(ctx, va, vol)
-	result, err := r.grant(ctx, va, grantFacts{liveMigration: live, promotedEpoch: va.Status.PromotedEpoch})
+	facts, classErr := r.liveMigration(ctx, va, vol)
+	result, err := r.grant(ctx, va, facts)
 	if err == nil && classErr != nil {
 		// The pass kept the liveMigration va shows: read the class again.
 		return ctrl.Result{}, classErr
@@ -178,18 +178,53 @@ func (r *grantReconciler) promote(ctx context.Context, va *runtimev1alpha1.Volum
 	return published, nil
 }
 
-// liveMigration reports whether vol's VolumeClass lets a live migration hold
-// its Volumes from two hosts at once; a class that is gone does not. A class
-// that can't be read keeps the value va shows, with the read's error.
-func (r *grantReconciler) liveMigration(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, vol *storagev1alpha1.Volume) (bool, error) {
+// LiveMigration reports whether a live migration may hold a Volume of class,
+// placed on pool, from two hosts at once, and if not, why (cell allocation
+// and fencing design §4.24): the class's policy AND the pool's
+// writer-handoff capability, which its VolumeRuntime advertises. Policy can
+// only take it away. A nil class (gone) disallows; a nil pool (unknown or
+// unreadable) refuses, whatever was reported before.
+func LiveMigration(class *storagev1alpha1.VolumeClass, pool *storagev1alpha1.VolumePool) (bool, runtimev1alpha1.LiveMigrationRefusal) {
+	switch {
+	case class == nil || !class.Spec.LiveMigration:
+		return false, runtimev1alpha1.LiveMigrationRefusalClassDisallows
+	case pool == nil:
+		return false, runtimev1alpha1.LiveMigrationRefusalPoolUnknown
+	case !slices.Contains(pool.Status.Capabilities, storagev1alpha1.VolumePoolCapabilityWriterHandoff):
+		return false, runtimev1alpha1.LiveMigrationRefusalProviderLacksWriterHandoff
+	}
+	return true, ""
+}
+
+// liveMigration is LiveMigration of vol's VolumeClass and of the pool vol is
+// placed on (status.volumePoolRef), as facts for va. A pool that is not placed,
+// gone or unreadable refuses (PoolUnknown). A class that is gone disallows;
+// one that can't be read keeps what va shows, with the read's error, unless
+// the pool lacks the writer handoff, which refuses whatever the class says.
+func (r *grantReconciler) liveMigration(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, vol *storagev1alpha1.Volume) (grantFacts, error) {
+	var pool *storagev1alpha1.VolumePool
+	if ref := vol.Status.VolumePoolRef; ref != nil {
+		p := &storagev1alpha1.VolumePool{}
+		if err := r.Get(ctx, client.ObjectKey{Name: ref.Name}, p); err == nil {
+			pool = p
+		}
+	}
+	facts := grantFacts{promotedEpoch: va.Status.PromotedEpoch}
 	class := &storagev1alpha1.VolumeClass{}
 	if err := r.Get(ctx, client.ObjectKey{Name: vol.Spec.VolumeClassRef.Name}, class); err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
+		if !apierrors.IsNotFound(err) {
+			err = fmt.Errorf("reading VolumeClass %s: %w", vol.Spec.VolumeClassRef.Name, err)
+			if live, why := LiveMigration(&storagev1alpha1.VolumeClass{Spec: storagev1alpha1.VolumeClassSpec{LiveMigration: true}}, pool); !live {
+				facts.refusal = why
+				return facts, err
+			}
+			facts.liveMigration, facts.refusal = va.Status.LiveMigration, va.Status.LiveMigrationRefusal
+			return facts, err
 		}
-		return va.Status.LiveMigration, fmt.Errorf("reading VolumeClass %s: %w", vol.Spec.VolumeClassRef.Name, err)
+		class = nil
 	}
-	return class.Spec.LiveMigration, nil
+	facts.liveMigration, facts.refusal = LiveMigration(class, pool)
+	return facts, nil
 }
 
 // fail reacts to a failed Publish as its outcome says (spec §6):
@@ -268,7 +303,7 @@ func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.Vol
 		va.Status.Context = grantContext
 	}
 	meta.SetStatusCondition(&va.Status.Conditions, written)
-	va.Status.LiveMigration, va.Status.PromotedEpoch = facts.liveMigration, facts.promotedEpoch
+	va.Status.LiveMigration, va.Status.LiveMigrationRefusal, va.Status.PromotedEpoch = facts.liveMigration, facts.refusal, facts.promotedEpoch
 	return nil
 }
 
@@ -315,11 +350,25 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return reqs
 	})
+	// A VolumePool maps to the grants of its Volumes, so a capability it
+	// gains or loses reaches their liveMigration without the resync.
+	poolToGrants := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		grants := &runtimev1alpha1.VolumeAttachmentList{}
+		if err := r.List(ctx, grants, client.MatchingLabels{storagev1alpha1.LabelVolumePool: obj.GetName()}); err != nil {
+			return nil
+		}
+		reqs := make([]reconcile.Request, 0, len(grants.Items))
+		for i := range grants.Items {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&grants.Items[i])})
+		}
+		return reqs
+	})
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("volumeprovider-grant").
 		For(&runtimev1alpha1.VolumeAttachment{}).
 		Watches(&storagev1alpha1.Volume{}, volumeToGrants).
 		Watches(&storagev1alpha1.VolumeClass{}, classToGrants).
+		Watches(&storagev1alpha1.VolumePool{}, poolToGrants).
 		Complete(r)
 }
 

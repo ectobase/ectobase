@@ -141,6 +141,13 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		}
 	}
 	h := &harness{backend: fake.NewVolumeRuntime()}
+	// The pool, unless the test gives its own, implements the writer
+	// handoff, so a class allowing live migration makes grants live (design
+	// §4.24; TestGrantLiveMigrationNeedsTheWriterHandoff takes it away).
+	if !slices.ContainsFunc(objs, func(o client.Object) bool { _, ok := o.(*storagev1alpha1.VolumePool); return ok }) {
+		objs = append(objs, &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: testPool},
+			Status: storagev1alpha1.VolumePoolStatus{Capabilities: []string{storagev1alpha1.VolumePoolCapabilityWriterHandoff}}})
+	}
 	apply := func(obj runtime.ApplyConfiguration) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()

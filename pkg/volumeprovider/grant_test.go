@@ -17,6 +17,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/computelet"
@@ -301,25 +302,63 @@ var _ = Describe("grant reconciler", func() {
 })
 
 var _ = Describe("grant reconciler's liveMigration", func() {
+	// liveFacts holds that va reports liveMigration live with refusal why.
+	liveFacts := func(va *runtimev1alpha1.VolumeAttachment, live bool, why runtimev1alpha1.LiveMigrationRefusal) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed())
+			g.Expect(va.Status.LiveMigration).To(Equal(live))
+			g.Expect(va.Status.LiveMigrationRefusal).To(Equal(why))
+		}).WithTimeout(10 * time.Second).Should(Succeed())
+	}
+	allowLive := func(b *backend, allow bool) {
+		class := &storagev1alpha1.VolumeClass{}
+		Expect(central.Get(ctx, client.ObjectKey{Name: b.class}, class)).To(Succeed())
+		class.Spec.LiveMigration = allow
+		Expect(central.Update(ctx, class)).To(Succeed())
+	}
+
 	It("carries a change of its Volume's class to a grant that does not resync", func() {
-		b := newBackend()
+		b := newBackend(func(f *fake.VolumeRuntime) { f.Capabilities[volumeprovider.CapabilityVolumeWriterHandoff] = "true" })
 		ns := newNamespace()
 		b.start(func(o *volumeprovider.Options) { o.ResyncInterval = time.Hour })
 		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
 		va := newGrant(vol, "web.e1.root", 1, true)
 		Eventually(func(g Gomega) {
 			g.Expect(readyOf(g, va).Status).To(Equal(metav1.ConditionTrue))
-			g.Expect(va.Status.LiveMigration).To(BeFalse())
 		}).Should(Succeed())
+		liveFacts(va, false, runtimev1alpha1.LiveMigrationRefusalClassDisallows)
 
 		By("letting the class hold its Volumes from two hosts")
-		class := &storagev1alpha1.VolumeClass{}
-		Expect(central.Get(ctx, client.ObjectKey{Name: b.class}, class)).To(Succeed())
-		class.Spec.LiveMigration = true
-		Expect(central.Update(ctx, class)).To(Succeed())
+		allowLive(b, true)
+		liveFacts(va, true, "")
+	})
+
+	It("refuses live migration for a class that allows it over a provider without the writer handoff, and follows the capability (§4.24)", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start(func(o *volumeprovider.Options) { o.ResyncInterval = 2 * time.Second })
+		allowLive(b, true)
+		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+		va := newGrant(vol, "web.e1.root", 1, true)
 		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed())
-			g.Expect(va.Status.LiveMigration).To(BeTrue())
-		}).WithTimeout(10 * time.Second).Should(Succeed())
+			g.Expect(readyOf(g, va).Status).To(Equal(metav1.ConditionTrue))
+		}).Should(Succeed())
+		By("the class alone: the regression, which wrote true")
+		liveFacts(va, false, runtimev1alpha1.LiveMigrationRefusalProviderLacksWriterHandoff)
+
+		By("the provider advertising the writer handoff")
+		b.volumes.SetCapability(volumeprovider.CapabilityVolumeWriterHandoff, "true")
+		liveFacts(va, true, "")
+
+		By("the capability withdrawn on the Ready grant")
+		b.volumes.SetCapability(volumeprovider.CapabilityVolumeWriterHandoff, "")
+		liveFacts(va, false, runtimev1alpha1.LiveMigrationRefusalProviderLacksWriterHandoff)
+
+		By("the class disallowing it, whatever the provider says")
+		b.volumes.SetCapability(volumeprovider.CapabilityVolumeWriterHandoff, "true")
+		liveFacts(va, true, "")
+		allowLive(b, false)
+		liveFacts(va, false, runtimev1alpha1.LiveMigrationRefusalClassDisallows)
 	})
 })

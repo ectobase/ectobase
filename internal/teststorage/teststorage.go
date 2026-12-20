@@ -68,7 +68,11 @@ func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme 
 	gomega.Expect((&volumescheduler.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(gomega.Succeed())
 	testenv.RunManager(mgr)
 
+	// The fake implements the writer handoff for the suites' live
+	// migrations (design §4.24); a spec withdraws it with
+	// Backend.SetCapability.
 	backend := fake.NewVolumeRuntime()
+	backend.Capabilities[volumeprovider.CapabilityVolumeWriterHandoff] = "true"
 	p, err := volumeprovider.New(volumeprovider.Options{
 		Pool:                  pool,
 		Provisioner:           Provisioner,

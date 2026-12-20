@@ -2300,6 +2300,7 @@ func autoConvert_v1alpha1_VolumeAttachmentStatus_To_runtime_VolumeAttachmentStat
 	out.AllowedTopology = *(*[]v1.LabelSelector)(unsafe.Pointer(&in.AllowedTopology))
 	out.Context = *(*[]byte)(unsafe.Pointer(&in.Context))
 	out.LiveMigration = in.LiveMigration
+	out.LiveMigrationRefusal = apiruntime.LiveMigrationRefusal(in.LiveMigrationRefusal)
 	out.PromotedEpoch = in.PromotedEpoch
 	out.Conditions = *(*[]v1.Condition)(unsafe.Pointer(&in.Conditions))
 	return nil
@@ -2315,6 +2316,7 @@ func autoConvert_runtime_VolumeAttachmentStatus_To_v1alpha1_VolumeAttachmentStat
 	out.AllowedTopology = *(*[]v1.LabelSelector)(unsafe.Pointer(&in.AllowedTopology))
 	out.Context = *(*[]byte)(unsafe.Pointer(&in.Context))
 	out.LiveMigration = in.LiveMigration
+	out.LiveMigrationRefusal = LiveMigrationRefusal(in.LiveMigrationRefusal)
 	out.PromotedEpoch = in.PromotedEpoch
 	out.Conditions = *(*[]v1.Condition)(unsafe.Pointer(&in.Conditions))
 	return nil

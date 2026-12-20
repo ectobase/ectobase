@@ -137,6 +137,24 @@ const (
 	GrantPhaseReady GrantPhase = "Ready"
 )
 
+// LiveMigrationRefusal is why a volume grant cannot be held from two hosts
+// by a live migration (VolumeAttachmentStatus.LiveMigrationRefusal).
+type LiveMigrationRefusal string
+
+const (
+	// LiveMigrationRefusalClassDisallows: the Volume's VolumeClass does not
+	// allow live migration (policy), whatever its provider supports.
+	LiveMigrationRefusalClassDisallows LiveMigrationRefusal = "ClassDisallows"
+	// LiveMigrationRefusalProviderLacksWriterHandoff: the class allows it,
+	// but the Volume's pool does not report the writer-handoff capability:
+	// its VolumeRuntime does not advertise
+	// eri.ectobase.dev/volume-writer-handoff.
+	LiveMigrationRefusalProviderLacksWriterHandoff LiveMigrationRefusal = "ProviderLacksWriterHandoff"
+	// LiveMigrationRefusalPoolUnknown: the Volume's pool is not known or
+	// cannot be read, so no capability of it is.
+	LiveMigrationRefusalPoolUnknown LiveMigrationRefusal = "PoolUnknown"
+)
+
 // Power is the desired power state of an instance.
 type Power string
 

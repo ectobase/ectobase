@@ -35,9 +35,14 @@ type VolumeAttachmentStatus struct {
 	AllowedTopology []metav1.LabelSelector
 	// Context is the protobuf-encoded ERI VolumeConnection, written once the grant is Ready.
 	Context []byte
-	// LiveMigration says the provider can hold the grant from two hosts at
-	// once (dual-hold), as a live migration needs.
+	// LiveMigration says a live migration may hold the grant from two hosts
+	// at once (dual-hold): its VolumeClass allows it AND its pool's
+	// VolumeRuntime implements the writer handoff (cell allocation and
+	// fencing design §4.24). Policy can only take it away.
 	LiveMigration bool
+	// LiveMigrationRefusal says why LiveMigration is false; empty when it is
+	// true.
+	LiveMigrationRefusal LiveMigrationRefusal
 	// PromotedEpoch is the epoch at which the provider promoted the grant
 	// from a migration target to active.
 	PromotedEpoch int64

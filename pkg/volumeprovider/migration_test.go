@@ -389,3 +389,51 @@ func TestSetStatusRecordsTheFacts(t *testing.T) {
 		t.Fatalf("%d status applies, want one: the second wrote what the first had", n)
 	}
 }
+
+// TestGrantLiveMigrationNeedsTheWriterHandoff (design §4.24, LG.2): a class
+// that allows live migration makes a grant live only on a pool that reports
+// writer-handoff; without it, or with the pool unknown, the grant is not
+// live and says why, and a class read that fails keeps nothing the pool
+// takes away.
+func TestGrantLiveMigrationNeedsTheWriterHandoff(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pool   *storagev1alpha1.VolumePool
+		getErr bool
+		why    runtimev1alpha1.LiveMigrationRefusal
+	}{
+		"no capability": {pool: &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: testPool},
+			Status: storagev1alpha1.VolumePoolStatus{Capabilities: []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}}},
+			why: runtimev1alpha1.LiveMigrationRefusalProviderLacksWriterHandoff},
+		"no capability, the class unreadable": {pool: &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: testPool}}, getErr: true,
+			why: runtimev1alpha1.LiveMigrationRefusalProviderLacksWriterHandoff},
+		"the pool unknown": {pool: &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: "another-pool"}},
+			why: runtimev1alpha1.LiveMigrationRefusalPoolUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vol := placedVolume()
+			vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
+			sc := standardClass()
+			sc.Spec.LiveMigration = true
+			va := placedGrant()
+			va.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
+			va.Status.LiveMigration = true // what the class alone used to make it
+			h := newHarness(t, vol, sc, va, tc.pool)
+			if _, err := h.backend.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.getErr {
+				h.getErr = func(obj client.Object) error {
+					if _, ok := obj.(*storagev1alpha1.VolumeClass); ok {
+						return apierrors.NewServerTimeout(storagev1alpha1.Resource("volumeclasses"), "get", 1)
+					}
+					return nil
+				}
+			}
+			_, _ = h.grants.Reconcile(t.Context(), grantKey)
+			got := h.lastGrantStatus()
+			if got == nil || got.Status.LiveMigration != nil || got.Status.LiveMigrationRefusal == nil || *got.Status.LiveMigrationRefusal != tc.why {
+				t.Fatalf("got %+v, want liveMigration removed with refusal %s", got, tc.why)
+			}
+		})
+	}
+}
