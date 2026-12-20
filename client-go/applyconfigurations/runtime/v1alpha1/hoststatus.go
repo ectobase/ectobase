@@ -42,6 +42,16 @@ type HostStatusApplyConfiguration struct {
 	// and lengthening it extends that protection. Only the hostwatch writes
 	// it.
 	QuarantineUntil *v1.Time `json:"quarantineUntil,omitempty"`
+	// LostLeaseResourceVersion is the resourceVersion of the host's Lease at
+	// which the hostwatch last declared the host Lost: the Lease it saw
+	// carry one renewal, held by the host's current incarnation, for the
+	// Lease's duration plus the host grace period, by its own clock, and
+	// read uncached once more before declaring. The cell admits a Lost
+	// declaration only while the Lease is still at this resourceVersion, so
+	// no renewal came between (cell allocation and fencing design §4.21,
+	// §4.28): no renewTime is compared with any clock. Only the hostwatch
+	// writes it, together with Lost.
+	LostLeaseResourceVersion *string `json:"lostLeaseResourceVersion,omitempty"`
 	// Inventory is the runtime inventory of the host's current session,
 	// written by its computelet (cell allocation and fencing design §4.19):
 	// the evidence that clears an inventory quarantine of its record.
@@ -91,6 +101,14 @@ func (b *HostStatusApplyConfiguration) WithLostAt(value v1.Time) *HostStatusAppl
 // If called multiple times, the QuarantineUntil field is set to the value of the last call.
 func (b *HostStatusApplyConfiguration) WithQuarantineUntil(value v1.Time) *HostStatusApplyConfiguration {
 	b.QuarantineUntil = &value
+	return b
+}
+
+// WithLostLeaseResourceVersion sets the LostLeaseResourceVersion field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the LostLeaseResourceVersion field is set to the value of the last call.
+func (b *HostStatusApplyConfiguration) WithLostLeaseResourceVersion(value string) *HostStatusApplyConfiguration {
+	b.LostLeaseResourceVersion = &value
 	return b
 }
 

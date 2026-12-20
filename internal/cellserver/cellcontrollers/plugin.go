@@ -54,19 +54,18 @@ type Options struct {
 	// is admitted only with the fencing token its role's election Lease
 	// records (fenced); a read error refuses it (fail closed).
 	Lease func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error)
-	// Now is the server's clock, against which an election Lease expires;
-	// nil means time.Now.
+	// Progress times the election Leases' renewals as this replica sees
+	// them (fencingtoken.Progress): a fenced write is admitted only while its
+	// tenure was seen renewed within its duration. The cell-apiserver feeds
+	// it from a poll of the election Leases too (cellserver); nil gives the
+	// plugin one of its own, fed by its admission reads alone.
+	Progress *fencingtoken.Progress
+	// Now is this replica's clock, by which Progress times renewals; nil
+	// means time.Now (with its monotonic reading).
 	Now func() time.Time
 	// HostLeaseNamespace holds the hosts' Leases, which a Lost declaration is
 	// revalidated against (Lease, a quorum read).
 	HostLeaseNamespace string
-	// HostLeaseDurationMax is the longest duration a host may give its
-	// Lease: a Host that never took a Lease is Lost only once it is older
-	// than that, the grace period and the clock skew bound; 0 refuses it.
-	HostLeaseDurationMax time.Duration
-	// CellConfiguration reads the cell's configuration as stored: (nil, nil)
-	// while it has none.
-	CellConfiguration func(ctx context.Context) (*runtimeapi.CellConfiguration, error)
 }
 
 // Plugin is the validating admission plugin: the fencing check, the field
@@ -82,6 +81,9 @@ var _ admission.ValidationInterface = &Plugin{}
 // New returns the plugin that checks both the fencing token and the field
 // ownership.
 func New(o Options) *Plugin {
+	if o.Progress == nil {
+		o.Progress = &fencingtoken.Progress{}
+	}
 	return &Plugin{Handler: admission.NewHandler(admission.Create, admission.Update, admission.Delete, admission.Connect), o: o,
 		fencing: true, fields: true}
 }
@@ -221,9 +223,10 @@ var leases = schema.GroupResource{Group: coordinationv1.GroupName, Resource: "le
 // fenced admits a write of the fenced identity id (the cell scheduler, the
 // cell controller manager) iff it presents the fencing token its own
 // role's election Lease records now, read from etcd (design §3.5): the same
-// UID, holder and transitions, and the Lease not expired by the server's
-// clock. The Lease is the identity's, never one the token names, so a
-// token is worth nothing to another identity. The check holds at admission
+// UID, holder and transitions, and a renewal of it seen by this replica
+// within its duration (fencingtoken.Progress; never its renewTime against a
+// clock, design §4.28). The Lease is the identity's, never one the token
+// names, so a token is worth nothing to another identity. The check holds at admission
 // time only: a write admitted here may commit after the tenure ended, so
 // nothing that must hold across that gap (capacity) rests on it.
 //
@@ -251,15 +254,18 @@ func (p *Plugin) fenced(ctx context.Context, a admission.Attributes, id string) 
 		utilruntime.HandleError(fmt.Errorf("checking the fencing token of %s: reading the election Lease %s: %w", id, name, err))
 		return fencingtoken.Retry(fmt.Errorf("the cell could not read the election Lease %s to check the fencing token: retry later", name))
 	}
-	now := time.Now
-	if p.o.Now != nil {
-		now = p.o.Now
+	now := p.now()
+	// Every read is an observation, whatever the token.
+	if l != nil {
+		p.o.Progress.Observe(l, now)
+	} else {
+		p.o.Progress.Absent(runtimev1alpha1.DefaultElectionNamespace, name, now)
 	}
-	switch err := fencingtoken.Check(tok, l, now()); {
-	case errors.Is(err, fencingtoken.ErrExpired):
-		return fencingtoken.Retry(err)
-	case err != nil:
+	if err := fencingtoken.Check(tok, l); err != nil {
 		return refuse(err)
+	}
+	if err := p.o.Progress.Live(l, now); err != nil {
+		return fencingtoken.Retry(err)
 	}
 	return nil
 }

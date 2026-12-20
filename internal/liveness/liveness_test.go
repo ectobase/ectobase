@@ -268,3 +268,33 @@ func TestAHolderChangeRestartsTheObservation(t *testing.T) {
 		t.Fatal("the new holder's next renewal")
 	}
 }
+
+// TestAnOlderCopyIsNoRenewal: a Lease read past a cache, then the cache's
+// older copy of it (a lower resourceVersion), must not look like a
+// renewal, else a cache that lags would keep a lost holder live by
+// alternating with reads past it (cell allocation and fencing design
+// §4.21, §4.28).
+func TestAnOlderCopyIsNoRenewal(t *testing.T) {
+	at := func(rv string, renew time.Time) *coordinationv1.Lease {
+		l := lease(renew, 40)
+		l.ResourceVersion = rv
+		return l
+	}
+	var o Observer
+	cached, fresh := at("5", start.Add(-time.Hour)), at("9", start.Add(-time.Minute))
+	o.Live(cached, start)
+	o.Live(fresh, start.Add(time.Second))
+	for i := range 10 {
+		now := start.Add(time.Duration(i+2) * 6 * time.Second)
+		o.Live(cached, now)
+		o.Live(fresh, now)
+	}
+	// The renewal read past the cache was first seen at start + 1 s; the
+	// cached copies after it renewed nothing.
+	if !o.Lost(fresh, start.Add(time.Second+40*time.Second+grace), grace) {
+		t.Error("a lagging cache's older copies, alternating with the current Lease, kept the holder from being Lost")
+	}
+	if o.Lost(cached, start.Add(40*time.Second+grace), grace) {
+		t.Error("Lost before a duration and grace passed since the current renewal was first seen")
+	}
+}

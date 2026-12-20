@@ -24,6 +24,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/fieldallow"
+	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
 // hostLossConditions are the Host conditions the cell controller manager
@@ -127,11 +128,16 @@ func hostLoss(old, cur *runtimeapi.Host) error {
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, hostLossConditions...)
 	want.Status.LostAt = cur.Status.LostAt
 	want.Status.QuarantineUntil = cur.Status.QuarantineUntil
-	if err := same(want, cur, "the cell controller manager reports only a Host's Lost and Drained conditions, its lostAt and its quarantineUntil"); err != nil {
+	if declaresLost(old, cur) {
+		// The evidence goes with the declaration, and only with it.
+		want.Status.LostLeaseResourceVersion = cur.Status.LostLeaseResourceVersion
+	}
+	if err := same(want, cur, "the cell controller manager reports only a Host's Lost and Drained conditions, its lostAt and its quarantineUntil, and the Lease's resourceVersion it declares Lost at, with that declaration"); err != nil {
 		return err
 	}
 	return ownership("the cell controller manager", old, cur,
-		append(fieldallow.ConditionPaths(hostLossConditions...), fieldallow.Path("status", "lostAt"), fieldallow.Path("status", "quarantineUntil")))
+		append(fieldallow.ConditionPaths(hostLossConditions...), fieldallow.Path("status", "lostAt"), fieldallow.Path("status", "quarantineUntil"),
+			fieldallow.Path("status", "lostLeaseResourceVersion")))
 }
 
 // earlier reports whether cur moves a stamped time back: cleared, or before
@@ -268,53 +274,49 @@ func (p *Plugin) release(ctx context.Context, old, cur metav1.Object, host runti
 	return ownership("the cell controller manager", old, cur, []fieldpath.Path{fieldallow.FinalizerPath(runtimev1alpha1.FinalizerComputelet)})
 }
 
-// lostRevalidated: Q5, strengthened (cell allocation and fencing design §10).
-// A Host turns Lost only once its Lease, read now from etcd (a quorum
-// read), expired by the server's clock beyond the grace period and the
-// clock skew bound: renewTime + leaseDurationSeconds + hostGracePeriod +
-// maxClockSkew before now (renewTime is the host's clock, hence the skew).
-// This narrows a late Lost to the admission-to-commit gap; the write's UID
-// precondition keeps it off a recreated Host. A Host without a Lease is
-// Lost only once it is older than the longest host Lease, the grace and
-// the skew; a Host already Lost is not declared again. A Lease or
-// configuration that cannot be read refuses (fail closed).
+// declaresLost reports whether cur turns the Host Lost.
+func declaresLost(old, cur *runtimeapi.Host) bool {
+	return !meta.IsStatusConditionTrue(old.Status.Conditions, runtimev1alpha1.ConditionLost) &&
+		meta.IsStatusConditionTrue(cur.Status.Conditions, runtimev1alpha1.ConditionLost)
+}
+
+// lostRevalidated: Q5, strengthened (cell allocation and fencing design
+// §10), clock-free (§4.21, §4.28; user decision 2026-12-20). The
+// hostwatch declares a Host Lost once its own observer saw the host's
+// Lease, held by the Host's current incarnation, carry one renewal for the
+// Lease's duration plus the grace period, by the controller manager's own
+// clock, and it read the Lease past its cache once more; the declaration
+// carries that read's resourceVersion (status.lostLeaseResourceVersion).
+// The cell admits it only while the Lease, read now from etcd (a quorum
+// read), is still at that resourceVersion and held by the Host's current
+// incarnation: nothing wrote the Lease, so nothing renewed it, since the
+// hostwatch's observation. No renewTime is compared with any clock, so
+// neither the host's skew nor the server's declares or withholds a loss.
+// A Host without a Lease of its incarnation is never declared Lost (it
+// never renewed one, so it never ran anything of this incarnation). This
+// narrows a late Lost to the admission-to-commit gap; the write's UID
+// precondition keeps it off a recreated Host. A Host already Lost is not
+// declared again. A Lease that cannot be read refuses (fail closed).
 func (p *Plugin) lostRevalidated(ctx context.Context, old, cur *runtimeapi.Host) error {
-	if meta.IsStatusConditionTrue(old.Status.Conditions, runtimev1alpha1.ConditionLost) ||
-		!meta.IsStatusConditionTrue(cur.Status.Conditions, runtimev1alpha1.ConditionLost) {
+	if !declaresLost(old, cur) {
 		return nil
 	}
-	if p.o.Lease == nil || p.o.CellConfiguration == nil {
+	at := cur.Status.LostLeaseResourceVersion
+	if at == "" {
+		return fmt.Errorf("host %s is declared Lost only with the resourceVersion of the Lease seen unrenewed (status.lostLeaseResourceVersion)", cur.Name)
+	}
+	if p.o.Lease == nil {
 		return errors.New("the cell cannot read host Leases: no Host is declared Lost")
 	}
 	l, err := p.o.Lease(ctx, p.o.HostLeaseNamespace, cur.Name)
 	if err != nil {
 		return refusal.ReadFailed("the Lease of host "+cur.Name, err)
 	}
-	cfg, err := p.o.CellConfiguration(ctx)
-	if err != nil {
-		return refusal.ReadFailed("the cell's configuration", err)
-	}
-	if cfg == nil {
-		return errors.New("the cell has no configuration: no Host is declared Lost")
-	}
-	margin := cfg.Spec.HostGracePeriod.Duration + cfg.Spec.MaxClockSkew.Duration
-	if l == nil || l.Spec.RenewTime == nil || l.Spec.LeaseDurationSeconds == nil {
-		// Never renewed (review minor 7): Lost only once the Host is older
-		// than the longest Lease it could have taken, so a host still
-		// starting is not declared Lost before its first renewal.
-		if p.o.HostLeaseDurationMax <= 0 {
-			return fmt.Errorf("host %s has no Lease, and the cell knows no bound on a host Lease's duration: it is not declared Lost", cur.Name)
-		}
-		lost := cur.CreationTimestamp.Add(p.o.HostLeaseDurationMax + margin)
-		if now := p.now(); now.Before(lost) {
-			return fmt.Errorf("host %s has no Lease yet: it is Lost no earlier than %s by the cell's clock", cur.Name, lost.UTC().Format(time.RFC3339))
-		}
-		return nil
-	}
-	lost := l.Spec.RenewTime.Add(time.Duration(*l.Spec.LeaseDurationSeconds)*time.Second + margin)
-	if now := p.now(); now.Before(lost) {
-		return fmt.Errorf("host %s's Lease was renewed at %s: it is Lost no earlier than %s by the cell's clock",
-			cur.Name, l.Spec.RenewTime.UTC().Format(time.RFC3339), lost.UTC().Format(time.RFC3339))
+	switch {
+	case l == nil || hostlease.Of(cur.UID, l) == nil:
+		return fmt.Errorf("host %s has no Lease of its incarnation %s: it is not declared Lost", cur.Name, cur.UID)
+	case l.ResourceVersion != at:
+		return fmt.Errorf("host %s's Lease was written since the hostwatch saw it unrenewed (resourceVersion %s, not %s): it is not declared Lost", cur.Name, l.ResourceVersion, at)
 	}
 	return nil
 }

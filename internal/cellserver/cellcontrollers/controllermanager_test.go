@@ -16,11 +16,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/utils/ptr"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/cellserver/refusal"
+	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
 // storedHost is Host name as its computelet registered it: Ready.
@@ -37,6 +39,7 @@ func lostHost(name string) *runtimeapi.Host {
 	h := storedHost(name)
 	h.Status.Conditions = append(h.Status.Conditions, cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired))
 	h.Status.LostAt = &metav1.Time{}
+	h.Status.LostLeaseResourceVersion = testLeaseRV
 	h.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(3*3600, 0)}
 	return h
 }
@@ -258,7 +261,7 @@ func TestControllerManager(t *testing.T) {
 // request whose Host cannot be read is refused, and the answer discloses
 // nothing of the cause.
 func TestReleaseReadFailsClosed(t *testing.T) {
-	p := New(Options{Host: func(context.Context, string) (*runtimeapi.Host, error) {
+	p := primed(Options{Host: func(context.Context, string) (*runtimeapi.Host, error) {
 		return nil, errors.New("etcd: secret detail")
 	}, Lease: (&electionLeases{renewed: testNow}).get, Now: func() time.Time { return testNow }})
 	requested := with(bound("gone"), func(i *runtimeapi.MachineInstance) {
@@ -329,81 +332,82 @@ func TestReleasePerIncarnation(t *testing.T) {
 	})
 }
 
-// TestLostRevalidated: Q5 (design §10, strengthened). The controller
-// manager declares a Host Lost only once its Lease, read now, expired by
-// the server's clock beyond the grace period and the clock skew bound
-// (renewTime is the host's clock); a Lease that cannot be read refuses.
+// TestLostRevalidated: Q5 (design §10, strengthened), clock-free (§4.21,
+// §4.28; user decision 2026-12-20). The controller manager declares a Host
+// Lost with the resourceVersion of the Lease its hostwatch saw unrenewed;
+// the cell admits it only while the Lease, read now, is still at it and
+// held by the Host's incarnation. The renewTime decides nothing, whatever
+// clock wrote it; a Lease that cannot be read refuses.
 func TestLostRevalidated(t *testing.T) {
-	cfg := &runtimeapi.CellConfiguration{Spec: runtimeapi.CellConfigurationSpec{HostGracePeriod: metav1.Duration{Duration: time.Minute},
-		MaxClockSkew: metav1.Duration{Duration: 2 * time.Second}, LostHostQuarantine: metav1.Duration{Duration: time.Hour}}}
-	plugin := func(renewed time.Time, err error) *Plugin {
+	type stored struct {
+		lease *coordinationv1.Lease
+		err   error
+	}
+	plugin := func(s stored) *Plugin {
 		election := &electionLeases{renewed: testNow}
-		return New(Options{
+		return primed(Options{
 			Host: hosts{"live": storedHost("live")}.get, Now: func() time.Time { return testNow },
 			Lease: func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error) {
-				if namespace != "ectobase-system" {
+				if namespace != testHostLeaseNamespace {
 					return election.get(ctx, namespace, name)
 				}
-				if err != nil {
-					return nil, err
-				}
-				return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-					Spec: coordinationv1.LeaseSpec{HolderIdentity: new("h-live/s1"), LeaseDurationSeconds: new(int32(40)),
-						RenewTime: &metav1.MicroTime{Time: renewed}}}, nil
+				return s.lease, s.err
 			},
-			HostLeaseNamespace: "ectobase-system",
-			CellConfiguration:  func(context.Context) (*runtimeapi.CellConfiguration, error) { return cfg, nil },
+			HostLeaseNamespace: testHostLeaseNamespace,
 		})
 	}
-	lost := update(controllerManager, "status", lostHost("live"), storedHost("live"))
-	// Expired at renewTime + 40 s; Lost no earlier than + 1 m grace + 2 s skew.
-	if admitted(t, plugin(testNow.Add(-101*time.Second), nil), lost) {
-		t.Error("admitted before the grace and the skew passed")
-	}
-	if !admitted(t, plugin(testNow.Add(-103*time.Second), nil), lost) {
-		t.Error("refused once the Lease is expired beyond the grace and the skew")
-	}
-	if err := plugin(testNow, errors.New("etcd down")).Validate(current(lost), lost, nil); !apierrors.IsServiceUnavailable(err) {
-		t.Errorf("the Lease cannot be read: %v, want 503 with Retry-After (B7.4b review, I3)", err)
-	}
-	// A Host already Lost is not declared again: its stamps go forward.
-	extend := update(controllerManager, "status", with(lostHost("live"), func(h *runtimeapi.Host) {
-		h.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(4*3600, 0)}
-	}), lostHost("live"))
-	if !admitted(t, plugin(testNow, nil), extend) {
-		t.Error("a Host already Lost: refused for its Lease")
-	}
-
-	// Review minor 7: a Host without a Lease is Lost only once it is older
-	// than the longest Lease a host may take, the grace and the skew (60 s
-	// + 1 m + 2 s here): until then it may still renew its first.
-	noLease := func() *Plugin {
-		p := plugin(testNow, nil)
-		election := p.o.Lease
-		p.o.Lease = func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error) {
-			if namespace != "ectobase-system" {
-				return election(ctx, namespace, name)
-			}
-			return nil, nil
+	lease := func(change func(*coordinationv1.Lease)) *coordinationv1.Lease {
+		l := hostLeaseOf("live", testNow)
+		if change != nil {
+			change(l)
 		}
-		p.o.HostLeaseDurationMax = time.Minute
-		return p
+		return l
 	}
-	createdAt := func(ago time.Duration) admission.Attributes {
-		at := metav1.Time{Time: testNow.Add(-ago)}
-		return update(controllerManager, "status", with(lostHost("live"), func(h *runtimeapi.Host) { h.CreationTimestamp = at }),
-			with(storedHost("live"), func(h *runtimeapi.Host) { h.CreationTimestamp = at }))
+	declare := func(rv string) admission.Attributes {
+		return update(controllerManager, "status", with(lostHost("live"), func(h *runtimeapi.Host) { h.Status.LostLeaseResourceVersion = rv }), storedHost("live"))
 	}
-	if admitted(t, noLease(), createdAt(121*time.Second)) {
-		t.Error("no Lease: admitted for a Host that may still renew its first")
+	for _, tc := range []struct {
+		name  string
+		s     stored
+		a     admission.Attributes
+		admit bool
+	}{
+		// The host's clock runs an hour fast: its renewTime lies ahead of
+		// any clock here, and it still is Lost once the hostwatch saw it
+		// unrenewed (a server-clock expiry would never admit this).
+		{"at the Lease seen unrenewed, its renewTime an hour ahead", stored{lease: lease(func(l *coordinationv1.Lease) {
+			l.Spec.RenewTime = ptr.To(metav1.NewMicroTime(testNow.Add(time.Hour)))
+		})}, declare(testLeaseRV), true},
+		{"at the Lease seen unrenewed, its renewTime now", stored{lease: lease(nil)}, declare(testLeaseRV), true},
+		// The Lease was written after the hostwatch's read: a renewal came
+		// between, whatever its renewTime says (an hour behind here).
+		{"the Lease written since", stored{lease: lease(func(l *coordinationv1.Lease) {
+			l.ResourceVersion = "8"
+			l.Spec.RenewTime = ptr.To(metav1.NewMicroTime(testNow.Add(-time.Hour)))
+		})}, declare(testLeaseRV), false},
+		{"no resourceVersion named", stored{lease: lease(nil)}, declare(""), false},
+		{"the Lease held by another incarnation", stored{lease: lease(func(l *coordinationv1.Lease) {
+			l.Spec.HolderIdentity = ptr.To(hostlease.Holder("h-old", testSession))
+		})}, declare(testLeaseRV), false},
+		{"no Lease", stored{}, declare(testLeaseRV), false},
+		// A Host already Lost is not declared again: its stamps go forward,
+		// whatever its Lease does meanwhile.
+		{"a Host already Lost, its quarantine extended", stored{lease: lease(func(l *coordinationv1.Lease) { l.ResourceVersion = "9" })},
+			update(controllerManager, "status", with(lostHost("live"), func(h *runtimeapi.Host) {
+				h.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(4*3600, 0)}
+			}), lostHost("live")), true},
+		// The evidence goes with a declaration, and only with it.
+		{"a Host already Lost, its resourceVersion changed", stored{lease: lease(nil)},
+			update(controllerManager, "status", with(lostHost("live"), func(h *runtimeapi.Host) {
+				h.Status.LostLeaseResourceVersion = "9"
+			}), lostHost("live")), false},
+	} {
+		if got := admitted(t, plugin(tc.s), tc.a); got != tc.admit {
+			t.Errorf("%s: admitted %t, want %t", tc.name, got, tc.admit)
+		}
 	}
-	if !admitted(t, noLease(), createdAt(123*time.Second)) {
-		t.Error("no Lease: refused for a Host older than any first renewal")
-	}
-	p := noLease()
-	p.o.HostLeaseDurationMax = 0
-	if admitted(t, p, createdAt(time.Hour)) {
-		t.Error("no Lease: admitted without a bound on a host Lease's duration")
+	if err := plugin(stored{err: errors.New("etcd down")}).Validate(current(declare(testLeaseRV)), declare(testLeaseRV), nil); !apierrors.IsServiceUnavailable(err) {
+		t.Errorf("the Lease cannot be read: %v, want 503 with Retry-After (B7.4b review, I3)", err)
 	}
 }
 

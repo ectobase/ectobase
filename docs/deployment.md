@@ -243,7 +243,15 @@ watch the configuration, so every instance waiting for a host is looked
 at again and the capacity is reported anew. The hostwatch reads the grace
 period at its next look at each host; for a host whose Lease already
 expired that is when it would have been Lost under the grace period it
-last read. A host declared Lost has the end of its quarantine stamped
+last read. The hostwatch times a Lease by its own clock from the moment
+it first saw each renewal, never by the renewTime the host wrote, reads
+the Lease past its cache before it declares the host Lost, and names that
+Lease's resourceVersion (`status.lostLeaseResourceVersion`): the
+cell-apiserver admits the declaration only while the Lease is still at
+it, so a host whose clock runs fast or slow is declared Lost exactly when
+it stops renewing for the Lease duration plus the grace period, and a
+host that never renewed a Lease of its incarnation is never declared
+Lost. A host declared Lost has the end of its quarantine stamped
 (`status.quarantineUntil`, lostAt plus the quarantine then in force); it
 stays in quarantine until the later of that and lostAt plus the quarantine
 now in force, so shortening the quarantine never shortens the protection
@@ -318,15 +326,19 @@ process) and `leaseTransitions`. Every write it sends afterwards carries
 that tenure in the `Ectobase-Fencing-Token` header, except writes to its
 Leases. The cell-apiserver reads the role's election Lease from etcd and
 admits the write only if the Lease still records the same UID, holder and
-transitions and has not expired by the cell-apiserver's clock. Otherwise
-it answers 403 with the reason (`missing fencing token`, `malformed
+transitions, and this cell-apiserver saw the Lease written (renewed,
+taken, created) within its duration, by its own clock: it reads both
+election Leases every second. The holder's `renewTime` is compared for
+change only, never with a clock. A tenure not seen renewed in time is
+answered 429 and retried; a replica that just started waits for the next
+renewal (at most 2 s). A tenure that is not the Lease's is answered
+403 with the reason (`missing fencing token`, `malformed
 fencing token`, `stale fencing token: …`). A process sends no such write
 before it leads, and it exits as soon as its election Lease shows another
 tenure (another holder, a re-acquisition, a deleted or recreated Lease).
 The pod then restarts as a standby. The token is checked when a write is
 admitted, not when it commits, and capacity does not depend on it.
-Expiry compares the cell-apiserver's clock with the holder's, so the
-cell's clocks must stay within `maxClockSkew`. A cell admin's writes
+No clock skew, the holder's or the server's, decides a tenure. A cell admin's writes
 need no token, and the header is ignored on them. Deleting an election
 Lease by hand ends the current tenure: its holder exits and a new
 election follows.

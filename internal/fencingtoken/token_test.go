@@ -61,11 +61,14 @@ func TestCheck(t *testing.T) {
 		ok    bool
 	}{
 		{"the current token", current, lease(now.Add(-14 * time.Second)), true},
+		// The tenure is the identity's to decide; the renewTime, whatever
+		// clock wrote it, decides nothing here (Progress does, design §4.28).
+		{"the current token, renewTime an hour behind", current, lease(now.Add(-time.Hour)), true},
+		{"the current token, renewTime an hour ahead", current, lease(now.Add(time.Hour)), true},
 		{"a stale holder", Token{LeaseUID: "u-1", Transitions: 3, Holder: "pod-0"}, lease(now), false},
 		{"the same holder, older transitions", Token{LeaseUID: "u-1", Transitions: 2, Holder: "pod-1"}, lease(now), false},
 		{"the same holder, newer transitions", Token{LeaseUID: "u-1", Transitions: 4, Holder: "pod-1"}, lease(now), false},
 		{"a recreated Lease (new UID)", Token{LeaseUID: "u-0", Transitions: 3, Holder: "pod-1"}, lease(now), false},
-		{"an expired Lease", current, lease(now.Add(-15 * time.Second)), false},
 		{"no Lease", current, nil, false},
 		{"a released Lease", current, func() *coordinationv1.Lease { l := lease(now); l.Spec.HolderIdentity = nil; return l }(), false},
 		{"no renewTime", current, func() *coordinationv1.Lease { l := lease(now); l.Spec.RenewTime = nil; return l }(), false},
@@ -73,20 +76,74 @@ func TestCheck(t *testing.T) {
 		{"no transitions recorded", Token{LeaseUID: "u-1", Holder: "pod-1"},
 			func() *coordinationv1.Lease { l := lease(now); l.Spec.LeaseTransitions = nil; return l }(), true},
 	} {
-		err := Check(tc.tok, tc.lease, now)
+		err := Check(tc.tok, tc.lease)
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: %v", tc.name, err)
 		}
-		switch {
-		case err == nil:
-		case tc.name == "an expired Lease":
-			// The holder may renew yet: the client retries, its tenure goes on.
-			if !errors.Is(err, ErrExpired) || errors.Is(err, ErrStale) || !strings.Contains(err.Error(), "the election Lease expired") {
-				t.Errorf("%s: %v, want ErrExpired", tc.name, err)
-			}
-		case !errors.Is(err, ErrStale) || !strings.Contains(err.Error(), "stale fencing token"):
+		if err != nil && (!errors.Is(err, ErrStale) || !strings.Contains(err.Error(), "stale fencing token")) {
 			t.Errorf("%s: the refusal does not name the stale token: %v", tc.name, err)
 		}
+	}
+}
+
+// TestProgress: an election Lease is live while this replica saw it
+// written less than its duration ago, by its own clock (design §3.5,
+// §4.28): the renewTime is compared only for change, so a holder whose
+// clock lags or runs ahead by far more than the duration is live exactly
+// while it renews.
+func TestProgress(t *testing.T) {
+	start := time.Unix(1000, 0)
+	renewal := func(at time.Time, skew time.Duration) *coordinationv1.Lease { return lease(at.Add(skew)) }
+	for _, skew := range []time.Duration{0, -time.Hour, time.Hour} {
+		name := fmt.Sprintf("skew %s", skew)
+		p := &Progress{}
+		// The state found at the first look is no progress.
+		if err := p.Live(renewal(start, skew), start); !errors.Is(err, ErrExpired) {
+			t.Errorf("%s: first look: %v, want ErrExpired (a renewal found, not seen)", name, err)
+		}
+		// A renewal seen: live for its 15 s, by this clock.
+		p.Observe(renewal(start.Add(2*time.Second), skew), start.Add(2*time.Second))
+		if err := p.Live(renewal(start.Add(2*time.Second), skew), start.Add(16*time.Second)); err != nil {
+			t.Errorf("%s: 14 s after a renewal seen: %v", name, err)
+		}
+		err := p.Live(renewal(start.Add(2*time.Second), skew), start.Add(17*time.Second))
+		if !errors.Is(err, ErrExpired) || !strings.Contains(err.Error(), "the election Lease expired") {
+			t.Errorf("%s: 15 s after the last renewal seen: %v, want ErrExpired", name, err)
+		}
+		// Renewed again: live again.
+		if err := p.Live(renewal(start.Add(18*time.Second), skew), start.Add(18*time.Second)); err != nil {
+			t.Errorf("%s: renewed again: %v", name, err)
+		}
+	}
+
+	// A takeover (another holder) is a write seen: the new holder is live.
+	p := &Progress{}
+	p.Observe(lease(start), start)
+	taken := lease(start)
+	taken.Spec.HolderIdentity = ptr.To("pod-2")
+	if err := p.Live(taken, start.Add(time.Second)); err != nil {
+		t.Errorf("a takeover seen: %v", err)
+	}
+	// Leases are told apart by name: another Lease's renewals count not.
+	other := lease(start.Add(time.Second))
+	other.Name = "ectobase-cell-controller-manager.ectobase.dev"
+	p.Observe(other, start)
+	if err := p.Live(other, start.Add(time.Second)); !errors.Is(err, ErrExpired) {
+		t.Errorf("another Lease's first look: %v, want ErrExpired", err)
+	}
+	// A Lease created after this replica saw none: its creation is a write
+	// seen.
+	created := lease(start)
+	created.Name = "created"
+	p.Absent(created.Namespace, created.Name, start)
+	if err := p.Live(created, start.Add(time.Second)); err != nil {
+		t.Errorf("created after it was seen absent: %v", err)
+	}
+	// No duration: never live.
+	nd := lease(start.Add(3 * time.Second))
+	nd.Spec.LeaseDurationSeconds = nil
+	if err := p.Live(nd, start.Add(3*time.Second)); !errors.Is(err, ErrExpired) {
+		t.Errorf("no duration: %v, want ErrExpired", err)
 	}
 }
 

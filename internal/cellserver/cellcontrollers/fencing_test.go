@@ -24,9 +24,10 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
+	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
-// testNow is the server's clock in the plugin's unit tests.
+// testNow is the replica's clock in the plugin's unit tests.
 var testNow = time.Unix(100000, 0)
 
 // tenureOf is the tenure the test plugin's election Lease of the controller
@@ -40,9 +41,12 @@ func tenureOf(id string) fencingtoken.Token {
 
 // electionLeases is the test plugin's Lease store: each fenced role's
 // election Lease records tenureOf(role), renewed at renewed for 15 s;
-// changed, if set, changes them as stored.
+// changed, if set, changes them as stored. seen is how long before testNow
+// the plugin first saw the stored renewal (fencedPlugin); 0 is at the
+// admission's own read, after a renewal before it.
 type electionLeases struct {
 	renewed time.Time
+	seen    time.Duration
 	changed func(*coordinationv1.Lease) *coordinationv1.Lease
 	err     error
 	reads   []string
@@ -55,6 +59,8 @@ func (e *electionLeases) get(_ context.Context, namespace, name string) (*coordi
 	}
 	var t fencingtoken.Token
 	switch {
+	case namespace == testHostLeaseNamespace:
+		return hostLeaseOf(name, e.renewed), nil
 	case namespace != runtimev1alpha1.DefaultElectionNamespace:
 		return nil, nil
 	case name == policy.LeaseScheduler:
@@ -78,15 +84,35 @@ func fenced(tok fencingtoken.Token) context.Context {
 	return fencingtoken.WithPresented(context.Background(), []string{tok.String()})
 }
 
-// fencedPlugin is a plugin whose Hosts are h (created long before testNow),
-// whose Leases are leases, at
-// testNow.
+// fencedPlugin is a primed plugin whose Hosts are h (created long before
+// testNow), whose Leases are leases, at testNow.
 func fencedPlugin(h hosts, leases *electionLeases) *Plugin {
-	return New(Options{Host: h.get, Lease: leases.get, Now: func() time.Time { return testNow },
-		HostLeaseNamespace: "ectobase-system", HostLeaseDurationMax: time.Minute, CellConfiguration: func(context.Context) (*runtimeapi.CellConfiguration, error) {
-			return &runtimeapi.CellConfiguration{Spec: runtimeapi.CellConfigurationSpec{HostGracePeriod: metav1.Duration{Duration: time.Minute},
-				MaxClockSkew: metav1.Duration{Duration: 2 * time.Second}}}, nil
-		}})
+	p := primed(Options{Host: h.get, Lease: leases.get, Now: func() time.Time { return testNow },
+		HostLeaseNamespace: testHostLeaseNamespace})
+	if leases.seen > 0 && leases.err == nil {
+		for _, name := range []string{policy.LeaseScheduler, policy.LeaseControllerManager} {
+			l, _ := leases.get(context.Background(), runtimev1alpha1.DefaultElectionNamespace, name)
+			if l != nil {
+				p.o.Progress.Observe(l, testNow.Add(-leases.seen))
+			}
+		}
+		leases.reads = nil
+	}
+	return p
+}
+
+// primed is New(o) whose replica has watched the election Leases since
+// before testNow: it saw each written once, an hour before testNow, with
+// an earlier renewal than any a test stores, so the renewal the admission
+// reads is one it sees happen (fencingtoken.Progress).
+func primed(o Options) *Plugin {
+	p := New(o)
+	before := &electionLeases{renewed: time.Unix(1, 0)}
+	for _, name := range []string{policy.LeaseScheduler, policy.LeaseControllerManager} {
+		l, _ := before.get(context.Background(), runtimev1alpha1.DefaultElectionNamespace, name)
+		p.o.Progress.Observe(l, testNow.Add(-time.Hour))
+	}
+	return p
 }
 
 // writes are a write of each verb admission sees, by u, each of which u's
@@ -177,7 +203,7 @@ func TestFencing(t *testing.T) {
 					l.Spec.LeaseTransitions = ptr.To(cur.Transitions)
 					return l
 				}}, "stale fencing token", stale},
-				{"an expired Lease", fenced(cur), &electionLeases{renewed: testNow.Add(-15 * time.Second)}, "the election Lease expired", retryable(apierrors.IsTooManyRequests)},
+				{"a Lease seen renewed last 15 s ago", fenced(cur), &electionLeases{renewed: testNow.Add(-14 * time.Second), seen: 15 * time.Second}, "the election Lease expired", retryable(apierrors.IsTooManyRequests)},
 				{"a deleted Lease", fenced(cur), &electionLeases{renewed: fresh.renewed, changed: func(*coordinationv1.Lease) *coordinationv1.Lease { return nil }}, "stale fencing token", stale},
 				{"an unreadable Lease", fenced(cur), &electionLeases{err: errors.New("etcd: secret detail")}, "could not read the election Lease", retryable(apierrors.IsServiceUnavailable)},
 				{"no token", context.Background(), fresh, "missing fencing token", refused},
@@ -201,6 +227,50 @@ func TestFencing(t *testing.T) {
 		if len(leases.reads) != 1 || leases.reads[0] != want {
 			t.Errorf("%s: read %v, want %s", role, leases.reads, want)
 		}
+	}
+}
+
+// TestFencingIsClockFree (design §3.5, §4.28; user decision 2026-12-20): a
+// tenure is live while this replica sees its election Lease renewed within
+// the Lease's duration, by its own clock; the renewTime, written by the
+// holder's clock, is compared for change only. A holder whose clock lags
+// is not refused for it, one whose clock runs fast gains nothing, and a
+// replica that has seen no renewal yet (it just started) waits for one.
+func TestFencingIsClockFree(t *testing.T) {
+	cur := tenureOf(policy.GroupCellScheduler)
+	w := writes(scheduler)[0]
+	for _, tc := range []struct {
+		name   string
+		leases *electionLeases
+		admit  bool
+	}{
+		{"seen renewed now, its renewTime an hour behind (the holder's clock lags)", &electionLeases{renewed: testNow.Add(-time.Hour)}, true},
+		{"seen renewed now, its renewTime a day behind", &electionLeases{renewed: testNow.Add(-24 * time.Hour)}, true},
+		{"seen renewed 14 s ago, its renewTime a day behind", &electionLeases{renewed: testNow.Add(-24 * time.Hour), seen: 14 * time.Second}, true},
+		{"seen renewed last 15 s ago, its renewTime an hour ahead (the holder's clock runs fast)", &electionLeases{renewed: testNow.Add(time.Hour), seen: 15 * time.Second}, false},
+		{"seen renewed last a minute ago, its renewTime now", &electionLeases{renewed: testNow, seen: time.Minute}, false},
+	} {
+		err := validate(fencedPlugin(hosts{"a": storedHost("a")}, tc.leases), fenced(cur), w.a)
+		switch {
+		case tc.admit && err != nil:
+			t.Errorf("%s: %v", tc.name, err)
+		case !tc.admit && !(retryable(apierrors.IsTooManyRequests)(err) && strings.Contains(err.Error(), "the election Lease expired")):
+			t.Errorf("%s: %v, want 429 (the election Lease expired)", tc.name, err)
+		}
+	}
+
+	// A replica that just started has seen no renewal: it waits for one,
+	// however recent the renewTime looks.
+	leases := &electionLeases{renewed: testNow}
+	o := fencedPlugin(hosts{"a": storedHost("a")}, leases).o
+	o.Progress = nil
+	p := New(o)
+	if err := validate(p, fenced(cur), w.a); !retryable(apierrors.IsTooManyRequests)(err) {
+		t.Errorf("a renewal found at the first look: %v, want 429", err)
+	}
+	leases.renewed = testNow.Add(-time.Hour)
+	if err := validate(p, fenced(cur), w.a); err != nil {
+		t.Errorf("the next renewal seen (its renewTime an hour behind): %v", err)
 	}
 }
 
@@ -272,7 +342,7 @@ func TestFencingIsGeneric(t *testing.T) {
 // exec would bypass the token check), whatever token it presents (B7.4a
 // review, minor 10).
 func TestNoConnect(t *testing.T) {
-	p := New(Options{Lease: (&electionLeases{renewed: testNow.Add(-time.Second)}).get, Now: func() time.Time { return testNow }})
+	p := primed(Options{Lease: (&electionLeases{renewed: testNow.Add(-time.Second)}).get, Now: func() time.Time { return testNow }})
 	if !p.Handles(admission.Connect) {
 		t.Fatal("the plugin does not see CONNECT")
 	}
@@ -326,3 +396,21 @@ func TestFencingSplit(t *testing.T) {
 		}
 	}
 }
+
+// testHostLeaseNamespace holds the test plugin's host Leases.
+const testHostLeaseNamespace = "ectobase-system"
+
+// testSession is the session of every test host Lease.
+const testSession = "0b9d3f1e-6c2a-4f7e-9a51-2d8c7e4b1a90"
+
+// hostLeaseOf is host name's Lease as the test plugin stores it: held by
+// storedHost(name)'s incarnation, renewed at renewed, at resourceVersion
+// testLeaseRV, which lostHost's declaration names.
+func hostLeaseOf(name string, renewed time.Time) *coordinationv1.Lease {
+	return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: testHostLeaseNamespace, Name: name, ResourceVersion: testLeaseRV},
+		Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To(hostlease.Holder(storedHost(name).UID, testSession)),
+			LeaseDurationSeconds: ptr.To[int32](40), RenewTime: ptr.To(metav1.NewMicroTime(renewed))}}
+}
+
+// testLeaseRV is the resourceVersion of every test host Lease.
+const testLeaseRV = "7"
