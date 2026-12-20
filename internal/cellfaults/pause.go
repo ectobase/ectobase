@@ -256,3 +256,12 @@ func Paused(dir string, n int) bool {
 func Release(dir string, n int) error {
 	return os.WriteFile(filepath.Join(dir, "release-"+strconv.Itoa(n)), nil, 0o600)
 }
+
+// Disarm removes the rule numbered n from dir: if it has not paused a
+// request yet, it never will. One that has is not affected.
+func Disarm(dir string, n int) error {
+	if err := os.Remove(filepath.Join(dir, "arm-"+strconv.Itoa(n))); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}

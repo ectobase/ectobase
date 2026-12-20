@@ -64,9 +64,11 @@ func (c *Cell) ArmPause(rule string) *Pause {
 // Paused reports whether the pause holds (or held) a request.
 func (p *Pause) Paused() bool { return cellfaults.Paused(p.c.dir, p.n) }
 
-// Release lets the request the pause holds go on to its commit.
+// Release lets the request the pause holds go on to its commit. A pause
+// that held none is disarmed: it holds no later request.
 func (p *Pause) Release() {
 	gomega.Expect(cellfaults.Release(p.c.dir, p.n)).To(gomega.Succeed())
+	gomega.Expect(cellfaults.Disarm(p.c.dir, p.n)).To(gomega.Succeed())
 }
 
 // Etcd is a raw client of the cell's etcd, for out-of-band writes that

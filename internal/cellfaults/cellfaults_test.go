@@ -196,6 +196,36 @@ func TestPauseArmedAtRunTime(t *testing.T) {
 	}
 }
 
+// TestPauseDisarmed: a rule disarmed before it fired holds no request,
+// and the next armed rule that matches holds it.
+func TestPauseDisarmed(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	chain := admission.NewChainHandler(validator{}, cellfaults.NewPause(dir, nil, time.Minute))
+	for n := 1; n <= 2; n++ {
+		if err := cellfaults.Arm(dir, n, "machineinstances/x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cellfaults.Disarm(dir, 1); err != nil {
+		t.Fatal(err)
+	}
+	done := validate(ctx, chain, attrs("machineinstances", "", "x"))
+	waitPaused(t, dir, 2)
+	if cellfaults.Paused(dir, 1) {
+		t.Error("a disarmed rule held a request")
+	}
+	if err := cellfaults.Release(dir, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err, ok := within(done, 5*time.Second); !ok || err != nil {
+		t.Fatalf("released: %v (answered %v)", err, ok)
+	}
+	if err := cellfaults.Disarm(dir, 2); err != nil {
+		t.Errorf("disarming a fired rule: %v", err)
+	}
+}
+
 // TestPauseTimesOut: a pause never released fails its request instead of
 // holding it forever.
 func TestPauseTimesOut(t *testing.T) {
