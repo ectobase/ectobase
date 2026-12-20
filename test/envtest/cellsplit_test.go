@@ -649,9 +649,10 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 	// processesReported waits for a health report written after it was
 	// called that shows both cell processes operational. A report found at
 	// once may be the last one of a broker an earlier spec restarted: the
-	// new broker's first reports call both processes unavailable until it
-	// has seen their election Leases renewed (liveness.Observer.Renewed), so
-	// a condition read then is no effect of what a spec stops.
+	// new broker's first reports call both processes Unknown
+	// (InsufficientObservation) until it has seen their Leases renewed
+	// (liveness.Observer.Renewed), so a condition read then is no effect of
+	// what a spec stops.
 	processesReported := func() {
 		GinkgoHelper()
 		since := time.Now()

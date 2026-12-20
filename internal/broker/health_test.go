@@ -434,7 +434,9 @@ func TestReporterCountsHostsSeenRenewed(t *testing.T) {
 
 	waitFor("a report", func(*computev1alpha1.CellHealth, *metav1.Condition) bool { return true })
 	for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
-		if h, c := health(); h.Hosts.Schedulable != 0 || c.Status != metav1.ConditionFalse {
+		// Not schedulable: the processes' Leases, only found, are Unknown
+		// (InsufficientObservation), never True.
+		if h, c := health(); h.Hosts.Schedulable != 0 || c.Status == metav1.ConditionTrue {
 			t.Fatalf("a host whose Lease was only found is schedulable: %+v, %s", h.Hosts, c.Status)
 		}
 	}
@@ -506,6 +508,11 @@ func TestControllerConditions(t *testing.T) {
 			metav1.ConditionTrue, metav1.ConditionFalse, computev1alpha1.ReasonReady, computev1alpha1.ReasonControllerManagerStalled},
 		{"controller manager's election missing", one, cfg, with(func(c *broker.Controllers) { c.ControllerManagerElected = false }),
 			metav1.ConditionTrue, metav1.ConditionFalse, computev1alpha1.ReasonReady, computev1alpha1.ReasonControllerManagerUnavailable},
+		// A broker that just started has no evidence either way.
+		{"neither process observed yet", one, cfg, broker.Controllers{SchedulerUnobserved: true, ControllerManagerUnobserved: true},
+			metav1.ConditionUnknown, metav1.ConditionUnknown, computev1alpha1.ReasonInsufficientObservation, computev1alpha1.ReasonInsufficientObservation},
+		{"scheduler's progress not observed yet", one, cfg, with(func(c *broker.Controllers) { c.SchedulerProgressing, c.SchedulerUnobserved = false, true }),
+			metav1.ConditionUnknown, metav1.ConditionTrue, computev1alpha1.ReasonInsufficientObservation, computev1alpha1.ReasonReady},
 	} {
 		r := broker.Report(tc.hosts, leases, live, now, tc.cfg, true, tc.ctl)
 		if r.SchedulingReady.Status != tc.sched || r.SchedulingReady.Reason != tc.schedWhy {
@@ -533,7 +540,7 @@ func TestControllerLiveness(t *testing.T) {
 		lease(policy.LeaseScheduler, now), lease(policy.LeaseSchedulerProgress, now),
 		lease(policy.LeaseControllerManager, now), lease(policy.LeaseControllerManagerProgress, now),
 	}
-	if c := broker.ControllerLiveness(found, &obs, now); c != (broker.Controllers{}) {
+	if c := broker.ControllerLiveness(found, &obs, now, time.Time{}); c != (broker.Controllers{}) {
 		t.Fatalf("Leases only found count: %+v", c)
 	}
 	later := now.Add(2 * time.Second)
@@ -542,14 +549,68 @@ func TestControllerLiveness(t *testing.T) {
 		lease(policy.LeaseControllerManager, later), lease(policy.LeaseControllerManagerProgress, later),
 	}
 	want := broker.Controllers{SchedulerElected: true, ControllerManagerElected: true, ControllerManagerProgressing: true}
-	if c := broker.ControllerLiveness(renewed, &obs, later); c != want {
+	if c := broker.ControllerLiveness(renewed, &obs, later, time.Time{}); c != want {
 		t.Fatalf("after renewals seen: %+v, want %+v", c, want)
 	}
-	if c := broker.ControllerLiveness(renewed, &obs, later.Add(16*time.Second)); c != (broker.Controllers{}) {
+	if c := broker.ControllerLiveness(renewed, &obs, later.Add(16*time.Second), time.Time{}); c != (broker.Controllers{}) {
 		t.Fatalf("a whole duration without a renewal: %+v", c)
 	}
-	if c := broker.ControllerLiveness(nil, &obs, later); c != (broker.Controllers{}) {
+	if c := broker.ControllerLiveness(nil, &obs, later, time.Time{}); c != (broker.Controllers{}) {
 		t.Fatalf("no Leases: %+v", c)
+	}
+}
+
+// TestControllerLivenessUnobserved: a broker that just started has seen no
+// renewal of Leases that name a holder: until it has watched each for a
+// whole duration, the process is unobserved (Unknown), not unavailable. A
+// Lease released, or watched for a whole duration without a renewal, or
+// none at all, is evidence; a renewal seen makes it operational.
+func TestControllerLivenessUnobserved(t *testing.T) {
+	start := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	lease := func(name, holder string, at time.Time) coordinationv1.Lease {
+		return coordinationv1.Lease{
+			ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: name, UID: "u-" + types.UID(name)},
+			Spec:       coordinationv1.LeaseSpec{HolderIdentity: ptr.To(holder), RenewTime: &metav1.MicroTime{Time: at}, LeaseDurationSeconds: ptr.To[int32](15)},
+		}
+	}
+	all := func(at time.Time) []coordinationv1.Lease {
+		return []coordinationv1.Lease{
+			lease(policy.LeaseScheduler, "s", at), lease(policy.LeaseSchedulerProgress, "s", at),
+			lease(policy.LeaseControllerManager, "c", at), lease(policy.LeaseControllerManagerProgress, "c", at),
+		}
+	}
+	var obs liveness.Observer
+	unobserved := broker.Controllers{SchedulerUnobserved: true, ControllerManagerUnobserved: true}
+	if c := broker.ControllerLiveness(all(start.Add(-time.Hour)), &obs, start, start); c != unobserved {
+		t.Fatalf("just started, Leases only found: %+v, want %+v", c, unobserved)
+	}
+	if c := broker.ControllerLiveness(all(start.Add(-time.Hour)), &obs, start.Add(14*time.Second), start); c != unobserved {
+		t.Fatalf("within a duration of the start: %+v, want %+v", c, unobserved)
+	}
+	if c := broker.ControllerLiveness(all(start.Add(-time.Hour)), &obs, start.Add(15*time.Second), start); c != (broker.Controllers{}) {
+		t.Fatalf("a whole duration watched without a renewal: %+v, want unavailable", c)
+	}
+	if c := broker.ControllerLiveness(all(start.Add(16*time.Second)), &obs, start.Add(16*time.Second), start); c != allLive {
+		t.Fatalf("renewals seen: %+v, want %+v", c, allLive)
+	}
+
+	// Released, or absent: evidence at once.
+	var fresh liveness.Observer
+	released := []coordinationv1.Lease{lease(policy.LeaseScheduler, "", start), lease(policy.LeaseSchedulerProgress, "s", start.Add(-time.Hour))}
+	if c := broker.ControllerLiveness(released, &fresh, start, start); c.SchedulerUnobserved || c.SchedulerElected {
+		t.Fatalf("a released election Lease: %+v", c)
+	}
+	if c := broker.ControllerLiveness(nil, &fresh, start, start); c != (broker.Controllers{}) {
+		t.Fatalf("no Leases: %+v", c)
+	}
+	// Elected by a renewal seen, its progress Lease only found: unobserved.
+	var obs2 liveness.Observer
+	broker.ControllerLiveness([]coordinationv1.Lease{lease(policy.LeaseScheduler, "s", start)}, &obs2, start, start)
+	c := broker.ControllerLiveness([]coordinationv1.Lease{
+		lease(policy.LeaseScheduler, "s", start.Add(time.Second)), lease(policy.LeaseSchedulerProgress, "s", start.Add(-time.Hour)),
+	}, &obs2, start.Add(time.Second), start)
+	if !c.SchedulerElected || c.SchedulerProgressing || !c.SchedulerUnobserved {
+		t.Fatalf("elected, progress only found: %+v", c)
 	}
 }
 
@@ -565,11 +626,11 @@ func TestControllerLivenessReleased(t *testing.T) {
 		}
 	}
 	var obs liveness.Observer
-	broker.ControllerLiveness([]coordinationv1.Lease{election("p", now)}, &obs, now)
-	if c := broker.ControllerLiveness([]coordinationv1.Lease{election("p", now.Add(time.Second))}, &obs, now.Add(time.Second)); !c.SchedulerElected {
+	broker.ControllerLiveness([]coordinationv1.Lease{election("p", now)}, &obs, now, time.Time{})
+	if c := broker.ControllerLiveness([]coordinationv1.Lease{election("p", now.Add(time.Second))}, &obs, now.Add(time.Second), time.Time{}); !c.SchedulerElected {
 		t.Fatal("renewed by its holder: elected")
 	}
-	if c := broker.ControllerLiveness([]coordinationv1.Lease{election("", now.Add(2*time.Second))}, &obs, now.Add(2*time.Second)); c.SchedulerElected {
+	if c := broker.ControllerLiveness([]coordinationv1.Lease{election("", now.Add(2*time.Second))}, &obs, now.Add(2*time.Second), time.Time{}); c.SchedulerElected {
 		t.Fatal("released: elected")
 	}
 }
@@ -590,7 +651,7 @@ func TestControllerLivenessProgressOfTheLeader(t *testing.T) {
 	at := func(d time.Duration, progressHolder string) broker.Controllers {
 		return broker.ControllerLiveness([]coordinationv1.Lease{
 			lease(policy.LeaseScheduler, "new", now.Add(d)), lease(policy.LeaseSchedulerProgress, progressHolder, now.Add(d)),
-		}, &obs, now.Add(d))
+		}, &obs, now.Add(d), time.Time{})
 	}
 	at(0, "old")
 	if c := at(time.Second, "old"); !c.SchedulerElected || c.SchedulerProgressing {

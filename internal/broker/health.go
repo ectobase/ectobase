@@ -75,6 +75,13 @@ func (r HealthReport) conditions() []metav1.Condition {
 type Controllers struct {
 	SchedulerElected, SchedulerProgressing                 bool
 	ControllerManagerElected, ControllerManagerProgressing bool
+	// SchedulerUnobserved and ControllerManagerUnobserved: the process is
+	// not operational by what the broker saw, but a Lease that would show
+	// it so names a holder and has not been watched for a whole duration
+	// of it since the broker started. Whether its holder still renews is
+	// not known yet: the condition is Unknown, not Unavailable or Stalled,
+	// which need evidence.
+	SchedulerUnobserved, ControllerManagerUnobserved bool
 }
 
 // ControllerLiveness reads Controllers from leases, the Leases of the
@@ -87,16 +94,27 @@ type Controllers struct {
 // for nothing either.
 // A progress Lease counts only while its holder is its election Lease's
 // (the renewer holds it as its election identity).
-func ControllerLiveness(leases []coordinationv1.Lease, obs *liveness.Observer, now time.Time) Controllers {
+// since is when the broker began watching (the reporter's start): a Lease
+// that names a holder, is not live, and has not been watched for a whole
+// duration of it since then is no evidence either way
+// (Controllers.SchedulerUnobserved).
+func ControllerLiveness(leases []coordinationv1.Lease, obs *liveness.Observer, now, since time.Time) Controllers {
 	// holder is the holder of each Lease live by a renewal seen, "" for
-	// the others.
-	holder := map[string]string{}
+	// the others; unobserved are the Leases not live for want of watching.
+	holder, unobserved := map[string]string{}, map[string]bool{}
 	for i := range leases {
 		l := &leases[i]
+		renewed := obs.Renewed(l, now)
+		switch {
 		// A released Lease (no holder) leads no one, though it was just
-		// written.
-		if obs.Renewed(l, now) && l.Spec.HolderIdentity != nil {
+		// written: that is evidence, as is a Lease watched for a whole
+		// duration without a renewal seen.
+		case l.Spec.HolderIdentity == nil || *l.Spec.HolderIdentity == "":
+		case renewed:
 			holder[l.Name] = *l.Spec.HolderIdentity
+		case l.Spec.LeaseDurationSeconds != nil &&
+			now.Before(since.Add(time.Duration(*l.Spec.LeaseDurationSeconds)*time.Second)):
+			unobserved[l.Name] = true
 		}
 	}
 	// A progress Lease counts only as its election Lease's holder's: a
@@ -104,11 +122,22 @@ func ControllerLiveness(leases []coordinationv1.Lease, obs *liveness.Observer, n
 	progressing := func(election, progress string) bool {
 		return holder[election] != "" && holder[progress] == holder[election]
 	}
+	// unknown: not operational, and the Lease that would show it so is
+	// unobserved: the election Lease while no one is seen elected, else
+	// the progress Lease.
+	unknown := func(election, progress string) bool {
+		if holder[election] == "" {
+			return unobserved[election]
+		}
+		return !progressing(election, progress) && unobserved[progress]
+	}
 	return Controllers{
 		SchedulerElected:             holder[policy.LeaseScheduler] != "",
 		SchedulerProgressing:         progressing(policy.LeaseScheduler, policy.LeaseSchedulerProgress),
 		ControllerManagerElected:     holder[policy.LeaseControllerManager] != "",
 		ControllerManagerProgressing: progressing(policy.LeaseControllerManager, policy.LeaseControllerManagerProgress),
+		SchedulerUnobserved:          unknown(policy.LeaseScheduler, policy.LeaseSchedulerProgress),
+		ControllerManagerUnobserved:  unknown(policy.LeaseControllerManager, policy.LeaseControllerManagerProgress),
 	}
 }
 
@@ -117,6 +146,9 @@ func ControllerLiveness(leases []coordinationv1.Lease, obs *liveness.Observer, n
 func schedulingReady(ctl Controllers, configured bool, c computev1alpha1.CellHostCounts) metav1.Condition {
 	cond := metav1.Condition{Type: computev1alpha1.ConditionSchedulingReady, Status: metav1.ConditionFalse}
 	switch {
+	case ctl.SchedulerUnobserved:
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionUnknown, computev1alpha1.ReasonInsufficientObservation,
+			"the broker has not watched the cell scheduler's Leases for a whole Lease duration yet"
 	case !ctl.SchedulerElected:
 		cond.Reason, cond.Message = computev1alpha1.ReasonSchedulerUnavailable, "no cell scheduler holds its election Lease"
 	case !ctl.SchedulerProgressing:
@@ -137,6 +169,9 @@ func schedulingReady(ctl Controllers, configured bool, c computev1alpha1.CellHos
 func recoveryControllerReady(ctl Controllers) metav1.Condition {
 	cond := metav1.Condition{Type: computev1alpha1.ConditionRecoveryControllerReady, Status: metav1.ConditionFalse}
 	switch {
+	case ctl.ControllerManagerUnobserved:
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionUnknown, computev1alpha1.ReasonInsufficientObservation,
+			"the broker has not watched the cell controller manager's Leases for a whole Lease duration yet"
 	case !ctl.ControllerManagerElected:
 		cond.Reason, cond.Message = computev1alpha1.ReasonControllerManagerUnavailable, "no cell controller manager holds its election Lease"
 	case !ctl.ControllerManagerProgressing:
@@ -440,7 +475,7 @@ func (r *HealthReporter) observe(ctx context.Context, cfg *runtimev1alpha1.CellC
 		return HealthReport{}, fmt.Errorf("listing the cell processes' Leases: %w", err)
 	}
 	r.controllers.Retain(runtimev1alpha1.DefaultElectionNamespace, controllerLeases.Items)
-	ctl := ControllerLiveness(controllerLeases.Items, &r.controllers, now)
+	ctl := ControllerLiveness(controllerLeases.Items, &r.controllers, now, r.started)
 	rep := Report(hosts.Items, byName, live, now, cfg, observed, ctl)
 	st, err := ReadCredentialStatus(r.CredentialToken)
 	if err != nil {
