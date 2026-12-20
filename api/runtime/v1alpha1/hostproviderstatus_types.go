@@ -1,0 +1,126 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+)
+
+// ProviderKind is the kind of provider a HostProviderStatus reports on.
+type ProviderKind string
+
+const (
+	ProviderVolumePool     ProviderKind = ProviderKind(runtimeapi.ProviderVolumePool)
+	ProviderNetworkPlugin  ProviderKind = ProviderKind(runtimeapi.ProviderNetworkPlugin)
+	ProviderMachineRuntime ProviderKind = ProviderKind(runtimeapi.ProviderMachineRuntime)
+)
+
+// The conditions of a HostProviderStatus and their reasons (runtimeapi).
+const (
+	ConditionProviderReady         = runtimeapi.ConditionProviderReady
+	ConditionFenceIntegrityHealthy = runtimeapi.ConditionFenceIntegrityHealthy
+	ReasonOutstandingHostFence     = runtimeapi.ReasonOutstandingHostFence
+	ReasonProviderUnavailable      = runtimeapi.ReasonProviderUnavailable
+	ReasonReflectionLost           = runtimeapi.ReasonReflectionLost
+	ReasonFenceIncident            = runtimeapi.ReasonFenceIncident
+)
+
+// IncidentScope is what an integrity incident blocks.
+type IncidentScope string
+
+const (
+	IncidentScopeVolume   IncidentScope = IncidentScope(runtimeapi.IncidentScopeVolume)
+	IncidentScopeHost     IncidentScope = IncidentScope(runtimeapi.IncidentScopeHost)
+	IncidentScopeProvider IncidentScope = IncidentScope(runtimeapi.IncidentScopeProvider)
+)
+
+// HostProviderStatusName is the name of the report on provider (kind, name)
+// for the Host incarnation hostUID.
+func HostProviderStatusName(hostUID types.UID, kind ProviderKind, provider string) string {
+	return runtimeapi.HostProviderStatusName(hostUID, runtimeapi.ProviderKind(kind), provider)
+}
+
+// +genclient
+// +genclient:nonNamespaced
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// HostProviderStatus is one provider's readiness for one Host incarnation
+// (cell allocation and fencing design §4.26), named
+// "<host UID>.<provider kind, lowercase>.<provider name>". The broker writes
+// its spec, the provider its status: a VolumePool's or a network plugin's
+// provider in central, from which the broker reflects it into the cell; the
+// host's computelet, for its machine runtime, in the cell, from which the
+// broker reflects it into central. A placement needs, for every provider it
+// uses, a current report with Ready and FenceIntegrityHealthy True.
+type HostProviderStatus struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec HostProviderStatusSpec `json:"spec"`
+	// +optional
+	Status HostProviderStatusStatus `json:"status,omitempty"`
+}
+
+// HostProviderStatusSpec names the report's Host incarnation and provider;
+// both are immutable.
+type HostProviderStatusSpec struct {
+	HostRef     HostReference     `json:"hostRef"`
+	ProviderRef ProviderReference `json:"providerRef"`
+	// Addresses are the Host's storage-network addresses, what a host-wide
+	// fence is judged against.
+	// +optional
+	// +listType=atomic
+	Addresses []string `json:"addresses,omitempty"`
+}
+
+// ProviderReference names a provider: a VolumePool (its UID), a network
+// plugin (its provider Lease's UID), or the host's machine runtime (by its
+// Identity name; the Host's UID).
+type ProviderReference struct {
+	Kind ProviderKind `json:"kind"`
+	Name string       `json:"name"`
+	UID  types.UID    `json:"uid"`
+}
+
+// HostProviderStatusStatus is the provider's report.
+type HostProviderStatusStatus struct {
+	// ObservedHostUID is the Host incarnation the provider assessed; it is
+	// spec.hostRef.uid.
+	// +optional
+	ObservedHostUID types.UID `json:"observedHostUID,omitempty"`
+	// ObservedGeneration is the spec generation the provider assessed.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// Conditions are Ready and FenceIntegrityHealthy, each applied by its
+	// one writer under its own field manager.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// Incidents are the provider's open integrity incidents that cover the
+	// host, by immutable ID, with their scopes.
+	// +optional
+	// +listType=map
+	// +listMapKey=id
+	Incidents []ProviderIncident `json:"incidents,omitempty"`
+}
+
+// ProviderIncident is an open integrity incident.
+type ProviderIncident struct {
+	ID    string        `json:"id"`
+	Scope IncidentScope `json:"scope"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// HostProviderStatusList is a list of HostProviderStatus objects.
+type HostProviderStatusList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []HostProviderStatus `json:"items"`
+}

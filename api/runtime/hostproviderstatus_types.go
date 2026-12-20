@@ -1,0 +1,141 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package runtime
+
+import (
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+)
+
+// ProviderKind is the kind of provider a HostProviderStatus reports on
+// (cell allocation and fencing design §4.26).
+type ProviderKind string
+
+const (
+	// ProviderVolumePool: a central VolumePool, decided by its
+	// volumeprovider; its UID is the VolumePool's.
+	ProviderVolumePool ProviderKind = "VolumePool"
+	// ProviderNetworkPlugin: a network plugin, as its provider Lease names
+	// it, decided by its networkprovider; its UID is the provider Lease's.
+	ProviderNetworkPlugin ProviderKind = "NetworkPlugin"
+	// ProviderMachineRuntime: the host's machine runtime, by its Identity
+	// name, decided by the runtime through the computelet; its UID is the
+	// Host's.
+	ProviderMachineRuntime ProviderKind = "MachineRuntime"
+)
+
+// ProviderKinds are every ProviderKind.
+var ProviderKinds = []ProviderKind{ProviderVolumePool, ProviderNetworkPlugin, ProviderMachineRuntime}
+
+// The conditions of a HostProviderStatus, both placement inputs (design
+// §4.26 item 1, FI1).
+const (
+	// ConditionProviderReady: the provider can service the host now.
+	ConditionProviderReady = "Ready"
+	// ConditionFenceIntegrityHealthy: the provider has confidence in its
+	// exclusion guarantees for the host.
+	ConditionFenceIntegrityHealthy = "FenceIntegrityHealthy"
+)
+
+// Reasons of a HostProviderStatus's conditions.
+const (
+	// ReasonOutstandingHostFence (Ready False): a host-wide fence of the
+	// provider still cuts the host off.
+	ReasonOutstandingHostFence = "OutstandingHostFence"
+	// ReasonProviderUnavailable (Ready False or Unknown): the provider
+	// cannot say, or cannot serve anyone.
+	ReasonProviderUnavailable = "ProviderUnavailable"
+	// ReasonReflectionLost (Ready Unknown, on a cell's copy): the broker can
+	// no longer refresh the copy from central.
+	ReasonReflectionLost = "ReflectionLost"
+	// ReasonFenceIncident (FenceIntegrityHealthy False): an integrity
+	// incident of the provider covers the host; the message names it.
+	ReasonFenceIncident = "FenceIncident"
+)
+
+// IncidentScope is what an integrity incident blocks (design §4.26, FI2).
+type IncidentScope string
+
+const (
+	// IncidentScopeVolume: one volume's reassignment, on every host.
+	IncidentScopeVolume IncidentScope = "Volume"
+	// IncidentScopeHost: placements needing the provider, on this host.
+	IncidentScopeHost IncidentScope = "Host"
+	// IncidentScopeProvider: placements needing the provider, on every
+	// affected host.
+	IncidentScopeProvider IncidentScope = "Provider"
+)
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// HostProviderStatus is one provider's readiness for one Host incarnation
+// (cell allocation and fencing design §4.26). The broker writes its spec
+// (central, and the cell's reflected copy), the provider its status: a
+// VolumePool's or a network plugin's provider in central, the host's
+// hypervisor (its computelet, for the machine runtime) in the cell.
+type HostProviderStatus struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec   HostProviderStatusSpec
+	Status HostProviderStatusStatus
+}
+
+// HostProviderStatusSpec names the report's Host incarnation and provider;
+// both are immutable.
+type HostProviderStatusSpec struct {
+	HostRef     HostReference
+	ProviderRef ProviderReference
+	// Addresses are the Host's storage-network addresses, what a host-wide
+	// fence is judged against.
+	Addresses []string
+}
+
+// ProviderReference names a provider.
+type ProviderReference struct {
+	Kind ProviderKind
+	Name string
+	UID  types.UID
+}
+
+// HostProviderStatusStatus is the provider's report.
+type HostProviderStatusStatus struct {
+	// ObservedHostUID is the Host incarnation the provider assessed; it
+	// must be spec.hostRef.uid.
+	ObservedHostUID types.UID
+	// ObservedGeneration is the spec generation the provider assessed.
+	ObservedGeneration int64
+	// Conditions are Ready and FenceIntegrityHealthy, each written by one
+	// writer.
+	Conditions []metav1.Condition
+	// Incidents are the provider's open integrity incidents that cover the
+	// host, with their scopes.
+	Incidents []ProviderIncident
+}
+
+// ProviderIncident is an open integrity incident, by its immutable ID.
+type ProviderIncident struct {
+	ID    string
+	Scope IncidentScope
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// HostProviderStatusList is a list of HostProviderStatus objects.
+type HostProviderStatusList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []HostProviderStatus
+}
+
+// HostProviderStatusName is the name of the report on provider for the Host
+// incarnation hostUID: "<host UID>.<kind, lowercase>.<provider name>". A
+// Host UID is unique across cells and incarnations, so one name is one
+// report, in central and in the cell.
+func HostProviderStatusName(hostUID types.UID, kind ProviderKind, provider string) string {
+	return string(hostUID) + "." + strings.ToLower(string(kind)) + "." + provider
+}

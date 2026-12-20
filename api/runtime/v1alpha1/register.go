@@ -45,6 +45,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&HostAllocationList{},
 		&RevokedHostCredential{},
 		&RevokedHostCredentialList{},
+		&HostProviderStatus{},
+		&HostProviderStatusList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

@@ -216,6 +216,7 @@ func runtimeResources() []kindResource {
 		runtimeResource(&runtimeapi.CellConfiguration{}),
 		runtimeResource(&runtimeapi.HostAllocation{}),
 		runtimeResource(&runtimeapi.RevokedHostCredential{}),
+		runtimeResource(&runtimeapi.HostProviderStatus{}),
 	}
 }
 

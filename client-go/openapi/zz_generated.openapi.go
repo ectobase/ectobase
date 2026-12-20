@@ -100,6 +100,10 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.HostAllocationStatus{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_HostAllocationStatus(ref),
 		runtimev1alpha1.HostInventory{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_HostInventory(ref),
 		runtimev1alpha1.HostList{}.OpenAPIModelName():                      schema_ectobase_api_runtime_v1alpha1_HostList(ref),
+		runtimev1alpha1.HostProviderStatus{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_HostProviderStatus(ref),
+		runtimev1alpha1.HostProviderStatusList{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_HostProviderStatusList(ref),
+		runtimev1alpha1.HostProviderStatusSpec{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_HostProviderStatusSpec(ref),
+		runtimev1alpha1.HostProviderStatusStatus{}.OpenAPIModelName():      schema_ectobase_api_runtime_v1alpha1_HostProviderStatusStatus(ref),
 		runtimev1alpha1.HostReference{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_HostReference(ref),
 		runtimev1alpha1.HostSpec{}.OpenAPIModelName():                      schema_ectobase_api_runtime_v1alpha1_HostSpec(ref),
 		runtimev1alpha1.HostStatus{}.OpenAPIModelName():                    schema_ectobase_api_runtime_v1alpha1_HostStatus(ref),
@@ -126,6 +130,8 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_NetworkPlugin(ref),
 		runtimev1alpha1.NetworkPluginAttribute{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_NetworkPluginAttribute(ref),
 		runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_NetworkPluginSelector(ref),
+		runtimev1alpha1.ProviderIncident{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_ProviderIncident(ref),
+		runtimev1alpha1.ProviderReference{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_ProviderReference(ref),
 		runtimev1alpha1.RevokedHostCredential{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_RevokedHostCredential(ref),
 		runtimev1alpha1.RevokedHostCredentialList{}.OpenAPIModelName():     schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialList(ref),
 		runtimev1alpha1.RevokedHostCredentialSpec{}.OpenAPIModelName():     schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialSpec(ref),
@@ -3974,6 +3980,220 @@ func schema_ectobase_api_runtime_v1alpha1_HostList(ref common.ReferenceCallback)
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_HostProviderStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostProviderStatus is one provider's readiness for one Host incarnation (cell allocation and fencing design §4.26), named \"<host UID>.<provider kind, lowercase>.<provider name>\". The broker writes its spec, the provider its status: a VolumePool's or a network plugin's provider in central, from which the broker reflects it into the cell; the host's computelet, for its machine runtime, in the cell, from which the broker reflects it into central. A placement needs, for every provider it uses, a current report with Ready and FenceIntegrityHealthy True.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.HostProviderStatusSpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.HostProviderStatusStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.HostProviderStatusSpec{}.OpenAPIModelName(), runtimev1alpha1.HostProviderStatusStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_HostProviderStatusList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostProviderStatusList is a list of HostProviderStatus objects.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.HostProviderStatus{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.HostProviderStatus{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_HostProviderStatusSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostProviderStatusSpec names the report's Host incarnation and provider; both are immutable.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"hostRef": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.HostReference{}.OpenAPIModelName()),
+						},
+					},
+					"providerRef": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(runtimev1alpha1.ProviderReference{}.OpenAPIModelName()),
+						},
+					},
+					"addresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Addresses are the Host's storage-network addresses, what a host-wide fence is judged against.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"hostRef", "providerRef"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.ProviderReference{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_HostProviderStatusStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostProviderStatusStatus is the provider's report.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"observedHostUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ObservedHostUID is the Host incarnation the provider assessed; it is spec.hostRef.uid.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"observedGeneration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ObservedGeneration is the spec generation the provider assessed.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions are Ready and FenceIntegrityHealthy, each applied by its one writer under its own field manager.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"incidents": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"id",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Incidents are the provider's open integrity incidents that cover the host, by immutable ID, with their scopes.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.ProviderIncident{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.ProviderIncident{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_HostReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -5357,6 +5577,69 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkPluginSelector(ref common.Refer
 		},
 		Dependencies: []string{
 			runtimev1alpha1.CELSelector{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_ProviderIncident(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ProviderIncident is an open integrity incident.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"id": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"scope": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"id", "scope"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_ProviderReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ProviderReference names a provider: a VolumePool (its UID), a network plugin (its provider Lease's UID), or the host's machine runtime (by its Identity name; the Host's UID).",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"kind", "name", "uid"},
+			},
+		},
 	}
 }
 

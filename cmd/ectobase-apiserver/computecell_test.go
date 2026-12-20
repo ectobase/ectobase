@@ -65,6 +65,9 @@ var _ = Describe("a ComputeCell", func() {
 		rl, err := dc.ServerResourcesForGroupVersion(runtimev1alpha1.SchemeGroupVersion.String())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(rl.APIResources).To(ContainElement(HaveField("Name", "fences")))
+		// Provider reports are central's too (design §4.26).
+		Expect(rl.APIResources).To(ContainElement(HaveField("Name", "hostproviderstatuses")))
+		Expect(rl.APIResources).To(ContainElement(HaveField("Name", "hostproviderstatuses/status")))
 		Expect(rl.APIResources).NotTo(ContainElement(HaveField("Name", "cellidentities")))
 		Expect(rl.APIResources).NotTo(ContainElement(HaveField("Name", "cellconfigurations")))
 		Expect(rl.APIResources).NotTo(ContainElement(HaveField("Name", "hostallocations")))

@@ -29,6 +29,10 @@ type HostListerExpansion interface{}
 // HostAllocationLister.
 type HostAllocationListerExpansion interface{}
 
+// HostProviderStatusListerExpansion allows custom methods to be added to
+// HostProviderStatusLister.
+type HostProviderStatusListerExpansion interface{}
+
 // MachineInstanceListerExpansion allows custom methods to be added to
 // MachineInstanceLister.
 type MachineInstanceListerExpansion interface{}

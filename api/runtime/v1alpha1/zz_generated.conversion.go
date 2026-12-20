@@ -394,6 +394,46 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.AddGeneratedConversionFunc((*HostProviderStatus)(nil), (*apiruntime.HostProviderStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_HostProviderStatus_To_runtime_HostProviderStatus(a.(*HostProviderStatus), b.(*apiruntime.HostProviderStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*apiruntime.HostProviderStatus)(nil), (*HostProviderStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_runtime_HostProviderStatus_To_v1alpha1_HostProviderStatus(a.(*apiruntime.HostProviderStatus), b.(*HostProviderStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*HostProviderStatusList)(nil), (*apiruntime.HostProviderStatusList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_HostProviderStatusList_To_runtime_HostProviderStatusList(a.(*HostProviderStatusList), b.(*apiruntime.HostProviderStatusList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*apiruntime.HostProviderStatusList)(nil), (*HostProviderStatusList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_runtime_HostProviderStatusList_To_v1alpha1_HostProviderStatusList(a.(*apiruntime.HostProviderStatusList), b.(*HostProviderStatusList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*HostProviderStatusSpec)(nil), (*apiruntime.HostProviderStatusSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_HostProviderStatusSpec_To_runtime_HostProviderStatusSpec(a.(*HostProviderStatusSpec), b.(*apiruntime.HostProviderStatusSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*apiruntime.HostProviderStatusSpec)(nil), (*HostProviderStatusSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_runtime_HostProviderStatusSpec_To_v1alpha1_HostProviderStatusSpec(a.(*apiruntime.HostProviderStatusSpec), b.(*HostProviderStatusSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*HostProviderStatusStatus)(nil), (*apiruntime.HostProviderStatusStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_HostProviderStatusStatus_To_runtime_HostProviderStatusStatus(a.(*HostProviderStatusStatus), b.(*apiruntime.HostProviderStatusStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*apiruntime.HostProviderStatusStatus)(nil), (*HostProviderStatusStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_runtime_HostProviderStatusStatus_To_v1alpha1_HostProviderStatusStatus(a.(*apiruntime.HostProviderStatusStatus), b.(*HostProviderStatusStatus), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*HostReference)(nil), (*apiruntime.HostReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_HostReference_To_runtime_HostReference(a.(*HostReference), b.(*apiruntime.HostReference), scope)
 	}); err != nil {
@@ -651,6 +691,26 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}
 	if err := s.AddGeneratedConversionFunc((*apiruntime.NetworkPluginSelector)(nil), (*NetworkPluginSelector)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_runtime_NetworkPluginSelector_To_v1alpha1_NetworkPluginSelector(a.(*apiruntime.NetworkPluginSelector), b.(*NetworkPluginSelector), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ProviderIncident)(nil), (*apiruntime.ProviderIncident)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_ProviderIncident_To_runtime_ProviderIncident(a.(*ProviderIncident), b.(*apiruntime.ProviderIncident), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*apiruntime.ProviderIncident)(nil), (*ProviderIncident)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_runtime_ProviderIncident_To_v1alpha1_ProviderIncident(a.(*apiruntime.ProviderIncident), b.(*ProviderIncident), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ProviderReference)(nil), (*apiruntime.ProviderReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_ProviderReference_To_runtime_ProviderReference(a.(*ProviderReference), b.(*apiruntime.ProviderReference), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*apiruntime.ProviderReference)(nil), (*ProviderReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_runtime_ProviderReference_To_v1alpha1_ProviderReference(a.(*apiruntime.ProviderReference), b.(*ProviderReference), scope)
 	}); err != nil {
 		return err
 	}
@@ -1551,6 +1611,100 @@ func Convert_runtime_HostList_To_v1alpha1_HostList(in *apiruntime.HostList, out 
 	return autoConvert_runtime_HostList_To_v1alpha1_HostList(in, out, s)
 }
 
+func autoConvert_v1alpha1_HostProviderStatus_To_runtime_HostProviderStatus(in *HostProviderStatus, out *apiruntime.HostProviderStatus, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_v1alpha1_HostProviderStatusSpec_To_runtime_HostProviderStatusSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	if err := Convert_v1alpha1_HostProviderStatusStatus_To_runtime_HostProviderStatusStatus(&in.Status, &out.Status, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_v1alpha1_HostProviderStatus_To_runtime_HostProviderStatus is an autogenerated conversion function.
+func Convert_v1alpha1_HostProviderStatus_To_runtime_HostProviderStatus(in *HostProviderStatus, out *apiruntime.HostProviderStatus, s conversion.Scope) error {
+	return autoConvert_v1alpha1_HostProviderStatus_To_runtime_HostProviderStatus(in, out, s)
+}
+
+func autoConvert_runtime_HostProviderStatus_To_v1alpha1_HostProviderStatus(in *apiruntime.HostProviderStatus, out *HostProviderStatus, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_runtime_HostProviderStatusSpec_To_v1alpha1_HostProviderStatusSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	if err := Convert_runtime_HostProviderStatusStatus_To_v1alpha1_HostProviderStatusStatus(&in.Status, &out.Status, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_runtime_HostProviderStatus_To_v1alpha1_HostProviderStatus is an autogenerated conversion function.
+func Convert_runtime_HostProviderStatus_To_v1alpha1_HostProviderStatus(in *apiruntime.HostProviderStatus, out *HostProviderStatus, s conversion.Scope) error {
+	return autoConvert_runtime_HostProviderStatus_To_v1alpha1_HostProviderStatus(in, out, s)
+}
+
+func autoConvert_v1alpha1_HostProviderStatusList_To_runtime_HostProviderStatusList(in *HostProviderStatusList, out *apiruntime.HostProviderStatusList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]apiruntime.HostProviderStatus)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_v1alpha1_HostProviderStatusList_To_runtime_HostProviderStatusList is an autogenerated conversion function.
+func Convert_v1alpha1_HostProviderStatusList_To_runtime_HostProviderStatusList(in *HostProviderStatusList, out *apiruntime.HostProviderStatusList, s conversion.Scope) error {
+	return autoConvert_v1alpha1_HostProviderStatusList_To_runtime_HostProviderStatusList(in, out, s)
+}
+
+func autoConvert_runtime_HostProviderStatusList_To_v1alpha1_HostProviderStatusList(in *apiruntime.HostProviderStatusList, out *HostProviderStatusList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]HostProviderStatus)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_runtime_HostProviderStatusList_To_v1alpha1_HostProviderStatusList is an autogenerated conversion function.
+func Convert_runtime_HostProviderStatusList_To_v1alpha1_HostProviderStatusList(in *apiruntime.HostProviderStatusList, out *HostProviderStatusList, s conversion.Scope) error {
+	return autoConvert_runtime_HostProviderStatusList_To_v1alpha1_HostProviderStatusList(in, out, s)
+}
+
+func autoConvert_v1alpha1_HostProviderStatusSpec_To_runtime_HostProviderStatusSpec(in *HostProviderStatusSpec, out *apiruntime.HostProviderStatusSpec, s conversion.Scope) error {
+	*out = *(*apiruntime.HostProviderStatusSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_HostProviderStatusSpec_To_runtime_HostProviderStatusSpec is an autogenerated conversion function.
+func Convert_v1alpha1_HostProviderStatusSpec_To_runtime_HostProviderStatusSpec(in *HostProviderStatusSpec, out *apiruntime.HostProviderStatusSpec, s conversion.Scope) error {
+	return autoConvert_v1alpha1_HostProviderStatusSpec_To_runtime_HostProviderStatusSpec(in, out, s)
+}
+
+func autoConvert_runtime_HostProviderStatusSpec_To_v1alpha1_HostProviderStatusSpec(in *apiruntime.HostProviderStatusSpec, out *HostProviderStatusSpec, s conversion.Scope) error {
+	*out = *(*HostProviderStatusSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_runtime_HostProviderStatusSpec_To_v1alpha1_HostProviderStatusSpec is an autogenerated conversion function.
+func Convert_runtime_HostProviderStatusSpec_To_v1alpha1_HostProviderStatusSpec(in *apiruntime.HostProviderStatusSpec, out *HostProviderStatusSpec, s conversion.Scope) error {
+	return autoConvert_runtime_HostProviderStatusSpec_To_v1alpha1_HostProviderStatusSpec(in, out, s)
+}
+
+func autoConvert_v1alpha1_HostProviderStatusStatus_To_runtime_HostProviderStatusStatus(in *HostProviderStatusStatus, out *apiruntime.HostProviderStatusStatus, s conversion.Scope) error {
+	*out = *(*apiruntime.HostProviderStatusStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_HostProviderStatusStatus_To_runtime_HostProviderStatusStatus is an autogenerated conversion function.
+func Convert_v1alpha1_HostProviderStatusStatus_To_runtime_HostProviderStatusStatus(in *HostProviderStatusStatus, out *apiruntime.HostProviderStatusStatus, s conversion.Scope) error {
+	return autoConvert_v1alpha1_HostProviderStatusStatus_To_runtime_HostProviderStatusStatus(in, out, s)
+}
+
+func autoConvert_runtime_HostProviderStatusStatus_To_v1alpha1_HostProviderStatusStatus(in *apiruntime.HostProviderStatusStatus, out *HostProviderStatusStatus, s conversion.Scope) error {
+	*out = *(*HostProviderStatusStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_runtime_HostProviderStatusStatus_To_v1alpha1_HostProviderStatusStatus is an autogenerated conversion function.
+func Convert_runtime_HostProviderStatusStatus_To_v1alpha1_HostProviderStatusStatus(in *apiruntime.HostProviderStatusStatus, out *HostProviderStatusStatus, s conversion.Scope) error {
+	return autoConvert_runtime_HostProviderStatusStatus_To_v1alpha1_HostProviderStatusStatus(in, out, s)
+}
+
 func autoConvert_v1alpha1_HostReference_To_runtime_HostReference(in *HostReference, out *apiruntime.HostReference, s conversion.Scope) error {
 	*out = *(*apiruntime.HostReference)(unsafe.Pointer(in))
 	return nil
@@ -2111,6 +2265,46 @@ func autoConvert_runtime_NetworkPluginSelector_To_v1alpha1_NetworkPluginSelector
 // Convert_runtime_NetworkPluginSelector_To_v1alpha1_NetworkPluginSelector is an autogenerated conversion function.
 func Convert_runtime_NetworkPluginSelector_To_v1alpha1_NetworkPluginSelector(in *apiruntime.NetworkPluginSelector, out *NetworkPluginSelector, s conversion.Scope) error {
 	return autoConvert_runtime_NetworkPluginSelector_To_v1alpha1_NetworkPluginSelector(in, out, s)
+}
+
+func autoConvert_v1alpha1_ProviderIncident_To_runtime_ProviderIncident(in *ProviderIncident, out *apiruntime.ProviderIncident, s conversion.Scope) error {
+	*out = *(*apiruntime.ProviderIncident)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_ProviderIncident_To_runtime_ProviderIncident is an autogenerated conversion function.
+func Convert_v1alpha1_ProviderIncident_To_runtime_ProviderIncident(in *ProviderIncident, out *apiruntime.ProviderIncident, s conversion.Scope) error {
+	return autoConvert_v1alpha1_ProviderIncident_To_runtime_ProviderIncident(in, out, s)
+}
+
+func autoConvert_runtime_ProviderIncident_To_v1alpha1_ProviderIncident(in *apiruntime.ProviderIncident, out *ProviderIncident, s conversion.Scope) error {
+	*out = *(*ProviderIncident)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_runtime_ProviderIncident_To_v1alpha1_ProviderIncident is an autogenerated conversion function.
+func Convert_runtime_ProviderIncident_To_v1alpha1_ProviderIncident(in *apiruntime.ProviderIncident, out *ProviderIncident, s conversion.Scope) error {
+	return autoConvert_runtime_ProviderIncident_To_v1alpha1_ProviderIncident(in, out, s)
+}
+
+func autoConvert_v1alpha1_ProviderReference_To_runtime_ProviderReference(in *ProviderReference, out *apiruntime.ProviderReference, s conversion.Scope) error {
+	*out = *(*apiruntime.ProviderReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_ProviderReference_To_runtime_ProviderReference is an autogenerated conversion function.
+func Convert_v1alpha1_ProviderReference_To_runtime_ProviderReference(in *ProviderReference, out *apiruntime.ProviderReference, s conversion.Scope) error {
+	return autoConvert_v1alpha1_ProviderReference_To_runtime_ProviderReference(in, out, s)
+}
+
+func autoConvert_runtime_ProviderReference_To_v1alpha1_ProviderReference(in *apiruntime.ProviderReference, out *ProviderReference, s conversion.Scope) error {
+	*out = *(*ProviderReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_runtime_ProviderReference_To_v1alpha1_ProviderReference is an autogenerated conversion function.
+func Convert_runtime_ProviderReference_To_v1alpha1_ProviderReference(in *apiruntime.ProviderReference, out *ProviderReference, s conversion.Scope) error {
+	return autoConvert_runtime_ProviderReference_To_v1alpha1_ProviderReference(in, out, s)
 }
 
 func autoConvert_v1alpha1_RevokedHostCredential_To_runtime_RevokedHostCredential(in *RevokedHostCredential, out *apiruntime.RevokedHostCredential, s conversion.Scope) error {

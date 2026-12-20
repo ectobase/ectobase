@@ -54,7 +54,7 @@ var _ = Describe("a cell-apiserver", func() {
 		for _, r := range rt.APIResources {
 			names = append(names, r.Name)
 		}
-		Expect(names).To(ContainElements("machineinstances", "networkattachments", "volumeattachments", "hosts", "cellidentities", "cellconfigurations", "hostallocations"))
+		Expect(names).To(ContainElements("machineinstances", "networkattachments", "volumeattachments", "hosts", "cellidentities", "cellconfigurations", "hostallocations", "hostproviderstatuses"))
 		Expect(names).NotTo(ContainElement("fences"))
 		co, err := dc.ServerResourcesForGroupVersion(coordinationv1.SchemeGroupVersion.String())
 		Expect(err).NotTo(HaveOccurred())

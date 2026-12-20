@@ -54,6 +54,9 @@ func TestServesRuntimeKind(t *testing.T) {
 		{modeCentral, "CellIdentity", false}, {modeCell, "CellIdentity", true},
 		{modeCentral, "CellConfiguration", false}, {modeCell, "CellConfiguration", true},
 		{modeCentral, "HostAllocation", false}, {modeCell, "HostAllocation", true},
+		// A report lives in central (volume and network providers) and is
+		// reflected into the cell (design §4.26).
+		{modeCentral, "HostProviderStatus", true}, {modeCell, "HostProviderStatus", true},
 	} {
 		if got := servesRuntimeKind(tc.m, tc.kind); got != tc.serve {
 			t.Errorf("%s serves %s: %v, want %v", tc.m, tc.kind, got, tc.serve)

@@ -194,6 +194,26 @@ func (in HostList) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostProviderStatus) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.HostProviderStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostProviderStatusList) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.HostProviderStatusList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostProviderStatusSpec) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.HostProviderStatusSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostProviderStatusStatus) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.HostProviderStatusStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in HostReference) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.HostReference"
 }
@@ -321,6 +341,16 @@ func (in NetworkPluginAttribute) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in NetworkPluginSelector) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.NetworkPluginSelector"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ProviderIncident) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.ProviderIncident"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ProviderReference) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.ProviderReference"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

@@ -159,6 +159,12 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.HostAllocationStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostInventory"):
 		return &applyconfigurationsruntimev1alpha1.HostInventoryApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostProviderStatus"):
+		return &applyconfigurationsruntimev1alpha1.HostProviderStatusApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostProviderStatusSpec"):
+		return &applyconfigurationsruntimev1alpha1.HostProviderStatusSpecApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostProviderStatusStatus"):
+		return &applyconfigurationsruntimev1alpha1.HostProviderStatusStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostReference"):
 		return &applyconfigurationsruntimev1alpha1.HostReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostSpec"):
@@ -207,6 +213,10 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.NetworkPluginAttributeApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkPluginSelector"):
 		return &applyconfigurationsruntimev1alpha1.NetworkPluginSelectorApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("ProviderIncident"):
+		return &applyconfigurationsruntimev1alpha1.ProviderIncidentApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("ProviderReference"):
+		return &applyconfigurationsruntimev1alpha1.ProviderReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("RevokedHostCredential"):
 		return &applyconfigurationsruntimev1alpha1.RevokedHostCredentialApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("RevokedHostCredentialSpec"):

@@ -21,6 +21,8 @@ type Interface interface {
 	Hosts() TypedHostInformer
 	// HostAllocations returns a HostAllocationInformer.
 	HostAllocations() TypedHostAllocationInformer
+	// HostProviderStatuses returns a HostProviderStatusInformer.
+	HostProviderStatuses() TypedHostProviderStatusInformer
 	// MachineInstances returns a MachineInstanceInformer.
 	MachineInstances() TypedMachineInstanceInformer
 	// NetworkAttachments returns a NetworkAttachmentInformer.
@@ -65,6 +67,11 @@ func (v *version) Hosts() TypedHostInformer {
 // HostAllocations returns a TypedHostAllocationInformer.
 func (v *version) HostAllocations() TypedHostAllocationInformer {
 	return &hostAllocationInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
+// HostProviderStatuses returns a TypedHostProviderStatusInformer.
+func (v *version) HostProviderStatuses() TypedHostProviderStatusInformer {
+	return &hostProviderStatusInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // MachineInstances returns a TypedMachineInstanceInformer.

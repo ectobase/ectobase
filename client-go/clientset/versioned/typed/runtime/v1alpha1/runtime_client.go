@@ -20,6 +20,7 @@ type RuntimeV1alpha1Interface interface {
 	FencesGetter
 	HostsGetter
 	HostAllocationsGetter
+	HostProviderStatusesGetter
 	MachineInstancesGetter
 	NetworkAttachmentsGetter
 	RevokedHostCredentialsGetter
@@ -49,6 +50,10 @@ func (c *RuntimeV1alpha1Client) Hosts() HostInterface {
 
 func (c *RuntimeV1alpha1Client) HostAllocations() HostAllocationInterface {
 	return newHostAllocations(c)
+}
+
+func (c *RuntimeV1alpha1Client) HostProviderStatuses() HostProviderStatusInterface {
+	return newHostProviderStatuses(c)
 }
 
 func (c *RuntimeV1alpha1Client) MachineInstances(namespace string) MachineInstanceInterface {

@@ -15,6 +15,8 @@ type HostExpansion interface{}
 
 type HostAllocationExpansion interface{}
 
+type HostProviderStatusExpansion interface{}
+
 type MachineInstanceExpansion interface{}
 
 type NetworkAttachmentExpansion interface{}
