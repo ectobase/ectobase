@@ -252,8 +252,9 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		}).Should(Succeed())
 	}
 	// expectKept waits until the pool copy of two.e1 shows its eth1 kept on
-	// the dual host without routed.test, while it stays Ready.
-	expectKept := func() {
+	// the dual host without routed.test, Ready, or Ready=False/Overcommitted
+	// once its machine was stopped (no power-on on an Overcommitted record).
+	expectKept := func(ready bool) {
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(slice.Get(ctx, key("two.e1"), inst)).To(Succeed())
@@ -262,7 +263,11 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonPluginUnavailable))
 			g.Expect(c.Message).To(And(ContainSubstring("eth1"), ContainSubstring("routed.test"), ContainSubstring(dual.name)))
-			g.Expect(meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+			if ready {
+				g.Expect(meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+			} else {
+				g.Expect(meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady).Reason).To(Equal(runtimev1alpha1.ReasonOvercommitted))
+			}
 		}).Should(Succeed())
 	}
 	// expectUntouched checks, for a while, that Machine two keeps running on
@@ -366,14 +371,14 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		dual.serves("routed.test", false)
 		Eventually(hostPlugins).WithArguments(dual).Should(ConsistOf("evpn.test"))
 		Eventually(poolProfiles).Should(HaveLen(2), "evpn, routed")
-		expectKept()
+		expectKept(true)
 
 		By("a new two-NIC Machine has no host to go to")
 		newMachine("later", "slice-evpn", "slice-routed")
 		expectUnschedulable("later")
 		expectUntouched(eth1, 1)
 
-		By("the running Machine is still observed: a power-off it did not ask for is corrected")
+		By("the running Machine is still observed: a power-off it did not ask for is not corrected while its record is Overcommitted (design §4.15: a slot on a plugin the host lost)")
 		var ref *machinev1alpha1.MachineRef
 		for _, m := range dual.machines() {
 			if m.GetRef().GetMachineId() == string(two.UID) {
@@ -384,19 +389,27 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		_, err := machinev1alpha1.NewMachineRuntimeClient(dual.machineConn).UpdatePower(ctx,
 			&machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: machinev1alpha1.Power_POWER_OFF})
 		Expect(err).NotTo(HaveOccurred())
-		Eventually(func(g Gomega) {
+		power := func(g Gomega) machinev1alpha1.Power {
 			resp, err := machinev1alpha1.NewMachineRuntimeClient(dual.machineConn).GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(resp.GetMachine().GetPower()).To(Equal(machinev1alpha1.Power_POWER_ON))
+			return resp.GetMachine().GetPower()
+		}
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(slice.Get(ctx, key("two.e1"), inst)).To(Succeed())
+			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonOvercommitted))
 		}).Should(Succeed())
-		expectKept()
+		Consistently(power).WithTimeout(2 * time.Second).Should(Equal(machinev1alpha1.Power_POWER_OFF))
+		expectKept(false)
 
 		By("restarting the dual host's computelet without its routed socket")
 		dual.stop()
 		dual.serves("routed.test", true)
 		dual.start("evpn.test")
 		Eventually(hostPlugins).WithArguments(dual).Should(ConsistOf("evpn.test"))
-		expectKept()
+		expectKept(false)
 		expectUntouched(eth1, 1)
 		expectUnschedulable("later")
 
@@ -414,6 +427,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Expect(dual.plugins["evpn.test"].AttachmentIDs()).To(ConsistOf(grantUID("two.e1.eth0"), laterEth0))
 		Expect(dual.detachIDs()).To(BeEmpty(), "no Detach through any socket")
 		Expect(runningOn(Default, "two")).To(Equal(dual.name))
+		Eventually(power).Should(Equal(machinev1alpha1.Power_POWER_ON), "powered on again once its record is within capacity")
 	})
 
 	It("keeps what existing grants pinned when their class is edited; new grants pin the edit", func() {
