@@ -57,9 +57,10 @@ func NewNetworkPlugin() *NetworkPlugin {
 		attachments: map[string]*networkAttachment{},
 		released:    map[string]released{},
 		Identity: Identity{
-			Provider:     provider,
-			Services:     []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName},
-			Capabilities: map[string]string{"eri.ectobase.dev/device-kinds": corev1alpha1.DeviceKind_DEVICE_KIND_TAP.String()},
+			Provider: provider,
+			Services: []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName},
+			// A detached attachment id is never attached again (the tracker).
+			Capabilities: map[string]string{"eri.ectobase.dev/device-kinds": corev1alpha1.DeviceKind_DEVICE_KIND_TAP.String(), "eri.ectobase.dev/safe-retry": "Attach"},
 		},
 	}
 }

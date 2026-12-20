@@ -187,6 +187,15 @@ type machineEntry struct {
 	// ejecting holds the devices being removed from a running guest, keyed
 	// by ejectKey, with the time of their first Detach.
 	ejecting map[string]time.Time
+	// detached are the attachment ids a detach released, by ejectKey of
+	// their kind: never attached to the machine again (safe retry). They
+	// outlive Restart, and go with the machine.
+	detached map[string]bool
+	// powerGen is the highest UpdatePower generation applied, powerAt the
+	// power it asked for: a request of a lower one changes nothing (safe
+	// retry).
+	powerGen int64
+	powerAt  machinev1alpha1.Power
 
 	// attempts are the machine's migration attempts as their source, its
 	// tombstones included, by attempt id; latest is the last one Migrate
@@ -229,6 +238,8 @@ func NewMachineRuntime() *MachineRuntime {
 				// The fake consumes tap devices and native "fake" volume connections.
 				"eri.ectobase.dev/device-kinds":   corev1alpha1.DeviceKind_DEVICE_KIND_TAP.String(),
 				"eri.ectobase.dev/volume-drivers": "fake",
+				// A delayed copy of these never undoes a later release.
+				"eri.ectobase.dev/safe-retry": "CreateMachine,UpdatePower,AttachInterface,AttachVolume",
 			},
 		},
 	}
@@ -528,6 +539,16 @@ func (f *MachineRuntime) UpdatePower(_ context.Context, req *machinev1alpha1.Upd
 		// As a real host refuses it: a VM that died is never started again.
 		return nil, status.Errorf(codes.FailedPrecondition, "machine %s is TERMINATED: its VM ended, and the fake never starts it again", e.ref.GetId())
 	}
+	if g := req.GetGeneration(); g > 0 {
+		// Safe retry: a delayed request never undoes a later one.
+		switch {
+		case g < e.powerGen:
+			return nil, status.Errorf(codes.FailedPrecondition, "machine %s: power generation %d is superseded by %d", e.ref.GetId(), g, e.powerGen)
+		case g == e.powerGen && e.powerAt != req.GetPower():
+			return nil, eristatus.Conflict("machine %s: power generation %d asked for %v already", e.ref.GetId(), g, e.powerAt)
+		}
+		e.powerGen, e.powerAt = g, req.GetPower()
+	}
 	f.setPower(e, req.GetPower(), now)
 	return &machinev1alpha1.UpdatePowerResponse{Machine: f.snapshot(e, now)}, nil
 }
@@ -543,6 +564,9 @@ func (f *MachineRuntime) AttachInterface(_ context.Context, req *machinev1alpha1
 	if err != nil {
 		return nil, err
 	}
+	if err := e.attachable("interface", req.GetInterface().GetAttachmentId()); err != nil {
+		return nil, err
+	}
 	if f.removing(e, ejectKey("interface", name), time.Now()) {
 		return nil, status.Errorf(codes.Unavailable, "interface %s is still being removed; retry", name)
 	}
@@ -553,11 +577,46 @@ func (f *MachineRuntime) AttachInterface(_ context.Context, req *machinev1alpha1
 	return &machinev1alpha1.AttachInterfaceResponse{}, nil
 }
 
+// attachable refuses an attach of a device of kind whose attachment id a
+// detach released (safe retry): it is a delayed copy of an earlier call.
+// The caller holds f.mu.
+func (e *machineEntry) attachable(kind, attachment string) error {
+	if attachment != "" && e.detached[ejectKey(kind, attachment)] {
+		return status.Errorf(codes.FailedPrecondition, "%s attachment %s of machine %s was detached: it is never attached again", kind, attachment, e.ref.GetId())
+	}
+	return nil
+}
+
+// tombstone records that a detach released the attachment id of a device
+// of kind, before it answers (safe retry). A device of the name with
+// another attachment id is another attachment's: CONFLICT, and it stays.
+// The caller holds f.mu.
+func (e *machineEntry) tombstone(kind, name, attachment string, have interface{ GetAttachmentId() string }) error {
+	if attachment == "" {
+		return nil
+	}
+	if have != nil && have.GetAttachmentId() != "" && have.GetAttachmentId() != attachment {
+		return eristatus.Conflict("machine %s: %s %s is attachment %s, not %s", e.ref.GetId(), kind, name, have.GetAttachmentId(), attachment)
+	}
+	if e.detached == nil {
+		e.detached = map[string]bool{}
+	}
+	e.detached[ejectKey(kind, attachment)] = true
+	return nil
+}
+
 func (f *MachineRuntime) DetachInterface(_ context.Context, req *machinev1alpha1.DetachInterfaceRequest) (*machinev1alpha1.DetachInterfaceResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	e, err := f.use(req.GetRef())
 	if err != nil {
+		return nil, err
+	}
+	var have interface{ GetAttachmentId() string }
+	if i, ok := e.interfaces[req.GetName()]; ok {
+		have = i
+	}
+	if err := e.tombstone("interface", req.GetName(), req.GetAttachmentId(), have); err != nil {
 		return nil, err
 	}
 	if _, ok := e.interfaces[req.GetName()]; ok && !f.ejected(e, ejectKey("interface", req.GetName()), time.Now()) {
@@ -578,6 +637,9 @@ func (f *MachineRuntime) AttachVolume(_ context.Context, req *machinev1alpha1.At
 	if err != nil {
 		return nil, err
 	}
+	if err := e.attachable("volume", req.GetVolume().GetAttachmentId()); err != nil {
+		return nil, err
+	}
 	if f.removing(e, ejectKey("volume", name), time.Now()) {
 		return nil, status.Errorf(codes.Unavailable, "volume %s is still being removed; retry", name)
 	}
@@ -593,6 +655,13 @@ func (f *MachineRuntime) DetachVolume(_ context.Context, req *machinev1alpha1.De
 	defer f.mu.Unlock()
 	e, err := f.use(req.GetRef())
 	if err != nil {
+		return nil, err
+	}
+	var have interface{ GetAttachmentId() string }
+	if v, ok := e.volumes[req.GetName()]; ok {
+		have = v
+	}
+	if err := e.tombstone("volume", req.GetName(), req.GetAttachmentId(), have); err != nil {
 		return nil, err
 	}
 	if _, ok := e.volumes[req.GetName()]; ok && !f.ejected(e, ejectKey("volume", req.GetName()), time.Now()) {

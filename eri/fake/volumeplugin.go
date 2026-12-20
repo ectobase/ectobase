@@ -48,6 +48,8 @@ func NewVolumePlugin() *VolumePlugin {
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{volumepluginv1alpha1.VolumePlugin_ServiceDesc.ServiceName},
+			// An unstaged attachment id is never staged again (the tracker).
+			Capabilities: map[string]string{"eri.ectobase.dev/safe-retry": "Stage"},
 		},
 	}
 }

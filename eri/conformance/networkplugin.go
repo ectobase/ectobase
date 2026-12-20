@@ -197,6 +197,25 @@ func NetworkPlugin(t *testing.T, f NetworkPluginFixture) {
 		expectOK(t, err, "Attach accepting only "+kindsString(req.GetAcceptedDeviceKinds()))
 	})
 
+	info, err := identityv1alpha1.NewIdentityClient(connect(t, f.Dial, tm.call)).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+	expectOK(t, err, "GetInfo")
+	if capability.SafeRetries(info.GetCapabilities(), capability.SafeRetryAttach) {
+		// identity.proto, eri.ectobase.dev/safe-retry: the attachment id is
+		// the identity, and a released one is never attached again.
+		t.Run("safe retry: a delayed Attach after a successful Detach is refused, and the attachment stays released", func(t *testing.T) {
+			req := attachReq(newNetwork(t), unique("att"), 1, active)
+			_, err := attach(t, req)
+			expectOK(t, err, "Attach")
+			_, err = attach(t, req)
+			expectOK(t, err, "the repeated Attach (one attachment)")
+			_, err = client(t).Detach(t.Context(), &networkpluginv1alpha1.DetachRequest{AttachmentId: req.GetAttachmentId(), Subject: req.GetSubject(), Epoch: req.GetEpoch()})
+			expectOK(t, err, "Detach")
+			if _, err := attach(t, req); err == nil {
+				t.Fatal("the delayed Attach of the detached attachment succeeded: it must never be attached again")
+			}
+		})
+	}
+
 	grantRows(t, grants[network]{
 		tier:        nodeTier,
 		acquireVerb: "Attach",
