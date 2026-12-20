@@ -17,6 +17,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -29,6 +30,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
+	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/computelet"
 
@@ -654,6 +656,89 @@ var _ = Describe("host incarnations", Ordered, func() {
 			}
 		}).WithTimeout(5 * time.Second).Should(Succeed())
 		remove(ctx, "b12d")
+	})
+
+	// §7 #26 (its full form; the envtest form is test/envtest's
+	// recovery spec): the controller manager's process stopped while H is
+	// deleted and registered again at once, and the replacement is Ready.
+	It("recovers the old incarnation's copy once the controller manager is back, and leaves the new incarnation and its Lease alone (§7 #26)", func(ctx SpecContext) {
+		placeable(ctx)
+		newCopy(ctx, "o26")
+		running(ctx, "o26")
+		lease := func(g Gomega) *coordinationv1.Lease {
+			l := &coordinationv1.Lease{}
+			g.Expect(admin.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}, l)).To(Succeed())
+			return l
+		}
+		recovery := func(g Gomega, name string) *metav1.Condition {
+			return meta.FindStatusCondition(get(ctx, g, name).Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
+		}
+
+		By("the controller manager's process stopped; H deleted and registered again at once")
+		cm.Stop()
+		cmRunning := false
+		DeferCleanup(func() {
+			if !cmRunning {
+				runControllerManager()
+			}
+		})
+		old, cur := recreate(ctx)
+		By("the replacement Ready, its Lease naming it")
+		var holder string
+		Eventually(func(g Gomega) {
+			h := &runtimev1alpha1.Host{}
+			g.Expect(admin.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
+			g.Expect(h.UID).To(Equal(cur))
+			g.Expect(meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+			l := lease(g)
+			g.Expect(hostlease.Of(cur, l)).NotTo(BeNil())
+			holder = *l.Spec.HolderIdentity
+		}).WithTimeout(time.Minute).Should(Succeed())
+		// The new incarnation's evidence never speaks for the old one, and
+		// nothing marks either lost.
+		unaffected := func(g Gomega) {
+			h := &runtimev1alpha1.Host{}
+			g.Expect(admin.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
+			g.Expect(h.UID).To(Equal(cur))
+			g.Expect(hosteligibility.Lost(h)).To(BeFalse(), "the new incarnation is not Lost")
+			l := lease(g)
+			g.Expect(hostlease.Of(old, l)).To(BeNil(), "the Lease never names the old incarnation")
+			g.Expect(*l.Spec.HolderIdentity).To(Equal(holder), "the new incarnation's session keeps its Lease")
+			g.Expect(l.Annotations).NotTo(HaveKey(runtimev1alpha1.AnnotationLost))
+		}
+		Consistently(func(g Gomega) {
+			unaffected(g)
+			c := recovery(g, "o26")
+			g.Expect(c == nil || c.Reason != runtimev1alpha1.ReasonHostLost).To(BeTrue(), "nothing declares the loss while the controller manager is down")
+			g.Expect(held(g, "o26")).To(BeTrue(), "nor releases its hold")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		By("the controller manager started: the old incarnation's copy asks for recovery, incarnation replaced, and is force-released")
+		runControllerManager()
+		cmRunning = true
+		Eventually(func(g Gomega) {
+			c := recovery(g, "o26")
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonHostLost))
+			g.Expect(c.Message).To(ContainSubstring("incarnation %s was replaced by %s", old, cur))
+		}).WithTimeout(time.Minute).Should(Succeed())
+		Eventually(held).WithArguments("o26").WithTimeout(time.Minute).Should(BeFalse())
+
+		By("the operator removes the old incarnation's machine, which the new one keeps as foreign")
+		removeMachine(ctx, "o26")
+		By("a copy placed on the new incarnation, while the old copy is still bound to the old one: held, never asked to recover")
+		newCopy(ctx, "n26")
+		Eventually(boundTo(ctx, "n26")).WithTimeout(time.Minute).Should(Equal(cur))
+		running(ctx, "n26")
+		Eventually(held).WithArguments("n26").WithTimeout(time.Minute).Should(BeTrue())
+		Consistently(func(g Gomega) {
+			unaffected(g)
+			g.Expect(boundTo(ctx, "o26")(g)).To(Equal(old), "the old copy stays as it was")
+			g.Expect(held(g, "n26")).To(BeTrue())
+			g.Expect(recovery(g, "n26")).To(BeNil())
+		}).WithTimeout(5 * time.Second).Should(Succeed())
+		remove(ctx, "o26", "n26")
 	})
 
 	// lose kills H's computelet and waits until the hostwatch declares the
