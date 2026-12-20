@@ -52,6 +52,8 @@ func resourceOf(obj runtime.Object) schema.GroupVersionResource {
 		return runtimev1alpha1.SchemeGroupVersion.WithResource("cellconfigurations")
 	case *runtimeapi.HostAllocation:
 		return runtimev1alpha1.SchemeGroupVersion.WithResource("hostallocations")
+	case *runtimeapi.HostProviderStatus:
+		return runtimev1alpha1.SchemeGroupVersion.WithResource("hostproviderstatuses")
 	case *coordinationv1.Lease:
 		return coordinationv1.SchemeGroupVersion.WithResource("leases")
 	}

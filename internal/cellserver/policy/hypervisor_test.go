@@ -49,6 +49,14 @@ func TestHostAuthorizer(t *testing.T) {
 	}{
 		// hostallocations: its own, read by name only (the activation check
 		// and the inventory nonce); never written, never listed.
+		// hostproviderstatuses: its machine runtime's report, written only;
+		// hvadmission decides which (design §4.26).
+		{"create a report", req{group: rt, resource: "hostproviderstatuses", verb: "create"}, authorizer.DecisionAllow},
+		{"apply a report", req{group: rt, resource: "hostproviderstatuses", verb: "patch", name: "u.machineruntime.ch"}, authorizer.DecisionAllow},
+		{"apply a report's status", req{group: rt, resource: "hostproviderstatuses", sub: "status", verb: "patch", name: "u.machineruntime.ch"}, authorizer.DecisionAllow},
+		{"get a report", req{group: rt, resource: "hostproviderstatuses", verb: "get", name: "u.machineruntime.ch"}, authorizer.DecisionDeny},
+		{"list reports", req{group: rt, resource: "hostproviderstatuses", verb: "list"}, authorizer.DecisionDeny},
+		{"delete a report", req{group: rt, resource: "hostproviderstatuses", verb: "delete", name: "u.machineruntime.ch"}, authorizer.DecisionDeny},
 		{"get own record", req{group: rt, resource: "hostallocations", verb: "get", name: "a"}, authorizer.DecisionAllow},
 		{"get another record", req{group: rt, resource: "hostallocations", verb: "get", name: "b"}, authorizer.DecisionDeny},
 		{"list records", req{group: rt, resource: "hostallocations", verb: "list"}, authorizer.DecisionDeny},

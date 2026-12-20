@@ -182,6 +182,11 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "get", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
 				{verb: "create", resource: "cellidentities", body: identityBody},
 				{verb: "patch", resource: "cellidentities", sub: "status", name: runtimev1alpha1.CellIdentityName},
+				// Provider reports, reflected from central (design §4.26).
+				{verb: "list", resource: "hostproviderstatuses"},
+				{verb: "patch", resource: "hostproviderstatuses", name: "x"},
+				{verb: "patch", resource: "hostproviderstatuses", sub: "status", name: "x"},
+				{verb: "delete", resource: "hostproviderstatuses", name: "x"},
 			},
 			[]request{
 				// B7.4b.15: a cell admin's alone.
@@ -227,12 +232,16 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "get", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
 				{verb: "list", resource: "cellconfigurations"},
 				{verb: "watch", resource: "cellconfigurations"},
+				{verb: "list", resource: "hostproviderstatuses"},
+				{verb: "get", resource: "hostproviderstatuses", name: "x"},
 			},
 			[]request{
 				// B7.4b.15: a cell admin's alone.
 				{verb: "list", resource: "revokedhostcredentials"},
 				{verb: "get", resource: "revokedhostcredentials", name: "x"},
 				{verb: "create", resource: "revokedhostcredentials", body: credentialBody()},
+				{verb: "patch", resource: "hostproviderstatuses", sub: "status", name: "x"},
+				{verb: "delete", resource: "hostproviderstatuses", name: "x"},
 				{verb: "create", resource: "machineinstances", ns: ns, body: instanceBody(ns, "web.e1")},
 				{verb: "delete", resource: "machineinstances", ns: ns, name: "x"},
 				{verb: "patch", resource: "networkattachments", sub: "status", ns: ns, name: "x"},
@@ -271,6 +280,8 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "get", resource: "revokedhostcredentials", name: "x"},
 				{verb: "create", resource: "revokedhostcredentials", body: credentialBody()},
 				{verb: "patch", resource: "hosts", name: "x"},
+				{verb: "list", resource: "hostproviderstatuses"},
+				{verb: "patch", resource: "hostproviderstatuses", sub: "status", name: "x"},
 				{verb: "delete", resource: "hosts", name: "x"},
 				{verb: "patch", resource: "hostallocations", name: "x"},
 				{verb: "create", resource: "hostallocations", body: obj(runtimeGroup.String(), "HostAllocation", "", "x", map[string]any{"spec": map[string]any{"hostUID": "u"}})},

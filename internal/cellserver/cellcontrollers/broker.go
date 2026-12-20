@@ -50,7 +50,11 @@ func (p *Plugin) broker(a admission.Attributes) error {
 		if a.GetSubresource() == "" && slices.Contains(copyResources, a.GetResource().Resource) {
 			return nil
 		}
-		return fmt.Errorf("the broker deletes only instance and grant copies, not %s", what(a))
+		// Provider reports of a replaced incarnation go (design §4.26).
+		if a.GetSubresource() == "" && a.GetResource().Resource == "hostproviderstatuses" {
+			return nil
+		}
+		return fmt.Errorf("the broker deletes only instance and grant copies, and provider reports, not %s", what(a))
 	}
 	switch cur := a.GetObject().(type) {
 	case *runtimeapi.MachineInstance:
@@ -61,6 +65,8 @@ func (p *Plugin) broker(a admission.Attributes) error {
 		return brokerVolumeGrant(a, cur)
 	case *runtimeapi.CellIdentity:
 		return brokerCellIdentity(a, cur)
+	case *runtimeapi.HostProviderStatus:
+		return brokerProviderReport(cur)
 	case *coordinationv1.Lease:
 		return lease(policy.GroupCellBroker, a, cur)
 	}
@@ -189,4 +195,16 @@ func mainPaths(specFields []string, old, cur metav1.Object, exceptLabels, except
 		keyPaths("labels", old.GetLabels(), cur.GetLabels(), exceptLabels...),
 		keyPaths("annotations", old.GetAnnotations(), cur.GetAnnotations(), exceptAnnotations...),
 		[]fieldpath.Path{fieldallow.Path("metadata", "ownerReferences")})
+}
+
+// brokerProviderReport admits the broker's reflection of a provider report
+// from central (cell allocation and fencing design §4.26, plan B PR.2): a
+// VolumePool's or a network plugin's report, spec and status as central
+// has them, or marked ReflectionLost. A MachineRuntime report is its
+// host's own: the broker writes none in the cell.
+func brokerProviderReport(cur *runtimeapi.HostProviderStatus) error {
+	if cur.Spec.ProviderRef.Kind == runtimeapi.ProviderMachineRuntime {
+		return errors.New("the broker writes no MachineRuntime report: its host's computelet does")
+	}
+	return nil
 }

@@ -107,6 +107,8 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 			err = p.networkAttachment(ctx, host, a, cur)
 		case *runtimeapi.VolumeAttachment:
 			err = p.volumeAttachment(ctx, host, a, cur)
+		case *runtimeapi.HostProviderStatus:
+			err = p.hostProviderStatus(ctx, host, cur)
 		default:
 			err = fmt.Errorf("hosts write no %s", a.GetResource().Resource)
 		}

@@ -49,6 +49,11 @@ var matrix = func() map[string][]rule {
 			rtRule("cellconfigurations", "", readVerbs),
 			rtRule("cellidentities", "", readVerbs, []string{"create"}),
 			rtRule("cellidentities", "status", writeVerbs),
+			// The broker reflects central's provider reports into the cell and
+			// deletes those of a replaced incarnation (design §4.26); which it
+			// writes is the cellcontrollers admission's.
+			rtRule("hostproviderstatuses", "", readVerbs, writeVerbs, []string{"create", "delete"}),
+			rtRule("hostproviderstatuses", "status", writeVerbs),
 			{group: coordinationv1.GroupName, resource: "leases", verbs: []string{"create", "update", "patch"}, leases: ControllerLeases(GroupCellBroker)},
 		},
 		GroupCellScheduler: {
@@ -57,6 +62,8 @@ var matrix = func() map[string][]rule {
 			// (cell allocation and fencing design §4.3).
 			rtRule("hostallocations", "", readVerbs, writeVerbs, []string{"create", "delete"}),
 			rtRule("cellconfigurations", "", readVerbs),
+			// Placement needs every provider it uses Ready (design §4.26).
+			rtRule("hostproviderstatuses", "", readVerbs),
 			rtRule("machineinstances", "status", writeVerbs),
 			{group: coordinationv1.GroupName, resource: "leases", verbs: []string{"create", "update", "patch"}, leases: ControllerLeases(GroupCellScheduler)},
 		},

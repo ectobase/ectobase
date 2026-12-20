@@ -51,6 +51,12 @@ func runtimeRule(host string, a authorizer.Attributes) bool {
 		// Its own record, by name: the activation check and the inventory
 		// nonce (cell allocation and fencing design §4.3). Never written.
 		return sub == "" && verb == "get" && name == host
+	case "hostproviderstatuses":
+		// Its machine runtime's report, applied by its computelet (design
+		// §4.26). The name holds the Host UID, which the authorizer cannot
+		// check: hvadmission admits only a MachineRuntime report of the
+		// host's current incarnation. Nothing is read or deleted.
+		return (sub == "" || sub == "status") && (verb == "create" || write)
 	case "machineinstances", "networkattachments":
 		switch {
 		case sub == "" && (verb == "get" || write): // main-resource writes: finalizers only (admission)
