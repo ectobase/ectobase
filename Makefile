@@ -53,15 +53,19 @@ test: ## Run tests in every module (under envtest)
 # The package whose vendor directory nix/vendor-hash pins.
 VENDOR_PACKAGE := ectobase
 
+# TLC comes from the dev shell (flake.nix, pinned by flake.lock); outside it,
+# the targets enter it. TLC_HEAP and TLC_OFFHEAP size TLC's memory (check.sh).
+MODELS_SHELL := $(if $(shell command -v tlc 2>/dev/null),,nix develop .#models --command)
+
 .PHONY: models models-quick models-mutations
-models: ## Model-check every TLA+ configuration (models/tla; nightly and before a cutover)
-	nix shell nixpkgs#tlaplus18 -c models/tla/check.sh $(or $(MODELS),full)
+models: ## Model-check every TLA+ configuration, or MODELS=quick|mutations (models/tla; nightly and before a cutover)
+	$(MODELS_SHELL) models/tla/check.sh $(or $(MODELS),full)
 
 models-quick: ## Model-check the quick set (a PR that touches a modelled protocol)
-	nix shell nixpkgs#tlaplus18 -c models/tla/check.sh quick
+	$(MODELS_SHELL) models/tla/check.sh quick
 
 models-mutations: ## Run the model mutation checks (a change to a safety mechanism)
-	nix shell nixpkgs#tlaplus18 -c models/tla/check.sh mutations
+	$(MODELS_SHELL) models/tla/check.sh mutations
 
 .PHONY: vendor-hash
 vendor-hash: ## Set nix/vendor-hash to the Go modules of go.mod and go.sum (after every change of them)

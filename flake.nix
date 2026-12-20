@@ -42,9 +42,15 @@
             buf
             protoc-gen-go
             protoc-gen-go-grpc
+            tlaplus18 # TLC for make models (models/tla)
           ];
           # hack/test-chart.sh validates against these.
           ECTOBASE_K8S_SCHEMAS = k8sSchemas;
+        };
+
+        # The protocol models alone (make models, CI): TLC, pinned by flake.lock.
+        devShells.models = pkgs.mkShell {
+          packages = with pkgs; [ tlaplus18 gnumake ];
         };
       });
 }

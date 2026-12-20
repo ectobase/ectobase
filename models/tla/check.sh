@@ -2,7 +2,7 @@
 # Runs model configurations and compares each outcome with the expected one:
 # "pass", or the name of the property the configuration demonstrates failing
 # (a design finding or a counterexample scenario, see README.md). Needs tlc on
-# PATH (`nix shell nixpkgs#tlaplus18`).
+# PATH (the dev shell: `nix develop`).
 #
 #   ./check.sh            the full set (nightly, before a cutover)
 #   ./check.sh quick      the quick set (PRs that touch a modelled protocol)
@@ -11,6 +11,11 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 mode=${1:-full}
+
+# TLC's memory, explicit so that a run fits a memory cap (CI, a systemd
+# scope): the Java heap, plus the off-heap fingerprint set, which defaults to
+# the heap's size. TLC_HEAP and TLC_OFFHEAP override them.
+export JDK_JAVA_OPTIONS="${JDK_JAVA_OPTIONS:-} -Xmx${TLC_HEAP:-3g} -XX:MaxDirectMemorySize=${TLC_OFFHEAP:-2g}"
 
 # spec config expected
 quick=(
@@ -103,6 +108,7 @@ case $mode in
 esac
 
 fail=0
+start=$SECONDS
 for r in "${runs[@]}"; do
   read -r spec cfg want mut <<<"$r"
   name=$cfg
@@ -127,4 +133,5 @@ for r in "${runs[@]}"; do
   printf '%-11s %-46s want=%-30s got=%-30s %s; %s\n' "$res" "$name" "$want" "$got" "${states:-?}" "${took:-?}"
   [[ "$got" == error ]] && grep -iE 'error|exception' <<<"$out" | head -5
 done
+printf "%s: %d configurations in %dm%02ds\n" "$mode" "${#runs[@]}" $(( (SECONDS - start) / 60 )) $(( (SECONDS - start) % 60 ))
 exit $fail

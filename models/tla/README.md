@@ -16,19 +16,31 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 ## Running
 
 ```
-make models-quick      # the quick set (about 5 minutes on 16 cores)
-make models            # every configuration (about 45 minutes on 16 cores)
+make models-quick      # the quick set (about 4 minutes on 16 cores)
+make models            # every configuration (about 37 minutes on 16 cores)
 make models-mutations  # the mutation checks (about 1 minute)
+make models MODELS=quick|mutations   # the same, by name
 ```
 
-The targets run `check.sh quick|full|mutations` inside
-`nix shell nixpkgs#tlaplus18` (TLC 2.18). `check.sh` knows the expected
-outcome of each configuration: `pass`, or the property a configuration exists
-to show failing (a finding or a counterexample scenario). It exits non-zero
-when an outcome differs. One configuration by hand:
+The targets run `check.sh quick|full|mutations` with TLC 2.18 from the
+flake's `models` dev shell (`nix develop .#models`; the default dev shell has
+it too), so the TLA+ tools are pinned by `flake.lock`. Inside a dev shell they
+use its `tlc`. `check.sh` knows the expected outcome of each configuration:
+`pass`, or the property a configuration exists to show failing (a finding or a
+counterexample scenario). It exits non-zero when an outcome differs.
+
+TLC's memory is set explicitly: `TLC_HEAP` (the Java heap, default `3g`) and
+`TLC_OFFHEAP` (the fingerprint set, default `2g`). The defaults fit a 6 GiB
+memory cap:
 
 ```
-nix shell nixpkgs#tlaplus18 -c models/tla/run.sh MCMigration ScnDeathBeforeCommit -difftrace
+systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 nix develop -c make models
+```
+
+One configuration by hand:
+
+```
+nix develop .#models -c models/tla/run.sh MCMigration ScnDeathBeforeCommit -difftrace
 ```
 
 `MCAllocation.tla`, `MCMigration.tla`, `MCWriterHandoff.tla` and
@@ -47,6 +59,23 @@ configuration.
 When a fix lands in the code, its finding's configuration moves from "fails"
 to "pass" in `check.sh` in the same commit, and the counterexample stays as a
 `*PreFix` configuration that must keep failing.
+
+**The wiring** (`.github/workflows/models.yml`, GitHub Actions, TLC from
+`nix develop .#models`):
+
+| Trigger | Jobs |
+|---|---|
+| every pull request, every push to `main` | `quick` |
+| a pull request whose diff touches a modelled protocol (the workflow's `modelled` path filter: `models/`, allocation admission and `cellserver`, `binding`, `fence`, `hosteligibility`, `hostscheduler`, `hostwatch`, `liveness`, the `cell`, `lifecycle` and `scheduler` controllers, the computelet, the volume and network providers, the ERI's proto, conformance and status, the flake, the `Makefile`), or labelled `models-mutations` | `mutations` |
+| nightly (02:17 UTC) | `full`, `mutations` |
+| a pull request labelled `models-full`; by hand (`workflow_dispatch`, any set) | `full` (and `mutations` on the label) |
+
+The quick set is broader than §4.23 asks (every pull request, not only those
+that touch a modelled protocol): it is cheap, and a path filter would miss a
+protocol change in a file nobody listed. **Before an architectural cutover**
+(B7.5, plan C's merge) the cutover's pull request is labelled `models-full`,
+and its `models / full` check must be green before it merges: make it a
+required status check in the branch protection for that merge.
 
 ## Results
 

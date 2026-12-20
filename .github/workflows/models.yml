@@ -1,0 +1,116 @@
+# The protocol models (models/tla; design §4.23, spec #50).
+#
+#   quick      every pull request and every push to main
+#   mutations  a pull request that touches a modelled protocol (the path
+#              filter below), or carries the label models-mutations; nightly
+#   full       nightly; a pull request labelled models-full; by hand
+#              (workflow_dispatch). An architectural cutover (B7.5, plan C's
+#              merge) is labelled models-full and needs "models / full" green
+#              before it merges.
+#
+# TLC comes from the flake's models shell, pinned by flake.lock.
+name: models
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      set:
+        description: "full, quick or mutations"
+        required: true
+        default: full
+        type: choice
+        options: [full, quick, mutations]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: models-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  # A hosted runner has 16 GB: TLC's heap and off-heap fingerprint set.
+  TLC_HEAP: 6g
+  TLC_OFFHEAP: 4g
+
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      quick: ${{ steps.scope.outputs.quick }}
+      mutations: ${{ steps.scope.outputs.mutations }}
+      full: ${{ steps.scope.outputs.full }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          SET: ${{ inputs.set }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+        run: |
+          # The modelled protocols: allocation admission, the scheduler, the
+          # gate, the inventory and journal, host liveness and Lost, central's
+          # lifecycle (migration, recovery, fences), the computelet, the
+          # providers' handoff and fence, the ERI, and the models themselves.
+          modelled='^(models/|internal/(admission|binding|cellserver|fence|hosteligibility|hostscheduler|hostwatch|liveness)/|internal/controllers/(cell|lifecycle|scheduler)/|pkg/(computelet|volumeprovider|networkprovider)/|eri/(proto|conformance|eristatus)/|flake\.(nix|lock)$|Makefile$|\.github/workflows/models\.yml$)'
+          quick=false mutations=false full=false
+          case $EVENT in
+            pull_request)
+              quick=true
+              if git diff --name-only "$BASE"...HEAD | grep -qE "$modelled"; then mutations=true; fi
+              case " $LABELS " in *" models-mutations "*) mutations=true ;; esac
+              case " $LABELS " in *" models-full "*) full=true; mutations=true ;; esac
+              ;;
+            push) quick=true ;;
+            schedule) full=true; mutations=true ;;
+            workflow_dispatch)
+              case $SET in
+                full) full=true ;;
+                quick) quick=true ;;
+                mutations) mutations=true ;;
+              esac
+              ;;
+          esac
+          # The full set includes the quick set.
+          [ "$full" = true ] && quick=false
+          { echo "quick=$quick"; echo "mutations=$mutations"; echo "full=$full"; } >> "$GITHUB_OUTPUT"
+          echo "quick=$quick mutations=$mutations full=$full"
+
+  quick:
+    needs: scope
+    if: needs.scope.outputs.quick == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix develop .#models --command make models-quick
+
+  mutations:
+    needs: scope
+    if: needs.scope.outputs.mutations == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix develop .#models --command make models-mutations
+
+  full:
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix develop .#models --command make models
