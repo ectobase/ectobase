@@ -122,7 +122,9 @@ func MigrationReport(inst *runtimev1alpha1.MachineInstance, mig *runtimev1alpha1
 // MIGRATION_TARGET mode, then PrepareMigration, once (see prepare), whose
 // endpoint it reports in status.migration.endpoint, with
 // Ready=False/AwaitingMigration. Its machine is AWAITING_MIGRATION, which is
-// Pending. Its power is left to its promotion.
+// Pending. Its power is left to its promotion, and it is never sent
+// UpdatePower. Its MigrationTargetReady condition says whether it can still
+// complete its attempt (see TargetReadyFor).
 //
 // A target never hot-unplugs: a grant copy it no longer names keeps its
 // finalizer until the target is released or, promoted, reconciled as Active.
@@ -145,13 +147,16 @@ func (r *instanceReconciler) reconcileTarget(ctx context.Context, inst *runtimev
 		return ctrl.Result{}, nil
 	}
 	if err != nil {
-		return r.fail(ctx, inst, err)
+		return r.failTarget(ctx, inst, err)
 	}
 	if err := r.prepare(ctx, inst); err != nil {
 		if res, ok := lagging(err, r.resync); ok {
 			return res, nil
 		}
-		return r.fail(ctx, inst, err)
+		return r.failTarget(ctx, inst, err)
+	}
+	if err := r.setTargetReady(ctx, inst, TargetReadyFor(inst, machine)); err != nil {
+		return ctrl.Result{}, err
 	}
 	// The ERI has no watch: observe the machine again after the resync interval.
 	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, State(machine.GetState()), metav1.Condition{
@@ -160,10 +165,12 @@ func (r *instanceReconciler) reconcileTarget(ctx context.Context, inst *runtimev
 	})
 }
 
-// prepare calls PrepareMigration for the target inst, and reports the
-// endpoint it returns, unless inst reports an endpoint already. The call
-// is journalled (design §4.19): resolved by a repeat answered OK, by its
-// machine's promotion, or by its deletion (Forget). A target is
+// prepare calls PrepareMigration for the target inst, naming the attempt it
+// receives, and reports the endpoint it returns, unless inst reports an
+// endpoint already. The call is journalled (design §4.19; see
+// prepareOutcome): resolved by a repeat answered OK, by its machine's
+// promotion, by the inventory listing its receive, or by its deletion
+// (Forget). A target is
 // prepared once: the ERI does not promise PrepareMigration is idempotent,
 // and a repeated one may tear down the receiver the source migrates to. The
 // reported endpoint outlives a computelet restart; one the cache does not show
@@ -184,19 +191,21 @@ func (r *instanceReconciler) prepare(ctx context.Context, inst *runtimev1alpha1.
 	if err != nil {
 		return err
 	}
+	attempt := ReceiveAttempt(inst)
+	if attempt == "" {
+		return fmt.Errorf("%w: the migration target names no attempt to receive (spec.migration.receiveAttemptID)", ErrInvalid)
+	}
 	if err := (&gate{r: r, inst: inst}).check(ctx, opPrepare, "", ""); err != nil {
 		return err
 	}
 	key := machineCallKey(ref)
+	key.Attempt = attempt
 	id, err := r.journal.Begin(JournalPrepareMigration, key)
 	if err != nil {
 		return fmt.Errorf("journalling PrepareMigration of %s: %w", key.describe(), err)
 	}
-	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.PrepareMigration, &machinev1alpha1.PrepareMigrationRequest{Ref: ref})
-	// The ERI reports no receive state yet (design §4.22.2) for GetMachine
-	// to decide an answered error by: a definite refusal is taken as
-	// having prepared nothing, anything else stays Uncertain.
-	if jerr := r.journal.EndCall(id, journalState(err), "", errMessage(err)); jerr != nil {
+	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.PrepareMigration, &machinev1alpha1.PrepareMigrationRequest{Ref: ref, AttemptId: attempt})
+	if jerr := r.journal.EndCall(id, r.prepareOutcome(ctx, ref, attempt, err), "", errMessage(err)); jerr != nil {
 		return fmt.Errorf("journalling the outcome of PrepareMigration of %s: %w", key.describe(), jerr)
 	}
 	if err != nil {
@@ -663,10 +672,13 @@ func NeedsPromote(inst *runtimev1alpha1.MachineInstance) bool {
 // answered OK, left open and repeated otherwise, CompletionPending rather
 // than Uncertain when every CompletionCondition held at its intent. A
 // runtime Promote answered EXECUTION_STATE_LOST, or that shows the machine
-// lost, is Failed for good: no Promote of the target's epoch is made again,
-// by this session or a later one, and the pass ends with
-// errExecutionStateLost before any call (design §4.22.2, "The recovery
-// path").
+// lost, is Failed for good, and so is the machine's promotion when its host
+// reports the received state lost before any Promote (see ExecutionLost):
+// no Promote of the target's epoch is made again, by this session or a
+// later one, and the pass ends with errExecutionStateLost before any call
+// (design §4.22.2, "The recovery path"). Every Promote names the attempt
+// the target received (ReceiveAttempt), and the runtime Promote is keyed by
+// it.
 //
 // The finalizer of every grant copy goes on before the first call, as in
 // realize: a copy that is gone stops the pass with errGone. The target's
@@ -677,7 +689,12 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	if err != nil {
 		return err
 	}
+	attempt := ReceiveAttempt(inst)
+	if attempt == "" {
+		return fmt.Errorf("%w: the migration target names no attempt it received (spec.migration.receiveAttemptID)", ErrInvalid)
+	}
 	machineKey := machineCallKey(ref)
+	machineKey.Attempt = attempt
 	if r.journal.PromoteLost(machineKey) {
 		return fmt.Errorf("%w: the journal holds a Promote of epoch %d that found it lost; none is made again", errExecutionStateLost, ref.GetEpoch())
 	}
@@ -727,13 +744,24 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 			return err
 		}
 	}
+	// The machine as its host reports it: a received state it reports lost
+	// is definite, and nothing is promoted; the receive it reports decides
+	// whether the Promotes are completions (CompletionConditions).
+	observed, err := r.existingMachine(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if ExecutionLost(observed) {
+		if err := r.recordLost(machineKey, "its host reports the received execution state lost"); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: its host reports the machine %v, receive %v", errExecutionStateLost, observed.GetState(), observed.GetReceive().GetState())
+	}
 	a, err := r.readAllocation(ctx)
 	if err != nil {
 		return err
 	}
-	// The ERI reports no paused receive yet (design §4.22.2): no received
-	// attempt counts, and every open Promote is Uncertain.
-	cond := completionConditions(inst, nets, vols, a, "")
+	cond := completionConditions(inst, nets, vols, a, ReceivedAttempt(observed))
 	for _, iface := range inst.Spec.Interfaces {
 		if refusal := a.check(inst, opPromote, iface.Name, nets[iface.AttachmentName].Spec.Plugin); refusal != nil {
 			return refusal
@@ -783,7 +811,7 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	if err != nil {
 		return err
 	}
-	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Promote, &machinev1alpha1.PromoteRequest{Ref: ref})
+	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Promote, &machinev1alpha1.PromoteRequest{Ref: ref, AttemptId: attempt})
 	evidence := PromoteUncertain
 	if err == nil {
 		evidence = PromoteEvidence(ref, resp.GetMachine())

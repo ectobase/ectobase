@@ -46,6 +46,9 @@ func attemptFor(endpoint string) string {
 // testAttempt is the attempt a test migrates to testEndpoint as.
 const testAttempt = "attempt-1"
 
+// receivedAttempt is the attempt a test's migration target receives.
+const receivedAttempt = "attempt-received"
+
 var (
 	updatePower     = machinev1alpha1.MachineRuntime_UpdatePower_FullMethodName
 	migrateMethod   = machinev1alpha1.MachineRuntime_Migrate_FullMethodName
@@ -348,6 +351,7 @@ func TestMigrationPollsWhileItRuns(t *testing.T) {
 func promotable(inst *runtimev1alpha1.MachineInstance) {
 	inst.Spec.Epoch, inst.Spec.Role = 2, runtimev1alpha1.RoleActive
 	inst.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://ci-web"}
+	inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: receivedAttempt}
 }
 
 // atEpoch2 puts web.eth0 at the target's epoch.
@@ -356,9 +360,11 @@ func atEpoch2(na *runtimev1alpha1.NetworkAttachment) { na.Spec.Epoch = 2 }
 // target makes the fake host hold what the target's reconcile acquired for
 // a promotable boundInstance, in MIGRATION_TARGET mode: the attachment of
 // web.eth0 and the machine, with the given disks plugged, the first as its
-// boot volume.
+// boot volume, prepared for receivedAttempt and received paused, as a
+// host with paused receive holds a target whose source succeeded.
 func (h *harness) target(t *testing.T, disks ...string) {
 	t.Helper()
+	h.machines.Link(fake.NewMigrationLink())
 	inst := boundInstance(promotable)
 	inst.Spec.Role = runtimev1alpha1.RoleMigrationTarget
 	attach, err := AttachRequest(inst, "eth0", boundGrant(atEpoch2), []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP})
@@ -385,6 +391,16 @@ func (h *harness) target(t *testing.T, disks ...string) {
 	}
 	if _, err := h.machineC.CreateMachine(context.Background(), create); err != nil {
 		t.Fatal(err)
+	}
+	ref, err := MachineRef(inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.machineC.PrepareMigration(context.Background(), &machinev1alpha1.PrepareMigrationRequest{Ref: ref, AttemptId: receivedAttempt}); err != nil {
+		t.Fatal(err)
+	}
+	if !h.machines.Receive(ref.GetId(), receivedAttempt) {
+		t.Fatal("the target did not receive")
 	}
 }
 

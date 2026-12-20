@@ -707,7 +707,7 @@ func (j *Journal) BeginAttempt(op JournalOp, attempt string, ref *machinev1alpha
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for _, e := range j.entries {
-		if e.Key.Attempt == attempt && e.Resolved != resolvedRetired && e.Key != key {
+		if attemptCall(e) && e.Key.Attempt == attempt && e.Resolved != resolvedRetired && e.Key != key {
 			return 0, fmt.Errorf("%w: the journal binds attempt %s to machine %s (epoch %d) and endpoint %s", ErrInvalid, attempt, e.Key.Machine, e.Key.Epoch, e.Key.Endpoint)
 		}
 	}
@@ -760,7 +760,7 @@ func (j *Journal) AttemptCalls(attempt string) (map[JournalOp]JournalEntry, bool
 	defer j.mu.Unlock()
 	out := map[JournalOp]JournalEntry{}
 	for _, id := range slices.Sorted(maps.Keys(j.entries)) {
-		if e := j.entries[id]; e.Key.Attempt == attempt && e.Resolved != resolvedRetired {
+		if e := j.entries[id]; attemptCall(e) && e.Key.Attempt == attempt && e.Resolved != resolvedRetired {
 			out[e.Op] = *e
 		}
 	}
@@ -836,21 +836,27 @@ type MachineKey struct {
 //     the provider's to report from then on. A machine that reports no
 //     migration, or another attempt, resolves nothing: the Migrate may
 //     still start the attempt.
+//   - a PrepareMigration whose target reports a receive of the call's
+//     attempt, in any state: the machine of the call's ERI id, Machine UID
+//     and epoch is prepared for it, and is accounted as the target it is.
 //
-// Both hold whatever session, incarnation or boot made the call: the
+// Each holds whatever session, incarnation or boot made the call: the
 // evidence is the provider's, keyed by the machine and the attempt, not by
 // who asked. An entry nothing listed resolves stays unresolved, however
 // old: no reboot resolves it; only an answered call of its attempt, its
 // source's retirement (Forget) or an operator does.
 func (j *Journal) ResolveListed(machines []*machinev1alpha1.Machine) error {
 	created := map[MachineKey]bool{}
-	attempts := map[JournalKey]bool{}
+	attempts, receives := map[JournalKey]bool{}, map[JournalKey]bool{}
 	for _, m := range machines {
 		ref := m.GetRef()
 		created[MachineKey{ID: ref.GetId(), Epoch: ref.GetEpoch()}] = true
 		if a := m.GetMigration().GetAttemptId(); a != "" {
 			attempts[JournalKey{Machine: ref.GetId(), MachineUID: ref.GetMachineId(), Epoch: ref.GetEpoch(), Attempt: a,
 				Endpoint: m.GetMigration().GetTargetEndpoint()}] = true
+		}
+		if a := m.GetReceive().GetAttemptId(); a != "" {
+			receives[JournalKey{Machine: ref.GetId(), MachineUID: ref.GetMachineId(), Epoch: ref.GetEpoch(), Attempt: a}] = true
 		}
 	}
 	j.mu.Lock()
@@ -863,6 +869,7 @@ func (j *Journal) ResolveListed(machines []*machinev1alpha1.Machine) error {
 		switch {
 		case e.Op == JournalCreateMachine && created[MachineKey{ID: e.Key.Machine, Epoch: e.Key.Epoch}]:
 		case (e.Op == JournalMigrate || e.Op == JournalCancelMigration) && attempts[e.Key]:
+		case e.Op == JournalPrepareMigration && e.Key.Attempt != "" && receives[e.Key]:
 		default:
 			continue
 		}
@@ -1353,16 +1360,26 @@ func (j *Journal) EndCall(id uint64, state JournalState, reason, message string)
 	return nil
 }
 
-// PromoteLost says whether a Promote of key failed for good because its
-// machine's execution state is lost ([af] §4.22.2): no Promote of key is
-// made again, by this session or a later one.
+// PromoteLost says whether a runtime Promote of key's machine and epoch
+// failed for good because its execution state is lost ([af] §4.22.2): no
+// Promote of that epoch is made again, by this session or a later one,
+// whatever attempt it names.
 func (j *Journal) PromoteLost(key JournalKey) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for _, e := range j.entries {
-		if e.Op == JournalPromote && e.Key == key && e.Reason == ReasonExecutionStateLost {
+		if e.Op == JournalPromote && e.Key.Kind == "" && e.Key.Machine == key.Machine && e.Key.MachineUID == key.MachineUID &&
+			e.Key.Epoch == key.Epoch && e.Reason == ReasonExecutionStateLost {
 			return true
 		}
 	}
 	return false
+}
+
+// attemptCall says whether e is a source's migration call (Migrate,
+// CancelMigration), which binds its attempt to its machine and endpoint. A
+// target's PrepareMigration and runtime Promote name the attempt they
+// receive, on another machine, and bind nothing.
+func attemptCall(e *JournalEntry) bool {
+	return e.Op == JournalMigrate || e.Op == JournalCancelMigration
 }

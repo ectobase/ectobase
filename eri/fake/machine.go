@@ -455,7 +455,7 @@ func (f *MachineRuntime) DeleteMachine(_ context.Context, req *machinev1alpha1.D
 		f.released[ref.GetId()] = released{subject: e.ref.GetMachineId(), epoch: e.ref.GetEpoch()}
 		if f.link != nil {
 			// A received target is discarded, never resumed.
-			f.link.drop(migrationEndpoint(ref.GetId()))
+			f.link.drop(migrationEndpoint(ref.GetId()), e)
 		}
 		// The source epoch is retired: its attempts' tombstones go with it.
 		for id := range e.attempts {
@@ -750,7 +750,7 @@ func (f *MachineRuntime) migrate(req *machinev1alpha1.MigrateRequest) (*machinev
 	if f.MigrationHook != nil {
 		a.outcome = f.MigrationHook(proto.CloneOf(e.ref), req.GetTargetEndpoint())
 	}
-	if f.link != nil {
+	if f.link != nil && f.link.serves(req.GetTargetEndpoint()) {
 		if a.linked = f.startTransfer(req.GetTargetEndpoint(), id); !a.linked {
 			a.outcome, a.refused = MigrationFails, true
 		}

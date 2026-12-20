@@ -86,6 +86,9 @@ type fakeHost struct {
 	volumePluginConn grpc.ClientConnInterface
 }
 
+// migrationLink links every fake host's MachineRuntime (see newFakeHost).
+var migrationLink = fake.NewMigrationLink()
+
 // newFakeHost serves a fresh fake host until the spec ends. mutate adjusts
 // the fakes before they serve.
 func newFakeHost(mutate ...func(*fakeHost)) *fakeHost {
@@ -99,6 +102,9 @@ func newFakeHost(mutate ...func(*fakeHost)) *fakeHost {
 	for _, m := range mutate {
 		m(h)
 	}
+	// Every fake host receives migrations paused, as a host whose runtime
+	// advertises eri.ectobase.dev/migration-paused-receive does.
+	h.machines.Link(migrationLink)
 	machines := fake.Serve(GinkgoT(), h.machines.Register)
 	h.machineConn = &recorder{ClientConnInterface: machines, log: h.calls}
 	h.networkConn = &recorder{ClientConnInterface: fake.Serve(GinkgoT(), h.network.Register), log: h.calls}

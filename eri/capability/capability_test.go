@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -139,25 +140,35 @@ func TestDeviceKindNames(t *testing.T) {
 }
 
 // A MachineRuntime offers live migration only with durable cancellation of
-// its attempts: without it, a cancelled attempt's late Migrate could
-// transfer the machine after its manager rolled back ([af] §4.22.1).
+// its attempts and paused receive: without the first, a cancelled attempt's
+// late Migrate could transfer the machine after its manager rolled back
+// ([af] §4.22.1); without the second, a received guest could run before its
+// manager promoted it (§4.22.2). Every combination of the three keys.
 func TestLiveMigration(t *testing.T) {
-	for _, tc := range []struct {
-		caps map[string]string
-		want bool
-	}{
-		{map[string]string{LiveMigration: "true", MigrationDurableCancellation: "true"}, true},
-		{map[string]string{LiveMigration: "true"}, false},
-		{map[string]string{LiveMigration: "true", MigrationDurableCancellation: "false"}, false},
-		{map[string]string{MigrationDurableCancellation: "true"}, false},
-		{map[string]string{LiveMigration: "bool:true", MigrationDurableCancellation: "true"}, false},
-		{nil, false},
+	keys := []string{LiveMigration, MigrationDurableCancellation, MigrationPausedReceive}
+	for mask := range 1 << len(keys) {
+		caps := map[string]string{}
+		for i, k := range keys {
+			caps[k] = strconv.FormatBool(mask&(1<<i) != 0)
+		}
+		want := mask == 1<<len(keys)-1
+		if got := LiveMigrationEligible(caps); got != want {
+			t.Errorf("LiveMigrationEligible(%v) = %v, want %v", caps, got, want)
+		}
+	}
+	for _, caps := range []map[string]string{
+		{LiveMigration: "bool:true", MigrationDurableCancellation: "true", MigrationPausedReceive: "true"},
+		{LiveMigration: "true", MigrationDurableCancellation: "true"},
+		nil,
 	} {
-		if got := LiveMigrationEligible(tc.caps); got != tc.want {
-			t.Errorf("LiveMigrationEligible(%v) = %v, want %v", tc.caps, got, tc.want)
+		if LiveMigrationEligible(caps) {
+			t.Errorf("LiveMigrationEligible(%v) = true, want false", caps)
 		}
 	}
 	if MigrationDurableCancellation != "eri.ectobase.dev/migration-durable-cancellation" {
 		t.Errorf("MigrationDurableCancellation = %q", MigrationDurableCancellation)
+	}
+	if MigrationPausedReceive != "eri.ectobase.dev/migration-paused-receive" {
+		t.Errorf("MigrationPausedReceive = %q", MigrationPausedReceive)
 	}
 }

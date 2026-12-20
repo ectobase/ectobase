@@ -305,11 +305,16 @@ func brokerConfig(name string) broker.Config {
 // hostSeq numbers the fake hosts, so each gets storage addresses of its own.
 var hostSeq atomic.Int64
 
+// migrationLink carries every fake host's migrations to their targets, which
+// receive them paused.
+var migrationLink = fake.NewMigrationLink()
+
 // newFakeHost serves a fake host named name of pool, in cell, which c (a
 // cell admin) reaches; start runs its computelet.
 func newFakeHost(name, poolName string, c client.Client, cell *testenv.Cell) *fakeHost {
 	n := hostSeq.Add(1)
 	machines, network := fake.NewMachineRuntime(), fake.NewNetworkPlugin()
+	machines.Link(migrationLink)
 	network.Provider = "evpn"
 	h := &fakeHost{
 		name:             name,

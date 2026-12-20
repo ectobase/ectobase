@@ -78,6 +78,10 @@ var _ = Describe("instance reconciler", func() {
 		for _, m := range mutate {
 			m(inst)
 		}
+		if inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget && inst.Spec.Migration == nil {
+			// A target receives the attempt central started it for.
+			inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: "attempt-" + name}
+		}
 		Expect(testenv.CreateBound(ctx, pool, inst)).To(Succeed())
 		return inst
 	}
@@ -1335,6 +1339,12 @@ var _ = Describe("instance reconciler", func() {
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
 
+	// received makes the target name on h receive its attempt, paused, as a
+	// source's successful transfer to it does.
+	received := func(h *fakeHost, name string) {
+		Expect(h.machines.Receive("ci-"+name, "attempt-"+name)).To(BeTrue(), "the target is prepared for its attempt")
+	}
+
 	// turnedActive creates web on h as a MigrationTarget at epoch 2, waits
 	// for its endpoint, and turns its role Active, as the instance controller
 	// does once the epoch reaches it.
@@ -1348,6 +1358,7 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(m).NotTo(BeNil())
 			g.Expect(m.Endpoint).NotTo(BeEmpty())
 		}).Should(Succeed())
+		received(h, "web")
 		Eventually(func(g Gomega) {
 			got := &runtimev1alpha1.MachineInstance{}
 			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
@@ -1411,6 +1422,8 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(m).NotTo(BeNil())
 			g.Expect(m.Endpoint).NotTo(BeEmpty())
 		}).Should(Succeed())
+
+		received(h, "web")
 
 		By("turning its role Active, as the instance controller does once the epoch reaches it")
 		Eventually(func(g Gomega) {
@@ -1562,6 +1575,7 @@ var _ = Describe("instance reconciler", func() {
 		stage := h.calls.last(stageMethod).(*volumepluginv1alpha1.StageRequest)
 		Expect(stage.GetMode()).To(Equal(corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET))
 		Expect(stage.GetEpoch()).To(Equal(int64(2)))
+		received(h, "web")
 
 		Eventually(func(g Gomega) {
 			got := &runtimev1alpha1.MachineInstance{}
@@ -1582,6 +1596,49 @@ var _ = Describe("instance reconciler", func() {
 		promote := h.calls.last(volumepluginv1alpha1.VolumePlugin_Promote_FullMethodName).(*volumepluginv1alpha1.PromoteRequest)
 		Expect(promote.GetAttachmentId()).To(Equal("cv-web-root"))
 		Expect(promote.GetEpoch()).To(Equal(int64(2)))
+	})
+
+	It("inventories a paused received target as explained, and one whose received state is lost too, deleting and powering neither (B7.4b.16 Step 3b)", func() {
+		h := newFakeHost()
+		h.start()
+		newGrants(newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget
+			i.Spec.Epoch = 2
+		}), fakes.VolumeContext)
+		Eventually(func(g Gomega) {
+			m := migrationOf(g, "web")
+			g.Expect(m).NotTo(BeNil())
+			g.Expect(m.Endpoint).NotTo(BeEmpty())
+		}).Should(Succeed())
+		received(h, "web")
+		explainedOnly := func(g Gomega) {
+			hh := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, hh)).To(Succeed())
+			inv := hh.Status.Inventory
+			g.Expect(inv).NotTo(BeNil())
+			g.Expect(inv.Machines).To(Equal(int32(1)))
+			g.Expect(inv.Explained).To(Equal(int32(1)))
+			g.Expect(inv.ForeignMachines).To(BeEmpty())
+		}
+		got, err := h.rawMachines.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "ci-web"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.GetMachine().GetState()).To(Equal(machinev1alpha1.MachineState_MACHINE_STATE_PAUSED))
+		Eventually(explainedOnly).Should(Succeed())
+
+		By("losing its received state, before central's commit")
+		Expect(h.machines.SetTerminated("ci-web", true)).To(BeTrue())
+		Eventually(func(g Gomega) {
+			got := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionMigrationTargetReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonExecutionStateLost))
+		}).Should(Succeed())
+		Consistently(explainedOnly).WithTimeout(3 * time.Second).Should(Succeed())
+		Expect(h.machineCount()).To(Equal(1), "a lost target is left for recovery, never deleted")
+		Expect(h.calls.count(machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName)).To(BeZero())
+		Expect(h.calls.count(machinev1alpha1.MachineRuntime_UpdatePower_FullMethodName)).To(BeZero())
+		Expect(h.calls.count(machinev1alpha1.MachineRuntime_Promote_FullMethodName)).To(BeZero())
 	})
 
 	// The terminated-recovery spec §1: a machine whose VM died is reported to
