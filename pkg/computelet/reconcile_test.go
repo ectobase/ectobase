@@ -98,6 +98,8 @@ type harness struct {
 	network  *fake.NetworkPlugin
 	machineC machinev1alpha1.MachineRuntimeClient
 	networkC networkpluginv1alpha1.NetworkPluginClient
+	// machineConn is the reconciler's MachineRuntime connection, counted.
+	machineConn grpc.ClientConnInterface
 	// volumePlugin and volumePluginC are set by withVolumePlugin.
 	volumePlugin  *fake.VolumePlugin
 	volumePluginC volumepluginv1alpha1.VolumePluginClient
@@ -158,6 +160,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
 		map[string]pluginConn{"evpn": tapPlugin("evpn", &countingConn{ClientConnInterface: network, log: h.calls})})
 	h.machineC = machinev1alpha1.NewMachineRuntimeClient(machines)
+	h.machineConn = &countingConn{ClientConnInterface: machines, log: h.calls}
 	h.networkC = networkpluginv1alpha1.NewNetworkPluginClient(network)
 	h.r = &instanceReconciler{
 		Client:        c,
@@ -167,7 +170,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		migrationPoll: DefaultMigrationPollInterval,
 		callTimeout:   DefaultCallTimeout,
 		eps:           eps,
-		machines:      machinev1alpha1.NewMachineRuntimeClient(&countingConn{ClientConnInterface: machines, log: h.calls}),
+		machines:      machinev1alpha1.NewMachineRuntimeClient(h.machineConn),
 		journal:       OpenJournal(""),
 	}
 	return h
