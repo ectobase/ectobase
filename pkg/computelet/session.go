@@ -98,7 +98,7 @@ type sessionConn struct {
 
 func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
 	if !c.s.enter() {
-		return status.Error(codes.Unavailable, ErrSessionEnded.Error())
+		return errSessionRefused
 	}
 	defer c.s.inflight.Done()
 	op, key, ok := c.journaled(method, args)
@@ -124,7 +124,7 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 
 func (c *sessionConn) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
 	if !c.s.enter() {
-		return nil, status.Error(codes.Unavailable, ErrSessionEnded.Error())
+		return nil, errSessionRefused
 	}
 	defer c.s.inflight.Done()
 	return c.inner.NewStream(ctx, desc, method, opts...)
@@ -243,8 +243,18 @@ func (k JournalKey) describe() string {
 }
 
 // sessionRefused says whether err is an ending session's refusal of a call,
-// which was never made.
-func sessionRefused(err error) bool {
-	s, ok := status.FromError(err)
-	return ok && s.Code() == codes.Unavailable && strings.Contains(s.Message(), ErrSessionEnded.Error())
+// which was never made: the session's own error, never a status a provider
+// answered, whatever its message.
+func sessionRefused(err error) bool { return errors.Is(err, ErrSessionEnded) }
+
+// errSessionRefused is an ending session's refusal of a call: UNAVAILABLE
+// to the caller's gRPC status checks, and ErrSessionEnded to errors.Is.
+var errSessionRefused error = sessionEndedError{}
+
+type sessionEndedError struct{}
+
+func (sessionEndedError) Error() string { return ErrSessionEnded.Error() }
+func (sessionEndedError) Unwrap() error { return ErrSessionEnded }
+func (sessionEndedError) GRPCStatus() *status.Status {
+	return status.New(codes.Unavailable, ErrSessionEnded.Error())
 }
