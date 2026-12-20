@@ -4,6 +4,8 @@
 package v1alpha1
 
 import (
+	"slices"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -156,13 +158,35 @@ type AllocationCapacity struct {
 // AllocationQuarantine is why and since when a record is quarantined.
 type AllocationQuarantine struct {
 	Reason QuarantineReason `json:"reason"`
+	// Reasons are every reason the record is quarantined for, reason
+	// first: each is independent, and holds until its own evidence removes
+	// it, or the whole quarantine clears. Empty is reason alone.
+	// +optional
+	// +listType=atomic
+	Reasons []QuarantineReason `json:"reasons,omitempty"`
 	// +optional
 	Message string `json:"message,omitempty"`
 	// +optional
 	Since metav1.Time `json:"since,omitempty"`
-	// InventoryNonce is new whenever the quarantine is set: a clearing
-	// inventory echoes it.
+	// InventoryNonce is new whenever the quarantine is set, and whenever a
+	// reason is added: a clearing inventory echoes it.
 	InventoryNonce string `json:"inventoryNonce"`
+}
+
+// All are q's reasons (Reasons, or Reason alone), Reason first.
+func (q *AllocationQuarantine) All() []QuarantineReason {
+	if q == nil {
+		return nil
+	}
+	if len(q.Reasons) == 0 {
+		return []QuarantineReason{q.Reason}
+	}
+	return q.Reasons
+}
+
+// Has says whether q holds reason.
+func (q *AllocationQuarantine) Has(reason QuarantineReason) bool {
+	return slices.Contains(q.All(), reason)
 }
 
 // ForeignUsage is usage the record did not allocate.

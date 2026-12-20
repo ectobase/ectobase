@@ -117,6 +117,15 @@ func TestHostAllocationValidation(t *testing.T) {
 		{"an unknown quarantine reason", func(a *HostAllocation) { a.Spec.Quarantine.Reason = "Bored" }, "spec.quarantine.reason"},
 		{"RestorePending as a quarantine reason", func(a *HostAllocation) { a.Spec.Quarantine.Reason = "RestorePending" }, "spec.quarantine.reason"},
 		{"a quarantine without a nonce", func(a *HostAllocation) { a.Spec.Quarantine.InventoryNonce = "" }, "spec.quarantine.inventoryNonce"},
+		{"reasons that do not start with the reason", func(a *HostAllocation) {
+			a.Spec.Quarantine.Reasons = []QuarantineReason{QuarantineForeignMachines, QuarantineInventoryPending}
+		}, "spec.quarantine.reasons"},
+		{"an unknown reason among the reasons", func(a *HostAllocation) {
+			a.Spec.Quarantine.Reasons = []QuarantineReason{QuarantineInventoryPending, "Bored"}
+		}, "spec.quarantine.reasons[1]"},
+		{"a reason twice", func(a *HostAllocation) {
+			a.Spec.Quarantine.Reasons = []QuarantineReason{QuarantineInventoryPending, QuarantineInventoryPending}
+		}, "spec.quarantine.reasons[1]"},
 		{"foreign usage negative", func(a *HostAllocation) { a.Spec.ForeignUsage.NICs = map[string]int64{"evpn": -1} }, "spec.foreignUsage.nics[evpn]"},
 		{"foreign usage of no report", func(a *HostAllocation) { a.Spec.ForeignUsage.NICs = map[string]int64{"evpn": 1} }, "spec.foreignUsage.inventorySession"},
 		{"a negative inventory sequence", func(a *HostAllocation) { a.Spec.ForeignUsage.InventorySequence = -1 }, "spec.foreignUsage.inventorySequence"},
