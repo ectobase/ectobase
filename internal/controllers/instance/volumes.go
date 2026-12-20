@@ -32,6 +32,9 @@ type VolumeGrant struct {
 	VolumeUID types.UID
 	// Pool is the VolumePool the Volume is placed on; empty while it is unplaced.
 	Pool string
+	// PoolUID is that VolumePool's UID, the grant's storage provider
+	// (spec.storageProviderRef, set once); empty while the pool is unknown.
+	PoolUID types.UID
 }
 
 // VolumeIssue is why one machine volume has no VolumeAttachment yet.

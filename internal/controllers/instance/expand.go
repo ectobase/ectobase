@@ -234,6 +234,9 @@ func ExpandGrantsWith(m *computev1alpha1.Machine, epoch int64, instanceUID types
 		if g.Pool != "" {
 			labels[storagev1alpha1.LabelVolumePool] = g.Pool
 		}
+		if g.Pool != "" && g.PoolUID != "" {
+			spec.WithStorageProviderRef(runtimeac.StorageProviderReference().WithName(g.Pool).WithUID(g.PoolUID))
+		}
 		va := runtimeac.VolumeAttachment(GrantName(m, epoch, vol.Name), m.Namespace).
 			WithLabels(labels).
 			WithOwnerReferences(owner).

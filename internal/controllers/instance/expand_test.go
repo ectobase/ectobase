@@ -301,3 +301,21 @@ func TestExpandGrantsNameTheInstanceUID(t *testing.T) {
 		}
 	}
 }
+
+// TestExpandGrantsStorageProvider (user decision 2026-12-20): a placed
+// Volume's attachment names its pool as its storage provider, by name and
+// UID, with the pool label; a pool whose UID is unknown yet gets the label
+// only.
+func TestExpandGrantsStorageProvider(t *testing.T) {
+	_, vols := ExpandGrants(testMachine(), 2, "i-uid", map[string]VolumeGrant{"root": {Epoch: 1, VolumeUID: "v-uid", Pool: "vpool-a", PoolUID: "pool-uid"}}, testNetworks())
+	if ref := vols[0].Spec.StorageProviderRef; ref == nil || *ref.Name != "vpool-a" || *ref.UID != "pool-uid" {
+		t.Fatalf("storage provider %+v, want vpool-a/pool-uid", ref)
+	}
+	if vols[0].Labels[storagev1alpha1.LabelVolumePool] != "vpool-a" {
+		t.Fatalf("labels %v", vols[0].Labels)
+	}
+	_, vols = ExpandGrants(testMachine(), 2, "i-uid", map[string]VolumeGrant{"root": {Epoch: 1, VolumeUID: "v-uid", Pool: "vpool-a"}}, testNetworks())
+	if vols[0].Spec.StorageProviderRef != nil {
+		t.Fatalf("a pool of unknown UID named as the provider: %+v", vols[0].Spec.StorageProviderRef)
+	}
+}

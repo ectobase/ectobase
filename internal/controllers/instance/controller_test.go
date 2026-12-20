@@ -547,10 +547,17 @@ var _ = Describe("instance controller", func() {
 		}).Should(Succeed())
 	})
 
-	It("labels the attachment with its Volume's pool once the Volume is placed", func() {
+	It("labels the attachment with its Volume's pool, and names the pool its storage provider, once the Volume is placed", func() {
 		va := &runtimev1alpha1.VolumeAttachment{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web-0.e1.root"), va).Should(Succeed())
 		Expect(va.Labels).NotTo(HaveKey(storagev1alpha1.LabelVolumePool))
+		Expect(va.Spec.StorageProviderRef).To(BeNil(), "the Volume is not placed")
+		pool := &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: "vpool-a"}}
+		if err := k8sClient.Create(ctx, pool); apierrors.IsAlreadyExists(err) {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), pool)).To(Succeed())
+		} else {
+			Expect(err).NotTo(HaveOccurred())
+		}
 
 		By("placing the Volume, as the volume scheduler would")
 		place := storageac.Volume("web-0-root", ns.Name).WithStatus(storageac.VolumeStatus().
@@ -561,6 +568,7 @@ var _ = Describe("instance controller", func() {
 			g.Expect(k8sClient.Get(ctx, key("web-0.e1.root"), va)).To(Succeed())
 			g.Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumePool, "vpool-a"))
 			g.Expect(va.Spec.Epoch).To(Equal(int64(1)))
+			g.Expect(va.Spec.StorageProviderRef).To(Equal(&runtimev1alpha1.StorageProviderReference{Name: "vpool-a", UID: pool.UID}))
 		}).Should(Succeed())
 	})
 

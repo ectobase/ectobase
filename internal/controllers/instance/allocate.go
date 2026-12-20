@@ -110,6 +110,10 @@ func (r *Reconciler) volumeGrants(ctx context.Context, m *computev1alpha1.Machin
 			if p := PlacedPool(vol); p != "" {
 				g.Pool = p
 			}
+			if ref := va.Spec.StorageProviderRef; ref != nil {
+				// Set once: the grant keeps its provider.
+				g.Pool, g.PoolUID = ref.Name, ref.UID
+			}
 			out.grants[mv.Name] = g
 			continue
 		}
@@ -125,7 +129,29 @@ func (r *Reconciler) volumeGrants(ctx context.Context, m *computev1alpha1.Machin
 		}
 		out.grants[mv.Name] = g
 	}
-	return out, nil
+	return out, r.storageProviders(ctx, out.grants)
+}
+
+// storageProviders gives each placed grant without a storage provider its
+// pool's UID, read past the cache: the reference is set once, so a pool
+// recreated under its name must not be named by its predecessor's UID. A
+// pool not found leaves the grant without one, until it exists.
+func (r *Reconciler) storageProviders(ctx context.Context, grants map[string]VolumeGrant) error {
+	for name, g := range grants {
+		if g.Pool == "" || g.PoolUID != "" {
+			continue
+		}
+		pool := &storagev1alpha1.VolumePool{}
+		switch err := r.APIReader.Get(ctx, client.ObjectKey{Name: g.Pool}, pool); {
+		case apierrors.IsNotFound(err):
+			continue
+		case err != nil:
+			return fmt.Errorf("reading volume pool %s: %w", g.Pool, err)
+		}
+		g.PoolUID = pool.UID
+		grants[name] = g
+	}
+	return nil
 }
 
 // allocate gives m a new attachment of the Volume at key. Past the cache, it
