@@ -239,7 +239,7 @@ var _ = Describe("migration across pools and offline", func() {
 		violation := migrationHolds(vol, m, goldenHosts)
 
 		By("refusing Live, naming the grant")
-		expectLiveBlocked(m, "Live was asked for, but network attachment deny.e1.eth0 cannot be held from two hosts")
+		expectLiveBlocked(m, "Live was asked for, but network attachment deny.e1.eth0 cannot be held from two hosts: its network provider does not support the transfer")
 
 		By("migrating it offline under Auto")
 		annotateMigrate(m, 1, nil)
