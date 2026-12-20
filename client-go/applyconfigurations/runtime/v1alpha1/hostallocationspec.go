@@ -34,7 +34,11 @@ type HostAllocationSpecApplyConfiguration struct {
 	// as its inventory reports it; written together with Capacity.
 	ForeignUsage *ForeignUsageApplyConfiguration `json:"foreignUsage,omitempty"`
 	// Entries are the instance copies holding capacity; at most
-	// MaxAllocationEntries, keyed by instance UID and epoch.
+	// MaxAllocationEntries, keyed by instance UID and epoch (validation
+	// refuses a duplicate key). The list is atomic: every writer replaces
+	// it whole, by an update conditional on the record's revision, and
+	// none applies it, so managedFields name the list, not each entry's
+	// fields, which made up about half of a full record (B7.4b.13).
 	Entries []AllocationEntryApplyConfiguration `json:"entries,omitempty"`
 }
 

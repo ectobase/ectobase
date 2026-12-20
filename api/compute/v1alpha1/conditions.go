@@ -114,8 +114,9 @@ const (
 	ReasonHostsUnhealthy = "HostsUnhealthy"
 	// ReasonNoHostInService (ExecutionHealthy False): no host is in service.
 	ReasonNoHostInService = "NoHostInService"
-	// ReasonInsufficientObservation (ExecutionHealthy Unknown): the broker
-	// has not observed its hosts' Leases for long enough yet.
+	// ReasonInsufficientObservation (ExecutionHealthy, SchedulingReady,
+	// RecoveryControllerReady Unknown): the broker has not observed its
+	// hosts' Leases, or the cell process's Leases, for long enough yet.
 	ReasonInsufficientObservation = "InsufficientObservation"
 	// ReasonFrozenFieldChange (DeliveryHealthy False): central changed a
 	// bound copy's allocation fields; the cell refuses the delivery.

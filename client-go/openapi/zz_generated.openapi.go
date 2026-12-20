@@ -3701,15 +3701,11 @@ func schema_ectobase_api_runtime_v1alpha1_HostAllocationSpec(ref common.Referenc
 					"entries": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
-								"x-kubernetes-list-map-keys": []interface{}{
-									"instanceUID",
-									"epoch",
-								},
-								"x-kubernetes-list-type": "map",
+								"x-kubernetes-list-type": "atomic",
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Entries are the instance copies holding capacity; at most MaxAllocationEntries, keyed by instance UID and epoch.",
+							Description: "Entries are the instance copies holding capacity; at most MaxAllocationEntries, keyed by instance UID and epoch (validation refuses a duplicate key). The list is atomic: every writer replaces it whole, by an update conditional on the record's revision, and none applies it, so managedFields name the list, not each entry's fields, which made up about half of a full record (B7.4b.13).",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
