@@ -38,8 +38,11 @@ type StageRequest struct {
 	Mode       v1alpha1.GrantMode         `protobuf:"varint,4,opt,name=mode,proto3,enum=ectobase.eri.core.v1alpha1.GrantMode" json:"mode,omitempty"`
 	Connection *v1alpha1.VolumeConnection `protobuf:"bytes,5,opt,name=connection,proto3" json:"connection,omitempty"`
 	// encryption, when set, asks the node plugin to decrypt (via KMS).
-	Encryption    *v1alpha1.AtRestKey `protobuf:"bytes,6,opt,name=encryption,proto3" json:"encryption,omitempty"`
-	ReadOnly      bool                `protobuf:"varint,7,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+	Encryption *v1alpha1.AtRestKey `protobuf:"bytes,6,opt,name=encryption,proto3" json:"encryption,omitempty"`
+	ReadOnly   bool                `protobuf:"varint,7,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+	// host is the incarnation the request is made on (core.HostIncarnation:
+	// host-scoped enforcement).
+	Host          *v1alpha1.HostIncarnation `protobuf:"bytes,8,opt,name=host,proto3" json:"host,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -123,6 +126,13 @@ func (x *StageRequest) GetReadOnly() bool {
 	return false
 }
 
+func (x *StageRequest) GetHost() *v1alpha1.HostIncarnation {
+	if x != nil {
+		return x.Host
+	}
+	return nil
+}
+
 type StageResponse struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Device *v1alpha1.VolumeDevice `protobuf:"bytes,1,opt,name=device,proto3" json:"device,omitempty"`
@@ -181,7 +191,10 @@ type PromoteRequest struct {
 	AttachmentId string                 `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
 	VolumeId     string                 `protobuf:"bytes,2,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
 	// epoch is the volume epoch (ERI spec §7.2).
-	Epoch         int64 `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	Epoch int64 `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	// host is the incarnation the request is made on (core.HostIncarnation:
+	// host-scoped enforcement).
+	Host          *v1alpha1.HostIncarnation `protobuf:"bytes,4,opt,name=host,proto3" json:"host,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -235,6 +248,13 @@ func (x *PromoteRequest) GetEpoch() int64 {
 		return x.Epoch
 	}
 	return 0
+}
+
+func (x *PromoteRequest) GetHost() *v1alpha1.HostIncarnation {
+	if x != nil {
+		return x.Host
+	}
+	return nil
 }
 
 type PromoteResponse struct {
@@ -374,7 +394,7 @@ var File_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto protoreflect.File
 
 const file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDesc = "" +
 	"\n" +
-	"5ectobase/eri/volumeplugin/v1alpha1/volumeplugin.proto\x12\"ectobase.eri.volumeplugin.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\xd3\x02\n" +
+	"5ectobase/eri/volumeplugin/v1alpha1/volumeplugin.proto\x12\"ectobase.eri.volumeplugin.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\x94\x03\n" +
 	"\fStageRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12\x1b\n" +
 	"\tvolume_id\x18\x02 \x01(\tR\bvolumeId\x12\x14\n" +
@@ -386,14 +406,16 @@ const file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_rawDesc = "" +
 	"\n" +
 	"encryption\x18\x06 \x01(\v2%.ectobase.eri.core.v1alpha1.AtRestKeyR\n" +
 	"encryption\x12\x1b\n" +
-	"\tread_only\x18\a \x01(\bR\breadOnly\"o\n" +
+	"\tread_only\x18\a \x01(\bR\breadOnly\x12?\n" +
+	"\x04host\x18\b \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\"o\n" +
 	"\rStageResponse\x12@\n" +
 	"\x06device\x18\x01 \x01(\v2(.ectobase.eri.core.v1alpha1.VolumeDeviceR\x06device\x12\x1c\n" +
-	"\tdecrypted\x18\x02 \x01(\bR\tdecrypted\"h\n" +
+	"\tdecrypted\x18\x02 \x01(\bR\tdecrypted\"\xa9\x01\n" +
 	"\x0ePromoteRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12\x1b\n" +
 	"\tvolume_id\x18\x02 \x01(\tR\bvolumeId\x12\x14\n" +
-	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x11\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x12?\n" +
+	"\x04host\x18\x04 \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\"\x11\n" +
 	"\x0fPromoteResponse\"h\n" +
 	"\x0eUnstageRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12\x1b\n" +
@@ -429,24 +451,27 @@ var file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_goTypes = []any{
 	(v1alpha1.GrantMode)(0),           // 6: ectobase.eri.core.v1alpha1.GrantMode
 	(*v1alpha1.VolumeConnection)(nil), // 7: ectobase.eri.core.v1alpha1.VolumeConnection
 	(*v1alpha1.AtRestKey)(nil),        // 8: ectobase.eri.core.v1alpha1.AtRestKey
-	(*v1alpha1.VolumeDevice)(nil),     // 9: ectobase.eri.core.v1alpha1.VolumeDevice
+	(*v1alpha1.HostIncarnation)(nil),  // 9: ectobase.eri.core.v1alpha1.HostIncarnation
+	(*v1alpha1.VolumeDevice)(nil),     // 10: ectobase.eri.core.v1alpha1.VolumeDevice
 }
 var file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_depIdxs = []int32{
-	6, // 0: ectobase.eri.volumeplugin.v1alpha1.StageRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
-	7, // 1: ectobase.eri.volumeplugin.v1alpha1.StageRequest.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
-	8, // 2: ectobase.eri.volumeplugin.v1alpha1.StageRequest.encryption:type_name -> ectobase.eri.core.v1alpha1.AtRestKey
-	9, // 3: ectobase.eri.volumeplugin.v1alpha1.StageResponse.device:type_name -> ectobase.eri.core.v1alpha1.VolumeDevice
-	0, // 4: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Stage:input_type -> ectobase.eri.volumeplugin.v1alpha1.StageRequest
-	2, // 5: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Promote:input_type -> ectobase.eri.volumeplugin.v1alpha1.PromoteRequest
-	4, // 6: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Unstage:input_type -> ectobase.eri.volumeplugin.v1alpha1.UnstageRequest
-	1, // 7: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Stage:output_type -> ectobase.eri.volumeplugin.v1alpha1.StageResponse
-	3, // 8: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Promote:output_type -> ectobase.eri.volumeplugin.v1alpha1.PromoteResponse
-	5, // 9: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Unstage:output_type -> ectobase.eri.volumeplugin.v1alpha1.UnstageResponse
-	7, // [7:10] is the sub-list for method output_type
-	4, // [4:7] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	6,  // 0: ectobase.eri.volumeplugin.v1alpha1.StageRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
+	7,  // 1: ectobase.eri.volumeplugin.v1alpha1.StageRequest.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
+	8,  // 2: ectobase.eri.volumeplugin.v1alpha1.StageRequest.encryption:type_name -> ectobase.eri.core.v1alpha1.AtRestKey
+	9,  // 3: ectobase.eri.volumeplugin.v1alpha1.StageRequest.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	10, // 4: ectobase.eri.volumeplugin.v1alpha1.StageResponse.device:type_name -> ectobase.eri.core.v1alpha1.VolumeDevice
+	9,  // 5: ectobase.eri.volumeplugin.v1alpha1.PromoteRequest.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	0,  // 6: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Stage:input_type -> ectobase.eri.volumeplugin.v1alpha1.StageRequest
+	2,  // 7: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Promote:input_type -> ectobase.eri.volumeplugin.v1alpha1.PromoteRequest
+	4,  // 8: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Unstage:input_type -> ectobase.eri.volumeplugin.v1alpha1.UnstageRequest
+	1,  // 9: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Stage:output_type -> ectobase.eri.volumeplugin.v1alpha1.StageResponse
+	3,  // 10: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Promote:output_type -> ectobase.eri.volumeplugin.v1alpha1.PromoteResponse
+	5,  // 11: ectobase.eri.volumeplugin.v1alpha1.VolumePlugin.Unstage:output_type -> ectobase.eri.volumeplugin.v1alpha1.UnstageResponse
+	9,  // [9:12] is the sub-list for method output_type
+	6,  // [6:9] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_ectobase_eri_volumeplugin_v1alpha1_volumeplugin_proto_init() }

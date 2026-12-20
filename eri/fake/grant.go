@@ -7,6 +7,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	"github.com/ectobase/ectobase/eri/subject"
@@ -31,14 +32,18 @@ func grantMode(m corev1alpha1.GrantMode) (subject.Mode, error) {
 }
 
 // sameGrant reports whether two acquire requests of one holder are equal
-// apart from their grant mode. The tracker has already checked the mode: a
-// promoted holder is re-acquired in either mode (ERI spec §7.4).
+// apart from their grant mode and their host. The tracker has already
+// checked the mode: a promoted holder is re-acquired in either mode (ERI
+// spec §7.4). The host is the caller's incarnation, no content of the
+// attachment: host scope is the Authority's to decide.
 func sameGrant(a, b proto.Message) bool {
 	a, b = proto.Clone(a), proto.Clone(b)
 	for _, m := range []proto.Message{a, b} {
 		r := m.ProtoReflect()
-		if fd := r.Descriptor().Fields().ByName("mode"); fd != nil {
-			r.Clear(fd)
+		for _, name := range []protoreflect.Name{"mode", "host"} {
+			if fd := r.Descriptor().Fields().ByName(name); fd != nil {
+				r.Clear(fd)
+			}
 		}
 	}
 	return proto.Equal(a, b)

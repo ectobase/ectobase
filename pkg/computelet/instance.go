@@ -371,6 +371,19 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	if err != nil {
 		return nil, nil, err
 	}
+	// Every host-scoped request names this host's incarnation.
+	host, err := r.incarnation(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range stages {
+		stages[i].req.Host = host
+	}
+	for _, a := range attaches {
+		if a != nil {
+			a.Host = host
+		}
+	}
 	// The finalizer keeps each grant copy, which carries the attachment id,
 	// until Detach has run, and each volume grant copy, and with it the
 	// Volume, until the machine no longer uses the disk and it is unstaged.

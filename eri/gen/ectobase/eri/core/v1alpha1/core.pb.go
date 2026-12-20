@@ -853,6 +853,82 @@ func (x *EmptyDisk) GetSizeBytes() int64 {
 	return 0
 }
 
+// HostIncarnation names one incarnation of a host: the Host's name in its
+// cell and the UID that Host object has. A host recreated under its name is
+// another incarnation.
+//
+// Host-scoped enforcement (cell allocation and fencing design §4.26 item 5;
+// added for provider readiness, additive). Every host-specific request of
+// the node tier (VolumePlugin.Stage and Promote, NetworkPlugin.Attach and
+// Promote) carries the incarnation it is made on, in its host field. The
+// field is no evidence: a receiver that enforces host scope verifies it
+// against the attachment's committed binding as its provider knows it,
+// never as the caller states it, and refuses, with FailedPrecondition and
+// one of these ErrorInfo reasons (eristatus):
+//   - HOST_NOT_AUTHORIZED: the attachment's committed binding names another
+//     host, or none;
+//   - STALE_HOST_INCARNATION: it names this host's name with another UID
+//     (the host was replaced between the binding and the request);
+//   - PROVIDER_NOT_READY: the provider is not Ready for this incarnation;
+//   - INTEGRITY_INCIDENT: an open integrity incident of the provider covers
+//     the attachment's volume, this host with the provider, or the provider.
+//
+// Such a refusal is definitive for the request: the caller retries nothing
+// and reports it; cleanup (Unstage, Detach) is never refused for these
+// reasons. A request without a host, or a host without a name or UID, is
+// InvalidArgument at a receiver that enforces host scope.
+type HostIncarnation struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Uid           string                 `protobuf:"bytes,2,opt,name=uid,proto3" json:"uid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *HostIncarnation) Reset() {
+	*x = HostIncarnation{}
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HostIncarnation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HostIncarnation) ProtoMessage() {}
+
+func (x *HostIncarnation) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HostIncarnation.ProtoReflect.Descriptor instead.
+func (*HostIncarnation) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *HostIncarnation) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *HostIncarnation) GetUid() string {
+	if x != nil {
+		return x.Uid
+	}
+	return ""
+}
+
 var File_ectobase_eri_core_v1alpha1_core_proto protoreflect.FileDescriptor
 
 const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
@@ -914,7 +990,10 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\x04kind\"*\n" +
 	"\tEmptyDisk\x12\x1d\n" +
 	"\n" +
-	"size_bytes\x18\x01 \x01(\x03R\tsizeBytes*_\n" +
+	"size_bytes\x18\x01 \x01(\x03R\tsizeBytes\"7\n" +
+	"\x0fHostIncarnation\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
+	"\x03uid\x18\x02 \x01(\tR\x03uid*_\n" +
 	"\tGrantMode\x12\x1a\n" +
 	"\x16GRANT_MODE_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11GRANT_MODE_ACTIVE\x10\x01\x12\x1f\n" +
@@ -942,7 +1021,7 @@ func file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP() []byte {
 }
 
 var file_ectobase_eri_core_v1alpha1_core_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_ectobase_eri_core_v1alpha1_core_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_ectobase_eri_core_v1alpha1_core_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_ectobase_eri_core_v1alpha1_core_proto_goTypes = []any{
 	(GrantMode)(0),           // 0: ectobase.eri.core.v1alpha1.GrantMode
 	(DeviceKind)(0),          // 1: ectobase.eri.core.v1alpha1.DeviceKind
@@ -957,7 +1036,8 @@ var file_ectobase_eri_core_v1alpha1_core_proto_goTypes = []any{
 	(*AtRestKey)(nil),        // 10: ectobase.eri.core.v1alpha1.AtRestKey
 	(*VolumeDevice)(nil),     // 11: ectobase.eri.core.v1alpha1.VolumeDevice
 	(*EmptyDisk)(nil),        // 12: ectobase.eri.core.v1alpha1.EmptyDisk
-	nil,                      // 13: ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
+	(*HostIncarnation)(nil),  // 13: ectobase.eri.core.v1alpha1.HostIncarnation
+	nil,                      // 14: ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
 }
 var file_ectobase_eri_core_v1alpha1_core_proto_depIdxs = []int32{
 	4,  // 0: ectobase.eri.core.v1alpha1.NetworkDevice.tap:type_name -> ectobase.eri.core.v1alpha1.TapDevice
@@ -965,7 +1045,7 @@ var file_ectobase_eri_core_v1alpha1_core_proto_depIdxs = []int32{
 	6,  // 2: ectobase.eri.core.v1alpha1.NetworkDevice.vf:type_name -> ectobase.eri.core.v1alpha1.PCIDevice
 	7,  // 3: ectobase.eri.core.v1alpha1.NetworkDevice.vdpa:type_name -> ectobase.eri.core.v1alpha1.VDPADevice
 	8,  // 4: ectobase.eri.core.v1alpha1.NetworkDevice.macvtap:type_name -> ectobase.eri.core.v1alpha1.MacvtapDevice
-	13, // 5: ectobase.eri.core.v1alpha1.VolumeConnection.attributes:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
+	14, // 5: ectobase.eri.core.v1alpha1.VolumeConnection.attributes:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
 	9,  // 6: ectobase.eri.core.v1alpha1.VolumeDevice.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
 	12, // 7: ectobase.eri.core.v1alpha1.VolumeDevice.empty_disk:type_name -> ectobase.eri.core.v1alpha1.EmptyDisk
 	8,  // [8:8] is the sub-list for method output_type
@@ -999,7 +1079,7 @@ func file_ectobase_eri_core_v1alpha1_core_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ectobase_eri_core_v1alpha1_core_proto_rawDesc), len(file_ectobase_eri_core_v1alpha1_core_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   12,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

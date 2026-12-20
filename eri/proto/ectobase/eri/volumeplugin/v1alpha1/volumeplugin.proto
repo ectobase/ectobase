@@ -40,6 +40,9 @@ message StageRequest {
   // encryption, when set, asks the node plugin to decrypt (via KMS).
   ectobase.eri.core.v1alpha1.AtRestKey encryption = 6;
   bool read_only = 7;
+  // host is the incarnation the request is made on (core.HostIncarnation:
+  // host-scoped enforcement).
+  ectobase.eri.core.v1alpha1.HostIncarnation host = 8;
 }
 message StageResponse {
   ectobase.eri.core.v1alpha1.VolumeDevice device = 1;
@@ -52,6 +55,9 @@ message PromoteRequest {
   string volume_id = 2;
   // epoch is the volume epoch (ERI spec §7.2).
   int64 epoch = 3;
+  // host is the incarnation the request is made on (core.HostIncarnation:
+  // host-scoped enforcement).
+  ectobase.eri.core.v1alpha1.HostIncarnation host = 4;
 }
 message PromoteResponse {}
 

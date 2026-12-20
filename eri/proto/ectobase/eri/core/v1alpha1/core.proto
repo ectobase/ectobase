@@ -100,3 +100,31 @@ message VolumeDevice {
 message EmptyDisk {
   int64 size_bytes = 1;
 }
+
+// HostIncarnation names one incarnation of a host: the Host's name in its
+// cell and the UID that Host object has. A host recreated under its name is
+// another incarnation.
+//
+// Host-scoped enforcement (cell allocation and fencing design §4.26 item 5;
+// added for provider readiness, additive). Every host-specific request of
+// the node tier (VolumePlugin.Stage and Promote, NetworkPlugin.Attach and
+// Promote) carries the incarnation it is made on, in its host field. The
+// field is no evidence: a receiver that enforces host scope verifies it
+// against the attachment's committed binding as its provider knows it,
+// never as the caller states it, and refuses, with FailedPrecondition and
+// one of these ErrorInfo reasons (eristatus):
+//   - HOST_NOT_AUTHORIZED: the attachment's committed binding names another
+//     host, or none;
+//   - STALE_HOST_INCARNATION: it names this host's name with another UID
+//     (the host was replaced between the binding and the request);
+//   - PROVIDER_NOT_READY: the provider is not Ready for this incarnation;
+//   - INTEGRITY_INCIDENT: an open integrity incident of the provider covers
+//     the attachment's volume, this host with the provider, or the provider.
+// Such a refusal is definitive for the request: the caller retries nothing
+// and reports it; cleanup (Unstage, Detach) is never refused for these
+// reasons. A request without a host, or a host without a name or UID, is
+// InvalidArgument at a receiver that enforces host scope.
+message HostIncarnation {
+  string name = 1;
+  string uid = 2;
+}

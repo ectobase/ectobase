@@ -61,6 +61,17 @@ const (
 	// Its code is FailedPrecondition; only Promote (resume) or DeleteMachine
 	// (discard) leaves the received state.
 	ReasonPromotionRequired = "PROMOTION_REQUIRED"
+	// The host-scoped refusals (core.HostIncarnation), each with code
+	// FailedPrecondition and definitive for the request: the attachment's
+	// committed binding names another host or none (HOST_NOT_AUTHORIZED),
+	// or this host's name with another UID (STALE_HOST_INCARNATION); the
+	// provider is not Ready for the host (PROVIDER_NOT_READY); an open
+	// integrity incident covers the volume, the host with the provider, or
+	// the provider (INTEGRITY_INCIDENT).
+	ReasonHostNotAuthorized    = "HOST_NOT_AUTHORIZED"
+	ReasonStaleHostIncarnation = "STALE_HOST_INCARNATION"
+	ReasonProviderNotReady     = "PROVIDER_NOT_READY"
+	ReasonIntegrityIncident    = "INTEGRITY_INCIDENT"
 )
 
 // New returns a gRPC error with code and an ERI ErrorInfo carrying reason.

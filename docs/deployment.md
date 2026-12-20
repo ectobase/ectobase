@@ -889,6 +889,50 @@ paused receive, and keeps live migration disabled by default. With them,
 every live migration is refused and offline migration is the only move:
 an explicit `Live` is `Blocked`, and `Auto` goes Offline.
 
+## Provider identities
+
+Central admits a provider's facts only from the identity an operator
+registered for it: a ServiceAccount of the namespace `ectobase-providers`,
+by name and UID. Register a volume provider on its VolumePool and a
+network provider on a NetworkPlugin named after its plugin, before the
+provider starts:
+
+```yaml
+apiVersion: storage.ectobase.dev/v1alpha1
+kind: VolumePool
+metadata: {name: ceph-a}
+spec:
+  identityRef: {name: ceph-a, uid: <ServiceAccount UID>}
+---
+apiVersion: networking.ectobase.dev/v1alpha1
+kind: NetworkPlugin
+metadata: {name: evpn}
+spec:
+  identityRef: {name: evpn, uid: <ServiceAccount UID>}
+```
+
+Every replica of a provider runs as that one ServiceAccount. Its facts
+are the pool's status, a plugin's status, its own entry of each Fence, its
+HostProviderStatus reports (whose `providerRef.uid` is the pool's or the
+plugin's UID) and, for a volume provider, its Volumes' `FenceIntegrity`
+condition. A provider identity writes no spec and creates or deletes none
+of these objects; of its VolumePool it may change the labels only. The
+VolumePool must exist before its provider starts: the provider no longer
+creates it. Recreating the ServiceAccount, or changing `identityRef`,
+replaces the identity, and central refuses the old one at once; a
+VolumePool or NetworkPlugin recreated under its name is another provider,
+whose predecessor's reports no one can write. A report's
+`status.exclusionGuarantee` (`Provided` or `NotProvided`) is the
+provider's declaration; `Provided` cannot be withdrawn while a Fence names
+the provider or a grant depends on it. kube-apiserver must let the
+providers' ServiceAccounts reach the ectobase API groups (their RBAC is
+not part of the chart yet), and must forward the user's UID to central.
+
+Central projects, on each ComputeCell's `status.providers`, the providers
+that apply to the cell (reachable VolumePools, its pool's network
+plugins, the providers of its grants and of the Fences of its instances);
+a cell's broker reads them there and reads no provider object.
+
 ## RBAC
 
 In central, the controller manager gets the four ectobase API groups (all

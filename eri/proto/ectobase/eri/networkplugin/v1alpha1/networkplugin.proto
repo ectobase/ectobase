@@ -27,6 +27,9 @@ message AttachRequest {
   repeated ectobase.eri.core.v1alpha1.DeviceKind accepted_device_kinds = 6;
   // mac requests a MAC address; empty lets the provider choose.
   string mac = 7;
+  // host is the incarnation the request is made on (core.HostIncarnation:
+  // host-scoped enforcement).
+  ectobase.eri.core.v1alpha1.HostIncarnation host = 8;
 }
 message AttachResponse {
   ectobase.eri.core.v1alpha1.NetworkDevice device = 1;
@@ -46,6 +49,9 @@ message PromoteRequest {
   string attachment_id = 1;
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
   int64 epoch = 3;
+  // host is the incarnation the request is made on (core.HostIncarnation:
+  // host-scoped enforcement).
+  ectobase.eri.core.v1alpha1.HostIncarnation host = 4;
 }
 message PromoteResponse {}
 

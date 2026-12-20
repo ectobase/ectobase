@@ -746,6 +746,17 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 			volumePromotes = append(volumePromotes, volumePromote{name: v.Name, req: req})
 		}
 	}
+	// Every host-scoped request names this host's incarnation.
+	host, err := r.incarnation(ctx)
+	if err != nil {
+		return err
+	}
+	for _, req := range reqs {
+		req.Host = host
+	}
+	for _, p := range volumePromotes {
+		p.req.Host = host
+	}
 	for _, iface := range inst.Spec.Interfaces {
 		if err := r.setFinalizer(ctx, nets[iface.AttachmentName], true); err != nil {
 			return err

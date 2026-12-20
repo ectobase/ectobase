@@ -61,6 +61,9 @@ func TestVolumesAreStagedBeforeTheMachineIsCreated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Stage names this host's own incarnation, as the Host is now
+	// (core.HostIncarnation): the provider checks it against the binding.
+	want.Host = &corev1alpha1.HostIncarnation{Name: testHost, Uid: string(testHostUID)}
 	if got := h.calls.lastRequest(stageMethod); !proto.Equal(got, want) {
 		t.Fatalf("Stage %v, want %v", got, want)
 	}

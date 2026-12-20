@@ -35,6 +35,10 @@ type NetworkPlugin struct {
 	// fake-node-<n>; set it before the fake serves to choose another.
 	Node string
 
+	// Authority, when set, enforces host scope on Attach and Promote
+	// (core.HostIncarnation); unset, any host is accepted.
+	Authority HostAuthority
+
 	mu          sync.Mutex
 	tracker     *subject.Tracker
 	attachments map[string]*networkAttachment
@@ -84,9 +88,14 @@ func fakeMAC(id string) string {
 	return fmt.Sprintf("02:%02x:%02x:%02x:%02x:%02x", h[0], h[1], h[2], h[3], h[4])
 }
 
-func (f *NetworkPlugin) Attach(_ context.Context, req *networkpluginv1alpha1.AttachRequest) (*networkpluginv1alpha1.AttachResponse, error) {
+func (f *NetworkPlugin) Attach(ctx context.Context, req *networkpluginv1alpha1.AttachRequest) (*networkpluginv1alpha1.AttachResponse, error) {
 	if req.GetAttachmentId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Attach needs an attachment_id")
+	}
+	if f.Authority != nil {
+		if err := f.Authority.AuthorizeHost(ctx, req.GetAttachmentId(), "", req.GetHost()); err != nil {
+			return nil, err
+		}
 	}
 	subj, err := networkSubject(req.GetSubject())
 	if err != nil {
@@ -144,7 +153,12 @@ func (f *NetworkPlugin) live(id string) (string, int64, bool) {
 	return subj, a.req.GetEpoch(), true
 }
 
-func (f *NetworkPlugin) Promote(_ context.Context, req *networkpluginv1alpha1.PromoteRequest) (*networkpluginv1alpha1.PromoteResponse, error) {
+func (f *NetworkPlugin) Promote(ctx context.Context, req *networkpluginv1alpha1.PromoteRequest) (*networkpluginv1alpha1.PromoteResponse, error) {
+	if f.Authority != nil {
+		if err := f.Authority.AuthorizeHost(ctx, req.GetAttachmentId(), "", req.GetHost()); err != nil {
+			return nil, err
+		}
+	}
 	want, err := networkSubject(req.GetSubject())
 	if err != nil {
 		return nil, err

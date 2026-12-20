@@ -28,6 +28,10 @@ type VolumePlugin struct {
 	volumepluginv1alpha1.UnimplementedVolumePluginServer
 	Identity
 
+	// Authority, when set, enforces host scope on Stage and Promote
+	// (core.HostIncarnation); unset, any host is accepted.
+	Authority HostAuthority
+
 	mu       sync.Mutex
 	tracker  *subject.Tracker
 	staged   map[string]*volumeStage
@@ -58,9 +62,14 @@ func (f *VolumePlugin) Register(s *grpc.Server) {
 	volumepluginv1alpha1.RegisterVolumePluginServer(s, f)
 }
 
-func (f *VolumePlugin) Stage(_ context.Context, req *volumepluginv1alpha1.StageRequest) (*volumepluginv1alpha1.StageResponse, error) {
+func (f *VolumePlugin) Stage(ctx context.Context, req *volumepluginv1alpha1.StageRequest) (*volumepluginv1alpha1.StageResponse, error) {
 	if req.GetAttachmentId() == "" || req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Stage needs an attachment_id and a volume_id")
+	}
+	if f.Authority != nil {
+		if err := f.Authority.AuthorizeHost(ctx, req.GetAttachmentId(), req.GetVolumeId(), req.GetHost()); err != nil {
+			return nil, err
+		}
 	}
 	mode, err := grantMode(req.GetMode())
 	if err != nil {
@@ -100,7 +109,12 @@ func (f *VolumePlugin) live(id string) (string, int64, bool) {
 	return s.req.GetVolumeId(), s.req.GetEpoch(), true
 }
 
-func (f *VolumePlugin) Promote(_ context.Context, req *volumepluginv1alpha1.PromoteRequest) (*volumepluginv1alpha1.PromoteResponse, error) {
+func (f *VolumePlugin) Promote(ctx context.Context, req *volumepluginv1alpha1.PromoteRequest) (*volumepluginv1alpha1.PromoteResponse, error) {
+	if f.Authority != nil {
+		if err := f.Authority.AuthorizeHost(ctx, req.GetAttachmentId(), req.GetVolumeId(), req.GetHost()); err != nil {
+			return nil, err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	volumeID, epoch, err := holderOf(req.GetAttachmentId(), f.live, f.released)

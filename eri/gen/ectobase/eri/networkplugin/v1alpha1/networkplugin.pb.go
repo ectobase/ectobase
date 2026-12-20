@@ -35,7 +35,10 @@ type AttachRequest struct {
 	Context             []byte                `protobuf:"bytes,5,opt,name=context,proto3" json:"context,omitempty"`
 	AcceptedDeviceKinds []v1alpha1.DeviceKind `protobuf:"varint,6,rep,packed,name=accepted_device_kinds,json=acceptedDeviceKinds,proto3,enum=ectobase.eri.core.v1alpha1.DeviceKind" json:"accepted_device_kinds,omitempty"`
 	// mac requests a MAC address; empty lets the provider choose.
-	Mac           string `protobuf:"bytes,7,opt,name=mac,proto3" json:"mac,omitempty"`
+	Mac string `protobuf:"bytes,7,opt,name=mac,proto3" json:"mac,omitempty"`
+	// host is the incarnation the request is made on (core.HostIncarnation:
+	// host-scoped enforcement).
+	Host          *v1alpha1.HostIncarnation `protobuf:"bytes,8,opt,name=host,proto3" json:"host,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -119,6 +122,13 @@ func (x *AttachRequest) GetMac() string {
 	return ""
 }
 
+func (x *AttachRequest) GetHost() *v1alpha1.HostIncarnation {
+	if x != nil {
+		return x.Host
+	}
+	return nil
+}
+
 type AttachResponse struct {
 	state  protoimpl.MessageState  `protogen:"open.v1"`
 	Device *v1alpha1.NetworkDevice `protobuf:"bytes,1,opt,name=device,proto3" json:"device,omitempty"`
@@ -195,10 +205,13 @@ func (x *AttachResponse) GetNode() string {
 }
 
 type PromoteRequest struct {
-	state         protoimpl.MessageState   `protogen:"open.v1"`
-	AttachmentId  string                   `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
-	Subject       *v1alpha1.NetworkSubject `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
-	Epoch         int64                    `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	state        protoimpl.MessageState   `protogen:"open.v1"`
+	AttachmentId string                   `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	Subject      *v1alpha1.NetworkSubject `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
+	Epoch        int64                    `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	// host is the incarnation the request is made on (core.HostIncarnation:
+	// host-scoped enforcement).
+	Host          *v1alpha1.HostIncarnation `protobuf:"bytes,4,opt,name=host,proto3" json:"host,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -252,6 +265,13 @@ func (x *PromoteRequest) GetEpoch() int64 {
 		return x.Epoch
 	}
 	return 0
+}
+
+func (x *PromoteRequest) GetHost() *v1alpha1.HostIncarnation {
+	if x != nil {
+		return x.Host
+	}
+	return nil
 }
 
 type PromoteResponse struct {
@@ -390,7 +410,7 @@ var File_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto protoreflect.Fi
 
 const file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDesc = "" +
 	"\n" +
-	"7ectobase/eri/networkplugin/v1alpha1/networkplugin.proto\x12#ectobase.eri.networkplugin.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\xd3\x02\n" +
+	"7ectobase/eri/networkplugin/v1alpha1/networkplugin.proto\x12#ectobase.eri.networkplugin.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\x94\x03\n" +
 	"\rAttachRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
 	"\asubject\x18\x02 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x14\n" +
@@ -398,16 +418,18 @@ const file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDesc = "" 
 	"\x04mode\x18\x04 \x01(\x0e2%.ectobase.eri.core.v1alpha1.GrantModeR\x04mode\x12\x18\n" +
 	"\acontext\x18\x05 \x01(\fR\acontext\x12Z\n" +
 	"\x15accepted_device_kinds\x18\x06 \x03(\x0e2&.ectobase.eri.core.v1alpha1.DeviceKindR\x13acceptedDeviceKinds\x12\x10\n" +
-	"\x03mac\x18\a \x01(\tR\x03mac\"\x8b\x01\n" +
+	"\x03mac\x18\a \x01(\tR\x03mac\x12?\n" +
+	"\x04host\x18\b \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\"\x8b\x01\n" +
 	"\x0eAttachResponse\x12A\n" +
 	"\x06device\x18\x01 \x01(\v2).ectobase.eri.core.v1alpha1.NetworkDeviceR\x06device\x12\x10\n" +
 	"\x03mac\x18\x02 \x01(\tR\x03mac\x12\x10\n" +
 	"\x03mtu\x18\x03 \x01(\rR\x03mtu\x12\x12\n" +
-	"\x04node\x18\x04 \x01(\tR\x04node\"\x91\x01\n" +
+	"\x04node\x18\x04 \x01(\tR\x04node\"\xd2\x01\n" +
 	"\x0ePromoteRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
 	"\asubject\x18\x02 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x14\n" +
-	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x11\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x12?\n" +
+	"\x04host\x18\x04 \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\"\x11\n" +
 	"\x0fPromoteResponse\"\x90\x01\n" +
 	"\rDetachRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
@@ -434,35 +456,38 @@ func file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDescGZIP() 
 
 var file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_goTypes = []any{
-	(*AttachRequest)(nil),           // 0: ectobase.eri.networkplugin.v1alpha1.AttachRequest
-	(*AttachResponse)(nil),          // 1: ectobase.eri.networkplugin.v1alpha1.AttachResponse
-	(*PromoteRequest)(nil),          // 2: ectobase.eri.networkplugin.v1alpha1.PromoteRequest
-	(*PromoteResponse)(nil),         // 3: ectobase.eri.networkplugin.v1alpha1.PromoteResponse
-	(*DetachRequest)(nil),           // 4: ectobase.eri.networkplugin.v1alpha1.DetachRequest
-	(*DetachResponse)(nil),          // 5: ectobase.eri.networkplugin.v1alpha1.DetachResponse
-	(*v1alpha1.NetworkSubject)(nil), // 6: ectobase.eri.core.v1alpha1.NetworkSubject
-	(v1alpha1.GrantMode)(0),         // 7: ectobase.eri.core.v1alpha1.GrantMode
-	(v1alpha1.DeviceKind)(0),        // 8: ectobase.eri.core.v1alpha1.DeviceKind
-	(*v1alpha1.NetworkDevice)(nil),  // 9: ectobase.eri.core.v1alpha1.NetworkDevice
+	(*AttachRequest)(nil),            // 0: ectobase.eri.networkplugin.v1alpha1.AttachRequest
+	(*AttachResponse)(nil),           // 1: ectobase.eri.networkplugin.v1alpha1.AttachResponse
+	(*PromoteRequest)(nil),           // 2: ectobase.eri.networkplugin.v1alpha1.PromoteRequest
+	(*PromoteResponse)(nil),          // 3: ectobase.eri.networkplugin.v1alpha1.PromoteResponse
+	(*DetachRequest)(nil),            // 4: ectobase.eri.networkplugin.v1alpha1.DetachRequest
+	(*DetachResponse)(nil),           // 5: ectobase.eri.networkplugin.v1alpha1.DetachResponse
+	(*v1alpha1.NetworkSubject)(nil),  // 6: ectobase.eri.core.v1alpha1.NetworkSubject
+	(v1alpha1.GrantMode)(0),          // 7: ectobase.eri.core.v1alpha1.GrantMode
+	(v1alpha1.DeviceKind)(0),         // 8: ectobase.eri.core.v1alpha1.DeviceKind
+	(*v1alpha1.HostIncarnation)(nil), // 9: ectobase.eri.core.v1alpha1.HostIncarnation
+	(*v1alpha1.NetworkDevice)(nil),   // 10: ectobase.eri.core.v1alpha1.NetworkDevice
 }
 var file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_depIdxs = []int32{
-	6, // 0: ectobase.eri.networkplugin.v1alpha1.AttachRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	7, // 1: ectobase.eri.networkplugin.v1alpha1.AttachRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
-	8, // 2: ectobase.eri.networkplugin.v1alpha1.AttachRequest.accepted_device_kinds:type_name -> ectobase.eri.core.v1alpha1.DeviceKind
-	9, // 3: ectobase.eri.networkplugin.v1alpha1.AttachResponse.device:type_name -> ectobase.eri.core.v1alpha1.NetworkDevice
-	6, // 4: ectobase.eri.networkplugin.v1alpha1.PromoteRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	6, // 5: ectobase.eri.networkplugin.v1alpha1.DetachRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	0, // 6: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Attach:input_type -> ectobase.eri.networkplugin.v1alpha1.AttachRequest
-	2, // 7: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Promote:input_type -> ectobase.eri.networkplugin.v1alpha1.PromoteRequest
-	4, // 8: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Detach:input_type -> ectobase.eri.networkplugin.v1alpha1.DetachRequest
-	1, // 9: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Attach:output_type -> ectobase.eri.networkplugin.v1alpha1.AttachResponse
-	3, // 10: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Promote:output_type -> ectobase.eri.networkplugin.v1alpha1.PromoteResponse
-	5, // 11: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Detach:output_type -> ectobase.eri.networkplugin.v1alpha1.DetachResponse
-	9, // [9:12] is the sub-list for method output_type
-	6, // [6:9] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	6,  // 0: ectobase.eri.networkplugin.v1alpha1.AttachRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	7,  // 1: ectobase.eri.networkplugin.v1alpha1.AttachRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
+	8,  // 2: ectobase.eri.networkplugin.v1alpha1.AttachRequest.accepted_device_kinds:type_name -> ectobase.eri.core.v1alpha1.DeviceKind
+	9,  // 3: ectobase.eri.networkplugin.v1alpha1.AttachRequest.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	10, // 4: ectobase.eri.networkplugin.v1alpha1.AttachResponse.device:type_name -> ectobase.eri.core.v1alpha1.NetworkDevice
+	6,  // 5: ectobase.eri.networkplugin.v1alpha1.PromoteRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	9,  // 6: ectobase.eri.networkplugin.v1alpha1.PromoteRequest.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	6,  // 7: ectobase.eri.networkplugin.v1alpha1.DetachRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	0,  // 8: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Attach:input_type -> ectobase.eri.networkplugin.v1alpha1.AttachRequest
+	2,  // 9: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Promote:input_type -> ectobase.eri.networkplugin.v1alpha1.PromoteRequest
+	4,  // 10: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Detach:input_type -> ectobase.eri.networkplugin.v1alpha1.DetachRequest
+	1,  // 11: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Attach:output_type -> ectobase.eri.networkplugin.v1alpha1.AttachResponse
+	3,  // 12: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Promote:output_type -> ectobase.eri.networkplugin.v1alpha1.PromoteResponse
+	5,  // 13: ectobase.eri.networkplugin.v1alpha1.NetworkPlugin.Detach:output_type -> ectobase.eri.networkplugin.v1alpha1.DetachResponse
+	11, // [11:14] is the sub-list for method output_type
+	8,  // [8:11] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_init() }
