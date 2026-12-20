@@ -646,6 +646,24 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 	// the broker looks every second and reports within its health interval.
 	const stopWithin = 15*time.Second + healthInterval + 10*time.Second
 	golden := &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenPool}}
+	// processesReported waits for a health report written after it was
+	// called that shows both cell processes operational. A report found at
+	// once may be the last one of a broker an earlier spec restarted: the
+	// new broker's first reports call both processes unavailable until it
+	// has seen their election Leases renewed (liveness.Observer.Renewed), so
+	// a condition read then is no effect of what a spec stops.
+	processesReported := func() {
+		GinkgoHelper()
+		since := time.Now()
+		Eventually(func(g Gomega) {
+			cc := goldenCell(g)
+			g.Expect(cc.Status.Health).NotTo(BeNil())
+			g.Expect(cc.Status.Health.ReportedAt.Time.After(since)).To(BeTrue(), "a report written after %v", since)
+			for _, t := range []string{computev1alpha1.ConditionSchedulingReady, computev1alpha1.ConditionRecoveryControllerReady} {
+				g.Expect(meta.IsStatusConditionTrue(cc.Status.Conditions, t)).To(BeTrue(), "%s: %v", t, meta.FindStatusCondition(cc.Status.Conditions, t))
+			}
+		}).WithTimeout(stopWithin).Should(Succeed())
+	}
 
 	It("turns SchedulingReady False while the cell scheduler is down, and guests run on (§8)", func() {
 		expectPlaceable()
@@ -653,6 +671,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		DeferCleanup(func() { releaseMachine(m, 1, pool, hosts) })
 		waitRunning(m, 1)
 
+		processesReported()
 		By("stopping the cell scheduler")
 		goldenScheduler.Stop()
 		restarted := false
@@ -666,8 +685,8 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonSchedulerUnavailable))
 		}).WithTimeout(stopWithin).Should(Succeed())
-		Expect(meta.FindStatusCondition(goldenCell(Default).Status.Conditions, computev1alpha1.ConditionRecoveryControllerReady)).To(
-			HaveField("Status", metav1.ConditionTrue), "the controller manager runs on")
+		rc := meta.FindStatusCondition(goldenCell(Default).Status.Conditions, computev1alpha1.ConditionRecoveryControllerReady)
+		Expect(rc).To(HaveField("Status", metav1.ConditionTrue), "the controller manager runs on: %+v", rc)
 		guestRunsOn(m)
 
 		By("a new Machine: the cell takes no placement")
@@ -689,6 +708,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		DeferCleanup(func() { releaseMachine(m, 1, pool, hosts) })
 		waitRunning(m, 1)
 
+		processesReported()
 		By("stopping the cell controller manager")
 		goldenControllerManager.Stop()
 		restarted := false
