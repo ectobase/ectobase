@@ -402,7 +402,7 @@ func TestJournalCreateResolution(t *testing.T) {
 	_, _ = j.Begin(JournalCreateMachine, machineKey("i1", 1))
 	_, _ = j.Begin(JournalCreateMachine, machineKey("i2", 1))
 	_ = j.Abandon()
-	if err := j.ResolveListed(map[MachineKey]bool{{ID: "i1", Epoch: 1}: true}); err != nil {
+	if err := j.ResolveListed([]*machinev1alpha1.Machine{{Ref: &machinev1alpha1.MachineRef{Id: "i1", Epoch: 1}}}); err != nil {
 		t.Fatal(err)
 	}
 	un := j.Unresolved()
@@ -670,5 +670,70 @@ func TestJournalStateOfARefusedCall(t *testing.T) {
 	}
 	if got := journalState(status.Error(codes.Unavailable, "connection lost")); got != JournalUncertain {
 		t.Errorf("an unanswered call: %v, want Uncertain", got)
+	}
+}
+
+// TestJournalAttemptResolution: an uncertain Migrate or CancelMigration is
+// resolved by a listed machine of its ERI id, Machine UID and epoch that
+// reports a migration of its attempt and endpoint, in any phase, whatever
+// session, incarnation or boot made the call. Nothing else listed resolves
+// it, and no new session (a restart, a reboot) does.
+func TestJournalAttemptResolution(t *testing.T) {
+	ref := &machinev1alpha1.MachineRef{Id: "i1", MachineId: "m-i1", Epoch: 1}
+	listing := func(id, machineUID string, epoch int64, attempt, endpoint string, phase machinev1alpha1.MigrationPhase) []*machinev1alpha1.Machine {
+		m := &machinev1alpha1.Machine{Ref: &machinev1alpha1.MachineRef{Id: id, MachineId: machineUID, Epoch: epoch}}
+		if attempt != "" {
+			m.Migration = &machinev1alpha1.MigrationStatus{AttemptId: attempt, TargetEndpoint: endpoint, Phase: phase}
+		}
+		return []*machinev1alpha1.Machine{m}
+	}
+	const (
+		running   = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING
+		failed    = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED
+		cancelled = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED
+	)
+	for _, tc := range []struct {
+		name     string
+		listed   []*machinev1alpha1.Machine
+		resolved bool
+	}{
+		{"the attempt running", listing("i1", "m-i1", 1, "a1", "fake://t", running), true},
+		{"the attempt failed", listing("i1", "m-i1", 1, "a1", "fake://t", failed), true},
+		{"the attempt cancelled", listing("i1", "m-i1", 1, "a1", "fake://t", cancelled), true},
+		{"another attempt", listing("i1", "m-i1", 1, "a2", "fake://t", running), false},
+		{"no migration", listing("i1", "m-i1", 1, "", "", 0), false},
+		{"another epoch", listing("i1", "m-i1", 2, "a1", "fake://t", running), false},
+		{"another Machine UID", listing("i1", "m-other", 1, "a1", "fake://t", running), false},
+		{"another endpoint", listing("i1", "m-i1", 1, "a1", "fake://other", running), false},
+		{"another machine", listing("i2", "m-i1", 1, "a1", "fake://t", running), false},
+		{"nothing listed", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := initDir(t)
+			// An earlier incarnation's session, in an earlier boot, made
+			// the calls and ended before their answers.
+			old := openVerified(t, dir, "")
+			old.SetHostUID("u-old")
+			_, _ = old.BeginAttempt(JournalMigrate, "a1", ref, "fake://t")
+			_, _ = old.BeginAttempt(JournalCancelMigration, "a1", ref, "fake://t")
+			_ = old.Close()
+
+			j := openVerified(t, dir, old.Annotation())
+			j.SetHostUID("u-new")
+			if len(j.Unresolved()) != 2 {
+				t.Fatalf("unresolved %+v, want the Migrate and the CancelMigration", j.Unresolved())
+			}
+			if err := j.ResolveListed(tc.listed); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(j.Unresolved()) == 0; got != tc.resolved {
+				t.Fatalf("unresolved %+v, want resolved %v", j.Unresolved(), tc.resolved)
+			}
+			// The resolution is durable, and no new session alone resolves.
+			k := openVerified(t, dir, j.Annotation())
+			if got := len(k.Unresolved()) == 0; got != tc.resolved {
+				t.Fatalf("after a restart: unresolved %+v, want resolved %v", k.Unresolved(), tc.resolved)
+			}
+		})
 	}
 }

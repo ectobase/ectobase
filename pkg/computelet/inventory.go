@@ -113,13 +113,10 @@ func (h *heartbeat) report(ctx context.Context) error {
 	case err != nil:
 		r.incompleteReason = reasonRuntimeUnavailable
 	default:
-		listed := map[MachineKey]bool{}
-		for _, m := range resp.GetMachines() {
-			listed[MachineKey{ID: m.GetRef().GetId(), Epoch: m.GetRef().GetEpoch()}] = true
-		}
 		// An uncertain create whose machine is listed resolves: the
-		// machine exists, and is classified below.
-		if err := j.ResolveListed(listed); err != nil {
+		// machine exists, and is classified below. So does an uncertain
+		// Migrate or CancelMigration whose attempt a machine reports.
+		if err := j.ResolveListed(resp.GetMachines()); err != nil {
 			r.incompleteReason = ReasonJournalUnwritable
 			break
 		}

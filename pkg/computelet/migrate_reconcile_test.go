@@ -800,3 +800,93 @@ func (h *harness) setInstance(t *testing.T, want *runtimev1alpha1.MachineInstanc
 		t.Fatal(err)
 	}
 }
+
+// inventoryPass resolves h's journal from the machines the fake host lists,
+// as the inventory pass does (see ResolveListed).
+func (h *harness) inventoryPass(t *testing.T) {
+	t.Helper()
+	list, err := h.machineC.ListMachines(context.Background(), &machinev1alpha1.ListMachinesRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.r.journal.ResolveListed(list.GetMachines()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A Migrate whose answer was lost, and whose session ended before any
+// later call of its attempt was answered, is resolved by the host listing
+// the attempt: otherwise, once the attempt ends without handing the
+// machine over and central rolls back, nothing calls the attempt again
+// (the withdrawn answer is settled), the source runs on and is never
+// deleted, and the entry would keep the host quarantined for good. Only a
+// listing that names the attempt resolves it: one that shows another
+// attempt, or none, leaves it unresolved, as the Migrate may still start.
+func TestUncertainMigrateResolvedByTheListedAttempt(t *testing.T) {
+	dir := initDir(t)
+	h := newHarness(t, boundInstance(migratingTo(testEndpoint)), boundGrant())
+	h.acquire(t)
+	h.r.journal = openVerified(t, dir, "")
+	h.machines.SetMigrationHook(func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome { return fake.MigrationFails })
+	h.machines.DropAnswers("Migrate", 1)
+	if _, err := h.reconcile(t); err == nil {
+		t.Fatal("the reconcile whose Migrate answer is lost succeeded")
+	}
+	ann := h.r.journal.Annotation()
+	_ = h.r.journal.Close()
+
+	// The computelet restarts: a new session reads the Migrate back
+	// Uncertain. The host shows the attempt, which failed before its
+	// transfer, so it calls nothing of the attempt, and reports it.
+	h.r.journal = openVerified(t, dir, ann)
+	if un := h.r.journal.Unresolved(); len(un) != 1 || un[0].Op != JournalMigrate {
+		t.Fatalf("unresolved %+v, want the Migrate", un)
+	}
+	calls := h.calls.count(migrateMethod) + h.calls.count(cancelMethod)
+	h.reconcileOK(t)
+	// Central rolls back on that positive evidence: the withdrawn answer
+	// is settled, and nothing is called.
+	report, _ := h.migrationReport()
+	if report == nil || !NeverHandedOver(&runtimev1alpha1.InstanceMigrationStatus{
+		Phase: *report.Phase, Durable: report.Durable != nil && *report.Durable, TransferStarted: report.TransferStarted != nil && *report.TransferStarted}) {
+		t.Fatalf("migration report %+v, want a durable Failed before the transfer", report)
+	}
+	h.setInstance(t, boundInstance(withdrawn(testEndpoint)))
+	h.setReport(t, report)
+	h.reconcileOK(t)
+	if got := h.calls.count(migrateMethod) + h.calls.count(cancelMethod) - calls; got != 0 {
+		t.Fatalf("%d calls of the attempt after the restart, want none: %v", got, h.calls.methods())
+	}
+	if len(h.r.journal.Unresolved()) != 1 {
+		t.Fatal("nothing but the inventory pass resolves the Migrate")
+	}
+
+	h.inventoryPass(t)
+	if un := h.r.journal.Unresolved(); len(un) != 0 {
+		t.Fatalf("unresolved %+v after the host listed the attempt", un)
+	}
+	if e := h.r.journal.Entries(); e[0].Resolved != resolvedListed {
+		t.Fatalf("the Migrate is resolved %q, want %q", e[0].Resolved, resolvedListed)
+	}
+}
+
+// setReport stores the migration report r on the instance the reconciler
+// reads, as its apply would have.
+func (h *harness) setReport(t *testing.T, r *runtimeac.InstanceMigrationStatusApplyConfiguration) {
+	t.Helper()
+	cur := &runtimev1alpha1.MachineInstance{}
+	if err := h.r.Get(context.Background(), client.ObjectKeyFromObject(boundInstance()), cur); err != nil {
+		t.Fatal(err)
+	}
+	m := &runtimev1alpha1.InstanceMigrationStatus{Phase: *r.Phase}
+	for dst, src := range map[*string]*string{&m.TargetEndpoint: r.TargetEndpoint, &m.AttemptID: r.AttemptID, &m.Message: r.Message} {
+		if src != nil {
+			*dst = *src
+		}
+	}
+	m.Durable, m.TransferStarted = r.Durable != nil && *r.Durable, r.TransferStarted != nil && *r.TransferStarted
+	cur.Status.Migration = m
+	if err := h.r.Status().Update(context.Background(), cur); err != nil {
+		t.Fatal(err)
+	}
+}
