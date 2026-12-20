@@ -666,8 +666,8 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonSchedulerUnavailable))
 		}).WithTimeout(stopWithin).Should(Succeed())
-		Expect(meta.IsStatusConditionTrue(goldenCell(Default).Status.Conditions, computev1alpha1.ConditionRecoveryControllerReady)).To(BeTrue(),
-			"the controller manager runs on")
+		Expect(meta.FindStatusCondition(goldenCell(Default).Status.Conditions, computev1alpha1.ConditionRecoveryControllerReady)).To(
+			HaveField("Status", metav1.ConditionTrue), "the controller manager runs on")
 		guestRunsOn(m)
 
 		By("a new Machine: the cell takes no placement")

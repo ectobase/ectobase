@@ -24,6 +24,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/teststorage"
@@ -545,6 +546,9 @@ var _ = Describe("recovery", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "inc", "small", vol, goldenOnly), 1)
 		h := hostNamed(hosts, m.Status.Host)
+		// The old incarnation's attachments of epoch 1: kept, as its VM, by
+		// the new one (foreign), and removed by the operator below.
+		epoch1 := h.network.AttachmentIDs()
 		old := &runtimev1alpha1.Host{}
 		Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, old)).To(Succeed())
 
@@ -581,6 +585,12 @@ var _ = Describe("recovery", func() {
 		By("starting the cell controller manager: the old incarnation's copy asks for recovery at once")
 		startGoldenControllerManager()
 		running = true
+		// The cell reports the controller manager ready again, as the
+		// specs after this one expect.
+		Eventually(func(g Gomega) {
+			c := cellCondition(g, computev1alpha1.ConditionRecoveryControllerReady)
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		}).WithTimeout(time.Minute).Should(Succeed())
 		m = waitRunning(m, 2)
 		f := &runtimev1alpha1.Fence{}
 		Expect(central.Get(ctx, key("inc.e1"), f)).To(Succeed())
@@ -608,6 +618,10 @@ var _ = Describe("recovery", func() {
 				_, err := h.machines.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: vm.GetRef()})
 				Expect(err).NotTo(HaveOccurred())
 			}
+		}
+		for _, id := range epoch1 {
+			_, err := h.network.Detach(ctx, &networkpluginv1alpha1.DetachRequest{AttachmentId: id})
+			Expect(err).NotTo(HaveOccurred())
 		}
 		releaseMachine(m, 2, pool, hosts)
 		deleteVolume(vol)
