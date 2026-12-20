@@ -28,6 +28,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -110,6 +111,39 @@ var _ = Describe("broker", func() {
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "broker-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
 		DeferCleanup(central.Delete, ctx, ns)
+	})
+
+	// Cell allocation and fencing design §4.17 (B7.4b.12 Step 5b).
+	It("neither delivers nor reflects while the cell's restore barrier is Establishing, and resumes once it is Established", func() {
+		setRestore := func(r *runtimev1alpha1.CellRestore) {
+			GinkgoHelper()
+			Eventually(func() error {
+				cfg := &runtimev1alpha1.CellConfiguration{}
+				if err := pool.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellConfigurationName}, cfg); err != nil {
+					return err
+				}
+				cfg.Spec.Restore = r
+				return pool.Update(ctx, cfg)
+			}).Should(Succeed())
+		}
+		setRestore(&runtimev1alpha1.CellRestore{Phase: runtimev1alpha1.CellRestoreEstablishing, StartedAt: metav1.Now(), Reason: "test"})
+		DeferCleanup(func() { setRestore(nil) })
+		// The broker's cache shows the marker before the delivery is made.
+		Eventually(func(g Gomega) {
+			cfg, err := cellconfig.NewReader(pool).Get(ctx)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(cfg.Restore).NotTo(BeNil())
+		}).Should(Succeed())
+		time.Sleep(time.Second)
+
+		newMachine("web", servedPool)
+		Consistently(replicaExists).WithArguments("web.e1").WithTimeout(3*time.Second).Should(BeFalse(), "delivered while Establishing")
+		centralInst := &runtimev1alpha1.MachineInstance{}
+		Expect(central.Get(ctx, key("web.e1"), centralInst)).To(Succeed())
+		Expect(meta.FindStatusCondition(centralInst.Status.Conditions, runtimev1alpha1.ConditionDelivered)).To(BeNil(), "reflected while Establishing")
+
+		setRestore(&runtimev1alpha1.CellRestore{Phase: runtimev1alpha1.CellRestoreEstablished, StartedAt: metav1.Now(), Reason: "test"})
+		Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue(), "delivered once Established")
 	})
 
 	It("delivers a placed instance whose grants are Ready", func() {

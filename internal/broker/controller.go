@@ -5,6 +5,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/cellconfig"
 )
 
 // Reconciler delivers instances placed on PoolName from central into this pool
@@ -65,9 +67,29 @@ type Reconciler struct {
 	// its status reflection go on. Nil: none is tracked, each is retried as
 	// any failure is.
 	Refusals *DeliveryRefusals
+	// Config reads the cell's configuration (cellconfig.Reader.Get). While
+	// its restore marker is Establishing the broker neither delivers nor
+	// reflects (cell allocation and fencing design §4.17): nothing moves
+	// between central and the cell until every record is behind the restore
+	// barrier. Nil, or a cell without a configuration, holds nothing back.
+	Config func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error)
 }
 
+// restoreWait is how soon an instance is looked at again while the cell's
+// restore barrier is being established.
+const restoreWait = 5 * time.Second
+
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	if r.Config != nil {
+		cfg, err := r.Config(ctx)
+		switch {
+		case errors.Is(err, cellconfig.ErrMissing):
+		case err != nil:
+			return ctrl.Result{}, err
+		case cfg.Restore != nil && cfg.Restore.Phase == runtimev1alpha1.CellRestoreEstablishing:
+			return ctrl.Result{RequeueAfter: restoreWait}, nil
+		}
+	}
 	wait, err := r.deliver(ctx, req)
 	if err != nil {
 		return ctrl.Result{}, err

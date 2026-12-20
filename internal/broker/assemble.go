@@ -152,6 +152,7 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 				PoolReader:    mgr.GetAPIReader(),
 				PoolName:      c.Pool,
 				Refusals:      refusals,
+				Config:        cellConfig.Get,
 			}).SetupWithManager(mgr, cc); err != nil {
 				return fmt.Errorf("setting up the broker: %w", err)
 			}

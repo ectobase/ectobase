@@ -128,6 +128,7 @@ cellScheduler:
   # (--cell-kubeconfig comes from the cell). leader-elect must stay true
   # and leader-election-namespace ectobase-election.
   flags:
+    allocation-sweep-period: 10m
     health-probe-bind-address: ":8081"
     leader-elect: true
     leader-election-namespace: ectobase-election

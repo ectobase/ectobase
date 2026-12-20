@@ -15,7 +15,7 @@ const name = "ectobase-cell-controller-manager"
 // newFlagSet returns the binary's flags, and a function that checks them
 // once parsed and returns them.
 func newFlagSet() (*flag.FlagSet, func() (*cellprocess.Flags, error)) {
-	return cellprocess.NewFlagSet(name)
+	return cellprocess.NewFlagSet(name, nil)
 }
 
 func parseFlags(args []string) (*cellprocess.Flags, error) {

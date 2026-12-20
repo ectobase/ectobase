@@ -53,24 +53,26 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 	if err := mgr.AddReadyzCheck("cell-configuration", cellConfig.Check); err != nil {
 		return err
 	}
-	renewer := &progress.Renewer{
-		Namespace: runtimev1alpha1.DefaultElectionNamespace,
-		Name:      policy.LeaseSchedulerProgress,
-		Bound:     o.StallBound,
-		Holder:    o.Holder,
-	}
-	if err := progress.Add(mgr, renewer); err != nil {
-		return fmt.Errorf("adding the progress Lease: %w", err)
-	}
 	reader := o.APIReader
 	if reader == nil {
 		reader = mgr.GetAPIReader()
 	}
 	// The allocation sweep (design §4.11, §4.17): placement waits for
-	// its first classification.
+	// its first classification, and so does the progress Lease, so the
+	// cell does not report scheduling ready before it.
 	sweep := &Sweep{Reader: reader, Client: mgr.GetClient(), Period: o.SweepPeriod, Gate: o.SweepGate}
 	if err := mgr.Add(sweep); err != nil {
 		return fmt.Errorf("adding the allocation sweep: %w", err)
+	}
+	renewer := &progress.Renewer{
+		Namespace: runtimev1alpha1.DefaultElectionNamespace,
+		Name:      policy.LeaseSchedulerProgress,
+		Bound:     o.StallBound,
+		Holder:    o.Holder,
+		Ready:     sweep.Classified,
+	}
+	if err := progress.Add(mgr, renewer); err != nil {
+		return fmt.Errorf("adding the progress Lease: %w", err)
 	}
 	if err := (&Reconciler{
 		Client:         mgr.GetClient(),

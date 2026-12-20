@@ -100,3 +100,64 @@ kubectl patch hostallocation H --type=merge -p '{"spec":{"lostQuarantineUntil":n
 ```
 
 Only a cell admin may lower it, and the write must carry the annotation.
+
+## NIC slots of interfaces added to a running instance
+
+An interface added to a bound instance copy needs a NIC slot on its
+grant's plugin in the host's record before anything consumes it. The cell
+scheduler grows the instance's entry (a NIC grow; a NIC replace when the
+grant's plugin changed) and only then labels the grant copy for the host,
+so the computelet never sees it earlier. While the plugin has no free
+slot, or the record is over its capacity in any dimension, or full, the
+instance copy reports `InterfacesReserved=False` with reason `NoFit` and a
+message naming the interfaces; the VM runs on without them, and the
+scheduler tries again on the record's and the grants' changes and every
+10 seconds. Once every interface holds a slot the condition turns True.
+
+A removed interface is not gated. Its slot stays held until its grant copy
+is gone (or no longer the instance's) and carries neither the host label
+nor the computelet's finalizer; the scheduler then shrinks the entry.
+
+## Restoring a cell's etcd
+
+The cell detects no restore by itself: a restored record may claim to be
+consistent while it lacks entries for machines that ran after the
+snapshot. After **any** restore of the cell's etcd, this procedure is
+mandatory, before anything else of the cell runs again:
+
+1. **Establish the barrier.** Start the cell-apiserver only. As a cell
+   admin, run:
+
+   ```sh
+   KUBECONFIG=cell-admin.kubeconfig hack/cell-restore-quarantine.sh "restored from <snapshot>"
+   ```
+
+   It sets `CellConfiguration` `spec.restore.phase` to `Establishing`
+   (the broker then neither delivers nor reflects), sets `restorePending`
+   on every `HostAllocation` (with an `InventoryPending` quarantine where
+   the record has none), creates a quarantined, `restorePending` record
+   for every Host without one, repeats until every Host is covered, and
+   sets the phase to `Established`. It runs the `restore-quarantine`
+   subcommand of `ectobase-cell-scheduler` (`CELL_SCHEDULER` names the
+   binary). Every step is idempotent and lowers no barrier: if the script
+   is interrupted, run it again. While `spec.restore` is present, every
+   record the scheduler creates is `restorePending` too.
+2. **Start the processes.** The broker resumes once the phase is
+   `Established`. Each computelet starts a new session and reports a
+   fresh inventory. The scheduler places nothing until its first sweep
+   has classified every host.
+3. **Reconcile.** Unexplained bindings become `MissingReservation`
+   (repair them as above), unexplained machines `ForeignMachines`.
+4. **Resolve** with the host's operator wherever the evidence is
+   incomplete: an unavailable runtime, an incomplete inventory, unresolved
+   operations (`ectobase-computelet journal resolve`).
+5. **Clear** `restorePending` per host as a cell admin. The cell admits it
+   only while the record is quarantined and that quarantine is clearable:
+   the host consistent and a fresh inventory of its current session. Clear
+   the quarantine in the same write, or let the scheduler clear it. When no
+   record is `restorePending`, remove `spec.restore` from the
+   `CellConfiguration`.
+
+A restored record admits no reservation, NIC grow or bind until step 5.
+Skipping step 1 leaves the cell placing against records that may miss
+running machines until the next sweep and inventory.

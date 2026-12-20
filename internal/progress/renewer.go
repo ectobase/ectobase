@@ -66,6 +66,10 @@ type Renewer struct {
 	Tracker *Tracker
 	// Synced reports whether the process's caches are synced.
 	Synced func() bool
+	// Ready, when set, must also report true for a renewal: what else the
+	// process must have done in its tenure before its progress counts (the
+	// cell scheduler: its first allocation classification, design §4.11).
+	Ready func() bool
 	// Now is the local clock; nil means time.Now. Wrap must be given the
 	// same clock.
 	Now func() time.Time
@@ -96,9 +100,9 @@ func (r *Renewer) Start(ctx context.Context) error {
 	for {
 		now := r.now()
 		switch {
-		case !r.Synced():
+		case !r.Synced() || (r.Ready != nil && !r.Ready()):
 			if !waiting {
-				log.Info("caches not synced: not renewing the progress Lease")
+				log.Info("caches not synced, or the process not ready: not renewing the progress Lease")
 			}
 			waiting = true
 		// Stalled past the bound and a whole Lease duration on top: whoever
