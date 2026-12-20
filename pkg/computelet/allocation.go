@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -25,6 +26,8 @@ import (
 type allocation struct {
 	hostUID types.UID
 	record  *runtimev1alpha1.HostAllocation
+	// host is the Host as read, its inventory with it (nil: none).
+	host *runtimev1alpha1.Host
 }
 
 // readAllocation reads the host's Host and record uncached. A Host that is
@@ -38,7 +41,7 @@ func (r *instanceReconciler) readAllocation(ctx context.Context) (allocation, er
 	case err != nil:
 		return a, fmt.Errorf("reading the host: %w", err)
 	}
-	a.hostUID = host.UID
+	a.hostUID, a.host = host.UID, host
 	rec := &runtimev1alpha1.HostAllocation{}
 	switch err := r.reader.Get(ctx, client.ObjectKey{Name: r.host}, rec); {
 	case apierrors.IsNotFound(err):
@@ -150,39 +153,110 @@ func (g *gateRefusal) Error() string { return g.Message }
 //     target central has not advanced (a Promote of an instance whose role
 //     turned Active is admitted).
 func (a allocation) check(inst *runtimev1alpha1.MachineInstance, op gatedOp, iface, plugin string) *gateRefusal {
+	retryOnly, refusal := a.decide(inst, op, iface, plugin)
+	if retryOnly {
+		// Only gate.check's context lets the session tell a repeat.
+		return &gateRefusal{Reason: runtimev1alpha1.ReasonAllocationQuarantined,
+			Message: fmt.Sprintf("%s is not made: the host's allocation record is quarantined (%s)", op, runtimev1alpha1.QuarantineUnresolvedOperations)}
+	}
+	return refusal
+}
+
+// decide is check, and says whether op may be made only as the exact
+// repeat of an unresolved operation (retryOnly): under an
+// UnresolvedOperations quarantine (reconciliation).
+//   - the inventory quarantine admits nothing else, and that only when it
+//     is UnresolvedOperations alone (no ForeignMachines, no
+//     InventoryPending: the journal is not trusted yet), the record is not
+//     restorePending, and the host's current, complete inventory of its
+//     incarnation reports no foreign machine: none of them gains a bypass;
+//   - only for an Active copy's Attach, Stage, CreateMachine or power-on:
+//     a migration target's calls have their attempt's authority, and wait;
+//   - every other check (the entry, its epoch, the slot, Overcommitted)
+//     still applies: a repeat that may create what is absent is an
+//     activation;
+//   - the session makes the call only as the exact repeat (op and journal
+//     key) of an uncertain one, at an endpoint promising its safe retry
+//     (sessionConn.retryOnly): anything new, a reservation, a machine or an
+//     attachment, is refused.
+func (a allocation) decide(inst *runtimev1alpha1.MachineInstance, op gatedOp, iface, plugin string) (retryOnly bool, refusal *gateRefusal) {
 	refuse := func(reason, format string, args ...any) *gateRefusal {
 		return &gateRefusal{Reason: reason, Message: fmt.Sprintf("%s is not made: ", op) + fmt.Sprintf(format, args...)}
 	}
 	rec := a.record
 	if rec != nil && rec.Spec.HostUID == a.hostUID && a.hostUID != "" {
-		switch {
+		switch q := rec.Spec.Quarantine; {
 		case rec.Spec.RestorePending:
-			return refuse(runtimev1alpha1.ReasonAllocationQuarantined, "the host's allocation record awaits the restore procedure")
-		case rec.Spec.Quarantine != nil && inventoryQuarantine(rec.Spec.Quarantine.Reason):
-			return refuse(runtimev1alpha1.ReasonAllocationQuarantined, "the host's allocation record is quarantined (%s)", rec.Spec.Quarantine.Reason)
+			return false, refuse(runtimev1alpha1.ReasonAllocationQuarantined, "the host's allocation record awaits the restore procedure")
+		case q != nil && slices.ContainsFunc(q.All(), inventoryQuarantine):
+			if why := a.reconciliation(inst, op, q); why != "" {
+				return false, refuse(runtimev1alpha1.ReasonAllocationQuarantined, "the host's allocation record is quarantined (%s): %s",
+					strings.Join(reasonNames(q.All()), ", "), why)
+			}
+			retryOnly = true
 		}
 	}
 	e, why := a.entryOf(inst)
 	if e == nil {
-		return refuse(runtimev1alpha1.ReasonAllocationMissing, "%s", why)
+		return false, refuse(runtimev1alpha1.ReasonAllocationMissing, "%s", why)
 	}
 	if iface != "" {
 		i := slices.IndexFunc(e.Interfaces, func(s runtimev1alpha1.AllocationInterface) bool { return s.Name == iface })
 		switch {
 		case i < 0:
-			return refuse(runtimev1alpha1.ReasonAllocationMissing, "the instance's entry holds no slot for interface %s", iface)
+			return false, refuse(runtimev1alpha1.ReasonAllocationMissing, "the instance's entry holds no slot for interface %s", iface)
 		case e.Interfaces[i].Plugin != plugin:
-			return refuse(runtimev1alpha1.ReasonAllocationMissing, "the instance's entry holds interface %s on plugin %s, its grant is on %s",
+			return false, refuse(runtimev1alpha1.ReasonAllocationMissing, "the instance's entry holds interface %s on plugin %s, its grant is on %s",
 				iface, e.Interfaces[i].Plugin, plugin)
 		}
 	}
 	if meta.IsStatusConditionTrue(rec.Status.Conditions, runtimev1alpha1.ConditionOvercommitted) {
 		target := inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget
 		if target || op == opCreate || op == opAttach || op == opPowerOn || op == opPrepare {
-			return refuse(runtimev1alpha1.ReasonOvercommitted, "the host's allocation record is Overcommitted")
+			return false, refuse(runtimev1alpha1.ReasonOvercommitted, "the host's allocation record is Overcommitted")
 		}
 	}
-	return nil
+	return retryOnly, nil
+}
+
+// reconciliation is why the inventory quarantine q admits not even the
+// repeat of an unresolved operation op on inst (see decide), "" if it
+// admits it.
+func (a allocation) reconciliation(inst *runtimev1alpha1.MachineInstance, op gatedOp, q *runtimev1alpha1.AllocationQuarantine) string {
+	for _, r := range q.All() {
+		if inventoryQuarantine(r) && r != runtimev1alpha1.QuarantineUnresolvedOperations {
+			return "no gated operation is made"
+		}
+	}
+	if _, ok := retryOps[op]; !ok || inst.Spec.Role != runtimev1alpha1.RoleActive {
+		return "only an Active copy's repeat of an unresolved Attach, Stage, CreateMachine or power-on is made"
+	}
+	var inv *runtimev1alpha1.HostInventory
+	if a.host != nil {
+		inv = a.host.Status.Inventory
+	}
+	switch {
+	case inv == nil || inv.HostUID != a.hostUID:
+		return "the host reports no inventory of its incarnation"
+	case !meta.IsStatusConditionTrue(a.host.Status.Conditions, runtimev1alpha1.ConditionInventoryComplete):
+		return "the host's inventory is not complete"
+	case len(inv.ForeignMachines) > 0 || !meta.IsStatusConditionFalse(a.host.Status.Conditions, runtimev1alpha1.ConditionForeignMachines):
+		return "the host's inventory reports a foreign machine"
+	}
+	return ""
+}
+
+// retryOps are the gated operations an UnresolvedOperations quarantine
+// admits as the exact repeat of an unresolved one, with their journal op.
+var retryOps = map[gatedOp]JournalOp{opAttach: JournalAttach, opStage: JournalStage, opCreate: JournalCreateMachine, opPowerOn: JournalUpdatePower}
+
+// reasonNames are reasons as strings.
+func reasonNames(reasons []runtimev1alpha1.QuarantineReason) []string {
+	out := make([]string, len(reasons))
+	for i, r := range reasons {
+		out[i] = string(r)
+	}
+	return out
 }
 
 // inventoryQuarantine says whether reason is an inventory quarantine, under
@@ -207,18 +281,28 @@ type gate struct {
 	a    allocation
 }
 
-// check returns nil when op may be made, the *gateRefusal that refuses it,
-// or the error of the read.
-func (g *gate) check(ctx context.Context, op gatedOp, iface, plugin string) error {
+// check returns the context to make op with when it may be made, the
+// *gateRefusal that refuses it, or the error of the read. Under an
+// UnresolvedOperations quarantine the context admits op only as the exact
+// repeat of an unresolved operation (see allocation.decide).
+func (g *gate) check(ctx context.Context, op gatedOp, iface, plugin string) (context.Context, error) {
 	if !g.read {
 		a, err := g.r.readAllocation(ctx)
 		if err != nil {
-			return err
+			return ctx, err
 		}
 		g.a, g.read = a, true
 	}
-	if refusal := g.a.check(g.inst, op, iface, plugin); refusal != nil {
-		return refusal
+	retryOnly, refusal := g.a.decide(g.inst, op, iface, plugin)
+	if refusal != nil {
+		return ctx, refusal
 	}
-	return nil
+	if retryOnly {
+		return context.WithValue(ctx, retryOnlyKey{}, retryOps[op]), nil
+	}
+	return ctx, nil
 }
+
+// retryOnlyKey marks a context whose journaled call of the op it holds is
+// made only as the exact repeat of an unresolved one (sessionConn).
+type retryOnlyKey struct{}

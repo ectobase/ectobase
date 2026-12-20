@@ -20,6 +20,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
@@ -112,6 +113,9 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	if !ok {
 		return c.inner.Invoke(ctx, method, args, reply, opts...)
 	}
+	if err := c.retryOnly(ctx, op, key); err != nil {
+		return err
+	}
 	id, err := c.s.journal.Begin(op, key)
 	if err != nil {
 		if !releases(op) {
@@ -131,6 +135,25 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	// Uncertain by the next session.
 	_ = c.s.journal.EndSafe(id, state, message, safe)
 	return callErr
+}
+
+// retryOnly refuses a call of op on key under a gate's context that admits
+// only the exact repeat of an unresolved operation (an UnresolvedOperations
+// quarantine, allocation.decide), unless it is one: an uncertain call of
+// the same op and journal key, which the endpoint promises safe retry of,
+// so that its OK answer resolves the uncertainty. Anything else, a new
+// machine or attachment, is not made.
+func (c *sessionConn) retryOnly(ctx context.Context, op JournalOp, key JournalKey) error {
+	want, ok := ctx.Value(retryOnlyKey{}).(JournalOp)
+	if !ok {
+		return nil
+	}
+	if op == want && c.s.journal.UnresolvedRetry(op, key) && c.safeRetry(ctx, op) {
+		return nil
+	}
+	return &gateRefusal{Reason: runtimev1alpha1.ReasonAllocationQuarantined, Message: fmt.Sprintf(
+		"%s of %s is not made: the host's allocation record is quarantined (%s), which admits only the exact repeat of an unresolved operation at an endpoint promising its safe retry",
+		op, key.describe(), runtimev1alpha1.QuarantineUnresolvedOperations)}
 }
 
 // safeRetry says whether the endpoint promises safe retry of op, or (a

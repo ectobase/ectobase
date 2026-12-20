@@ -195,7 +195,7 @@ func (r *instanceReconciler) prepare(ctx context.Context, inst *runtimev1alpha1.
 	if attempt == "" {
 		return fmt.Errorf("%w: the migration target names no attempt to receive (spec.migration.receiveAttemptID)", ErrInvalid)
 	}
-	if err := (&gate{r: r, inst: inst}).check(ctx, opPrepare, "", ""); err != nil {
+	if _, err := (&gate{r: r, inst: inst}).check(ctx, opPrepare, "", ""); err != nil {
 		return err
 	}
 	key := machineCallKey(ref)

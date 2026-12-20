@@ -119,6 +119,11 @@ type harness struct {
 	allocation func(*runtimev1alpha1.HostAllocation)
 	// allocationRead, when set, is called on each read of the record.
 	allocationRead func()
+	// networkConn reaches the fake NetworkPlugin uncounted.
+	networkConn grpc.ClientConnInterface
+	// hostView, when set, changes the Host the reconciler reads: its
+	// inventory, say.
+	hostView func(*runtimev1alpha1.Host)
 }
 
 func newHarness(t *testing.T, objs ...client.Object) *harness {
@@ -173,6 +178,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	h.machineC = machinev1alpha1.NewMachineRuntimeClient(machines)
 	h.machineConn = &countingConn{ClientConnInterface: machines, log: h.calls}
 	h.networkC = networkpluginv1alpha1.NewNetworkPluginClient(network)
+	h.networkConn = network
 	h.r = &instanceReconciler{
 		Client:        c,
 		reader:        c,
@@ -812,6 +818,12 @@ func (h *harness) allocationView(ctx context.Context, c client.WithWatch, key cl
 			break
 		}
 		*o = runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: testHost, UID: testHostUID}}
+		h.mu.Lock()
+		view := h.hostView
+		h.mu.Unlock()
+		if view != nil {
+			view(o)
+		}
 		return nil
 	case *runtimev1alpha1.HostAllocation:
 		if key.Name != testHost {
