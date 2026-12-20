@@ -445,7 +445,9 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 				return nil, nil, err
 			}
 		}
-		updated, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.UpdatePower, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: want})
+		// The generation orders the requests: a delayed one never undoes a
+		// later one at a runtime promising safe retry of UpdatePower.
+		updated, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.UpdatePower, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: want, Generation: inst.Generation})
 		if err != nil {
 			return nil, nil, fmt.Errorf("updating power: %w", err)
 		}

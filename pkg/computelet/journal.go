@@ -152,6 +152,13 @@ type JournalKey struct {
 	// Attempt and Endpoint name a migration attempt.
 	Attempt  string `json:"attempt,omitempty"`
 	Endpoint string `json:"endpoint,omitempty"`
+	// Intent is a runtime AttachInterface's or AttachVolume's device: a
+	// fingerprint of its non-secret fields (fingerprint), so that a device
+	// of the same name with other content, another attachment's, is another
+	// key; its Attachment is the device's attachment_id, when it has one.
+	// Generation is an UpdatePower's (0: none).
+	Intent     string `json:"intent,omitempty"`
+	Generation int64  `json:"generation,omitempty"`
 }
 
 // JournalEntry is one recorded call.
@@ -237,6 +244,15 @@ const (
 	// resolvedListed: the runtime lists what the call would have done: the
 	// machine a create made, or the attempt a Migrate started (ResolveListed).
 	resolvedListed = "listed"
+	// resolvedRetried: a repeat of the call with the same key was answered
+	// OK by an endpoint that lists the operation in
+	// eri.ectobase.dev/safe-retry: its effect is established, and a delayed
+	// copy of the call never undoes a later release (EndSafe).
+	resolvedRetried = "retried"
+	// resolvedReleased: a release of the attachment's identity was Done at
+	// an endpoint that lists the attach in eri.ectobase.dev/safe-retry: the
+	// attachment is gone, and a delayed copy of the attach is refused.
+	resolvedReleased = "released"
 )
 
 // The audit record kinds.
@@ -688,10 +704,25 @@ func (j *Journal) usable() error {
 	return nil
 }
 
-// End records the outcome of entry id. A release that is Done closes every
-// open entry of its key, and resolves an uncertain one. An entry the
-// journal does not hold (its intent was not recorded) is ignored.
+// End records the outcome of entry id, as EndSafe does for an endpoint
+// that promises no safe retry.
 func (j *Journal) End(id uint64, state JournalState, message string) error {
+	return j.EndSafe(id, state, message, false)
+}
+
+// EndSafe records the outcome of entry id. An entry the journal does not
+// hold (its intent was not recorded) is ignored. safe says that the call
+// was answered OK by an endpoint that lists its operation, or (a release)
+// the attach it releases, in eri.ectobase.dev/safe-retry:
+//   - a release that is Done closes every open entry of its key (released);
+//     it resolves an uncertain one only when safe, and only of the
+//     attachment identity it names: otherwise a delayed copy of the attach
+//     may still set it up, and the entry stays open and unresolved;
+//   - an attach, create or power-on Completed and safe resolves every
+//     uncertain entry of the same op and key (retriable): its effect is
+//     established, and no delayed copy undoes a later release. A call that
+//     failed resolves nothing.
+func (j *Journal) EndSafe(id uint64, state JournalState, message string, safe bool) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	e, ok := j.entries[id]
@@ -705,15 +736,12 @@ func (j *Journal) End(id uint64, state JournalState, message string) error {
 	upd := *e
 	upd.State, upd.Message, upd.EndedAt = state, message, &now
 	changed := []*JournalEntry{&upd}
-	if attach, ok := opens[e.Op]; ok && state == JournalCompleted {
-		for _, o := range j.entries {
-			if o.Op == attach && o.Key == e.Key && (o.Open || o.unresolved()) {
-				c := *o
-				c.Open = false
-				if c.unresolved() {
-					c.Resolved = "released"
+	if state == JournalCompleted {
+		for _, oid := range slices.Sorted(maps.Keys(j.entries)) {
+			if o := j.entries[oid]; oid != id {
+				if c := resolvedBy(o, e, safe); c != nil {
+					changed = append(changed, c)
 				}
-				changed = append(changed, &c)
 			}
 		}
 	}
@@ -1424,4 +1452,94 @@ func (j *Journal) PromoteLost(key JournalKey) bool {
 // receive, on another machine, and bind nothing.
 func attemptCall(e *JournalEntry) bool {
 	return e.Op == JournalMigrate || e.Op == JournalCancelMigration
+}
+
+// resolvedBy is o as the Completed call e changes it (EndSafe), nil when it
+// leaves it as it is. safe: e was answered OK by an endpoint that promises
+// safe retry of its operation (a release: of the attach it releases).
+func resolvedBy(o, e *JournalEntry, safe bool) *JournalEntry {
+	if attach, ok := opens[e.Op]; ok {
+		if o.Op != attach || !releasedBy(o.Key, e.Key) || (!o.Open && !o.unresolved()) {
+			return nil
+		}
+		c := *o
+		if c.unresolved() {
+			if !safe || o.Key.Attachment == "" || o.Key.Attachment != e.Key.Attachment {
+				// A delayed copy of the attach may still set it up.
+				return nil
+			}
+			c.Resolved = resolvedReleased
+		}
+		c.Open = false
+		return &c
+	}
+	if !safe || o.Op != e.Op || o.Key != e.Key || !o.unresolved() || !retriable(e.Op, e.Key) {
+		return nil
+	}
+	c := *o
+	c.Resolved = resolvedRetried
+	return &c
+}
+
+// retriable says whether an uncertain call of op on key may be resolved by
+// an OK repeat with the same key, at an endpoint that promises safe retry
+// of op (identity.proto, eri.ectobase.dev/safe-retry): the key carries the
+// identity the promise is keyed by. A runtime device without an
+// attachment_id, or an UpdatePower without a generation, has none; a
+// migration call is resolved by its attempt's own rules.
+func retriable(op JournalOp, key JournalKey) bool {
+	switch op {
+	case JournalCreateMachine, JournalAttach, JournalStage:
+		return true
+	case JournalUpdatePower:
+		return key.Generation > 0
+	case JournalAttachInterface, JournalAttachVolume:
+		return key.Attachment != ""
+	}
+	return false
+}
+
+// releasedBy says whether a release keyed r releases the attach keyed o: a
+// plugin attachment's key is its identity, and must be equal; a runtime
+// device is the machine's of its name, of the release's attachment when
+// both name one.
+func releasedBy(o, r JournalKey) bool {
+	if r.Kind != "" || o.Kind != "" {
+		return o == r
+	}
+	return o.Machine == r.Machine && o.MachineUID == r.MachineUID && o.Epoch == r.Epoch && o.Name == r.Name &&
+		(o.Attachment == "" || r.Attachment == "" || o.Attachment == r.Attachment)
+}
+
+// Resolvable says whether an OK answer to the call id of op on key at an
+// endpoint promising safe retry would resolve an uncertain entry
+// (EndSafe): the caller then asks the endpoint whether it promises it.
+func (j *Journal) Resolvable(id uint64, op JournalOp, key JournalKey) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	probe := &JournalEntry{Op: op, Key: key}
+	for oid, o := range j.entries {
+		if c := resolvedBy(o, probe, true); oid != id && c != nil && c.Resolved != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// UnresolvedRetry says whether a call of op on key repeats an uncertain
+// call exactly, so that its OK answer at an endpoint promising safe retry
+// resolves it: the one call an inventory quarantine admits, as its
+// reconciliation (design §4.17, §4.19).
+func (j *Journal) UnresolvedRetry(op JournalOp, key JournalKey) bool {
+	if !retriable(op, key) {
+		return false
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, o := range j.entries {
+		if o.Op == op && o.Key == key && o.unresolved() {
+			return true
+		}
+	}
+	return false
 }
