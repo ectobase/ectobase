@@ -118,6 +118,9 @@ func validateHostProviderStatus(o *HostProviderStatus) field.ErrorList {
 		}
 		seen.Insert(c.Type)
 	}
+	if g := o.Status.ExclusionGuarantee; g != "" && !slices.Contains(ExclusionGuarantees, g) {
+		errs = append(errs, field.NotSupported(status.Child("exclusionGuarantee"), g, ExclusionGuarantees))
+	}
 	ids := sets.New[string]()
 	scopes := []IncidentScope{IncidentScopeVolume, IncidentScopeHost, IncidentScopeProvider}
 	for i, in := range o.Status.Incidents {

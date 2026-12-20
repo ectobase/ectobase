@@ -41,6 +41,13 @@ type HostReference struct {
 	UID  types.UID
 }
 
+// StorageProviderReference names the VolumePool serving a volume grant, by
+// name and UID: a pool recreated under the name is another provider.
+type StorageProviderReference struct {
+	Name string
+	UID  types.UID
+}
+
 // LocalObjectReference references an object by name in the same namespace.
 type LocalObjectReference struct {
 	Name string

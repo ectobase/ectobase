@@ -6,6 +6,7 @@
 package v1alpha1
 
 import (
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	types "k8s.io/apimachinery/pkg/types"
 	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
 )
@@ -26,6 +27,13 @@ type HostProviderStatusStatusApplyConfiguration struct {
 	// Incidents are the provider's open integrity incidents that cover the
 	// host, by immutable ID, with their scopes.
 	Incidents []ProviderIncidentApplyConfiguration `json:"incidents,omitempty"`
+	// ExclusionGuarantee is the provider's declaration: Provided when it
+	// fences (its FenceIntegrityHealthy is then a placement input), NotProvided
+	// when it holds no exclusion (FenceIntegrityHealthy does not apply).
+	// Unset is undeclared, and blocks a placement needing the provider. A
+	// provider with outstanding obligations or dependent grants cannot
+	// withdraw Provided.
+	ExclusionGuarantee *runtimev1alpha1.ExclusionGuarantee `json:"exclusionGuarantee,omitempty"`
 }
 
 // HostProviderStatusStatusApplyConfiguration constructs a declarative configuration of the HostProviderStatusStatus type for use with
@@ -73,5 +81,13 @@ func (b *HostProviderStatusStatusApplyConfiguration) WithIncidents(values ...*Pr
 		}
 		b.Incidents = append(b.Incidents, *values[i])
 	}
+	return b
+}
+
+// WithExclusionGuarantee sets the ExclusionGuarantee field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ExclusionGuarantee field is set to the value of the last call.
+func (b *HostProviderStatusStatusApplyConfiguration) WithExclusionGuarantee(value runtimev1alpha1.ExclusionGuarantee) *HostProviderStatusStatusApplyConfiguration {
+	b.ExclusionGuarantee = &value
 	return b
 }

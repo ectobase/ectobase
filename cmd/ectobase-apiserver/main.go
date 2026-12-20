@@ -100,6 +100,8 @@ func main() {
 			With(apiserver.Resource(&storage.VolumePool{}, storagev1alpha1.SchemeGroupVersion)).
 			// Networking classes are central only, as storage.
 			With(apiserver.Resource(&networking.NetworkAttachmentClass{}, networkingv1alpha1.SchemeGroupVersion)).
+			// A network plugin's provider registration (design §4.26).
+			With(apiserver.Resource(&networking.NetworkPlugin{}, networkingv1alpha1.SchemeGroupVersion)).
 			// A Machine interface must name an existing class (central only:
 			// pools serve no Machines).
 			WithAdmissionPlugin(networkclass.PluginName, networkclass.Register).

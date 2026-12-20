@@ -25,6 +25,11 @@ type VolumeAttachmentSpecApplyConfiguration struct {
 	PoolRef     *LocalObjectReferenceApplyConfiguration `json:"poolRef,omitempty"`
 	Epoch       *int64                                  `json:"epoch,omitempty"`
 	Mode        *runtimev1alpha1.GrantMode              `json:"mode,omitempty"`
+	// StorageProviderRef is the VolumePool that serves the grant, by name
+	// and UID: set once, when the Volume is placed, and immutable. A cell
+	// reads the provider of a delivered grant from it, never from a label
+	// (design §4.26).
+	StorageProviderRef *StorageProviderReferenceApplyConfiguration `json:"storageProviderRef,omitempty"`
 }
 
 // VolumeAttachmentSpecApplyConfiguration constructs a declarative configuration of the VolumeAttachmentSpec type for use with
@@ -86,5 +91,13 @@ func (b *VolumeAttachmentSpecApplyConfiguration) WithEpoch(value int64) *VolumeA
 // If called multiple times, the Mode field is set to the value of the last call.
 func (b *VolumeAttachmentSpecApplyConfiguration) WithMode(value runtimev1alpha1.GrantMode) *VolumeAttachmentSpecApplyConfiguration {
 	b.Mode = &value
+	return b
+}
+
+// WithStorageProviderRef sets the StorageProviderRef field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the StorageProviderRef field is set to the value of the last call.
+func (b *VolumeAttachmentSpecApplyConfiguration) WithStorageProviderRef(value *StorageProviderReferenceApplyConfiguration) *VolumeAttachmentSpecApplyConfiguration {
+	b.StorageProviderRef = value
 	return b
 }

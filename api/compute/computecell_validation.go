@@ -17,6 +17,10 @@ import (
 // within a DNS-1123 label.
 const MaxCellNameLength = validation.DNS1123LabelMaxLength - len("cell-")
 
+// CellProviderKinds are the kinds of a cell's providers (the central
+// provider kinds of a HostProviderStatus).
+var CellProviderKinds = []string{"VolumePool", "NetworkPlugin"}
+
 var cellLifecycles = []CellLifecycle{CellActive, CellCordoned, CellDraining, CellRetired}
 
 // cellTransitions are the lifecycle changes an update may make (plan A
@@ -133,6 +137,25 @@ func validateComputeCell(c *ComputeCell) field.ErrorList {
 	}
 	if h := c.Status.Health; h != nil && h.Sequence < 0 {
 		errs = append(errs, field.Invalid(status.Child("health", "sequence"), h.Sequence, "must not be negative"))
+	}
+	type key struct{ kind, name string }
+	seen := map[key]bool{}
+	for i, p := range c.Status.Providers {
+		path := status.Child("providers").Index(i)
+		if !slices.Contains(CellProviderKinds, p.Kind) {
+			errs = append(errs, field.NotSupported(path.Child("kind"), p.Kind, CellProviderKinds))
+		}
+		if p.Name == "" {
+			errs = append(errs, field.Required(path.Child("name"), ""))
+		}
+		if p.UID == "" {
+			errs = append(errs, field.Required(path.Child("uid"), ""))
+		}
+		if k := (key{p.Kind, p.Name}); seen[k] {
+			errs = append(errs, field.Duplicate(path, p.Name))
+		} else {
+			seen[k] = true
+		}
 	}
 	return errs
 }

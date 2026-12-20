@@ -19,6 +19,10 @@ func (c *FakeNetworkingV1alpha1) NetworkAttachmentClasses() v1alpha1.NetworkAtta
 	return newFakeNetworkAttachmentClasses(c)
 }
 
+func (c *FakeNetworkingV1alpha1) NetworkPlugins() v1alpha1.NetworkPluginInterface {
+	return newFakeNetworkPlugins(c)
+}
+
 // RESTClient returns a RESTClient that is used to communicate
 // with API server by this client implementation.
 func (c *FakeNetworkingV1alpha1) RESTClient() rest.Interface {

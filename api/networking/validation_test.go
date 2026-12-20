@@ -5,6 +5,7 @@ package networking
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -74,5 +75,44 @@ func TestNetworkAttachmentClassPluginIsImmutable(t *testing.T) {
 	}
 	if msgs := c.ValidateName("evpn.x", false); len(msgs) == 0 {
 		t.Fatal("a class name is a Machine's className: a DNS label")
+	}
+}
+
+// TestValidateNetworkPlugin (user decision 2026-12-20): a plugin's
+// registration is named after the plugin and names its provider's
+// ServiceAccount by name and UID; its status holds Ready only.
+func TestValidateNetworkPlugin(t *testing.T) {
+	valid := func() *NetworkPlugin {
+		return &NetworkPlugin{
+			ObjectMeta: metav1.ObjectMeta{Name: "evpn"},
+			Spec:       NetworkPluginSpec{IdentityRef: ProviderIdentityReference{Name: "evpn", UID: "sa-uid"}},
+			Status: NetworkPluginStatus{Conditions: []metav1.Condition{{Type: ConditionNetworkPluginReady, Status: metav1.ConditionTrue,
+				Reason: "Serving", LastTransitionTime: metav1.Now()}}},
+		}
+	}
+	ctx := context.Background()
+	if errs := valid().Validate(ctx); len(errs) > 0 {
+		t.Fatalf("valid: %v", errs)
+	}
+	if msgs := valid().ValidateName("evpn.ectobase.dev", false); len(msgs) > 0 {
+		t.Errorf("a qualified plugin name: %v", msgs)
+	}
+	if msgs := valid().ValidateName("EVPN", false); len(msgs) == 0 {
+		t.Error("a name no host can advertise: admitted")
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*NetworkPlugin)
+		want   string
+	}{
+		{"no identity", func(p *NetworkPlugin) { p.Spec.IdentityRef = ProviderIdentityReference{} }, "spec.identityRef.name"},
+		{"no identity UID", func(p *NetworkPlugin) { p.Spec.IdentityRef.UID = "" }, "spec.identityRef.uid"},
+		{"another condition", func(p *NetworkPlugin) { p.Status.Conditions[0].Type = "FenceIntegrityHealthy" }, "status.conditions[0].type"},
+	} {
+		p := valid()
+		tc.mutate(p)
+		if errs := p.ValidateUpdate(ctx, valid()); !strings.Contains(fmt.Sprint(errs), tc.want) {
+			t.Errorf("%s: %v, want an error on %s", tc.name, errs, tc.want)
+		}
 	}
 }

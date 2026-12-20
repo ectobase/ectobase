@@ -24,6 +24,11 @@ func (in CellHostCounts) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellProvider) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.CellProvider"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in CellReference) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.CellReference"
 }

@@ -11,6 +11,7 @@ import (
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -144,6 +145,9 @@ func (o *VolumePool) ValidateUpdate(_ context.Context, _ runtime.Object) field.E
 
 func validateVolumePool(p *VolumePool) field.ErrorList {
 	var errs field.ErrorList
+	if ref := p.Spec.IdentityRef; ref != nil {
+		errs = append(errs, ValidateProviderIdentity(ref.Name, ref.UID, field.NewPath("spec", "identityRef"))...)
+	}
 	status := field.NewPath("status")
 	seen := sets.New[string]()
 	for i, c := range p.Status.Classes {
@@ -237,4 +241,17 @@ func validateVolumeSourceUpdate(src, prev *VolumeSource, p *field.Path) field.Er
 		return nil
 	}
 	return apimachineryvalidation.ValidateImmutableField(src.Image.Reference, prev.Image.Reference, p.Child("image", "reference"))
+}
+
+// ValidateProviderIdentity checks a provider's identity reference: a
+// ServiceAccount's name and its UID.
+func ValidateProviderIdentity(name string, uid types.UID, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	for _, msg := range apimachineryvalidation.ValidateServiceAccountName(name, false) {
+		errs = append(errs, field.Invalid(p.Child("name"), name, msg))
+	}
+	if uid == "" {
+		errs = append(errs, field.Required(p.Child("uid"), "the ServiceAccount's UID: one recreated under the name is another identity"))
+	}
+	return errs
 }

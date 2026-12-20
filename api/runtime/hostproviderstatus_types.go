@@ -114,7 +114,30 @@ type HostProviderStatusStatus struct {
 	// Incidents are the provider's open integrity incidents that cover the
 	// host, with their scopes.
 	Incidents []ProviderIncident
+	// ExclusionGuarantee is the provider's declaration: Provided when it
+	// fences (its FenceIntegrityHealthy is then a placement input),
+	// NotProvided when it holds no exclusion (FenceIntegrityHealthy does not
+	// apply). Unset is undeclared, and blocks a placement needing the
+	// provider. A provider with outstanding obligations or dependent grants
+	// cannot withdraw Provided.
+	ExclusionGuarantee ExclusionGuarantee
 }
+
+// ExclusionGuarantee is what a provider declares about its fencing (user
+// decision 2026-12-20).
+type ExclusionGuarantee string
+
+const (
+	// ExclusionProvided: the provider gives an exclusion guarantee (Ceph,
+	// EVPN with network fencing).
+	ExclusionProvided ExclusionGuarantee = "Provided"
+	// ExclusionNotProvided: the provider holds no exclusion (a runtime
+	// without execution fencing).
+	ExclusionNotProvided ExclusionGuarantee = "NotProvided"
+)
+
+// ExclusionGuarantees are every declared ExclusionGuarantee.
+var ExclusionGuarantees = []ExclusionGuarantee{ExclusionProvided, ExclusionNotProvided}
 
 // ProviderIncident is an open integrity incident, by its immutable ID.
 type ProviderIncident struct {

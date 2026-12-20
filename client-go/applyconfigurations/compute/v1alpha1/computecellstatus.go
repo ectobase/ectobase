@@ -20,6 +20,15 @@ type ComputeCellStatusApplyConfiguration struct {
 	// Health is the broker's report.
 	Health     *CellHealthApplyConfiguration    `json:"health,omitempty"`
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
+	// Providers are the central providers that apply to the cell, projected
+	// by central's controller manager: the VolumePools reachable from the
+	// cell's MachinePool or holding a grant assigned to it, the network
+	// plugins its MachinePool reports or a grant assigned to it names, and
+	// every provider with an outstanding obligation (a Fence) of an instance
+	// of the cell, until the obligation is settled. Stable identity and
+	// applicability only, never readiness: the broker reads it from its own
+	// ComputeCell, and reads no provider object (design §4.26).
+	Providers []CellProviderApplyConfiguration `json:"providers,omitempty"`
 }
 
 // ComputeCellStatusApplyConfiguration constructs a declarative configuration of the ComputeCellStatus type for use with
@@ -53,6 +62,19 @@ func (b *ComputeCellStatusApplyConfiguration) WithConditions(values ...*v1.Condi
 			panic("nil value passed to WithConditions")
 		}
 		b.Conditions = append(b.Conditions, *values[i])
+	}
+	return b
+}
+
+// WithProviders adds the given value to the Providers field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Providers field.
+func (b *ComputeCellStatusApplyConfiguration) WithProviders(values ...*CellProviderApplyConfiguration) *ComputeCellStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithProviders")
+		}
+		b.Providers = append(b.Providers, *values[i])
 	}
 	return b
 }

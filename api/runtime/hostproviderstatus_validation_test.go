@@ -23,6 +23,7 @@ func validReport() *HostProviderStatus {
 		},
 		Status: HostProviderStatusStatus{
 			ObservedHostUID: "u-1", ObservedGeneration: 1,
+			ExclusionGuarantee: ExclusionProvided,
 			Conditions: []metav1.Condition{
 				{Type: ConditionProviderReady, Status: metav1.ConditionFalse, Reason: ReasonOutstandingHostFence, LastTransitionTime: metav1.NewTime(time.Unix(1000, 0))},
 				{Type: ConditionFenceIntegrityHealthy, Status: metav1.ConditionFalse, Reason: ReasonFenceIncident, Message: "incident i-1", LastTransitionTime: metav1.NewTime(time.Unix(1000, 0))},
@@ -86,6 +87,7 @@ func TestHostProviderStatusValidation(t *testing.T) {
 		{"a condition twice", func(r *HostProviderStatus) { r.Status.Conditions[1].Type = ConditionProviderReady }, "status.conditions[1].type"},
 		{"an incident without an ID", func(r *HostProviderStatus) { r.Status.Incidents[0].ID = "" }, "status.incidents[0].id"},
 		{"an incident without a scope", func(r *HostProviderStatus) { r.Status.Incidents[0].Scope = "" }, "status.incidents[0].scope"},
+		{"an unknown exclusion guarantee", func(r *HostProviderStatus) { r.Status.ExclusionGuarantee = "Partial" }, "status.exclusionGuarantee"},
 		{"an incident twice", func(r *HostProviderStatus) {
 			r.Status.Incidents = append(r.Status.Incidents, ProviderIncident{ID: "i-1", Scope: IncidentScopeVolume})
 		}, "status.incidents[1].id"},

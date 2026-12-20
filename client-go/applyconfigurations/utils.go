@@ -31,6 +31,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.CellHealthApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellHostCounts"):
 		return &computev1alpha1.CellHostCountsApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("CellProvider"):
+		return &computev1alpha1.CellProviderApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellReference"):
 		return &computev1alpha1.CellReferenceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellRegistration"):
@@ -91,8 +93,16 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsnetworkingv1alpha1.NetworkAttachmentClassApplyConfiguration{}
 	case networkingv1alpha1.SchemeGroupVersion.WithKind("NetworkAttachmentClassSpec"):
 		return &applyconfigurationsnetworkingv1alpha1.NetworkAttachmentClassSpecApplyConfiguration{}
+	case networkingv1alpha1.SchemeGroupVersion.WithKind("NetworkPlugin"):
+		return &applyconfigurationsnetworkingv1alpha1.NetworkPluginApplyConfiguration{}
 	case networkingv1alpha1.SchemeGroupVersion.WithKind("NetworkPluginSelector"):
 		return &applyconfigurationsnetworkingv1alpha1.NetworkPluginSelectorApplyConfiguration{}
+	case networkingv1alpha1.SchemeGroupVersion.WithKind("NetworkPluginSpec"):
+		return &applyconfigurationsnetworkingv1alpha1.NetworkPluginSpecApplyConfiguration{}
+	case networkingv1alpha1.SchemeGroupVersion.WithKind("NetworkPluginStatus"):
+		return &applyconfigurationsnetworkingv1alpha1.NetworkPluginStatusApplyConfiguration{}
+	case networkingv1alpha1.SchemeGroupVersion.WithKind("ProviderIdentityReference"):
+		return &applyconfigurationsnetworkingv1alpha1.ProviderIdentityReferenceApplyConfiguration{}
 
 		// Group=runtime.ectobase.dev, Version=v1alpha1
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("AllocationCapacity"):
@@ -221,6 +231,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.RevokedHostCredentialApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("RevokedHostCredentialSpec"):
 		return &applyconfigurationsruntimev1alpha1.RevokedHostCredentialSpecApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("StorageProviderReference"):
+		return &applyconfigurationsruntimev1alpha1.StorageProviderReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("TypedObjectReference"):
 		return &applyconfigurationsruntimev1alpha1.TypedObjectReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("UnresolvedOperation"):
@@ -237,6 +249,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsstoragev1alpha1.LocalObjectReferenceApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("OCIImageSource"):
 		return &applyconfigurationsstoragev1alpha1.OCIImageSourceApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("ProviderIdentityReference"):
+		return &applyconfigurationsstoragev1alpha1.ProviderIdentityReferenceApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("Volume"):
 		return &applyconfigurationsstoragev1alpha1.VolumeApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumeClass"):
@@ -249,6 +263,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsstoragev1alpha1.VolumePoolCapacityApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumePoolClassStatus"):
 		return &applyconfigurationsstoragev1alpha1.VolumePoolClassStatusApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumePoolSpec"):
+		return &applyconfigurationsstoragev1alpha1.VolumePoolSpecApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumePoolStatus"):
 		return &applyconfigurationsstoragev1alpha1.VolumePoolStatusApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumeSource"):

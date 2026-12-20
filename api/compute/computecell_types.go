@@ -44,6 +44,23 @@ type ComputeCellStatus struct {
 	Registration *CellRegistration
 	Health       *CellHealth
 	Conditions   []metav1.Condition
+	// Providers are the central providers that apply to the cell, projected
+	// by central's controller manager: the VolumePools reachable from the
+	// cell's MachinePool or holding a grant assigned to it, the network
+	// plugins its MachinePool reports or a grant assigned to it names, and
+	// every provider with an outstanding obligation (a Fence) of an instance
+	// of the cell, until the obligation is settled. Stable identity and
+	// applicability only, never readiness: the broker reads it from its own
+	// ComputeCell, and reads no provider object (design §4.26).
+	Providers []CellProvider
+}
+
+// CellProvider is one provider that applies to a cell.
+type CellProvider struct {
+	// Kind is VolumePool or NetworkPlugin.
+	Kind string
+	Name string
+	UID  types.UID
 }
 
 // CellRegistration binds the cell's CellIdentity and its principal

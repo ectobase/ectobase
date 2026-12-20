@@ -28,6 +28,7 @@ func init() {
 func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(SchemeGroupVersion,
 		&NetworkAttachmentClass{}, &NetworkAttachmentClassList{},
+		&NetworkPlugin{}, &NetworkPluginList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

@@ -13,6 +13,8 @@ import (
 type Interface interface {
 	// NetworkAttachmentClasses returns a NetworkAttachmentClassInformer.
 	NetworkAttachmentClasses() TypedNetworkAttachmentClassInformer
+	// NetworkPlugins returns a NetworkPluginInformer.
+	NetworkPlugins() TypedNetworkPluginInformer
 }
 
 type version struct {
@@ -29,4 +31,9 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 // NetworkAttachmentClasses returns a TypedNetworkAttachmentClassInformer.
 func (v *version) NetworkAttachmentClasses() TypedNetworkAttachmentClassInformer {
 	return &networkAttachmentClassInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
+// NetworkPlugins returns a TypedNetworkPluginInformer.
+func (v *version) NetworkPlugins() TypedNetworkPluginInformer {
+	return &networkPluginInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

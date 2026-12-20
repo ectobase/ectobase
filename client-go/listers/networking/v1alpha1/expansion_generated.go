@@ -8,3 +8,7 @@ package v1alpha1
 // NetworkAttachmentClassListerExpansion allows custom methods to be added to
 // NetworkAttachmentClassLister.
 type NetworkAttachmentClassListerExpansion interface{}
+
+// NetworkPluginListerExpansion allows custom methods to be added to
+// NetworkPluginLister.
+type NetworkPluginListerExpansion interface{}

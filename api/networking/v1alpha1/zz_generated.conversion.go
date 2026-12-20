@@ -63,6 +63,26 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.AddGeneratedConversionFunc((*NetworkPlugin)(nil), (*networking.NetworkPlugin)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_NetworkPlugin_To_networking_NetworkPlugin(a.(*NetworkPlugin), b.(*networking.NetworkPlugin), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*networking.NetworkPlugin)(nil), (*NetworkPlugin)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_networking_NetworkPlugin_To_v1alpha1_NetworkPlugin(a.(*networking.NetworkPlugin), b.(*NetworkPlugin), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*NetworkPluginList)(nil), (*networking.NetworkPluginList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_NetworkPluginList_To_networking_NetworkPluginList(a.(*NetworkPluginList), b.(*networking.NetworkPluginList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*networking.NetworkPluginList)(nil), (*NetworkPluginList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_networking_NetworkPluginList_To_v1alpha1_NetworkPluginList(a.(*networking.NetworkPluginList), b.(*NetworkPluginList), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*NetworkPluginSelector)(nil), (*networking.NetworkPluginSelector)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_NetworkPluginSelector_To_networking_NetworkPluginSelector(a.(*NetworkPluginSelector), b.(*networking.NetworkPluginSelector), scope)
 	}); err != nil {
@@ -70,6 +90,36 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}
 	if err := s.AddGeneratedConversionFunc((*networking.NetworkPluginSelector)(nil), (*NetworkPluginSelector)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_networking_NetworkPluginSelector_To_v1alpha1_NetworkPluginSelector(a.(*networking.NetworkPluginSelector), b.(*NetworkPluginSelector), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*NetworkPluginSpec)(nil), (*networking.NetworkPluginSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_NetworkPluginSpec_To_networking_NetworkPluginSpec(a.(*NetworkPluginSpec), b.(*networking.NetworkPluginSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*networking.NetworkPluginSpec)(nil), (*NetworkPluginSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_networking_NetworkPluginSpec_To_v1alpha1_NetworkPluginSpec(a.(*networking.NetworkPluginSpec), b.(*NetworkPluginSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*NetworkPluginStatus)(nil), (*networking.NetworkPluginStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_NetworkPluginStatus_To_networking_NetworkPluginStatus(a.(*NetworkPluginStatus), b.(*networking.NetworkPluginStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*networking.NetworkPluginStatus)(nil), (*NetworkPluginStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_networking_NetworkPluginStatus_To_v1alpha1_NetworkPluginStatus(a.(*networking.NetworkPluginStatus), b.(*NetworkPluginStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ProviderIdentityReference)(nil), (*networking.ProviderIdentityReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_ProviderIdentityReference_To_networking_ProviderIdentityReference(a.(*ProviderIdentityReference), b.(*networking.ProviderIdentityReference), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*networking.ProviderIdentityReference)(nil), (*ProviderIdentityReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_networking_ProviderIdentityReference_To_v1alpha1_ProviderIdentityReference(a.(*networking.ProviderIdentityReference), b.(*ProviderIdentityReference), scope)
 	}); err != nil {
 		return err
 	}
@@ -164,6 +214,60 @@ func Convert_networking_NetworkAttachmentClassSpec_To_v1alpha1_NetworkAttachment
 	return autoConvert_networking_NetworkAttachmentClassSpec_To_v1alpha1_NetworkAttachmentClassSpec(in, out, s)
 }
 
+func autoConvert_v1alpha1_NetworkPlugin_To_networking_NetworkPlugin(in *NetworkPlugin, out *networking.NetworkPlugin, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_v1alpha1_NetworkPluginSpec_To_networking_NetworkPluginSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	if err := Convert_v1alpha1_NetworkPluginStatus_To_networking_NetworkPluginStatus(&in.Status, &out.Status, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_v1alpha1_NetworkPlugin_To_networking_NetworkPlugin is an autogenerated conversion function.
+func Convert_v1alpha1_NetworkPlugin_To_networking_NetworkPlugin(in *NetworkPlugin, out *networking.NetworkPlugin, s conversion.Scope) error {
+	return autoConvert_v1alpha1_NetworkPlugin_To_networking_NetworkPlugin(in, out, s)
+}
+
+func autoConvert_networking_NetworkPlugin_To_v1alpha1_NetworkPlugin(in *networking.NetworkPlugin, out *NetworkPlugin, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_networking_NetworkPluginSpec_To_v1alpha1_NetworkPluginSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	if err := Convert_networking_NetworkPluginStatus_To_v1alpha1_NetworkPluginStatus(&in.Status, &out.Status, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_networking_NetworkPlugin_To_v1alpha1_NetworkPlugin is an autogenerated conversion function.
+func Convert_networking_NetworkPlugin_To_v1alpha1_NetworkPlugin(in *networking.NetworkPlugin, out *NetworkPlugin, s conversion.Scope) error {
+	return autoConvert_networking_NetworkPlugin_To_v1alpha1_NetworkPlugin(in, out, s)
+}
+
+func autoConvert_v1alpha1_NetworkPluginList_To_networking_NetworkPluginList(in *NetworkPluginList, out *networking.NetworkPluginList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]networking.NetworkPlugin)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_v1alpha1_NetworkPluginList_To_networking_NetworkPluginList is an autogenerated conversion function.
+func Convert_v1alpha1_NetworkPluginList_To_networking_NetworkPluginList(in *NetworkPluginList, out *networking.NetworkPluginList, s conversion.Scope) error {
+	return autoConvert_v1alpha1_NetworkPluginList_To_networking_NetworkPluginList(in, out, s)
+}
+
+func autoConvert_networking_NetworkPluginList_To_v1alpha1_NetworkPluginList(in *networking.NetworkPluginList, out *NetworkPluginList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]NetworkPlugin)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_networking_NetworkPluginList_To_v1alpha1_NetworkPluginList is an autogenerated conversion function.
+func Convert_networking_NetworkPluginList_To_v1alpha1_NetworkPluginList(in *networking.NetworkPluginList, out *NetworkPluginList, s conversion.Scope) error {
+	return autoConvert_networking_NetworkPluginList_To_v1alpha1_NetworkPluginList(in, out, s)
+}
+
 func autoConvert_v1alpha1_NetworkPluginSelector_To_networking_NetworkPluginSelector(in *NetworkPluginSelector, out *networking.NetworkPluginSelector, s conversion.Scope) error {
 	*out = *(*networking.NetworkPluginSelector)(unsafe.Pointer(in))
 	return nil
@@ -182,4 +286,64 @@ func autoConvert_networking_NetworkPluginSelector_To_v1alpha1_NetworkPluginSelec
 // Convert_networking_NetworkPluginSelector_To_v1alpha1_NetworkPluginSelector is an autogenerated conversion function.
 func Convert_networking_NetworkPluginSelector_To_v1alpha1_NetworkPluginSelector(in *networking.NetworkPluginSelector, out *NetworkPluginSelector, s conversion.Scope) error {
 	return autoConvert_networking_NetworkPluginSelector_To_v1alpha1_NetworkPluginSelector(in, out, s)
+}
+
+func autoConvert_v1alpha1_NetworkPluginSpec_To_networking_NetworkPluginSpec(in *NetworkPluginSpec, out *networking.NetworkPluginSpec, s conversion.Scope) error {
+	*out = *(*networking.NetworkPluginSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_NetworkPluginSpec_To_networking_NetworkPluginSpec is an autogenerated conversion function.
+func Convert_v1alpha1_NetworkPluginSpec_To_networking_NetworkPluginSpec(in *NetworkPluginSpec, out *networking.NetworkPluginSpec, s conversion.Scope) error {
+	return autoConvert_v1alpha1_NetworkPluginSpec_To_networking_NetworkPluginSpec(in, out, s)
+}
+
+func autoConvert_networking_NetworkPluginSpec_To_v1alpha1_NetworkPluginSpec(in *networking.NetworkPluginSpec, out *NetworkPluginSpec, s conversion.Scope) error {
+	*out = *(*NetworkPluginSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_networking_NetworkPluginSpec_To_v1alpha1_NetworkPluginSpec is an autogenerated conversion function.
+func Convert_networking_NetworkPluginSpec_To_v1alpha1_NetworkPluginSpec(in *networking.NetworkPluginSpec, out *NetworkPluginSpec, s conversion.Scope) error {
+	return autoConvert_networking_NetworkPluginSpec_To_v1alpha1_NetworkPluginSpec(in, out, s)
+}
+
+func autoConvert_v1alpha1_NetworkPluginStatus_To_networking_NetworkPluginStatus(in *NetworkPluginStatus, out *networking.NetworkPluginStatus, s conversion.Scope) error {
+	*out = *(*networking.NetworkPluginStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_NetworkPluginStatus_To_networking_NetworkPluginStatus is an autogenerated conversion function.
+func Convert_v1alpha1_NetworkPluginStatus_To_networking_NetworkPluginStatus(in *NetworkPluginStatus, out *networking.NetworkPluginStatus, s conversion.Scope) error {
+	return autoConvert_v1alpha1_NetworkPluginStatus_To_networking_NetworkPluginStatus(in, out, s)
+}
+
+func autoConvert_networking_NetworkPluginStatus_To_v1alpha1_NetworkPluginStatus(in *networking.NetworkPluginStatus, out *NetworkPluginStatus, s conversion.Scope) error {
+	*out = *(*NetworkPluginStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_networking_NetworkPluginStatus_To_v1alpha1_NetworkPluginStatus is an autogenerated conversion function.
+func Convert_networking_NetworkPluginStatus_To_v1alpha1_NetworkPluginStatus(in *networking.NetworkPluginStatus, out *NetworkPluginStatus, s conversion.Scope) error {
+	return autoConvert_networking_NetworkPluginStatus_To_v1alpha1_NetworkPluginStatus(in, out, s)
+}
+
+func autoConvert_v1alpha1_ProviderIdentityReference_To_networking_ProviderIdentityReference(in *ProviderIdentityReference, out *networking.ProviderIdentityReference, s conversion.Scope) error {
+	*out = *(*networking.ProviderIdentityReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_ProviderIdentityReference_To_networking_ProviderIdentityReference is an autogenerated conversion function.
+func Convert_v1alpha1_ProviderIdentityReference_To_networking_ProviderIdentityReference(in *ProviderIdentityReference, out *networking.ProviderIdentityReference, s conversion.Scope) error {
+	return autoConvert_v1alpha1_ProviderIdentityReference_To_networking_ProviderIdentityReference(in, out, s)
+}
+
+func autoConvert_networking_ProviderIdentityReference_To_v1alpha1_ProviderIdentityReference(in *networking.ProviderIdentityReference, out *ProviderIdentityReference, s conversion.Scope) error {
+	*out = *(*ProviderIdentityReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_networking_ProviderIdentityReference_To_v1alpha1_ProviderIdentityReference is an autogenerated conversion function.
+func Convert_networking_ProviderIdentityReference_To_v1alpha1_ProviderIdentityReference(in *networking.ProviderIdentityReference, out *ProviderIdentityReference, s conversion.Scope) error {
+	return autoConvert_networking_ProviderIdentityReference_To_v1alpha1_ProviderIdentityReference(in, out, s)
 }

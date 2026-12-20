@@ -369,6 +369,11 @@ func (in RevokedHostCredentialSpec) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in StorageProviderReference) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.StorageProviderReference"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in TypedObjectReference) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.TypedObjectReference"
 }

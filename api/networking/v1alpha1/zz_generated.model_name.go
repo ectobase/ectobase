@@ -29,6 +29,31 @@ func (in NetworkAttachmentClassSpec) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkPlugin) OpenAPIModelName() string {
+	return "dev.ectobase.networking.v1alpha1.NetworkPlugin"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkPluginList) OpenAPIModelName() string {
+	return "dev.ectobase.networking.v1alpha1.NetworkPluginList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in NetworkPluginSelector) OpenAPIModelName() string {
 	return "dev.ectobase.networking.v1alpha1.NetworkPluginSelector"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkPluginSpec) OpenAPIModelName() string {
+	return "dev.ectobase.networking.v1alpha1.NetworkPluginSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkPluginStatus) OpenAPIModelName() string {
+	return "dev.ectobase.networking.v1alpha1.NetworkPluginStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ProviderIdentityReference) OpenAPIModelName() string {
+	return "dev.ectobase.networking.v1alpha1.ProviderIdentityReference"
 }

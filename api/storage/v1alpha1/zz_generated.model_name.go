@@ -19,6 +19,11 @@ func (in OCIImageSource) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ProviderIdentityReference) OpenAPIModelName() string {
+	return "dev.ectobase.storage.v1alpha1.ProviderIdentityReference"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Volume) OpenAPIModelName() string {
 	return "dev.ectobase.storage.v1alpha1.Volume"
 }

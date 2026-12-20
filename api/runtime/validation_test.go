@@ -1022,3 +1022,55 @@ func TestGrantHostUIDFrozenWhileLabelled(t *testing.T) {
 		}
 	}
 }
+
+// TestStorageProviderRefIsSetOnce (user decision 2026-12-20): a volume
+// grant names its storage provider by name and UID, set once, and its
+// volume-pool label then names the same pool, so the label can no longer
+// move it to another provider.
+func TestStorageProviderRefIsSetOnce(t *testing.T) {
+	ref := &StorageProviderReference{Name: "pool-a", UID: "pool-a-uid"}
+	unplaced := func() *VolumeAttachment {
+		return &VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1.root"},
+			Spec: VolumeAttachmentSpec{VolumeRef: LocalObjectReference{Name: "data"}, InstanceName: "web.e1",
+				InstanceUID: "i1", Volume: "root", Epoch: 4, Mode: GrantModeActive},
+		}
+	}
+	placed := func() *VolumeAttachment {
+		va := unplaced()
+		va.Labels = map[string]string{labelVolumePool: "pool-a"}
+		va.Spec.StorageProviderRef = ref.DeepCopy()
+		return va
+	}
+	ctx := context.Background()
+	if errs := placed().Validate(ctx); len(errs) > 0 {
+		t.Fatalf("placed: %v", errs)
+	}
+	if errs := placed().ValidateUpdate(ctx, unplaced()); len(errs) > 0 {
+		t.Fatalf("set once: %v", errs)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*VolumeAttachment)
+		want   string
+	}{
+		{"removed", func(va *VolumeAttachment) { va.Spec.StorageProviderRef = nil }, "spec.storageProviderRef"},
+		{"another UID (the pool recreated)", func(va *VolumeAttachment) { va.Spec.StorageProviderRef.UID = "other" }, "spec.storageProviderRef"},
+		{"another pool", func(va *VolumeAttachment) {
+			va.Spec.StorageProviderRef.Name, va.Labels[labelVolumePool] = "pool-b", "pool-b"
+		}, "spec.storageProviderRef"},
+		{"the label moved", func(va *VolumeAttachment) { va.Labels[labelVolumePool] = "pool-b" }, "metadata.labels"},
+		{"the label removed", func(va *VolumeAttachment) { delete(va.Labels, labelVolumePool) }, "metadata.labels"},
+	} {
+		va := placed()
+		tc.mutate(va)
+		if errs := va.ValidateUpdate(ctx, placed()); !strings.Contains(fmt.Sprint(errs), tc.want) {
+			t.Errorf("%s: %v, want an error on %s", tc.name, errs, tc.want)
+		}
+	}
+	noUID := placed()
+	noUID.Spec.StorageProviderRef.UID = ""
+	if errs := noUID.Validate(ctx); !strings.Contains(fmt.Sprint(errs), "spec.storageProviderRef.uid") {
+		t.Errorf("no UID: %v", errs)
+	}
+}

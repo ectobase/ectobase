@@ -7,6 +7,7 @@ import (
 	"context"
 
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
+	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
@@ -71,5 +72,50 @@ func validateClass(c *NetworkAttachmentClass) field.ErrorList {
 		}
 	}
 	errs = append(errs, netplugin.ValidateDeviceKinds(c.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
+	return errs
+}
+
+// ValidateName implements apiserver-kit's NameValidator: a NetworkPlugin is
+// named after its plugin, the name hosts advertise.
+func (o *NetworkPlugin) ValidateName(name string, prefix bool) []string {
+	if prefix {
+		return []string{"a NetworkPlugin is named after its plugin: no generated names"}
+	}
+	if err := capability.ValidName(name); err != nil {
+		return []string{err.Error()}
+	}
+	return nil
+}
+
+// Validate implements apiserver-kit's Validater (create).
+func (o *NetworkPlugin) Validate(_ context.Context) field.ErrorList {
+	return validatePlugin(o)
+}
+
+// ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
+// status update). The identity may change: that replaces the provider's
+// identity, which central's admission then refuses.
+func (o *NetworkPlugin) ValidateUpdate(_ context.Context, _ runtime.Object) field.ErrorList {
+	return validatePlugin(o)
+}
+
+// validatePlugin: the identity names a ServiceAccount by name and UID; the
+// status holds Ready only, once.
+func validatePlugin(o *NetworkPlugin) field.ErrorList {
+	ref := field.NewPath("spec", "identityRef")
+	var errs field.ErrorList
+	for _, msg := range apimachineryvalidation.ValidateServiceAccountName(o.Spec.IdentityRef.Name, false) {
+		errs = append(errs, field.Invalid(ref.Child("name"), o.Spec.IdentityRef.Name, msg))
+	}
+	if o.Spec.IdentityRef.UID == "" {
+		errs = append(errs, field.Required(ref.Child("uid"), "the ServiceAccount's UID: one recreated under the name is another identity"))
+	}
+	conds := field.NewPath("status", "conditions")
+	errs = append(errs, metav1validation.ValidateConditions(o.Status.Conditions, conds)...)
+	for i, c := range o.Status.Conditions {
+		if c.Type != ConditionNetworkPluginReady || i > 0 {
+			errs = append(errs, field.NotSupported(conds.Index(i).Child("type"), c.Type, []string{ConditionNetworkPluginReady}))
+		}
+	}
 	return errs
 }

@@ -71,6 +71,22 @@ func TestComputeCellValidation(t *testing.T) {
 	if errs := neg.Validate(context.Background()); len(errs) == 0 {
 		t.Error("a negative health sequence must be refused")
 	}
+	provided := ok()
+	provided.Status.Providers = []CellProvider{{Kind: "VolumePool", Name: "ceph-a", UID: "u1"}, {Kind: "NetworkPlugin", Name: "evpn", UID: "u2"}}
+	if errs := provided.Validate(context.Background()); len(errs) > 0 {
+		t.Errorf("providers: %v", errs)
+	}
+	for name, p := range map[string][]CellProvider{
+		"a machine runtime (cell-side only)": {{Kind: "MachineRuntime", Name: "ch", UID: "u"}},
+		"no UID":                             {{Kind: "VolumePool", Name: "ceph-a"}},
+		"twice":                              {{Kind: "VolumePool", Name: "ceph-a", UID: "u1"}, {Kind: "VolumePool", Name: "ceph-a", UID: "u3"}},
+	} {
+		c := ok()
+		c.Status.Providers = p
+		if errs := c.Validate(context.Background()); len(errs) == 0 {
+			t.Errorf("%s: admitted", name)
+		}
+	}
 }
 
 func TestMachinePoolCellRefIsSetOnce(t *testing.T) {

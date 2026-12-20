@@ -221,6 +221,19 @@ func TestValidateVolumePool(t *testing.T) {
 			mutate:  func(p *VolumePool) { p.Status.Capabilities = []string{""} },
 			wantErr: "status.capabilities[0]: Required value",
 		},
+		{name: "a registered provider", mutate: func(p *VolumePool) {
+			p.Spec.IdentityRef = &ProviderIdentityReference{Name: "ceph-a", UID: "sa-uid"}
+		}},
+		{
+			name:    "a provider identity without a UID",
+			mutate:  func(p *VolumePool) { p.Spec.IdentityRef = &ProviderIdentityReference{Name: "ceph-a"} },
+			wantErr: "spec.identityRef.uid: Required value",
+		},
+		{
+			name:    "a provider identity that names no ServiceAccount",
+			mutate:  func(p *VolumePool) { p.Spec.IdentityRef = &ProviderIdentityReference{Name: "Ceph_A", UID: "sa-uid"} },
+			wantErr: "spec.identityRef.name: Invalid value",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

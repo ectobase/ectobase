@@ -21,6 +21,11 @@ type VolumeAttachmentSpec struct {
 	PoolRef     *LocalObjectReference
 	Epoch       int64
 	Mode        GrantMode
+	// StorageProviderRef is the VolumePool that serves the grant, by name
+	// and UID: set once, when the Volume is placed, and immutable. A cell
+	// reads the provider of a delivered grant from it, never from a label
+	// (design §4.26).
+	StorageProviderRef *StorageProviderReference
 }
 
 // VolumeAttachmentStatus is written by the volumeprovider of the Volume's pool:

@@ -107,7 +107,23 @@ type HostProviderStatusStatus struct {
 	// +listType=map
 	// +listMapKey=id
 	Incidents []ProviderIncident `json:"incidents,omitempty"`
+	// ExclusionGuarantee is the provider's declaration: Provided when it
+	// fences (its FenceIntegrityHealthy is then a placement input), NotProvided
+	// when it holds no exclusion (FenceIntegrityHealthy does not apply).
+	// Unset is undeclared, and blocks a placement needing the provider. A
+	// provider with outstanding obligations or dependent grants cannot
+	// withdraw Provided.
+	// +optional
+	ExclusionGuarantee ExclusionGuarantee `json:"exclusionGuarantee,omitempty"`
 }
+
+// ExclusionGuarantee is what a provider declares about its fencing.
+type ExclusionGuarantee string
+
+const (
+	ExclusionProvided    ExclusionGuarantee = ExclusionGuarantee(runtimeapi.ExclusionProvided)
+	ExclusionNotProvided ExclusionGuarantee = ExclusionGuarantee(runtimeapi.ExclusionNotProvided)
+)
 
 // ProviderIncident is an open integrity incident.
 type ProviderIncident struct {

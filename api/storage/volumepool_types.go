@@ -6,10 +6,28 @@ package storage
 import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
-// VolumePoolSpec is empty; a pool's labels are its topology.
-type VolumePoolSpec struct{}
+// VolumePoolSpec is the operator's registration of the pool; a pool's
+// labels are its topology.
+type VolumePoolSpec struct {
+	// IdentityRef registers the pool's provider: the ServiceAccount
+	// ectobase-providers/<name> of UID uid, the one identity central admits
+	// as the pool's provider (its status, its Fence entries, its reports and
+	// its Volumes' integrity condition). Unset, no identity is the pool's
+	// provider. Set by an operator; changing it replaces the provider's
+	// identity, and the old one is refused from then on.
+	IdentityRef *ProviderIdentityReference
+}
+
+// ProviderIdentityReference names a provider's identity: a ServiceAccount
+// of the providers' namespace, by name and UID, so a ServiceAccount
+// recreated under the name is another identity.
+type ProviderIdentityReference struct {
+	Name string
+	UID  types.UID
+}
 
 // VolumePoolStatus is reported by the pool's volumeprovider.
 type VolumePoolStatus struct {

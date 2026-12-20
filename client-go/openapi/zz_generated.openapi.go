@@ -28,6 +28,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.CellFailureDomain{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_CellFailureDomain(ref),
 		v1alpha1.CellHealth{}.OpenAPIModelName():                           schema_ectobase_api_compute_v1alpha1_CellHealth(ref),
 		v1alpha1.CellHostCounts{}.OpenAPIModelName():                       schema_ectobase_api_compute_v1alpha1_CellHostCounts(ref),
+		v1alpha1.CellProvider{}.OpenAPIModelName():                         schema_ectobase_api_compute_v1alpha1_CellProvider(ref),
 		v1alpha1.CellReference{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_CellReference(ref),
 		v1alpha1.CellRegistration{}.OpenAPIModelName():                     schema_ectobase_api_compute_v1alpha1_CellRegistration(ref),
 		v1alpha1.ComputeCell{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_ComputeCell(ref),
@@ -62,7 +63,12 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		networkingv1alpha1.NetworkAttachmentClass{}.OpenAPIModelName():     schema_ectobase_api_networking_v1alpha1_NetworkAttachmentClass(ref),
 		networkingv1alpha1.NetworkAttachmentClassList{}.OpenAPIModelName(): schema_ectobase_api_networking_v1alpha1_NetworkAttachmentClassList(ref),
 		networkingv1alpha1.NetworkAttachmentClassSpec{}.OpenAPIModelName(): schema_ectobase_api_networking_v1alpha1_NetworkAttachmentClassSpec(ref),
+		networkingv1alpha1.NetworkPlugin{}.OpenAPIModelName():              schema_ectobase_api_networking_v1alpha1_NetworkPlugin(ref),
+		networkingv1alpha1.NetworkPluginList{}.OpenAPIModelName():          schema_ectobase_api_networking_v1alpha1_NetworkPluginList(ref),
 		networkingv1alpha1.NetworkPluginSelector{}.OpenAPIModelName():      schema_ectobase_api_networking_v1alpha1_NetworkPluginSelector(ref),
+		networkingv1alpha1.NetworkPluginSpec{}.OpenAPIModelName():          schema_ectobase_api_networking_v1alpha1_NetworkPluginSpec(ref),
+		networkingv1alpha1.NetworkPluginStatus{}.OpenAPIModelName():        schema_ectobase_api_networking_v1alpha1_NetworkPluginStatus(ref),
+		networkingv1alpha1.ProviderIdentityReference{}.OpenAPIModelName():  schema_ectobase_api_networking_v1alpha1_ProviderIdentityReference(ref),
 		runtimev1alpha1.AllocationCapacity{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_AllocationCapacity(ref),
 		runtimev1alpha1.AllocationEntry{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_AllocationEntry(ref),
 		runtimev1alpha1.AllocationHolder{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_AllocationHolder(ref),
@@ -135,6 +141,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.RevokedHostCredential{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_RevokedHostCredential(ref),
 		runtimev1alpha1.RevokedHostCredentialList{}.OpenAPIModelName():     schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialList(ref),
 		runtimev1alpha1.RevokedHostCredentialSpec{}.OpenAPIModelName():     schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialSpec(ref),
+		runtimev1alpha1.StorageProviderReference{}.OpenAPIModelName():      schema_ectobase_api_runtime_v1alpha1_StorageProviderReference(ref),
 		runtimev1alpha1.TypedObjectReference{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_TypedObjectReference(ref),
 		runtimev1alpha1.UnresolvedOperation{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_UnresolvedOperation(ref),
 		runtimev1alpha1.VolumeAttachment{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_VolumeAttachment(ref),
@@ -143,6 +150,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.VolumeAttachmentStatus{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref),
 		storagev1alpha1.LocalObjectReference{}.OpenAPIModelName():          schema_ectobase_api_storage_v1alpha1_LocalObjectReference(ref),
 		storagev1alpha1.OCIImageSource{}.OpenAPIModelName():                schema_ectobase_api_storage_v1alpha1_OCIImageSource(ref),
+		storagev1alpha1.ProviderIdentityReference{}.OpenAPIModelName():     schema_ectobase_api_storage_v1alpha1_ProviderIdentityReference(ref),
 		storagev1alpha1.Volume{}.OpenAPIModelName():                        schema_ectobase_api_storage_v1alpha1_Volume(ref),
 		storagev1alpha1.VolumeClass{}.OpenAPIModelName():                   schema_ectobase_api_storage_v1alpha1_VolumeClass(ref),
 		storagev1alpha1.VolumeClassList{}.OpenAPIModelName():               schema_ectobase_api_storage_v1alpha1_VolumeClassList(ref),
@@ -582,6 +590,42 @@ func schema_ectobase_api_compute_v1alpha1_CellHostCounts(ref common.ReferenceCal
 	}
 }
 
+func schema_ectobase_api_compute_v1alpha1_CellProvider(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellProvider is one provider that applies to a cell.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is VolumePool or NetworkPlugin.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"kind", "name", "uid"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_compute_v1alpha1_CellReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -826,11 +870,29 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellStatus(ref common.Reference
 							},
 						},
 					},
+					"providers": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Providers are the central providers that apply to the cell, projected by central's controller manager: the VolumePools reachable from the cell's MachinePool or holding a grant assigned to it, the network plugins its MachinePool reports or a grant assigned to it names, and every provider with an outstanding obligation (a Fence) of an instance of the cell, until the obligation is settled. Stable identity and applicability only, never readiness: the broker reads it from its own ComputeCell, and reads no provider object (design §4.26).",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.CellProvider{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.CellHealth{}.OpenAPIModelName(), v1alpha1.CellRegistration{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			v1alpha1.CellHealth{}.OpenAPIModelName(), v1alpha1.CellProvider{}.OpenAPIModelName(), v1alpha1.CellRegistration{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -2096,6 +2158,102 @@ func schema_ectobase_api_networking_v1alpha1_NetworkAttachmentClassSpec(ref comm
 	}
 }
 
+func schema_ectobase_api_networking_v1alpha1_NetworkPlugin(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkPlugin registers a network plugin's provider with central (cell allocation and fencing design §4.26): its name is the plugin's, the name hosts advertise and classes name, and its UID is the provider UID the plugin's HostProviderStatus reports carry, so a plugin registered again under its name is another provider.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(networkingv1alpha1.NetworkPluginSpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(networkingv1alpha1.NetworkPluginStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			networkingv1alpha1.NetworkPluginSpec{}.OpenAPIModelName(), networkingv1alpha1.NetworkPluginStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_networking_v1alpha1_NetworkPluginList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkPluginList is a list of NetworkPlugin objects.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(networkingv1alpha1.NetworkPlugin{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			networkingv1alpha1.NetworkPlugin{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_networking_v1alpha1_NetworkPluginSelector(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -2114,6 +2272,93 @@ func schema_ectobase_api_networking_v1alpha1_NetworkPluginSelector(ref common.Re
 		},
 		Dependencies: []string{
 			networkingv1alpha1.CELSelector{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_networking_v1alpha1_NetworkPluginSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkPluginSpec is the operator's registration of a network plugin's provider: identity only. The provider's own configuration stays in the provider's API.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"identityRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "IdentityRef is the plugin's provider: the ServiceAccount ectobase-providers/<name> of UID uid, the one identity central admits as the plugin's provider (its Fence entries and its reports). Every replica of the provider shares it. Changing it replaces the provider's identity, and the old one is refused from then on.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(networkingv1alpha1.ProviderIdentityReference{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"identityRef"},
+			},
+		},
+		Dependencies: []string{
+			networkingv1alpha1.ProviderIdentityReference{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_networking_v1alpha1_NetworkPluginStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkPluginStatus is written by the plugin's provider.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions holds Ready.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			metav1.Condition{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_networking_v1alpha1_ProviderIdentityReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ProviderIdentityReference names a provider's identity: a ServiceAccount of the providers' namespace, by name and UID, so a ServiceAccount recreated under the name is another identity.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"name", "uid"},
+			},
+		},
 	}
 }
 
@@ -4186,6 +4431,13 @@ func schema_ectobase_api_runtime_v1alpha1_HostProviderStatusStatus(ref common.Re
 							},
 						},
 					},
+					"exclusionGuarantee": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ExclusionGuarantee is the provider's declaration: Provided when it fences (its FenceIntegrityHealthy is then a placement input), NotProvided when it holds no exclusion (FenceIntegrityHealthy does not apply). Unset is undeclared, and blocks a placement needing the provider. A provider with outstanding obligations or dependent grants cannot withdraw Provided.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 				},
 			},
 		},
@@ -5776,6 +6028,34 @@ func schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialSpec(ref common.R
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_StorageProviderReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "StorageProviderReference names the VolumePool serving a volume grant, by name and UID: a pool recreated under the name is another provider.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"name", "uid"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_TypedObjectReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -6007,12 +6287,18 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentSpec(ref common.Refere
 							Format:  "",
 						},
 					},
+					"storageProviderRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "StorageProviderRef is the VolumePool that serves the grant, by name and UID: set once, when the Volume is placed, and immutable. A cell reads the provider of a delivered grant from it, never from a label (design §4.26).",
+							Ref:         ref(runtimev1alpha1.StorageProviderReference{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"volumeRef", "instanceName", "instanceUID", "volume", "epoch", "mode"},
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()},
+			runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.StorageProviderReference{}.OpenAPIModelName()},
 	}
 }
 
@@ -6153,6 +6439,34 @@ func schema_ectobase_api_storage_v1alpha1_OCIImageSource(ref common.ReferenceCal
 		},
 		Dependencies: []string{
 			storagev1alpha1.LocalObjectReference{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_storage_v1alpha1_ProviderIdentityReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ProviderIdentityReference names a provider's identity: a ServiceAccount of the providers' namespace, by name and UID, so a ServiceAccount recreated under the name is another identity.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"name", "uid"},
+			},
+		},
 	}
 }
 
@@ -6545,10 +6859,20 @@ func schema_ectobase_api_storage_v1alpha1_VolumePoolSpec(ref common.ReferenceCal
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "VolumePoolSpec is empty; a pool's labels are its topology.",
+				Description: "VolumePoolSpec is the operator's registration of the pool; a pool's labels are its topology.",
 				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"identityRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "IdentityRef registers the pool's provider: the ServiceAccount ectobase-providers/<name> of UID uid, the one identity central admits as the pool's provider (its status, its Fence entries, its reports and its Volumes' integrity condition). Unset, no identity is the pool's provider. Set by an operator; changing it replaces the provider's identity, and the old one is refused from then on.",
+							Ref:         ref(storagev1alpha1.ProviderIdentityReference{}.OpenAPIModelName()),
+						},
+					},
+				},
 			},
 		},
+		Dependencies: []string{
+			storagev1alpha1.ProviderIdentityReference{}.OpenAPIModelName()},
 	}
 }
 
