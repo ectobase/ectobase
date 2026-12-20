@@ -834,6 +834,59 @@ and recovers the Machine as its recovery policy says. Live migration
 keeps a guest's memory only through a successful transfer; a target
 whose VMM dies afterwards restarts cold.
 
+### Live migration capabilities
+
+Live migration is allowed only where every provider involved really
+supports it. Operator policy can take it away but never add it:
+
+```
+live migration allowed =
+  the MachineClass allows Live
+  AND the source host's MachineRuntime supports the protocol
+  AND a destination host's MachineRuntime supports it, in the source's migration group
+  AND every volume's storage provider supports writer handoff
+  AND every network provider supports the transfer
+  AND the destination satisfies placement
+```
+
+Each term has its key and the place that checks it:
+
+| Term | Provider key (Identity capability) | Checked by |
+|---|---|---|
+| class | none: `MachineClass.spec.migration.modes` | central |
+| source and destination runtime | `eri.ectobase.dev/live-migration`, `eri.ectobase.dev/migration-durable-cancellation`, `eri.ectobase.dev/migration-paused-receive`, all `"true"` | the computelet labels its Host `runtime.ectobase.dev/live-migration=true` only with all three; central reads the source's label, the cell scheduler places a live target only on a labelled host of the source's migration group (`eri.ectobase.dev/migration-group`), and the computelet itself refuses `PrepareMigration` and `Migrate` while its runtime lacks one |
+| storage | `eri.ectobase.dev/volume-writer-handoff: "true"` on the VolumeRuntime | the volume provider publishes `writer-handoff` in `VolumePool.status.capabilities`, and sets each grant's `status.liveMigration` to the VolumeClass's `liveMigration` AND that capability, with `status.liveMigrationRefusal` (`ClassDisallows`, `ProviderLacksWriterHandoff` or `PoolUnknown`) |
+| network | the network provider's `Constrain` answer | the grant's `status.liveMigration`, AND the NetworkAttachmentClass's `liveMigration` |
+
+Policy can only disable: a MachineClass without `Live`, a VolumeClass or
+NetworkAttachmentClass with `liveMigration: false`, a drain, or a
+migration-group choice each removes live migration. A
+`runtime.ectobase.dev/live-migration=true` label set on a Host by hand is
+removed by the host's computelet at its next heartbeat when its runtime
+lacks the protocol.
+
+When a term fails:
+
+- an explicit `Live` request is `Blocked` with `Live was asked for, but`
+  and every failing term, each naming the missing capability; nothing
+  starts (no attempt, no Fence, no burned epoch). For storage it reads
+  `volume attachment <name>: the storage provider of volume pool <pool>
+  does not support writer handoff (eri.ectobase.dev/volume-writer-handoff);
+  request Offline`;
+- `Auto` moves the Machine Offline when its class allows Offline, with
+  `offlineReason: live refused: <reasons>`, and is `Blocked` otherwise;
+- a live target that no host can receive reports
+  `HostScheduled=False`, naming each host and what it lacks, and the
+  attempt rolls back with that message; an explicit `Live` never turns
+  into `Offline`.
+
+**No provider combination is qualified for live migration yet.** The Ceph
+volume provider does not advertise the writer handoff (its mechanism is
+being qualified), and the Cloud Hypervisor provider does not advertise
+paused receive, and keeps live migration disabled by default. With them,
+every live migration is refused and offline migration is the only move:
+an explicit `Live` is `Blocked`, and `Auto` goes Offline.
+
 ## RBAC
 
 In central, the controller manager gets the four ectobase API groups (all
