@@ -33,9 +33,11 @@ import (
 	"google.golang.org/grpc"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -362,7 +364,16 @@ func (h *fakeHost) start() {
 		// ending is a failure, not a loop.
 		for range 10 {
 			err := pl.Start(pctx)
-			if !errors.Is(err, computelet.ErrHostReplaced) || pctx.Err() != nil {
+			if errors.Is(err, computelet.ErrHostLost) && pctx.Err() == nil {
+				// The incarnation was declared lost (design §4.21): every
+				// session of it ends until an operator removes the Lease's
+				// lost marker (returnToService). A supervisor restarts it
+				// with a backoff; here the next session waits for the
+				// marker to go.
+				if !h.waitUnmarked(pctx) {
+					return
+				}
+			} else if !errors.Is(err, computelet.ErrHostReplaced) || pctx.Err() != nil {
 				Expect(err).To(Succeed())
 				return
 			}
@@ -386,6 +397,13 @@ func (h *fakeHost) start() {
 // waits for that too.
 func (h *fakeHost) returnToService() {
 	ctx := context.Background()
+	// The hostwatch's decision is on the Lease (design §4.21): while the
+	// lost marker names the incarnation, the cell refuses its renewals and
+	// the hostwatch declares it Lost again. The operator removes it first.
+	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}}
+	err := h.client.Patch(ctx, lease, client.RawPatch(types.MergePatchType,
+		[]byte(`{"metadata":{"annotations":{"`+runtimev1alpha1.AnnotationLost+`":null}}}`)))
+	Expect(client.IgnoreNotFound(err)).To(Succeed())
 	h.start()
 	Eventually(func(g Gomega) {
 		lease := &coordinationv1.Lease{}
@@ -495,4 +513,21 @@ func expectRoute(m *computev1alpha1.Machine, epoch int64) {
 			g.Expect(route).To(Equal(fake.Route{AttachmentID: string(na.UID), Node: h.network.Node, Mac: na.Status.Binding.Mac}), iface.Name)
 		}
 	}).Should(Succeed())
+}
+
+// waitUnmarked waits until h's Lease carries no lost marker (design §4.21),
+// as an operator's returnToService leaves it: false if ctx ended first.
+func (h *fakeHost) waitUnmarked(ctx context.Context) bool {
+	for {
+		lease := &coordinationv1.Lease{}
+		err := h.client.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)
+		if apierrors.IsNotFound(err) || (err == nil && lease.Annotations[runtimev1alpha1.AnnotationLost] == "") {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
