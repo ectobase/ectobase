@@ -36,6 +36,15 @@ func AllocationFull(rec *HostAllocation) bool {
 // admin lowered its spec.lostQuarantineUntil.
 const AnnotationQuarantineReleaseReason = runtimeapi.AnnotationQuarantineReleaseReason
 
+// AnnotationQuarantineReleasedUntil, on a HostAllocation, is the latest
+// spec.lostQuarantineUntil a cell admin's release lowered; the server's.
+const AnnotationQuarantineReleasedUntil = runtimeapi.AnnotationQuarantineReleasedUntil
+
+// ReleasedUntil is the deadline a cell admin's release lowered, if any.
+func ReleasedUntil(rec *HostAllocation) *metav1.Time {
+	return runtimeapi.ReleasedUntil(rec.Annotations)
+}
+
 // QuarantineReason is why a HostAllocation is quarantined.
 type QuarantineReason string
 

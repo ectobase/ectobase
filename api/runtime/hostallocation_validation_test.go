@@ -348,3 +348,53 @@ func TestHostAllocationDerivedStatus(t *testing.T) {
 		t.Errorf("transition time: %v, was %v", is, was)
 	}
 }
+
+// TestHostAllocationReleaseRecorded: the server records the deadline a
+// write lowers (AnnotationQuarantineReleasedUntil), keeps it across every
+// other write whatever a client sends, raises it to a later lowered one,
+// and drops a client's on create.
+func TestHostAllocationReleaseRecorded(t *testing.T) {
+	ctx := context.Background()
+	at := func(sec int64) *metav1.Time { return &metav1.Time{Time: time.Unix(sec, 0)} }
+	write := func(old *HostAllocation, edit func(*HostAllocation)) *HostAllocation {
+		cur := old.DeepCopy()
+		edit(cur)
+		cur.PrepareForUpdate(ctx, old)
+		return cur
+	}
+	released := func(a *HostAllocation) string { return a.Annotations[AnnotationQuarantineReleasedUntil] }
+
+	stored := validAllocation()
+	stored.Spec.LostQuarantineUntil = at(5000)
+	if got := released(write(stored, func(a *HostAllocation) { a.Spec.LostQuarantineUntil = at(6000) })); got != "" {
+		t.Errorf("a raise records a release: %q", got)
+	}
+	cleared := write(stored, func(a *HostAllocation) { a.Spec.LostQuarantineUntil = nil })
+	if got, want := released(cleared), time.Unix(5000, 0).UTC().Format(time.RFC3339); got != want {
+		t.Errorf("the cleared deadline: %q, want %q", got, want)
+	}
+	if got := ReleasedUntil(cleared.Annotations); got == nil || !got.Equal(at(5000)) {
+		t.Errorf("ReleasedUntil: %v", got)
+	}
+	kept := write(cleared, func(a *HostAllocation) {
+		a.Annotations[AnnotationQuarantineReleasedUntil] = time.Unix(9000, 0).UTC().Format(time.RFC3339)
+	})
+	if released(kept) != released(cleared) {
+		t.Errorf("a client changed the recorded release: %q", released(kept))
+	}
+	dropped := write(cleared, func(a *HostAllocation) { delete(a.Annotations, AnnotationQuarantineReleasedUntil) })
+	if released(dropped) != released(cleared) {
+		t.Errorf("a client dropped the recorded release: %q", released(dropped))
+	}
+	raised := write(cleared, func(a *HostAllocation) { a.Spec.LostQuarantineUntil = at(7000) })
+	lowered := write(raised, func(a *HostAllocation) { a.Spec.LostQuarantineUntil = at(6500) })
+	if got := ReleasedUntil(lowered.Annotations); got == nil || !got.Equal(at(7000)) {
+		t.Errorf("a later release: %v", got)
+	}
+	forged := validAllocation()
+	forged.Annotations = map[string]string{AnnotationQuarantineReleasedUntil: released(cleared)}
+	forged.PrepareForCreate(ctx)
+	if released(forged) != "" {
+		t.Error("a created record kept a client's recorded release")
+	}
+}

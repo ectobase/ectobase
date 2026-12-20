@@ -260,6 +260,23 @@ var _ = Describe("allocation records", func() {
 		Consistently(lqu).WithTimeout(time.Second).Should(BeTemporally("==", until))
 	})
 
+	It("keeps a cell admin's release of the mirrored quarantine, and quarantines the name again for a later loss", func() {
+		h := newHost("a", "4", "8Gi")
+		Eventually(recordOf(h)).Should(Succeed())
+		until := time.Now().Add(time.Hour).Truncate(time.Second)
+		setQuarantineUntil(h, until)
+		lqu := func() *metav1.Time { return record(h.Name).Spec.LostQuarantineUntil }
+		Eventually(lqu).ShouldNot(BeNil())
+		Expect(testenv.ReleaseLostQuarantine(ctx, pool, h.Name, "fenced by the operator")).To(Succeed())
+		Expect(runtimev1alpha1.ReleasedUntil(record(h.Name))).To(HaveField("Time", BeTemporally("==", until)), "the server records the deadline released")
+		// The Host still carries that deadline: the scheduler's resyncs
+		// must not raise it back, on a Host event or else.
+		Expect(pool.Patch(ctx, h, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"poke":"1"}}}`)))).To(Succeed())
+		Consistently(lqu).WithTimeout(2 * time.Second).Should(BeNil())
+		setQuarantineUntil(h, until.Add(time.Minute))
+		Eventually(lqu).Should(HaveField("Time", BeTemporally("==", until.Add(time.Minute))), "a later deadline is a new loss")
+	})
+
 	It("retires the record of a deleted Host: voids its reservations, releases its bindings once released, deletes it, and starts the next incarnation's", func() {
 		h := newHost("a", "4", "8Gi")
 		cleared(h)

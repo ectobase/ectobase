@@ -158,7 +158,7 @@ func (r *AllocationReconciler) keep(ctx context.Context, h *runtimev1alpha1.Host
 	want := rec.DeepCopy()
 	want.Spec.Capacity = capacityOf(h)
 	want.Spec.ForeignUsage = foreignOf(h)
-	want.Spec.LostQuarantineUntil = later(rec.Spec.LostQuarantineUntil, h.Status.QuarantineUntil)
+	want.Spec.LostQuarantineUntil = raise(rec, h.Status.QuarantineUntil)
 	entries, err := r.settle(ctx, rec)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -279,17 +279,19 @@ func (r *AllocationReconciler) retire(ctx context.Context, rec *runtimev1alpha1.
 	if final := r.finalOf(rec.Name); final != nil && final.UID == rec.Spec.HostUID {
 		// The old incarnation's final state was seen: its quarantine is
 		// established.
-		want.Spec.LostQuarantineUntil = later(want.Spec.LostQuarantineUntil, final.Status.QuarantineUntil)
+		want.Spec.LostQuarantineUntil = raise(want, final.Status.QuarantineUntil)
 	} else {
 		held, err := r.held(ctx, rec)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if active || held {
+		if (active || held) && runtimev1alpha1.ReleasedUntil(rec) == nil {
 			// It cannot be established, and the incarnation was active:
 			// conservative (§4.21). Raised while it stays active, by the
 			// minute, so it ends a full quarantine after the last sign of
-			// work.
+			// work. Not once a cell admin released it: the release says
+			// the incarnation's effects are fenced, and nothing of the
+			// retired incarnation is lost anew.
 			floor := r.now().Add(cfg.LostHostQuarantine.Duration)
 			if u := want.Spec.LostQuarantineUntil; u == nil || u.Add(time.Minute).Before(floor) {
 				want.Spec.LostQuarantineUntil = ptrTime(floor)
@@ -475,6 +477,17 @@ func later(a, b *metav1.Time) *metav1.Time {
 		return b.DeepCopy()
 	}
 	return a
+}
+
+// raise is rec's lost-host quarantine raised to deadline, unless a cell
+// admin's release already lowered a deadline as late (the annotation the
+// server records): a release stays released, and only a later deadline,
+// a new loss, quarantines the name again.
+func raise(rec *runtimev1alpha1.HostAllocation, deadline *metav1.Time) *metav1.Time {
+	if released := runtimev1alpha1.ReleasedUntil(rec); released != nil && deadline != nil && !deadline.After(released.Time) {
+		return rec.Spec.LostQuarantineUntil
+	}
+	return later(rec.Spec.LostQuarantineUntil, deadline)
 }
 
 func ptrTime(t time.Time) *metav1.Time { return &metav1.Time{Time: t.Truncate(time.Second)} }
