@@ -58,21 +58,26 @@ type JournalOp string
 // The journaled calls (design §4.19, "Records"). Every call that can
 // create, start or attach is recorded before it is made; every release too.
 // The migration calls (Migrate, CancelMigration, keyed by their attempt;
-// PrepareMigration and Promote) are journaled by the migration path.
+// PrepareMigration and Promote, keyed by the target's machine or grant)
+// are journaled by the migration path.
 const (
-	JournalCreateMachine   JournalOp = "CreateMachine"
-	JournalUpdatePower     JournalOp = "UpdatePower"
-	JournalAttachInterface JournalOp = "AttachInterface"
-	JournalAttachVolume    JournalOp = "AttachVolume"
-	JournalAttach          JournalOp = "Attach"
-	JournalStage           JournalOp = "Stage"
-	JournalDetachInterface JournalOp = "DetachInterface"
-	JournalDetachVolume    JournalOp = "DetachVolume"
-	JournalDetach          JournalOp = "Detach"
-	JournalUnstage         JournalOp = "Unstage"
-	JournalDeleteMachine   JournalOp = "DeleteMachine"
-	JournalMigrate         JournalOp = "Migrate"
-	JournalCancelMigration JournalOp = "CancelMigration"
+	JournalCreateMachine    JournalOp = "CreateMachine"
+	JournalUpdatePower      JournalOp = "UpdatePower"
+	JournalAttachInterface  JournalOp = "AttachInterface"
+	JournalAttachVolume     JournalOp = "AttachVolume"
+	JournalAttach           JournalOp = "Attach"
+	JournalStage            JournalOp = "Stage"
+	JournalDetachInterface  JournalOp = "DetachInterface"
+	JournalDetachVolume     JournalOp = "DetachVolume"
+	JournalDetach           JournalOp = "Detach"
+	JournalUnstage          JournalOp = "Unstage"
+	JournalDeleteMachine    JournalOp = "DeleteMachine"
+	JournalMigrate          JournalOp = "Migrate"
+	JournalCancelMigration  JournalOp = "CancelMigration"
+	JournalPrepareMigration JournalOp = "PrepareMigration"
+	// JournalPromote is a migration target's Promote: of the machine (a
+	// key without Kind), or of one of its interfaces or volumes (its Kind).
+	JournalPromote JournalOp = "Promote"
 )
 
 // opens is the attach that each release closes: the release's Done closes
@@ -169,19 +174,55 @@ type JournalEntry struct {
 	// Resolved: an uncertain entry the computelet (the machine listed, the
 	// attachment released) or an operator (an audit record) resolved.
 	Resolved string `json:"resolved,omitempty"`
+	// Completion: when its intent was recorded, the call was an idempotent
+	// completion of a committed migration, every condition of [af] §4.22.3
+	// checked (see CompletionConditions). Left open, it is
+	// CompletionPending, not Uncertain, also when read back by a later
+	// session: the classification is the record's, never re-derived.
+	Completion bool `json:"completion,omitempty"`
+	// Reason is why a Failed call failed for good: ReasonExecutionStateLost
+	// for a Promote whose machine's received execution state is gone. No
+	// Promote of its key is made again (PromoteLost).
+	Reason string `json:"reason,omitempty"`
+}
+
+// ReasonExecutionStateLost is the Reason of a Promote answered
+// EXECUTION_STATE_LOST, or whose machine it observed shows the loss ([af]
+// §4.22.2, "The recovery path").
+const ReasonExecutionStateLost = "ExecutionStateLost"
+
+// retainedUntilRetired says whether e is kept until its machine is
+// retired (Forget), however old: a migration call (its record binds the
+// attempt to its machine and endpoint), and a Promote of a lost execution
+// state (it keeps its key from being promoted again).
+func (e *JournalEntry) retainedUntilRetired() bool {
+	return (e.Key.Attempt != "" || e.Reason == ReasonExecutionStateLost) && e.Resolved != resolvedRetired
+}
+
+// pendingState is what a call left Pending becomes once no answer can come
+// (its session ended): a release Failed (its key stays open), a completion
+// CompletionPending, anything else Uncertain.
+func (e *JournalEntry) pendingState() JournalState {
+	switch {
+	case releases(e.Op):
+		return JournalFailed
+	case e.Completion:
+		return JournalCompletionPending
+	}
+	return JournalUncertain
 }
 
 // unresolved says whether e is an unresolved operation.
 func (e *JournalEntry) unresolved() bool { return e.State == JournalUncertain && e.Resolved == "" }
 
-// closed says whether e may be dropped once old enough. A migration call
-// is kept until its source machine is retired (Forget): its record binds
-// the attempt to its machine and endpoint.
+// closed says whether e may be dropped once old enough: neither open nor
+// unresolved, nor a completion still pending, nor retained until its
+// machine is retired.
 func (e *JournalEntry) closed() bool {
-	if e.Key.Attempt != "" && e.Resolved != resolvedRetired {
+	if e.retainedUntilRetired() {
 		return false
 	}
-	return !e.Open && !e.unresolved() && e.State != JournalPending && e.State != JournalCompletionPending
+	return !e.Open && !e.unresolved() && e.State != JournalPending && (e.State != JournalCompletionPending || e.Resolved != "")
 }
 
 // How the computelet resolves an uncertain call (design §4.19,
@@ -406,16 +447,12 @@ func (j *Journal) load() error {
 		}
 	}
 	// A call an earlier session issued and never saw answered may have
-	// taken effect: Uncertain. A release that was never answered leaves its
-	// key open, and is no unresolved operation.
+	// taken effect: Uncertain, or CompletionPending for a completion. A
+	// release that was never answered leaves its key open, and is no
+	// unresolved operation.
 	for _, e := range j.entries {
-		if e.State != JournalPending {
-			continue
-		}
-		if releases(e.Op) {
-			e.State, e.Message = JournalFailed, "not answered before its session ended"
-		} else {
-			e.State, e.Message = JournalUncertain, "not answered before its session ended"
+		if e.State == JournalPending {
+			e.State, e.Message = e.pendingState(), "not answered before its session ended"
 		}
 	}
 	return nil
@@ -730,17 +767,18 @@ func (j *Journal) AttemptCalls(attempt string) (map[JournalOp]JournalEntry, bool
 	return out, len(out) > 0
 }
 
-// Forget retires the migration calls of source machine id, once it is
-// deleted: its epoch is retired, as its attempts' tombstones are on the
-// host, and no call names them again ([af] §4.22.1). An uncertain one is
-// resolved: the machine it would have transferred is gone. Retired
-// entries are dropped by a compaction once old enough.
+// Forget retires the migration calls of machine id, once it is deleted:
+// its epoch is retired, as its attempts' tombstones are on the host, and no
+// call names them again ([af] §4.22.1). An uncertain or pending one is
+// resolved: the machine it would have transferred, received or promoted
+// is gone, and a late call of it finds none. Retired entries are dropped
+// by a compaction once old enough.
 func (j *Journal) Forget(id string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for _, eid := range slices.Sorted(maps.Keys(j.entries)) {
 		e := j.entries[eid]
-		if e.Key.Attempt == "" || e.Key.Machine != id || e.Resolved == resolvedRetired {
+		if !machineCall(e) || e.Key.Machine != id || e.Resolved == resolvedRetired {
 			continue
 		}
 		c := *e
@@ -757,8 +795,9 @@ func (j *Journal) Forget(id string) error {
 	return nil
 }
 
-// Abandon records every call of this session still Pending as Uncertain:
-// quiescence's deadline passed while it was blocked (design §4.19).
+// Abandon records every call of this session still Pending as Uncertain
+// (a completion CompletionPending, a release Failed): quiescence's deadline
+// passed while it was blocked (design §4.19).
 func (j *Journal) Abandon() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -768,12 +807,7 @@ func (j *Journal) Abandon() error {
 			continue
 		}
 		c := *e
-		if releases(c.Op) {
-			c.State = JournalFailed
-		} else {
-			c.State = JournalUncertain
-		}
-		c.Message = "still blocked when the session ended"
+		c.State, c.Message = c.pendingState(), "still blocked when the session ended"
 		if err := j.append(journalLine{Entry: &c}); err != nil {
 			return err
 		}
@@ -1234,4 +1268,101 @@ func syncDir(dir string) error {
 		return fmt.Errorf("syncing %s: %w", dir, err)
 	}
 	return nil
+}
+
+// machineCall says whether e is a migration call of its key's machine,
+// which Forget retires with it: a source's Migrate or CancelMigration, a
+// target's PrepareMigration or Promote.
+func machineCall(e *JournalEntry) bool {
+	return e.Key.Attempt != "" || e.Op == JournalPrepareMigration || e.Op == JournalPromote
+}
+
+// journalOpen is the outcome End gives a call it leaves open: answered
+// with an error, or not answered, and repeated. It is never stored: the
+// entry becomes CompletionPending when its intent was a completion
+// (Completion), Uncertain otherwise.
+const journalOpen JournalState = "open"
+
+// BeginCompletion records the intent of op on key as Begin does, and
+// whether the call is a completion of a committed migration (completion;
+// see CompletionConditions), which decides what it becomes when left
+// open. why, when it is not, says which conditions failed.
+func (j *Journal) BeginCompletion(op JournalOp, key JournalKey, completion bool, why string) (uint64, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.usable(); err != nil {
+		return 0, err
+	}
+	e := &JournalEntry{ID: j.next, Session: j.session, HostUID: j.hostUID, Op: op, Key: key, State: JournalPending,
+		BegunAt: j.now(), Completion: completion, Message: why}
+	if err := j.append(journalLine{Entry: e}); err != nil {
+		return 0, err
+	}
+	j.next++
+	j.entries[e.ID] = e
+	return e.ID, nil
+}
+
+// EndCall records the outcome of the PrepareMigration or Promote id: state
+// (journalOpen leaves it open, see journalOpen), reason (for a Failed one,
+// ReasonExecutionStateLost or none) and message. A call Completed resolves
+// every open call of the same op and key ([af] §4.19: an open Promote is
+// resolved by repeating it), and a runtime Promote Completed resolves its
+// machine's open PrepareMigration as well: the machine received.
+func (j *Journal) EndCall(id uint64, state JournalState, reason, message string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	e, ok := j.entries[id]
+	if !ok {
+		return nil
+	}
+	now := j.now()
+	upd := *e
+	upd.State, upd.Reason, upd.EndedAt = state, reason, &now
+	if message != "" || state != journalOpen {
+		upd.Message = message
+	}
+	if state == journalOpen {
+		upd.State = JournalUncertain
+		if e.Completion {
+			upd.State = JournalCompletionPending
+		}
+	}
+	changed := []*JournalEntry{&upd}
+	if state == JournalCompleted {
+		runtimePromote := e.Op == JournalPromote && e.Key.Kind == ""
+		for _, oid := range slices.Sorted(maps.Keys(j.entries)) {
+			o := j.entries[oid]
+			if oid == id || o.Key != e.Key || o.Resolved != "" || (o.State != JournalUncertain && o.State != JournalCompletionPending) {
+				continue
+			}
+			if o.Op != e.Op && (!runtimePromote || o.Op != JournalPrepareMigration) {
+				continue
+			}
+			c := *o
+			c.Resolved = resolvedAnswered
+			changed = append(changed, &c)
+		}
+	}
+	for _, c := range changed {
+		if err := j.append(journalLine{Entry: c}); err != nil {
+			return err
+		}
+		j.entries[c.ID] = c
+	}
+	return nil
+}
+
+// PromoteLost says whether a Promote of key failed for good because its
+// machine's execution state is lost ([af] §4.22.2): no Promote of key is
+// made again, by this session or a later one.
+func (j *Journal) PromoteLost(key JournalKey) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, e := range j.entries {
+		if e.Op == JournalPromote && e.Key == key && e.Reason == ReasonExecutionStateLost {
+			return true
+		}
+	}
+	return false
 }

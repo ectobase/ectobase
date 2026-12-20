@@ -161,7 +161,9 @@ func (r *instanceReconciler) reconcileTarget(ctx context.Context, inst *runtimev
 }
 
 // prepare calls PrepareMigration for the target inst, and reports the
-// endpoint it returns, unless inst reports an endpoint already. A target is
+// endpoint it returns, unless inst reports an endpoint already. The call
+// is journalled (design §4.19): resolved by a repeat answered OK, by its
+// machine's promotion, or by its deletion (Forget). A target is
 // prepared once: the ERI does not promise PrepareMigration is idempotent,
 // and a repeated one may tear down the receiver the source migrates to. The
 // reported endpoint outlives a computelet restart; one the cache does not show
@@ -182,7 +184,18 @@ func (r *instanceReconciler) prepare(ctx context.Context, inst *runtimev1alpha1.
 	if err != nil {
 		return err
 	}
+	key := machineCallKey(ref)
+	id, err := r.journal.Begin(JournalPrepareMigration, key)
+	if err != nil {
+		return fmt.Errorf("journalling PrepareMigration of %s: %w", key.describe(), err)
+	}
 	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.PrepareMigration, &machinev1alpha1.PrepareMigrationRequest{Ref: ref})
+	// The ERI reports no receive state yet (design §4.22.2) for GetMachine
+	// to decide an answered error by: a definite refusal is taken as
+	// having prepared nothing, anything else stays Uncertain.
+	if jerr := r.journal.EndCall(id, journalState(err), "", errMessage(err)); jerr != nil {
+		return fmt.Errorf("journalling the outcome of PrepareMigration of %s: %w", key.describe(), jerr)
+	}
 	if err != nil {
 		return fmt.Errorf("preparing the migration: %w", err)
 	}
@@ -643,6 +656,15 @@ func NeedsPromote(inst *runtimev1alpha1.MachineInstance) bool {
 // interfaces and the volumes go first: a pass that stops between finds the
 // machine still a target, and promotes everything again.
 //
+// Every Promote is journalled (design §4.19, §4.22.3): Completed when
+// answered OK, left open and repeated otherwise, CompletionPending rather
+// than Uncertain when every CompletionCondition held at its intent. A
+// runtime Promote answered EXECUTION_STATE_LOST, or that shows the machine
+// lost, is Failed for good: no Promote of the target's epoch is made again,
+// by this session or a later one, and the pass ends with
+// errExecutionStateLost before any call (design §4.22.2, "The recovery
+// path").
+//
 // The finalizer of every grant copy goes on before the first call, as in
 // realize: a copy that is gone stops the pass with errGone. The target's
 // realize put them on already, so this is a no-op but for a copy replaced
@@ -651,6 +673,10 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	ref, err := MachineRef(inst)
 	if err != nil {
 		return err
+	}
+	machineKey := machineCallKey(ref)
+	if r.journal.PromoteLost(machineKey) {
+		return fmt.Errorf("%w: the journal holds a Promote of epoch %d that found it lost; none is made again", errExecutionStateLost, ref.GetEpoch())
 	}
 	via := make([]pluginConn, 0, len(inst.Spec.Interfaces))
 	for _, iface := range inst.Spec.Interfaces {
@@ -698,30 +724,98 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 			return err
 		}
 	}
+	a, err := r.readAllocation(ctx)
+	if err != nil {
+		return err
+	}
+	// The ERI reports no paused receive yet (design §4.22.2): no received
+	// attempt counts, and every open Promote is Uncertain.
+	cond := completionConditions(inst, nets, vols, a, "")
 	for i, iface := range inst.Spec.Interfaces {
-		if _, err := eriCall(ctx, r, via[i].eriEndpoint(), via[i].client.Promote, reqs[i]); err != nil {
+		key := JournalKey{Kind: AttachmentNetwork, Attachment: reqs[i].GetAttachmentId(), Machine: ref.GetId(), MachineUID: ref.GetMachineId(),
+			Epoch: reqs[i].GetEpoch(), Name: iface.Name, Plugin: via[i].name}
+		id, err := r.beginPromote(key, cond)
+		if err != nil {
+			return err
+		}
+		_, err = eriCall(ctx, r, via[i].eriEndpoint(), via[i].client.Promote, reqs[i])
+		if jerr := r.endPromote(id, key, err, false); jerr != nil {
+			return jerr
+		}
+		if err != nil {
 			return fmt.Errorf("promoting interface %s: %w", iface.Name, err)
 		}
 	}
 	for _, p := range volumePromotes {
-		if _, err := eriCall(ctx, r, endpointVolumePlugin, r.volumePlugin.Promote, p.req); err != nil {
+		key := JournalKey{Kind: AttachmentVolume, Attachment: p.req.GetAttachmentId(), Machine: ref.GetId(), Name: p.req.GetVolumeId(), Epoch: p.req.GetEpoch()}
+		id, err := r.beginPromote(key, cond)
+		if err != nil {
+			return err
+		}
+		_, err = eriCall(ctx, r, endpointVolumePlugin, r.volumePlugin.Promote, p.req)
+		if jerr := r.endPromote(id, key, err, false); jerr != nil {
+			return jerr
+		}
+		if err != nil {
 			return fmt.Errorf("promoting volume %s: %w", p.name, err)
 		}
 	}
-	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Promote, &machinev1alpha1.PromoteRequest{Ref: ref})
-	if eristatus.Reason(err) == eristatus.ReasonExecutionStateLost {
-		return fmt.Errorf("%w: %v", errExecutionStateLost, err)
-	}
+	id, err := r.beginPromote(machineKey, cond)
 	if err != nil {
+		return err
+	}
+	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Promote, &machinev1alpha1.PromoteRequest{Ref: ref})
+	evidence := PromoteUncertain
+	if err == nil {
+		evidence = PromoteEvidence(ref, resp.GetMachine())
+		if evidence == PromoteUncertain {
+			err = fmt.Errorf("%w: the promoted machine is %v", errPromoteUnconfirmed, resp.GetMachine().GetState())
+		}
+	}
+	if jerr := r.endPromote(id, machineKey, err, evidence == PromoteLost); jerr != nil {
+		return jerr
+	}
+	switch {
+	case eristatus.Reason(err) == eristatus.ReasonExecutionStateLost:
+		return fmt.Errorf("%w: %v", errExecutionStateLost, err)
+	case evidence == PromoteLost:
+		return fmt.Errorf("%w: the promoted machine is %v", errExecutionStateLost, resp.GetMachine().GetState())
+	case errors.Is(err, errPromoteUnconfirmed):
+		return err
+	case err != nil:
 		return fmt.Errorf("promoting the machine: %w", err)
 	}
-	switch PromoteEvidence(ref, resp.GetMachine()) {
-	case PromoteLost:
-		return fmt.Errorf("%w: the promoted machine is %v", errExecutionStateLost, resp.GetMachine().GetState())
-	case PromoteUncertain:
-		return fmt.Errorf("%w: the promoted machine is %v", errPromoteUnconfirmed, resp.GetMachine().GetState())
-	}
 	return r.setMigration(ctx, inst, inst.Status.Migration, true)
+}
+
+// machineCallKey keys a migration target's PrepareMigration and runtime
+// Promote: its machine's ERI id, Machine UID and epoch.
+func machineCallKey(ref *machinev1alpha1.MachineRef) JournalKey {
+	return JournalKey{Machine: ref.GetId(), MachineUID: ref.GetMachineId(), Epoch: ref.GetEpoch()}
+}
+
+// beginPromote records the intent of a Promote of key, a completion when
+// cond holds.
+func (r *instanceReconciler) beginPromote(key JournalKey, cond CompletionConditions) (uint64, error) {
+	why := ""
+	if !cond.Holds() {
+		why = "not a completion: " + cond.Missing()
+	}
+	id, err := r.journal.BeginCompletion(JournalPromote, key, cond.Holds(), why)
+	if err != nil {
+		return 0, fmt.Errorf("journalling Promote of %s: %w", key.describe(), err)
+	}
+	return id, nil
+}
+
+// endPromote records the outcome of the Promote id of key, answered err,
+// lost when its answer showed the machine lost (see promoteOutcome).
+func (r *instanceReconciler) endPromote(id uint64, key JournalKey, err error, lost bool) error {
+	state, reason := promoteOutcome(err, lost)
+	if jerr := r.journal.EndCall(id, state, reason, errMessage(err)); jerr != nil {
+		return fmt.Errorf("journalling the outcome of Promote of %s: %w", key.describe(), jerr)
+	}
+	return nil
 }
 
 // errExecutionStateLost: the target's execution state is definitively gone
