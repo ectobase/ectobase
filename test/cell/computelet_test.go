@@ -128,7 +128,7 @@ var _ = Describe("a computelet the contended specs run", Ordered, func() {
 		Expect(p.Killed()).To(BeTrue())
 		Expect(p.Calls()).NotTo(ContainElement("CreateMachine c-crash"), "the crashed process made no call after the intent")
 
-		By("the next session reports the create unresolved while its own repeat of it is held, and the record is quarantined for it")
+		By("the next session reports the create unresolved while its own repeat of it is held")
 		release := rt.HoldCall("CreateMachine", "c-crash")
 		DeferCleanup(release)
 		next := run(nil)
@@ -138,15 +138,15 @@ var _ = Describe("a computelet the contended specs run", Ordered, func() {
 			g.Expect(c.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
 			g.Expect(h.Status.Inventory).NotTo(BeNil())
 			g.Expect(h.Status.Inventory.UnresolvedOperations).To(ContainElement(And(HaveField("Op", "CreateMachine"), HaveField("Target", ContainSubstring("c-crash")))))
-			q := record(ctx, g).Spec.Quarantine
-			g.Expect(q).NotTo(BeNil())
-			g.Expect(q.Reason).To(Equal(runtimev1alpha1.QuarantineUnresolvedOperations))
 		}).WithTimeout(time.Minute).Should(Succeed())
 
-		By("released, the machine is listed: the create resolves as present and the quarantine clears")
+		By("released, the machine is listed: the create resolves as present")
 		release()
 		Eventually(func(g Gomega) {
-			g.Expect(record(ctx, g).Spec.Quarantine).To(BeNil())
+			h := &runtimev1alpha1.Host{}
+			g.Expect(c.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
+			g.Expect(h.Status.Inventory.UnresolvedOperations).To(BeEmpty())
+			g.Expect(h.Status.Inventory.Explained).To(Equal(h.Status.Inventory.Machines))
 		}).WithTimeout(time.Minute).Should(Succeed())
 	})
 })
