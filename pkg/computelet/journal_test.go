@@ -5,6 +5,7 @@ package computelet
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -662,11 +663,23 @@ func TestJournalCompactionKeepsAttemptsUntilRetired(t *testing.T) {
 }
 
 // A call the ending session refused was never made: journalled Failed, not
-// Uncertain, so it leaves no unresolved operation behind.
+// Uncertain, so it leaves no unresolved operation behind. Only the
+// session's own refusal counts: a provider answering UNAVAILABLE with the
+// same words is a call that may have taken effect.
 func TestJournalStateOfARefusedCall(t *testing.T) {
-	refused := status.Error(codes.Unavailable, ErrSessionEnded.Error())
-	if got := journalState(refused); got != JournalFailed {
+	s := NewSession(OpenJournal(""))
+	if err := s.End(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	refused := s.Conn(nil, nil).Invoke(t.Context(), machinev1alpha1.MachineRuntime_Migrate_FullMethodName, &machinev1alpha1.MigrateRequest{}, &machinev1alpha1.MigrateResponse{})
+	if status.Code(refused) != codes.Unavailable {
+		t.Errorf("the session's refusal is %v, want UNAVAILABLE", refused)
+	}
+	if got := journalState(fmt.Errorf("migrating: %w", refused)); got != JournalFailed {
 		t.Errorf("a call the session refused: %v, want Failed", got)
+	}
+	if got := journalState(status.Error(codes.Unavailable, ErrSessionEnded.Error())); got != JournalUncertain {
+		t.Errorf("a provider's UNAVAILABLE naming the session's end: %v, want Uncertain", got)
 	}
 	if got := journalState(status.Error(codes.Unavailable, "connection lost")); got != JournalUncertain {
 		t.Errorf("an unanswered call: %v, want Uncertain", got)
