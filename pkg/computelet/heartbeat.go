@@ -332,9 +332,10 @@ func (h *heartbeat) beat(ctx context.Context) error {
 // compacts it, so what an earlier session left Pending is stored
 // Uncertain. A journal that fails is reported by the inventory
 // (InventoryComplete=False with its reason), and no call that needs a
-// durable intent is made.
+// durable intent is made. A journal a failed write left broken is
+// verified again.
 func (h *heartbeat) checkJournal(ctx context.Context) error {
-	if h.journalChecked {
+	if h.journalChecked && !h.journal.Broken() {
 		return nil
 	}
 	lease := &coordinationv1.Lease{}
