@@ -47,6 +47,14 @@ const (
 	// advertises it only for a VMM version its integration tests are pinned
 	// to.
 	MigrationPausedReceive = "eri.ectobase.dev/migration-paused-receive"
+	// SafeRetry lists, comma-separated, the operations of an endpoint whose
+	// repeat may resolve an earlier call of the same identity left without
+	// an answer, and whose delayed copies never undo a later release
+	// (identity.proto documents the promise and each operation's identity):
+	// SafeRetryCreateMachine, SafeRetryUpdatePower, SafeRetryAttachInterface
+	// and SafeRetryAttachVolume on a MachineRuntime, SafeRetryAttach on a
+	// NetworkPlugin, SafeRetryStage on a VolumePlugin.
+	SafeRetry = "eri.ectobase.dev/safe-retry"
 	// MaxAttributes bounds a plugin's attributes.
 	MaxAttributes = 32
 	// MaxValueLength bounds a string or version attribute.
@@ -226,7 +234,7 @@ func ParsePlugin(info *identityv1alpha1.GetInfoResponse) (Plugin, error) {
 		p.Capacity = n
 	}
 	for _, key := range slices.Sorted(maps.Keys(caps)) {
-		if key == DeviceKinds || key == Capacity {
+		if key == DeviceKinds || key == Capacity || key == SafeRetry {
 			continue
 		}
 		if err := ValidKey(key); err != nil {
@@ -256,4 +264,27 @@ func ParsePlugin(info *identityv1alpha1.GetInfoResponse) (Plugin, error) {
 // for offline migration only.
 func LiveMigrationEligible(caps map[string]string) bool {
 	return caps[LiveMigration] == "true" && caps[MigrationDurableCancellation] == "true" && caps[MigrationPausedReceive] == "true"
+}
+
+// The operations SafeRetry lists: the ERI methods' names.
+const (
+	SafeRetryCreateMachine   = "CreateMachine"
+	SafeRetryUpdatePower     = "UpdatePower"
+	SafeRetryAttachInterface = "AttachInterface"
+	SafeRetryAttachVolume    = "AttachVolume"
+	SafeRetryAttach          = "Attach"
+	SafeRetryStage           = "Stage"
+)
+
+// SafeRetries reports whether an endpoint whose capabilities are caps
+// lists op in SafeRetry: an uncertain call of op is resolved by an OK
+// repeat of the same identity, or by a release of it, and a delayed copy
+// of it never undoes a later release. An operation not listed is not.
+func SafeRetries(caps map[string]string, op string) bool {
+	for name := range strings.SplitSeq(caps[SafeRetry], ",") {
+		if strings.TrimSpace(name) == op && op != "" {
+			return true
+		}
+	}
+	return false
 }

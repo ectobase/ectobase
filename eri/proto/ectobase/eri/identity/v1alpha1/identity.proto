@@ -48,6 +48,29 @@ message GetInfoResponse {
   //     disk artifact (core's docs/oci-disk-artifact.md), named by
   //     VolumeSource.oci. A source of a kind not listed is refused with
   //     reason UNSUPPORTED; a VolumeRuntime without the key imports none.
+  //   eri.ectobase.dev/safe-retry: a comma-separated list of the endpoint's
+  //     operations whose repeat may resolve an earlier call of the same
+  //     identity left without an answer: a MachineRuntime's CreateMachine,
+  //     UpdatePower, AttachInterface and AttachVolume, a NetworkPlugin's
+  //     Attach, a VolumePlugin's Stage. Listing one promises two things. A
+  //     repeat with the same identity (below) has the effect of one call, and
+  //     an OK answer to it establishes that effect. And a delayed copy of an
+  //     earlier call (still in a buffer, a queue, or a process that outlived
+  //     its caller's deadline) that arrives after a later call released,
+  //     superseded or cancelled what it would set up never recreates,
+  //     mutates or supersedes that later state: the endpoint tombstones what
+  //     was released, durably and before it answers the release, or orders
+  //     the calls by their generation (the mechanism is the provider's). The
+  //     identities: CreateMachine, the ref with the accepted spec (a repeat
+  //     with other resources or ignition is CONFLICT; a deleted machine's id
+  //     is never created again); UpdatePower, the ref, the power and the
+  //     generation; AttachInterface and AttachVolume, the ref and the
+  //     device's attachment_id; Attach and Stage, the attachment_id, the
+  //     subject or volume, and the epoch (a released attachment_id is never
+  //     attached or staged again). Core resolves an uncertain call by a
+  //     repeat, or by a release of its identity, only for an operation
+  //     listed here; any other stays uncertain until the runtime's inventory
+  //     shows its effect or an operator resolves it.
   //
   // On a NetworkPlugin, every other key is an attribute that network
   // classes select by (CEL, plugin.attributes[key]): a qualified name

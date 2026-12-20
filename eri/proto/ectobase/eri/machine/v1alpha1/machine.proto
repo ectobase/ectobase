@@ -163,6 +163,12 @@ message Interface {
   string mac = 3;
   uint32 mtu = 4;
   ectobase.eri.core.v1alpha1.NetworkDevice device = 5;
+  // attachment_id is the interface's immutable attachment identity (its
+  // NetworkPlugin attachment_id), when its manager gives one: a name may be
+  // reused by another attachment, an attachment_id never is. A runtime
+  // listing AttachInterface in eri.ectobase.dev/safe-retry never attaches a
+  // detached attachment_id to the machine again.
+  string attachment_id = 6;
 }
 
 message Volume {
@@ -173,6 +179,12 @@ message Volume {
   ectobase.eri.core.v1alpha1.VolumeDevice device = 5;
   // encryption is set when the hypervisor itself decrypts (native connections).
   ectobase.eri.core.v1alpha1.AtRestKey encryption = 6;
+  // attachment_id is the volume's immutable attachment identity (its
+  // VolumePlugin attachment_id), when its manager gives one: a name may be
+  // reused by another attachment, an attachment_id never is. A runtime
+  // listing AttachVolume in eri.ectobase.dev/safe-retry never attaches a
+  // detached attachment_id to the machine again.
+  string attachment_id = 7;
 }
 
 message MachineSpec {
@@ -322,6 +334,14 @@ message UpdatePowerRequest {
   MachineRef ref = 1;
   // power must not be POWER_UNSPECIFIED (InvalidArgument).
   Power power = 2;
+  // generation orders the power requests of the ref: its manager raises it
+  // whenever the desired power may change. A runtime listing UpdatePower in
+  // eri.ectobase.dev/safe-retry keeps the highest generation it applied to
+  // the machine, durably, and answers a request of a lower one
+  // FAILED_PRECONDITION, changing nothing: a delayed request never undoes a
+  // later one. A request of the same generation with another power is
+  // CONFLICT. 0 orders nothing.
+  int64 generation = 3;
 }
 message UpdatePowerResponse {
   Machine machine = 1;
@@ -336,6 +356,13 @@ message AttachInterfaceResponse {}
 message DetachInterfaceRequest {
   MachineRef ref = 1;
   string name = 2;
+  // attachment_id, when set, is the attachment_id of the interface the call
+  // releases (Interface.attachment_id). A runtime listing AttachInterface
+  // in eri.ectobase.dev/safe-retry tombstones it before it answers, also
+  // when the machine does not have it (an AttachInterface of it may still be
+  // on its way). An interface of the name with another attachment_id is
+  // CONFLICT, and stays.
+  string attachment_id = 3;
 }
 message DetachInterfaceResponse {}
 
@@ -348,6 +375,12 @@ message AttachVolumeResponse {}
 message DetachVolumeRequest {
   MachineRef ref = 1;
   string name = 2;
+  // attachment_id, when set, is the attachment_id of the volume the call
+  // releases (Volume.attachment_id). A runtime listing AttachVolume in
+  // eri.ectobase.dev/safe-retry tombstones it before it answers, also when
+  // the machine does not have it. A volume of the name with another
+  // attachment_id is CONFLICT, and stays.
+  string attachment_id = 3;
 }
 message DetachVolumeResponse {}
 

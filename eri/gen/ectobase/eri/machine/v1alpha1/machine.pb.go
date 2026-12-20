@@ -446,10 +446,16 @@ type Interface struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// model is the guest-facing device model, e.g. "virtio".
-	Model         string                  `protobuf:"bytes,2,opt,name=model,proto3" json:"model,omitempty"`
-	Mac           string                  `protobuf:"bytes,3,opt,name=mac,proto3" json:"mac,omitempty"`
-	Mtu           uint32                  `protobuf:"varint,4,opt,name=mtu,proto3" json:"mtu,omitempty"`
-	Device        *v1alpha1.NetworkDevice `protobuf:"bytes,5,opt,name=device,proto3" json:"device,omitempty"`
+	Model  string                  `protobuf:"bytes,2,opt,name=model,proto3" json:"model,omitempty"`
+	Mac    string                  `protobuf:"bytes,3,opt,name=mac,proto3" json:"mac,omitempty"`
+	Mtu    uint32                  `protobuf:"varint,4,opt,name=mtu,proto3" json:"mtu,omitempty"`
+	Device *v1alpha1.NetworkDevice `protobuf:"bytes,5,opt,name=device,proto3" json:"device,omitempty"`
+	// attachment_id is the interface's immutable attachment identity (its
+	// NetworkPlugin attachment_id), when its manager gives one: a name may be
+	// reused by another attachment, an attachment_id never is. A runtime
+	// listing AttachInterface in eri.ectobase.dev/safe-retry never attaches a
+	// detached attachment_id to the machine again.
+	AttachmentId  string `protobuf:"bytes,6,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -519,6 +525,13 @@ func (x *Interface) GetDevice() *v1alpha1.NetworkDevice {
 	return nil
 }
 
+func (x *Interface) GetAttachmentId() string {
+	if x != nil {
+		return x.AttachmentId
+	}
+	return ""
+}
+
 type Volume struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	Name      string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -527,7 +540,13 @@ type Volume struct {
 	ReadOnly  bool                   `protobuf:"varint,4,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
 	Device    *v1alpha1.VolumeDevice `protobuf:"bytes,5,opt,name=device,proto3" json:"device,omitempty"`
 	// encryption is set when the hypervisor itself decrypts (native connections).
-	Encryption    *v1alpha1.AtRestKey `protobuf:"bytes,6,opt,name=encryption,proto3" json:"encryption,omitempty"`
+	Encryption *v1alpha1.AtRestKey `protobuf:"bytes,6,opt,name=encryption,proto3" json:"encryption,omitempty"`
+	// attachment_id is the volume's immutable attachment identity (its
+	// VolumePlugin attachment_id), when its manager gives one: a name may be
+	// reused by another attachment, an attachment_id never is. A runtime
+	// listing AttachVolume in eri.ectobase.dev/safe-retry never attaches a
+	// detached attachment_id to the machine again.
+	AttachmentId  string `protobuf:"bytes,7,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -602,6 +621,13 @@ func (x *Volume) GetEncryption() *v1alpha1.AtRestKey {
 		return x.Encryption
 	}
 	return nil
+}
+
+func (x *Volume) GetAttachmentId() string {
+	if x != nil {
+		return x.AttachmentId
+	}
+	return ""
 }
 
 type MachineSpec struct {
@@ -1294,7 +1320,15 @@ type UpdatePowerRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Ref   *MachineRef            `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
 	// power must not be POWER_UNSPECIFIED (InvalidArgument).
-	Power         Power `protobuf:"varint,2,opt,name=power,proto3,enum=ectobase.eri.machine.v1alpha1.Power" json:"power,omitempty"`
+	Power Power `protobuf:"varint,2,opt,name=power,proto3,enum=ectobase.eri.machine.v1alpha1.Power" json:"power,omitempty"`
+	// generation orders the power requests of the ref: its manager raises it
+	// whenever the desired power may change. A runtime listing UpdatePower in
+	// eri.ectobase.dev/safe-retry keeps the highest generation it applied to
+	// the machine, durably, and answers a request of a lower one
+	// FAILED_PRECONDITION, changing nothing: a delayed request never undoes a
+	// later one. A request of the same generation with another power is
+	// CONFLICT. 0 orders nothing.
+	Generation    int64 `protobuf:"varint,3,opt,name=generation,proto3" json:"generation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1341,6 +1375,13 @@ func (x *UpdatePowerRequest) GetPower() Power {
 		return x.Power
 	}
 	return Power_POWER_UNSPECIFIED
+}
+
+func (x *UpdatePowerRequest) GetGeneration() int64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
 }
 
 type UpdatePowerResponse struct {
@@ -1476,9 +1517,16 @@ func (*AttachInterfaceResponse) Descriptor() ([]byte, []int) {
 }
 
 type DetachInterfaceRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ref           *MachineRef            `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Ref   *MachineRef            `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
+	Name  string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// attachment_id, when set, is the attachment_id of the interface the call
+	// releases (Interface.attachment_id). A runtime listing AttachInterface
+	// in eri.ectobase.dev/safe-retry tombstones it before it answers, also
+	// when the machine does not have it (an AttachInterface of it may still be
+	// on its way). An interface of the name with another attachment_id is
+	// CONFLICT, and stays.
+	AttachmentId  string `protobuf:"bytes,3,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1523,6 +1571,13 @@ func (x *DetachInterfaceRequest) GetRef() *MachineRef {
 func (x *DetachInterfaceRequest) GetName() string {
 	if x != nil {
 		return x.Name
+	}
+	return ""
+}
+
+func (x *DetachInterfaceRequest) GetAttachmentId() string {
+	if x != nil {
+		return x.AttachmentId
 	}
 	return ""
 }
@@ -1652,9 +1707,15 @@ func (*AttachVolumeResponse) Descriptor() ([]byte, []int) {
 }
 
 type DetachVolumeRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ref           *MachineRef            `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Ref   *MachineRef            `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
+	Name  string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// attachment_id, when set, is the attachment_id of the volume the call
+	// releases (Volume.attachment_id). A runtime listing AttachVolume in
+	// eri.ectobase.dev/safe-retry tombstones it before it answers, also when
+	// the machine does not have it. A volume of the name with another
+	// attachment_id is CONFLICT, and stays.
+	AttachmentId  string `protobuf:"bytes,3,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1699,6 +1760,13 @@ func (x *DetachVolumeRequest) GetRef() *MachineRef {
 func (x *DetachVolumeRequest) GetName() string {
 	if x != nil {
 		return x.Name
+	}
+	return ""
+}
+
+func (x *DetachVolumeRequest) GetAttachmentId() string {
+	if x != nil {
+		return x.AttachmentId
 	}
 	return ""
 }
@@ -2335,13 +2403,14 @@ const file_ectobase_eri_machine_v1alpha1_machine_proto_rawDesc = "" +
 	"\tResources\x12\x1d\n" +
 	"\n" +
 	"cpu_millis\x18\x01 \x01(\x03R\tcpuMillis\x12!\n" +
-	"\fmemory_bytes\x18\x02 \x01(\x03R\vmemoryBytes\"\x9c\x01\n" +
+	"\fmemory_bytes\x18\x02 \x01(\x03R\vmemoryBytes\"\xc1\x01\n" +
 	"\tInterface\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05model\x18\x02 \x01(\tR\x05model\x12\x10\n" +
 	"\x03mac\x18\x03 \x01(\tR\x03mac\x12\x10\n" +
 	"\x03mtu\x18\x04 \x01(\rR\x03mtu\x12A\n" +
-	"\x06device\x18\x05 \x01(\v2).ectobase.eri.core.v1alpha1.NetworkDeviceR\x06device\"\xf3\x01\n" +
+	"\x06device\x18\x05 \x01(\v2).ectobase.eri.core.v1alpha1.NetworkDeviceR\x06device\x12#\n" +
+	"\rattachment_id\x18\x06 \x01(\tR\fattachmentId\"\x98\x02\n" +
 	"\x06Volume\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
 	"\x03bus\x18\x02 \x01(\tR\x03bus\x12\x1d\n" +
@@ -2351,7 +2420,8 @@ const file_ectobase_eri_machine_v1alpha1_machine_proto_rawDesc = "" +
 	"\x06device\x18\x05 \x01(\v2(.ectobase.eri.core.v1alpha1.VolumeDeviceR\x06device\x12E\n" +
 	"\n" +
 	"encryption\x18\x06 \x01(\v2%.ectobase.eri.core.v1alpha1.AtRestKeyR\n" +
-	"encryption\"\xb8\x02\n" +
+	"encryption\x12#\n" +
+	"\rattachment_id\x18\a \x01(\tR\fattachmentId\"\xb8\x02\n" +
 	"\vMachineSpec\x12F\n" +
 	"\tresources\x18\x01 \x01(\v2(.ectobase.eri.machine.v1alpha1.ResourcesR\tresources\x12:\n" +
 	"\x05power\x18\x02 \x01(\x0e2$.ectobase.eri.machine.v1alpha1.PowerR\x05power\x12\x1a\n" +
@@ -2398,27 +2468,32 @@ const file_ectobase_eri_machine_v1alpha1_machine_proto_rawDesc = "" +
 	"\amachine\x18\x01 \x01(\v2&.ectobase.eri.machine.v1alpha1.MachineR\amachine\"\x15\n" +
 	"\x13ListMachinesRequest\"Z\n" +
 	"\x14ListMachinesResponse\x12B\n" +
-	"\bmachines\x18\x01 \x03(\v2&.ectobase.eri.machine.v1alpha1.MachineR\bmachines\"\x8d\x01\n" +
+	"\bmachines\x18\x01 \x03(\v2&.ectobase.eri.machine.v1alpha1.MachineR\bmachines\"\xad\x01\n" +
 	"\x12UpdatePowerRequest\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x12:\n" +
-	"\x05power\x18\x02 \x01(\x0e2$.ectobase.eri.machine.v1alpha1.PowerR\x05power\"W\n" +
+	"\x05power\x18\x02 \x01(\x0e2$.ectobase.eri.machine.v1alpha1.PowerR\x05power\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x03 \x01(\x03R\n" +
+	"generation\"W\n" +
 	"\x13UpdatePowerResponse\x12@\n" +
 	"\amachine\x18\x01 \x01(\v2&.ectobase.eri.machine.v1alpha1.MachineR\amachine\"\x9d\x01\n" +
 	"\x16AttachInterfaceRequest\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x12F\n" +
 	"\tinterface\x18\x02 \x01(\v2(.ectobase.eri.machine.v1alpha1.InterfaceR\tinterface\"\x19\n" +
-	"\x17AttachInterfaceResponse\"i\n" +
+	"\x17AttachInterfaceResponse\"\x8e\x01\n" +
 	"\x16DetachInterfaceRequest\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\x19\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12#\n" +
+	"\rattachment_id\x18\x03 \x01(\tR\fattachmentId\"\x19\n" +
 	"\x17DetachInterfaceResponse\"\x91\x01\n" +
 	"\x13AttachVolumeRequest\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x12=\n" +
 	"\x06volume\x18\x02 \x01(\v2%.ectobase.eri.machine.v1alpha1.VolumeR\x06volume\"\x16\n" +
-	"\x14AttachVolumeResponse\"f\n" +
+	"\x14AttachVolumeResponse\"\x8b\x01\n" +
 	"\x13DetachVolumeRequest\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\x16\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12#\n" +
+	"\rattachment_id\x18\x03 \x01(\tR\fattachmentId\"\x16\n" +
 	"\x14DetachVolumeResponse\"u\n" +
 	"\x17PrepareMigrationRequest\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x12\x1d\n" +
