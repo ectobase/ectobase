@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -771,11 +772,24 @@ func TestRefusedMigrateIsTombstoned(t *testing.T) {
 func TestMigrateIsJournalledFirst(t *testing.T) {
 	h := newHarness(t, boundInstance(migratingTo(testEndpoint)), boundGrant())
 	h.acquire(t)
-	// A journal on disk that was never verified records nothing.
-	h.r.journal = OpenJournal(t.TempDir())
-	_, _ = h.reconcile(t)
-	if got := h.calls.count(migrateMethod); got != 0 {
-		t.Errorf("%d Migrate calls without a journal record, want none", got)
+	// A journal on disk that was never verified records nothing; one
+	// whose append fails (a full filesystem) neither.
+	unwritable := openVerified(t, initDir(t), "")
+	unwritable.fault = func(string) error { return syscall.ENOSPC }
+	for name, tc := range map[string]struct {
+		j    *Journal
+		want error
+	}{
+		"unverified": {OpenJournal(t.TempDir()), ErrJournalUnverified},
+		"unwritable": {unwritable, ErrJournalUnwritable},
+	} {
+		h.r.journal = tc.j
+		if _, err := h.reconcile(t); !errors.Is(err, tc.want) {
+			t.Errorf("%s: reconcile: %v, want %v", name, err, tc.want)
+		}
+		if got := h.calls.count(migrateMethod); got != 0 {
+			t.Errorf("%s: %d Migrate calls without a journal record, want none", name, got)
+		}
 	}
 
 	h.r.journal = openVerified(t, initDir(t), "")
