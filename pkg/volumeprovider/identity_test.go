@@ -56,3 +56,47 @@ func TestPoolCapabilities(t *testing.T) {
 		t.Fatalf("PoolCapabilities(nil) = %v, want none", got)
 	}
 }
+
+// A VolumeRuntime offers the writer handoff only by the value "true" of
+// eri.ectobase.dev/volume-writer-handoff (design §4.24): any other value,
+// or none, is no capability, and its pool gets no writer-handoff.
+func TestWriterHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		set, want   bool
+	}{
+		{"true", "true", true, true},
+		{"false", "false", true, false},
+		{"typed", "bool:true", true, false},
+		{"upper case", "TRUE", true, false},
+		{"empty", "", true, false},
+		{"absent", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fake.NewVolumeRuntime()
+			if tc.set {
+				f.Capabilities[CapabilityVolumeWriterHandoff] = tc.value
+			}
+			info, err := CheckEndpoint(t.Context(), fake.Serve(t, f.Register))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.WriterHandoff != tc.want {
+				t.Fatalf("WriterHandoff = %v, want %v", info.WriterHandoff, tc.want)
+			}
+			want := []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}
+			if tc.want {
+				want = append(want, storagev1alpha1.VolumePoolCapabilityWriterHandoff)
+			}
+			if got := info.Capabilities(); !slices.Equal(got, want) {
+				t.Fatalf("Capabilities = %v, want %v", got, want)
+			}
+		})
+	}
+	if CapabilityVolumeWriterHandoff != "eri.ectobase.dev/volume-writer-handoff" {
+		t.Fatalf("CapabilityVolumeWriterHandoff = %q", CapabilityVolumeWriterHandoff)
+	}
+	if got := (EndpointInfo{WriterHandoff: true}).Capabilities(); !slices.Equal(got, []string{storagev1alpha1.VolumePoolCapabilityWriterHandoff}) {
+		t.Fatalf("writer handoff alone gives %v", got)
+	}
+}

@@ -75,6 +75,35 @@ var _ = Describe("pool reporter", func() {
 		}).Should(Succeed())
 	})
 
+	It("publishes writer-handoff only while its VolumeRuntime advertises it, and withdraws it when the key goes or a check fails (§4.24)", func() {
+		b := newBackend(func(f *fake.VolumeRuntime) { f.Capabilities[volumeprovider.CapabilityVolumeWriterHandoff] = "true" })
+		b.start()
+		vp := pool(b)
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, vp).Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(vp.Status.Capabilities).To(ConsistOf(storagev1alpha1.VolumePoolCapabilityOCIDisk, storagev1alpha1.VolumePoolCapabilityWriterHandoff))
+		}).Should(Succeed())
+
+		By("the key going away")
+		b.volumes.SetCapability(volumeprovider.CapabilityVolumeWriterHandoff, "")
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, vp).Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(vp.Status.Capabilities).To(Equal([]string{storagev1alpha1.VolumePoolCapabilityOCIDisk}))
+		}).Should(Succeed())
+
+		By("advertised again, then a check that fails")
+		b.volumes.SetCapability(volumeprovider.CapabilityVolumeWriterHandoff, "true")
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, vp).Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(vp.Status.Capabilities).To(ContainElement(storagev1alpha1.VolumePoolCapabilityWriterHandoff))
+		}).Should(Succeed())
+		b.volumes.SetCapability(volumeprovider.CapabilityVolumeDrivers, "")
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, vp).Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(vp.Status.Capabilities).NotTo(ContainElement(storagev1alpha1.VolumePoolCapabilityWriterHandoff))
+		}).Should(Succeed())
+	})
+
 	It("accounts for the Volumes placed on it that have not failed", func() {
 		b := newBackend()
 		ns := newNamespace()

@@ -47,6 +47,12 @@ const (
 	// advertises it only for a VMM version its integration tests are pinned
 	// to.
 	MigrationPausedReceive = "eri.ectobase.dev/migration-paused-receive"
+	// VolumeWriterHandoff is "true" when a VolumeRuntime, its VolumePlugins
+	// and MachineRuntime.Promote together implement a live migration's
+	// writer handoff (design §4.24): at most one holder with effective
+	// write authority per volume, and a previous holder never regains it.
+	// Any other value, or none, is false: its volumes never migrate live.
+	VolumeWriterHandoff = "eri.ectobase.dev/volume-writer-handoff"
 	// MaxAttributes bounds a plugin's attributes.
 	MaxAttributes = 32
 	// MaxValueLength bounds a string or version attribute.

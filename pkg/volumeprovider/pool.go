@@ -101,7 +101,8 @@ func (r *poolReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Re
 }
 
 // check probes and contract-checks the VolumeRuntime endpoint, bounded by
-// the call timeout, and returns the pool capabilities its sources give.
+// the call timeout, and returns the pool capabilities it gives (see
+// EndpointInfo.Capabilities).
 func (r *poolReporter) check(ctx context.Context) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.opts.CallTimeout)
 	defer cancel()
@@ -109,7 +110,7 @@ func (r *poolReporter) check(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("VolumeRuntime endpoint: %w", err)
 	}
-	return PoolCapabilities(info.Sources), nil
+	return info.Capabilities(), nil
 }
 
 // SetupWithManager registers the reporter. kick enqueues the pool once at

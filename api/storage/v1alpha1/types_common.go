@@ -36,3 +36,10 @@ const (
 // backend imports Volumes from OCI disk artifacts: a Volume with a source
 // needs it.
 const VolumePoolCapabilityOCIDisk = "oci-disk"
+
+// VolumePoolCapabilityWriterHandoff is the VolumePool capability of a pool
+// whose VolumeRuntime advertises eri.ectobase.dev/volume-writer-handoff: only
+// a Volume of such a pool may be held from two hosts by a live migration,
+// and only when its VolumeClass allows it too (cell allocation and fencing
+// design §4.24).
+const VolumePoolCapabilityWriterHandoff = "writer-handoff"

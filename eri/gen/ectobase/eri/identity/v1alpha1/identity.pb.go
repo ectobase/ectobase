@@ -96,6 +96,15 @@ type GetInfoResponse struct {
 	//     disk artifact (core's docs/oci-disk-artifact.md), named by
 	//     VolumeSource.oci. A source of a kind not listed is refused with
 	//     reason UNSUPPORTED; a VolumeRuntime without the key imports none.
+	//   eri.ectobase.dev/volume-writer-handoff: on a VolumeRuntime, "true"
+	//     when the VolumeRuntime, its VolumePlugins and MachineRuntime.Promote
+	//     together implement the writer handoff of a live migration (cell
+	//     allocation and fencing design §4.24: at most one holder with
+	//     effective write authority per volume at every instant, and a
+	//     previous holder never regains it), at revisions that passed the
+	//     provider's qualification. Any other value, or no key, is false: a
+	//     volume of that VolumeRuntime is never live-migrated, whatever its
+	//     VolumeClass allows.
 	//
 	// On a NetworkPlugin, every other key is an attribute that network
 	// classes select by (CEL, plugin.attributes[key]): a qualified name
