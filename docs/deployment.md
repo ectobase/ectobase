@@ -212,7 +212,7 @@ apiVersion: runtime.ectobase.dev/v1alpha1
 kind: CellConfiguration
 metadata: {name: local}
 spec:
-  lostHostQuarantine: 3h   # > maxClockSkew; must exceed the storage backends' address-blocklist duration
+  lostHostQuarantine: 3h   # > maxClockSkew; no storage fence depends on it (fences hold until released on evidence)
   hostGracePeriod: 2m      # > maxClockSkew; a host's Lease stays expired this long before it is Lost
   maxClockSkew: 2s         # > 0 and at most 1m
   activationMargin: 10s    # >= 0

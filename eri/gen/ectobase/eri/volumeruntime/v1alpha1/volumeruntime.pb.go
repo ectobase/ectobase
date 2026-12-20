@@ -790,10 +790,11 @@ type FenceRequest struct {
 	Reason    string `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
 	// host_addresses are the storage-network addresses (plain IPs, never CIDRs)
 	// of a host that is lost as a whole. The backend cuts off every client at
-	// these addresses, not only the fenced holders, for at least as long as
-	// stale credentials can stay valid. Empty for fences of a live host
-	// (reasons Manual, Migration and Terminated). A backend that cannot fence by address
-	// ignores the field; it never makes the Fence fail.
+	// these addresses, not only the fenced holders, until released on
+	// evidence; a backend that cannot keep the exclusion fails the Fence.
+	// Empty for fences of a live host (reasons Manual, Migration and
+	// Terminated). A backend that cannot fence by address ignores the field;
+	// it never makes the Fence fail.
 	HostAddresses []string `protobuf:"bytes,4,rep,name=host_addresses,json=hostAddresses,proto3" json:"host_addresses,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

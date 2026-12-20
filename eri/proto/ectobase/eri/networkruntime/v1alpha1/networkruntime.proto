@@ -56,10 +56,11 @@ message FenceRequest {
   string reason = 3;
   // host_addresses are the storage-network addresses (plain IPs, never CIDRs)
   // of a host that is lost as a whole. The backend cuts off every client at
-  // these addresses, not only the fenced holders, for at least as long as
-  // stale credentials can stay valid. Empty for fences of a live host
-  // (reasons Manual, Migration and Terminated). A backend that cannot fence by address
-  // ignores the field; it never makes the Fence fail.
+  // these addresses, not only the fenced holders, until released on
+  // evidence; a backend that cannot keep the exclusion fails the Fence.
+  // Empty for fences of a live host (reasons Manual, Migration and
+  // Terminated). A backend that cannot fence by address ignores the field;
+  // it never makes the Fence fail.
   repeated string host_addresses = 4;
 }
 message FenceResponse {}

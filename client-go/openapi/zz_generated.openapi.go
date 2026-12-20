@@ -2208,7 +2208,7 @@ func schema_ectobase_api_runtime_v1alpha1_CellConfigurationSpec(ref common.Refer
 				Properties: map[string]spec.Schema{
 					"lostHostQuarantine": {
 						SchemaProps: spec.SchemaProps{
-							Description: "LostHostQuarantine is how long after it was declared Lost a host binds nothing; it must exceed the storage backends' address-blocklist duration (the installer's responsibility) and MaxClockSkew.",
+							Description: "LostHostQuarantine is how long after it was declared Lost a host binds nothing; it must exceed MaxClockSkew. No storage fence depends on it: a backend excludes a fenced host until released on evidence.",
 							Ref:         ref(metav1.Duration{}.OpenAPIModelName()),
 						},
 					},
