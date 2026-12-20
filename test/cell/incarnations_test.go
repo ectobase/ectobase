@@ -97,6 +97,34 @@ func (w *writeRecorder) releaseOf(name string) (captured, bool) {
 	return captured{}, false
 }
 
+// detached sends a process's writes detached from their caller: a write
+// already on its way is not withdrawn when its caller gives up (its
+// process stopped), as a request in flight reaches the server all the
+// same.
+func detached(rt http.RoundTripper) http.RoundTripper {
+	return roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet {
+			return rt.RoundTrip(r)
+		}
+		type result struct {
+			resp *http.Response
+			err  error
+		}
+		done := make(chan result, 1)
+		out := r.Clone(context.WithoutCancel(r.Context()))
+		go func() {
+			resp, err := rt.RoundTrip(out)
+			done <- result{resp, err}
+		}()
+		select {
+		case res := <-done:
+			return res.resp, res.err
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	})
+}
+
 // recordWatch records every version of the allocation records it sees,
 // from its start until the spec ends.
 type recordWatch struct {
@@ -169,6 +197,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 		o := short
 		o.Config = cc.SchedulerConfig()
 		o.Config.Wrap(schedLog.wrap)
+		o.Config.Wrap(detached)
 		sched = testenv.RunCellScheduler(cc, testenv.CellScheme(), o)
 	}
 	runControllerManager := func() {
@@ -407,7 +436,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 			g.Expect(h.Status.Inventory.ForeignMachines).To(ContainElement(And(HaveField("ID", "c-a11"), HaveField("Reason", "OtherIncarnation"))))
 		}).WithTimeout(time.Minute).Should(Succeed())
 		n := len(comp.Calls())
-		Consistently(func() []string { return gatedCalls(n, "a11") }).WithTimeout(3 * time.Second).Should(BeEmpty(), "the new session's gate refuses a, resync after resync")
+		Consistently(func() []string { return gatedCalls(n, "a11") }).WithTimeout(3*time.Second).Should(BeEmpty(), "the new session's gate refuses a, resync after resync")
 
 		By("the operator removes b, and a's machine; the scheduler runs again")
 		Expect(admin.Delete(ctx, b)).To(Succeed())
@@ -570,16 +599,25 @@ var _ = Describe("host incarnations", Ordered, func() {
 		Expect(ok).To(BeTrue())
 		Expect(string(w.body)).To(ContainSubstring(string(r.UID)), "the paused write is r's reservation")
 
+		// The scheduler stopped with its reservation in flight: nothing
+		// writes the record until the paused reservation commits, so it
+		// commits into the retired record (the branch the sweep must undo).
+		sched.Stop()
 		old, cur := recreate(ctx)
 		pause.Release()
-		By("the reservation commits into the retired record, or fails; the new record never inherits it")
+		By("the reservation commits into the retired record")
+		Eventually(func() bool {
+			for _, rec := range records.of(old) {
+				if slices.ContainsFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool { return e.InstanceUID == r.UID }) {
+					return true
+				}
+			}
+			return false
+		}).WithTimeout(time.Minute).Should(BeTrue())
+		runScheduler()
+		By("the sweep removes it with the retired record; the new record never inherits it")
 		Eventually(func() []runtimev1alpha1.HostAllocation { return records.of(cur) }).WithTimeout(2 * time.Minute).ShouldNot(BeEmpty())
 		Expect(records.of(cur)[0].Spec.Entries).To(BeEmpty())
-		inRetired := false
-		for _, rec := range records.of(old) {
-			inRetired = inRetired || slices.ContainsFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool { return e.InstanceUID == r.UID })
-		}
-		GinkgoWriter.Printf("the paused reservation committed into the retired record: %v\n", inRetired)
 		By("r is placed afresh on the new incarnation")
 		Eventually(boundTo(ctx, "r12")).WithTimeout(time.Minute).Should(Equal(cur))
 		remove(ctx, "r12")
@@ -593,29 +631,28 @@ var _ = Describe("host incarnations", Ordered, func() {
 		pause := cc.ArmPause("machineinstances/b12d;holder=" + electionHolder(ctx, policy.LeaseScheduler))
 		newCopy(ctx, "b12d")
 		Eventually(pause.Paused).WithTimeout(30 * time.Second).Should(BeTrue())
+		// The scheduler stopped with its bind in flight: b's revision does
+		// not move until the paused bind commits, to the dead incarnation.
+		sched.Stop()
 		old, cur := recreate(ctx)
 		n := serving(ctx, cur)
 		pause.Release()
-
-		By("the bind commits to the dead incarnation, or is refused and b is placed afresh")
+		By("the bind commits to the dead incarnation")
+		Eventually(boundTo(ctx, "b12d")).WithTimeout(time.Minute).Should(Equal(old))
+		runScheduler()
 		Eventually(func() []runtimev1alpha1.HostAllocation { return records.of(cur) }).WithTimeout(2 * time.Minute).ShouldNot(BeEmpty())
-		Eventually(boundTo(ctx, "b12d")).WithTimeout(time.Minute).ShouldNot(BeEmpty())
-		if boundTo(ctx, "b12d")(Default) == old {
-			GinkgoWriter.Printf("the paused bind committed to the dead incarnation %s\n", old)
-			Consistently(func(g Gomega) {
-				g.Expect(held(g, "b12d")).To(BeFalse(), "no hold of the new incarnation on it")
-				g.Expect(gatedCalls(n, "b12d")).To(BeEmpty(), "no gate passes")
-				for _, rec := range records.of(cur) {
-					g.Expect(rec.Spec.Entries).NotTo(ContainElement(HaveField("Instance.Name", "b12d")), "the new record never counts it")
-					if q := rec.Spec.Quarantine; q != nil {
-						g.Expect(q.Reason).NotTo(BeElementOf(runtimev1alpha1.QuarantineMissingReservation, runtimev1alpha1.QuarantineMissingRecord),
-							"the host is not quarantined for a stale-incarnation binding")
-					}
+		By("then no hold, no gate, no count, and no quarantine for it")
+		Consistently(func(g Gomega) {
+			g.Expect(held(g, "b12d")).To(BeFalse(), "no hold of the new incarnation on it")
+			g.Expect(gatedCalls(n, "b12d")).To(BeEmpty(), "no gate passes")
+			for _, rec := range records.of(cur) {
+				g.Expect(rec.Spec.Entries).NotTo(ContainElement(HaveField("Instance.Name", "b12d")), "the new record never counts it")
+				if q := rec.Spec.Quarantine; q != nil {
+					g.Expect(q.Reason).NotTo(BeElementOf(runtimev1alpha1.QuarantineMissingReservation, runtimev1alpha1.QuarantineMissingRecord),
+						"the host is not quarantined for a stale-incarnation binding")
 				}
-			}).WithTimeout(5 * time.Second).Should(Succeed())
-		} else {
-			GinkgoWriter.Printf("the paused bind was refused; b was placed on %s\n", cur)
-		}
+			}
+		}).WithTimeout(5 * time.Second).Should(Succeed())
 		remove(ctx, "b12d")
 	})
 
