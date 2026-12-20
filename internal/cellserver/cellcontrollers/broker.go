@@ -32,7 +32,7 @@ var (
 	volumeSpecFields    = []string{"volumeRef", "instanceName", "instanceUID", "volume", "poolRef", "epoch", "mode"}
 	networkStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "committedEpoch",
 		"conditions"} // not binding: the computelet's
-	volumeStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "conditions"}
+	volumeStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "liveMigrationRefusal", "promotedEpoch", "conditions"}
 )
 
 // copyResources are the copies the broker delivers and deletes.
