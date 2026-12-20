@@ -5,7 +5,9 @@ package hostscheduler_test
 
 import (
 	"context"
+	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -83,7 +85,16 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	// §5.1), assembled as cmd/ectobase-cell-scheduler assembles it: with its
 	// progress Lease and its readiness checks.
 	probes = testenv.ProbeAddress()
-	mgr, err := ctrl.NewManager(cell.Fenced(ctx, cell.SchedulerConfig(), policy.GroupCellScheduler), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
+	schedCfg := cell.Fenced(ctx, cell.SchedulerConfig(), policy.GroupCellScheduler)
+	// The measurement (measure_test.go) may lift the scheduler's client-side
+	// rate limit, which cmd/ectobase-cell-scheduler leaves at client-go's
+	// default (5 QPS, burst 10), to see what it costs.
+	if v := os.Getenv("ECTOBASE_CELL_MEASURE_SCHEDULER_QPS"); v != "" {
+		qps, err := strconv.ParseFloat(v, 32)
+		Expect(err).NotTo(HaveOccurred())
+		schedCfg.QPS, schedCfg.Burst = float32(qps), max(10, int(2*qps))
+	}
+	mgr, err := ctrl.NewManager(schedCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: probes,
 		Cache:                  testenv.LeaseCache(runtimev1alpha1.DefaultHostLeaseNamespace, runtimev1alpha1.DefaultElectionNamespace)})
 	Expect(err).NotTo(HaveOccurred())
