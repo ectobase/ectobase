@@ -6,7 +6,9 @@ package cell_test
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -258,5 +261,64 @@ var _ = Describe("the contended specs' test environment", Ordered, func() {
 		cur := &runtimev1alpha1.MachineInstance{}
 		Expect(r1.Get(ctx, client.ObjectKeyFromObject(inst), cur)).To(Succeed())
 		Expect(cur.Spec.HostRef).To(BeNil(), "it exited before the bind")
+	})
+
+	It("sends a host's exact requests with a body, as the raw hypervisor client", func(ctx SpecContext) {
+		h := newHost(ctx, "te-raw")
+		hc := cc.HostConfig(h.Name)
+		path := "/apis/" + runtimev1alpha1.SchemeGroupVersion.String() + "/hosts/" + h.Name + "/status"
+		code, body, err := testenv.HTTPSend(hc, http.MethodPatch, path, string(types.MergePatchType),
+			[]byte(`{"status":{"conditions":[{"type":"Ready","status":"True","reason":"Raw","message":"raw","lastTransitionTime":"2026-12-20T00:00:00Z"}]}}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(code).To(Equal(http.StatusOK), body)
+		got := &runtimev1alpha1.Host{}
+		Expect(r2.Get(ctx, client.ObjectKeyFromObject(h), got)).To(Succeed())
+		Expect(got.Status.Conditions).To(ContainElement(HaveField("Reason", "Raw")))
+
+		By("an inventory naming another incarnation, sent as is, is refused")
+		code, body, err = testenv.HTTPSend(hc, http.MethodPatch, path, string(types.MergePatchType),
+			[]byte(`{"status":{"inventory":{"hostUID":"0e0e0e0e-0000-4000-8000-00000000c0de","sessionUID":"s","sequence":1,"observedAt":"2026-12-20T00:00:00Z","machines":0,"explained":0}}}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(code).To(BeNumerically(">=", 400), body)
+		Expect(r2.Get(ctx, client.ObjectKeyFromObject(h), got)).To(Succeed())
+		Expect(got.Status.Inventory).NotTo(BeNil())
+		Expect(got.Status.Inventory.HostUID).To(Equal(h.UID), "the inventory its computelet reported stays")
+	})
+
+	It("holds one cell-apiserver's revocation watch per source until released", func(ctx SpecContext) {
+		r1c, r2c := cc.Replicas()[0], cc.Replicas()[1]
+		hold := r2c.HoldFollower("hosts")
+		h := newHost(ctx, "te-follower")
+		Eventually(hold.Held).Should(BeTrue())
+		rev := h.ResourceVersion
+		Eventually(r1c.FenceProgressed).WithArguments(rev).Should(BeTrue(), "the other replica applied the change")
+		Consistently(r2c.FenceProgressed).WithArguments(rev).WithTimeout(time.Second).Should(BeFalse(), "the held replica did not")
+		hold.Release()
+		Eventually(r2c.FenceProgressed).WithArguments(rev).Should(BeTrue())
+	})
+
+	// Last: the restore rolls back every spec's objects created after the
+	// snapshot.
+	It("restores the cell's etcd to a snapshot at a new revision, its history compacted", func(ctx SpecContext) {
+		kept := newHost(ctx, "te-restore-kept")
+		snap := cc.SnapshotEtcd(ctx)
+		added := newHost(ctx, "te-restore-added")
+		Expect(r1.Delete(ctx, kept)).To(Succeed())
+		before := &runtimev1alpha1.HostList{}
+		Expect(r1.List(ctx, before)).To(Succeed())
+
+		cc.RestoreEtcd(ctx, snap)
+		for _, c := range []client.Client{r1, r2} {
+			got := &runtimev1alpha1.Host{}
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(kept), got)).To(Succeed())
+			Expect(got.UID).To(Equal(kept.UID), "the snapshot's object, as it was")
+			Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(added), got))).To(BeTrue(), "created after the snapshot")
+			err := c.List(ctx, &runtimev1alpha1.HostList{}, &client.ListOptions{Raw: &metav1.ListOptions{
+				ResourceVersion: before.ResourceVersion, ResourceVersionMatch: metav1.ResourceVersionMatchExact}})
+			Expect(apierrors.IsResourceExpired(err) || apierrors.IsGone(err)).To(BeTrue(), "a revision from before the restore: %v", err)
+		}
+		after := &runtimev1alpha1.HostList{}
+		Expect(r1.List(ctx, after)).To(Succeed())
+		Expect(strconv.ParseInt(after.ResourceVersion, 10, 64)).To(BeNumerically(">", snap.Revision), "the revision is bumped")
 	})
 })

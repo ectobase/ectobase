@@ -7,11 +7,13 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"slices"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+	"go.etcd.io/etcd/api/v3/mvccpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -135,4 +137,95 @@ func ips(addrs []string) []net.IP {
 		}
 	}
 	return out
+}
+
+// FollowerHold is one source of a cell-apiserver's revocation watch held
+// (HoldFollower).
+type FollowerHold struct {
+	c        *Cell
+	resource string
+}
+
+// HoldFollower holds the source resource ("hosts",
+// "revokedhostcredentials") of c's revocation watch (c started WithFaults)
+// from its next event on, until Release: the replica applies none of the
+// source's changes meanwhile, and its fence progress stops (design §7
+// #36). It is released when the spec ends, if it was not.
+func (c *Cell) HoldFollower(resource string) *FollowerHold {
+	ginkgo.GinkgoHelper()
+	gomega.Expect(c.cfg.faults).To(gomega.BeTrue(), "the cell-apiserver runs without faults (WithFaults)")
+	gomega.Expect(cellfaults.ArmFollowerHold(c.dir, resource)).To(gomega.Succeed())
+	h := &FollowerHold{c: c, resource: resource}
+	ginkgo.DeferCleanup(h.Release)
+	return h
+}
+
+// Held reports whether the hold holds (or held) an event of its source.
+func (h *FollowerHold) Held() bool { return cellfaults.FollowerHeld(h.c.dir, h.resource) }
+
+// Release lets the source apply its events again.
+func (h *FollowerHold) Release() {
+	gomega.Expect(cellfaults.ReleaseFollowerHold(h.c.dir, h.resource)).To(gomega.Succeed())
+}
+
+// FenceProgressed reports whether c's revocation watch has applied etcd
+// revision rev (/readyz/fence?revision=rev answers 200).
+func (c *Cell) FenceProgressed(rev string) bool {
+	code, err := HTTPStatus(c.AdminConfig(), http.MethodGet, "/readyz/fence?revision="+rev)
+	return err == nil && code == http.StatusOK
+}
+
+// EtcdSnapshot is the cell's etcd at one revision (SnapshotEtcd): every key
+// of the cell's objects, with its value.
+type EtcdSnapshot struct {
+	// Revision is the etcd revision the snapshot was taken at.
+	Revision int64
+	kvs      []*mvccpb.KeyValue
+}
+
+// registryPrefix holds every object a cell-apiserver stores.
+const registryPrefix = "/registry/"
+
+// SnapshotEtcd takes a snapshot of the cell's objects, at the etcd
+// revision it returns with them, for RestoreEtcd.
+func (c *Cell) SnapshotEtcd(ctx context.Context) *EtcdSnapshot {
+	ginkgo.GinkgoHelper()
+	resp, err := c.Etcd().Get(ctx, registryPrefix, clientv3.WithPrefix())
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	return &EtcdSnapshot{Revision: resp.Header.Revision, kvs: resp.Kvs}
+}
+
+// RestoreEtcd restores snap as an etcd restore does (`etcdutl snapshot
+// restore --bump-revision --mark-compacted`, as Kubernetes advises): every
+// cell-apiserver of the cell (Replicas) is stopped, the cell's objects
+// become exactly the snapshot's at a revision above every one served
+// before, the history before it is compacted away (a watch or LIST from
+// an earlier resourceVersion is 410), and the cell-apiservers start again
+// on their ports. It returns once each answers /readyz.
+func (c *Cell) RestoreEtcd(ctx context.Context, snap *EtcdSnapshot) {
+	ginkgo.GinkgoHelper()
+	replicas := c.Replicas()
+	for _, r := range replicas {
+		r.stop()
+	}
+	e := c.Etcd()
+	// Nothing serves meanwhile: the writes need not be one transaction
+	// (etcd bounds a transaction's operations).
+	resp, err := e.Delete(ctx, registryPrefix, clientv3.WithPrefix())
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	rev := resp.Header.Revision
+	for kvs := range slices.Chunk(snap.kvs, 100) {
+		var ops []clientv3.Op
+		for _, kv := range kvs {
+			ops = append(ops, clientv3.OpPut(string(kv.Key), string(kv.Value)))
+		}
+		put, err := e.Txn(ctx).Then(ops...).Commit()
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		rev = put.Header.Revision
+	}
+	_, err = e.Compact(ctx, rev, clientv3.WithCompactPhysical())
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	for _, r := range replicas {
+		r.startAgain()
+	}
 }

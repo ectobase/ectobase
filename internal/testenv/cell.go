@@ -4,6 +4,7 @@
 package testenv
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -262,6 +263,12 @@ func (c *Cell) stop() {
 // port; it returns once /readyz answers 200.
 func (c *Cell) Restart() {
 	c.stop()
+	c.startAgain()
+}
+
+// startAgain starts the stopped cell-apiserver on its port again; it
+// returns once /readyz answers 200.
+func (c *Cell) startAgain() {
 	for range startAttempts {
 		if c.start() {
 			return
@@ -323,6 +330,14 @@ func HTTPStatus(cfg *rest.Config, method, path string) (int, error) {
 // HTTPDo does one request with cfg's TLS identity and returns its status and
 // body.
 func HTTPDo(cfg *rest.Config, method, path string) (int, string, error) {
+	return HTTPSend(cfg, method, path, "", nil)
+}
+
+// HTTPSend does one request with cfg's TLS identity, sending payload as
+// contentType ("" and nil: none), exactly as given: the raw client of the
+// contended specs (design §7, Mechanisms: a host's certificate sending a
+// status write with a chosen inventory). It returns the status and body.
+func HTTPSend(cfg *rest.Config, method, path, contentType string, payload []byte) (int, string, error) {
 	var rt http.RoundTripper
 	if cfg.WrapTransport != nil {
 		// A config with request headers (a central replica's
@@ -345,9 +360,16 @@ func HTTPDo(cfg *rest.Config, method, path string) (int, string, error) {
 		defer t.CloseIdleConnections()
 		rt = t
 	}
-	req, err := http.NewRequest(method, cfg.Host+path, nil)
+	var in io.Reader
+	if payload != nil {
+		in = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequest(method, cfg.Host+path, in)
 	if err != nil {
 		return 0, "", err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	resp, err := (&http.Client{Transport: rt, Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
