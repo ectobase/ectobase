@@ -233,18 +233,22 @@ type heartbeat struct {
 	pluginsSince  metav1.Time
 }
 
-// Start beats until ctx is done, or until the Host's UID changes: then the
-// session ends (design §4.19): no new ERI call is made, the calls in
-// flight are waited for and their outcomes recorded, and Start returns
-// ErrHostReplaced, which stops the computelet. Its supervisor starts a new
-// session, for the new incarnation.
+// Start beats until ctx is done, or until the session's tenure ends: the
+// Host's UID changes (ErrHostReplaced), or the cell refuses its Lease
+// renewal because the hostwatch marked the Lease lost for its incarnation
+// (ErrHostLost, design §4.21). Then the session ends (design §4.19): no new
+// ERI call is made, the calls in flight are waited for and their outcomes
+// recorded, and Start returns the error, which stops the computelet. Its
+// supervisor starts a new session: for the new incarnation, or, after a
+// loss, one whose renewals the cell refuses as well until a cell admin puts
+// the incarnation back in service.
 func (h *heartbeat) Start(ctx context.Context) error {
 	ticker := time.NewTicker(h.opts.LeaseDuration / 4)
 	defer ticker.Stop()
 	for {
-		if err := h.beat(ctx); errors.Is(err, ErrHostReplaced) {
+		if err := h.beat(ctx); errors.Is(err, ErrHostReplaced) || errors.Is(err, ErrHostLost) {
 			log := ctrl.LoggerFrom(ctx).WithName("heartbeat").WithValues("host", h.opts.HostName)
-			log.Info("the Host was replaced: ending this session", "reason", err.Error())
+			log.Info("this session's tenure ended: ending it", "reason", err.Error())
 			if qerr := h.eri.End(h.opts.CallTimeout + h.opts.LeaseDuration/4); qerr != nil {
 				log.Error(qerr, "quiescing the session")
 			}
@@ -262,8 +266,9 @@ func (h *heartbeat) Start(ctx context.Context) error {
 func (h *heartbeat) NeedLeaderElection() bool { return false }
 
 // beat runs one heartbeat. It returns ErrHostReplaced once the Host's UID
-// is no longer the one this session serves; nothing else ends a beat in
-// error (each failure is logged, and the next beat tries again).
+// is no longer the one this session serves, and ErrHostLost once the cell
+// refuses its renewal because the Lease is marked lost for its
+// incarnation; nothing else ends a beat in error (each failure is logged, and the next beat tries again).
 func (h *heartbeat) beat(ctx context.Context) error {
 	log := ctrl.LoggerFrom(ctx).WithName("heartbeat").WithValues("host", h.opts.HostName)
 	caps, checkErr := h.check(ctx)
@@ -301,6 +306,10 @@ func (h *heartbeat) beat(ctx context.Context) error {
 		return nil
 	}
 	if err := h.renew(ctx); err != nil {
+		if hostlease.RefusedLost(err) {
+			h.eps.notReady()
+			return fmt.Errorf("%w: %w", ErrHostLost, err)
+		}
 		log.Error(err, "renewing the host's lease")
 		return nil
 	}
@@ -530,6 +539,13 @@ func leaseSeconds(d time.Duration) int32 {
 // ErrHostReplaced: the Host's UID changed, so this computelet session ends
 // (design §4.19): it served the incarnation before.
 var ErrHostReplaced = errors.New("the Host was replaced")
+
+// ErrHostLost: the cell refused the host Lease's renewal because the
+// hostwatch marked the Lease lost for this session's incarnation (design
+// §4.21, hostlease.CauseLost): the incarnation was declared lost, so this
+// session ends, as on ErrHostReplaced. A refusal for any other reason is
+// retried at the next beat.
+var ErrHostLost = errors.New("the host was declared lost")
 
 // leaseAnnotations are the host Lease's annotations the computelet owns:
 // the journal it keeps (AnnotationJournal), once verified and on disk;

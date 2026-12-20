@@ -14,7 +14,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/hostlease"
+	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/computelet"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -84,6 +86,40 @@ var _ = Describe("computelet session", func() {
 			g.Expect(uid).To(Equal(host.UID))
 			g.Expect(s).NotTo(Equal(first))
 		}).Should(Succeed())
+	})
+
+	// Design §4.21: the hostwatch marked the Lease lost for the incarnation,
+	// so the cell refuses the session's renewal (hostlease.CauseLost): the
+	// session ends as on a Host UID change, and a new one of the same
+	// incarnation is refused too.
+	It("ends once its Lease is marked lost: no ERI call after it, and a new session of the incarnation ends too", func() {
+		h := newFakeHost()
+		ended, stop := run(h)
+		DeferCleanup(stop)
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(hostlease.Of(host.UID, leaseOfHost(g, h.name))).NotTo(BeNil())
+		}).Should(Succeed())
+
+		By("the cell controller manager marking the Lease lost, conditional on the resourceVersion it read")
+		manager, err := client.New(cell.Fenced(ctx, cell.ControllerManagerConfig(), policy.GroupCellControllerManager), client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			l := leaseOfHost(g, h.name)
+			l.Annotations = map[string]string{runtimev1alpha1.AnnotationLost: hostlease.Marker(*l.Spec.HolderIdentity, l.ResourceVersion)}
+			g.Expect(manager.Update(ctx, l)).To(Succeed(), "a renewal may come between: read again")
+		}).Should(Succeed())
+		Eventually(ended).WithTimeout(20 * time.Second).Should(Receive(&err))
+		Expect(err).To(MatchError(computelet.ErrHostLost))
+		calls := len(h.calls.all())
+		Consistently(func() int { return len(h.calls.all()) }).WithTimeout(time.Second).Should(Equal(calls), "no ERI call once the session ended")
+
+		By("a new process of the same incarnation: its renewal is refused, and it ends")
+		ended2, stop2 := run(h)
+		DeferCleanup(stop2)
+		Eventually(ended2).WithTimeout(20 * time.Second).Should(Receive(&err))
+		Expect(err).To(MatchError(computelet.ErrHostLost))
 	})
 
 	It("keeps a persistent journal: named on its Lease and in its inventory, and a lost one is never silently empty", func() {
