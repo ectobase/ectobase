@@ -318,6 +318,10 @@ type LiveAttempt struct {
 	SourceRecovery runtimev1alpha1.FenceReason
 	// TargetLost says why the target is lost (see TargetLost), "" if it is not.
 	TargetLost string
+	// TargetRefused says why the target refuses the attempt (see
+	// TargetRefusal), "" if it does not: its computelet reports
+	// MigrationTargetReady=False ([af] §4.8, §4.22.2).
+	TargetRefused string
 	// Endpoint is the endpoint the target reports now, "" until it is
 	// prepared (or once its report is gone).
 	Endpoint string
@@ -395,7 +399,8 @@ func (a LiveAttempt) Deadline() time.Time {
 
 // RollbackCause returns why a rolls back (migration spec §3.8), or false
 // while it goes on. In order: the source gone, the source epoch's recovery,
-// the target lost, the trigger gone (cancel), Migrate Failed or Cancelled
+// the target lost, the target refusing the attempt (TargetRefused: no
+// hand-off while it holds), the trigger gone (cancel), Migrate Failed or Cancelled
 // (only on positive evidence, see NeverHandedOver), the prepare timeout, the
 // migration timeout. A source that reports its
 // transfer Succeeded is never rolled back: the switchover follows.
@@ -417,6 +422,8 @@ func rollbackCause(a LiveAttempt) (Cause, bool) {
 		return Cause{Message: fmt.Sprintf("the source epoch is being recovered (%s)", a.SourceRecovery)}, true
 	case a.TargetLost != "":
 		return Cause{Message: a.TargetLost}, true
+	case a.TargetRefused != "":
+		return Cause{Message: a.TargetRefused}, true
 	case !a.Requested:
 		return Cause{Message: "cancelled: nothing asks for the migration any more"}, true
 	case a.sourceReports(runtimev1alpha1.InstanceMigrationFailed) && NeverHandedOver(a.Source):
@@ -606,4 +613,21 @@ func HandOffOutcome(handedOff, attemptID string, source *runtimev1alpha1.Machine
 		return OutcomeCancelling
 	}
 	return OutcomeUnknown
+}
+
+// TargetRefusal says why the live target refuses its attempt, or returns
+// "": its computelet reports MigrationTargetReady=False, as the broker
+// reflects it ([af] §4.8, §4.22.2): the destination turned ineligible before
+// it was prepared, or its received execution state is lost. The attempt then
+// rolls back on the source's positive evidence, unless the source's transfer
+// succeeded, which rolls it forward.
+func TargetRefusal(target *runtimev1alpha1.MachineInstance) string {
+	if target == nil {
+		return ""
+	}
+	c := meta.FindStatusCondition(target.Status.Conditions, runtimev1alpha1.ConditionMigrationTargetReady)
+	if c == nil || c.Status != metav1.ConditionFalse {
+		return ""
+	}
+	return fmt.Sprintf("the target refuses the attempt (%s): %s", c.Reason, c.Message)
 }
