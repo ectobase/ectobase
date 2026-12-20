@@ -105,7 +105,7 @@ func TestSessionJournalsCalls(t *testing.T) {
 		if err := c.Invoke(t.Context(), mAttach, attachReq("i1"), &networkpluginv1alpha1.AttachResponse{}); err != nil {
 			t.Fatal(err)
 		}
-		j.fault = func(string) error { return syscall.ENOSPC }
+		j.fault = func(string, *JournalEntry) error { return syscall.ENOSPC }
 		err := c.Invoke(t.Context(), mCreate, createReq("i1"), &machinev1alpha1.CreateMachineResponse{})
 		if !errors.Is(err, ErrJournalUnwritable) {
 			t.Fatalf("got %v", err)

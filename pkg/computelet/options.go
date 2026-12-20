@@ -109,6 +109,13 @@ type Options struct {
 	// journal in memory: tests only, as a journal that does not survive the
 	// process proves nothing of the calls an earlier one made.
 	JournalDir string
+	// JournalFault, when set, is asked at each of the journal's fault
+	// points (JournalFaultAppend, JournalFaultIntentRecorded, …), with the
+	// entry of the call it is at (nil at a write's own points): an
+	// error it returns fails that write, as a full filesystem does, or
+	// stands for a crash there (cell allocation and fencing design §7 #38).
+	// Tests only (internal/testenv); nil in production.
+	JournalFault func(point string, entry *JournalEntry) error
 }
 
 // NetworkPluginEndpoint is one NetworkPlugin socket of the host.

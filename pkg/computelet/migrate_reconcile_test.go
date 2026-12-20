@@ -791,7 +791,7 @@ func TestMigrateIsJournalledFirst(t *testing.T) {
 	// A journal on disk that was never verified records nothing; one
 	// whose append fails (a full filesystem) neither.
 	unwritable := openVerified(t, initDir(t), "")
-	unwritable.fault = func(string) error { return syscall.ENOSPC }
+	unwritable.fault = func(string, *JournalEntry) error { return syscall.ENOSPC }
 	for name, tc := range map[string]struct {
 		j    *Journal
 		want error

@@ -318,7 +318,7 @@ var ErrJournalUnwritable = errors.New("the operation journal cannot be written")
 // Lease's evidence yet, or failed it; nothing is recorded.
 var ErrJournalUnverified = errors.New("the operation journal is not verified")
 
-// Fault points of a journal's writes, for tests.
+// Fault points of a journal's writes, for tests (Options.JournalFault).
 const (
 	faultAppend           = "append"
 	faultAppendTorn       = "append-torn"
@@ -327,6 +327,31 @@ const (
 	faultCompactSynced    = "compact-synced"
 	faultCompactRenamed   = "compact-renamed"
 	faultCompactDirSynced = "compact-dir-synced"
+	// faultIntentRecorded: an intent is durable, its call not made yet.
+	faultIntentRecorded = "intent-recorded"
+	// faultOutcome: a call was answered, its outcome not recorded yet.
+	faultOutcome = "outcome"
+)
+
+// The fault points Options.JournalFault is asked at (design §7 #38): an
+// error there fails the write, as a full filesystem (ENOSPC) does, or
+// stands for the computelet's crash at that point.
+const (
+	// JournalFaultAppend: before each record is appended.
+	JournalFaultAppend = faultAppend
+	// JournalFaultIntentRecorded: once an intent is durable, before its
+	// call is made.
+	JournalFaultIntentRecorded = faultIntentRecorded
+	// JournalFaultOutcome: once a call was answered, before its outcome is
+	// recorded.
+	JournalFaultOutcome = faultOutcome
+	// JournalFaultCompactWritten, JournalFaultCompactSynced,
+	// JournalFaultCompactRenamed and JournalFaultCompactDirSynced: at each
+	// step of a compaction's rewrite.
+	JournalFaultCompactWritten   = faultCompactWritten
+	JournalFaultCompactSynced    = faultCompactSynced
+	JournalFaultCompactRenamed   = faultCompactRenamed
+	JournalFaultCompactDirSynced = faultCompactDirSynced
 )
 
 // Journal is the computelet's operation journal (cell allocation and
@@ -369,8 +394,9 @@ type Journal struct {
 	// nothing is recorded until Verify reads the journal again (Broken).
 	broken error
 
-	// fault, if set, fails a write at a step (tests); now is the clock.
-	fault func(step string) error
+	// fault, if set, fails a write at a step, a call's steps with its
+	// entry (tests); now is the clock.
+	fault func(step string, e *JournalEntry) error
 	now   func() time.Time
 }
 
@@ -642,6 +668,9 @@ func (j *Journal) begin(op JournalOp, key JournalKey) (uint64, error) {
 	}
 	j.next++
 	j.entries[e.ID] = e
+	if err := j.faultFor(faultIntentRecorded, e); err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
+	}
 	return e.ID, nil
 }
 
@@ -668,6 +697,9 @@ func (j *Journal) End(id uint64, state JournalState, message string) error {
 	e, ok := j.entries[id]
 	if !ok {
 		return nil
+	}
+	if err := j.faultFor(faultOutcome, e); err != nil {
+		return fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
 	}
 	now := j.now()
 	upd := *e
@@ -726,6 +758,9 @@ func (j *Journal) EndAttempt(id uint64, state JournalState, phase machinev1alpha
 	e, ok := j.entries[id]
 	if !ok {
 		return nil
+	}
+	if err := j.faultFor(faultOutcome, e); err != nil {
+		return fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
 	}
 	now := j.now()
 	upd := *e
@@ -1108,11 +1143,15 @@ func (j *Journal) write(b []byte) error {
 	return j.f.Sync()
 }
 
-func (j *Journal) faultAt(step string) error {
+func (j *Journal) faultAt(step string) error { return j.faultFor(step, nil) }
+
+// faultFor is faultAt at a point of entry e's call (its intent recorded,
+// or its outcome about to be).
+func (j *Journal) faultFor(step string, e *JournalEntry) error {
 	if j.fault == nil {
 		return nil
 	}
-	return j.fault(step)
+	return j.fault(step, e)
 }
 
 // Close closes the journal's file.
@@ -1307,6 +1346,9 @@ func (j *Journal) BeginCompletion(op JournalOp, key JournalKey, completion bool,
 	}
 	j.next++
 	j.entries[e.ID] = e
+	if err := j.faultFor(faultIntentRecorded, e); err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
+	}
 	return e.ID, nil
 }
 

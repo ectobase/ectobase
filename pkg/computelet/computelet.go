@@ -72,6 +72,7 @@ func New(opts Options) (*Computelet, error) {
 	// Every ERI call of this process goes through its session (design
 	// §4.19): journaled before it is made, refused once the session ends.
 	journal := OpenJournal(opts.JournalDir)
+	journal.fault = opts.JournalFault
 	session := NewSession(journal)
 	machineConn := session.Conn(opts.MachineRuntime, nil)
 	clients := make(map[string]networkpluginv1alpha1.NetworkPluginClient, len(opts.NetworkPlugins))
