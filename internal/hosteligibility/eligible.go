@@ -88,3 +88,28 @@ func NextQuarantineEnd(hosts []runtimev1alpha1.Host, now time.Time, cfg runtimev
 	}
 	return next
 }
+
+// NextRecordQuarantineEnd returns how long after now the first of records'
+// lost-host quarantines (lostQuarantineUntil, which Eligible honours as
+// its Host's own) ends; 0 when none runs. NextQuarantineEnd sees only the
+// Hosts': a name whose record carries an earlier incarnation's quarantine
+// makes no event when it ends either.
+func NextRecordQuarantineEnd(records map[string]*runtimev1alpha1.HostAllocation, now time.Time) time.Duration {
+	var next time.Duration
+	for _, rec := range records {
+		if u := rec.Spec.LostQuarantineUntil; u != nil && now.Before(u.Time) {
+			if left := u.Sub(now); next == 0 || left < next {
+				next = left
+			}
+		}
+	}
+	return next
+}
+
+// Sooner is the sooner of two waits, 0 being none.
+func Sooner(a, b time.Duration) time.Duration {
+	if a == 0 || (b != 0 && b < a) {
+		return b
+	}
+	return a
+}

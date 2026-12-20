@@ -115,12 +115,13 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// found (at a start) may have been written by a computelet long gone.
 	// Without a configuration the cell binds nothing, so no host counts.
 	var live, roomy []hostscheduler.HostInfo
+	var records map[string]*runtimev1alpha1.HostAllocation
 	if configured {
 		// The room is the records' (cell allocation and fencing design
 		// §4.13): a host offers its record's capacity less what it holds, and
 		// nothing without a cleared record of its incarnation, quarantined,
 		// behind the restore barrier, Overcommitted or full.
-		records, err := r.records(ctx)
+		records, err = r.records(ctx)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -137,7 +138,7 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	result := ctrl.Result{RequeueAfter: r.nextExpiry(hosts.Items, leases.Items, now)}
 	if !configured {
 		result.RequeueAfter = cellconfig.Retry
-	} else if end := hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg); end > 0 && (result.RequeueAfter == 0 || end < result.RequeueAfter) {
+	} else if end := hosteligibility.Sooner(hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg), hosteligibility.NextRecordQuarantineEnd(records, now)); end > 0 && (result.RequeueAfter == 0 || end < result.RequeueAfter) {
 		result.RequeueAfter = end
 	}
 	if sameCapacity(mp.Status.Classes, report) && apiequality.Semantic.DeepEqual(mp.Status.NetworkProfiles, profiles) {

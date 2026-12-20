@@ -597,7 +597,8 @@ func (r *Reconciler) candidates(ctx context.Context, pool string, cfg runtimev1a
 	live := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
 	eligible := LiveRecordedHosts(pool, hosts.Items, leases.Items, records, nil, live, now, cfg)
 	roomy, misfits := FromRecords(eligible, records, self)
-	return roomy, records, misfits, hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg), nil
+	next := hosteligibility.Sooner(hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg), hosteligibility.NextRecordQuarantineEnd(records, now))
+	return roomy, records, misfits, next, nil
 }
 
 // PluginUsageOf is, per host, the NIC slots its record holds per plugin:
