@@ -23,7 +23,6 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
-	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
 // FieldManager is the server-side-apply field manager of every computelet.
@@ -70,21 +69,22 @@ func New(opts Options) (*Computelet, error) {
 		return nil, fmt.Errorf("creating the computelet's manager: %w", err)
 	}
 	eps := &endpoints{}
+	// Every ERI call of this process goes through its session (design
+	// §4.19): journaled before it is made, refused once the session ends.
+	journal := OpenJournal(opts.JournalDir)
+	session := NewSession(journal)
+	machineConn := session.Conn(opts.MachineRuntime, nil)
 	clients := make(map[string]networkpluginv1alpha1.NetworkPluginClient, len(opts.NetworkPlugins))
 	for _, ep := range opts.NetworkPlugins {
-		clients[ep.Endpoint] = networkpluginv1alpha1.NewNetworkPluginClient(ep.Conn)
+		clients[ep.Endpoint] = networkpluginv1alpha1.NewNetworkPluginClient(session.Conn(ep.Conn, eps.pluginName(ep.Endpoint)))
 	}
-	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), opts: opts, eps: eps, clients: clients, session: hostlease.NewSession(),
-		machines: machinev1alpha1.NewMachineRuntimeClient(opts.MachineRuntime)}); err != nil {
+	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), opts: opts, eps: eps, clients: clients, session: journal.Session(),
+		journal: journal, eri: session, machines: machinev1alpha1.NewMachineRuntimeClient(machineConn)}); err != nil {
 		return nil, fmt.Errorf("adding the heartbeat: %w", err)
 	}
 	var volumePlugin volumepluginv1alpha1.VolumePluginClient
 	if opts.VolumePlugin != nil {
-		volumePlugin = volumepluginv1alpha1.NewVolumePluginClient(opts.VolumePlugin)
-	}
-	journal, err := OpenJournal(opts.JournalDir)
-	if err != nil {
-		return nil, err
+		volumePlugin = volumepluginv1alpha1.NewVolumePluginClient(session.Conn(opts.VolumePlugin, nil))
 	}
 	if err := (&instanceReconciler{
 		Client:          mgr.GetClient(),
@@ -94,7 +94,7 @@ func New(opts Options) (*Computelet, error) {
 		migrationPoll:   min(opts.MigrationPollInterval, opts.ResyncInterval),
 		callTimeout:     opts.CallTimeout,
 		eps:             eps,
-		machines:        machinev1alpha1.NewMachineRuntimeClient(opts.MachineRuntime),
+		machines:        machinev1alpha1.NewMachineRuntimeClient(machineConn),
 		volumePlugin:    volumePlugin,
 		terminatedGrace: opts.TerminatedGrace,
 		journal:         journal,

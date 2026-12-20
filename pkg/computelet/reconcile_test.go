@@ -168,7 +168,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		callTimeout:   DefaultCallTimeout,
 		eps:           eps,
 		machines:      machinev1alpha1.NewMachineRuntimeClient(&countingConn{ClientConnInterface: machines, log: h.calls}),
-		journal:       must(OpenJournal("")),
+		journal:       OpenJournal(""),
 	}
 	return h
 }

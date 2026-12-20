@@ -4,285 +4,1093 @@
 package computelet
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"k8s.io/apimachinery/pkg/util/uuid"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
-// DefaultJournalDir is the migration journal's directory (see Journal).
-const DefaultJournalDir = "/run/ectobase/journal"
+// DefaultJournalDir is the operation journal's directory: persistent across
+// reboots (cell allocation and fencing design §4.19).
+const DefaultJournalDir = "/var/lib/ectobase/computelet/journal"
 
-// JournalOp is a runtime call the journal records.
-type JournalOp string
+// AnnotationJournal is the host Lease's annotation that names the journal a
+// host is expected to have, <journalID>/<generation> (design §4.19, T5): the
+// evidence of a journal lives outside its filesystem. hvadmission lets the
+// hypervisor set it when absent and raise its generation; only a cell admin
+// changes its journalID or removes it.
+const AnnotationJournal = runtimev1alpha1.AnnotationJournal
+
+// The journal directory's files.
+const (
+	journalFile       = "journal"
+	journalInitMarker = "initialized"
+)
 
 const (
+	// journalRetention is how long a closed, resolved entry is kept.
+	journalRetention = 7 * 24 * time.Hour
+	// journalCompactAfter is how many appends a compaction follows.
+	journalCompactAfter = 1024
+	// maxResolutions is how many resolutions an inventory reports.
+	maxResolutions = 16
+)
+
+// JournalOp is a runtime or plugin call the journal records.
+type JournalOp string
+
+// The journaled calls (design §4.19, "Records"). Every call that can
+// create, start or attach is recorded before it is made; every release too.
+// The migration calls (Migrate, CancelMigration, keyed by their attempt;
+// PrepareMigration and Promote) are journaled by the migration path.
+const (
+	JournalCreateMachine   JournalOp = "CreateMachine"
+	JournalUpdatePower     JournalOp = "UpdatePower"
+	JournalAttachInterface JournalOp = "AttachInterface"
+	JournalAttachVolume    JournalOp = "AttachVolume"
+	JournalAttach          JournalOp = "Attach"
+	JournalStage           JournalOp = "Stage"
+	JournalDetachInterface JournalOp = "DetachInterface"
+	JournalDetachVolume    JournalOp = "DetachVolume"
+	JournalDetach          JournalOp = "Detach"
+	JournalUnstage         JournalOp = "Unstage"
+	JournalDeleteMachine   JournalOp = "DeleteMachine"
 	JournalMigrate         JournalOp = "Migrate"
 	JournalCancelMigration JournalOp = "CancelMigration"
 )
 
-// JournalState is what the journal knows of a call's outcome.
+// opens is the attach that each release closes: the release's Done closes
+// every open entry of its key.
+var opens = map[JournalOp]JournalOp{
+	JournalDetachInterface: JournalAttachInterface,
+	JournalDetachVolume:    JournalAttachVolume,
+	JournalDetach:          JournalAttach,
+	JournalUnstage:         JournalStage,
+}
+
+// attaches says whether op opens an attachment: it counts as possibly
+// attached from its intent until a release of its key is Done.
+func attaches(op JournalOp) bool {
+	return slices.Contains(slices.Collect(maps.Values(opens)), op)
+}
+
+// releases says whether op releases: it is made even when its intent cannot
+// be recorded, and never leaves an unresolved operation.
+func releases(op JournalOp) bool {
+	_, ok := opens[op]
+	return ok || op == JournalDeleteMachine
+}
+
+// JournalState is what the journal knows of a call's outcome (design §4.19,
+// §4.22.3): persisted with every record and read back unchanged.
 type JournalState string
 
 const (
-	// JournalPending: the call is issued, its outcome not known yet.
+	// JournalPending: the call is issued, its outcome not known yet. A
+	// Pending entry of an earlier session reads back Uncertain.
 	JournalPending JournalState = "Pending"
 	// JournalUncertain: the call may have taken effect, and no answer said
-	// how: it was not answered, or it was issued by an earlier session of
-	// the computelet, which ended before the answer.
+	// how. Reported as an unresolved operation until resolved.
 	JournalUncertain JournalState = "Uncertain"
-	// JournalCompleted: the call was answered; Phase is the attempt's phase
-	// it answered.
+	// JournalCompletionPending: an uncertain completion that may be
+	// repeated safely (§4.22.3); not an unresolved operation. Set by the
+	// migration path.
+	JournalCompletionPending JournalState = "CompletionPending"
+	// JournalCompleted: the call's effect is established (Done).
 	JournalCompleted JournalState = "Completed"
-	// JournalFailed: the call was refused, definitely.
+	// JournalFailed: the call definitely had no effect, or (an attach
+	// answered with an error) is held open until released.
 	JournalFailed JournalState = "Failed"
 )
 
-// JournalEntry is one call of an attempt.
+// The kinds of attachment a key names.
+const (
+	AttachmentNetwork = "Network"
+	AttachmentVolume  = "Volume"
+)
+
+// JournalKey is what a call acts on, stable across sessions (design §4.19):
+// for a machine its ref and epoch; for an attachment the copy (its ERI
+// machine id), epoch, interface or volume name, plugin, and the grant (its
+// ERI attachment id). A migration attempt (M3) keys on its attempt id and
+// endpoint as well.
+type JournalKey struct {
+	// Machine is the ERI machine id (the central instance's UID), MachineUID
+	// the Machine's UID, Epoch the instance's or (a volume plugin's) the
+	// volume's epoch.
+	Machine    string `json:"machine,omitempty"`
+	MachineUID string `json:"machineUID,omitempty"`
+	Epoch      int64  `json:"epoch,omitempty"`
+	// Kind (AttachmentNetwork, AttachmentVolume), Attachment (the ERI
+	// attachment id), Name (the interface or volume) and Plugin name a
+	// plugin attachment.
+	Kind       string `json:"kind,omitempty"`
+	Attachment string `json:"attachment,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Plugin     string `json:"plugin,omitempty"`
+	// Attempt and Endpoint name a migration attempt.
+	Attempt  string `json:"attempt,omitempty"`
+	Endpoint string `json:"endpoint,omitempty"`
+}
+
+// JournalEntry is one recorded call.
 type JournalEntry struct {
-	State JournalState `json:"state"`
-	// Phase is the ERI MigrationPhase name the call answered, if any.
-	Phase   string `json:"phase,omitempty"`
-	Message string `json:"message,omitempty"`
-	// Session is the computelet session that issued the call: a Pending
-	// entry of another session reads back Uncertain.
-	Session string `json:"session"`
+	ID      uint64       `json:"id"`
+	Session string       `json:"session"`
+	HostUID string       `json:"hostUID,omitempty"`
+	Op      JournalOp    `json:"op"`
+	Key     JournalKey   `json:"key"`
+	State   JournalState `json:"state"`
+	// Open: an attach that counts as possibly attached until a Done release
+	// of its key.
+	Open    bool       `json:"open,omitempty"`
+	BegunAt time.Time  `json:"begunAt"`
+	EndedAt *time.Time `json:"endedAt,omitempty"`
+	Message string     `json:"message,omitempty"`
+	// Phase is the ERI MigrationPhase a migration call's answer named, if
+	// any.
+	Phase string `json:"phase,omitempty"`
+	// Resolved: an uncertain entry the computelet (the machine listed, the
+	// attachment released) or an operator (an audit record) resolved.
+	Resolved string `json:"resolved,omitempty"`
 }
 
-// JournalRecord is one migration attempt as the journal records it: the
-// source machine and endpoint it is bound to, and its last Migrate and
-// CancelMigration.
-type JournalRecord struct {
-	AttemptID      string                     `json:"attemptID"`
-	MachineID      string                     `json:"machineID"`
-	MachineUID     string                     `json:"machineUID"`
-	Epoch          int64                      `json:"epoch"`
-	TargetEndpoint string                     `json:"targetEndpoint"`
-	Ops            map[JournalOp]JournalEntry `json:"ops"`
+// unresolved says whether e is an unresolved operation.
+func (e *JournalEntry) unresolved() bool { return e.State == JournalUncertain && e.Resolved == "" }
+
+// closed says whether e may be dropped once old enough. A migration call
+// is kept until its source machine is retired (Forget): its record binds
+// the attempt to its machine and endpoint.
+func (e *JournalEntry) closed() bool {
+	if e.Key.Attempt != "" && e.Resolved != resolvedRetired {
+		return false
+	}
+	return !e.Open && !e.unresolved() && e.State != JournalPending && e.State != JournalCompletionPending
 }
 
-// Journal records the migration calls the computelet issues to its
-// MachineRuntime ([af] §4.22.1, §4.19): each Migrate and CancelMigration is
-// recorded as an intent, made durable (fsynced) before the call, and its
-// outcome after it, keyed by the attempt id. A call whose answer never came
-// stays uncertain: once the computelet restarts it reads back Uncertain, not
-// as a call that did not happen. A record goes when its source machine is
-// deleted (Forget).
+// How the computelet resolves an uncertain migration call (design §4.19,
+// §4.22.1).
+const (
+	// resolvedAnswered: a later call of the same attempt was answered, which
+	// established the attempt's outcome at the provider.
+	resolvedAnswered = "answered"
+	// resolvedRetired: the attempt's source machine was deleted; its epoch
+	// is retired, and no call names the attempt again.
+	resolvedRetired = "retired"
+)
+
+// The audit record kinds.
+const (
+	AuditInit    = "Init"
+	AuditResolve = "Resolve"
+)
+
+// JournalAudit is an audited record: the journal's initialisation (and the
+// journal it replaces), or an operator's resolution of an entry.
+type JournalAudit struct {
+	Kind      string    `json:"kind"`
+	Operator  string    `json:"operator"`
+	At        time.Time `json:"at"`
+	BootID    string    `json:"bootID,omitempty"`
+	Replacing string    `json:"replacing,omitempty"`
+	Entry     uint64    `json:"entry,omitempty"`
+	Op        JournalOp `json:"op,omitempty"`
+	Outcome   string    `json:"outcome,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+}
+
+// journalHeader opens a journal file.
+type journalHeader struct {
+	JournalID  string    `json:"journalID"`
+	Generation int64     `json:"generation"`
+	Created    time.Time `json:"created"`
+}
+
+// journalLine is one line of the file: "<crc32 hex> <json>\n".
+type journalLine struct {
+	Header *journalHeader `json:"header,omitempty"`
+	Entry  *JournalEntry  `json:"entry,omitempty"`
+	Audit  *JournalAudit  `json:"audit,omitempty"`
+}
+
+// journalMarker is `journal init`'s marker.
+type journalMarker struct {
+	JournalID string       `json:"journalID"`
+	Audit     JournalAudit `json:"audit"`
+}
+
+// The InventoryComplete reasons a journal gives.
+const (
+	ReasonJournalUnreadable = "JournalUnreadable"
+	ReasonJournalMissing    = "JournalMissing"
+	ReasonJournalMismatch   = "JournalMismatch"
+	ReasonJournalUnwritable = "JournalUnwritable"
+)
+
+// JournalError is why a journal is not usable, with its InventoryComplete
+// reason.
+type JournalError struct {
+	Reason string
+	Err    error
+}
+
+func (e *JournalError) Error() string { return e.Reason + ": " + e.Err.Error() }
+func (e *JournalError) Unwrap() error { return e.Err }
+
+// JournalReason is err's InventoryComplete reason, "" if it has none.
+func JournalReason(err error) string {
+	var je *JournalError
+	if errors.As(err, &je) {
+		return je.Reason
+	}
+	return ""
+}
+
+func journalErr(reason, format string, args ...any) error {
+	return &JournalError{Reason: reason, Err: fmt.Errorf(format, args...)}
+}
+
+// ErrJournalUnwritable: an intent could not be recorded durably, so the
+// call is not made (a release is made anyway).
+var ErrJournalUnwritable = errors.New("the operation journal cannot be written")
+
+// ErrJournalUnverified: the journal was not verified against the host
+// Lease's evidence yet, or failed it; nothing is recorded.
+var ErrJournalUnverified = errors.New("the operation journal is not verified")
+
+// Fault points of a journal's writes, for tests.
+const (
+	faultAppend           = "append"
+	faultCompactWritten   = "compact-written"
+	faultCompactSynced    = "compact-synced"
+	faultCompactRenamed   = "compact-renamed"
+	faultCompactDirSynced = "compact-dir-synced"
+)
+
+// Journal is the computelet's operation journal (cell allocation and
+// fencing design §4.19, T5): an append-only file of fsynced records. Each
+// call that can create, start or attach, and each release, is recorded as
+// an intent before it is made, and its outcome after; a crash leaves the
+// intent, which the next session reads back Uncertain. It tells the
+// inventory which attachments are open and which operations are
+// unresolved. Without a directory (tests) it is kept in memory, usable at
+// once, and names no journal on the Lease.
 //
-// It keeps one file per attempt in its directory; without one (tests) it
-// keeps them in memory.
+// A journal has an ID, chosen once by `journal init`, and a generation each
+// compaction raises; the host Lease's AnnotationJournal names both, so a
+// lost journal, another host's, or a restored older copy is told apart
+// from a new host (Verify).
 type Journal struct {
 	dir     string
 	session string
+	// hostUID is the incarnation this session serves, recorded with each
+	// intent.
+	hostUID string
 
-	mu  sync.Mutex
-	mem map[string]JournalRecord
+	mu       sync.Mutex
+	disk     error // why the journal on disk was not loaded; nil once it was
+	found    bool  // a journal file with a header exists
+	marker   *journalMarker
+	verified error // nil once Verify passed
+	id       string
+	gen      int64
+	entries  map[uint64]*JournalEntry
+	audits   []JournalAudit
+	next     uint64
+	appended int
+	f        *os.File
+
+	// fault, if set, fails a write at a step (tests); now is the clock.
+	fault func(step string) error
+	now   func() time.Time
 }
 
-// OpenJournal opens the journal in dir, creating it; "" keeps the journal
-// in memory.
-func OpenJournal(dir string) (*Journal, error) {
-	j := &Journal{dir: dir, session: string(uuid.NewUUID()), mem: map[string]JournalRecord{}}
-	if dir != "" {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, fmt.Errorf("creating the journal directory: %w", err)
+// OpenJournal reads the journal in dir for a new session. It never fails:
+// what it found is judged by Verify. "" keeps the journal in memory.
+func OpenJournal(dir string) *Journal {
+	j := &Journal{dir: dir, session: string(uuid.NewUUID()), entries: map[uint64]*JournalEntry{}, now: time.Now, next: 1}
+	if dir == "" {
+		j.id, j.gen, j.found = string(uuid.NewUUID()), 1, true
+		return j
+	}
+	j.reload()
+	return j
+}
+
+// reload reads the journal from disk afresh. The caller holds j.mu, or j is
+// not shared yet.
+func (j *Journal) reload() {
+	j.entries, j.audits, j.next, j.found, j.marker, j.id, j.gen = map[uint64]*JournalEntry{}, nil, 1, false, nil, "", 0
+	j.disk = j.load()
+}
+
+// Session is the session the journal records this process's calls under.
+func (j *Journal) Session() string { return j.session }
+
+// SetHostUID is the incarnation this session serves.
+func (j *Journal) SetHostUID(uid string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.hostUID = uid
+}
+
+// load reads the journal file, or the init marker without one.
+func (j *Journal) load() error {
+	b, err := os.ReadFile(filepath.Join(j.dir, journalFile))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return j.loadMarker()
+	case err != nil:
+		return journalErr(ReasonJournalUnreadable, "reading the journal: %w", err)
+	}
+	lines := bytes.Split(b, []byte("\n"))
+	// A last line without its newline is an append a crash cut short: its
+	// intent's call was never made (Begin returns only once it is synced).
+	lines = lines[:len(lines)-1]
+	if len(lines) == 0 {
+		return j.loadMarker()
+	}
+	for i, raw := range lines {
+		l, err := decodeLine(raw)
+		if err != nil {
+			return journalErr(ReasonJournalUnreadable, "the journal's line %d: %w", i+1, err)
+		}
+		switch {
+		case i == 0 && l.Header == nil:
+			return journalErr(ReasonJournalUnreadable, "the journal has no header")
+		case l.Header != nil && i != 0:
+			return journalErr(ReasonJournalUnreadable, "the journal's line %d is a second header", i+1)
+		case l.Header != nil:
+			j.id, j.gen, j.found = l.Header.JournalID, l.Header.Generation, true
+		case l.Entry != nil:
+			e := *l.Entry
+			j.entries[e.ID] = &e
+			j.next = max(j.next, e.ID+1)
+		case l.Audit != nil:
+			j.audits = append(j.audits, *l.Audit)
+		default:
+			return journalErr(ReasonJournalUnreadable, "the journal's line %d is empty", i+1)
 		}
 	}
-	return j, nil
+	// A call an earlier session issued and never saw answered may have
+	// taken effect: Uncertain. A release that was never answered leaves its
+	// key open, and is no unresolved operation.
+	for _, e := range j.entries {
+		if e.State != JournalPending {
+			continue
+		}
+		if releases(e.Op) {
+			e.State, e.Message = JournalFailed, "not answered before its session ended"
+		} else {
+			e.State, e.Message = JournalUncertain, "not answered before its session ended"
+		}
+	}
+	return nil
 }
 
-// Begin records that op of attempt, of the source machine ref to endpoint,
-// is about to be issued, durably, before it is. An attempt is bound to its
-// machine and endpoint: naming it with others is an error.
-func (j *Journal) Begin(op JournalOp, attempt string, ref *machinev1alpha1.MachineRef, endpoint string) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	rec, ok, err := j.read(attempt)
-	if err != nil {
-		return err
+// loadMarker reads `journal init`'s marker, if any.
+func (j *Journal) loadMarker() error {
+	b, err := os.ReadFile(filepath.Join(j.dir, journalInitMarker))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return journalErr(ReasonJournalUnreadable, "reading the journal's init marker: %w", err)
 	}
-	if !ok {
-		rec = JournalRecord{AttemptID: attempt, MachineID: ref.GetId(), MachineUID: ref.GetMachineId(), Epoch: ref.GetEpoch(), TargetEndpoint: endpoint}
+	m := &journalMarker{}
+	if err := json.Unmarshal(b, m); err != nil || m.JournalID == "" {
+		return journalErr(ReasonJournalUnreadable, "the journal's init marker is corrupt")
 	}
-	if rec.MachineID != ref.GetId() || rec.MachineUID != ref.GetMachineId() || rec.Epoch != ref.GetEpoch() || rec.TargetEndpoint != endpoint {
-		return fmt.Errorf("%w: the journal binds attempt %s to machine %s (epoch %d) and endpoint %s", ErrInvalid, attempt, rec.MachineID, rec.Epoch, rec.TargetEndpoint)
-	}
-	if rec.Ops == nil {
-		rec.Ops = map[JournalOp]JournalEntry{}
-	}
-	rec.Ops[op] = JournalEntry{State: JournalPending, Session: j.session}
-	return j.write(rec)
+	j.marker = m
+	return nil
 }
 
-// End records op's outcome for attempt: the state, and the phase it
-// answered (MIGRATION_PHASE_UNSPECIFIED: none).
-func (j *Journal) End(op JournalOp, attempt string, state JournalState, phase machinev1alpha1.MigrationPhase, message string) error {
+// Verify judges the journal against annotation, the host Lease's
+// AnnotationJournal ("" when absent), per the table of design §4.19, and
+// makes it usable if it passes. A journal that is absent where its init
+// marker is present and no Lease names one is created, empty, its first
+// record auditing the initialisation.
+func (j *Journal) Verify(annotation string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	rec, ok, err := j.read(attempt)
+	j.verified = j.verify(annotation)
+	return j.verified
+}
+
+func (j *Journal) verify(annotation string) error {
+	if j.dir == "" {
+		return nil
+	}
+	// Read again: a journal opened before the host lock was taken may have
+	// changed since.
+	j.reload()
+	if j.disk != nil {
+		return j.disk
+	}
+	var annID string
+	var annGen int64
+	if annotation != "" {
+		id, g, ok := strings.Cut(annotation, "/")
+		gen, err := strconv.ParseInt(g, 10, 64)
+		if !ok || err != nil {
+			return journalErr(ReasonJournalUnreadable, "the host Lease names journal %q, not <journalID>/<generation>", annotation)
+		}
+		annID, annGen = id, gen
+	}
+	switch {
+	case !j.found && annotation != "":
+		return journalErr(ReasonJournalMissing, "the host Lease names journal %s, and there is none: an established host lost its journal", annotation)
+	case !j.found && j.marker == nil:
+		return journalErr(ReasonJournalMissing, "there is no journal, and no `journal init` marker: never silently empty")
+	case !j.found:
+		return j.create()
+	case annotation != "" && annID != j.id:
+		return journalErr(ReasonJournalMismatch, "the journal is %s, the host Lease names %s", j.id, annID)
+	case annGen > j.gen:
+		return journalErr(ReasonJournalUnreadable, "the journal is at generation %d, below the host Lease's %d: an older copy", j.gen, annGen)
+	}
+	return j.openAppend()
+}
+
+// create writes a new journal from the init marker, then consumes it.
+func (j *Journal) create() error {
+	j.id, j.gen = j.marker.JournalID, 1
+	j.audits = []JournalAudit{j.marker.Audit}
+	if err := j.rewrite(); err != nil {
+		return journalErr(ReasonJournalUnwritable, "creating the journal: %w", err)
+	}
+	j.found = true
+	if err := os.Remove(filepath.Join(j.dir, journalInitMarker)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return journalErr(ReasonJournalUnwritable, "consuming the init marker: %w", err)
+	}
+	if err := syncDir(j.dir); err != nil {
+		return journalErr(ReasonJournalUnwritable, "%w", err)
+	}
+	j.marker = nil
+	return j.openAppend()
+}
+
+// openAppend opens the file for appends.
+func (j *Journal) openAppend() error {
+	if j.f != nil {
+		_ = j.f.Close()
+	}
+	f, err := os.OpenFile(filepath.Join(j.dir, journalFile), os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return err
+		return journalErr(ReasonJournalUnwritable, "opening the journal: %w", err)
 	}
+	j.f = f
+	return nil
+}
+
+// Err is why the journal is not usable: nil once Verify passed.
+func (j *Journal) Err() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.verified == nil && j.dir != "" && j.f == nil {
+		return ErrJournalUnverified
+	}
+	return j.verified
+}
+
+// Annotation is the AnnotationJournal value this journal's host Lease
+// carries, "" for a journal in memory or one not verified.
+func (j *Journal) Annotation() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.dir == "" || j.verified != nil || j.f == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s/%d", j.id, j.gen)
+}
+
+// ID and Generation name the journal (InventoryJournal).
+func (j *Journal) ID() (string, int64) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.id, j.gen
+}
+
+// Begin records the intent of op on key, durably, before the call: Pending
+// (and, for an attach, open). A journal that cannot record it answers
+// ErrJournalUnwritable (or ErrJournalUnverified): the call is not made,
+// unless it releases.
+func (j *Journal) Begin(op JournalOp, key JournalKey) (uint64, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.begin(op, key)
+}
+
+// begin is Begin. The caller holds j.mu.
+func (j *Journal) begin(op JournalOp, key JournalKey) (uint64, error) {
+	if err := j.usable(); err != nil {
+		return 0, err
+	}
+	e := &JournalEntry{ID: j.next, Session: j.session, HostUID: j.hostUID, Op: op, Key: key, State: JournalPending,
+		Open: attaches(op), BegunAt: j.now()}
+	if err := j.append(journalLine{Entry: e}); err != nil {
+		return 0, err
+	}
+	j.next++
+	j.entries[e.ID] = e
+	return e.ID, nil
+}
+
+// usable refuses a journal that is not verified. The caller holds j.mu.
+func (j *Journal) usable() error {
+	if j.verified != nil {
+		return fmt.Errorf("%w: %w", ErrJournalUnverified, j.verified)
+	}
+	if j.dir != "" && j.f == nil {
+		return ErrJournalUnverified
+	}
+	return nil
+}
+
+// End records the outcome of entry id. A release that is Done closes every
+// open entry of its key, and resolves an uncertain one. An entry the
+// journal does not hold (its intent was not recorded) is ignored.
+func (j *Journal) End(id uint64, state JournalState, message string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	e, ok := j.entries[id]
 	if !ok {
-		return fmt.Errorf("the journal has no record of attempt %s", attempt)
+		return nil
 	}
-	e := JournalEntry{State: state, Message: message, Session: j.session}
+	now := j.now()
+	upd := *e
+	upd.State, upd.Message, upd.EndedAt = state, message, &now
+	changed := []*JournalEntry{&upd}
+	if attach, ok := opens[e.Op]; ok && state == JournalCompleted {
+		for _, o := range j.entries {
+			if o.Op == attach && o.Key == e.Key && (o.Open || o.unresolved()) {
+				c := *o
+				c.Open = false
+				if c.unresolved() {
+					c.Resolved = "released"
+				}
+				changed = append(changed, &c)
+			}
+		}
+	}
+	for _, c := range changed {
+		if err := j.append(journalLine{Entry: c}); err != nil {
+			return err
+		}
+		j.entries[c.ID] = c
+	}
+	return nil
+}
+
+// BeginAttempt records the intent of op, a migration call (Migrate,
+// CancelMigration) of attempt, of the source machine ref to endpoint, as
+// Begin does ([af] §4.22.1). An attempt is bound to its machine, epoch and
+// endpoint: naming it with others is refused (ErrInvalid), and nothing is
+// recorded.
+func (j *Journal) BeginAttempt(op JournalOp, attempt string, ref *machinev1alpha1.MachineRef, endpoint string) (uint64, error) {
+	if attempt == "" {
+		return 0, fmt.Errorf("%w: a migration call without an attempt id", ErrInvalid)
+	}
+	key := JournalKey{Machine: ref.GetId(), MachineUID: ref.GetMachineId(), Epoch: ref.GetEpoch(), Attempt: attempt, Endpoint: endpoint}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, e := range j.entries {
+		if e.Key.Attempt == attempt && e.Resolved != resolvedRetired && e.Key != key {
+			return 0, fmt.Errorf("%w: the journal binds attempt %s to machine %s (epoch %d) and endpoint %s", ErrInvalid, attempt, e.Key.Machine, e.Key.Epoch, e.Key.Endpoint)
+		}
+	}
+	return j.begin(op, key)
+}
+
+// EndAttempt records the outcome of the migration call id, with the phase
+// its answer named (MIGRATION_PHASE_UNSPECIFIED: none). A call answered
+// (Completed) establishes its attempt's outcome at the provider: it
+// resolves every uncertain call of the same attempt ([af] §4.19: an
+// unanswered Migrate is resolved by the answer of a repeated call of its
+// attempt, which is idempotent per attempt).
+func (j *Journal) EndAttempt(id uint64, state JournalState, phase machinev1alpha1.MigrationPhase, message string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	e, ok := j.entries[id]
+	if !ok {
+		return nil
+	}
+	now := j.now()
+	upd := *e
+	upd.State, upd.Message, upd.EndedAt = state, message, &now
 	if phase != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_UNSPECIFIED {
-		e.Phase = phase.String()
+		upd.Phase = phase.String()
 	}
-	rec.Ops[op] = e
-	return j.write(rec)
-}
-
-// Get returns attempt's record, with a Pending entry of an earlier session
-// as Uncertain.
-func (j *Journal) Get(attempt string) (JournalRecord, bool, error) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	rec, ok, err := j.read(attempt)
-	if err != nil || !ok {
-		return rec, ok, err
-	}
-	for op, e := range rec.Ops {
-		if e.State == JournalPending && e.Session != j.session {
-			e.State = JournalUncertain
-			rec.Ops[op] = e
+	changed := []*JournalEntry{&upd}
+	if state == JournalCompleted {
+		for _, oid := range slices.Sorted(maps.Keys(j.entries)) {
+			if o := j.entries[oid]; oid != id && o.Key == e.Key && o.unresolved() {
+				c := *o
+				c.Resolved = resolvedAnswered
+				changed = append(changed, &c)
+			}
 		}
 	}
-	return rec, true, nil
+	for _, c := range changed {
+		if err := j.append(journalLine{Entry: c}); err != nil {
+			return err
+		}
+		j.entries[c.ID] = c
+	}
+	return nil
 }
 
-// Forget removes the records of the attempts of source machine id: its
-// epoch is retired, and no call names them again.
+// AttemptCalls are the last recorded Migrate and CancelMigration of
+// attempt, by op, and whether the journal holds any (a retired attempt's
+// are not held).
+func (j *Journal) AttemptCalls(attempt string) (map[JournalOp]JournalEntry, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := map[JournalOp]JournalEntry{}
+	for _, id := range slices.Sorted(maps.Keys(j.entries)) {
+		if e := j.entries[id]; e.Key.Attempt == attempt && e.Resolved != resolvedRetired {
+			out[e.Op] = *e
+		}
+	}
+	return out, len(out) > 0
+}
+
+// Forget retires the migration calls of source machine id, once it is
+// deleted: its epoch is retired, as its attempts' tombstones are on the
+// host, and no call names them again ([af] §4.22.1). An uncertain one is
+// resolved: the machine it would have transferred is gone. Retired
+// entries are dropped by a compaction once old enough.
 func (j *Journal) Forget(id string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.dir == "" {
-		for attempt, rec := range j.mem {
-			if rec.MachineID == id {
-				delete(j.mem, attempt)
-			}
-		}
-		return nil
-	}
-	entries, err := os.ReadDir(j.dir)
-	if err != nil {
-		return fmt.Errorf("reading the journal: %w", err)
-	}
-	removed := false
-	for _, de := range entries {
-		attempt, ok := strings.CutSuffix(de.Name(), ".json")
-		if !ok {
+	for _, eid := range slices.Sorted(maps.Keys(j.entries)) {
+		e := j.entries[eid]
+		if e.Key.Attempt == "" || e.Key.Machine != id || e.Resolved == resolvedRetired {
 			continue
 		}
-		rec, ok, err := j.read(attempt)
+		c := *e
+		c.Resolved = resolvedRetired
+		if c.EndedAt == nil {
+			now := j.now()
+			c.EndedAt = &now
+		}
+		if err := j.append(journalLine{Entry: &c}); err != nil {
+			return err
+		}
+		j.entries[c.ID] = &c
+	}
+	return nil
+}
+
+// Abandon records every call of this session still Pending as Uncertain:
+// quiescence's deadline passed while it was blocked (design §4.19).
+func (j *Journal) Abandon() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, id := range slices.Sorted(maps.Keys(j.entries)) {
+		e := j.entries[id]
+		if e.Session != j.session || e.State != JournalPending {
+			continue
+		}
+		c := *e
+		if releases(c.Op) {
+			c.State = JournalFailed
+		} else {
+			c.State = JournalUncertain
+		}
+		c.Message = "still blocked when the session ended"
+		if err := j.append(journalLine{Entry: &c}); err != nil {
+			return err
+		}
+		j.entries[c.ID] = &c
+	}
+	return nil
+}
+
+// MachineKey names a machine the runtime lists: its ERI id and epoch.
+type MachineKey struct {
+	ID    string
+	Epoch int64
+}
+
+// ResolveListed resolves every uncertain CreateMachine whose machine is
+// listed: it exists, and is inventoried as usual. An absent machine
+// resolves nothing: the create may still complete (design §4.19).
+func (j *Journal) ResolveListed(listed map[MachineKey]bool) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, id := range slices.Sorted(maps.Keys(j.entries)) {
+		e := j.entries[id]
+		if e.Op != JournalCreateMachine || !e.unresolved() || !listed[MachineKey{ID: e.Key.Machine, Epoch: e.Key.Epoch}] {
+			continue
+		}
+		c := *e
+		c.Resolved = "listed"
+		if err := j.append(journalLine{Entry: &c}); err != nil {
+			return err
+		}
+		j.entries[c.ID] = &c
+	}
+	return nil
+}
+
+// Entries are the journal's entries, by ID.
+func (j *Journal) Entries() []JournalEntry {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.select_(func(*JournalEntry) bool { return true })
+}
+
+// Unresolved are the uncertain entries no one resolved.
+func (j *Journal) Unresolved() []JournalEntry {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.select_((*JournalEntry).unresolved)
+}
+
+// OpenAttachments are the plugin attachments that count as open, one per
+// key.
+func (j *Journal) OpenAttachments() []JournalEntry {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	seen := map[JournalKey]bool{}
+	return j.select_(func(e *JournalEntry) bool {
+		if !e.Open || e.Key.Kind == "" || seen[e.Key] {
+			return false
+		}
+		seen[e.Key] = true
+		return true
+	})
+}
+
+// select_ returns copies of the entries keep keeps, by ID. The caller
+// holds j.mu.
+func (j *Journal) select_(keep func(*JournalEntry) bool) []JournalEntry {
+	var out []JournalEntry
+	for _, id := range slices.Sorted(maps.Keys(j.entries)) {
+		if e := j.entries[id]; keep(e) {
+			out = append(out, *e)
+		}
+	}
+	return out
+}
+
+// Audits are the audit records, oldest first.
+func (j *Journal) Audits() []JournalAudit {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.audits)
+}
+
+// Resolutions are the last maxResolutions operator resolutions, oldest
+// first.
+func (j *Journal) Resolutions() []JournalAudit {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var out []JournalAudit
+	for _, a := range j.audits {
+		if a.Kind == AuditResolve {
+			out = append(out, a)
+		}
+	}
+	return out[max(0, len(out)-maxResolutions):]
+}
+
+// NeedsCompaction says whether enough was appended for a compaction.
+func (j *Journal) NeedsCompaction() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.dir != "" && j.f != nil && j.appended >= journalCompactAfter
+}
+
+// Compact rewrites the journal at the next generation with every entry but
+// the closed ones older than journalRetention, and every audit record
+// (design §4.19, "Retention and crash-safe compaction"): a new file,
+// fsynced, renamed over the old one, the directory fsynced. A crash at any
+// step leaves the old file or the new one. The host Lease's annotation
+// follows (Annotation): a journal ahead of it is valid, one behind is not.
+func (j *Journal) Compact() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.dir == "" {
+		return nil
+	}
+	if err := j.usable(); err != nil {
+		return err
+	}
+	cutoff := j.now().Add(-journalRetention)
+	kept := map[uint64]*JournalEntry{}
+	for id, e := range j.entries {
+		at := e.BegunAt
+		if e.EndedAt != nil {
+			at = *e.EndedAt
+		}
+		if e.closed() && at.Before(cutoff) {
+			continue
+		}
+		kept[id] = e
+	}
+	j.gen++
+	old := j.entries
+	j.entries = kept
+	if err := j.rewrite(); err != nil {
+		j.gen--
+		j.entries = old
+		return err
+	}
+	j.appended = 0
+	if err := j.openAppend(); err != nil {
+		j.verified = err
+		return err
+	}
+	return nil
+}
+
+// rewrite writes the whole journal to a new file and renames it over the
+// current one. The caller holds j.mu.
+func (j *Journal) rewrite() error {
+	var buf bytes.Buffer
+	lines := []journalLine{{Header: &journalHeader{JournalID: j.id, Generation: j.gen, Created: j.now()}}}
+	for i := range j.audits {
+		lines = append(lines, journalLine{Audit: &j.audits[i]})
+	}
+	for _, id := range slices.Sorted(maps.Keys(j.entries)) {
+		lines = append(lines, journalLine{Entry: j.entries[id]})
+	}
+	for _, l := range lines {
+		b, err := encodeLine(l)
 		if err != nil {
 			return err
 		}
-		if ok && rec.MachineID == id {
-			if err := os.Remove(filepath.Join(j.dir, de.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("removing journal record %s: %w", attempt, err)
-			}
-			removed = true
-		}
+		buf.Write(b)
 	}
-	if removed {
-		return syncDir(j.dir)
-	}
-	return nil
-}
-
-// read returns attempt's record as stored. The caller holds j.mu.
-func (j *Journal) read(attempt string) (JournalRecord, bool, error) {
-	if j.dir == "" {
-		rec, ok := j.mem[attempt]
-		return cloneRecord(rec), ok, nil
-	}
-	if err := checkAttempt(attempt); err != nil {
-		return JournalRecord{}, false, err
-	}
-	b, err := os.ReadFile(j.path(attempt))
-	if errors.Is(err, fs.ErrNotExist) {
-		return JournalRecord{}, false, nil
-	}
-	if err != nil {
-		return JournalRecord{}, false, fmt.Errorf("reading journal record %s: %w", attempt, err)
-	}
-	var rec JournalRecord
-	if err := json.Unmarshal(b, &rec); err != nil {
-		return JournalRecord{}, false, fmt.Errorf("journal record %s is corrupt: %w", attempt, err)
-	}
-	return rec, true, nil
-}
-
-// write stores rec durably: a temporary file, fsynced, renamed over the
-// record, and the directory fsynced. The caller holds j.mu.
-func (j *Journal) write(rec JournalRecord) error {
-	if j.dir == "" {
-		j.mem[rec.AttemptID] = cloneRecord(rec)
-		return nil
-	}
-	if err := checkAttempt(rec.AttemptID); err != nil {
-		return err
-	}
-	b, err := json.Marshal(rec)
+	tmp, err := os.CreateTemp(j.dir, ".journal-*")
 	if err != nil {
 		return err
-	}
-	tmp, err := os.CreateTemp(j.dir, ".record-*")
-	if err != nil {
-		return fmt.Errorf("writing journal record %s: %w", rec.AttemptID, err)
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(b); err != nil {
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("writing journal record %s: %w", rec.AttemptID, err)
+		return err
+	}
+	if err := j.faultAt(faultCompactWritten); err != nil {
+		_ = tmp.Close()
+		return err
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("syncing journal record %s: %w", rec.AttemptID, err)
+		return err
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("writing journal record %s: %w", rec.AttemptID, err)
+		return err
 	}
-	if err := os.Rename(tmp.Name(), j.path(rec.AttemptID)); err != nil {
-		return fmt.Errorf("writing journal record %s: %w", rec.AttemptID, err)
+	if err := j.faultAt(faultCompactSynced); err != nil {
+		return err
 	}
-	return syncDir(j.dir)
+	if err := os.Rename(tmp.Name(), filepath.Join(j.dir, journalFile)); err != nil {
+		return err
+	}
+	if err := j.faultAt(faultCompactRenamed); err != nil {
+		return err
+	}
+	if err := syncDir(j.dir); err != nil {
+		return err
+	}
+	return j.faultAt(faultCompactDirSynced)
 }
 
-// path is attempt's record file.
-func (j *Journal) path(attempt string) string {
-	return filepath.Join(j.dir, attempt+".json")
-}
-
-// checkAttempt refuses an attempt id that is no plain file name: the API
-// validates them (letters, digits and dashes).
-func checkAttempt(attempt string) error {
-	if attempt == "" || strings.ContainsAny(attempt, `/\.`) {
-		return fmt.Errorf("%w: attempt id %q", ErrInvalid, attempt)
+// append writes l durably. The caller holds j.mu.
+func (j *Journal) append(l journalLine) error {
+	if j.dir == "" {
+		return nil
 	}
+	b, err := encodeLine(l)
+	if err != nil {
+		return err
+	}
+	if err := j.faultAt(faultAppend); err != nil {
+		return fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
+	}
+	if _, err := j.f.Write(b); err != nil {
+		return fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
+	}
+	if err := j.f.Sync(); err != nil {
+		return fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
+	}
+	j.appended++
 	return nil
 }
 
-// cloneRecord copies rec, its map included.
-func cloneRecord(rec JournalRecord) JournalRecord {
-	if rec.Ops != nil {
-		ops := make(map[JournalOp]JournalEntry, len(rec.Ops))
-		for k, v := range rec.Ops {
-			ops[k] = v
-		}
-		rec.Ops = ops
+func (j *Journal) faultAt(step string) error {
+	if j.fault == nil {
+		return nil
 	}
-	return rec
+	return j.fault(step)
+}
+
+// Close closes the journal's file.
+func (j *Journal) Close() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.f == nil {
+		return nil
+	}
+	err := j.f.Close()
+	j.f = nil
+	return err
+}
+
+// encodeLine is l as a line: its JSON prefixed by the JSON's CRC-32.
+func encodeLine(l journalLine) ([]byte, error) {
+	b, err := json.Marshal(l)
+	if err != nil {
+		return nil, err
+	}
+	return fmt.Appendf(nil, "%08x %s\n", crc32.ChecksumIEEE(b), b), nil
+}
+
+// decodeLine parses a line encodeLine wrote, its newline removed.
+func decodeLine(raw []byte) (journalLine, error) {
+	var l journalLine
+	sum, body, ok := bytes.Cut(raw, []byte(" "))
+	if !ok || len(sum) != 8 {
+		return l, errors.New("no checksum")
+	}
+	want, err := strconv.ParseUint(string(sum), 16, 32)
+	if err != nil || uint32(want) != crc32.ChecksumIEEE(body) {
+		return l, errors.New("checksum mismatch")
+	}
+	if err := json.Unmarshal(body, &l); err != nil {
+		return l, err
+	}
+	return l, nil
+}
+
+// InitJournal writes `journal init`'s marker in dir (design §4.19): the
+// next session, finding no journal and no Lease naming one, creates it,
+// empty, with the marker's ID, its first record auditing operator, the
+// boot, and the journal it replaces (replacing, after a cell admin removed
+// the host Lease's annotation). It refuses a directory that holds a journal
+// or a marker. It returns the new journal's ID. (That no Lease names a
+// journal is the caller's to check.)
+func InitJournal(dir, replacing, operator, bootID string) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("creating the journal directory: %w", err)
+	}
+	for _, name := range []string{journalFile, journalInitMarker} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return "", fmt.Errorf("%s already holds a %s: a journal is never initialised twice", dir, name)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	m := journalMarker{JournalID: string(uuid.NewUUID()), Audit: JournalAudit{Kind: AuditInit, Operator: operator, At: time.Now().UTC(),
+		BootID: bootID, Replacing: replacing}}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "", err
+	}
+	if err := writeSynced(dir, journalInitMarker, b); err != nil {
+		return "", err
+	}
+	return m.JournalID, nil
+}
+
+// ResolveJournal resolves the uncertain entry id of the journal in dir as
+// outcome (absent or present), for reason, by operator, during boot bootID
+// (design §4.19, "Resolving an uncertain operation"): it needs exclusive
+// access, the host lock at lockFile, so the computelet must be stopped. An
+// audit record is appended; the next session reports it.
+func ResolveJournal(dir, lockFile string, id uint64, outcome, reason, operator, bootID string) error {
+	if outcome != "absent" && outcome != "present" {
+		return fmt.Errorf("an outcome is absent or present, not %q", outcome)
+	}
+	if strings.TrimSpace(reason) == "" {
+		return errors.New("a resolution gives its reason")
+	}
+	lock, err := TryLockHost(lockFile)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Release() }()
+	j := OpenJournal(dir)
+	if j.disk != nil {
+		return j.disk
+	}
+	if !j.found {
+		return fmt.Errorf("%s holds no journal", dir)
+	}
+	if err := j.openAppend(); err != nil {
+		return err
+	}
+	defer func() { _ = j.Close() }()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	e, ok := j.entries[id]
+	if !ok || !e.unresolved() {
+		return fmt.Errorf("the journal has no unresolved entry %d", id)
+	}
+	a := JournalAudit{Kind: AuditResolve, Operator: operator, At: time.Now().UTC(), BootID: bootID, Entry: id, Op: e.Op, Outcome: outcome, Reason: reason}
+	if err := j.append(journalLine{Audit: &a}); err != nil {
+		return err
+	}
+	j.audits = append(j.audits, a)
+	c := *e
+	c.Resolved = "operator:" + outcome
+	if outcome == "absent" {
+		c.Open = false
+	}
+	if err := j.append(journalLine{Entry: &c}); err != nil {
+		return err
+	}
+	j.entries[id] = &c
+	return nil
+}
+
+// writeSynced writes name in dir durably: a synced temporary file renamed
+// over it, the directory synced.
+func writeSynced(dir, name string, b []byte) error {
+	tmp, err := os.CreateTemp(dir, "."+name+"-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	w := bufio.NewWriter(tmp)
+	if _, err := w.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := w.Flush(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
+		return err
+	}
+	return syncDir(dir)
 }
 
 // syncDir fsyncs the directory dir, so a rename or removal in it is durable.

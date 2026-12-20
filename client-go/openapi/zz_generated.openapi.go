@@ -111,6 +111,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.InstanceRecovery{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_InstanceRecovery(ref),
 		runtimev1alpha1.InstanceVolume{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_InstanceVolume(ref),
 		runtimev1alpha1.InventoryJournal{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_InventoryJournal(ref),
+		runtimev1alpha1.InventoryResolution{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_InventoryResolution(ref),
 		runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_LocalObjectReference(ref),
 		runtimev1alpha1.MachineInstance{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_MachineInstance(ref),
 		runtimev1alpha1.MachineInstanceList{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_MachineInstanceList(ref),
@@ -3902,12 +3903,30 @@ func schema_ectobase_api_runtime_v1alpha1_HostInventory(ref common.ReferenceCall
 							},
 						},
 					},
+					"resolutions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Resolutions are the last 16 operator resolutions of the journal.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.InventoryResolution{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 				},
 				Required: []string{"hostUID", "sessionUID", "sequence", "observedAt", "machines", "explained"},
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.ForeignAttachment{}.OpenAPIModelName(), runtimev1alpha1.ForeignMachine{}.OpenAPIModelName(), runtimev1alpha1.InventoryJournal{}.OpenAPIModelName(), runtimev1alpha1.UnresolvedOperation{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
+			runtimev1alpha1.ForeignAttachment{}.OpenAPIModelName(), runtimev1alpha1.ForeignMachine{}.OpenAPIModelName(), runtimev1alpha1.InventoryJournal{}.OpenAPIModelName(), runtimev1alpha1.InventoryResolution{}.OpenAPIModelName(), runtimev1alpha1.UnresolvedOperation{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
 	}
 }
 
@@ -4397,6 +4416,69 @@ func schema_ectobase_api_runtime_v1alpha1_InventoryJournal(ref common.ReferenceC
 				Required: []string{"journalID", "generation"},
 			},
 		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_InventoryResolution(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "InventoryResolution is an operator's audited resolution of an uncertain journal entry (`ectobase-computelet journal resolve`).",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"entry": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int64",
+						},
+					},
+					"op": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"outcome": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Outcome is absent or present.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"operator": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"at": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"bootID": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
+				},
+				Required: []string{"entry", "op", "outcome", "operator", "reason", "at"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
 	}
 }
 

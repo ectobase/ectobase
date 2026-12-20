@@ -6,29 +6,86 @@ package computelet
 import (
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
-// TestClassifyMachines: a machine is explained by an entry of the current
-// incarnation's record with its Machine and epoch; any other is foreign:
-// no record, a record of another incarnation, or no such entry.
+// copyOf is an instance copy whose ERI id is id, of Machine machine at
+// epoch, bound to host incarnation hostUID.
+func copyOf(id, machine string, epoch int64, hostUID types.UID) runtimev1alpha1.MachineInstance {
+	return runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Name: id, UID: types.UID("copy-" + id), Labels: map[string]string{runtimev1alpha1.LabelCentralUID: id}},
+		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{UID: types.UID(machine)}, Epoch: epoch,
+			HostRef: &runtimev1alpha1.HostReference{Name: "h", UID: hostUID}},
+	}
+}
+
+// TestClassifyMachines: a machine is explained iff it maps, by the ERI id
+// and epoch the computelet sets, to a copy bound to the current
+// incarnation whose entry in that incarnation's record names its Machine
+// and epoch (design §4.19, "Inventory pass"); any other is foreign, with
+// its reason.
 func TestClassifyMachines(t *testing.T) {
 	m := func(id, machine string, epoch int64) *machinev1alpha1.Machine {
 		return &machinev1alpha1.Machine{Ref: &machinev1alpha1.MachineRef{Id: id, MachineId: machine, Epoch: epoch}}
 	}
-	machines := []*machinev1alpha1.Machine{m("a", "ma", 1), m("b", "mb", 2), m("c", "mc", 1)}
+	entry := func(id, machine string, epoch int64) runtimev1alpha1.AllocationEntry {
+		return runtimev1alpha1.AllocationEntry{InstanceUID: types.UID("copy-" + id), MachineUID: types.UID(machine), Epoch: epoch}
+	}
 	rec := &runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{HostUID: "u1", Entries: []runtimev1alpha1.AllocationEntry{
-		{MachineUID: "ma", Epoch: 1}, {MachineUID: "mb", Epoch: 1},
+		entry("ok", "m-ok", 1), entry("mis", "m-other", 1),
 	}}}
-	explained, foreign := classifyMachines(machines, rec, "u1")
-	if explained != 1 || len(foreign) != 2 || foreign[0].ID != "b" || foreign[0].Reason != "NoEntry" || foreign[1].ID != "c" {
-		t.Errorf("current record: %d explained, foreign %+v", explained, foreign)
+	copies := []runtimev1alpha1.MachineInstance{
+		copyOf("ok", "m-ok", 1, "u1"), copyOf("noentry", "m-noentry", 1, "u1"), copyOf("old", "m-old", 1, "u0"), copyOf("mis", "m-mis", 1, "u1"),
 	}
-	if explained, foreign := classifyMachines(machines, rec, "u2"); explained != 0 || len(foreign) != 3 || foreign[0].Reason != "OtherIncarnation" {
-		t.Errorf("another incarnation's record: %d explained, foreign %+v", explained, foreign)
+	for _, tc := range []struct {
+		name    string
+		machine *machinev1alpha1.Machine
+		rec     *runtimev1alpha1.HostAllocation
+		reason  string // "" explained
+	}{
+		{"its copy is bound here, and its entry names it", m("ok", "m-ok", 1), rec, ""},
+		{"no copy", m("stray", "m-stray", 1), rec, ReasonForeignNoCopy},
+		{"its copy is bound to another incarnation", m("old", "m-old", 1), rec, ReasonForeignOtherIncarnation},
+		{"its copy has no entry", m("noentry", "m-noentry", 1), rec, ReasonForeignNoEntry},
+		{"its entry names another Machine", m("mis", "m-mis", 1), rec, ReasonForeignMismatch},
+		{"another epoch than its copy's", m("ok", "m-ok", 2), rec, ReasonForeignMismatch},
+		{"the record is another incarnation's", m("ok", "m-ok", 1), &runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{HostUID: "u0",
+			Entries: rec.Spec.Entries}}, ReasonForeignOtherIncarnation},
+		{"no record", m("ok", "m-ok", 1), nil, ReasonForeignNoEntry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			explained, foreign, _ := classifyMachines([]*machinev1alpha1.Machine{tc.machine}, tc.rec, "u1", copies)
+			switch {
+			case tc.reason == "" && (explained != 1 || len(foreign) != 0):
+				t.Fatalf("explained %d, foreign %+v", explained, foreign)
+			case tc.reason != "" && (explained != 0 || len(foreign) != 1 || foreign[0].Reason != tc.reason):
+				t.Fatalf("explained %d, foreign %+v, want %s", explained, foreign, tc.reason)
+			}
+		})
 	}
-	if explained, foreign := classifyMachines(machines, nil, "u1"); explained != 0 || len(foreign) != 3 || foreign[0].Reason != "NoEntry" {
-		t.Errorf("no record: %d explained, foreign %+v", explained, foreign)
+}
+
+// TestForeignAttachments: an open attachment of no explained copy is
+// foreign; one of an explained copy is not.
+func TestForeignAttachments(t *testing.T) {
+	j := OpenJournal("")
+	_ = j.Verify("")
+	for _, id := range []string{"ok", "gone"} {
+		e, _ := j.Begin(JournalAttach, JournalKey{Kind: AttachmentNetwork, Attachment: "g-" + id, MachineUID: "m-" + id, Epoch: 1, Name: "eth0", Plugin: "evpn"})
+		_ = j.End(e, JournalCompleted, "")
+	}
+	v, _ := j.Begin(JournalStage, JournalKey{Kind: AttachmentVolume, Attachment: "va-gone", Name: "vol", Epoch: 3})
+	_ = j.End(v, JournalCompleted, "")
+	explained := map[copyKey]bool{{machineUID: "m-ok", epoch: 1}: true}
+	got := foreignAttachments(j.OpenAttachments(), explained, func(string) (copyKey, bool) { return copyKey{}, false })
+	if len(got) != 2 || got[0].Kind != AttachmentNetwork || got[0].Plugin != "evpn" || got[1].Kind != AttachmentVolume {
+		t.Fatalf("foreign %+v: gone's NIC and its volume", got)
+	}
+	if got[0].Session != j.Session() {
+		t.Fatalf("foreign %+v: names the session that attached it", got[0])
 	}
 }

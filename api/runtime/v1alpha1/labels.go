@@ -98,3 +98,10 @@ const AnnotationPlacedAt = runtimeapi.AnnotationPlacedAt
 // removes it in the same write as the label, and it never changes while
 // the label is set (cell allocation and fencing design §4.14).
 const AnnotationHostUID = runtimeapi.AnnotationHostUID
+
+// AnnotationJournal, on a host Lease, names the operation journal its host
+// is expected to keep, <journalID>/<generation> (cell allocation and
+// fencing design §4.19, T5): the evidence of a journal lives outside its
+// filesystem. The hypervisor sets it when absent and raises its
+// generation; only a cell admin changes its journal or removes it.
+const AnnotationJournal = "runtime.ectobase.dev/journal"

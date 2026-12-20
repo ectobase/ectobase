@@ -462,11 +462,12 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 // attempt's status, or, for a refusal, the report to write (see
 // migrateSource) with the error to return.
 func (r *instanceReconciler) migrate(ctx context.Context, ref *machinev1alpha1.MachineRef, attempt, endpoint string) (*machinev1alpha1.MigrationStatus, *runtimev1alpha1.InstanceMigrationStatus, error) {
-	if err := r.journal.Begin(JournalMigrate, attempt, ref, endpoint); err != nil {
+	jid, err := r.journal.BeginAttempt(JournalMigrate, attempt, ref, endpoint)
+	if err != nil {
 		return nil, nil, fmt.Errorf("journalling Migrate of attempt %s: %w", attempt, err)
 	}
 	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Migrate, &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint, AttemptId: attempt})
-	if jerr := r.journal.End(JournalMigrate, attempt, journalState(err), resp.GetMigration().GetPhase(), errMessage(err)); jerr != nil {
+	if jerr := r.journal.EndAttempt(jid, journalState(err), resp.GetMigration().GetPhase(), errMessage(err)); jerr != nil {
 		return nil, nil, fmt.Errorf("journalling the outcome of Migrate of attempt %s: %w", attempt, jerr)
 	}
 	if err == nil {
@@ -502,12 +503,13 @@ func (r *instanceReconciler) migrate(ctx context.Context, ref *machinev1alpha1.M
 // cancelMigration calls CancelMigration of attempt to endpoint, journalled,
 // and returns the attempt's established outcome.
 func (r *instanceReconciler) cancelMigration(ctx context.Context, ref *machinev1alpha1.MachineRef, attempt, endpoint string) (*machinev1alpha1.MigrationStatus, error) {
-	if err := r.journal.Begin(JournalCancelMigration, attempt, ref, endpoint); err != nil {
+	jid, err := r.journal.BeginAttempt(JournalCancelMigration, attempt, ref, endpoint)
+	if err != nil {
 		return nil, fmt.Errorf("journalling CancelMigration of attempt %s: %w", attempt, err)
 	}
 	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CancelMigration,
 		&machinev1alpha1.CancelMigrationRequest{Ref: ref, AttemptId: attempt, TargetEndpoint: endpoint})
-	if jerr := r.journal.End(JournalCancelMigration, attempt, journalState(err), resp.GetMigration().GetPhase(), errMessage(err)); jerr != nil {
+	if jerr := r.journal.EndAttempt(jid, journalState(err), resp.GetMigration().GetPhase(), errMessage(err)); jerr != nil {
 		return nil, fmt.Errorf("journalling the outcome of CancelMigration of attempt %s: %w", attempt, jerr)
 	}
 	if err != nil {
@@ -520,12 +522,15 @@ func (r *instanceReconciler) cancelMigration(ctx context.Context, ref *machinev1
 }
 
 // journalState is the journal's state of a call answered err: Completed
-// when answered, Failed when refused definitely, Uncertain otherwise (the
-// call may have taken effect).
+// when answered, Failed when refused definitely or never made (the
+// session ended), Uncertain otherwise (the call may have taken effect).
 func journalState(err error) JournalState {
 	switch {
 	case err == nil:
 		return JournalCompleted
+	case sessionRefused(err):
+		// The ending session refused the call before making it.
+		return JournalFailed
 	case eristatus.Reason(err) == eristatus.ReasonCancelled, Classify(err) != Transient:
 		return JournalFailed
 	}

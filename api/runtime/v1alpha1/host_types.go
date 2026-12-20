@@ -147,6 +147,10 @@ type HostInventory struct {
 	// +optional
 	// +listType=atomic
 	UnresolvedOperations []UnresolvedOperation `json:"unresolvedOperations,omitempty"`
+	// Resolutions are the last 16 operator resolutions of the journal.
+	// +optional
+	// +listType=atomic
+	Resolutions []InventoryResolution `json:"resolutions,omitempty"`
 }
 
 // InventoryJournal names a computelet's operation journal.
@@ -186,4 +190,18 @@ type UnresolvedOperation struct {
 	// +optional
 	Session string      `json:"session,omitempty"`
 	Since   metav1.Time `json:"since"`
+}
+
+// InventoryResolution is an operator's audited resolution of an uncertain
+// journal entry (`ectobase-computelet journal resolve`).
+type InventoryResolution struct {
+	Entry int64  `json:"entry"`
+	Op    string `json:"op"`
+	// Outcome is absent or present.
+	Outcome  string      `json:"outcome"`
+	Operator string      `json:"operator"`
+	Reason   string      `json:"reason"`
+	At       metav1.Time `json:"at"`
+	// +optional
+	BootID string `json:"bootID,omitempty"`
 }

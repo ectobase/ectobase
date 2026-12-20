@@ -1,0 +1,129 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package computelet_test
+
+import (
+	"context"
+	"net"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostlease"
+	"github.com/ectobase/ectobase/pkg/computelet"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// A computelet session (cell allocation and fencing design §4.19): one
+// process, one Host incarnation, its calls journaled.
+var _ = Describe("computelet session", func() {
+	ctx := context.Background()
+
+	// run starts a computelet for h with opts' changes and returns Start's
+	// answer, once it returns, and a stop.
+	run := func(h *fakeHost, mutate ...func(*computelet.Options)) (<-chan error, func()) {
+		opts := computelet.Options{HostName: h.name, Pool: testPool, Resources: resources("4", "8Gi"),
+			MachineRuntime: h.machineConn, NetworkPlugins: []computelet.NetworkPluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}},
+			ResyncInterval: time.Second, LeaseDuration: 4 * time.Second, CallTimeout: 2 * time.Second,
+			StorageAddresses: []string{defaultStorageAddress},
+			Config:           cell.HostConfig(h.name, net.ParseIP(defaultStorageAddress))}
+		for _, m := range mutate {
+			m(&opts)
+		}
+		p, err := computelet.New(opts)
+		Expect(err).NotTo(HaveOccurred())
+		pctx, cancel := context.WithCancel(ctx)
+		// ended carries Start's answer to the spec; done closes when Start
+		// returned, so stop also waits for a process the spec saw end.
+		ended, done := make(chan error, 1), make(chan struct{})
+		go func() { ended <- p.Start(pctx); close(done) }()
+		return ended, func() { cancel(); Eventually(done).Should(BeClosed()) }
+	}
+	leaseOfHost := func(g Gomega, host string) *coordinationv1.Lease {
+		l := &coordinationv1.Lease{}
+		g.Expect(pool.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}, l)).To(Succeed())
+		return l
+	}
+
+	It("ends on a Host UID change: no ERI call after it, and the process exits for a new session", func() {
+		h := newFakeHost()
+		ended, stop := run(h)
+		DeferCleanup(stop)
+		var first string
+		Eventually(func(g Gomega) {
+			uid, s, ok := hostlease.Parse(*leaseOfHost(g, h.name).Spec.HolderIdentity)
+			g.Expect(ok).To(BeTrue())
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(uid).To(Equal(host.UID))
+			first = s
+		}).Should(Succeed())
+
+		By("the Host deleted: the computelet's next apply makes a new incarnation")
+		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.name}})).To(Succeed())
+		var err error
+		Eventually(ended).WithTimeout(20 * time.Second).Should(Receive(&err))
+		Expect(err).To(MatchError(computelet.ErrHostReplaced))
+		calls := len(h.calls.all())
+		Consistently(func() int { return len(h.calls.all()) }).WithTimeout(time.Second).Should(Equal(calls), "no ERI call once the session ended")
+
+		By("a new process: a new session, for the new incarnation")
+		_, stop2 := run(h)
+		DeferCleanup(stop2)
+		Eventually(func(g Gomega) {
+			uid, s, _ := hostlease.Parse(*leaseOfHost(g, h.name).Spec.HolderIdentity)
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(uid).To(Equal(host.UID))
+			g.Expect(s).NotTo(Equal(first))
+		}).Should(Succeed())
+	})
+
+	It("keeps a persistent journal: named on its Lease and in its inventory, and a lost one is never silently empty", func() {
+		h := newFakeHost()
+		dir := GinkgoT().TempDir()
+		_, err := computelet.InitJournal(dir, "", "installer", "boot")
+		Expect(err).NotTo(HaveOccurred())
+		_, stop := run(h, func(o *computelet.Options) { o.JournalDir = dir })
+		var annotation string
+		Eventually(func(g Gomega) {
+			annotation = leaseOfHost(g, h.name).Annotations[runtimev1alpha1.AnnotationJournal]
+			g.Expect(annotation).To(MatchRegexp(`^[0-9a-f-]{36}/[0-9]+$`))
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(host.Status.Inventory).NotTo(BeNil())
+			g.Expect(host.Status.Inventory.Journal).NotTo(BeNil())
+			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionInventoryComplete)).To(BeTrue())
+		}).Should(Succeed())
+
+		By("the next process verifies it against its Lease")
+		stop()
+		_, stop = run(h, func(o *computelet.Options) { o.JournalDir = dir })
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionInventoryComplete)).To(BeTrue())
+			g.Expect(leaseOfHost(g, h.name).Annotations[runtimev1alpha1.AnnotationJournal]).NotTo(Equal(annotation), "each session compacts: the generation rises")
+		}).Should(Succeed())
+		stop()
+
+		By("the journal lost: JournalMissing, never an empty journal")
+		_, stop = run(h, func(o *computelet.Options) { o.JournalDir = GinkgoT().TempDir() })
+		DeferCleanup(stop)
+		Eventually(func(g Gomega) {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionInventoryComplete)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(BeEquivalentTo("False"))
+			g.Expect(c.Reason).To(Equal(computelet.ReasonJournalMissing))
+		}).Should(Succeed())
+	})
+})

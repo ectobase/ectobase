@@ -110,6 +110,8 @@ type HostInventory struct {
 	ForeignAttachments []ForeignAttachment
 	// UnresolvedOperations are runtime operations of uncertain outcome.
 	UnresolvedOperations []UnresolvedOperation
+	// Resolutions are the last 16 operator resolutions of the journal.
+	Resolutions []InventoryResolution
 }
 
 // InventoryJournal names a computelet's operation journal.
@@ -144,4 +146,17 @@ type UnresolvedOperation struct {
 	Target  string
 	Session string
 	Since   metav1.Time
+}
+
+// InventoryResolution is an operator's audited resolution of an uncertain
+// journal entry (`ectobase-computelet journal resolve`).
+type InventoryResolution struct {
+	Entry int64
+	Op    string
+	// Outcome is absent or present.
+	Outcome  string
+	Operator string
+	Reason   string
+	At       metav1.Time
+	BootID   string
 }

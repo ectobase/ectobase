@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -186,6 +187,17 @@ type heartbeat struct {
 	session string
 	hostUID types.UID
 
+	// journal is the session's operation journal, verified against the
+	// host Lease's annotation once (journalChecked), and eri the session
+	// every ERI call goes through, ended on a Host UID change.
+	journal        *Journal
+	eri            *Session
+	journalChecked bool
+	// leaseJournal is the journal the host Lease named when the journal
+	// was checked: kept on the Lease while this session's journal is not
+	// verified, since only a cell admin removes it (design §4.19).
+	leaseJournal string
+
 	// machines is the MachineRuntime the inventory lists (report);
 	// sequence numbers this session's reports, reported is the last one
 	// written.
@@ -221,12 +233,23 @@ type heartbeat struct {
 	pluginsSince  metav1.Time
 }
 
-// Start beats until ctx is done.
+// Start beats until ctx is done, or until the Host's UID changes: then the
+// session ends (design §4.19): no new ERI call is made, the calls in
+// flight are waited for and their outcomes recorded, and Start returns
+// ErrHostReplaced, which stops the computelet. Its supervisor starts a new
+// session, for the new incarnation.
 func (h *heartbeat) Start(ctx context.Context) error {
 	ticker := time.NewTicker(h.opts.LeaseDuration / 4)
 	defer ticker.Stop()
 	for {
-		h.beat(ctx)
+		if err := h.beat(ctx); errors.Is(err, ErrHostReplaced) {
+			log := ctrl.LoggerFrom(ctx).WithName("heartbeat").WithValues("host", h.opts.HostName)
+			log.Info("the Host was replaced: ending this session", "reason", err.Error())
+			if qerr := h.eri.End(h.opts.CallTimeout + h.opts.LeaseDuration/4); qerr != nil {
+				log.Error(qerr, "quiescing the session")
+			}
+			return err
+		}
 		select {
 		case <-ctx.Done():
 			return nil
@@ -238,7 +261,10 @@ func (h *heartbeat) Start(ctx context.Context) error {
 // NeedLeaderElection is false: every computelet heartbeats its own host.
 func (h *heartbeat) NeedLeaderElection() bool { return false }
 
-func (h *heartbeat) beat(ctx context.Context) {
+// beat runs one heartbeat. It returns ErrHostReplaced once the Host's UID
+// is no longer the one this session serves; nothing else ends a beat in
+// error (each failure is logged, and the next beat tries again).
+func (h *heartbeat) beat(ctx context.Context) error {
 	log := ctrl.LoggerFrom(ctx).WithName("heartbeat").WithValues("host", h.opts.HostName)
 	caps, checkErr := h.check(ctx)
 	usableErr := checkErr
@@ -249,7 +275,7 @@ func (h *heartbeat) beat(ctx context.Context) {
 	if err != nil {
 		h.eps.notReady()
 		log.Error(err, "reading the host's migration labels")
-		return
+		return nil
 	}
 	addresses, err := h.storageAddresses()
 	if err != nil {
@@ -258,24 +284,61 @@ func (h *heartbeat) beat(ctx context.Context) {
 	plugins, pluginsReady := h.networkPlugins(ctx, caps, checkErr)
 	if err := h.applyHost(ctx, HostReady(usableErr), migration, addresses, plugins, pluginsReady); err != nil {
 		h.eps.notReady()
+		if errors.Is(err, ErrHostReplaced) {
+			return err
+		}
 		log.Error(err, "registering the host")
-		return
+		return nil
 	}
 	// Only the check gates the instance reconciler: stalled calls do not, so
 	// it keeps calling, and the first call that returns clears the stall.
 	h.eps.set(checkErr == nil, DeviceKinds(caps), h.pluginConns(plugins))
+	if err := h.checkJournal(ctx); err != nil {
+		log.Error(err, "verifying the operation journal against the host Lease")
+	}
 	if usableErr != nil {
 		log.Info("the host's ERI endpoints are not usable", "reason", usableErr.Error())
-		return
+		return nil
 	}
 	if err := h.renew(ctx); err != nil {
 		log.Error(err, "renewing the host's lease")
-		return
+		return nil
 	}
 	// The inventory is of the session the renewed Lease names.
 	if err := h.report(ctx); err != nil {
 		log.Error(err, "reporting the runtime inventory")
 	}
+	// A compaction raises the journal's generation; the next renewal names
+	// it on the Lease.
+	if h.journal.NeedsCompaction() {
+		if err := h.journal.Compact(); err != nil {
+			log.Error(err, "compacting the operation journal")
+		}
+	}
+	return nil
+}
+
+// checkJournal verifies the session's journal once, against the journal
+// the host Lease names (design §4.19, "States on session start"), and
+// compacts it, so what an earlier session left Pending is stored
+// Uncertain. A journal that fails is reported by the inventory
+// (InventoryComplete=False with its reason), and no call that needs a
+// durable intent is made.
+func (h *heartbeat) checkJournal(ctx context.Context) error {
+	if h.journalChecked {
+		return nil
+	}
+	lease := &coordinationv1.Lease{}
+	err := h.client.Get(ctx, client.ObjectKey{Namespace: h.opts.LeaseNamespace, Name: h.opts.HostName}, lease)
+	if client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("reading the host Lease: %w", err)
+	}
+	h.journalChecked = true
+	h.leaseJournal = lease.Annotations[AnnotationJournal]
+	if err := h.journal.Verify(lease.Annotations[AnnotationJournal]); err != nil {
+		return err
+	}
+	return h.journal.Compact()
 }
 
 // migrationLabels returns the Host's migration labels for this beat, whose
@@ -389,7 +452,12 @@ func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migra
 		return fmt.Errorf("applying host: %w", err)
 	}
 	if host.UID != nil {
+		if h.hostUID != "" && *host.UID != h.hostUID {
+			// One session serves exactly one incarnation (design §4.19).
+			return fmt.Errorf("%w: host %s is now incarnation %s, this session served %s", ErrHostReplaced, h.opts.HostName, *host.UID, h.hostUID)
+		}
 		h.hostUID = *host.UID
+		h.journal.SetHostUID(string(h.hostUID))
 	}
 	if ready.Status != h.readyStatus {
 		h.readyStatus, h.readySince = ready.Status, metav1.Now()
@@ -441,6 +509,7 @@ func (h *heartbeat) renew(ctx context.Context) error {
 		h.session = hostlease.NewSession()
 	}
 	lease := coordinationv1ac.Lease(h.opts.HostName, h.opts.LeaseNamespace).
+		WithAnnotations(h.leaseAnnotations()).
 		WithSpec(coordinationv1ac.LeaseSpec().
 			WithHolderIdentity(hostlease.Holder(h.hostUID, h.session)).
 			WithLeaseDurationSeconds(leaseSeconds(h.opts.LeaseDuration)).
@@ -456,4 +525,40 @@ func leaseSeconds(d time.Duration) int32 {
 		secs++
 	}
 	return int32(min(max(secs, 1), math.MaxInt32))
+}
+
+// ErrHostReplaced: the Host's UID changed, so this computelet session ends
+// (design §4.19): it served the incarnation before.
+var ErrHostReplaced = errors.New("the Host was replaced")
+
+// leaseAnnotations are the host Lease's annotations the computelet owns:
+// the journal it keeps (AnnotationJournal), once verified and on disk;
+// until then, the journal the Lease named, unchanged: a host never removes
+// it, and a lost journal stays named (JournalMissing) until a cell admin
+// removes the annotation.
+func (h *heartbeat) leaseAnnotations() map[string]string {
+	a := h.journal.Annotation()
+	if a == "" {
+		a = h.leaseJournal
+	}
+	if a == "" {
+		return nil
+	}
+	return map[string]string{AnnotationJournal: a}
+}
+
+// pluginName returns the name of the network plugin the socket endpoint
+// serves, as the last ready beat found it (the endpoint itself until then):
+// a journal key names the plugin.
+func (e *endpoints) pluginName(endpoint string) func() string {
+	return func() string {
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		for name, p := range e.plugins {
+			if p.endpoint == endpoint {
+				return name
+			}
+		}
+		return endpoint
+	}
 }
