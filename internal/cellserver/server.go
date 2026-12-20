@@ -67,6 +67,9 @@ type Options struct {
 
 	boundary *boundary.Boundary
 	leases   *genericregistry.Store // the Lease store, for the fencing token's Lease reads
+	// progress times the election Leases' renewals as this replica sees
+	// them: fed by watchElectionLeases and by the fencing admission's reads.
+	progress *fencingtoken.Progress
 }
 
 // AddFlags adds o's flags.
@@ -111,6 +114,7 @@ func Configure(b *apiserver.Builder, scheme *runtime.Scheme, o *Options) (*apise
 		return nil, fmt.Errorf("registering Leases: %w", err)
 	}
 	o.boundary = boundary.New(o.Hooks)
+	o.progress = &fencingtoken.Progress{}
 	return b.
 		WithAPIGroupFn(o.leaseGroup).
 		WithStorageDecorator(o.boundary.Decorate).
@@ -160,6 +164,9 @@ func (o *Options) standalone() apiserver.Standalone {
 			if err := c.AddPostStartHook("cell-fencing-leases", o.leaseStoreInstalled); err != nil {
 				return nil, nil, err
 			}
+			if err := c.AddPostStartHook("cell-election-lease-progress", o.watchElectionLeases); err != nil {
+				return nil, nil, err
+			}
 			return policy.Authorizer(policy.Options{HostLeaseNamespace: o.HostLeaseNamespace}), nil, nil
 		},
 		Admission: func(*genericapiserver.RecommendedConfig) (admission.Interface, error) {
@@ -191,8 +198,7 @@ func (o *Options) admission() admission.Interface {
 func (o *Options) admissionReading(owner func(ctx context.Context, namespace, name string) (*runtimeapi.MachineInstance, error),
 	host func(ctx context.Context, name string) (*runtimeapi.Host, error),
 	leases func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error), alloc allocadmission.Options) admission.Interface {
-	cc := cellcontrollers.Options{Host: host, Lease: leases, HostLeaseNamespace: o.HostLeaseNamespace,
-		HostLeaseDurationMax: o.HostLeaseDurationMax, CellConfiguration: alloc.CellConfiguration}
+	cc := cellcontrollers.Options{Host: host, Lease: leases, HostLeaseNamespace: o.HostLeaseNamespace, Progress: o.progress}
 	return admission.NewChainHandler(
 		cellcontrollers.NewFencing(cc),
 		hvadmission.New(hvadmission.Options{
@@ -277,4 +283,40 @@ func withFencingToken(h http.Handler) http.Handler {
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// electionLeasePoll is how often watchElectionLeases reads the election
+// Leases: a renewal is first seen by this replica at most this long after
+// it committed, so it counts for at most this much longer than it lasted
+// (fencingtoken.Progress). The holders renew every 2 s for 15 s.
+const electionLeasePoll = time.Second
+
+// watchElectionLeases is a post-start hook: it reads the fenced roles'
+// election Leases from etcd every electionLeasePoll, until the server
+// stops, so this replica times their renewals as they happen, not only
+// when a fenced write reads them (cell allocation and fencing design §3.5,
+// §4.28). A read that fails is skipped: what it would have seen, the next
+// read or an admission sees, later, never earlier.
+func (o *Options) watchElectionLeases(hc genericapiserver.PostStartHookContext) error {
+	go func() {
+		t := time.NewTicker(electionLeasePoll)
+		defer t.Stop()
+		for {
+			for _, name := range []string{policy.LeaseScheduler, policy.LeaseControllerManager} {
+				switch l, err := o.lease(hc, runtimev1alpha1.DefaultElectionNamespace, name); {
+				case err != nil:
+				case l == nil:
+					o.progress.Absent(runtimev1alpha1.DefaultElectionNamespace, name, time.Now())
+				default:
+					o.progress.Observe(l, time.Now())
+				}
+			}
+			select {
+			case <-hc.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return nil
 }

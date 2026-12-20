@@ -13,9 +13,10 @@
 // The check is made at admission time only: a write admitted while its
 // tenure was current may still commit after the tenure ended (the gap
 // between admission and the etcd transaction is unbounded). Capacity does
-// not rest on the token. And expiry compares the server's clock with the
-// holder's renewTime, so a holder whose clock runs fast extends the
-// apparent validity of its Lease by its skew.
+// not rest on the token. Whether the tenure is still live is decided from
+// the Lease's renewals as the cell-apiserver observes them (Progress),
+// never by comparing the holder's renewTime with a clock (design §4.28):
+// neither the holder's skew nor the server's extends or shortens it.
 package fencingtoken
 
 import (
@@ -28,7 +29,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -95,17 +95,17 @@ func Of(l *coordinationv1.Lease) Token {
 var ErrStale = errors.New("stale fencing token")
 
 // ErrExpired is a token whose tenure the election Lease still records, but
-// whose renewal has expired by the server's clock: the holder may renew
-// yet (its clock may run slow), so the write is to be retried, not given
-// up on.
+// which this cell-apiserver has not seen renewed within its duration
+// (Progress): the holder may renew yet, so the write is to be retried, not
+// given up on.
 var ErrExpired = errors.New("the election Lease expired")
 
-// Check admits t iff the role's election Lease l, read from etcd at the
-// server's time now, still records t's tenure (same UID, holder and
-// transitions; else ErrStale) and has not expired by the server's clock
-// (now before renewTime + leaseDurationSeconds, no skew allowance; else
-// ErrExpired). l is nil if there is none.
-func Check(t Token, l *coordinationv1.Lease, now time.Time) error {
+// Check admits t iff the role's election Lease l, read from etcd, still
+// records t's tenure: the same UID, holder and transitions, and a renewal
+// with a duration (else ErrStale). l is nil if there is none. Whether the
+// tenure is live is Progress's to decide, from renewals observed, never
+// from the renewTime against a clock.
+func Check(t Token, l *coordinationv1.Lease) error {
 	if l == nil {
 		return fmt.Errorf("%w: the election Lease does not exist", ErrStale)
 	}
@@ -117,10 +117,6 @@ func Check(t Token, l *coordinationv1.Lease, now time.Time) error {
 		return fmt.Errorf("%w: the election Lease is held by %q since transition %d", ErrStale, cur.Holder, cur.Transitions)
 	case l.Spec.RenewTime == nil || l.Spec.LeaseDurationSeconds == nil:
 		return fmt.Errorf("%w: the election Lease records no renewal", ErrStale)
-	}
-	expiry := l.Spec.RenewTime.Add(time.Duration(*l.Spec.LeaseDurationSeconds) * time.Second)
-	if !now.Before(expiry) {
-		return fmt.Errorf("fencing token not current: %w at %s: retry once it is renewed", ErrExpired, expiry.UTC().Format(time.RFC3339Nano))
 	}
 	return nil
 }

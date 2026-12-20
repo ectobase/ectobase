@@ -15,6 +15,7 @@
 package liveness
 
 import (
+	"strconv"
 	"sync"
 	"time"
 
@@ -41,6 +42,10 @@ type Observer struct {
 
 type observation struct {
 	uid types.UID
+	// rv is the resourceVersion of the Lease last looked at, as a number
+	// (an etcd revision; 0 if it is none): a copy older than one seen
+	// already, from a cache that lags, is ignored.
+	rv uint64
 	// holder is the Lease's holder: another holder is observed anew.
 	holder string
 	// renew is the renewTime value seen, only ever compared for change.
@@ -78,12 +83,19 @@ func (o *Observer) observe(lease *coordinationv1.Lease, now time.Time) (observat
 		o.seen = map[types.NamespacedName]observation{}
 	}
 	prev, ok := o.seen[key]
+	rv, _ := strconv.ParseUint(lease.ResourceVersion, 10, 64)
+	if ok && prev.uid == lease.UID && rv != 0 && rv < prev.rv {
+		// A copy older than one seen (a lagging cache, after a read past
+		// it): it tells nothing new, and must not pass for a renewal.
+		return prev, true
+	}
 	if !ok || prev.uid != lease.UID || prev.holder != holder || !prev.renew.Equal(renew) {
 		changed := ok && prev.uid == lease.UID && prev.holder == holder
 		revived := !changed || !prev.changed || !now.Before(prev.at.Add(prev.duration))
 		prev = observation{uid: lease.UID, holder: holder, renew: renew, at: now, revived: revived, changed: changed}
 	}
 	prev.duration = duration
+	prev.rv = max(prev.rv, rv)
 	o.seen[key] = prev
 	return prev, true
 }

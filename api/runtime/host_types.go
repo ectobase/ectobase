@@ -36,6 +36,12 @@ type HostStatus struct {
 	// last declared the host Lost; the host stays in quarantine until the
 	// later of it and LostAt plus the quarantine now in force.
 	QuarantineUntil *metav1.Time
+	// LostLeaseResourceVersion is the resourceVersion of the host's Lease
+	// at which the hostwatch last declared the host Lost: the Lease it saw
+	// unrenewed for its duration plus the grace period, by its own clock.
+	// The cell admits a Lost declaration only while the Lease is still at
+	// it (cell allocation and fencing design §4.21, §4.28).
+	LostLeaseResourceVersion string
 	// Inventory is the runtime inventory of the host's current session,
 	// written by its computelet (cell allocation and fencing design §4.19):
 	// the evidence that clears an inventory quarantine of its record.

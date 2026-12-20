@@ -131,7 +131,7 @@ func TestScheduler(t *testing.T) {
 // TestBindReadFailsClosed: a bind whose Host cannot be read is refused, and
 // the answer discloses nothing of the cause.
 func TestBindReadFailsClosed(t *testing.T) {
-	p := New(Options{Host: func(context.Context, string) (*runtimeapi.Host, error) {
+	p := primed(Options{Host: func(context.Context, string) (*runtimeapi.Host, error) {
 		return nil, errors.New("etcd: secret detail")
 	}, Lease: (&electionLeases{renewed: testNow}).get, Now: func() time.Time { return testNow }})
 	a := update(scheduler, "", bound("a"), instance())

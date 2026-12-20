@@ -64,7 +64,7 @@ func TestValidate(t *testing.T) {
 // the other would admit.
 func TestChainOrder(t *testing.T) {
 	o := &Options{Pool: "pool-a", HostLeaseNamespace: "ectobase-system", HostLeaseDurationMin: 20 * time.Second, HostLeaseDurationMax: time.Minute,
-		boundary: boundary.New(boundary.Hooks{})}
+		boundary: boundary.New(boundary.Hooks{}), progress: &fencingtoken.Progress{}}
 	id := func(g string) user.Info {
 		return &user.DefaultInfo{Name: g, Groups: []string{g, user.AllAuthenticated}}
 	}
@@ -97,6 +97,20 @@ func TestChainOrder(t *testing.T) {
 	// The stored owner web.e1 is bound to a; Host a exists, b does not.
 	tok := fencingtoken.Token{LeaseUID: "lease-u", Transitions: 1, Holder: "pod-1_a"}
 	owner := bound("a")
+	// Each fenced role holds its election Lease with the tenure tok, renewed
+	// at every read.
+	electionLease := func(_ context.Context, namespace, name string) (*coordinationv1.Lease, error) {
+		return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: tok.LeaseUID},
+			Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To(tok.Holder), LeaseTransitions: ptr.To(tok.Transitions),
+				LeaseDurationSeconds: ptr.To[int32](15), RenewTime: ptr.To(metav1.NowMicro())}}, nil
+	}
+	// This replica has watched them since before: the next read is a
+	// renewal it sees happen (fencingtoken.Progress).
+	for _, name := range []string{policy.LeaseScheduler, policy.LeaseControllerManager} {
+		l, _ := electionLease(context.Background(), runtimev1alpha1.DefaultElectionNamespace, name)
+		l.Spec.RenewTime = ptr.To(metav1.NewMicroTime(time.Unix(1, 0)))
+		o.progress.Observe(l, time.Now())
+	}
 	chain := o.admissionReading(func(context.Context, string, string) (*runtimeapi.MachineInstance, error) {
 		return owner.DeepCopy(), nil
 	},
@@ -106,12 +120,7 @@ func TestChainOrder(t *testing.T) {
 			}
 			return nil, nil
 		},
-		// Each fenced role holds its election Lease with the tenure tok.
-		func(_ context.Context, namespace, name string) (*coordinationv1.Lease, error) {
-			return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: tok.LeaseUID},
-				Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To(tok.Holder), LeaseTransitions: ptr.To(tok.Transitions),
-					LeaseDurationSeconds: ptr.To[int32](15), RenewTime: ptr.To(metav1.NowMicro())}}, nil
-		}, allocadmission.Options{
+		electionLease, allocadmission.Options{
 			Host: func(_ context.Context, name string) (*runtimeapi.Host, error) {
 				if name == "a" {
 					return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "host-uid"}}, nil

@@ -325,9 +325,10 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 
 // expireLease gives host a Lease of its current incarnation that expired
 // an hour ago, written over the one a fixture renewed if there is one
-// (ReadyHost, for a reservation): a Host is declared Lost only from an
-// expired Lease, or long after its creation without one (review minor 7).
-func expireLease(ctx context.Context, host string) {
+// (ReadyHost, for a reservation), and returns its resourceVersion: a Host
+// is declared Lost only at the resourceVersion of a Lease of its
+// incarnation that it still has (design §4.21, §4.28).
+func expireLease(ctx context.Context, host string) string {
 	GinkgoHelper()
 	lease := &coordinationv1.Lease{}
 	err := admin.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}, lease)
@@ -337,7 +338,8 @@ func expireLease(ctx context.Context, host string) {
 		RenewTime: &metav1.MicroTime{Time: time.Now().Add(-time.Hour)}}
 	if apierrors.IsNotFound(err) {
 		Expect(admin.Create(ctx, lease)).To(Succeed())
-		return
+		return lease.ResourceVersion
 	}
 	Expect(admin.Update(ctx, lease)).To(Succeed())
+	return lease.ResourceVersion
 }

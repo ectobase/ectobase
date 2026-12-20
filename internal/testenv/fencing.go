@@ -5,6 +5,7 @@ package testenv
 
 import (
 	"context"
+	"time"
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
@@ -25,7 +26,8 @@ import (
 // or policy.GroupCellControllerManager), whose writes carry the fencing
 // token of a tenure the spec holds (cell allocation and fencing design §3):
 // as a cell admin it takes the role's election Lease, creating it or
-// taking it over, under a holder of its own for an hour, and gives it up
+// taking it over, under a holder of its own for an hour, renews it every
+// 2 s while it records that tenure, and gives it up
 // (deletes it, if still its) when the spec or suite ends. It is for what a
 // spec runs as the role without an election (a reconciler under test, a
 // client of the role's); an elected process gets its token from its own
@@ -53,7 +55,35 @@ func (c *Cell) Fenced(ctx context.Context, cfg *rest.Config, role string) *rest.
 		gomega.Expect(admin.Update(ctx, l)).To(gomega.Succeed())
 	}
 	tok := fencingtoken.Of(l)
+	// The cell times a tenure by the renewals it sees, never by renewTime
+	// (design §4.28): the fixture renews as an elected holder would, every
+	// 2 s, while the Lease records its tenure.
+	rctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-rctx.Done():
+				return
+			case <-t.C:
+			}
+			cur := &coordinationv1.Lease{}
+			if admin.Get(rctx, key, cur) != nil {
+				continue
+			}
+			if fencingtoken.Of(cur) != tok {
+				return
+			}
+			cur.Spec.RenewTime = ptr.To(metav1.NowMicro())
+			_ = admin.Update(rctx, cur)
+		}
+	}()
 	ginkgo.DeferCleanup(func(ctx context.Context) {
+		stop()
+		<-done
 		cur := &coordinationv1.Lease{}
 		if admin.Get(ctx, key, cur) != nil || fencingtoken.Of(cur) != tok {
 			return
