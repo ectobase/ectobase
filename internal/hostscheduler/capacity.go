@@ -20,6 +20,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/pkg/netclass"
@@ -326,6 +327,38 @@ func Place(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance, siblings set
 // is group, which must not be empty (an empty group promises nothing).
 func MigrationCompatible(h HostInfo, group string) bool {
 	return group != "" && h.Labels[runtimev1alpha1.LabelLiveMigration] == "true" && h.Labels[runtimev1alpha1.LabelMigrationGroup] == group
+}
+
+// LiveTargetMessage says, for a live migration's target inst, why no host
+// of hosts can receive it: none of them is labelled live-migration=true
+// with inst's migration group (MigrationCompatible). It names each host and
+// what it lacks: the label, which its computelet sets only for a
+// MachineRuntime with the whole live-migration protocol (design §4.24), or
+// the group. It is "" for any other instance, or when a host is compatible
+// (room is then the question, NoFitMessage's).
+func LiveTargetMessage(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance) string {
+	if ref := inst.Spec.TargetHostRef; ref != nil {
+		hosts = slices.DeleteFunc(slices.Clone(hosts), func(h HostInfo) bool { return h.Name != ref.Name })
+	}
+	if inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget || slices.ContainsFunc(hosts, func(h HostInfo) bool {
+		return MigrationCompatible(h, inst.Spec.MigrationGroup)
+	}) {
+		return ""
+	}
+	var parts []string
+	for _, h := range slices.SortedFunc(slices.Values(hosts), func(a, b HostInfo) int { return strings.Compare(a.Name, b.Name) }) {
+		switch {
+		case h.Labels[runtimev1alpha1.LabelLiveMigration] != "true":
+			parts = append(parts, fmt.Sprintf("%s: its MachineRuntime does not support live migration (no %s=true: it lacks %s, %s or %s)",
+				h.Name, runtimev1alpha1.LabelLiveMigration, capability.LiveMigration, capability.MigrationDurableCancellation, capability.MigrationPausedReceive))
+		default:
+			parts = append(parts, fmt.Sprintf("%s: migration group %q", h.Name, h.Labels[runtimev1alpha1.LabelMigrationGroup]))
+		}
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "no live host")
+	}
+	return fmt.Sprintf("no host in migration group %q supports live migration: %s", inst.Spec.MigrationGroup, strings.Join(parts, "; "))
 }
 
 // NoFitMessage says why no host of pool takes inst.

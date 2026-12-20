@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,6 +57,10 @@ type endpoints struct {
 	// timeouts counts, per endpoint, the instance reconciler's ERI calls that
 	// timed out since the last one that returned.
 	timeouts map[string]timeouts
+	// liveKnown: a check of the MachineRuntime passed; liveMissing are the
+	// live-migration capabilities the last one lacked (see setRuntime).
+	liveKnown   bool
+	liveMissing []string
 }
 
 // timeouts are an endpoint's ERI calls that timed out in a row, and when the
@@ -120,6 +125,32 @@ func (e *endpoints) set(ready bool, kinds []corev1alpha1.DeviceKind, plugins map
 // notReady records a beat that failed before it learned the host's kinds
 // and plugins (see set).
 func (e *endpoints) notReady() { e.set(false, nil, nil) }
+
+// setRuntime records what the MachineRuntime's capabilities caps, from a
+// check that passed, say of live migration (see LiveMigrationRefusal). A
+// check that fails records nothing: it says nothing of the capabilities.
+func (e *endpoints) setRuntime(caps map[string]string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.liveKnown, e.liveMissing = true, capability.LiveMigrationMissing(caps)
+}
+
+// LiveMigrationRefusal says why this host's MachineRuntime may not take part
+// in a live migration, as source or as target (design §4.24): it lacks one
+// of the capabilities the protocol needs, or no check passed yet, so they
+// are unknown; "" when it may. It is the runtime side of the gate central
+// and the scheduler apply by the Host's live-migration label, which may lag.
+func (e *endpoints) LiveMigrationRefusal() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	switch {
+	case !e.liveKnown:
+		return "no check of the host's MachineRuntime passed yet: its live-migration capabilities are unknown"
+	case len(e.liveMissing) > 0:
+		return "the host's MachineRuntime does not advertise " + strings.Join(e.liveMissing, ", ") + `: it takes no part in a live migration`
+	}
+	return ""
+}
 
 // Ready reports whether the last check passed and the Host was registered.
 func (e *endpoints) Ready() bool {
@@ -298,6 +329,9 @@ func (h *heartbeat) beat(ctx context.Context) error {
 	// Only the check gates the instance reconciler: stalled calls do not, so
 	// it keeps calling, and the first call that returns clears the stall.
 	h.eps.set(checkErr == nil, DeviceKinds(caps), h.pluginConns(plugins))
+	if checkErr == nil {
+		h.eps.setRuntime(caps)
+	}
 	if err := h.checkJournal(ctx); err != nil {
 		log.Error(err, "verifying the operation journal against the host Lease")
 	}
@@ -460,6 +494,16 @@ func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migra
 		WithSpec(runtimeac.HostSpec().WithResources(h.opts.Resources.DeepCopy()))
 	if err := h.client.Apply(ctx, host, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("applying host: %w", err)
+	}
+	// Nothing but the computelet adds live-migration=true (design §4.24):
+	// one another manager set, which the apply leaves alone, goes once a
+	// check showed the runtime lacks the protocol.
+	if _, ours := labels[runtimev1alpha1.LabelLiveMigration]; h.migrationKnown && !ours && host.Labels[runtimev1alpha1.LabelLiveMigration] != "" {
+		patch := fmt.Appendf(nil, `{"metadata":{"labels":{%q:null}}}`, runtimev1alpha1.LabelLiveMigration)
+		if err := h.client.Patch(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.opts.HostName}},
+			client.RawPatch(types.MergePatchType, patch), client.FieldOwner(FieldManager)); err != nil {
+			return fmt.Errorf("removing a live-migration label the host's MachineRuntime does not support: %w", err)
+		}
 	}
 	if host.UID != nil {
 		if h.hostUID != "" && *host.UID != h.hostUID {

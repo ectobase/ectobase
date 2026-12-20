@@ -263,3 +263,16 @@ func ParsePlugin(info *identityv1alpha1.GetInfoResponse) (Plugin, error) {
 func LiveMigrationEligible(caps map[string]string) bool {
 	return caps[LiveMigration] == "true" && caps[MigrationDurableCancellation] == "true" && caps[MigrationPausedReceive] == "true"
 }
+
+// LiveMigrationMissing lists, in a fixed order, the keys of the three
+// LiveMigrationEligible needs that caps does not set to "true"; none when
+// it is eligible.
+func LiveMigrationMissing(caps map[string]string) []string {
+	var missing []string
+	for _, k := range []string{LiveMigration, MigrationDurableCancellation, MigrationPausedReceive} {
+		if caps[k] != "true" {
+			missing = append(missing, k)
+		}
+	}
+	return missing
+}

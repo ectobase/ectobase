@@ -170,6 +170,9 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	eps := &endpoints{}
 	eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
 		map[string]pluginConn{"evpn": tapPlugin("evpn", &countingConn{ClientConnInterface: network, log: h.calls})})
+	// Its MachineRuntime has the whole live-migration protocol (a spec takes
+	// it away with eps.setRuntime).
+	eps.setRuntime(liveRuntime)
 	h.machineC = machinev1alpha1.NewMachineRuntimeClient(machines)
 	h.machineConn = &countingConn{ClientConnInterface: machines, log: h.calls}
 	h.networkC = networkpluginv1alpha1.NewNetworkPluginClient(network)

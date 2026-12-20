@@ -155,6 +155,15 @@ func TestLiveMigration(t *testing.T) {
 		if got := LiveMigrationEligible(caps); got != want {
 			t.Errorf("LiveMigrationEligible(%v) = %v, want %v", caps, got, want)
 		}
+		var missing []string
+		for i, k := range keys {
+			if mask&(1<<i) == 0 {
+				missing = append(missing, k)
+			}
+		}
+		if got := LiveMigrationMissing(caps); !slices.Equal(got, missing) {
+			t.Errorf("LiveMigrationMissing(%v) = %v, want %v", caps, got, missing)
+		}
 	}
 	for _, caps := range []map[string]string{
 		{LiveMigration: "bool:true", MigrationDurableCancellation: "true", MigrationPausedReceive: "true"},

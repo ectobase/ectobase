@@ -175,8 +175,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				// operator is told (see UnplacedMessage), and central shows it.
 				reason = runtimev1alpha1.ReasonRejected
 			}
-			return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason,
-				UnplacedMessage(inst, pool, append(netMisfits, misfits...)))
+			msg := UnplacedMessage(inst, pool, append(netMisfits, misfits...))
+			// A live target no host can receive at all is told which host
+			// lacks what (design §4.24), its own host aside.
+			if live := LiveTargetMessage(slices.DeleteFunc(slices.Clone(hosts), func(h HostInfo) bool { return siblings.Has(h.Name) }), inst); live != "" {
+				msg = live
+				if hint := RejectedHint(inst, pool); hint != "" {
+					msg += "; " + hint
+				}
+			}
+			return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, msg)
 		}
 		placed, err := r.place(ctx, inst, name, nets)
 		switch {

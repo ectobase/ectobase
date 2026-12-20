@@ -5,6 +5,7 @@ package computelet_test
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"sync/atomic"
 	"time"
@@ -16,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -170,6 +172,33 @@ var _ = Describe("host registration", func() {
 		h.machines.SetCapability(capability.LiveMigration, "")
 		Eventually(func(g Gomega) { g.Expect(labels(g)).NotTo(HaveKey(runtimev1alpha1.LabelLiveMigration)) }).Should(Succeed())
 		Expect(labels(Default)).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, testPool))
+	})
+
+	It("removes a live-migration label a cell admin added while its MachineRuntime lacks the protocol, and keeps one it set itself (§4.24)", func() {
+		h := newFakeHost()
+		h.machines.SetCapability(capability.MigrationPausedReceive, "")
+		h.start()
+		labels := func(g Gomega) map[string]string {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			return host.Labels
+		}
+		Eventually(func(g Gomega) {
+			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelMigrationGroup, "fake"))
+			g.Expect(labels(g)).NotTo(HaveKey(runtimev1alpha1.LabelLiveMigration))
+		}).Should(Succeed())
+
+		By("a cell admin labelling the host live-migration=true by hand")
+		patch := fmt.Appendf(nil, `{"metadata":{"labels":{%q:"true"}}}`, runtimev1alpha1.LabelLiveMigration)
+		Expect(pool.Patch(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.name}},
+			client.RawPatch(types.MergePatchType, patch), client.FieldOwner("cell-admin"))).To(Succeed())
+		Eventually(func(g Gomega) { g.Expect(labels(g)).NotTo(HaveKey(runtimev1alpha1.LabelLiveMigration)) }).Should(Succeed())
+
+		By("the runtime gaining the protocol: the computelet labels it itself, and keeps the label")
+		h.machines.SetCapability(capability.MigrationPausedReceive, "true")
+		Eventually(func(g Gomega) { g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelLiveMigration, "true")) }).Should(Succeed())
+		Consistently(func(g Gomega) { g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelLiveMigration, "true")) }).
+			WithTimeout(3 * time.Second).Should(Succeed())
 	})
 
 	It("keeps its Host's migration labels while a check fails, and follows the runtime again once one passes", func() {

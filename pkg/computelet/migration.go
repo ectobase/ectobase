@@ -142,6 +142,12 @@ func (r *instanceReconciler) reconcileTarget(ctx context.Context, inst *runtimev
 	if !ready {
 		return ctrl.Result{}, r.waitForGrants(ctx, inst)
 	}
+	// The runtime side of the capability gate (design §4.24): a target
+	// placed by a Host label that lagged its MachineRuntime is refused
+	// before anything is created for it, and never prepared to receive.
+	if why := r.eps.LiveMigrationRefusal(); why != "" && !prepared(inst) {
+		return r.failTarget(ctx, inst, &gateRefusal{Reason: runtimev1alpha1.ReasonLiveMigrationUnsupported, Message: why})
+	}
 	machine, _, err := r.realize(ctx, inst, nets, vols)
 	if errors.Is(err, errGone) {
 		return ctrl.Result{}, nil
@@ -464,6 +470,15 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 			if running(st) {
 				return nil, fmt.Errorf("attempt %s to %s still stops (%s)", mig.GetAttemptId(), mig.GetTargetEndpoint(), st.GetPhase())
 			}
+		}
+		// The runtime side of the capability gate (design §4.24): a source
+		// whose MachineRuntime lacks the protocol is never sent Migrate,
+		// whatever its Host's label said when central started the attempt.
+		// Nothing is reported: no Migrate of the attempt left this host, so
+		// central's timeout rolls it back, and the withdrawn endpoint is
+		// answered as any other (answerWithdrawn).
+		if why := r.eps.LiveMigrationRefusal(); why != "" {
+			return nil, fmt.Errorf("refusing to migrate to %s as attempt %s: %s", endpoint, attempt, why)
 		}
 		st, report, err := r.migrate(ctx, ref, attempt, endpoint)
 		if err != nil || report != nil {

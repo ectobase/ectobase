@@ -132,6 +132,11 @@ const (
 	// ReasonExecutionStateLost (False): the target's host reports the received
 	// execution state lost (its VMM ended): it is never promoted.
 	ReasonExecutionStateLost = "ExecutionStateLost"
+	// ReasonLiveMigrationUnsupported (False): the target's host's
+	// MachineRuntime lacks a capability the live-migration protocol needs
+	// (design §4.24): its computelet refuses to prepare it, whatever its
+	// Host's label said when it was placed.
+	ReasonLiveMigrationUnsupported = "LiveMigrationUnsupported"
 
 	// ConditionMigrationRequested reports, on an instance, that its pool asks
 	// central to migrate it away from its host. The hostwatch sets it on a
