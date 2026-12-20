@@ -152,8 +152,12 @@ func TestManagerClientIsFenced(t *testing.T) {
 		t.Errorf("a write without a tenure: %v", err)
 	}
 	_ = c.Get(ctx, client.ObjectKey{Name: "h"}, &runtimev1alpha1.Host{})
-	_ = c.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "l"}})
-	want := []string{"GET /apis/runtime.ectobase.dev/v1alpha1/hosts/h ", "POST /apis/coordination.k8s.io/v1/namespaces/ns/leases "}
+	_ = c.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: "l"}})
+	// A host Lease's lost marker is a fenced decision (design §4.21).
+	if err := c.Update(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: "h"}}); !errors.Is(err, fencingtoken.ErrNoTenure) {
+		t.Errorf("a host Lease write without a tenure: %v", err)
+	}
+	want := []string{"GET /apis/runtime.ectobase.dev/v1alpha1/hosts/h ", "POST /apis/coordination.k8s.io/v1/namespaces/" + runtimev1alpha1.DefaultElectionNamespace + "/leases "}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("sent\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
