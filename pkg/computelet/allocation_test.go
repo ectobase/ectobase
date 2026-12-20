@@ -250,8 +250,9 @@ func TestGateOnTheCallSites(t *testing.T) {
 		h.reconcileOK(t)
 		order := h.calls.methods()
 		at := func(m string) int { return slices.Index(order, m) }
-		if !(at("finalizer:instance") >= 0 && at("finalizer:instance") < at("read:allocation") &&
-			at("finalizer:grant") >= 0 && at("finalizer:grant") < at("read:allocation") && at("read:allocation") < at(attachMethod)) {
+		inOrder := at("finalizer:instance") >= 0 && at("finalizer:instance") < at("read:allocation") &&
+			at("finalizer:grant") >= 0 && at("finalizer:grant") < at("read:allocation") && at("read:allocation") < at(attachMethod)
+		if !inOrder {
 			t.Fatalf("order %v", order)
 		}
 	})
