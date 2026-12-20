@@ -25,11 +25,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
 	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/fake"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/computelet"
@@ -189,21 +191,25 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		g.Expect(admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, inst)).To(Succeed())
 		return inst
 	}
-	// newGrant creates, as the broker, the grant copy of inst's interface
-	// iface on plugin p, controlled by inst, Ready.
-	newGrant := func(ctx context.Context, inst *runtimev1alpha1.MachineInstance, iface string) *runtimev1alpha1.NetworkAttachment {
+	// newGrantOn creates, as the broker, the grant copy of inst's interface
+	// iface on plugin, controlled by inst, Ready; newGrant on p.
+	newGrantOn := func(ctx context.Context, inst *runtimev1alpha1.MachineInstance, iface, plugin string) *runtimev1alpha1.NetworkAttachment {
 		GinkgoHelper()
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: inst.Name + "." + iface, Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "c-" + inst.Name + "." + iface}, OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "p", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, Plugin: "p",
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: plugin, InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, Plugin: plugin,
 				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
 		}
 		Expect(admin.Create(ctx, na)).To(Succeed())
 		na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")}
 		Expect(admin.Status().Update(ctx, na)).To(Succeed())
 		return na
+	}
+	newGrant := func(ctx context.Context, inst *runtimev1alpha1.MachineInstance, iface string) *runtimev1alpha1.NetworkAttachment {
+		GinkgoHelper()
+		return newGrantOn(ctx, inst, iface, "p")
 	}
 	// newCopy creates copy name of 1 cpu and memory m, powered as power
 	// says, with an interface on p for each iface given, as the broker
@@ -301,7 +307,11 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 			MachineUID: cur.Spec.MachineRef.UID, Resources: cur.Spec.Class.Resources, State: runtimev1alpha1.AllocationReserved,
 			InstanceResourceVersion: cur.ResourceVersion, ReservedAt: new(metav1.Now())}
 		for _, f := range cur.Spec.Interfaces {
-			e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: "p"})
+			na := &runtimev1alpha1.NetworkAttachment{}
+			if err := admin.Get(ctx, client.ObjectKey{Namespace: cur.Namespace, Name: f.AttachmentName}, na); err != nil {
+				return err
+			}
+			e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: na.Spec.Plugin})
 		}
 		rec.Spec.Entries = append(rec.Spec.Entries, e)
 		return admin.Update(ctx, rec)
@@ -865,5 +875,221 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		Eventually(admin.Get).WithArguments(ctx, client.ObjectKeyFromObject(b), b).WithTimeout(time.Minute).Should(Satisfy(apierrors.IsNotFound))
 		Expect(machine(ctx, "b28")).To(BeNil(), "b's machine was deleted")
 		remove(ctx, "a28")
+	})
+
+	// hostStatus edits host name's status as the host's computelet writes
+	// it (its own identity).
+	hostStatus := func(ctx context.Context, name string, edit func(*runtimev1alpha1.Host)) {
+		GinkgoHelper()
+		hc, err := client.New(cc.HostConfig(name), client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() error {
+			h := &runtimev1alpha1.Host{}
+			if err := hc.Get(ctx, client.ObjectKey{Name: name}, h); err != nil {
+				return err
+			}
+			edit(h)
+			return hc.Status().Update(ctx, h)
+		}).Should(Succeed())
+	}
+	// report writes host name's next inventory: its current one, the next
+	// sequence, with n foreign attachments on plugin.
+	report := func(ctx context.Context, name, plugin string, n int) {
+		GinkgoHelper()
+		hostStatus(ctx, name, func(h *runtimev1alpha1.Host) {
+			inv := h.Status.Inventory.DeepCopy()
+			inv.Sequence++
+			inv.ObservedAt = metav1.Now()
+			inv.ForeignAttachments = nil
+			for i := range n {
+				inv.ForeignAttachments = append(inv.ForeignAttachments, runtimev1alpha1.ForeignAttachment{Kind: "Network", Plugin: plugin,
+					Target: name + "-leftover-" + string(rune('a'+i))})
+			}
+			h.Status.Inventory = inv
+		})
+	}
+	plugin := func(name string, slots int64) runtimev1alpha1.NetworkPlugin {
+		return runtimev1alpha1.NetworkPlugin{Name: name, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Capacity: slots, Unlimited: slots == 0}
+	}
+	// foreignHost registers host name, without a computelet, its record
+	// cleared, with plugins, and reports n foreign attachments on
+	// foreignOn; it waits until the record carries them.
+	foreignHost := func(ctx context.Context, name string, plugins []runtimev1alpha1.NetworkPlugin, foreignOn string, n int) {
+		GinkgoHelper()
+		_, err := versioned.NewForConfigOrDie(cc.HostConfig(name)).RuntimeV1alpha1().Hosts().Apply(ctx, runtimeac.Host(name).
+			WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-a"}).
+			WithSpec(runtimeac.HostSpec().WithResources(mem("8Gi"))), metav1.ApplyOptions{FieldManager: "ectobase-computelet", Force: true})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(testenv.ReadyHost(ctx, admin, name)).To(Succeed())
+		hostStatus(ctx, name, func(h *runtimev1alpha1.Host) { h.Status.NetworkPlugins = plugins })
+		report(ctx, name, foreignOn, n)
+		Eventually(func(g Gomega) {
+			g.Expect(recordOf(ctx, g, name).Spec.ForeignUsage.NICs[foreignOn]).To(BeEquivalentTo(n))
+		}).WithTimeout(time.Minute).Should(Succeed())
+	}
+	// spare is an instance of pool-z (no host's) with an interface on
+	// plugin, never placed by the scheduler: what a reservation is made of.
+	spare := func(ctx context.Context, name, plugin string) *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{
+				runtimev1alpha1.LabelPool: "pool-z", runtimev1alpha1.LabelMachineUID: "m-" + name}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
+				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
+				Class: runtimev1alpha1.InstanceClass{Name: "one-1gi", Resources: corev1.ResourceList{
+					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
+				PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: "pool-z"},
+				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
+			},
+		}
+		Expect(admin.Create(ctx, inst)).To(Succeed())
+		newGrantOn(ctx, inst, "eth0", plugin)
+		return inst
+	}
+	// reserveNow is reserve, again while the instance moved under it (its
+	// status written meanwhile).
+	reserveNow := func(ctx context.Context, name string, inst *runtimev1alpha1.MachineInstance) error {
+		err := reserve(ctx, name, inst)
+		for try := 0; err != nil && (apierrors.IsConflict(err) || strings.Contains(err.Error(), "reserve it as it is now")) && try < 20; try++ {
+			err = reserve(ctx, name, inst)
+		}
+		return err
+	}
+	overcommitted := func(rec *runtimev1alpha1.HostAllocation) bool {
+		return meta.IsStatusConditionTrue(rec.Status.Conditions, runtimev1alpha1.ConditionOvercommitted)
+	}
+
+	// §7 #35: foreign NIC usage, driven through hosts' capacity and
+	// inventory writes.
+	It("counts foreign NIC usage against a finite plugin, never an unlimited one, overcommits a gone plugin, and clears only with the clearing inventory's usage (§7 #35)", func(ctx SpecContext) {
+		By("(a) all of p's 4 slots foreign: none available, no reservation with a NIC on p, not Overcommitted")
+		foreignHost(ctx, "f35a", []runtimev1alpha1.NetworkPlugin{plugin("p", 4)}, "p", 4)
+		rec := recordOf(ctx, Default, "f35a")
+		Expect(rec.Status.Available.NICs).To(HaveKeyWithValue("p", int64(0)))
+		Expect(overcommitted(rec)).To(BeFalse())
+		sa := spare(ctx, "s35a", "p")
+		err := reserveNow(ctx, "f35a", sa)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
+		Expect(err.Error()).To(ContainSubstring("no room"))
+
+		By("(b) 6 foreign on a limit of 4: Overcommitted, none available")
+		foreignHost(ctx, "f35b", []runtimev1alpha1.NetworkPlugin{plugin("p", 4)}, "p", 6)
+		rec = recordOf(ctx, Default, "f35b")
+		Expect(overcommitted(rec)).To(BeTrue())
+		Expect(rec.Status.Available.NICs).To(HaveKeyWithValue("p", int64(0)))
+
+		By("(c) foreign attachments on an unlimited plugin: reservations on it are still admitted")
+		foreignHost(ctx, "f35c", []runtimev1alpha1.NetworkPlugin{plugin("u", 0)}, "u", 3)
+		rec = recordOf(ctx, Default, "f35c")
+		Expect(overcommitted(rec)).To(BeFalse())
+		su := spare(ctx, "s35c", "u")
+		Expect(reserveNow(ctx, "f35c", su)).To(Succeed())
+
+		By("(d) the plugin gone from the Host while 2 foreign attachments remain: no slots, Overcommitted")
+		foreignHost(ctx, "f35d", []runtimev1alpha1.NetworkPlugin{plugin("p", 4)}, "p", 2)
+		hostStatus(ctx, "f35d", func(h *runtimev1alpha1.Host) { h.Status.NetworkPlugins = nil })
+		Eventually(func(g Gomega) {
+			r := recordOf(ctx, g, "f35d")
+			g.Expect(r.Spec.Capacity.NICs).NotTo(HaveKey("p"))
+			g.Expect(r.Spec.ForeignUsage.NICs).To(HaveKeyWithValue("p", int64(2)))
+			g.Expect(r.Status.Available.NICs).NotTo(HaveKey("p"))
+			g.Expect(overcommitted(r)).To(BeTrue())
+		}).WithTimeout(time.Minute).Should(Succeed())
+
+		By("(e) a quarantine clear paused after admission while a capacity write with a newer inventory commits")
+		_, err = versioned.NewForConfigOrDie(cc.HostConfig("f35e")).RuntimeV1alpha1().Hosts().Apply(ctx, runtimeac.Host("f35e").
+			WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-a"}).
+			WithSpec(runtimeac.HostSpec().WithResources(mem("8Gi"))), metav1.ApplyOptions{FieldManager: "ectobase-computelet", Force: true})
+		Expect(err).NotTo(HaveOccurred())
+		var nonce string
+		Eventually(func(g Gomega) {
+			q := recordOf(ctx, g, "f35e").Spec.Quarantine
+			g.Expect(q).NotTo(BeNil())
+			nonce = q.InventoryNonce
+		}).WithTimeout(time.Minute).Should(Succeed())
+		// The clears are the spec's, as a cell admin: the scheduler stays out.
+		sched.Stop()
+		DeferCleanup(runScheduler)
+		h := &runtimev1alpha1.Host{}
+		Expect(admin.Get(ctx, client.ObjectKey{Name: "f35e"}, h)).To(Succeed())
+		const session = "35353535-0000-4000-8000-000000000035"
+		renew := func() {
+			GinkgoHelper()
+			Eventually(func() error {
+				l := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: "f35e"}}
+				err := admin.Get(ctx, client.ObjectKeyFromObject(l), l)
+				if client.IgnoreNotFound(err) != nil {
+					return err
+				}
+				l.Spec.HolderIdentity = ptr.To(hostlease.Holder(h.UID, session))
+				l.Spec.LeaseDurationSeconds = ptr.To(int32(40))
+				l.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
+				if apierrors.IsNotFound(err) {
+					return admin.Create(ctx, l)
+				}
+				return admin.Update(ctx, l)
+			}).Should(Succeed())
+		}
+		renew()
+		hostStatus(ctx, "f35e", func(h *runtimev1alpha1.Host) {
+			h.Status.NetworkPlugins = []runtimev1alpha1.NetworkPlugin{plugin("p", 4)}
+			h.Status.Inventory = &runtimev1alpha1.HostInventory{HostUID: h.UID, SessionUID: session, Sequence: 1, ObservedAt: metav1.Now(), AllocationNonce: nonce,
+				ForeignAttachments: []runtimev1alpha1.ForeignAttachment{{Kind: "Network", Plugin: "p", Target: "f35e-leftover-a"}}}
+			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionInventoryComplete, Status: metav1.ConditionTrue, Reason: "Complete", Message: "§7 #35"})
+			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionForeignMachines, Status: metav1.ConditionFalse, Reason: "None", Message: "§7 #35"})
+		})
+		// clearing is the record as stored, with the Host's capacity and
+		// foreign usage as given, and no quarantine.
+		clearing := func(g Gomega, usage *runtimev1alpha1.ForeignUsage) *runtimev1alpha1.HostAllocation {
+			r := recordOf(ctx, g, "f35e")
+			cur := &runtimev1alpha1.Host{}
+			g.Expect(admin.Get(ctx, client.ObjectKey{Name: "f35e"}, cur)).To(Succeed())
+			r.Spec.Capacity = testenv.Capacity(cur)
+			if usage != nil {
+				r.Spec.ForeignUsage = *usage
+			} else {
+				r.Spec.ForeignUsage = testenv.ForeignUsage(cur)
+			}
+			r.Spec.Quarantine = nil
+			return r
+		}
+		Expect(admin.Get(ctx, client.ObjectKey{Name: "f35e"}, h)).To(Succeed())
+		renew()
+		pause := cc.ArmPause("hostallocations/f35e")
+		first := clearing(Default, nil)
+		Expect(first.Spec.ForeignUsage.InventorySequence).To(BeEquivalentTo(1))
+		done := make(chan error, 1)
+		go func() { done <- admin.Update(context.WithoutCancel(ctx), first) }()
+		Eventually(pause.Paused).WithTimeout(30 * time.Second).Should(BeTrue())
+		report(ctx, "f35e", "p", 2)
+		Eventually(func(g Gomega) {
+			r := clearing(g, nil)
+			r.Spec.Quarantine = recordOf(ctx, g, "f35e").Spec.Quarantine
+			g.Expect(r.Spec.ForeignUsage.InventorySequence).To(BeEquivalentTo(2))
+			g.Expect(admin.Update(ctx, r)).To(Succeed(), "the capacity write with the newer inventory commits")
+		}).Should(Succeed())
+		pause.Release()
+		Eventually(done).WithTimeout(30*time.Second).Should(Receive(Satisfy(apierrors.IsConflict)), "the paused clear 409s")
+
+		By("(e) the clear's retry is refused until the record's foreign usage names the clearing inventory")
+		renew()
+		report(ctx, "f35e", "p", 3)
+		stale := recordOf(ctx, Default, "f35e").Spec.ForeignUsage
+		Expect(stale.InventorySequence).To(BeEquivalentTo(2))
+		// The retry keeps the record as stored (its capacity too: a capacity
+		// write is held to the current inventory by its own row) and clears.
+		retry := recordOf(ctx, Default, "f35e")
+		retry.Spec.Quarantine = nil
+		err = admin.Update(ctx, retry)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
+		Expect(err.Error()).To(ContainSubstring("foreign usage is not the clearing inventory's"))
+		Expect(recordOf(ctx, Default, "f35e").Spec.Quarantine).NotTo(BeNil())
+		Eventually(func(g Gomega) {
+			g.Expect(admin.Update(ctx, clearing(g, nil))).To(Succeed(), "with the clearing inventory's usage, the clear commits")
+		}).Should(Succeed())
+		r := recordOf(ctx, Default, "f35e")
+		Expect(r.Spec.Quarantine).To(BeNil())
+		Expect(r.Spec.ForeignUsage.NICs).To(HaveKeyWithValue("p", int64(3)))
 	})
 })
