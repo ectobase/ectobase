@@ -165,6 +165,11 @@ type MachineRuntime struct {
 	// DeleteMachine and Restart.
 	link     *MigrationLink
 	promoted map[string]promotion
+
+	// holds are the calls HoldCall holds, by method and machine id;
+	// listErr, when set, is ListMachines' answer (FailListMachines).
+	holds   map[callKey]*callHold
+	listErr error
 }
 
 type machineEntry struct {
@@ -373,6 +378,7 @@ func (f *MachineRuntime) snapshot(e *machineEntry, now time.Time) *machinev1alph
 
 func (f *MachineRuntime) CreateMachine(_ context.Context, req *machinev1alpha1.CreateMachineRequest) (*machinev1alpha1.CreateMachineResponse, error) {
 	ref := req.GetRef()
+	f.await("CreateMachine", ref.GetId())
 	if err := machineRef(ref); err != nil {
 		return nil, err
 	}
@@ -448,6 +454,7 @@ func (f *MachineRuntime) use(ref *machinev1alpha1.MachineRef) (*machineEntry, er
 // DeleteMachine removes a machine. Like every cleanup verb it never fails.
 func (f *MachineRuntime) DeleteMachine(_ context.Context, req *machinev1alpha1.DeleteMachineRequest) (*machinev1alpha1.DeleteMachineResponse, error) {
 	ref := req.GetRef()
+	f.await("DeleteMachine", ref.GetId())
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if e, ok := f.machines[ref.GetId()]; ok {
@@ -479,8 +486,12 @@ func (f *MachineRuntime) GetMachine(_ context.Context, req *machinev1alpha1.GetM
 }
 
 func (f *MachineRuntime) ListMachines(context.Context, *machinev1alpha1.ListMachinesRequest) (*machinev1alpha1.ListMachinesResponse, error) {
+	f.await("ListMachines", "")
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	now := time.Now()
 	resp := &machinev1alpha1.ListMachinesResponse{}
 	for _, e := range f.machines {
@@ -493,6 +504,7 @@ func (f *MachineRuntime) ListMachines(context.Context, *machinev1alpha1.ListMach
 }
 
 func (f *MachineRuntime) UpdatePower(_ context.Context, req *machinev1alpha1.UpdatePowerRequest) (*machinev1alpha1.UpdatePowerResponse, error) {
+	f.await("UpdatePower", req.GetRef().GetId())
 	if err := validPower(req.GetPower()); err != nil {
 		return nil, err
 	}
