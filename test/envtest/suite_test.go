@@ -22,6 +22,7 @@ package envtest_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -331,7 +332,7 @@ func (h *fakeHost) start() {
 	for _, a := range h.storageAddresses {
 		storage = append(storage, net.ParseIP(a))
 	}
-	pl, err := computelet.New(computelet.Options{
+	opts := computelet.Options{
 		HostName: h.name,
 		Pool:     h.pool,
 		Resources: corev1.ResourceList{
@@ -346,14 +347,29 @@ func (h *fakeHost) start() {
 		ResyncInterval:   time.Second,
 		LeaseDuration:    hostLease,
 		TerminatedGrace:  terminatedGrace,
-	})
+	}
+	pl, err := computelet.New(opts)
 	Expect(err).NotTo(HaveOccurred())
 	pctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer GinkgoRecover()
 		defer close(done)
-		Expect(pl.Start(pctx)).To(Succeed())
+		// As its supervisor does, a computelet whose Host was replaced
+		// (its session ended) is run again: a new session, for the new
+		// incarnation (cell allocation and fencing design §4.19).
+		// At most a few incarnations per spec: a computelet that keeps
+		// ending is a failure, not a loop.
+		for range 10 {
+			err := pl.Start(pctx)
+			if !errors.Is(err, computelet.ErrHostReplaced) || pctx.Err() != nil {
+				Expect(err).To(Succeed())
+				return
+			}
+			pl, err = computelet.New(opts)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Fail("the computelet session ended 10 times: its Host keeps being replaced")
 	}()
 	h.stop = func() {
 		cancel()

@@ -7,12 +7,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apiserver/pkg/admission"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/fieldallow"
 	"github.com/ectobase/ectobase/internal/hostlease"
@@ -46,15 +49,66 @@ func (p *Plugin) lease(ctx context.Context, host string, a admission.Attributes,
 		old = &coordinationv1.Lease{ObjectMeta: fieldallow.CreatedMeta(cur)}
 	}
 	want := old.DeepCopy()
+	if err := journalAnnotation(old.Annotations[runtimev1alpha1.AnnotationJournal], cur.Annotations[runtimev1alpha1.AnnotationJournal]); err != nil {
+		return err
+	}
+	if j, ok := cur.Annotations[runtimev1alpha1.AnnotationJournal]; ok {
+		if want.Annotations == nil {
+			want.Annotations = map[string]string{}
+		}
+		want.Annotations[runtimev1alpha1.AnnotationJournal] = j
+	}
 	want.Spec.HolderIdentity = cur.Spec.HolderIdentity
 	want.Spec.LeaseDurationSeconds = cur.Spec.LeaseDurationSeconds
 	want.Spec.RenewTime = cur.Spec.RenewTime
 	want.Spec.AcquireTime = cur.Spec.AcquireTime
 	if !fieldallow.SameAfter(want, cur) {
-		return errors.New("a host changes only its Lease's holder, duration, renew and acquire times")
+		return errors.New("a host changes only its Lease's holder, duration, renew and acquire times, and its journal annotation")
 	}
 	return ownership(old, cur, []fieldpath.Path{fieldallow.Path("spec", "holderIdentity"), fieldallow.Path("spec", "leaseDurationSeconds"),
-		fieldallow.Path("spec", "renewTime"), fieldallow.Path("spec", "acquireTime")})
+		fieldallow.Path("spec", "renewTime"), fieldallow.Path("spec", "acquireTime"), fieldallow.Path("metadata", "annotations", runtimev1alpha1.AnnotationJournal)})
+}
+
+// journalAnnotation: a host sets its Lease's journal annotation
+// (<journalID>/<generation>, cell allocation and fencing design §4.19, T5)
+// when absent, and raises its generation for the same journal; it never
+// changes the journal, lowers the generation, or removes it: that is a cell
+// admin's, after the host lost its journal.
+func journalAnnotation(old, cur string) error {
+	if cur == old {
+		return nil
+	}
+	if cur == "" {
+		return errors.New("a host never removes its Lease's journal annotation: a cell admin does, once the journal is lost")
+	}
+	id, gen, err := parseJournal(cur)
+	if err != nil {
+		return err
+	}
+	if old == "" {
+		return nil
+	}
+	oldID, oldGen, err := parseJournal(old)
+	if err != nil {
+		return nil // an unparsable stored value is replaced
+	}
+	switch {
+	case id != oldID:
+		return fmt.Errorf("the Lease names journal %s; a host never changes it to %s (a cell admin removes the annotation first)", oldID, id)
+	case gen < oldGen:
+		return fmt.Errorf("journal %s is at generation %d; a host never lowers it to %d", id, oldGen, gen)
+	}
+	return nil
+}
+
+// parseJournal parses <journalID>/<generation>.
+func parseJournal(s string) (string, int64, error) {
+	id, g, ok := strings.Cut(s, "/")
+	gen, err := strconv.ParseInt(g, 10, 64)
+	if !ok || id == "" || err != nil || gen < 1 {
+		return "", 0, fmt.Errorf("a journal annotation is <journalID>/<generation>, not %q", s)
+	}
+	return id, gen, nil
 }
 
 // holder: a host Lease's holder is <hostUID>/<sessionUID>, the UID the

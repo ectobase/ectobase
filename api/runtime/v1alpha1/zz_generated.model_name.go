@@ -249,6 +249,11 @@ func (in InventoryJournal) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in InventoryResolution) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.InventoryResolution"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in LocalObjectReference) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.LocalObjectReference"
 }

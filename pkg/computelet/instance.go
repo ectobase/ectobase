@@ -645,6 +645,13 @@ func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.Mac
 			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonPluginUnavailable, Message: err.Error(),
 		})
 	}
+	// An intent the journal could not record: the call was not made (design
+	// §4.19, "Durability failures").
+	if errors.Is(err, ErrJournalUnwritable) || errors.Is(err, ErrJournalUnverified) {
+		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
+			Status: metav1.ConditionFalse, Reason: ReasonJournalUnwritable, Message: err.Error(),
+		})
+	}
 	outcome := Classify(err)
 	if outcome == Transient {
 		return ctrl.Result{}, err // backoff; conditions stay as they are

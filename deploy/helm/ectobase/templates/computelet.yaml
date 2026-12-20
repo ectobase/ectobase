@@ -30,6 +30,7 @@ automountServiceAccountToken: false
 no other (cell-apiserver spec §4.2). */}}
 {{- if not $h.storageAddresses }}{{ fail "cell.hosts[].storageAddresses is required: the host's certificate names them (cell-apiserver spec §4.2)" }}{{ end }}
 {{- $_ := set $flags "storage-address" $h.storageAddresses }}
+{{- $journal := get $flags "journal-dir" }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -74,6 +75,42 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      # The installer's `journal init` (cell allocation and fencing design
+      # §4.19): on a new host it initialises the operation journal; where
+      # the host keeps one, or its Lease names one (an established host that
+      # lost its journal: never silently empty), it does nothing, and the
+      # computelet reports what it finds.
+      initContainers:
+        - name: journal-init
+          image: {{ include "ectobase.image" (list $ $.Values.computelet.image) }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args:
+            - journal
+            - init
+            - --if-absent
+            - "--journal-dir={{ $journal }}"
+            - "--cell-kubeconfig={{ get $flags "cell-kubeconfig" }}"
+            - "--host-name={{ $h.name }}"
+            - "--lease-namespace={{ get $flags "lease-namespace" }}"
+          # The computelet's own: an init container runs before it, so the
+          # pod's request is no larger.
+          resources:
+            {{- toYaml $.Values.computelet.resources | nindent 12 }}
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: journal
+              mountPath: {{ $journal }}
+            - name: cell
+              mountPath: /etc/ectobase/cell
+              readOnly: true
+            - name: cell-kubeconfig
+              mountPath: /etc/ectobase/cell-kubeconfig
+              readOnly: true
       containers:
         - name: computelet
           image: {{ include "ectobase.image" (list $ $.Values.computelet.image) }}
@@ -95,6 +132,8 @@ spec:
           volumeMounts:
             - name: run
               mountPath: /run/ectobase
+            - name: journal
+              mountPath: {{ $journal }}
             - name: cell
               mountPath: /etc/ectobase/cell
               readOnly: true
@@ -105,6 +144,11 @@ spec:
         - name: run
           hostPath:
             path: /run/ectobase
+            type: DirectoryOrCreate
+        # The operation journal: persistent across reboots (design §4.19).
+        - name: journal
+          hostPath:
+            path: {{ $journal }}
             type: DirectoryOrCreate
         # This host's certificate, and no other host's (cell-apiserver spec §5).
         - name: cell

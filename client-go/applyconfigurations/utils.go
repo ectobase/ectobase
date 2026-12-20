@@ -181,6 +181,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.InstanceVolumeApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InventoryJournal"):
 		return &applyconfigurationsruntimev1alpha1.InventoryJournalApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("InventoryResolution"):
+		return &applyconfigurationsruntimev1alpha1.InventoryResolutionApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("LocalObjectReference"):
 		return &applyconfigurationsruntimev1alpha1.LocalObjectReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("MachineInstance"):

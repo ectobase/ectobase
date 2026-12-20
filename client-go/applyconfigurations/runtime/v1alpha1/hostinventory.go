@@ -38,6 +38,8 @@ type HostInventoryApplyConfiguration struct {
 	ForeignAttachments []ForeignAttachmentApplyConfiguration `json:"foreignAttachments,omitempty"`
 	// UnresolvedOperations are runtime operations of uncertain outcome.
 	UnresolvedOperations []UnresolvedOperationApplyConfiguration `json:"unresolvedOperations,omitempty"`
+	// Resolutions are the last 16 operator resolutions of the journal.
+	Resolutions []InventoryResolutionApplyConfiguration `json:"resolutions,omitempty"`
 }
 
 // HostInventoryApplyConfiguration constructs a declarative configuration of the HostInventory type for use with
@@ -145,6 +147,19 @@ func (b *HostInventoryApplyConfiguration) WithUnresolvedOperations(values ...*Un
 			panic("nil value passed to WithUnresolvedOperations")
 		}
 		b.UnresolvedOperations = append(b.UnresolvedOperations, *values[i])
+	}
+	return b
+}
+
+// WithResolutions adds the given value to the Resolutions field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Resolutions field.
+func (b *HostInventoryApplyConfiguration) WithResolutions(values ...*InventoryResolutionApplyConfiguration) *HostInventoryApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithResolutions")
+		}
+		b.Resolutions = append(b.Resolutions, *values[i])
 	}
 	return b
 }

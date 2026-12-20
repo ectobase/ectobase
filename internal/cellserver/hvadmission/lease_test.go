@@ -96,3 +96,56 @@ func TestLeaseHostReadFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+// TestLeaseJournal: the host Lease's journal annotation (cell allocation
+// and fencing design §4.19, T5): the hypervisor sets it when absent and
+// raises its generation for the same journal; it never changes the
+// journal, lowers the generation, or removes it. (A cell admin's removal
+// is no hypervisor write.)
+func TestLeaseJournal(t *testing.T) {
+	p := testPlugin()
+	holder := string(hostUID("a")) + "/0f6c1e2a-8a3b-4c5d-9e7f-102030405060"
+	const id, other = "3b7e0000-0000-4000-8000-000000000000", "4c8f0000-0000-4000-8000-000000000000"
+	with := func(journal string) *coordinationv1.Lease {
+		l := lease("ectobase-system", "a", holder, 40)
+		if journal != "" {
+			l.Annotations = map[string]string{"runtime.ectobase.dev/journal": journal}
+		}
+		return l
+	}
+	renewed := func(l *coordinationv1.Lease) *coordinationv1.Lease {
+		l = l.DeepCopy()
+		l.ResourceVersion = "2"
+		l.Spec.RenewTime = ptr.To(metav1.NewMicroTime(time.Unix(200, 0)))
+		return l
+	}
+	for _, tt := range []struct {
+		name     string
+		op       admission.Operation
+		cur, old *coordinationv1.Lease
+		admit    bool
+	}{
+		{"set on a create", admission.Create, with(id + "/1"), nil, true},
+		{"set when absent", admission.Update, renewed(with(id + "/1")), with(""), true},
+		{"kept", admission.Update, renewed(with(id + "/4")), with(id + "/4"), true},
+		{"the generation raised", admission.Update, renewed(with(id + "/5")), with(id + "/4"), true},
+		{"the generation lowered", admission.Update, renewed(with(id + "/3")), with(id + "/4"), false},
+		{"another journal", admission.Update, renewed(with(other + "/5")), with(id + "/4"), false},
+		{"removed", admission.Update, renewed(with("")), with(id + "/4"), false},
+		{"not <journalID>/<generation>", admission.Update, renewed(with(id)), with(""), false},
+		{"a generation that is no number", admission.Update, renewed(with(id + "/x")), with(""), false},
+		{"another annotation", admission.Update, func() *coordinationv1.Lease {
+			l := renewed(with(id + "/4"))
+			l.Annotations["x"] = "y"
+			return l
+		}(), with(id + "/4"), false},
+	} {
+		var old runtime.Object
+		if tt.old != nil {
+			old = tt.old
+		}
+		if err := validate(p, attrs(hypervisor("a"), tt.op, "", tt.cur, old)); (err == nil) != tt.admit {
+			t.Errorf("%s: %v, want admitted=%v", tt.name, err, tt.admit)
+		}
+	}
+}

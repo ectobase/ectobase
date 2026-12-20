@@ -5,6 +5,7 @@ package computelet_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -155,7 +156,20 @@ func (h *fakeHost) start(mutate ...func(*computelet.Options)) (stop func()) {
 	go func() {
 		defer GinkgoRecover()
 		defer close(done)
-		Expect(p.Start(ctx)).To(Succeed())
+		// As its supervisor does, a computelet whose Host was replaced is
+		// run again: a new session, for the new incarnation.
+		// At most a few incarnations per spec: a computelet that keeps
+		// ending is a failure, not a loop.
+		for range 10 {
+			err := p.Start(ctx)
+			if !errors.Is(err, computelet.ErrHostReplaced) || ctx.Err() != nil {
+				Expect(err).To(Succeed())
+				return
+			}
+			p, err = computelet.New(opts)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Fail("the computelet session ended 10 times: its Host keeps being replaced")
 	}()
 	stop = func() {
 		cancel()

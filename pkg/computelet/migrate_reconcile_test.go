@@ -5,7 +5,6 @@ package computelet
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -696,8 +695,8 @@ func TestWithdrawnAfterALostMigrate(t *testing.T) {
 	if _, err := h.reconcile(t); err == nil {
 		t.Fatal("the reconcile whose Migrate times out succeeded")
 	}
-	if rec, _, _ := h.r.journal.Get(testAttempt); rec.Ops[JournalMigrate].State != JournalUncertain {
-		t.Errorf("the timed-out Migrate is journalled %+v, want Uncertain", rec.Ops[JournalMigrate])
+	if ops, _ := h.r.journal.AttemptCalls(testAttempt); ops[JournalMigrate].State != JournalUncertain {
+		t.Errorf("the timed-out Migrate is journalled %+v, want Uncertain", ops[JournalMigrate])
 	}
 
 	h.setInstance(t, boundInstance(withdrawn(testEndpoint)))
@@ -760,8 +759,8 @@ func TestRefusedMigrateIsTombstoned(t *testing.T) {
 		(report.TransferStarted != nil && *report.TransferStarted) {
 		t.Errorf("migration report %+v, want a durable Failed before the transfer", report)
 	}
-	if rec, _, _ := h.r.journal.Get(testAttempt); rec.Ops[JournalMigrate].State != JournalFailed || rec.Ops[JournalCancelMigration].Phase != "MIGRATION_PHASE_CANCELLED" {
-		t.Errorf("journal %+v, want Migrate Failed and CancelMigration answered CANCELLED", rec)
+	if ops, _ := h.r.journal.AttemptCalls(testAttempt); ops[JournalMigrate].State != JournalFailed || ops[JournalCancelMigration].Phase != "MIGRATION_PHASE_CANCELLED" {
+		t.Errorf("journal %+v, want Migrate Failed and CancelMigration answered CANCELLED", ops)
 	}
 }
 
@@ -770,26 +769,21 @@ func TestRefusedMigrateIsTombstoned(t *testing.T) {
 func TestMigrateIsJournalledFirst(t *testing.T) {
 	h := newHarness(t, boundInstance(migratingTo(testEndpoint)), boundGrant())
 	h.acquire(t)
-	file := t.TempDir() + "/not-a-dir"
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	h.r.journal = &Journal{dir: file, session: "s", mem: map[string]JournalRecord{}}
-	if _, err := h.reconcile(t); err == nil {
-		t.Fatal("a reconcile whose journal fails succeeded")
-	}
+	// A journal on disk that was never verified records nothing.
+	h.r.journal = OpenJournal(t.TempDir())
+	_, _ = h.reconcile(t)
 	if got := h.calls.count(migrateMethod); got != 0 {
 		t.Errorf("%d Migrate calls without a journal record, want none", got)
 	}
 
-	h.r.journal = must(OpenJournal(t.TempDir()))
+	h.r.journal = openVerified(t, initDir(t), "")
 	h.reconcileOK(t)
-	rec, ok, err := h.r.journal.Get(testAttempt)
-	if err != nil || !ok {
-		t.Fatalf("no journal record of the attempt: %v", err)
+	ops, ok := h.r.journal.AttemptCalls(testAttempt)
+	if !ok {
+		t.Fatal("no journal record of the attempt")
 	}
-	if e := rec.Ops[JournalMigrate]; e.State != JournalCompleted || e.Phase != "MIGRATION_PHASE_SUCCEEDED" || rec.TargetEndpoint != testEndpoint {
-		t.Errorf("journal record %+v, want Migrate Completed SUCCEEDED to %s", rec, testEndpoint)
+	if e := ops[JournalMigrate]; e.State != JournalCompleted || e.Phase != "MIGRATION_PHASE_SUCCEEDED" || e.Key.Endpoint != testEndpoint {
+		t.Errorf("journal record %+v, want Migrate Completed SUCCEEDED to %s", e, testEndpoint)
 	}
 }
 
