@@ -320,8 +320,8 @@ func newFakeHost(name, poolName string, c client.Client, cell *testenv.Cell) *fa
 		name:             name,
 		storageAddresses: []string{fmt.Sprintf("10.0.%d.%d", n/250, n%250+1), fmt.Sprintf("fd00:10::%x", n)},
 		pool:             poolName,
-		machineConn:      fake.Serve(GinkgoT(), machines.Register),
-		networkConn:      fake.Serve(GinkgoT(), network.Register),
+		machineConn:      &timedConn{ClientConnInterface: fake.Serve(GinkgoT(), machines.Register), host: name},
+		networkConn:      &timedConn{ClientConnInterface: fake.Serve(GinkgoT(), network.Register), host: name},
 		network:          network,
 		rt:               machines,
 		client:           c,
@@ -535,4 +535,53 @@ func (h *fakeHost) waitUnmarked(ctx context.Context) bool {
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+// timedConn is a host's ERI connection that, while a spec records calls
+// (recordCalls), records each call's host, method, start and end, and its
+// reply (the downtime measurement, measure_test.go).
+type timedConn struct {
+	grpc.ClientConnInterface
+	host string
+}
+
+// call is one ERI call a timedConn recorded.
+type call struct {
+	host, method string
+	start, end   time.Time
+	reply        any
+	err          error
+}
+
+var (
+	callsMu   sync.Mutex
+	callLog   []call
+	recording atomic.Bool
+)
+
+// recordCalls records every fake host's ERI calls until the returned stop
+// is called, which returns them.
+func recordCalls() (stop func() []call) {
+	callsMu.Lock()
+	callLog = nil
+	callsMu.Unlock()
+	recording.Store(true)
+	return func() []call {
+		recording.Store(false)
+		callsMu.Lock()
+		defer callsMu.Unlock()
+		return callLog
+	}
+}
+
+func (c *timedConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	if !recording.Load() {
+		return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+	}
+	start := time.Now()
+	err := c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+	callsMu.Lock()
+	callLog = append(callLog, call{host: c.host, method: method, start: start, end: time.Now(), reply: reply, err: err})
+	callsMu.Unlock()
+	return err
 }
