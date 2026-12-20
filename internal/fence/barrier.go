@@ -39,7 +39,8 @@ type round struct {
 // A request decided on the table after the barrier sees every revocation a
 // quorum read at its arrival would have.
 func (t *Table) Barrier(ctx context.Context, current func(context.Context) (uint64, error), timeout time.Duration) (uint64, error) {
-	r := t.barrier.join(current)
+	t.m.barrierCalls.Inc()
+	r := t.barrier.join(current, t.m.barrierReads.Inc)
 	select {
 	case <-r.done:
 	case <-ctx.Done():
@@ -58,7 +59,7 @@ func (t *Table) BarrierReads() uint64 {
 	return t.barrier.reads
 }
 
-func (b *barrier) join(current func(context.Context) (uint64, error)) *round {
+func (b *barrier) join(current func(context.Context) (uint64, error), counted func()) *round {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.next == nil {
@@ -66,16 +67,17 @@ func (b *barrier) join(current func(context.Context) (uint64, error)) *round {
 	}
 	r := b.next
 	if !b.reading {
-		b.start(current)
+		b.start(current, counted)
 	}
 	return r
 }
 
 // start reads for the round new callers joined; b.mu is held.
-func (b *barrier) start(current func(context.Context) (uint64, error)) {
+func (b *barrier) start(current func(context.Context) (uint64, error), counted func()) {
 	r := b.next
 	b.next, b.reading = nil, true
 	b.reads++
+	counted()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), barrierReadTimeout)
 		r.rev, r.err = current(ctx)
@@ -85,7 +87,7 @@ func (b *barrier) start(current func(context.Context) (uint64, error)) {
 		defer b.mu.Unlock()
 		b.reading = false
 		if b.next != nil {
-			b.start(current)
+			b.start(current, counted)
 		}
 	}()
 }

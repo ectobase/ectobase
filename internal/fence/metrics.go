@@ -73,6 +73,8 @@ type Metrics struct {
 	progressWait       *metrics.Histogram
 	progressLag        *metrics.Gauge
 	ownerLookups       *metrics.CounterVec
+	barrierCalls       *metrics.Counter
+	barrierReads       *metrics.Counter
 }
 
 var (
@@ -132,9 +134,17 @@ func NewMetrics(subsystem string) *Metrics {
 			Subsystem: subsystem, Name: "watch_owner_reads_total", StabilityLevel: metrics.ALPHA,
 			Help: "Owner lookups of subject watch events, by result: read (from etcd) or shared (an in-flight read that started after the event's revision was applied).",
 		}, []string{"result"}),
+		barrierCalls: metrics.NewCounter(&metrics.CounterOpts{
+			Subsystem: subsystem, Name: "barrier_calls_total", StabilityLevel: metrics.ALPHA,
+			Help: "Requests that proved the fenced table current through the barrier (GET, LIST, watch establishment).",
+		}),
+		barrierReads: metrics.NewCounter(&metrics.CounterOpts{
+			Subsystem: subsystem, Name: "barrier_reads_total", StabilityLevel: metrics.ALPHA,
+			Help: "Reads of etcd's current revision the barrier made, coalesced across concurrent requests.",
+		}),
 	}
 	legacyregistry.MustRegister(m.watchEnds, m.watchRefusals, m.openWatches, m.blockedWatchers, m.progressRequests,
-		m.progressAdvances, m.releasedPerAdvance, m.progressWait, m.progressLag, m.ownerLookups)
+		m.progressAdvances, m.releasedPerAdvance, m.progressWait, m.progressLag, m.ownerLookups, m.barrierCalls, m.barrierReads)
 	bySubsystems[subsystem] = m
 	return m
 }

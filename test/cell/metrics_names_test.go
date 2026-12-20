@@ -19,6 +19,8 @@ import (
 // fence's extraction (cell-controllers plan A, Task A0.5): dashboards and
 // alerts read them, so a rename fails this spec.
 var boundaryMetricNames = []string{
+	"ectobase_cell_boundary_barrier_calls_total",
+	"ectobase_cell_boundary_barrier_reads_total",
 	"ectobase_cell_boundary_open_watches",
 	"ectobase_cell_boundary_progress_advances_total",
 	"ectobase_cell_boundary_progress_lag_revisions",
