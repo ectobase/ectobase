@@ -90,7 +90,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	// The scheduler's client-side rate limit is cmd/ectobase-cell-scheduler's
 	// default (--cell-api-qps, --cell-api-burst); the measurement
 	// (measure_test.go) may set another, to see what it costs.
-	clientrate.Controllers.Apply(schedCfg)
+	clientrate.Scheduler.Apply(schedCfg)
 	if v := os.Getenv("ECTOBASE_CELL_MEASURE_SCHEDULER_QPS"); v != "" {
 		qps, err := strconv.ParseFloat(v, 32)
 		Expect(err).NotTo(HaveOccurred())

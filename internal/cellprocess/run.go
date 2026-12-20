@@ -27,6 +27,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/clientrate"
 	"github.com/ectobase/ectobase/internal/election"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
 )
@@ -157,9 +158,10 @@ func startUntil(parent context.Context, mgr interface{ Start(context.Context) er
 // Lease is held as), adds a
 // liveness check, and runs the manager until a signal stops it or its
 // leadership tenure ends (StartManager). It exits
-// with 0 on --help, 2 on bad flags, 1 on any other failure.
-func Main(name, usage, electionID string, args []string, own Own, assemble func(ctrl.Manager, *Flags, string) error) {
-	fs, finish := NewFlagSet(name, own)
+// with 0 on --help, 2 on bad flags, 1 on any other failure. cellAPI is
+// the default client rate limit (NewFlagSet).
+func Main(name, usage, electionID string, cellAPI clientrate.Limit, args []string, own Own, assemble func(ctrl.Manager, *Flags, string) error) {
+	fs, finish := NewFlagSet(name, cellAPI, own)
 	err := fs.Parse(args)
 	var f *Flags
 	if err == nil {

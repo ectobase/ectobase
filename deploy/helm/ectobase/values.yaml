@@ -133,8 +133,8 @@ cellScheduler:
   # and leader-election-namespace ectobase-election.
   flags:
     allocation-sweep-period: 10m
-    cell-api-burst: 100
-    cell-api-qps: 50
+    cell-api-burst: 200
+    cell-api-qps: 100
     health-probe-bind-address: ":8081"
     leader-elect: true
     leader-election-namespace: ectobase-election

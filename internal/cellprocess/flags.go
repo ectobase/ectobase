@@ -45,7 +45,8 @@ type Own func(*flag.FlagSet) func() error
 
 // NewFlagSet returns the flags of the process name, with its own, and a
 // function that checks them once parsed and returns the shared ones.
-func NewFlagSet(name string, own Own) (*flag.FlagSet, func() (*Flags, error)) {
+// cellAPI is the default of --cell-api-qps and --cell-api-burst.
+func NewFlagSet(name string, cellAPI clientrate.Limit, own Own) (*flag.FlagSet, func() (*Flags, error)) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	f := &Flags{}
@@ -59,7 +60,7 @@ func NewFlagSet(name string, own Own) (*flag.FlagSet, func() (*Flags, error)) {
 	fs.DurationVar(&f.ProgressStallBound, "progress-stall-bound", progress.DefaultStallBound, "How long one reconcile may be in flight before the process stops renewing its progress Lease.")
 	fs.StringVar(&f.MetricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
 	fs.StringVar(&f.ProbeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
-	f.CellAPI.Register(fs, "cell-api", "the cell-apiserver", clientrate.Controllers)
+	f.CellAPI.Register(fs, "cell-api", "the cell-apiserver", cellAPI)
 	f.Zap.BindFlags(fs)
 	check := func() error { return nil }
 	if own != nil {

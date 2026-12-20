@@ -11,10 +11,11 @@ import (
 	"time"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/clientrate"
 )
 
 func parse(args ...string) (*Flags, error) {
-	fs, finish := NewFlagSet("ectobase-cell-scheduler", nil)
+	fs, finish := NewFlagSet("ectobase-cell-scheduler", clientrate.Controllers, nil)
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}

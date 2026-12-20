@@ -321,7 +321,7 @@ the chart sets `--cell-kubeconfig`):
 | `--leader-elect` | `true` | must stay true |
 | `--leader-election-namespace` | `ectobase-election` | must stay `ectobase-election` |
 | `--progress-stall-bound` | `2m` | how long one reconcile may run before the progress Lease stops being renewed |
-| `--cell-api-qps`, `--cell-api-burst` | `50`, `100` | the client-side rate limit of the process's cell-apiserver clients; a placement costs the scheduler about 8 requests |
+| `--cell-api-qps`, `--cell-api-burst` | scheduler `100`, `200`; controller manager `50`, `100` | the client-side rate limit of the process's cell-apiserver clients; a placement costs the scheduler about 8 requests |
 | `--metrics-bind-address`, `--health-probe-bind-address` | `:8080`, `:8081` | |
 
 Neither takes `--pool`: the scheduler binds each instance copy by its own

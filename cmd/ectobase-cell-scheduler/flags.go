@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ectobase/ectobase/internal/cellprocess"
+	"github.com/ectobase/ectobase/internal/clientrate"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 )
 
@@ -46,7 +47,7 @@ type parsed struct {
 // once parsed and returns them.
 func newFlagSet() (*flag.FlagSet, func() (parsed, error)) {
 	o := &options{}
-	fs, finish := cellprocess.NewFlagSet(name, o.register)
+	fs, finish := cellprocess.NewFlagSet(name, clientrate.Scheduler, o.register)
 	return fs, func() (parsed, error) {
 		f, err := finish()
 		if err != nil {

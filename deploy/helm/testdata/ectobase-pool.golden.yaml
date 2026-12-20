@@ -564,8 +564,8 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - "--allocation-sweep-period=10m"
-            - "--cell-api-burst=100"
-            - "--cell-api-qps=50"
+            - "--cell-api-burst=200"
+            - "--cell-api-qps=100"
             - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
             - "--health-probe-bind-address=:8081"
             - "--leader-elect=true"

@@ -18,10 +18,11 @@ import (
 
 	"github.com/ectobase/ectobase/internal/cellprocess"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/clientrate"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 )
 
-const usage = "usage: ectobase-cell-scheduler --cell-kubeconfig=PATH [--allocation-sweep-period=10m] [--lease-namespace=ectobase-system] [--leader-election-namespace=ectobase-election] [--progress-stall-bound=2m] [--cell-api-qps=50] [--cell-api-burst=100] [--metrics-bind-address=:8080] [--health-probe-bind-address=:8081] [--zap-log-level=info] [--zap-devel] [--zap-encoder=json|console] [--zap-stacktrace-level=error] [--zap-time-encoding=epoch]"
+const usage = "usage: ectobase-cell-scheduler --cell-kubeconfig=PATH [--allocation-sweep-period=10m] [--lease-namespace=ectobase-system] [--leader-election-namespace=ectobase-election] [--progress-stall-bound=2m] [--cell-api-qps=100] [--cell-api-burst=200] [--metrics-bind-address=:8080] [--health-probe-bind-address=:8081] [--zap-log-level=info] [--zap-devel] [--zap-encoder=json|console] [--zap-stacktrace-level=error] [--zap-time-encoding=epoch]"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == restoreCommand {
@@ -32,7 +33,7 @@ func main() {
 		return
 	}
 	o := &options{}
-	cellprocess.Main(name, usage, policy.LeaseScheduler, os.Args[1:], o.register, func(mgr ctrl.Manager, f *cellprocess.Flags, identity string) error {
+	cellprocess.Main(name, usage, policy.LeaseScheduler, clientrate.Scheduler, os.Args[1:], o.register, func(mgr ctrl.Manager, f *cellprocess.Flags, identity string) error {
 		return hostscheduler.Assemble(mgr, hostscheduler.Options{LeaseNamespace: f.LeaseNamespace, StallBound: f.ProgressStallBound, Holder: identity,
 			SweepPeriod: o.SweepPeriod})
 	})

@@ -29,7 +29,7 @@ func TestRegister(t *testing.T) {
 }
 
 func TestCheck(t *testing.T) {
-	for _, ok := range []Limit{Controllers, Host, {QPS: 1, Burst: 1}, {QPS: 0.5, Burst: 1}} {
+	for _, ok := range []Limit{Scheduler, Controllers, Host, {QPS: 1, Burst: 1}, {QPS: 0.5, Burst: 1}} {
 		if err := ok.Check("x"); err != nil {
 			t.Errorf("%+v: %v", ok, err)
 		}
