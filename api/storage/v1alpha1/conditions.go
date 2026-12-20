@@ -49,3 +49,15 @@ const (
 	// does not give the credentials, and the volumeprovider tries again.
 	ReasonSourcePullFailed = "SourcePullFailed"
 )
+
+// ConditionFenceIntegrity, on a Volume, is False while an integrity incident
+// of its pool's provider names the Volume (cell allocation and fencing
+// design §4.26, FI5): only that provider writes it, it names the incident
+// IDs, and it clears on the volume's integrity resolution, never on the
+// fence acknowledgement. Central then refuses an automatic new attachment
+// epoch of the Volume.
+const (
+	ConditionFenceIntegrity = "FenceIntegrity"
+	// ReasonIncident: an open integrity incident names the Volume.
+	ReasonIncident = "Incident"
+)

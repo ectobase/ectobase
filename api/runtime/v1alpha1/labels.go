@@ -120,3 +120,8 @@ const AnnotationJournal = "runtime.ectobase.dev/journal"
 // same incarnation back in service, and a new incarnation's holder leaves
 // it naming an incarnation that is gone.
 const AnnotationLost = "runtime.ectobase.dev/lost"
+
+// ProviderNamespace is central's namespace of provider identities: a
+// VolumePool's or NetworkPlugin's spec.identityRef names a ServiceAccount
+// of it, by name and UID (cell allocation and fencing design §4.26).
+const ProviderNamespace = "ectobase-providers"

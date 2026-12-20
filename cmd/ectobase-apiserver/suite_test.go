@@ -36,6 +36,11 @@ const (
 var (
 	k8sClient client.Client
 	testEnv   *envtest.Environment
+	// provider acts as testenv.TestProvider, the provider identity VolumePools
+	// vpool-a and ceph-a and NetworkPlugin evpn register.
+	provider client.Client
+	// providerRef registers testenv.TestProvider on a VolumePool.
+	providerRef *storagev1alpha1.ProviderIdentityReference
 )
 
 func TestAPIServer(t *testing.T) {
@@ -70,6 +75,15 @@ var _ = BeforeSuite(func() {
 	DeferCleanup(testEnv.Stop)
 
 	Expect(testEnv.WaitUntilReadyWithTimeout(apiServiceTimeout)).To(Succeed())
+
+	// The provider identity the specs write provider facts as (design §4.26).
+	admin := testEnv.GetRESTConfig()
+	providerCfg := testenv.RegisterVolumePool(context.Background(), k8sClient, admin, "vpool-a", testenv.TestProvider)
+	testenv.RegisterVolumePool(context.Background(), k8sClient, admin, "ceph-a", testenv.TestProvider)
+	testenv.RegisterNetworkPlugin(context.Background(), k8sClient, admin, "evpn", testenv.TestProvider)
+	provider = testenv.ProviderClient(providerCfg, scheme.Scheme)
+	_, providerUID := testenv.ProviderIdentity(context.Background(), admin, testenv.TestProvider)
+	providerRef = &storagev1alpha1.ProviderIdentityReference{Name: testenv.TestProvider, UID: providerUID}
 
 	// The class the Machine specs name: admission rejects an interface whose
 	// class does not exist.

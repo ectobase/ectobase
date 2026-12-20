@@ -1,0 +1,470 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package providerprincipal is central's ProviderWrites admission plugin
+// (cell allocation and fencing design §4.26; user decisions 2026-12-20): a
+// provider's facts are written only by the provider's registered identity.
+//
+// A provider's identity is a ServiceAccount of the providers' namespace
+// (runtimev1alpha1.ProviderNamespace), registered by an operator on the
+// provider's central object by name and UID: a VolumePool's
+// spec.identityRef, a NetworkPlugin's spec.identityRef. Every replica of a
+// provider shares it. A caller is that identity only when its user name
+// and its UID (forwarded by kube-apiserver) both match the registration
+// as stored now, read past every cache: a ServiceAccount recreated under
+// the name, a replaced registration, a deleted or recreated provider
+// object all fail the match. Field managers name writers; they
+// authenticate none, so no rule reads them.
+//
+// The provider-owned facts, each admitted only from its provider's
+// identity:
+//   - a HostProviderStatus's status, of a VolumePool or NetworkPlugin
+//     report: its providerRef must name the provider object by name and
+//     UID; a MachineRuntime report's in central is the broker's reflection,
+//     left to CellPrincipalWrites;
+//   - a VolumePool's status, and a NetworkPlugin's;
+//   - a Fence's enforcer entries, each its enforcer's: volumepool/<pool>
+//     the pool's provider, any other the network plugin's;
+//   - a Volume's FenceIntegrity condition, its pool's provider's.
+//
+// A provider identity writes nothing else of these kinds: it creates and
+// deletes none, writes no spec, and of its VolumePool only the labels,
+// its topology. Nothing is created carrying a provider-owned fact.
+//
+// A provider that declared an exclusion guarantee (a report's
+// status.exclusionGuarantee Provided) cannot withdraw it while it has
+// outstanding obligations (a Fence naming it an enforcer) or dependent
+// grants.
+package providerprincipal
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
+
+	"github.com/ectobase/ectobase/api/networking"
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/api/storage"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/centralcell"
+	"github.com/ectobase/ectobase/internal/fieldallow"
+)
+
+// PluginName is the admission plugin's name.
+const PluginName = "ProviderWrites"
+
+// principalPrefix is the user name prefix of every provider identity.
+const principalPrefix = "system:serviceaccount:" + runtimev1alpha1.ProviderNamespace + ":"
+
+// PrincipalGroup is the group of the providers' ServiceAccounts.
+const PrincipalGroup = "system:serviceaccounts:" + runtimev1alpha1.ProviderNamespace
+
+// Identity is a provider's identity: a ServiceAccount of the providers'
+// namespace by name and UID.
+type Identity struct {
+	Name string
+	UID  types.UID
+}
+
+// IdentityOf returns the provider identity u is, and whether u is one at
+// all. Any member of PrincipalGroup is (a certificate's O, an impersonated
+// group): one whose name names no ServiceAccount of the namespace is the
+// identity of no provider and matches no registration.
+func IdentityOf(u user.Info) (Identity, bool) {
+	if u == nil {
+		return Identity{}, false
+	}
+	if name, ok := strings.CutPrefix(u.GetName(), principalPrefix); ok && name != "" {
+		return Identity{Name: name, UID: types.UID(u.GetUID())}, true
+	}
+	return Identity{}, slices.Contains(u.GetGroups(), PrincipalGroup)
+}
+
+// Registration is a provider object as stored: its UID, and the identity
+// registered on it (nil: none).
+type Registration struct {
+	UID      types.UID
+	Identity *Identity
+}
+
+// Lookup reads provider objects and obligations past every cache.
+type Lookup interface {
+	// VolumePool and NetworkPlugin return the provider object named name,
+	// nil if there is none.
+	VolumePool(ctx context.Context, name string) (*Registration, error)
+	NetworkPlugin(ctx context.Context, name string) (*Registration, error)
+	// Obligations names one outstanding obligation or dependent grant of
+	// the provider (kind, name), "" if it has none.
+	Obligations(ctx context.Context, kind runtimeapi.ProviderKind, name string) (string, error)
+}
+
+// Plugin is the admission plugin.
+type Plugin struct {
+	*admission.Handler
+	lookup Lookup
+}
+
+var (
+	_ admission.ValidationInterface     = &Plugin{}
+	_ admission.InitializationValidator = &Plugin{}
+)
+
+// New returns the plugin, without its lookup: Initializer gives it.
+func New() *Plugin {
+	return &Plugin{Handler: admission.NewHandler(admission.Create, admission.Update, admission.Delete)}
+}
+
+// Register registers the plugin (for the builder's WithAdmissionPlugin).
+func Register(plugins *admission.Plugins) {
+	plugins.Register(PluginName, func(io.Reader) (admission.Interface, error) { return New(), nil })
+}
+
+// ValidateInitialization fails while the plugin has no lookup.
+func (p *Plugin) ValidateInitialization() error {
+	if p.lookup == nil {
+		return errors.New(PluginName + " has no lookup")
+	}
+	return nil
+}
+
+// Initializer gives the plugin its lookup.
+type Initializer struct{ Lookup Lookup }
+
+// Initialize sets p's lookup if p is the plugin.
+func (i Initializer) Initialize(p admission.Interface) {
+	if c, ok := p.(*Plugin); ok {
+		c.lookup = i.Lookup
+	}
+}
+
+// guarded are the resources whose provider-owned facts the plugin guards;
+// a provider identity creates, deletes and writes the spec of none of them
+// (but a VolumePool's labels).
+var guarded = map[string]bool{
+	runtimeapi.Resource("hostproviderstatuses").String(): true,
+	storage.Resource("volumepools").String():             true,
+	networking.Resource("networkplugins").String():       true,
+	runtimeapi.Resource("fences").String():               true,
+}
+
+// Validate decides a write of a provider-owned fact, and every write of a
+// provider identity to a guarded resource.
+func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
+	caller, isProvider := IdentityOf(a.GetUserInfo())
+	gr := a.GetResource().GroupResource()
+	if gr.Group == "" && gr.Resource == "" {
+		return nil
+	}
+	sub, op := a.GetSubresource(), a.GetOperation()
+	w := write{p: p, ctx: ctx, caller: caller, provider: isProvider, cell: isCell(a.GetUserInfo())}
+	var err error
+	if isProvider && guarded[gr.String()] {
+		err = w.providerWrite(gr.String(), sub, op, a.GetObject(), a.GetOldObject())
+	}
+	if err == nil {
+		switch op {
+		case admission.Create:
+			err = createdBare(a.GetObject())
+		case admission.Update:
+			err = w.update(sub, a.GetObject(), a.GetOldObject())
+		}
+	}
+	if err == nil {
+		return nil
+	}
+	if _, ok := err.(apierrors.APIStatus); ok {
+		return err // a failed read: 5xx, never a decision
+	}
+	return admission.NewForbidden(a, err)
+}
+
+func isCell(u user.Info) bool {
+	_, ok := centralcell.CellOf(u)
+	return ok
+}
+
+// write is one request's decision.
+type write struct {
+	p        *Plugin
+	ctx      context.Context
+	caller   Identity
+	provider bool
+	cell     bool
+}
+
+// providerWrite: a provider identity only updates the status of a guarded
+// resource, and of a VolumePool also its labels (its own, checked by
+// update).
+func (w write) providerWrite(gr, sub string, op admission.Operation, cur, old runtime.Object) error {
+	switch {
+	case op != admission.Update:
+		return fmt.Errorf("a provider identity does not %s %s", strings.ToLower(string(op)), gr)
+	case sub == "status":
+		return nil
+	case sub == "":
+		if c, ok := cur.(*storage.VolumePool); ok {
+			if o, ok := old.(*storage.VolumePool); ok {
+				return w.poolLabels(o, c)
+			}
+		}
+	}
+	return fmt.Errorf("a provider identity writes only the status of %s", gr)
+}
+
+// poolLabels admits a provider identity's write of its VolumePool's
+// labels, and of nothing else of it.
+func (w write) poolLabels(old, cur *storage.VolumePool) error {
+	if err := w.is(registrationOf(old.UID, old.Spec.IdentityRef), "VolumePool "+old.Name); err != nil {
+		return err
+	}
+	want := old.DeepCopy()
+	want.Labels = cur.Labels
+	if !fieldallow.SameAfter(want, cur) {
+		return errors.New("a provider identity changes only its VolumePool's labels")
+	}
+	return fieldallow.Ownership(old, cur, []fieldpath.Path{fieldallow.Path("metadata", "labels")})
+}
+
+// createdBare: nothing is created carrying a provider-owned fact; the
+// provider writes it afterwards, as itself.
+func createdBare(cur runtime.Object) error {
+	switch c := cur.(type) {
+	case *runtimeapi.HostProviderStatus:
+		if !apiequality.Semantic.DeepEqual(c.Status, runtimeapi.HostProviderStatusStatus{}) {
+			return errors.New("a report is created without a status: its provider writes it")
+		}
+	case *storage.VolumePool:
+		if !apiequality.Semantic.DeepEqual(c.Status, storage.VolumePoolStatus{}) {
+			return errors.New("a VolumePool is created without a status: its provider writes it")
+		}
+	case *networking.NetworkPlugin:
+		if !apiequality.Semantic.DeepEqual(c.Status, networking.NetworkPluginStatus{}) {
+			return errors.New("a NetworkPlugin is created without a status: its provider writes it")
+		}
+	case *runtimeapi.Fence:
+		if len(c.Status.Enforcers) > 0 {
+			return errors.New("a Fence is created without enforcer entries: each enforcer writes its own")
+		}
+	case *storage.Volume:
+		if slices.ContainsFunc(c.Status.Conditions, isIntegrity) {
+			return errors.New("a Volume is created without a FenceIntegrity condition: its pool's provider writes it")
+		}
+	}
+	return nil
+}
+
+// update decides the provider-owned facts an update changes.
+func (w write) update(sub string, cur, old runtime.Object) error {
+	if sub != "status" {
+		// A main-resource write keeps the stored status (CopyStatusTo).
+		return nil
+	}
+	switch c := cur.(type) {
+	case *runtimeapi.HostProviderStatus:
+		o, ok := old.(*runtimeapi.HostProviderStatus)
+		if !ok {
+			return errors.New("the stored object is no HostProviderStatus")
+		}
+		return w.report(o, c)
+	case *storage.VolumePool:
+		o, ok := old.(*storage.VolumePool)
+		if !ok {
+			return errors.New("the stored object is no VolumePool")
+		}
+		return w.is(registrationOf(o.UID, o.Spec.IdentityRef), "VolumePool "+o.Name)
+	case *networking.NetworkPlugin:
+		o, ok := old.(*networking.NetworkPlugin)
+		if !ok {
+			return errors.New("the stored object is no NetworkPlugin")
+		}
+		ref := o.Spec.IdentityRef
+		return w.is(&Registration{UID: o.UID, Identity: &Identity{Name: ref.Name, UID: ref.UID}}, "NetworkPlugin "+o.Name)
+	case *runtimeapi.Fence:
+		o, ok := old.(*runtimeapi.Fence)
+		if !ok {
+			return errors.New("the stored object is no Fence")
+		}
+		return w.fence(o, c)
+	case *storage.Volume:
+		o, ok := old.(*storage.Volume)
+		if !ok {
+			return errors.New("the stored object is no Volume")
+		}
+		return w.volume(o, c)
+	}
+	return nil
+}
+
+// report admits a report's status from the identity its provider object
+// registers, the object being the one providerRef names by name and UID;
+// a MachineRuntime report's only from a cell (the broker's reflection,
+// which CellPrincipalWrites decides). A declared exclusion guarantee is
+// not withdrawn while the provider has obligations.
+func (w write) report(old, cur *runtimeapi.HostProviderStatus) error {
+	ref := cur.Spec.ProviderRef
+	what := string(ref.Kind) + " " + ref.Name
+	var reg *Registration
+	var err error
+	switch ref.Kind {
+	case runtimeapi.ProviderMachineRuntime:
+		if !w.cell {
+			return errors.New("a machine runtime's report is reflected into central by its cell's broker only")
+		}
+		return nil
+	case runtimeapi.ProviderVolumePool:
+		reg, err = w.p.lookup.VolumePool(w.ctx, ref.Name)
+	case runtimeapi.ProviderNetworkPlugin:
+		reg, err = w.p.lookup.NetworkPlugin(w.ctx, ref.Name)
+	default:
+		return fmt.Errorf("a report of a provider of kind %q", ref.Kind)
+	}
+	if err != nil {
+		return err
+	}
+	switch {
+	case reg == nil:
+		return fmt.Errorf("%s does not exist: its reports are no longer written", what)
+	case reg.UID != ref.UID:
+		return fmt.Errorf("%s is %s, not the provider %s the report names: a recreated provider writes its own reports", what, reg.UID, ref.UID)
+	}
+	if err := w.is(reg, what); err != nil {
+		return err
+	}
+	if old.Status.ExclusionGuarantee == runtimeapi.ExclusionProvided && cur.Status.ExclusionGuarantee != runtimeapi.ExclusionProvided {
+		ob, err := w.p.lookup.Obligations(w.ctx, ref.Kind, ref.Name)
+		if err != nil {
+			return err
+		}
+		if ob != "" {
+			return fmt.Errorf("%s declared an exclusion guarantee and cannot withdraw it while it has %s", what, ob)
+		}
+	}
+	return nil
+}
+
+// fence admits a change of a Fence's enforcer entries only from each
+// entry's enforcer, and a provider identity changes nothing else.
+func (w write) fence(old, cur *runtimeapi.Fence) error {
+	if w.provider && !apiequality.Semantic.DeepEqual(old.Status.Conditions, cur.Status.Conditions) {
+		return errors.New("a provider identity writes only its own enforcer entry of a Fence")
+	}
+	for _, name := range changedEnforcers(old.Status.Enforcers, cur.Status.Enforcers) {
+		var reg *Registration
+		var err error
+		if pool, ok := strings.CutPrefix(name, runtimev1alpha1.VolumePoolEnforcerPrefix); ok {
+			reg, err = w.p.lookup.VolumePool(w.ctx, pool)
+		} else {
+			reg, err = w.p.lookup.NetworkPlugin(w.ctx, name)
+		}
+		if err != nil {
+			return err
+		}
+		if reg == nil {
+			return fmt.Errorf("enforcer %s has no provider object: its entry is no longer written", name)
+		}
+		if err := w.is(reg, "enforcer "+name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// changedEnforcers names every enforcer entry added, removed or changed.
+func changedEnforcers(old, cur []runtimeapi.FenceEnforcerStatus) []string {
+	byName := func(es []runtimeapi.FenceEnforcerStatus) map[string]runtimeapi.FenceEnforcerStatus {
+		m := map[string]runtimeapi.FenceEnforcerStatus{}
+		for _, e := range es {
+			m[e.Name] = e
+		}
+		return m
+	}
+	o, c := byName(old), byName(cur)
+	var changed []string
+	for name, e := range c {
+		if prev, ok := o[name]; !ok || prev != e {
+			changed = append(changed, name)
+		}
+	}
+	for name := range o {
+		if _, ok := c[name]; !ok {
+			changed = append(changed, name)
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
+// volume admits a change of a Volume's FenceIntegrity condition only from
+// its pool's provider, and a provider identity's write of a Volume's status
+// only for a Volume of its own pool.
+func (w write) volume(old, cur *storage.Volume) error {
+	changed := !apiequality.Semantic.DeepEqual(integrity(old), integrity(cur))
+	if !changed && !w.provider {
+		return nil
+	}
+	pool := old.Labels[storagev1alpha1.LabelVolumePool]
+	if ref := old.Status.VolumePoolRef; ref != nil {
+		pool = ref.Name
+	}
+	if pool == "" {
+		return errors.New("the Volume is on no pool: no provider writes its status")
+	}
+	reg, err := w.p.lookup.VolumePool(w.ctx, pool)
+	if err != nil {
+		return err
+	}
+	if reg == nil {
+		return fmt.Errorf("VolumePool %s does not exist: no provider writes the status of its Volumes", pool)
+	}
+	return w.is(reg, "VolumePool "+pool)
+}
+
+func isIntegrity(c metav1.Condition) bool { return c.Type == storagev1alpha1.ConditionFenceIntegrity }
+
+func integrity(v *storage.Volume) []metav1.Condition {
+	var out []metav1.Condition
+	for _, c := range v.Status.Conditions {
+		if isIntegrity(c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func registrationOf(uid types.UID, ref *storage.ProviderIdentityReference) *Registration {
+	r := &Registration{UID: uid}
+	if ref != nil {
+		r.Identity = &Identity{Name: ref.Name, UID: ref.UID}
+	}
+	return r
+}
+
+// is admits the caller iff it is the identity reg registers, by name and
+// UID: an unregistered provider, an unknown identity, a ServiceAccount
+// recreated under the name and a replaced registration are refused.
+func (w write) is(reg *Registration, what string) error {
+	switch id := reg.Identity; {
+	case !w.provider:
+		return fmt.Errorf("only the provider identity %s registers writes this", what)
+	case id == nil:
+		return fmt.Errorf("%s registers no provider identity", what)
+	case w.caller.Name != id.Name:
+		return fmt.Errorf("%s's provider identity is %s, not %s", what, id.Name, w.caller.Name)
+	case w.caller.UID == "" || w.caller.UID != id.UID:
+		return fmt.Errorf("%s's provider identity %s is the ServiceAccount of UID %s, not %q", what, id.Name, id.UID, w.caller.UID)
+	}
+	return nil
+}

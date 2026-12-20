@@ -60,7 +60,9 @@ func TestHostProviderStatusValidation(t *testing.T) {
 		want  string
 	}{
 		{"another name", func(r *HostProviderStatus) { r.Name = "host-1.volumepool.ceph-a" }, "metadata.name"},
-		{"the name of another provider", func(r *HostProviderStatus) { r.Name = HostProviderStatusName("u-1", ProviderVolumePool, "other-pool-uid") }, "metadata.name"},
+		{"the name of another provider", func(r *HostProviderStatus) {
+			r.Name = HostProviderStatusName("u-1", ProviderVolumePool, "other-pool-uid")
+		}, "metadata.name"},
 		{"the name of a recreated provider", func(r *HostProviderStatus) {
 			r.Spec.ProviderRef.UID = "recreated-pool-uid"
 		}, "metadata.name"},

@@ -15,6 +15,7 @@ import (
 	"go.opendefense.cloud/kit/envtest"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -31,11 +32,13 @@ var _ = Describe("host provider statuses", func() {
 	var report *runtimev1alpha1.HostProviderStatus
 	BeforeEach(func() {
 		uid := uuid.NewUUID()
+		pool := &storagev1alpha1.VolumePool{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ceph-a"}, pool)).To(Succeed())
 		report = &runtimev1alpha1.HostProviderStatus{
-			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(uid, runtimev1alpha1.ProviderVolumePool, "pool-uid")},
+			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(uid, runtimev1alpha1.ProviderVolumePool, pool.UID)},
 			Spec: runtimev1alpha1.HostProviderStatusSpec{
 				HostRef:     runtimev1alpha1.HostReference{Name: "host-1", UID: uid},
-				ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: "pool-uid"},
+				ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: pool.UID},
 				Addresses:   []string{"192.0.2.1"},
 			},
 		}
@@ -49,7 +52,7 @@ var _ = Describe("host provider statuses", func() {
 				WithObservedHostUID(report.Spec.HostRef.UID).WithObservedGeneration(report.Generation).
 				WithConditions(metav1ac.Condition().WithType(typ).WithStatus(status).WithReason(reason).WithMessage(reason).
 					WithLastTransitionTime(metav1.Now())))
-			Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(manager), client.ForceOwnership)).To(Succeed())
+			Expect(provider.Status().Apply(ctx, obj, client.FieldOwner(manager), client.ForceOwnership)).To(Succeed())
 		}
 		apply("ready-writer", runtimev1alpha1.ConditionProviderReady, metav1.ConditionFalse, runtimev1alpha1.ReasonOutstandingHostFence)
 		apply("integrity-writer", runtimev1alpha1.ConditionFenceIntegrityHealthy, metav1.ConditionTrue, "Healthy")
@@ -74,7 +77,7 @@ var _ = Describe("host provider statuses", func() {
 		got := &runtimev1alpha1.HostProviderStatus{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(report), got)).To(Succeed())
 		got.Status.ObservedHostUID = "another-incarnation"
-		Expect(apierrors.IsInvalid(k8sClient.Status().Update(ctx, got))).To(BeTrue(), "a status of another incarnation")
+		Expect(apierrors.IsInvalid(provider.Status().Update(ctx, got))).To(BeTrue(), "a status of another incarnation")
 
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(report), got)).To(Succeed())
 		got.Spec.ProviderRef.UID = "another-pool"

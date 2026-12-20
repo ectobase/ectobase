@@ -44,6 +44,7 @@ import (
 	"github.com/ectobase/ectobase/internal/admission/grantassignment"
 	"github.com/ectobase/ectobase/internal/admission/networkclass"
 	"github.com/ectobase/ectobase/internal/admission/poolreferences"
+	"github.com/ectobase/ectobase/internal/admission/providerprincipal"
 	"github.com/ectobase/ectobase/internal/cellserver"
 	"github.com/ectobase/ectobase/internal/centralcell"
 )
@@ -117,6 +118,9 @@ func main() {
 			// A cell principal writes only the fields its broker owns
 			// (cell-controllers spec §3.4, §5.4).
 			WithAdmissionPlugin(cellprincipal.PluginName, cellprincipal.Register).
+			// A provider's facts are written only by its registered
+			// identity (design §4.26; user decisions 2026-12-20).
+			WithAdmissionPlugin(providerprincipal.PluginName, providerprincipal.Register).
 			WithExtraAdmissionInitializers(centralInitializers)
 		// Cell principals are isolated from each other, on fenced state
 		// (cell-controllers spec §3.4, §12).
@@ -281,6 +285,7 @@ func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.Share
 		grantassignment.Initializer{Instance: instance},
 		poolreferences.Initializer{Referrer: assignedTo(cs)},
 		cellprincipal.Initializer{Classify: central.Classify},
+		providerprincipal.Initializer{Lookup: providerLookup{cs}},
 	}, nil
 }
 

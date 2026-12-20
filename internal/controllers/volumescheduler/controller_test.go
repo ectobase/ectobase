@@ -64,7 +64,7 @@ var _ = Describe("volume scheduler", func() {
 					LastTransitionTime: metav1.Now(), ObservedGeneration: p.Generation,
 				}},
 			}
-			g.Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+			g.Expect(provider.Status().Update(ctx, p)).To(Succeed())
 		}).Should(Succeed())
 	}
 	// report is reportCapacity with nothing allocated.
@@ -77,6 +77,7 @@ var _ = Describe("volume scheduler", func() {
 		p := &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{
 			Name: poolName(name), Labels: map[string]string{"test": ns.Name},
 		}}
+		p.Spec.IdentityRef = providerRef
 		Expect(k8sClient.Create(ctx, p)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, p)
 		report(name, available, ready)
@@ -218,7 +219,7 @@ var _ = Describe("volume scheduler", func() {
 			p := &storagev1alpha1.VolumePool{}
 			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: poolName(name)}, p)).To(Succeed())
 			p.Status.Capabilities = capabilities
-			g.Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+			g.Expect(provider.Status().Update(ctx, p)).To(Succeed())
 		}).Should(Succeed())
 	}
 	// newSourcedVolume is newVolume, imported from an OCI disk artifact.

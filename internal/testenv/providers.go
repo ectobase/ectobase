@@ -1,0 +1,123 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package testenv
+
+import (
+	"context"
+
+	"github.com/onsi/gomega"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/admission/providerprincipal"
+)
+
+// TestProvider is the provider identity the suites register on the pools
+// and plugins they fake a provider of by hand.
+const TestProvider = "test-provider"
+
+// providerRoleBinding grants the suites' provider identities every right
+// (the group system:serviceaccounts:ectobase-providers): kube-apiserver
+// lets their requests through, and central's ProviderWrites decides which
+// provider facts each may write.
+const providerRoleBinding = "ectobase-test-providers"
+
+// ProviderIdentity returns a config that authenticates to central's
+// kube-apiserver, reached through admin, as the provider identity
+// ectobase-providers/<name> (a TokenRequest token; the namespace, the
+// ServiceAccount and the suites' provider rights are created if missing),
+// and the ServiceAccount's UID.
+func ProviderIdentity(ctx context.Context, admin *rest.Config, name string) (*rest.Config, types.UID) {
+	cs := kubernetes.NewForConfigOrDie(admin)
+	for _, create := range []func() error{
+		func() error {
+			_, err := cs.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.ProviderNamespace}}, metav1.CreateOptions{})
+			return err
+		},
+		func() error {
+			_, err := cs.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: providerRoleBinding},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+				Subjects:   []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: providerprincipal.PrincipalGroup}},
+			}, metav1.CreateOptions{})
+			return err
+		},
+		func() error {
+			_, err := cs.CoreV1().ServiceAccounts(runtimev1alpha1.ProviderNamespace).Create(ctx,
+				&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name}}, metav1.CreateOptions{})
+			return err
+		},
+	} {
+		if err := create(); err != nil && !apierrors.IsAlreadyExists(err) {
+			gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		}
+	}
+	sa, err := cs.CoreV1().ServiceAccounts(runtimev1alpha1.ProviderNamespace).Get(ctx, name, metav1.GetOptions{})
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	tr, err := cs.CoreV1().ServiceAccounts(runtimev1alpha1.ProviderNamespace).CreateToken(ctx, name,
+		&authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: ptr.To[int64](4 * 3600)}}, metav1.CreateOptions{})
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	cfg := rest.AnonymousClientConfig(admin)
+	cfg.BearerToken = tr.Status.Token
+	return cfg, sa.UID
+}
+
+// RegisterVolumePool creates VolumePool pool, or updates it, registering
+// the provider identity ectobase-providers/<identity>, and returns that
+// identity's config.
+func RegisterVolumePool(ctx context.Context, c client.Client, admin *rest.Config, pool, identity string) *rest.Config {
+	cfg, uid := ProviderIdentity(ctx, admin, identity)
+	ref := &storagev1alpha1.ProviderIdentityReference{Name: identity, UID: uid}
+	registerProvider(ctx, c, &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: pool}}, func(o client.Object) {
+		o.(*storagev1alpha1.VolumePool).Spec.IdentityRef = ref
+	})
+	return cfg
+}
+
+// RegisterNetworkPlugin creates NetworkPlugin plugin, or updates it,
+// registering the provider identity ectobase-providers/<identity>, and
+// returns that identity's config.
+func RegisterNetworkPlugin(ctx context.Context, c client.Client, admin *rest.Config, plugin, identity string) *rest.Config {
+	cfg, uid := ProviderIdentity(ctx, admin, identity)
+	ref := networkingv1alpha1.ProviderIdentityReference{Name: identity, UID: uid}
+	registerProvider(ctx, c, &networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: plugin}}, func(o client.Object) {
+		o.(*networkingv1alpha1.NetworkPlugin).Spec.IdentityRef = ref
+	})
+	return cfg
+}
+
+// ProviderClient returns a client of scheme acting as cfg's identity.
+func ProviderClient(cfg *rest.Config, scheme *runtime.Scheme) client.Client {
+	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	return c
+}
+
+// registerProvider creates obj with set applied, or applies set to the stored one.
+func registerProvider(ctx context.Context, c client.Client, obj client.Object, set func(client.Object)) {
+	gomega.Eventually(func(g gomega.Gomega) {
+		cur := obj.DeepCopyObject().(client.Object)
+		err := c.Get(ctx, client.ObjectKeyFromObject(obj), cur)
+		if apierrors.IsNotFound(err) {
+			set(cur)
+			g.Expect(c.Create(ctx, cur)).To(gomega.Succeed())
+			return
+		}
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		set(cur)
+		g.Expect(c.Update(ctx, cur)).To(gomega.Succeed())
+	}).Should(gomega.Succeed())
+}

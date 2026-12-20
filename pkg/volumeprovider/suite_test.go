@@ -123,6 +123,10 @@ func (b *backend) start(mutate ...func(*volumeprovider.Options)) {
 	for _, m := range mutate {
 		m(&opts)
 	}
+	// The provider runs as the pool's registered identity (design §4.26).
+	if opts.Config == centralCfg {
+		opts.Config = testenv.RegisterVolumePool(ctx, central, centralCfg, opts.Pool, opts.Pool)
+	}
 	p, err := volumeprovider.New(opts)
 	Expect(err).NotTo(HaveOccurred())
 	pctx, cancel := context.WithCancel(context.Background())

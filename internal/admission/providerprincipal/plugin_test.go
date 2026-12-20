@@ -1,0 +1,294 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package providerprincipal_test
+
+import (
+	"context"
+	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
+
+	"github.com/ectobase/ectobase/api/networking"
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	"github.com/ectobase/ectobase/api/storage"
+	"github.com/ectobase/ectobase/internal/admission/providerprincipal"
+)
+
+// The identities: ceph-a's provider, a ServiceAccount recreated under its
+// name, evpn's provider, a cell's broker, an operator.
+var (
+	cephA      = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-providers:ceph-a", UID: "sa-ceph-a"}
+	cephAAgain = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-providers:ceph-a", UID: "sa-ceph-a-2"}
+	evpn       = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-providers:evpn", UID: "sa-evpn"}
+	groupOnly  = &user.DefaultInfo{Name: "mallory", UID: "m", Groups: []string{providerprincipal.PrincipalGroup}}
+	broker     = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1"}
+	admin      = &user.DefaultInfo{Name: "kubernetes-admin", Groups: []string{"system:masters"}}
+)
+
+// lookup is the stored provider objects: VolumePool ceph-a (UID pool-a)
+// registering ceph-a's identity, NetworkPlugin evpn (UID plugin-evpn)
+// registering evpn's, VolumePool bare (UID pool-bare) registering none.
+type lookup struct {
+	pools       map[string]*providerprincipal.Registration
+	plugins     map[string]*providerprincipal.Registration
+	obligations string
+}
+
+func newLookup() *lookup {
+	return &lookup{
+		pools: map[string]*providerprincipal.Registration{
+			"ceph-a": {UID: "pool-a", Identity: &providerprincipal.Identity{Name: "ceph-a", UID: "sa-ceph-a"}},
+			"bare":   {UID: "pool-bare"},
+		},
+		plugins: map[string]*providerprincipal.Registration{
+			"evpn": {UID: "plugin-evpn", Identity: &providerprincipal.Identity{Name: "evpn", UID: "sa-evpn"}},
+		},
+	}
+}
+
+func (l *lookup) VolumePool(_ context.Context, name string) (*providerprincipal.Registration, error) {
+	return l.pools[name], nil
+}
+
+func (l *lookup) NetworkPlugin(_ context.Context, name string) (*providerprincipal.Registration, error) {
+	return l.plugins[name], nil
+}
+
+func (l *lookup) Obligations(context.Context, runtimeapi.ProviderKind, string) (string, error) {
+	return l.obligations, nil
+}
+
+func plugin(l *lookup) *providerprincipal.Plugin {
+	p := providerprincipal.New()
+	providerprincipal.Initializer{Lookup: l}.Initialize(p)
+	if err := p.ValidateInitialization(); err != nil {
+		panic(err)
+	}
+	return p
+}
+
+func resourceOf(obj runtime.Object) schema.GroupVersionResource {
+	switch obj.(type) {
+	case *runtimeapi.HostProviderStatus:
+		return runtimeapi.SchemeGroupVersion.WithResource("hostproviderstatuses")
+	case *runtimeapi.Fence:
+		return runtimeapi.SchemeGroupVersion.WithResource("fences")
+	case *storage.VolumePool:
+		return storage.SchemeGroupVersion.WithResource("volumepools")
+	case *storage.Volume:
+		return storage.SchemeGroupVersion.WithResource("volumes")
+	case *networking.NetworkPlugin:
+		return networking.SchemeGroupVersion.WithResource("networkplugins")
+	}
+	return schema.GroupVersionResource{}
+}
+
+type row struct {
+	name  string
+	u     user.Info
+	op    admission.Operation
+	sub   string
+	cur   runtime.Object
+	old   runtime.Object
+	admit bool
+}
+
+func check(t *testing.T, p *providerprincipal.Plugin, rows []row) {
+	t.Helper()
+	for _, r := range rows {
+		obj := r.cur
+		if obj == nil {
+			obj = r.old
+		}
+		m := obj.(metav1.Object)
+		a := admission.NewAttributesRecord(r.cur, r.old, schema.GroupVersionKind{}, m.GetNamespace(), m.GetName(), resourceOf(obj), r.sub, r.op, nil, false, r.u)
+		err := p.Validate(context.Background(), a, nil)
+		switch {
+		case r.admit && err != nil:
+			t.Errorf("%s: refused: %v", r.name, err)
+		case !r.admit && err == nil:
+			t.Errorf("%s: admitted", r.name)
+		case !r.admit && !apierrors.IsForbidden(err):
+			t.Errorf("%s: %v, want Forbidden", r.name, err)
+		}
+	}
+}
+
+func report(kind runtimeapi.ProviderKind, name string, uid types.UID) *runtimeapi.HostProviderStatus {
+	return &runtimeapi.HostProviderStatus{
+		ObjectMeta: metav1.ObjectMeta{Name: runtimeapi.HostProviderStatusName("hu-1", kind, uid)},
+		Spec: runtimeapi.HostProviderStatusSpec{
+			HostRef:     runtimeapi.HostReference{Name: "h1", UID: "hu-1"},
+			ProviderRef: runtimeapi.ProviderReference{Kind: kind, Name: name, UID: uid},
+		},
+	}
+}
+
+func reported(r *runtimeapi.HostProviderStatus, g runtimeapi.ExclusionGuarantee) *runtimeapi.HostProviderStatus {
+	r = r.DeepCopy()
+	r.Status = runtimeapi.HostProviderStatusStatus{ObservedHostUID: "hu-1", ExclusionGuarantee: g,
+		Conditions: []metav1.Condition{{Type: runtimeapi.ConditionProviderReady, Status: metav1.ConditionTrue, Reason: "Ready"}}}
+	return r
+}
+
+// TestReportStatus (user decisions 2026-12-20; design §4.26): a report's
+// status is written by the identity its provider object registers, by name
+// and UID, and only while that object is the one the report names.
+func TestReportStatus(t *testing.T) {
+	l := newLookup()
+	p := plugin(l)
+	pool := report(runtimeapi.ProviderVolumePool, "ceph-a", "pool-a")
+	net := report(runtimeapi.ProviderNetworkPlugin, "evpn", "plugin-evpn")
+	stale := report(runtimeapi.ProviderVolumePool, "ceph-a", "pool-a-before")
+	bare := report(runtimeapi.ProviderVolumePool, "bare", "pool-bare")
+	gone := report(runtimeapi.ProviderVolumePool, "ceph-gone", "pool-gone")
+	rt := report(runtimeapi.ProviderMachineRuntime, "ch", "hu-1")
+	up := func(name string, u user.Info, r *runtimeapi.HostProviderStatus, admit bool) row {
+		return row{name, u, admission.Update, "status", reported(r, runtimeapi.ExclusionProvided), r, admit}
+	}
+	check(t, p, []row{
+		up("the pool's provider writes its report", cephA, pool, true),
+		up("the plugin's provider writes its report", evpn, net, true),
+		up("provider A writes B's report", evpn, pool, false),
+		up("provider B writes A's report", cephA, net, false),
+		up("a ServiceAccount recreated under the provider's name", cephAAgain, pool, false),
+		up("a member of the providers' group naming no ServiceAccount", groupOnly, pool, false),
+		up("another name carrying the registered UID", &user.DefaultInfo{Name: "system:serviceaccount:ectobase-providers:ceph-b", UID: "sa-ceph-a"}, pool, false),
+		up("the provider writes a report of its pool's predecessor", cephA, stale, false),
+		up("a provider of an unregistered pool", cephA, bare, false),
+		up("a provider of a deleted pool", cephA, gone, false),
+		up("the broker writes a pool's status", broker, pool, false),
+		up("an operator writes a pool's status", admin, pool, false),
+		up("the broker reflects a machine runtime's report", broker, rt, true),
+		up("an operator writes a machine runtime's report in central", admin, rt, false),
+		up("a provider writes a machine runtime's report", cephA, rt, false),
+		{"the broker creates a report", broker, admission.Create, "", pool, nil, true},
+		{"the broker creates a report with a status", broker, admission.Create, "", reported(pool, ""), nil, false},
+		{"the broker refreshes a report's spec", broker, admission.Update, "", pool, pool, true},
+		{"the broker deletes a report", broker, admission.Delete, "", nil, pool, true},
+		{"the provider creates a report", cephA, admission.Create, "", pool, nil, false},
+		{"the provider writes a report's spec", cephA, admission.Update, "", pool, pool, false},
+		{"the provider deletes a report", cephA, admission.Delete, "", nil, pool, false},
+	})
+
+	// The registration replaced: the old identity is refused, the new one
+	// admitted.
+	l.pools["ceph-a"] = &providerprincipal.Registration{UID: "pool-a", Identity: &providerprincipal.Identity{Name: "ceph-a", UID: "sa-ceph-a-2"}}
+	check(t, p, []row{
+		up("the replaced identity", cephA, pool, false),
+		up("the registered identity", cephAAgain, pool, true),
+	})
+}
+
+// TestExclusionWithdrawal (user decision 2026-12-20): a provider that
+// declared an exclusion guarantee cannot withdraw it while it has
+// obligations or dependent grants; declaring it, or keeping it, is free.
+func TestExclusionWithdrawal(t *testing.T) {
+	l := newLookup()
+	p := plugin(l)
+	pool := report(runtimeapi.ProviderVolumePool, "ceph-a", "pool-a")
+	provided, notProvided, undeclared := reported(pool, runtimeapi.ExclusionProvided), reported(pool, runtimeapi.ExclusionNotProvided), reported(pool, "")
+	l.obligations = "Fence tenant/web.e3"
+	check(t, p, []row{
+		{"withdraw while obligations exist", cephA, admission.Update, "status", notProvided, provided, false},
+		{"drop the declaration while obligations exist", cephA, admission.Update, "status", undeclared, provided, false},
+		{"keep it", cephA, admission.Update, "status", provided, provided, true},
+		{"declare it", cephA, admission.Update, "status", provided, notProvided, true},
+	})
+	l.obligations = ""
+	check(t, p, []row{
+		{"withdraw without obligations", cephA, admission.Update, "status", notProvided, provided, true},
+	})
+}
+
+// TestPoolAndPlugin: a VolumePool's status and a NetworkPlugin's are their
+// registered identity's; the provider writes its pool's labels and nothing
+// else of either; an operator registers.
+func TestPoolAndPlugin(t *testing.T) {
+	p := plugin(newLookup())
+	pool := &storage.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: "ceph-a", UID: "pool-a"},
+		Spec: storage.VolumePoolSpec{IdentityRef: &storage.ProviderIdentityReference{Name: "ceph-a", UID: "sa-ceph-a"}}}
+	withStatus := pool.DeepCopy()
+	withStatus.Status.Capabilities = []string{"oci-disk"}
+	relabelled := pool.DeepCopy()
+	relabelled.Labels = map[string]string{"zone": "a"}
+	reregistered := pool.DeepCopy()
+	reregistered.Spec.IdentityRef.UID = "sa-other"
+	plug := &networking.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: "evpn", UID: "plugin-evpn"},
+		Spec: networking.NetworkPluginSpec{IdentityRef: networking.ProviderIdentityReference{Name: "evpn", UID: "sa-evpn"}}}
+	plugReady := plug.DeepCopy()
+	plugReady.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue}}
+	check(t, p, []row{
+		{"the provider reports its pool", cephA, admission.Update, "status", withStatus, pool, true},
+		{"another provider reports the pool", evpn, admission.Update, "status", withStatus, pool, false},
+		{"the recreated ServiceAccount reports the pool", cephAAgain, admission.Update, "status", withStatus, pool, false},
+		{"an operator reports the pool", admin, admission.Update, "status", withStatus, pool, false},
+		{"the provider labels its pool", cephA, admission.Update, "", relabelled, pool, true},
+		{"the provider registers another identity", cephA, admission.Update, "", reregistered, pool, false},
+		{"an operator registers another identity", admin, admission.Update, "", reregistered, pool, true},
+		{"the provider creates its pool", cephA, admission.Create, "", pool, nil, false},
+		{"an operator creates a pool", admin, admission.Create, "", pool, nil, true},
+		{"an operator creates a pool with a status", admin, admission.Create, "", withStatus, nil, false},
+		{"the provider deletes its pool", cephA, admission.Delete, "", nil, pool, false},
+		{"the plugin's provider reports Ready", evpn, admission.Update, "status", plugReady, plug, true},
+		{"another provider reports the plugin", cephA, admission.Update, "status", plugReady, plug, false},
+		{"the plugin's provider writes its registration", evpn, admission.Update, "", plug, plug, false},
+		{"an operator creates a plugin", admin, admission.Create, "", plug, nil, true},
+	})
+}
+
+// TestFenceEntries: each enforcer entry of a Fence is its enforcer's
+// provider's; the lifecycle controller writes the conditions, no entry.
+func TestFenceEntries(t *testing.T) {
+	p := plugin(newLookup())
+	f := &runtimeapi.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e3"},
+		Spec: runtimeapi.FenceSpec{Enforcers: []string{"volumepool/ceph-a", "evpn"}}}
+	entry := func(name string) *runtimeapi.Fence {
+		c := f.DeepCopy()
+		c.Status.Enforcers = []runtimeapi.FenceEnforcerStatus{{Name: name, Phase: runtimeapi.FenceEnforcerEnforced}}
+		return c
+	}
+	complete := f.DeepCopy()
+	complete.Status.Conditions = []metav1.Condition{{Type: "Complete", Status: metav1.ConditionTrue}}
+	check(t, p, []row{
+		{"the pool's provider enforces", cephA, admission.Update, "status", entry("volumepool/ceph-a"), f, true},
+		{"the plugin's provider enforces", evpn, admission.Update, "status", entry("evpn"), f, true},
+		{"a provider writes another's entry", evpn, admission.Update, "status", entry("volumepool/ceph-a"), f, false},
+		{"a recreated ServiceAccount writes the entry", cephAAgain, admission.Update, "status", entry("volumepool/ceph-a"), f, false},
+		{"a provider removes another's entry", cephA, admission.Update, "status", f, entry("evpn"), false},
+		{"an operator writes an entry", admin, admission.Update, "status", entry("evpn"), f, false},
+		{"the lifecycle controller completes it", admin, admission.Update, "status", complete, f, true},
+		{"a provider completes it", cephA, admission.Update, "status", complete, f, false},
+		{"a Fence created with an entry", admin, admission.Create, "", entry("evpn"), nil, false},
+		{"an entry of an unknown enforcer", cephA, admission.Update, "status", entry("routed"), f, false},
+	})
+}
+
+// TestVolumeIntegrity: a Volume's FenceIntegrity condition is its pool's
+// provider's, and a provider writes the status of its own pool's Volumes
+// only.
+func TestVolumeIntegrity(t *testing.T) {
+	p := plugin(newLookup())
+	vol := &storage.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "data"},
+		Status: storage.VolumeStatus{VolumePoolRef: &storage.LocalObjectReference{Name: "ceph-a"}}}
+	restricted := vol.DeepCopy()
+	restricted.Status.Conditions = []metav1.Condition{{Type: "FenceIntegrity", Status: metav1.ConditionFalse, Reason: "Incident"}}
+	ready := vol.DeepCopy()
+	ready.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue}}
+	check(t, p, []row{
+		{"the pool's provider restricts its volume", cephA, admission.Update, "status", restricted, vol, true},
+		{"the pool's provider resolves it", cephA, admission.Update, "status", vol, restricted, true},
+		{"another provider restricts it", evpn, admission.Update, "status", restricted, vol, false},
+		{"an operator clears the restriction", admin, admission.Update, "status", vol, restricted, false},
+		{"the controller manager writes another condition", admin, admission.Update, "status", ready, vol, true},
+		{"another provider writes the volume's status", evpn, admission.Update, "status", ready, vol, false},
+		{"a Volume created restricted", admin, admission.Create, "", restricted, nil, false},
+	})
+}

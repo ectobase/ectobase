@@ -15,6 +15,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -27,7 +28,9 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var k8sClient client.Client
+// k8sClient is the operator; provider acts as network plugin evpn's
+// registered provider identity, which enforces its Fence entries.
+var k8sClient, provider client.Client
 
 func TestStale(t *testing.T) {
 	SetDefaultEventuallyPollingInterval(100 * time.Millisecond)
@@ -38,8 +41,10 @@ func TestStale(t *testing.T) {
 
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
-	k8sClient, _ = testenv.Start(testenv.Scheme())
+	var cfg *rest.Config
+	k8sClient, cfg = testenv.Start(testenv.Scheme())
 	testenv.CreateNetworkClass(context.Background(), k8sClient, "evpn", "evpn")
+	provider = testenv.ProviderClient(testenv.RegisterNetworkPlugin(context.Background(), k8sClient, cfg, "evpn", testenv.TestProvider), testenv.Scheme())
 })
 
 // staleClient reads through to the apiserver, except that:

@@ -120,7 +120,7 @@ var _ = Describe("lifecycle controller", func() {
 		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
 		failed := runtimeac.Fence(f.Name, f.Namespace).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithEnforcers(
 			runtimeac.FenceEnforcerStatus().WithName("evpn").WithPhase(runtimev1alpha1.FenceEnforcerFailed).WithMessage("backend down")))
-		Expect(k8sClient.Status().Apply(ctx, failed, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager("evpn")), client.ForceOwnership)).To(Succeed())
+		Expect(network.Provider.Status().Apply(ctx, failed, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager("evpn")), client.ForceOwnership)).To(Succeed())
 
 		Eventually(func(g Gomega) {
 			c := recoveryOf(g, m)

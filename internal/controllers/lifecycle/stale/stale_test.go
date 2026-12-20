@@ -304,7 +304,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
 		obj := runtimeac.Fence(f.Name, ns.Name).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithEnforcers(
 			runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(runtimev1alpha1.FenceEnforcerEnforced).WithMessage("test")))
-		Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)).To(Succeed())
+		Expect(provider.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)).To(Succeed())
 	}
 
 	It("derives the Fence from the grants the apiserver shows, not the cache's", func() {

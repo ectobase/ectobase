@@ -135,7 +135,7 @@ var _ = Describe("switch-over and release", func() {
 		Expect(central.Create(ctx, f)).To(Succeed())
 		enforced := runtimeac.Fence(f.Name, f.Namespace).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithEnforcers(
 			runtimeac.FenceEnforcerStatus().WithName(b.plugin).WithPhase(runtimev1alpha1.FenceEnforcerEnforced)))
-		Expect(central.Status().Apply(ctx, enforced, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(b.plugin)), client.ForceOwnership)).To(Succeed())
+		Expect(b.provider.Status().Apply(ctx, enforced, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(b.plugin)), client.ForceOwnership)).To(Succeed())
 		complete := runtimeac.Fence(f.Name, f.Namespace).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithConditions(
 			metav1ac.Condition().WithType(runtimev1alpha1.ConditionComplete).WithStatus(metav1.ConditionTrue).
 				WithReason(runtimev1alpha1.ReasonEnforced).WithMessage("enforced").WithLastTransitionTime(metav1.Now())))

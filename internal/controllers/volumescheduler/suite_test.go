@@ -25,6 +25,10 @@ import (
 var (
 	k8sClient client.Client
 	cfg       *rest.Config
+	// provider acts as testenv.TestProvider, the provider identity the
+	// specs' pools register: it reports their status (design §4.26).
+	provider    client.Client
+	providerRef *storagev1alpha1.ProviderIdentityReference
 )
 
 func TestVolumeScheduler(t *testing.T) {
@@ -37,6 +41,9 @@ func TestVolumeScheduler(t *testing.T) {
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	k8sClient, cfg = testenv.Start(testenv.Scheme())
+	providerCfg, uid := testenv.ProviderIdentity(context.Background(), cfg, testenv.TestProvider)
+	provider = testenv.ProviderClient(providerCfg, testenv.Scheme())
+	providerRef = &storagev1alpha1.ProviderIdentityReference{Name: testenv.TestProvider, UID: uid}
 })
 
 // staleClient reads through to the apiserver, except for Volumes frozen with

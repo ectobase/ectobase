@@ -60,7 +60,7 @@ var _ = Describe("fences", func() {
 		report := func(enforcer string, phase runtimev1alpha1.FenceEnforcerPhase) {
 			obj := runtimeac.Fence(fence.Name, ns.Name).WithUID(fence.UID).WithStatus(runtimeac.FenceStatus().
 				WithEnforcers(runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(phase).WithMessage(string(phase))))
-			Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)),
+			Expect(provider.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)),
 				client.ForceOwnership)).To(Succeed())
 		}
 		report("evpn", runtimev1alpha1.FenceEnforcerEnforced)
@@ -85,7 +85,7 @@ var _ = Describe("fences", func() {
 		report := func(enforcer string, phase runtimev1alpha1.FenceEnforcerPhase) error {
 			obj := runtimeac.Fence(fence.Name, ns.Name).WithUID(fence.UID).WithStatus(runtimeac.FenceStatus().
 				WithEnforcers(runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(phase).WithMessage(string(phase))))
-			return k8sClient.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)
+			return provider.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)
 		}
 		complete := func() error {
 			obj := runtimeac.Fence(fence.Name, ns.Name).WithUID(fence.UID).WithStatus(runtimeac.FenceStatus().

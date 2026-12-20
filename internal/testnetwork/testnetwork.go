@@ -27,6 +27,7 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/networkprovider"
 )
 
@@ -36,6 +37,10 @@ type Network struct {
 	Plugin string
 	// Backend is the fake NetworkRuntime it drives.
 	Backend *fake.NetworkRuntime
+	// Provider acts as the plugin's registered provider identity, the one
+	// the networkprovider runs as: a spec writes a provider fact (a Fence
+	// entry) through it.
+	Provider client.Client
 
 	c     client.Client
 	hooks *hooks
@@ -58,11 +63,15 @@ type Network struct {
 // it withdrew it, so a suite that deletes placed grants needs it running.
 func Start(c client.Client, cfg *rest.Config, plugin string) *Network {
 	n := &Network{Plugin: plugin, Backend: fake.NewNetworkRuntime(), c: c, hooks: &hooks{plugin: plugin}, held: map[client.ObjectKey]chan struct{}{}}
+	// The plugin is registered with its own provider identity, which the
+	// networkprovider runs as (design §4.26).
+	providerCfg := testenv.RegisterNetworkPlugin(context.Background(), c, cfg, plugin, plugin)
+	n.Provider = testenv.ProviderClient(providerCfg, c.Scheme())
 	conn := &holdingConn{ClientConnInterface: fake.Serve(ginkgo.GinkgoT(), n.Backend.Register), n: n}
 	p, err := networkprovider.New(networkprovider.Options{
 		Plugin:                plugin,
 		Hooks:                 n.hooks,
-		Config:                cfg,
+		Config:                providerCfg,
 		NetworkRuntime:        conn,
 		ResyncInterval:        time.Second,
 		DisableLeaderElection: true,

@@ -60,7 +60,7 @@ var _ = Describe("storage", func() {
 	})
 
 	It("serves cluster-scoped VolumePools with a status subresource and generation tracking", func() {
-		pool := &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{GenerateName: "vpool-"}}
+		pool := &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{GenerateName: "vpool-"}, Spec: storagev1alpha1.VolumePoolSpec{IdentityRef: providerRef}}
 		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, pool)
 		Expect(pool.Namespace).To(BeEmpty())
@@ -79,7 +79,7 @@ var _ = Describe("storage", func() {
 				LastTransitionTime: metav1.Now(), ObservedGeneration: 1,
 			}},
 		}
-		Expect(k8sClient.Status().Update(ctx, pool)).To(Succeed())
+		Expect(provider.Status().Update(ctx, pool)).To(Succeed())
 
 		got := &storagev1alpha1.VolumePool{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), got)).To(Succeed())
@@ -199,18 +199,18 @@ var _ = Describe("storage", func() {
 	})
 
 	It("keeps a VolumePool's capabilities and rejects a duplicate", func() {
-		pool := &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{GenerateName: "vpool-"}}
+		pool := &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{GenerateName: "vpool-"}, Spec: storagev1alpha1.VolumePoolSpec{IdentityRef: providerRef}}
 		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, pool)
 
 		pool.Status.Capabilities = []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}
-		Expect(k8sClient.Status().Update(ctx, pool)).To(Succeed())
+		Expect(provider.Status().Update(ctx, pool)).To(Succeed())
 		got := &storagev1alpha1.VolumePool{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), got)).To(Succeed())
 		Expect(got.Status.Capabilities).To(Equal([]string{"oci-disk"}))
 
 		got.Status.Capabilities = []string{"oci-disk", "oci-disk"}
-		err := k8sClient.Status().Update(ctx, got)
+		err := provider.Status().Update(ctx, got)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a duplicate capability: expected Invalid, got %v", err)
 	})
 

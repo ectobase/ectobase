@@ -67,6 +67,9 @@ type backend struct {
 	// raw reaches the fake without recording.
 	raw   networkruntimev1alpha1.NetworkRuntimeClient
 	hooks *testHooks
+	// provider acts as the plugin's registered provider identity, once
+	// start ran.
+	provider client.Client
 }
 
 func newBackend() *backend {
@@ -94,6 +97,11 @@ func (b *backend) start(mutate ...func(*networkprovider.Options)) {
 	}
 	for _, m := range mutate {
 		m(&opts)
+	}
+	// The provider runs as the plugin's registered identity (design §4.26).
+	if opts.Config == centralCfg {
+		opts.Config = testenv.RegisterNetworkPlugin(ctx, central, centralCfg, opts.Plugin, opts.Plugin)
+		b.provider = testenv.ProviderClient(opts.Config, central.Scheme())
 	}
 	pctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

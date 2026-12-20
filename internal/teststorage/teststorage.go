@@ -73,11 +73,14 @@ func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme 
 	// Backend.SetCapability.
 	backend := fake.NewVolumeRuntime()
 	backend.Capabilities[volumeprovider.CapabilityVolumeWriterHandoff] = "true"
+	// The pool is registered with its own provider identity, which the
+	// volumeprovider runs as (design §4.26).
+	providerCfg := testenv.RegisterVolumePool(ctx, central, cfg, pool, pool)
 	p, err := volumeprovider.New(volumeprovider.Options{
 		Pool:                  pool,
 		Provisioner:           Provisioner,
 		Capacity:              resource.MustParse("1Ti"),
-		Config:                cfg,
+		Config:                providerCfg,
 		VolumeRuntime:         fake.Serve(ginkgo.GinkgoT(), backend.Register),
 		ResyncInterval:        time.Second,
 		DisableLeaderElection: true,
