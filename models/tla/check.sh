@@ -52,6 +52,8 @@ quick=(
   "MCAllocation MCAllocationNoHoldAddedAfterRetirement NoHoldAddedAfterRetirement"
   "MCAllocation MCAllocationNoEntryRemovedUnderHold NoEntryRemovedUnderHold"
   "MCAllocation MCAllocationLiveIncarnation pass"
+  "MCHostLost HostLost pass"
+  "MCHostLost HostLostSkew pass"
 )
 full=(
   "MCMigration MigrationFixedPaused pass"
@@ -88,6 +90,9 @@ mutations=(
   "MCWriterHandoff WriterHandoff OnlyAuthorizedWriter incarnationIsEvidence"
   "MCWriterHandoff WriterHandoff ExecutionAuthorized hostWideBlocklist"
   "MCWriterHandoff WriterHandoffTwoVolumes ExecutionAuthorized partialResume"
+  "MCHostLost HostLostSkew LostSerialized lostWithoutMarker"
+  "MCHostLost HostLostSkew LostSerialized renewMarked"
+  "MCHostLost HostLost DeadHostDeclaredLost restartRemarks"
 )
 
 case $mode in

@@ -1,6 +1,6 @@
 # Protocol models (TLA+)
 
-Three TLA+ models of the cell protocols in
+Four TLA+ models of the cell protocols in
 `docs/specs/2026-12-19-ectobase-cell-allocation-fencing-design.md` (cited as
 **[af]**), checked with TLC. They are the first step of the verification track
 for B7.4b.10–.16. The randomized envtest simulator comes later and is not here.
@@ -11,6 +11,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `Allocation.tla` | fencing tokens, `HostAllocation` reserve / bind / confirm / void / remove, capacity, Host incarnations, quarantine and inventory, the computelet's activation gate | [af] §3, §4.4–4.8, §4.14–4.19 |
 | `Migration.tla` | live migration: two attempts, hand-off, cancellation, the point of no return, switch-over, paused receive and promotion, rollback, recovery, the destination's eligibility, and the approved fixes M1–M3 as switches | [af] §4.8 (T1), §4.22, the decision "paused receive mode", plan B B7.4b.13, and the code (below) |
 | `WriterHandoff.tla` | effective storage writer authority across hops A → B → C → A, separately from guest execution: the Ceph writer handoff, fence release on evidence, and the four irreversible milestones | [af] §4.24, §4.25 |
+| `HostLost.tla` | the Lost declaration of a host, serialized on its host Lease: the lost marker CAS, renewals of a marked Lease refused, Lost admitted only on the marker, completion by the next leader | [af] §4.21 "Lost serialized on the Lease", plan B B7.4b.17, spec #72 |
 
 ## Running
 
@@ -30,8 +31,9 @@ when an outcome differs. One configuration by hand:
 nix shell nixpkgs#tlaplus18 -c models/tla/run.sh MCMigration ScnDeathBeforeCommit -difftrace
 ```
 
-`MCAllocation.tla`, `MCMigration.tla` and `MCWriterHandoff.tla` are the
-model-checking modules; each `.cfg` is one configuration.
+`MCAllocation.tla`, `MCMigration.tla`, `MCWriterHandoff.tla` and
+`MCHostLost.tla` are the model-checking modules; each `.cfg` is one
+configuration.
 
 ### CI policy ([af] §4.23)
 
@@ -80,6 +82,8 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `WriterHandoffOobBreach` | quick | the same: an out-of-band removal is a breach | fails (S2) | 673 (to the violation) | < 1 s |
 | `WriterHandoffExpiry` | quick | today's expiring fence, a partitioned old writer | fails (S1) | 329 (to the violation) | < 1 s |
 | `WriterHandoffRenew` | quick | fences renewed while the provider is up, lapsing in an outage | fails (S1) | 277 (to the violation) | < 1 s |
+| `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, two failovers; safety and liveness (`DeadHostDeclaredLost`) | pass | 2,676 | < 1 s |
+| `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 2,676 | < 1 s |
 
 ### Model validation by mutation
 
@@ -115,6 +119,9 @@ name the property; the table names the one the configuration checks.
 | `hostWideBlocklist`: the old host is blocklisted, not the old instance | requirement 18 | `WriterHandoff` | `ExecutionAuthorized` fails (A → B → C → A: the returning host's new client is fenced) |
 | `partialResume`: the runtime `Promote` after some volumes | [af] §4.24, requirement 16 | `WriterHandoffTwoVolumes` | `ExecutionAuthorized` fails |
 | `breakAnyLock`: the lock is broken whoever holds it | [af] §4.24 Promote step 4 | `WriterHandoff` | passes (note N8; not in `make models-mutations`) |
+| `lostWithoutMarker`: Lost admitted on the Lease resourceVersion, without the marker (the rule before B7.4b.17) | [af] §4.21 "Lost serialized on the Lease" | `HostLostSkew` | `LostSerialized` fails (a renewal commits between admission and the Host write) |
+| `renewMarked`: renewals (and a restarted session) of a marked Lease admitted | the same, step 2 | `HostLostSkew` | `LostSerialized` fails |
+| `restartRemarks`: the next leader marks a marked Lease again instead of completing it | the same, completion by the next leader | `HostLost` | liveness (`DeadHostDeclaredLost`) fails: the second marker write is refused forever |
 | `FenceMode = "expiry"` / `"renew"` (a constant, not a mutation) | [af] §4.25 release on evidence | `WriterHandoffExpiry`, `WriterHandoffRenew` | `WriterAuthority` fails (in the quick set as fixtures) |
 
 Without the rogue writer, `bindIgnoresEntry` and `reserveIgnoresCapacity` pass
@@ -345,6 +352,25 @@ same race shows that `Verify` must also accept the evidence that the old
 client is gone: a release on that evidence may already have removed the
 entry, and a verify that only reads the blocklist would then never pass.
 
+### Lost serialized on the Lease (`HostLost.tla`)
+
+One host name: its Host object (incarnations 1 and 2), its host Lease
+(holder `<hostUID>/<session>`, a resourceVersion, the lost marker), the
+host's computelet (renewals, a restarted session, death), and the controller
+manager's hostwatch with cellcontrollers' admission, which fails over.
+
+| Property | Meaning |
+|---|---|
+| `LostSerialized` | Lost never commits past a renewal of the incarnation it names (the write skew between the Host and the Lease) |
+| `MarkedNeverRenewed` | a marked Lease is never renewed: its incarnation's sessions are never live again (B7.4b.17's deviation: a restarted session of the same incarnation is refused too) |
+| `LostStaysLost` | a Lost incarnation has not renewed since the Lease state Lost was decided on |
+| `DeadHostDeclaredLost` (liveness) | a host that stops renewing while it holds its incarnation's Lease is declared Lost or recreated, also across a failover between the marker and the Lost write |
+
+**Result.** With the marker (`HostLost`), every property holds. Without it
+(`lostWithoutMarker`, the rule before B7.4b.17), TLC finds the write skew:
+`Observe` (the Lease at rv 1), `AdmitRead` (held by the current UID at rv 1),
+`Renew` (rv 2), `Commit`: a live host is declared Lost.
+
 ### Counterexample scenarios (regression fixtures)
 
 Each scenario has an event recorded in `ev` when it happens, and a property
@@ -556,6 +582,27 @@ corrected wording.
   unmap would remove the client first).
 - One storage provider; per-volume handoffs run independently and in any
   interleaving.
+- Not modelled (decided after the model, [af] §4.25, §4.26): the 2106 bound
+  of a Ceph entry (an evidence-mode entry never lapses here); the cluster-wide
+  obligation record (F1: one provider here); obligation IDs and the
+  conditional release (F3: `Release` checks live evidence, so stale evidence
+  cannot occur); a shortened entry kept until it lapses (F2); integrity
+  incidents and their acknowledgement; and CF.4's refusal of new access
+  (`Grant`, `NodePromote`) while an owed entry is missing. `WriterHandoffOob`
+  shows such a breach is detectable, not that no new writer is admitted
+  during it.
+
+**HostLost.tla**
+
+- Time is abstracted: the hostwatch may propose Lost on any copy of the
+  Lease it reads. The observation window decides when a proposal is right,
+  not whether the serialization holds.
+- One host name; resourceVersions are one counter of the Lease; the Host
+  write's `metadata.uid` precondition is the Host's incarnation. The fencing
+  token on the marker and the Lost write (FI6) is not modelled: a deposed
+  controller manager is a crash here, its in-flight writes are not.
+- A new incarnation's takeover removes the marker (B7.4b.17 leaves it inert);
+  readmission (§4.27) and an admin's removal of the marker are not modelled.
 
 **None of the models covers** the boundary and credentials (§4.20), the snapshot
 sweep (§4.11), the restore procedure (§4.17), the journal's durability states,
@@ -648,3 +695,14 @@ or central's Reserve/Commit (Stage 3).
 | `Retire` | source retire: dm error table, unmap, the evidence |
 | `Release`, `Reestablish`, `Expire` | release on evidence, durable obligations, an entry lapsing (expiry/renew only) |
 | `OobRemove`, `Partition`/`Heal`, `ProviderDown`/`ProviderUp`, `Reboot`, `Reuse`, `Remap` | the faults: out-of-band removal, partition and reconnect, provider outage, host reboot, host reuse with a new incarnation, an old node mapping rw again |
+
+### HostLost.tla
+
+| Model action | Design ([af] §4.21; plan B B7.4b.17) |
+|---|---|
+| `Renew`, `Restart` | the computelet's Lease renewal and a new session's takeover; hvadmission refuses both on a marked Lease |
+| `RecreateHost`, `TakeOver` | a cell admin recreates the Host; the new incarnation's first session takes the Lease |
+| `Observe` | the hostwatch's read past its cache (step 3); a Lease already marked for the incarnation is completed |
+| `Mark` | the lost-marker CAS at the resourceVersion seen unrenewed |
+| `AdmitRead`, `Commit` | cellcontrollers' quorum read of the Lease, then the Host write with its `metadata.uid` precondition |
+| `Crash` | a controller manager failover |
