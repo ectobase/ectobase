@@ -20,7 +20,7 @@ import (
 // runtimeReport is host's machine runtime report for incarnation uid.
 func runtimeReport(host string, uid types.UID) *runtimeapi.HostProviderStatus {
 	return &runtimeapi.HostProviderStatus{
-		ObjectMeta: metav1.ObjectMeta{Name: runtimeapi.HostProviderStatusName(uid, runtimeapi.ProviderMachineRuntime, "ch")},
+		ObjectMeta: metav1.ObjectMeta{Name: runtimeapi.HostProviderStatusName(uid, runtimeapi.ProviderMachineRuntime, uid)},
 		Spec: runtimeapi.HostProviderStatusSpec{
 			HostRef:     runtimeapi.HostReference{Name: host, UID: uid},
 			ProviderRef: runtimeapi.ProviderReference{Kind: runtimeapi.ProviderMachineRuntime, Name: "ch", UID: uid},

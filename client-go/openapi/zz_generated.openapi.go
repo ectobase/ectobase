@@ -3984,7 +3984,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostProviderStatus(ref common.Referenc
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "HostProviderStatus is one provider's readiness for one Host incarnation (cell allocation and fencing design §4.26), named \"<host UID>.<provider kind, lowercase>.<provider name>\". The broker writes its spec, the provider its status: a VolumePool's or a network plugin's provider in central, from which the broker reflects it into the cell; the host's computelet, for its machine runtime, in the cell, from which the broker reflects it into central. A placement needs, for every provider it uses, a current report with Ready and FenceIntegrityHealthy True.",
+				Description: "HostProviderStatus is one provider's readiness for one Host incarnation (cell allocation and fencing design §4.26), named \"<host UID>.<provider kind, lowercase>.<provider UID>\". The broker writes its spec, the provider its status: a VolumePool's or a network plugin's provider in central, from which the broker reflects it into the cell; the host's computelet, for its machine runtime, in the cell, from which the broker reflects it into central. A placement needs, for every provider it uses, a current report with Ready and FenceIntegrityHealthy True.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {

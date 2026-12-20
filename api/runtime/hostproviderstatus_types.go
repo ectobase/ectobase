@@ -132,10 +132,13 @@ type HostProviderStatusList struct {
 	Items []HostProviderStatus
 }
 
-// HostProviderStatusName is the name of the report on provider for the Host
-// incarnation hostUID: "<host UID>.<kind, lowercase>.<provider name>". A
-// Host UID is unique across cells and incarnations, so one name is one
-// report, in central and in the cell.
-func HostProviderStatusName(hostUID types.UID, kind ProviderKind, provider string) string {
-	return string(hostUID) + "." + strings.ToLower(string(kind)) + "." + provider
+// HostProviderStatusName is the name of the report on the provider of kind
+// and UID providerUID for the Host incarnation hostUID:
+// "<host UID>.<kind, lowercase>.<provider UID>". Both UIDs are unique
+// across cells, incarnations and recreations, so one name is one report,
+// in central and in the cell, and a provider recreated under its old name
+// (a new UID) never meets a report of its predecessor. Validation holds
+// each UID to a DNS label, so a name is at most 63+1+14+1+63 characters.
+func HostProviderStatusName(hostUID types.UID, kind ProviderKind, providerUID types.UID) string {
+	return string(hostUID) + "." + strings.ToLower(string(kind)) + "." + string(providerUID)
 }

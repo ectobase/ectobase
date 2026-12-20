@@ -13,7 +13,9 @@ import (
 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"go.opendefense.cloud/kit/apiserver/resource"
@@ -81,23 +83,19 @@ func validateHostProviderStatus(o *HostProviderStatus) field.ErrorList {
 	spec := field.NewPath("spec")
 	host, provider := spec.Child("hostRef"), spec.Child("providerRef")
 	errs = append(errs, validateHostName(o.Spec.HostRef.Name, host.Child("name"))...)
-	if o.Spec.HostRef.UID == "" {
-		errs = append(errs, field.Required(host.Child("uid"), "the Host incarnation"))
-	}
+	errs = append(errs, validateNameUID(o.Spec.HostRef.UID, host.Child("uid"), "the Host incarnation")...)
 	if !slices.Contains(ProviderKinds, o.Spec.ProviderRef.Kind) {
 		errs = append(errs, field.NotSupported(provider.Child("kind"), o.Spec.ProviderRef.Kind, ProviderKinds))
 	}
 	for _, msg := range apimachineryvalidation.NameIsDNSSubdomain(o.Spec.ProviderRef.Name, false) {
 		errs = append(errs, field.Invalid(provider.Child("name"), o.Spec.ProviderRef.Name, msg))
 	}
-	if o.Spec.ProviderRef.UID == "" {
-		errs = append(errs, field.Required(provider.Child("uid"), ""))
-	}
+	errs = append(errs, validateNameUID(o.Spec.ProviderRef.UID, provider.Child("uid"), "the provider's UID")...)
 	if o.Spec.ProviderRef.Kind == ProviderMachineRuntime && o.Spec.ProviderRef.UID != o.Spec.HostRef.UID {
 		errs = append(errs, field.Invalid(provider.Child("uid"), o.Spec.ProviderRef.UID, "a MachineRuntime's report names the Host's UID"))
 	}
-	if want := HostProviderStatusName(o.Spec.HostRef.UID, o.Spec.ProviderRef.Kind, o.Spec.ProviderRef.Name); o.Name != want {
-		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, "must be "+want+": <host UID>.<provider kind, lowercase>.<provider name>"))
+	if want := HostProviderStatusName(o.Spec.HostRef.UID, o.Spec.ProviderRef.Kind, o.Spec.ProviderRef.UID); o.Name != want {
+		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, "must be "+want+": <host UID>.<provider kind, lowercase>.<provider UID>"))
 	}
 	errs = append(errs, validateHostAddresses(o.Spec.Addresses, spec.Child("addresses"))...)
 
@@ -134,6 +132,20 @@ func validateHostProviderStatus(o *HostProviderStatus) field.ErrorList {
 		if !slices.Contains(scopes, in.Scope) {
 			errs = append(errs, field.NotSupported(p.Child("scope"), in.Scope, scopes))
 		}
+	}
+	return errs
+}
+
+// validateNameUID holds a UID that is part of a report's name to a DNS
+// label: a UID the apiserver assigns always is one, and the name stays
+// bounded (HostProviderStatusName).
+func validateNameUID(uid types.UID, p *field.Path, what string) field.ErrorList {
+	if uid == "" {
+		return field.ErrorList{field.Required(p, what)}
+	}
+	var errs field.ErrorList
+	for _, msg := range validation.IsDNS1123Label(string(uid)) {
+		errs = append(errs, field.Invalid(p, uid, msg))
 	}
 	return errs
 }

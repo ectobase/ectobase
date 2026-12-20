@@ -7,6 +7,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,7 +32,7 @@ var _ = Describe("host provider statuses", func() {
 	BeforeEach(func() {
 		uid := uuid.NewUUID()
 		report = &runtimev1alpha1.HostProviderStatus{
-			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(uid, runtimev1alpha1.ProviderVolumePool, "ceph-a")},
+			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(uid, runtimev1alpha1.ProviderVolumePool, "pool-uid")},
 			Spec: runtimev1alpha1.HostProviderStatusSpec{
 				HostRef:     runtimev1alpha1.HostReference{Name: "host-1", UID: uid},
 				ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: "pool-uid"},
@@ -78,5 +79,36 @@ var _ = Describe("host provider statuses", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(report), got)).To(Succeed())
 		got.Spec.ProviderRef.UID = "another-pool"
 		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, got))).To(BeTrue(), "a changed providerRef")
+	})
+})
+
+// A provider recreated under its name has a new UID, so its reports are
+// new objects: a report of the predecessor neither blocks nor stands in for
+// them (user decision 2026-12-20; plan B PR.1).
+var _ = Describe("a recreated provider's reports", func() {
+	ctx := envtest.Context()
+
+	It("never collide with its predecessor's", func() {
+		host := uuid.NewUUID()
+		report := func(poolUID types.UID) *runtimev1alpha1.HostProviderStatus {
+			return &runtimev1alpha1.HostProviderStatus{
+				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(host, runtimev1alpha1.ProviderVolumePool, poolUID)},
+				Spec: runtimev1alpha1.HostProviderStatusSpec{
+					HostRef:     runtimev1alpha1.HostReference{Name: "host-1", UID: host},
+					ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: poolUID},
+				},
+			}
+		}
+		old, recreated := report(uuid.NewUUID()), report(uuid.NewUUID())
+		Expect(k8sClient.Create(ctx, old)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, old))).To(Succeed()) })
+		Expect(k8sClient.Create(ctx, recreated)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, recreated))).To(Succeed()) })
+		Expect(old.Name).NotTo(Equal(recreated.Name))
+
+		By("the predecessor's name with the new UID is no report")
+		squat := report(recreated.Spec.ProviderRef.UID)
+		squat.Name = old.Name
+		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, squat))).To(BeTrue())
 	})
 })

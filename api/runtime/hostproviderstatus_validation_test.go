@@ -11,6 +11,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 func validReport() *HostProviderStatus {
@@ -29,7 +30,7 @@ func validReport() *HostProviderStatus {
 			Incidents: []ProviderIncident{{ID: "i-1", Scope: IncidentScopeHost}},
 		},
 	}
-	r.Name = HostProviderStatusName("u-1", ProviderVolumePool, "ceph-a")
+	r.Name = HostProviderStatusName("u-1", ProviderVolumePool, "pool-uid")
 	return r
 }
 
@@ -40,7 +41,7 @@ func validReport() *HostProviderStatus {
 // and incidents with an ID and a scope; the references are immutable.
 func TestHostProviderStatusValidation(t *testing.T) {
 	ctx := context.Background()
-	if r := validReport(); r.Name != "u-1.volumepool.ceph-a" {
+	if r := validReport(); r.Name != "u-1.volumepool.pool-uid" {
 		t.Fatalf("name %q", r.Name)
 	}
 	if errs := validReport().Validate(ctx); len(errs) > 0 {
@@ -48,7 +49,7 @@ func TestHostProviderStatusValidation(t *testing.T) {
 	}
 	runtimeReport := validReport()
 	runtimeReport.Spec.ProviderRef = ProviderReference{Kind: ProviderMachineRuntime, Name: "ch.ectobase.dev", UID: "u-1"}
-	runtimeReport.Name = HostProviderStatusName("u-1", ProviderMachineRuntime, "ch.ectobase.dev")
+	runtimeReport.Name = HostProviderStatusName("u-1", ProviderMachineRuntime, "u-1")
 	if errs := runtimeReport.Validate(ctx); len(errs) > 0 {
 		t.Fatalf("a machine runtime's report: %v", errs)
 	}
@@ -58,7 +59,22 @@ func TestHostProviderStatusValidation(t *testing.T) {
 		want  string
 	}{
 		{"another name", func(r *HostProviderStatus) { r.Name = "host-1.volumepool.ceph-a" }, "metadata.name"},
-		{"the name of another provider", func(r *HostProviderStatus) { r.Name = HostProviderStatusName("u-1", ProviderVolumePool, "ceph-b") }, "metadata.name"},
+		{"the name of another provider", func(r *HostProviderStatus) { r.Name = HostProviderStatusName("u-1", ProviderVolumePool, "other-pool-uid") }, "metadata.name"},
+		{"the name of a recreated provider", func(r *HostProviderStatus) {
+			r.Spec.ProviderRef.UID = "recreated-pool-uid"
+		}, "metadata.name"},
+		{"a provider UID that is no DNS label", func(r *HostProviderStatus) {
+			r.Spec.ProviderRef.UID = "Pool.UID"
+			r.Name = HostProviderStatusName("u-1", ProviderVolumePool, "Pool.UID")
+		}, "spec.providerRef.uid"},
+		{"a provider UID too long for a label", func(r *HostProviderStatus) {
+			r.Spec.ProviderRef.UID = types.UID(strings.Repeat("a", 64))
+			r.Name = HostProviderStatusName("u-1", ProviderVolumePool, r.Spec.ProviderRef.UID)
+		}, "spec.providerRef.uid"},
+		{"a host UID that is no DNS label", func(r *HostProviderStatus) {
+			r.Spec.HostRef.UID, r.Status.ObservedHostUID = "U_1", "U_1"
+			r.Name = HostProviderStatusName("U_1", ProviderVolumePool, "pool-uid")
+		}, "spec.hostRef.uid"},
 		{"no host", func(r *HostProviderStatus) { r.Spec.HostRef.Name = "" }, "spec.hostRef.name"},
 		{"no host UID", func(r *HostProviderStatus) { r.Spec.HostRef.UID = "" }, "spec.hostRef.uid"},
 		{"an unknown kind", func(r *HostProviderStatus) { r.Spec.ProviderRef.Kind = "Accelerator" }, "spec.providerRef.kind"},
@@ -75,7 +91,7 @@ func TestHostProviderStatusValidation(t *testing.T) {
 		}, "status.incidents[1].id"},
 		{"a machine runtime of another UID", func(r *HostProviderStatus) {
 			r.Spec.ProviderRef = ProviderReference{Kind: ProviderMachineRuntime, Name: "ch", UID: "other"}
-			r.Name = HostProviderStatusName("u-1", ProviderMachineRuntime, "ch")
+			r.Name = HostProviderStatusName("u-1", ProviderMachineRuntime, "other")
 		}, "spec.providerRef.uid"},
 	} {
 		r := validReport()
@@ -93,9 +109,12 @@ func TestHostProviderStatusValidation(t *testing.T) {
 	}{
 		{"another host UID", func(r *HostProviderStatus) {
 			r.Spec.HostRef.UID, r.Status.ObservedHostUID = "u-2", "u-2"
-			r.Name = HostProviderStatusName("u-2", ProviderVolumePool, "ceph-a")
+			r.Name = HostProviderStatusName("u-2", ProviderVolumePool, "pool-uid")
 		}, "spec.hostRef"},
-		{"another provider UID", func(r *HostProviderStatus) { r.Spec.ProviderRef.UID = "other" }, "spec.providerRef"},
+		{"another provider UID", func(r *HostProviderStatus) {
+			r.Spec.ProviderRef.UID = "other"
+			r.Name = HostProviderStatusName("u-1", ProviderVolumePool, "other")
+		}, "spec.providerRef"},
 	} {
 		r := validReport()
 		tc.spoil(r)
