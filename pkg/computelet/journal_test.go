@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -141,8 +142,104 @@ func TestJournalStates(t *testing.T) {
 		}
 		_, _ = f.WriteString("1234abcd {\"entry\":{\"id\":9")
 		_ = f.Close()
-		if err := OpenJournal(dir).Verify(ann); err != nil {
+		j := OpenJournal(dir)
+		if err := j.Verify(ann); err != nil {
 			t.Fatal(err)
+		}
+		// The torn tail is truncated before the next append: the record
+		// does not continue the torn line, and the journal reads back.
+		if _, err := j.Begin(JournalCreateMachine, machineKey("i1", 1)); err != nil {
+			t.Fatal(err)
+		}
+		_ = j.Close()
+		k := openVerified(t, dir, ann)
+		if es := k.Entries(); len(es) != 1 || es[0].Op != JournalCreateMachine {
+			t.Fatalf("entries %+v", es)
+		}
+	})
+}
+
+// TestJournalFailedWrite: a write that fails mid-session leaves no torn
+// bytes for the next record to follow: they are truncated at once, or the
+// journal records nothing until it is verified again.
+func TestJournalFailedWrite(t *testing.T) {
+	torn := func(fails ...string) func(string) error {
+		return func(step string) error {
+			if slices.Contains(fails, step) {
+				return syscall.EIO
+			}
+			return nil
+		}
+	}
+	t.Run("a torn append is truncated, and the next one is a record", func(t *testing.T) {
+		dir := initDir(t)
+		j := openVerified(t, dir, "")
+		j.fault = torn(faultAppendTorn)
+		if _, err := j.Begin(JournalCreateMachine, machineKey("i1", 1)); !errors.Is(err, ErrJournalUnwritable) {
+			t.Fatalf("got %v", err)
+		}
+		j.fault = nil
+		if _, err := j.Begin(JournalCreateMachine, machineKey("i2", 1)); err != nil {
+			t.Fatal(err)
+		}
+		k := openVerified(t, dir, j.Annotation())
+		if es := k.Entries(); len(es) != 1 || es[0].Key.Machine != "i2" {
+			t.Fatalf("entries %+v, want only i2's", es)
+		}
+	})
+	t.Run("a torn append that cannot be truncated: nothing is recorded until the journal is verified again", func(t *testing.T) {
+		dir := initDir(t)
+		j := openVerified(t, dir, "")
+		ann := j.Annotation()
+		j.fault = torn(faultAppendTorn, faultTruncate)
+		if _, err := j.Begin(JournalCreateMachine, machineKey("i1", 1)); !errors.Is(err, ErrJournalUnwritable) {
+			t.Fatalf("got %v", err)
+		}
+		j.fault = nil
+		if !j.Broken() {
+			t.Fatal("the journal is broken")
+		}
+		if _, err := j.Begin(JournalCreateMachine, machineKey("i2", 1)); !errors.Is(err, ErrJournalUnwritable) {
+			t.Fatalf("an intent after the failed write: %v, want ErrJournalUnwritable", err)
+		}
+		wantReason(t, j.Err(), ReasonJournalUnwritable)
+		if a := j.Annotation(); a != "" {
+			t.Fatalf("a broken journal names %q on the Lease", a)
+		}
+		// Verified again (by this session or the next), the torn tail is
+		// truncated and records follow.
+		if err := j.Verify(ann); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := j.Begin(JournalCreateMachine, machineKey("i3", 1)); err != nil {
+			t.Fatal(err)
+		}
+		k := openVerified(t, dir, ann)
+		if es := k.Entries(); len(es) != 1 || es[0].Key.Machine != "i3" {
+			t.Fatalf("entries %+v, want only i3's", es)
+		}
+	})
+	t.Run("a compaction that fails after its rename: nothing is appended to the replaced file", func(t *testing.T) {
+		dir := initDir(t)
+		j := openVerified(t, dir, "")
+		ann := j.Annotation()
+		j.fault = torn(faultCompactRenamed)
+		if err := j.Compact(); err == nil {
+			t.Fatal("the compaction fails")
+		}
+		j.fault = nil
+		if _, err := j.Begin(JournalCreateMachine, machineKey("i1", 1)); !errors.Is(err, ErrJournalUnwritable) {
+			t.Fatalf("an intent after the failed compaction: %v, want ErrJournalUnwritable", err)
+		}
+		if err := j.Verify(ann); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := j.Begin(JournalCreateMachine, machineKey("i2", 1)); err != nil {
+			t.Fatal(err)
+		}
+		k := openVerified(t, dir, j.Annotation())
+		if es := k.Entries(); len(es) != 1 || es[0].Key.Machine != "i2" {
+			t.Fatalf("entries %+v, want i2's in the compacted journal", es)
 		}
 	})
 }

@@ -277,6 +277,8 @@ var ErrJournalUnverified = errors.New("the operation journal is not verified")
 // Fault points of a journal's writes, for tests.
 const (
 	faultAppend           = "append"
+	faultAppendTorn       = "append-torn"
+	faultTruncate         = "truncate"
 	faultCompactWritten   = "compact-written"
 	faultCompactSynced    = "compact-synced"
 	faultCompactRenamed   = "compact-renamed"
@@ -315,6 +317,13 @@ type Journal struct {
 	next     uint64
 	appended int
 	f        *os.File
+	// size is how many bytes of the file hold complete records: where the
+	// next append goes. A torn tail beyond it (an append a crash or a
+	// failed write cut short) is truncated before anything is appended.
+	size int64
+	// broken is why a write failed and left the file in a state not known;
+	// nothing is recorded until Verify reads the journal again (Broken).
+	broken error
 
 	// fault, if set, fails a write at a step (tests); now is the clock.
 	fault func(step string) error
@@ -337,6 +346,7 @@ func OpenJournal(dir string) *Journal {
 // not shared yet.
 func (j *Journal) reload() {
 	j.entries, j.audits, j.next, j.found, j.marker, j.id, j.gen = map[uint64]*JournalEntry{}, nil, 1, false, nil, "", 0
+	j.size, j.broken = 0, nil
 	j.disk = j.load()
 }
 
@@ -359,9 +369,13 @@ func (j *Journal) load() error {
 	case err != nil:
 		return journalErr(ReasonJournalUnreadable, "reading the journal: %w", err)
 	}
-	lines := bytes.Split(b, []byte("\n"))
-	// A last line without its newline is an append a crash cut short: its
-	// intent's call was never made (Begin returns only once it is synced).
+	// A last line without its newline is an append a crash (or a failed
+	// write) cut short: its intent's call was never made (Begin returns
+	// only once it is synced). It is no record, and openAppend truncates it
+	// before the next append, which would otherwise continue the torn line
+	// and leave the journal unreadable.
+	j.size = int64(bytes.LastIndexByte(b, '\n') + 1)
+	lines := bytes.Split(b[:j.size], []byte("\n"))
 	lines = lines[:len(lines)-1]
 	if len(lines) == 0 {
 		return j.loadMarker()
@@ -486,23 +500,62 @@ func (j *Journal) create() error {
 	return j.openAppend()
 }
 
-// openAppend opens the file for appends.
+// openAppend opens the file for appends, its torn tail, if any, first
+// truncated to the complete records the journal read (size), and synced.
 func (j *Journal) openAppend() error {
 	if j.f != nil {
 		_ = j.f.Close()
+		j.f = nil
 	}
 	f, err := os.OpenFile(filepath.Join(j.dir, journalFile), os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return journalErr(ReasonJournalUnwritable, "opening the journal: %w", err)
 	}
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return journalErr(ReasonJournalUnwritable, "reading the journal's size: %w", err)
+	}
+	switch {
+	case st.Size() < j.size:
+		_ = f.Close()
+		return journalErr(ReasonJournalUnreadable, "the journal holds %d bytes, fewer than the %d read: it changed since", st.Size(), j.size)
+	case st.Size() > j.size:
+		if err := j.truncate(f); err != nil {
+			_ = f.Close()
+			return journalErr(ReasonJournalUnwritable, "truncating the journal's torn tail: %w", err)
+		}
+	}
 	j.f = f
 	return nil
+}
+
+// truncate cuts f back to the journal's complete records, and syncs it.
+func (j *Journal) truncate(f *os.File) error {
+	if err := j.faultAt(faultTruncate); err != nil {
+		return err
+	}
+	if err := f.Truncate(j.size); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// Broken says whether a write failed and left the file in a state not
+// known: nothing is recorded until Verify reads the journal again.
+func (j *Journal) Broken() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.broken != nil
 }
 
 // Err is why the journal is not usable: nil once Verify passed.
 func (j *Journal) Err() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.verified == nil && j.broken != nil {
+		return journalErr(ReasonJournalUnwritable, "an earlier write failed: %w", j.broken)
+	}
 	if j.verified == nil && j.dir != "" && j.f == nil {
 		return ErrJournalUnverified
 	}
@@ -514,7 +567,7 @@ func (j *Journal) Err() error {
 func (j *Journal) Annotation() string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.dir == "" || j.verified != nil || j.f == nil {
+	if j.dir == "" || j.verified != nil || j.broken != nil || j.f == nil {
 		return ""
 	}
 	return fmt.Sprintf("%s/%d", j.id, j.gen)
@@ -556,6 +609,9 @@ func (j *Journal) begin(op JournalOp, key JournalKey) (uint64, error) {
 func (j *Journal) usable() error {
 	if j.verified != nil {
 		return fmt.Errorf("%w: %w", ErrJournalUnverified, j.verified)
+	}
+	if j.broken != nil {
+		return fmt.Errorf("%w: an earlier write failed: %w", ErrJournalUnwritable, j.broken)
 	}
 	if j.dir != "" && j.f == nil {
 		return ErrJournalUnverified
@@ -850,6 +906,12 @@ func (j *Journal) Compact() error {
 	old := j.entries
 	j.entries = kept
 	if err := j.rewrite(); err != nil {
+		if _, ok := errors.AsType[*replacedError](err); ok {
+			// The file open for appends is no longer the journal: nothing is
+			// recorded until Verify reads the new one.
+			j.broken = fmt.Errorf("compacting: %w", err)
+			return err
+		}
 		j.gen--
 		j.entries = old
 		return err
@@ -906,14 +968,26 @@ func (j *Journal) rewrite() error {
 	if err := os.Rename(tmp.Name(), filepath.Join(j.dir, journalFile)); err != nil {
 		return err
 	}
+	// The new file is the journal now, whatever follows.
+	j.size = int64(buf.Len())
 	if err := j.faultAt(faultCompactRenamed); err != nil {
-		return err
+		return &replacedError{err}
 	}
 	if err := syncDir(j.dir); err != nil {
-		return err
+		return &replacedError{err}
 	}
-	return j.faultAt(faultCompactDirSynced)
+	if err := j.faultAt(faultCompactDirSynced); err != nil {
+		return &replacedError{err}
+	}
+	return nil
 }
+
+// replacedError is a rewrite that failed after its new file replaced the
+// journal: the file open for appends is the old one.
+type replacedError struct{ err error }
+
+func (e *replacedError) Error() string { return e.err.Error() }
+func (e *replacedError) Unwrap() error { return e.err }
 
 // append writes l durably. The caller holds j.mu.
 func (j *Journal) append(l journalLine) error {
@@ -924,17 +998,37 @@ func (j *Journal) append(l journalLine) error {
 	if err != nil {
 		return err
 	}
-	if err := j.faultAt(faultAppend); err != nil {
+	if j.broken != nil {
+		return fmt.Errorf("%w: an earlier write failed: %w", ErrJournalUnwritable, j.broken)
+	}
+	if err := j.write(b); err != nil {
+		// What the failed write left in the file is not known: it is cut
+		// back to the complete records before anything else is appended,
+		// or, failing that, the journal records nothing until Verify reads
+		// it again.
+		if terr := j.truncate(j.f); terr != nil {
+			j.broken = fmt.Errorf("%w; truncating it back failed: %w", err, terr)
+		}
 		return fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
 	}
-	if _, err := j.f.Write(b); err != nil {
-		return fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
-	}
-	if err := j.f.Sync(); err != nil {
-		return fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
-	}
+	j.size += int64(len(b))
 	j.appended++
 	return nil
+}
+
+// write appends b and syncs the file. The caller holds j.mu.
+func (j *Journal) write(b []byte) error {
+	if err := j.faultAt(faultAppend); err != nil {
+		return err
+	}
+	if err := j.faultAt(faultAppendTorn); err != nil {
+		_, _ = j.f.Write(b[:len(b)/2])
+		return err
+	}
+	if _, err := j.f.Write(b); err != nil {
+		return err
+	}
+	return j.f.Sync()
 }
 
 func (j *Journal) faultAt(step string) error {
