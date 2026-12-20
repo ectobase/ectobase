@@ -327,6 +327,7 @@ func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machi
 			opts.TargetHost = ref.Name
 		}
 		opts.MigrationGroup = existing.Spec.MigrationGroup
+		opts.ReceiveAttemptID = receiveAttempt(existing)
 		return opts, nil
 	}
 	pool, err := r.previousPool(ctx, m, epoch)
@@ -365,6 +366,7 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 	switch {
 	case found:
 		opts.MigrationGroup = existing.Spec.MigrationGroup
+		opts.ReceiveAttemptID = receiveAttempt(existing)
 		if ref := existing.Spec.PreviousPoolRef; ref != nil {
 			opts.PreviousPool = ref.Name
 		}
@@ -376,6 +378,7 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 	default:
 		st := m.Status.Migration
 		opts.MigrationGroup, opts.PreviousPool, opts.TargetHost = source.Status.HostMigrationGroup, st.TargetPool, st.TargetHost
+		opts.ReceiveAttemptID = st.AttemptID
 		if opts.PreviousPool == "" && source.Spec.PoolRef != nil {
 			opts.PreviousPool = source.Spec.PoolRef.Name
 		}
@@ -762,4 +765,14 @@ func epochLabel(obj client.Object) (int64, bool) {
 func burned(m *computev1alpha1.Machine, e int64) bool {
 	st := m.Status.Migration
 	return st != nil && e <= st.LastAttemptEpoch
+}
+
+// receiveAttempt is the attempt the target inst receives (see
+// InstanceOptions.ReceiveAttemptID), "" for none. It never changes, so an
+// expansion keeps what the instance shows.
+func receiveAttempt(inst *runtimev1alpha1.MachineInstance) string {
+	if inst.Spec.Migration == nil {
+		return ""
+	}
+	return inst.Spec.Migration.ReceiveAttemptID
 }

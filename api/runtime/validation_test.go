@@ -869,6 +869,39 @@ func TestValidateMachineInstanceUpdateKeepsTheAttemptID(t *testing.T) {
 	}
 }
 
+// A target's received attempt is set when it is created and never changes
+// ([af] §4.22.2): its host binds the receive to it, and a promoted target
+// keeps it while it later hands off as a source.
+func TestValidateMachineInstanceReceiveAttemptID(t *testing.T) {
+	with := func(m *InstanceMigration) *MachineInstance {
+		i := validMachineInstance()
+		i.Spec.Migration = m
+		return i
+	}
+	for _, tt := range []struct {
+		name     string
+		old, new *InstanceMigration
+		wantErr  string
+	}{
+		{name: "created with it", new: &InstanceMigration{ReceiveAttemptID: "r1"}},
+		{name: "kept while handing off as a source", old: &InstanceMigration{ReceiveAttemptID: "r1"}, new: &InstanceMigration{ReceiveAttemptID: "r1", TargetEndpoint: "fake://t", AttemptID: "a1"}},
+		{name: "invalid", new: &InstanceMigration{ReceiveAttemptID: "../r"}, wantErr: "spec.migration.receiveAttemptID: Invalid value"},
+		{name: "changed", old: &InstanceMigration{ReceiveAttemptID: "r1"}, new: &InstanceMigration{ReceiveAttemptID: "r2"}, wantErr: "spec.migration.receiveAttemptID: Invalid value"},
+		{name: "removed", old: &InstanceMigration{ReceiveAttemptID: "r1"}, new: nil, wantErr: "spec.migration.receiveAttemptID: Invalid value"},
+		{name: "added later", old: nil, new: &InstanceMigration{ReceiveAttemptID: "r1"}, wantErr: "spec.migration.receiveAttemptID: Invalid value"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var errs field.ErrorList
+			if tt.old == nil && tt.name == "created with it" {
+				errs = with(tt.new).Validate(context.Background())
+			} else {
+				errs = with(tt.new).ValidateUpdate(context.Background(), with(tt.old))
+			}
+			checkValidation(t, errs, errs, tt.wantErr)
+		})
+	}
+}
+
 // TestFrozenWhileBound: B-frozen (cell allocation and fencing design §4.16).
 // While an instance is bound, its allocation-relevant fields never change,
 // whoever writes: its host's entry keys on and counts them.
