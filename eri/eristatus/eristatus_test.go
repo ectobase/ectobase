@@ -27,6 +27,7 @@ func TestErrors(t *testing.T) {
 		{InsufficientCapacity("the scratch disk of %d bytes does not fit", 1<<30), codes.ResourceExhausted, ReasonInsufficientCapacity},
 		{Cancelled("attempt %s was cancelled", "a"), codes.FailedPrecondition, ReasonCancelled},
 		{ExecutionStateLost("machine %s has no VMM", "m"), codes.FailedPrecondition, ReasonExecutionStateLost},
+		{PromotionRequired("machine %s is a received target", "m"), codes.FailedPrecondition, ReasonPromotionRequired},
 	}
 	for _, tt := range tests {
 		if got := status.Code(tt.err); got != tt.code {

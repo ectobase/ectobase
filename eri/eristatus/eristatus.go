@@ -56,6 +56,11 @@ const (
 	// execution state is definitively gone (its VMM ended or holds no VM).
 	// Its code is FailedPrecondition; the promotion never succeeds.
 	ReasonExecutionStateLost = "EXECUTION_STATE_LOST"
+	// ReasonPromotionRequired: MachineRuntime.UpdatePower, either value, of a
+	// received migration target (receive state RECEIVED_PAUSED or PROMOTING).
+	// Its code is FailedPrecondition; only Promote (resume) or DeleteMachine
+	// (discard) leaves the received state.
+	ReasonPromotionRequired = "PROMOTION_REQUIRED"
 )
 
 // New returns a gRPC error with code and an ERI ErrorInfo carrying reason.
@@ -116,6 +121,11 @@ func Cancelled(format string, args ...any) error {
 // is gone.
 func ExecutionStateLost(format string, args ...any) error {
 	return New(codes.FailedPrecondition, ReasonExecutionStateLost, format, args...)
+}
+
+// PromotionRequired refuses an UpdatePower of a received migration target.
+func PromotionRequired(format string, args ...any) error {
+	return New(codes.FailedPrecondition, ReasonPromotionRequired, format, args...)
 }
 
 // Reason returns the ERI reason err carries, or "" if it carries none.

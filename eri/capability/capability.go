@@ -40,6 +40,13 @@ const (
 	// attempt's terminal state, persist before they are answered and
 	// survive restarts (MachineRuntime.CancelMigration).
 	MigrationDurableCancellation = "eri.ectobase.dev/migration-durable-cancellation"
+	// MigrationPausedReceive is "true" when a MachineRuntime receives a
+	// migration paused: the received guest executes nothing until an explicit
+	// MachineRuntime.Promote of its attempt and epoch, and the runtime reports
+	// the receive (Machine.receive; MachineRuntime.Promote). A provider
+	// advertises it only for a VMM version its integration tests are pinned
+	// to.
+	MigrationPausedReceive = "eri.ectobase.dev/migration-paused-receive"
 	// MaxAttributes bounds a plugin's attributes.
 	MaxAttributes = 32
 	// MaxValueLength bounds a string or version attribute.

@@ -27,7 +27,15 @@ const (
 
 func TestMachineRuntimeConformance(t *testing.T) {
 	// Each fake models one host (ERI spec §7.8), so migration runs between
-	// two separate servers.
+	// two separate servers, linked so that the target receives paused.
+	source, target := linked()
+	conformance.MachineRuntime(t, pausedFixture(t, source, target, conformance.MachineFixture{}))
+	expectClean(t, source, target)
+}
+
+// TestMachineRuntimeConformanceUnlinked runs the suite against fakes on no
+// MigrationLink: runtimes without paused receive, whose rows it skips.
+func TestMachineRuntimeConformanceUnlinked(t *testing.T) {
 	source, target := fake.NewMachineRuntime(), fake.NewMachineRuntime()
 	conformance.MachineRuntime(t, conformance.MachineFixture{
 		Source:  dialer(fake.Serve(t, source.Register)),
@@ -40,6 +48,54 @@ func TestMachineRuntimeConformance(t *testing.T) {
 		},
 	})
 	expectClean(t, source, target)
+}
+
+// linked returns two fakes on one MigrationLink.
+func linked(opts ...func(*fake.MachineRuntime)) (source, target *fake.MachineRuntime) {
+	link := fake.NewMigrationLink()
+	source, target = fake.NewMachineRuntime(), fake.NewMachineRuntime()
+	for _, f := range []*fake.MachineRuntime{source, target} {
+		for _, o := range opts {
+			o(f)
+		}
+		f.Link(link)
+	}
+	return source, target
+}
+
+// pausedFixture is f with source and target served, and every hook into
+// the fakes the suite takes.
+func pausedFixture(t *testing.T, source, target *fake.MachineRuntime, f conformance.MachineFixture) conformance.MachineFixture {
+	f.Source = dialer(fake.Serve(t, source.Register))
+	f.Target = dialer(fake.Serve(t, target.Register))
+	f.Restart = func(*testing.T) { source.Restart() }
+	f.RestartTarget = func(*testing.T) { target.Restart() }
+	f.LoseExecution = func(t *testing.T, id string) {
+		if !target.SetTerminated(id, true) {
+			t.Fatalf("the target host has no machine %s", id)
+		}
+	}
+	f.Executes = func(_ *testing.T, id string) bool { return target.Executes(id) }
+	f.Resumes = func(_ *testing.T, id string) int { return target.Resumes(id) }
+	f.CrashPromote = func(_ *testing.T, id string, afterResume bool) {
+		fault := fake.PromoteCrashBeforeResume
+		if afterResume {
+			fault = fake.PromoteCrashAfterResume
+		}
+		var once atomic.Bool
+		target.SetPromoteHook(func(ref *machinev1alpha1.MachineRef) fake.PromoteFault {
+			if ref.GetId() == id && once.CompareAndSwap(false, true) {
+				return fault
+			}
+			return fake.PromoteNormally
+		})
+	}
+	f.HangVMM = func(t *testing.T, id string, hang bool) {
+		if !target.SetUnreadable(id, hang) {
+			t.Fatalf("the target host has no machine %s", id)
+		}
+	}
+	return f
 }
 
 // TestMachineRuntimeConformanceAsync runs the suite against fakes whose state
@@ -59,6 +115,11 @@ func TestMachineRuntimeConformanceAsync(t *testing.T) {
 		Eventually:   5 * time.Second,
 		PollInterval: 10 * time.Millisecond,
 	})
+	linkedSource, linkedTarget := linked(func(f *fake.MachineRuntime) { f.StateDelay = 100 * time.Millisecond })
+	conformance.MachineRuntime(t, pausedFixture(t, linkedSource, linkedTarget, conformance.MachineFixture{
+		Eventually: 5 * time.Second, PollInterval: 10 * time.Millisecond,
+	}))
+	expectClean(t, linkedSource, linkedTarget)
 	expectClean(t, source, target)
 }
 

@@ -198,7 +198,8 @@ func (s *machineSuite) migrationAttemptRows(t *testing.T) {
 
 	t.Run("a Migrate and a CancelMigration of one attempt serialize: an acknowledged CANCELLED never leaves a started transfer", func(t *testing.T) {
 		for range serializationRounds {
-			m, attempt := s.prepared(t), unique("attempt")
+			m := s.prepared(t)
+			attempt := m.attempt
 			var (
 				wg        sync.WaitGroup
 				cancelled *machinev1alpha1.MigrationStatus

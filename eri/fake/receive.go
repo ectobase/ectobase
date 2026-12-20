@@ -1,0 +1,339 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package fake
+
+import (
+	"sync"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/ectobase/ectobase/eri/capability"
+	"github.com/ectobase/ectobase/eri/eristatus"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+)
+
+// The receive states, short.
+const (
+	receivePreparing = machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_PREPARING
+	receiveReceiving = machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_RECEIVING
+	receivePaused    = machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_RECEIVED_PAUSED
+	receivePromoting = machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_PROMOTING
+	receivePromoted  = machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_PROMOTED
+	receiveLost      = machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_LOST
+)
+
+// MigrationLink connects fake MachineRuntimes as one migration network, so
+// that a migration between two of them is received (ERI
+// eri.ectobase.dev/migration-paused-receive): a source's transfer reaches
+// the target behind its endpoint, which receives it paused. A fake joins
+// it with Link. It holds each target's receive, as the target's provider
+// persists it: a Restart of either fake keeps it.
+//
+// A transfer starts only to a target prepared for its attempt (the
+// target's receive is PREPARING for it); otherwise it fails before it
+// started. A transfer that succeeds makes the target RECEIVED_PAUSED before
+// the source reports SUCCEEDED, as the provider persists the paused
+// completion before the reception is acknowledged. A failed or cancelled
+// transfer leaves the target PREPARING; one that failed after its transfer
+// started leaves it RECEIVING.
+//
+// Its lock is taken under a fake's, never the other way round.
+type MigrationLink struct {
+	mu sync.Mutex
+	// receives are the targets' receives, by the target's endpoint.
+	receives map[string]*receiveRecord
+}
+
+// NewMigrationLink returns a link no fake has joined yet.
+func NewMigrationLink() *MigrationLink {
+	return &MigrationLink{receives: map[string]*receiveRecord{}}
+}
+
+// receiveRecord is a target's receive.
+type receiveRecord struct {
+	attempt string
+	state   machinev1alpha1.MigrationReceiveState
+}
+
+// get returns a copy of endpoint's receive, and whether it has one.
+func (l *MigrationLink) get(endpoint string) (receiveRecord, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r, ok := l.receives[endpoint]
+	if !ok {
+		return receiveRecord{}, false
+	}
+	return *r, true
+}
+
+// set stores endpoint's receive.
+func (l *MigrationLink) set(endpoint string, r receiveRecord) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.receives[endpoint] = &r
+}
+
+// drop removes endpoint's receive.
+func (l *MigrationLink) drop(endpoint string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.receives, endpoint)
+}
+
+// move sets endpoint's receive of attempt to state when it is in one of
+// from, and reports whether it did.
+func (l *MigrationLink) move(endpoint, attempt string, state machinev1alpha1.MigrationReceiveState, from ...machinev1alpha1.MigrationReceiveState) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r, ok := l.receives[endpoint]
+	if !ok || r.attempt != attempt {
+		return false
+	}
+	for _, s := range from {
+		if r.state == s {
+			r.state = state
+			return true
+		}
+	}
+	return false
+}
+
+// Link joins f to l: f receives the migrations of the fakes on l paused,
+// and its own reach the targets on l (see MigrationLink). f then advertises
+// eri.ectobase.dev/migration-paused-receive. A fake that joined no link
+// receives nothing, and its Promote takes no attempt: it models a runtime
+// without paused receive. Link it before it serves.
+func (f *MachineRuntime) Link(l *MigrationLink) {
+	f.mu.Lock()
+	f.link = l
+	f.mu.Unlock()
+	f.SetCapability(capability.MigrationPausedReceive, "true")
+}
+
+// promotion is the durable evidence that a machine reached PROMOTED: its
+// machine_id, epoch and attempt.
+type promotion struct {
+	machineID string
+	epoch     int64
+	attempt   string
+}
+
+// receiveOf returns e's receive on f's link, and whether it has one. The
+// caller holds f.mu.
+func (f *MachineRuntime) receiveOf(e *machineEntry) (receiveRecord, bool) {
+	if f.link == nil {
+		return receiveRecord{}, false
+	}
+	return f.link.get(migrationEndpoint(e.ref.GetId()))
+}
+
+// received reports whether e is a received target that only Promote (or
+// DeleteMachine) leaves: RECEIVED_PAUSED or PROMOTING. The caller holds
+// f.mu.
+func (f *MachineRuntime) received(e *machineEntry) bool {
+	r, ok := f.receiveOf(e)
+	return ok && (r.state == receivePaused || r.state == receivePromoting)
+}
+
+// observeReceive sets m's receive and its state from e's, and records the
+// loss of a received state whose VMM ended. The caller holds f.mu.
+func (f *MachineRuntime) observeReceive(e *machineEntry, m *machinev1alpha1.Machine) {
+	r, ok := f.receiveOf(e)
+	if !ok {
+		return
+	}
+	endpoint := migrationEndpoint(e.ref.GetId())
+	if e.terminated && r.state != receivePromoted && r.state != receiveLost {
+		f.link.move(endpoint, r.attempt, receiveLost, r.state)
+		r.state = receiveLost
+	}
+	m.Receive = &machinev1alpha1.MigrationReceive{State: r.state, AttemptId: r.attempt}
+	switch r.state {
+	case receivePaused:
+		m.State = machinev1alpha1.MachineState_MACHINE_STATE_PAUSED
+	case receivePromoting:
+		m.State = machinev1alpha1.MachineState_MACHINE_STATE_PAUSED
+		if e.resumed {
+			m.State = machinev1alpha1.MachineState_MACHINE_STATE_RUNNING
+		}
+	}
+}
+
+// prepare binds e's receive to attempt (PrepareMigration of a fake on a
+// link): a target that has received nothing (PREPARING) is bound anew,
+// one a transfer reached is CONFLICT for another attempt. The caller
+// holds f.mu.
+func (f *MachineRuntime) prepare(e *machineEntry, attempt string) error {
+	if err := validAttempt(attempt); err != nil {
+		return err
+	}
+	endpoint := migrationEndpoint(e.ref.GetId())
+	r, ok := f.link.get(endpoint)
+	switch {
+	case !ok || r.state == receivePreparing:
+		f.link.set(endpoint, receiveRecord{attempt: attempt, state: receivePreparing})
+	case r.attempt != attempt:
+		return eristatus.Conflict("machine %s received attempt %s (%v), not %s", e.ref.GetId(), r.attempt, r.state, attempt)
+	}
+	return nil
+}
+
+// startTransfer starts the transfer of attempt to endpoint on f's link,
+// and reports whether the target receives it: it is PREPARING for the
+// attempt. The caller holds f.mu.
+func (f *MachineRuntime) startTransfer(endpoint, attempt string) bool {
+	return f.link.move(endpoint, attempt, receiveReceiving, receivePreparing)
+}
+
+// endTransfer settles the target's receive once the transfer of attempt to
+// endpoint ended as phase (see MigrationLink). The caller holds f.mu.
+func (l *MigrationLink) endTransfer(endpoint, attempt string, phase machinev1alpha1.MigrationPhase, transferStarted bool) {
+	switch {
+	case phase == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED:
+		l.move(endpoint, attempt, receivePaused, receiveReceiving)
+	case !transferStarted:
+		l.move(endpoint, attempt, receivePreparing, receiveReceiving)
+	}
+}
+
+// promotePaused is Promote of a fake on a link (see the ERI's
+// MachineRuntime.Promote, paused receive), under f.mu: the promotion state
+// machine RECEIVED_PAUSED → PROMOTING (before the resume) → resume →
+// PROMOTED.
+func (f *MachineRuntime) promotePaused(req *machinev1alpha1.PromoteRequest) (*machinev1alpha1.PromoteResponse, error) {
+	ref, attempt := req.GetRef(), req.GetAttemptId()
+	if err := validAttempt(attempt); err != nil {
+		return nil, err
+	}
+	e, ok := f.machines[ref.GetId()]
+	if !ok {
+		// No record: OK only with the evidence that this machine, epoch
+		// and attempt reached PROMOTED.
+		if p, ok := f.promoted[ref.GetId()]; ok && p == (promotion{machineID: ref.GetMachineId(), epoch: ref.GetEpoch(), attempt: attempt}) {
+			return &machinev1alpha1.PromoteResponse{}, nil
+		}
+		return nil, eristatus.ExecutionStateLost("machine %s: the host has no record of it, and no evidence it was promoted", ref.GetId())
+	}
+	if e.ref.GetMachineId() != ref.GetMachineId() || e.ref.GetEpoch() != ref.GetEpoch() {
+		return nil, eristatus.Conflict("machine %s is %s at epoch %d", ref.GetId(), e.ref.GetMachineId(), e.ref.GetEpoch())
+	}
+	if err := f.tracker.Use(ref.GetMachineId(), ref.GetId(), ref.GetEpoch()); err != nil {
+		// A promoted machine stays promoted when a newer epoch of its
+		// Machine is created here since.
+		if p, ok := f.promoted[ref.GetId()]; !ok || p != (promotion{machineID: ref.GetMachineId(), epoch: ref.GetEpoch(), attempt: attempt}) {
+			return nil, err
+		}
+	}
+	endpoint := migrationEndpoint(ref.GetId())
+	r, ok := f.link.get(endpoint)
+	if !ok {
+		return nil, status.Errorf(codes.FailedPrecondition, "machine %s has received no migration", ref.GetId())
+	}
+	if r.attempt != attempt {
+		return nil, eristatus.Conflict("machine %s received attempt %s, not %s", ref.GetId(), r.attempt, attempt)
+	}
+	if e.unreadable {
+		return nil, status.Errorf(codes.Unavailable, "machine %s: its VMM does not answer", ref.GetId())
+	}
+	fault := PromoteNormally
+	if f.PromoteHook != nil && r.state != receivePromoted {
+		fault = f.PromoteHook(proto.CloneOf(ref))
+	}
+	if fault == PromoteLostBefore {
+		e.terminated = true
+	}
+	lost := func() error {
+		f.link.move(endpoint, attempt, receiveLost, r.state)
+		return eristatus.ExecutionStateLost("machine %s: its VMM ended, and its received state with it", ref.GetId())
+	}
+	switch r.state {
+	case receivePreparing, receiveReceiving:
+		return nil, status.Errorf(codes.FailedPrecondition, "machine %s has not received attempt %s (%v)", ref.GetId(), attempt, r.state)
+	case receiveLost:
+		return nil, lost()
+	case receivePromoted:
+		if e.terminated {
+			return nil, eristatus.ExecutionStateLost("machine %s: its VMM ended, and its execution state with it", ref.GetId())
+		}
+		// Promoted: OK, without a call to the VMM.
+		return answer(f, "Promote", &machinev1alpha1.PromoteResponse{Machine: f.snapshot(e, time.Now())}, nil)
+	}
+	if e.terminated {
+		return nil, lost()
+	}
+	// PROMOTING is persisted before the resume.
+	f.link.move(endpoint, attempt, receivePromoting, receivePaused)
+	if fault == PromoteCrashBeforeResume {
+		return nil, status.Errorf(codes.Unavailable, "the fake's provider crashed before it resumed machine %s", ref.GetId())
+	}
+	if !e.resumed {
+		// The one authorized resume.
+		e.resumed = true
+		e.resumes++
+	}
+	if fault == PromoteCrashAfterResume {
+		return nil, status.Errorf(codes.Unavailable, "the fake's provider crashed after it resumed machine %s", ref.GetId())
+	}
+	if err := f.tracker.Promote(ref.GetMachineId(), ref.GetEpoch()); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	e.mode = corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
+	// The guest runs on from its received state: it is observed on at once.
+	e.power, e.observed, e.settle = machinev1alpha1.Power_POWER_ON, machinev1alpha1.Power_POWER_ON, now
+	f.link.move(endpoint, attempt, receivePromoted, receivePromoting)
+	f.promoted[ref.GetId()] = promotion{machineID: ref.GetMachineId(), epoch: ref.GetEpoch(), attempt: attempt}
+	resp := &machinev1alpha1.PromoteResponse{Machine: f.snapshot(e, now)}
+	if fault == PromoteLostAfter {
+		e.terminated = true
+	}
+	return answer(f, "Promote", resp, nil)
+}
+
+// Executes reports whether the guest of machine id executes: an ACTIVE
+// machine observed on, or a received target a Promote resumed, whose VMM
+// lives. A received target executes nothing before its Promote. It is safe
+// while the fake serves.
+func (f *MachineRuntime) Executes(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, ok := f.machines[id]
+	if !ok || e.terminated {
+		return false
+	}
+	if e.resumed {
+		return true
+	}
+	e.refresh(time.Now())
+	return e.mode == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE && e.observed == machinev1alpha1.Power_POWER_ON
+}
+
+// Resumes is how often a Promote resumed machine id's received guest: one
+// for a promoted target, however often it was promoted. It is safe while
+// the fake serves.
+func (f *MachineRuntime) Resumes(id string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if e, ok := f.machines[id]; ok {
+		return e.resumes
+	}
+	return 0
+}
+
+// SetUnreadable makes the VMM of machine id stop answering (a Promote is
+// UNAVAILABLE), or, false, answer again. It reports whether the fake has
+// the machine. It is safe while the fake serves.
+func (f *MachineRuntime) SetUnreadable(id string, unreadable bool) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, ok := f.machines[id]
+	if ok {
+		e.unreadable = unreadable
+	}
+	return ok
+}
