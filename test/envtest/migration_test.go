@@ -659,7 +659,7 @@ var _ = Describe("migration", func() {
 		Eventually(func(g Gomega) {
 			c, _ := migrationCondition(g, m)
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonBlocked))
-			g.Expect(c.Message).To(ContainSubstring("class pinned does not allow Live; volume boot is an EmptyDisk, local to host " + h.name + ", and the class does not allow Offline"), "every level that refuses Live")
+			g.Expect(c.Message).To(ContainSubstring("class pinned does not allow Live; volume boot is an EmptyDisk, local to host "+h.name+", and the class does not allow Offline"), "every level that refuses Live")
 			d := drainedOf(g, h)
 			g.Expect(d).NotTo(BeNil())
 			g.Expect(d.Status).To(Equal(metav1.ConditionFalse))
