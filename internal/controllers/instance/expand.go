@@ -58,6 +58,10 @@ type InstanceOptions struct {
 	MigrationGroup string
 	// TargetHost is the host a migration's hint binds the instance to.
 	TargetHost string
+	// ReceiveAttemptID is, on a live target (and once it is promoted), the
+	// attempt it receives: the Machine's status.migration.attemptID when it
+	// was created.
+	ReceiveAttemptID string
 }
 
 // ExpandInstance returns the MachineInstance fields the instance controller
@@ -103,6 +107,9 @@ func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1
 	}
 	if opts.TargetHost != "" {
 		spec.WithTargetHostRef(runtimeac.LocalObjectReference().WithName(opts.TargetHost))
+	}
+	if opts.ReceiveAttemptID != "" {
+		spec.WithMigration(runtimeac.InstanceMigration().WithReceiveAttemptID(opts.ReceiveAttemptID))
 	}
 	if sel := applyutil.LabelSelector(m.Spec.MachinePoolSelector); sel != nil {
 		spec.WithPoolSelector(sel)

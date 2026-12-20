@@ -147,6 +147,8 @@ var _ = Describe("instance controller and migration", func() {
 			g.Expect(target.Spec.MigrationGroup).To(Equal("g1"))
 			g.Expect(target.Spec.PreviousPoolRef.Name).To(Equal("pool-a"), "the source's pool, without a pool hint")
 			g.Expect(target.Spec.TargetHostRef.Name).To(Equal("host-9"))
+			g.Expect(target.Spec.Migration).NotTo(BeNil())
+			g.Expect(target.Spec.Migration.ReceiveAttemptID).To(Equal("attempt-2"), "the attempt it receives, from the Machine's status")
 			g.Expect(target.Spec.Class.Name).To(Equal("small"))
 			na := &runtimev1alpha1.NetworkAttachment{}
 			g.Expect(k8sClient.Get(ctx, key("web.e2.eth0"), na)).To(Succeed())
@@ -175,6 +177,7 @@ var _ = Describe("instance controller and migration", func() {
 			g.Expect(k8sClient.Get(ctx, key("web.e2"), target)).To(Succeed())
 			g.Expect(target.Spec.Role).To(Equal(runtimev1alpha1.RoleActive))
 			g.Expect(target.Spec.MigrationGroup).To(Equal("g1"), "kept from its first expansion")
+			g.Expect(target.Spec.Migration.ReceiveAttemptID).To(Equal("attempt-2"), "kept once Active: its promotion names it")
 			na := &runtimev1alpha1.NetworkAttachment{}
 			g.Expect(k8sClient.Get(ctx, key("web.e2.eth0"), na)).To(Succeed())
 			g.Expect(na.Spec.Mode).To(Equal(runtimev1alpha1.GrantModeActive))

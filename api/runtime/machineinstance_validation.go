@@ -6,6 +6,7 @@ package runtime
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +35,10 @@ func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object)
 		now.TargetEndpoint == was.TargetEndpoint && was.AttemptID != "" && now.AttemptID != was.AttemptID {
 		errs = append(errs, field.Invalid(field.NewPath("spec", "migration", "attemptID"), now.AttemptID,
 			"is set once per target endpoint: "+was.TargetEndpoint+" was handed as attempt "+was.AttemptID))
+	}
+	if was, now := receiveAttempt(prev), receiveAttempt(o); now != was {
+		errs = append(errs, field.Invalid(field.NewPath("spec", "migration", "receiveAttemptID"), now,
+			"is set when the target is created and never changes (it was "+strconv.Quote(was)+")"))
 	}
 	placedAt := field.NewPath("metadata", "annotations").Key(AnnotationPlacedAt)
 	was, had := prev.Annotations[AnnotationPlacedAt]
@@ -155,6 +160,9 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 		case mig.AttemptID != "":
 			errs = append(errs, validateAttemptID(mig.AttemptID, spec.Child("migration", "attemptID"))...)
 		}
+		if mig.ReceiveAttemptID != "" {
+			errs = append(errs, validateAttemptID(mig.ReceiveAttemptID, spec.Child("migration", "receiveAttemptID"))...)
+		}
 	}
 	// The migration groups are a Host label's value (the source's, copied).
 	if g := inst.Spec.MigrationGroup; g != "" {
@@ -216,4 +224,12 @@ func validateAttemptID(id string, p *field.Path) field.ErrorList {
 		return field.ErrorList{field.Invalid(p, id, "must be 1 to 64 letters, digits and dashes")}
 	}
 	return nil
+}
+
+// receiveAttempt is the attempt the target o receives, "" for none.
+func receiveAttempt(o *MachineInstance) string {
+	if o.Spec.Migration == nil {
+		return ""
+	}
+	return o.Spec.Migration.ReceiveAttemptID
 }

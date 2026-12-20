@@ -135,8 +135,16 @@ type MachineInstanceList struct {
 }
 
 // InstanceMigration is the migration the lifecycle controller asks of a
-// live migration's source.
+// live migration's source, and the attempt a live migration's target
+// receives.
 type InstanceMigration struct {
+	// ReceiveAttemptID is, on a live migration's target, the attempt it
+	// receives (the Machine's status.migration.attemptID when the target was
+	// created): its PrepareMigration and Promote name it, so its host binds
+	// the receive to the attempt. It is set when the target is created, never
+	// changes, and stays once the target is promoted.
+	// +optional
+	ReceiveAttemptID string `json:"receiveAttemptID,omitempty"`
 	// TargetEndpoint is the target's endpoint the source migrates to.
 	// +optional
 	TargetEndpoint string `json:"targetEndpoint,omitempty"`
