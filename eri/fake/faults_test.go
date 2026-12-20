@@ -75,3 +75,53 @@ func TestFailListMachinesAndPreload(t *testing.T) {
 		t.Fatalf("ListMachines: %v, %v", got, err)
 	}
 }
+
+// TestHoldAck: with the acknowledgement held, a completed transfer leaves
+// the target RECEIVED_PAUSED (the Complete forwarded) and the source
+// RUNNING until Ack says SUCCEEDED, or FAILED with the transfer started.
+func TestHoldAck(t *testing.T) {
+	for _, succeeded := range []bool{true, false} {
+		link := fake.NewMigrationLink()
+		sf, tf := fake.NewMachineRuntime(), fake.NewMachineRuntime()
+		sf.Link(link)
+		tf.Link(link)
+		source, tgt := newMachineClient(t, sf), newMachineClient(t, tf)
+		src := createMachine("src", "m", 1, active, machinev1alpha1.Power_POWER_ON)
+		dst := createMachine("dst", "m", 2, target, machinev1alpha1.Power_POWER_ON)
+		mustCreate(t, source, src)
+		mustCreate(t, tgt, dst)
+		prep, err := tgt.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: dst.GetRef(), AttemptId: "a1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		endpoint := prep.GetEndpoint()
+		link.HoldAck("a1")
+		migrate(t, source, src.GetRef(), "a1", endpoint)
+		for deadline := time.Now().Add(5 * time.Second); !link.CompleteForwarded("a1"); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the Complete was never forwarded")
+			}
+			getMachine(t, source, "src")
+		}
+		if got := getMachine(t, tgt, "dst").GetReceive().GetState(); got != machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_RECEIVED_PAUSED {
+			t.Fatalf("the target is %v, want RECEIVED_PAUSED", got)
+		}
+		for range 3 {
+			if got := getMachine(t, source, "src").GetMigration().GetPhase(); got != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING {
+				t.Fatalf("unacknowledged, the source reports %v, want RUNNING", got)
+			}
+		}
+		link.Ack("a1", succeeded)
+		got := getMachine(t, source, "src").GetMigration()
+		want := machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED
+		if !succeeded {
+			want = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED
+		}
+		if got.GetPhase() != want || !got.GetTransferStarted() {
+			t.Fatalf("acknowledged (succeeded %v): %v, transfer started %v", succeeded, got.GetPhase(), got.GetTransferStarted())
+		}
+		if got := getMachine(t, tgt, "dst").GetReceive().GetState(); got != machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_RECEIVED_PAUSED {
+			t.Fatalf("after the ack the target is %v, want RECEIVED_PAUSED", got)
+		}
+	}
+}

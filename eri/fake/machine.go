@@ -269,6 +269,9 @@ func (e *machineEntry) refresh(now time.Time) {
 	}
 	for _, a := range e.attempts {
 		was := a.running()
+		if was && a.linked && e.link.heldAck(a, now) {
+			continue
+		}
 		succeeded := a.refresh(now)
 		if was && !a.running() && a.linked {
 			// The target's receive settles before the source reports it.
