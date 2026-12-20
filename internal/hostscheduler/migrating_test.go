@@ -125,6 +125,31 @@ var _ = Describe("host scheduler and migration", func() {
 		Eventually(hostOf).WithArguments("web.e2").Should(Equal(same))
 	})
 
+	It("holds both copies' entries for the whole migration: the source's on its host, the target's on its own, reserved before its bind (design §4.7)", func() {
+		src := newHost("src", group("g1"), false)
+		dst := newHost("dst", group("g1"), false)
+		source := newCopy(1, runtimev1alpha1.RoleActive, src, nil)
+		target := newCopy(2, runtimev1alpha1.RoleMigrationTarget, "", func(i *runtimev1alpha1.MachineInstance) { i.Spec.MigrationGroup = "g1" })
+		Eventually(hostOf).WithArguments("web.e2").Should(Equal(dst))
+
+		entry := func(g Gomega, host string, inst *runtimev1alpha1.MachineInstance) runtimev1alpha1.AllocationState {
+			rec := &runtimev1alpha1.HostAllocation{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: host}, rec)).To(Succeed())
+			for _, e := range rec.Spec.Entries {
+				if e.InstanceUID == inst.UID && e.Epoch == inst.Spec.Epoch {
+					return e.State
+				}
+			}
+			return ""
+		}
+		Eventually(func(g Gomega) {
+			g.Expect(entry(g, src, source)).To(Equal(runtimev1alpha1.AllocationBound), "the source keeps its entry")
+			g.Expect(entry(g, dst, target)).To(Equal(runtimev1alpha1.AllocationBound), "the target holds its own, on its host")
+			g.Expect(entry(g, dst, source)).To(BeEmpty())
+			g.Expect(entry(g, src, target)).To(BeEmpty())
+		}).Should(Succeed())
+	})
+
 	It("prefers the host an offline migration's hint names, and binds elsewhere when the hint names no host", func() {
 		a := newHost("a", nil, false)
 		b := newHost("b", nil, false)
