@@ -32,3 +32,12 @@ func EnforcerStatus(f *Fence, name string) *FenceEnforcerStatus {
 	}
 	return nil
 }
+
+// FencePoolLabelPrefix starts the label a Fence carries for each
+// MachinePool its grants were assigned to: the cells whose instances the
+// Fence fenced find it by it, and its enforcers stay among their providers
+// until the Fence is gone (design §4.26).
+const FencePoolLabelPrefix = "pool.runtime.ectobase.dev/"
+
+// FencePoolLabel is the label of a Fence of grants assigned to pool.
+func FencePoolLabel(pool string) string { return FencePoolLabelPrefix + pool }

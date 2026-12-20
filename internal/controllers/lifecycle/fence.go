@@ -133,15 +133,27 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 	if HostIsLost(reason) && len(hostAddresses) > 0 {
 		addresses = slices.Clone(hostAddresses)
 	}
+	labels := map[string]string{
+		runtimev1alpha1.LabelMachineUID: string(m.UID),
+		runtimev1alpha1.LabelMachine:    m.Name,
+		runtimev1alpha1.LabelEpoch:      strconv.FormatInt(epoch, 10),
+	}
+	// Each MachinePool its grants were assigned to: the cells it involves.
+	for i := range nets {
+		if ref := nets[i].Spec.PoolRef; ref != nil {
+			labels[runtimev1alpha1.FencePoolLabel(ref.Name)] = ""
+		}
+	}
+	for i := range vols {
+		if ref := vols[i].Spec.PoolRef; ref != nil {
+			labels[runtimev1alpha1.FencePoolLabel(ref.Name)] = ""
+		}
+	}
 	return &runtimev1alpha1.Fence{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: m.Namespace,
 			Name:      FenceName(m, epoch),
-			Labels: map[string]string{
-				runtimev1alpha1.LabelMachineUID: string(m.UID),
-				runtimev1alpha1.LabelMachine:    m.Name,
-				runtimev1alpha1.LabelEpoch:      strconv.FormatInt(epoch, 10),
-			},
+			Labels: labels,
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: computev1alpha1.SchemeGroupVersion.String(),
 				Kind:       "Machine",

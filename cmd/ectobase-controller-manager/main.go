@@ -27,6 +27,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
+	"github.com/ectobase/ectobase/internal/controllers/cellproviders"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
@@ -115,6 +116,11 @@ func main() {
 		LeaseDurationMax: c.cellLeaseDurationMax,
 	}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up the CellReconciler")
+		os.Exit(1)
+	}
+	// The providers each cell's broker discovers (design §4.26).
+	if err := (&cellproviders.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		log.Error(err, "setting up the cell providers projection")
 		os.Exit(1)
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

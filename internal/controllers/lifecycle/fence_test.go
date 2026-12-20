@@ -438,3 +438,23 @@ func TestCoversEpoch(t *testing.T) {
 		}
 	}
 }
+
+// TestFenceForLabelsItsPools (design §4.26): a Fence carries a label for
+// each MachinePool its grants were assigned to, so the cells it involves
+// keep its enforcers among their providers until it is gone.
+func TestFenceForLabelsItsPools(t *testing.T) {
+	net := network("eth0", "evpn", "evpn")
+	net.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}
+	vol := volume("root", "v-root", "vpool-b", 7)
+	vol.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-b"}
+	f := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonManual, nil,
+		[]runtimev1alpha1.NetworkAttachment{net}, []runtimev1alpha1.VolumeAttachment{vol, volume("data", "v-data", "vpool-b", 3)})
+	for _, pool := range []string{"pool-a", "pool-b"} {
+		if _, ok := f.Labels[runtimev1alpha1.FencePoolLabel(pool)]; !ok {
+			t.Errorf("no label of %s: %v", pool, f.Labels)
+		}
+	}
+	if len(f.Labels) != 5 {
+		t.Errorf("labels %v: want the machine's three and two pools", f.Labels)
+	}
+}

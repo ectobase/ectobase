@@ -1,0 +1,75 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cellproviders
+
+import (
+	"reflect"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+)
+
+func volumePool(name, zone string) storagev1alpha1.VolumePool {
+	return storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-pool-" + name)},
+		Status: storagev1alpha1.VolumePoolStatus{ReachableFrom: &metav1.LabelSelector{MatchLabels: map[string]string{"zone": zone}}}}
+}
+
+func plugin(name string) networkingv1alpha1.NetworkPlugin {
+	return networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-plugin-" + name)}}
+}
+
+// TestProviders (user decision 2026-12-20; design §4.26): a cell's
+// providers are the pools reachable from its MachinePool, its profiles'
+// plugins, the providers of the grants assigned to it and every enforcer
+// of a Fence of its instances, each by its object's UID; a provider of
+// another cell is not among them.
+func TestProviders(t *testing.T) {
+	pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "pool-a", Labels: map[string]string{"zone": "a"}},
+		Status: computev1alpha1.MachinePoolStatus{NetworkProfiles: []computev1alpha1.MachinePoolNetworkProfile{
+			{Plugins: []computev1alpha1.MachinePoolNetworkPlugin{{Name: "evpn"}}}}}}
+	in := Inputs{
+		Pool:    pool,
+		Pools:   []storagev1alpha1.VolumePool{volumePool("ceph-a", "a"), volumePool("ceph-b", "b"), volumePool("ceph-old", "b"), volumePool("ceph-moved", "b")},
+		Plugins: []networkingv1alpha1.NetworkPlugin{plugin("evpn"), plugin("routed"), plugin("private-b")},
+	}
+	want := []computev1alpha1.CellProvider{
+		{Kind: KindNetworkPlugin, Name: "evpn", UID: "uid-plugin-evpn"},
+		{Kind: KindVolumePool, Name: "ceph-a", UID: "uid-pool-ceph-a"},
+	}
+	if got := Providers(in); !reflect.DeepEqual(got, want) {
+		t.Fatalf("reachable: %+v, want %+v", got, want)
+	}
+
+	// A grant on the pool whose provider is no longer reachable from it, a
+	// network grant of another plugin, and a Fence whose obligation names
+	// a pool and a plugin the cell no longer reaches.
+	in.Volumes = []runtimev1alpha1.VolumeAttachment{{Spec: runtimev1alpha1.VolumeAttachmentSpec{
+		StorageProviderRef: &runtimev1alpha1.StorageProviderReference{Name: "ceph-moved", UID: "uid-pool-ceph-moved"}}}}
+	in.Nets = []runtimev1alpha1.NetworkAttachment{{Spec: runtimev1alpha1.NetworkAttachmentSpec{Plugin: "routed"}}}
+	in.Fences = []runtimev1alpha1.Fence{{Spec: runtimev1alpha1.FenceSpec{Enforcers: []string{"volumepool/ceph-old", "evpn", "gone"}}}}
+	want = []computev1alpha1.CellProvider{
+		{Kind: KindNetworkPlugin, Name: "evpn", UID: "uid-plugin-evpn"},
+		{Kind: KindNetworkPlugin, Name: "routed", UID: "uid-plugin-routed"},
+		{Kind: KindVolumePool, Name: "ceph-a", UID: "uid-pool-ceph-a"},
+		{Kind: KindVolumePool, Name: "ceph-moved", UID: "uid-pool-ceph-moved"},
+		{Kind: KindVolumePool, Name: "ceph-old", UID: "uid-pool-ceph-old"},
+	}
+	if got := Providers(in); !reflect.DeepEqual(got, want) {
+		t.Fatalf("with grants and obligations: %+v, want %+v", got, want)
+	}
+
+	// The grant's provider is named by its reference, even when its pool
+	// was recreated under the name: the cell finds no report of it and
+	// fails closed.
+	in.Volumes[0].Spec.StorageProviderRef.UID = "uid-of-an-earlier-ceph-moved"
+	if got := Providers(in); got[3].UID != "uid-of-an-earlier-ceph-moved" {
+		t.Fatalf("a grant's provider by its reference: %+v", got[3])
+	}
+}
