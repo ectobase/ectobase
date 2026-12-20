@@ -534,11 +534,7 @@ func (r *AllocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}
-	byHost := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		inst, ok := obj.(*runtimev1alpha1.MachineInstance)
-		if !ok {
-			return nil
-		}
+	byInstance := func(ctx context.Context, inst *runtimev1alpha1.MachineInstance) []reconcile.Request {
 		var reqs []reconcile.Request
 		// The records holding an entry of it: an unbound instance's
 		// reservation goes with it.
@@ -557,6 +553,26 @@ func (r *AllocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}})
 		}
 		return reqs
+	}
+	byHost := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		if inst, ok := obj.(*runtimev1alpha1.MachineInstance); ok {
+			return byInstance(ctx, inst)
+		}
+		return nil
+	})
+	// A grant copy's label, finalizer or deletion may free its NIC slot
+	// (NIC shrink, design §4.16): the records of its owner instance look again.
+	byGrant := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		owner := metav1.GetControllerOfNoCopy(obj)
+		if owner == nil || owner.Kind != "MachineInstance" {
+			return nil
+		}
+		inst := &runtimev1alpha1.MachineInstance{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: owner.Name}, inst); err != nil {
+			// Gone: its entries go on its own deletion event.
+			return nil
+		}
+		return byInstance(ctx, inst)
 	})
 	byLease := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		if obj.GetNamespace() != r.LeaseNamespace {
@@ -569,6 +585,7 @@ func (r *AllocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&runtimev1alpha1.HostAllocation{}).
 		Watches(&runtimev1alpha1.Host{}, &hostEvents{r: r}).
 		Watches(&runtimev1alpha1.MachineInstance{}, byHost).
+		Watches(&runtimev1alpha1.NetworkAttachment{}, byGrant).
 		Watches(&coordinationv1.Lease{}, byLease).
 		Watches(&runtimev1alpha1.CellConfiguration{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
 			return r.everyHost(ctx)
@@ -652,16 +669,19 @@ func (e *hostEvents) Generic(_ context.Context, ev event.GenericEvent, q workque
 // revision stays for the scheduler to bind (or the sweep to void, B7.4b.12).
 func (r *AllocationReconciler) settle(ctx context.Context, rec *runtimev1alpha1.HostAllocation) ([]runtimev1alpha1.AllocationEntry, error) {
 	var out []runtimev1alpha1.AllocationEntry
-	for _, e := range rec.Spec.Entries {
+	for _, orig := range rec.Spec.Entries {
+		e := *orig.DeepCopy()
 		keep, err := r.settled(ctx, rec, &e, r.Client)
 		if err == nil && !keep.changed {
-			out = append(out, e)
+			out = append(out, orig)
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		// The cache suggests a change: decide on the instance as stored.
+		// The cache suggests a change: decide on the instance as stored,
+		// from the entry as it is.
+		e = *orig.DeepCopy()
 		keep, err = r.settled(ctx, rec, &e, r.reader())
 		if err != nil {
 			return nil, err
@@ -698,6 +718,43 @@ func (r *AllocationReconciler) settled(ctx context.Context, rec *runtimev1alpha1
 		return settlement{changed: true}, nil
 	case e.State == runtimev1alpha1.AllocationBound && !here && !slices.Contains(inst.Finalizers, runtimev1alpha1.FinalizerComputelet):
 		return settlement{changed: true}, nil
+	case e.State == runtimev1alpha1.AllocationBound:
+		kept, err := r.unshrunk(ctx, inst, e, reader)
+		if err != nil {
+			return settlement{}, err
+		}
+		if len(kept) != len(e.Interfaces) {
+			e.Interfaces = kept
+			return settlement{keep: true, changed: true}, nil
+		}
 	}
 	return settlement{keep: true}, nil
+}
+
+// unshrunk is the interfaces of Bound entry e that keep their NIC slot
+// (design §4.16, NIC shrink): a slot goes once inst no longer lists its
+// interface on that grant, or its grant copy is gone or not inst's, and
+// the copy, if there, carries neither a host label nor the computelet's
+// finalizer (the cell's shrinkable rule, which admits the write again).
+// The detach is not gated; the slot is held until then.
+func (r *AllocationReconciler) unshrunk(ctx context.Context, inst *runtimev1alpha1.MachineInstance, e *runtimev1alpha1.AllocationEntry, reader client.Reader) ([]runtimev1alpha1.AllocationInterface, error) {
+	var kept []runtimev1alpha1.AllocationInterface
+	for _, f := range e.Interfaces {
+		g := &runtimev1alpha1.NetworkAttachment{}
+		switch err := reader.Get(ctx, client.ObjectKey{Namespace: e.Instance.Namespace, Name: f.Attachment}, g); {
+		case apierrors.IsNotFound(err):
+			g = nil
+		case err != nil:
+			return nil, fmt.Errorf("reading grant copy %s/%s: %w", e.Instance.Namespace, f.Attachment, err)
+		}
+		listed := slices.ContainsFunc(inst.Spec.Interfaces, func(i runtimev1alpha1.InstanceInterface) bool {
+			return i.Name == f.Name && i.AttachmentName == f.Attachment
+		})
+		inUse := listed && g != nil && controlledBy(g, inst.UID)
+		held := g != nil && (g.Labels[runtimev1alpha1.LabelHost] != "" || slices.Contains(g.Finalizers, runtimev1alpha1.FinalizerComputelet))
+		if inUse || held {
+			kept = append(kept, f)
+		}
+	}
+	return kept, nil
 }

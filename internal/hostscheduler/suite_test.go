@@ -42,6 +42,25 @@ var pool client.Client
 // cellEnv is the suite's cell: its hosts' identities hold copies (Hold).
 var cellEnv *testenv.Cell
 
+// cellPool is the suite cell's pool. Every Host of a cell carries it (its
+// computelet could not write it otherwise, and only its computelet reports
+// its inventory, B7.4b.16 Step 4), so the specs share it: each deletes the
+// instances it leaves behind (deleteInstances), so no later spec's hosts
+// take them.
+const cellPool = "pool-a"
+
+// deleteInstances deletes, when the spec ends, every instance copy left in
+// namespace ns.
+func deleteInstances(ns string) {
+	DeferCleanup(func(ctx context.Context) {
+		list := &runtimev1alpha1.MachineInstanceList{}
+		Expect(pool.List(ctx, list, client.InNamespace(ns))).To(Succeed())
+		for i := range list.Items {
+			Expect(client.IgnoreNotFound(pool.Delete(ctx, &list.Items[i]))).To(Succeed())
+		}
+	})
+}
+
 // probes is the address of the suite scheduler's health probes.
 var probes string
 
@@ -57,7 +76,7 @@ var _ = AfterSuite(testenv.CleanupCellBinaries)
 var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	scheme := testenv.Scheme()
-	c, cell := testenv.StartPool(scheme, "pool-a")
+	c, cell := testenv.StartPool(scheme, cellPool)
 	pool, cellEnv = c, cell
 
 	// The host scheduler runs as the cell scheduler (cell-controllers spec

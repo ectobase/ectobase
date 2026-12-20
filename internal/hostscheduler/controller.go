@@ -50,6 +50,11 @@ const FieldManager = runtimev1alpha1.FieldManagerHostScheduler
 // scheduler in 2c.
 const BindingFieldManager = "ectobase-host-binding"
 
+// NICFieldManager is the field manager under which the host scheduler
+// reports InterfacesReserved: an apply of HostScheduled under FieldManager,
+// which leaves it out, must not remove it.
+const NICFieldManager = "ectobase-host-scheduler-nics"
+
 // Reconciler binds the instances delivered to a pool cluster to live Hosts of
 // their pool. It runs a single worker, so two bindings never race for one
 // host's last room.
@@ -106,7 +111,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// one exception, a copy its host rejected for want of room, is taken
 	// back above (see takeBack).
 	if inst.Spec.HostRef != nil {
-		return ctrl.Result{}, r.bound(ctx, inst, *inst.Spec.HostRef)
+		return r.bound(ctx, inst, *inst.Spec.HostRef)
 	}
 	if inst.Spec.PoolRef == nil {
 		return ctrl.Result{}, nil
@@ -188,23 +193,167 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 // bound keeps inst's binding to host: its host label (bind, applied again
 // only when the cache shows it lost), its entry confirmed (Reserved to
-// Bound, design §4.4 step 7), its grant copies labelled (step 8) and
-// HostScheduled True.
-func (r *Reconciler) bound(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference) error {
+// Bound, design §4.4 step 7), a NIC slot for every interface it gained
+// while bound (growNICs, §4.16), its grant copies labelled where they hold
+// a slot (step 8) and HostScheduled True. While a slot is wanted and none
+// is free it is looked at again after nicRetry, as well as on the
+// record's and the grants' events.
+func (r *Reconciler) bound(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference) (ctrl.Result, error) {
 	if inst.Labels[runtimev1alpha1.LabelHost] != host.Name {
 		if err := r.bind(ctx, inst, host); err != nil {
-			return ignoreGone(err)
+			return ctrl.Result{}, ignoreGone(err)
 		}
 	}
 	if err := r.confirm(ctx, inst, host); err != nil {
-		return err
+		return ctrl.Result{}, err
+	}
+	slots, nofit, err := r.growNICs(ctx, inst, host)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.setInterfacesReserved(ctx, inst, nofit); err != nil {
+		return ctrl.Result{}, err
 	}
 	// The binding is persisted: its grant copies follow it (spec §4.4
-	// sequencing, step 3).
-	if err := r.labelGrants(ctx, inst, host); err != nil {
-		return err
+	// sequencing, step 3), each once it holds its slot.
+	if err := r.labelGrants(ctx, inst, host, slots); err != nil {
+		return ctrl.Result{}, err
 	}
-	return r.setHostScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, "bound to host "+host.Name)
+	if err := r.setHostScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, "bound to host "+host.Name); err != nil {
+		return ctrl.Result{}, err
+	}
+	if nofit != "" {
+		return ctrl.Result{RequeueAfter: nicRetry}, nil
+	}
+	return ctrl.Result{}, nil
+}
+
+// nicRetry is how soon a bound instance whose interface found no NIC slot
+// is looked at again without an event.
+const nicRetry = 10 * time.Second
+
+// growNICs is the NIC delta of design §4.16 step 2 for inst, bound to
+// host: every interface inst lists whose network grant copy inst controls
+// gets a slot on the grant's plugin in inst's Bound entry (a NIC grow; a
+// NIC replace when the slot names another plugin or attachment), in an
+// update of host's record conditional on its revision. The cache proposes
+// (nothing is read past it while every slot is there); the record is then
+// read uncached, and the cell admits the write again (capacity on the
+// plugin, the grant owned, the plugin matching). It returns the grant
+// copies holding a slot now, and why the others hold none ("" if none is
+// missing): the plugin is full, the record would be over in any
+// dimension or full, or the cell refused. A record of another
+// incarnation, or an entry not yet Bound, takes no slot here: confirm
+// and the sweep come first.
+func (r *Reconciler) growNICs(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference) (sets.Set[string], string, error) {
+	grants, err := ownedGrants(ctx, r.Client, inst)
+	if err != nil {
+		return nil, "", err
+	}
+	nets := map[string]*runtimev1alpha1.NetworkAttachment{}
+	for _, g := range grants {
+		if na, ok := g.(*runtimev1alpha1.NetworkAttachment); ok && na.Spec.Plugin != "" {
+			nets[na.Name] = na
+		}
+	}
+	var want []runtimev1alpha1.AllocationInterface
+	for _, f := range inst.Spec.Interfaces {
+		if na := nets[f.AttachmentName]; na != nil {
+			want = append(want, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: na.Spec.Plugin})
+		}
+	}
+	reader, uncached := client.Reader(r.Client), false
+	for range placeAttempts {
+		rec := &runtimev1alpha1.HostAllocation{}
+		if err := reader.Get(ctx, client.ObjectKey{Name: host.Name}, rec); err != nil {
+			return nil, "", client.IgnoreNotFound(err)
+		}
+		i := slices.IndexFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool {
+			return e.InstanceUID == inst.UID && e.Epoch == inst.Spec.Epoch
+		})
+		if rec.Spec.HostUID != host.UID || i < 0 || rec.Spec.Entries[i].State != runtimev1alpha1.AllocationBound {
+			if !uncached {
+				// The cache may not show the confirm yet: decide as stored.
+				reader, uncached = r.reader(), true
+				continue
+			}
+			return sets.New[string](), "", nil
+		}
+		e := &rec.Spec.Entries[i]
+		held, missing := sets.New[string](), []runtimev1alpha1.AllocationInterface(nil)
+		for _, f := range want {
+			if slices.Contains(e.Interfaces, f) {
+				held.Insert(f.Attachment)
+			} else {
+				missing = append(missing, f)
+			}
+		}
+		if len(missing) == 0 {
+			return held, "", nil
+		}
+		if !uncached {
+			// The cache shows a slot missing: decide on the record as stored.
+			reader, uncached = r.reader(), true
+			continue
+		}
+		for _, f := range missing {
+			e.Interfaces = slices.DeleteFunc(e.Interfaces, func(o runtimev1alpha1.AllocationInterface) bool { return o.Name == f.Name })
+			e.Interfaces = append(e.Interfaces, f)
+		}
+		names := make([]string, 0, len(missing))
+		for _, f := range missing {
+			names = append(names, f.Name+" ("+f.Plugin+")")
+		}
+		if fits(rec) != nil {
+			return held, fmt.Sprintf("no NIC slot on host %s for %s: the plugin is full, or the record would be over its capacity or full",
+				host.Name, strings.Join(names, ", ")), nil
+		}
+		err := r.Update(ctx, rec, client.FieldOwner(FieldManager))
+		switch {
+		case err == nil:
+			for _, f := range missing {
+				held.Insert(f.Attachment)
+			}
+			return held, "", nil
+		case apierrors.IsConflict(err):
+			continue
+		case apierrors.IsForbidden(err):
+			return held, fmt.Sprintf("the cell refused a NIC slot on host %s for %s: %v", host.Name, strings.Join(names, ", "), err), nil
+		default:
+			return nil, "", fmt.Errorf("growing the NIC slots of %s on host %s: %w", inst.Name, host.Name, err)
+		}
+	}
+	return nil, "", fmt.Errorf("growing the NIC slots of %s on host %s: the record kept changing", inst.Name, host.Name)
+}
+
+// setInterfacesReserved reports on inst whether every interface holds a
+// NIC slot (design §4.16): False/NoFit with why, while one does not; True
+// once a False is resolved. An instance that never missed a slot carries
+// no such condition.
+func (r *Reconciler) setInterfacesReserved(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nofit string) error {
+	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionInterfacesReserved)
+	status, reason, message := metav1.ConditionTrue, runtimev1alpha1.ConditionInterfacesReserved, "every interface holds a NIC slot"
+	if nofit != "" {
+		status, reason, message = metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit, nofit
+	}
+	transition := metav1.Now()
+	switch {
+	case c == nil && nofit == "":
+		return nil
+	case c != nil && c.Status == status:
+		if c.Reason == reason && c.Message == message && c.ObservedGeneration == inst.Generation {
+			return nil
+		}
+		transition = c.LastTransitionTime
+	}
+	condition := metav1ac.Condition().WithType(runtimev1alpha1.ConditionInterfacesReserved).WithStatus(status).WithReason(reason).
+		WithMessage(message).WithObservedGeneration(inst.Generation).WithLastTransitionTime(transition)
+	obj := runtimeac.MachineInstance(inst.Name, inst.Namespace).WithUID(inst.UID).
+		WithStatus(runtimeac.MachineInstanceStatus().WithConditions(condition))
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(NICFieldManager), client.ForceOwnership); err != nil {
+		return ignoreGone(fmt.Errorf("setting %s condition: %w", runtimev1alpha1.ConditionInterfacesReserved, err))
+	}
+	return nil
 }
 
 // place reserves inst on host's record and binds it there (design §4.4
@@ -252,7 +401,8 @@ func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineIns
 		fresh.Labels = map[string]string{}
 	}
 	fresh.Labels[runtimev1alpha1.LabelHost], fresh.Spec.HostRef = ref.Name, ref
-	return true, r.bound(ctx, fresh, *ref)
+	_, err = r.bound(ctx, fresh, *ref)
+	return true, err
 }
 
 // entryOf is inst's Reserved entry as read now: its demand, its
@@ -556,14 +706,15 @@ func removal(uid types.UID, rv string, instance bool) client.Patch {
 }
 
 // labelGrants labels every grant copy inst controls with host, its Bound
-// binding (spec §4.4 step 3), as the cache shows them; a copy the cache does
+// binding (spec §4.4 step 3), as the cache shows them, a network grant copy
+// only once it holds its NIC slot (slots, design §4.16 step 3); a copy the cache does
 // not show yet enqueues inst once it does (grantToInstance). It labels only
 // while inst, read past the cache, is bound to host and neither rejected nor
 // being deleted: a label is set only while its owner is bound to that host
 // (the binding invariant, plan B, Deviations, Phase 4). The read cannot race
 // an unbind: only this reconciler unbinds, and never for the same instance
 // at once.
-func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference) error {
+func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference, slots sets.Set[string]) error {
 	fresh := &runtimev1alpha1.MachineInstance{}
 	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(inst), fresh); err != nil {
 		return client.IgnoreNotFound(err)
@@ -577,6 +728,10 @@ func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.Mach
 	}
 	for _, g := range grants {
 		if g.GetLabels()[runtimev1alpha1.LabelHost] == host.Name && g.GetAnnotations()[runtimev1alpha1.AnnotationHostUID] == string(host.UID) {
+			continue
+		}
+		if na, ok := g.(*runtimev1alpha1.NetworkAttachment); ok && !slots.Has(na.Name) {
+			// No NIC slot yet (G-label refuses it): growNICs first.
 			continue
 		}
 		if err := r.Apply(ctx, hostLabel(g, host), client.FieldOwner(BindingFieldManager), client.ForceOwnership); ignoreGone(err) != nil {
