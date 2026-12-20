@@ -43,7 +43,8 @@ model-checking modules; each `.cfg` is one configuration.
 | a counterexample found | kept as a regression fixture: a `Scn*.cfg` that must keep failing on the unfixed variant and a `Scn*Fixed.cfg` that must pass, written up under "Counterexample scenarios" below |
 
 When a fix lands in the code, its finding's configuration moves from "fails"
-to "pass" in `check.sh` in the same commit.
+to "pass" in `check.sh` in the same commit, and the counterexample stays as a
+`*PreFix` configuration that must keep failing.
 
 ## Results
 
@@ -66,7 +67,8 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `MCMigrationStrict` | quick | before the fixes, no recovery: strictly one executing copy | pass | 101,209 | 1 s |
 | `MCMigrationLive` | quick | before the fixes: liveness | fails (M1) | 600 | < 1 s |
 | `MCMigrationQuar` | quick | before the fixes: execution only via an issued `Promote` | fails (M2) | 355 (to the violation) | < 1 s |
-| `MCMigrationRB` | quick | before the fixes: a rolled-back attempt never transferred | fails (M3) | 1,110 (to the violation) | < 1 s |
+| `MCMigrationRB` | quick | M3 as built (`FixM3`): a rolled-back attempt never transferred | pass | 1,556 | < 1 s |
+| `MCMigrationRBPreFix` | quick | before the M3 fix: the same | fails (M3) | 1,073 (to the violation) | < 1 s |
 | `MigrationFixed` | quick | the fixes, one attempt, 3 of 7 faults (time-out, lost Complete / OK / Promote answer, foreign machine, overcommit, recovery): safety, G1, G3, liveness | pass | 198,398 | 16 s |
 | `MigrationFixedStrict` | quick | the fixes, no recovery and no VMM death: strictly one executing copy | pass | 103,280 | 1 s |
 | `MigrationFixedPaused` | full | the fixes under destination faults: VMM death, target provider restart, lost answers, foreign machine, recovery; the three death scenarios | pass | 490,653 | 1 min 34 s |
@@ -209,7 +211,7 @@ including `StartsOnlyViaIssuedPromote`.
 `answerWithdrawn` reported `Cancelled` (`NotStartedMessage`) when the machine
 showed no migration; a `Migrate` whose answer was lost could still run.
 
-Trace (`MCMigrationRB`, `NoTransferAfterRollback`): `Prepare`,
+Trace (`MCMigrationRBPreFix`, `NoTransferAfterRollback`): `Prepare`,
 `ReportTargetReady`, `HandOff`, `DeliverHandOff`, `StartRollback`,
 `SrcCallMigrate`, `SrcTimeoutEarly`, `WithdrawNamed`, `SrcWithdraw` (no
 migration shown: `Cancelled`), `OutcomeNone`, `DeleteTarget`, the provider
@@ -217,7 +219,9 @@ runs the old `Migrate`, `WithdrawPlain`, `Forward`, `DeleteTargetMachine`,
 `EndRolledBack`. The source is frozen for good after a "rolled back" attempt.
 
 **Fix** ([af] §4.22.1): attempts, durable tombstones, positive evidence
-(`FixM3`). `MigrationFixed`, `MigrationFixedTwo` pass.
+(`FixM3`). `MigrationFixed`, `MigrationFixedTwo` pass. **Built** (the M3 early fix,
+core `0bbc2c6`..`1359b39`): `MCMigrationRB` turns `FixM3` on and passes;
+`MCMigrationRBPreFix` keeps the counterexample.
 
 #### M4. A dead destination VMM is reported as a successful promotion (new)
 
