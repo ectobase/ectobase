@@ -230,3 +230,59 @@ func TestSchedulerExitAfter(t *testing.T) {
 		t.Error("an unknown step was accepted")
 	}
 }
+
+// TestFollowerHold: an event of a held source waits until the hold is
+// released, and marks the hold; another source's, or one unarmed, does
+// not wait; an unreleased hold, or the end of ctx, lets it go.
+func TestFollowerHold(t *testing.T) {
+	dir := t.TempDir()
+	hold := cellfaults.HoldFollower(dir, time.Minute)
+	apply := func(ctx context.Context, resource string) <-chan error {
+		done := make(chan error, 1)
+		go func() { hold(ctx, resource); done <- nil }()
+		return done
+	}
+	if _, ok := within(apply(t.Context(), "hosts"), time.Second); !ok {
+		t.Fatal("an unarmed source waits")
+	}
+	if err := cellfaults.ArmFollowerHold(dir, "hosts"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := within(apply(t.Context(), "revokedhostcredentials"), time.Second); !ok {
+		t.Fatal("another source waits")
+	}
+	held := apply(t.Context(), "hosts")
+	for deadline := time.Now().Add(10 * time.Second); !cellfaults.FollowerHeld(dir, "hosts"); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the hold marks no event")
+		}
+	}
+	if _, ok := within(held, 200*time.Millisecond); ok {
+		t.Fatal("a held event was applied before the release")
+	}
+	if err := cellfaults.ReleaseFollowerHold(dir, "hosts"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := within(held, 5*time.Second); !ok {
+		t.Fatal("the released event is still held")
+	}
+
+	if err := cellfaults.ArmFollowerHold(dir, "hosts"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	held = apply(ctx, "hosts")
+	cancel()
+	if _, ok := within(held, 5*time.Second); !ok {
+		t.Fatal("a held event outlives its watch")
+	}
+	short := cellfaults.HoldFollower(dir, 100*time.Millisecond)
+	timed := make(chan error, 1)
+	go func() { short(t.Context(), "hosts"); timed <- nil }()
+	if _, ok := within(timed, 5*time.Second); !ok {
+		t.Fatal("an unreleased hold never times out")
+	}
+	if cellfaults.HoldFollower("", 0) != nil {
+		t.Fatal("a hook without a faults directory")
+	}
+}

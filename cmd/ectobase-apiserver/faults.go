@@ -35,6 +35,9 @@ func init() {
 				MaxRelistsPerHost: envInt("ECTOBASE_CELL_MAX_RELISTS_PER_HOST"),
 				MaxWatchesPerHost: envInt("ECTOBASE_CELL_MAX_WATCHES_PER_HOST"),
 			},
+			// One source of this replica's revocation watch held
+			// (cellfaults.ArmFollowerHold; design §7 #36).
+			HoldSource: cellfaults.HoldFollower(os.Getenv(cellfaults.EnvFaultsDir), 0),
 		},
 		FailOwnerReads:     os.Getenv("ECTOBASE_CELL_FAIL_OWNER_READS"),
 		FailAdmissionReads: os.Getenv("ECTOBASE_CELL_FAIL_ADMISSION_READS"),

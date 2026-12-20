@@ -6,18 +6,16 @@
 package main
 
 import (
+	"reflect"
 	"testing"
-
-	"github.com/ectobase/ectobase/internal/cellserver/boundary"
-	"github.com/ectobase/ectobase/internal/fence"
 )
 
 // TestProductionInjectsNoFaults: only the cellfaults build sets hooks.
 func TestProductionInjectsNoFaults(t *testing.T) {
-	if cellOptions.Hooks != (boundary.Hooks{}) {
+	if !reflect.ValueOf(cellOptions.Hooks).IsZero() {
 		t.Fatalf("a production build injects faults: %+v", cellOptions.Hooks)
 	}
-	if central.Hooks != (fence.Hooks{}) {
+	if !reflect.ValueOf(central.Hooks).IsZero() {
 		t.Fatalf("a production build injects central faults: %+v", central.Hooks)
 	}
 	if cellOptions.AfterAdmission != nil {

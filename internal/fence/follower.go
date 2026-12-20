@@ -282,6 +282,9 @@ func (f *Follower) watch(ctx context.Context, i int, raw storage.Interface, src 
 		if !ok {
 			break
 		}
+		if hold := f.hooks.HoldSource; hold != nil {
+			hold(ctx, src.GroupResource.Resource)
+		}
 		if ev.Type == watch.Error {
 			err := apierrors.FromObject(ev.Object)
 			if apierrors.IsResourceExpired(err) || apierrors.IsGone(err) {
