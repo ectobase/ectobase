@@ -39,6 +39,7 @@ const (
 // answers PROVISIONING, and READY after that. Test knobs shape an import:
 // SetSourceSize makes a source too large for a volume (SOURCE_TOO_LARGE at
 // create), and FailImport makes the imports of a reference end FAILED.
+// FailFence makes the Fences of a volume fail.
 // Source shows what a volume was created from, credentials included. It
 // publishes only a READY volume, and expands none that is PROVISIONING.
 // Without oci-disk in its volume-sources capability (SetCapability), it
@@ -63,6 +64,8 @@ type VolumeRuntime struct {
 	failures map[string]importFailure
 	// fenced are the host addresses of every Fence, by volume.
 	fenced fencedAddresses
+	// fenceErrs are the errors FailFence recorded, by volume.
+	fenceErrs map[string]error
 }
 
 type fakeVolume struct {
@@ -112,6 +115,7 @@ func NewVolumeRuntime() *VolumeRuntime {
 		released:     map[string]released{},
 		sourceSizes:  map[string]int64{},
 		failures:     map[string]importFailure{},
+		fenceErrs:    map[string]error{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName},
@@ -310,6 +314,12 @@ func (f *VolumeRuntime) Fence(_ context.Context, req *volumeruntimev1alpha1.Fenc
 	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Fence needs a volume_id")
 	}
+	f.mu.Lock()
+	refusal := f.fenceErrs[req.GetVolumeId()]
+	f.mu.Unlock()
+	if refusal != nil {
+		return nil, refusal
+	}
 	if err := f.tracker.Fence(req.GetVolumeId(), req.GetUpToEpoch()); err != nil {
 		return nil, err
 	}
@@ -385,6 +395,19 @@ func (f *VolumeRuntime) FailImport(reference, reason, message string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failures[reference] = importFailure{reason: reason, message: message}
+}
+
+// FailFence makes every Fence of volume id fail with err and fence nothing,
+// as a backend that cannot keep the exclusion does; a nil err lets it fence
+// again.
+func (f *VolumeRuntime) FailFence(id string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err == nil {
+		delete(f.fenceErrs, id)
+		return
+	}
+	f.fenceErrs[id] = err
 }
 
 // Source returns the source volume id was created with, credentials
