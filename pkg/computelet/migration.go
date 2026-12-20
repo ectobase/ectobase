@@ -467,7 +467,8 @@ func (r *instanceReconciler) migrate(ctx context.Context, ref *machinev1alpha1.M
 		return nil, nil, fmt.Errorf("journalling Migrate of attempt %s: %w", attempt, err)
 	}
 	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.Migrate, &machinev1alpha1.MigrateRequest{Ref: ref, TargetEndpoint: endpoint, AttemptId: attempt})
-	if jerr := r.journal.EndAttempt(jid, journalState(err), resp.GetMigration().GetPhase(), errMessage(err)); jerr != nil {
+	state, phase, err := attemptAnswer("Migrate", attempt, resp.GetMigration(), err)
+	if jerr := r.journal.EndAttempt(jid, state, phase, errMessage(err)); jerr != nil {
 		return nil, nil, fmt.Errorf("journalling the outcome of Migrate of attempt %s: %w", attempt, jerr)
 	}
 	if err == nil {
@@ -476,6 +477,9 @@ func (r *instanceReconciler) migrate(ctx context.Context, ref *machinev1alpha1.M
 	err = fmt.Errorf("migrating to %s as attempt %s: %w", endpoint, attempt, err)
 	report := &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, AttemptID: attempt, Phase: runtimev1alpha1.InstanceMigrationFailed, Message: err.Error()}
 	switch {
+	case errors.Is(err, errOtherAttempt):
+		// No answer for this attempt: asked again.
+		return nil, nil, err
 	case eristatus.Reason(err) == eristatus.ReasonCancelled:
 		report.Phase, report.Durable = runtimev1alpha1.InstanceMigrationCancelled, true
 		return nil, report, nil
@@ -509,17 +513,34 @@ func (r *instanceReconciler) cancelMigration(ctx context.Context, ref *machinev1
 	}
 	resp, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CancelMigration,
 		&machinev1alpha1.CancelMigrationRequest{Ref: ref, AttemptId: attempt, TargetEndpoint: endpoint})
-	if jerr := r.journal.EndAttempt(jid, journalState(err), resp.GetMigration().GetPhase(), errMessage(err)); jerr != nil {
+	state, phase, err := attemptAnswer("CancelMigration", attempt, resp.GetMigration(), err)
+	if jerr := r.journal.EndAttempt(jid, state, phase, errMessage(err)); jerr != nil {
 		return nil, fmt.Errorf("journalling the outcome of CancelMigration of attempt %s: %w", attempt, jerr)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if got := resp.GetMigration().GetAttemptId(); got != attempt {
-		return nil, fmt.Errorf("CancelMigration of attempt %s answered for attempt %q", attempt, got)
-	}
 	return resp.GetMigration(), nil
 }
+
+// attemptAnswer is the journal's state and phase of a migration call of
+// attempt answered m and err, and the error to return. An answer that names
+// another attempt is no answer for this one: the call may have taken effect
+// on it, unknown how, so it is Uncertain, and resolves no other call of the
+// attempt.
+func attemptAnswer(op, attempt string, m *machinev1alpha1.MigrationStatus, err error) (JournalState, machinev1alpha1.MigrationPhase, error) {
+	if err != nil {
+		return journalState(err), m.GetPhase(), err
+	}
+	if got := m.GetAttemptId(); got != attempt {
+		return JournalUncertain, machinev1alpha1.MigrationPhase_MIGRATION_PHASE_UNSPECIFIED,
+			fmt.Errorf("%w: %s of attempt %s answered for attempt %q", errOtherAttempt, op, attempt, got)
+	}
+	return JournalCompleted, m.GetPhase(), nil
+}
+
+// errOtherAttempt: a migration call was answered for another attempt.
+var errOtherAttempt = errors.New("the answer names another migration attempt")
 
 // journalState is the journal's state of a call answered err: Completed
 // when answered, Failed when refused definitely or never made (the

@@ -5,10 +5,12 @@ package computelet
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -888,5 +890,65 @@ func (h *harness) setReport(t *testing.T, r *runtimeac.InstanceMigrationStatusAp
 	cur.Status.Migration = m
 	if err := h.r.Status().Update(context.Background(), cur); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// otherAttemptConn answers every call of method for attempt "other".
+type otherAttemptConn struct {
+	grpc.ClientConnInterface
+	method string
+}
+
+func (c *otherAttemptConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	if err := c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...); err != nil || method != c.method {
+		return err
+	}
+	switch r := reply.(type) {
+	case *machinev1alpha1.CancelMigrationResponse:
+		r.GetMigration().AttemptId = "other"
+	case *machinev1alpha1.MigrateResponse:
+		r.GetMigration().AttemptId = "other"
+	}
+	return nil
+}
+
+// A Migrate or CancelMigration answered for another attempt is no answer
+// for its own: it is journalled Uncertain, not Completed, resolves no
+// other call of the attempt, reports nothing, and is asked again.
+func TestAnswerForAnotherAttemptIsNoAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		inst   *runtimev1alpha1.MachineInstance
+		setup  func(*testing.T, *harness)
+		method string
+		op     JournalOp
+	}{
+		{"CancelMigration of a withdrawn attempt", boundInstance(withdrawn(testEndpoint)),
+			func(t *testing.T, h *harness) { h.migrate(t, testEndpoint, fake.MigrationNeverFinishes) }, cancelMethod, JournalCancelMigration},
+		{"Migrate", boundInstance(migratingTo(testEndpoint)), func(*testing.T, *harness) {}, migrateMethod, JournalMigrate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.inst, boundGrant())
+			h.acquire(t)
+			tc.setup(t, h)
+			ref, _ := MachineRef(boundInstance())
+			// An earlier call of the attempt, never answered.
+			_, _ = h.r.journal.BeginAttempt(JournalMigrate, testAttempt, ref, testEndpoint)
+			_ = h.r.journal.Abandon()
+			h.r.machines = machinev1alpha1.NewMachineRuntimeClient(&otherAttemptConn{ClientConnInterface: h.machineConn, method: tc.method})
+			if _, err := h.reconcile(t); !errors.Is(err, errOtherAttempt) {
+				t.Fatalf("reconcile: %v, want an error for the other attempt's answer", err)
+			}
+			ops, _ := h.r.journal.AttemptCalls(testAttempt)
+			if e := ops[tc.op]; e.State != JournalUncertain {
+				t.Errorf("the %s answered for another attempt is journalled %+v, want Uncertain", tc.op, e)
+			}
+			if len(h.r.journal.Unresolved()) != 2 {
+				t.Errorf("unresolved %+v: the earlier call stays unresolved", h.r.journal.Unresolved())
+			}
+			if report, applied := h.migrationReport(); applied {
+				t.Errorf("a report %+v without an answer", report)
+			}
+		})
 	}
 }
