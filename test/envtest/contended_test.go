@@ -311,7 +311,7 @@ func (m *allocationMonitor) Checks() int {
 // expectHeld asserts m saw no broken invariant, in at least one snapshot.
 func (m *allocationMonitor) expectHeld() {
 	GinkgoHelper()
-	Expect(m.Checks()).To(BeNumerically(">", 0), "the monitor checked a snapshot")
+	Eventually(m.Checks).Should(BeNumerically(">", 0), "the monitor checked a snapshot")
 	Expect(m.Violations()).To(BeEmpty(), "the allocation invariants held at every observed point")
 }
 
