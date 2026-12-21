@@ -62,7 +62,7 @@ var _ = Describe("a cell's provider reports", func() {
 		Expect(report.Spec.Addresses).To(Equal([]string{"192.0.2.1"}))
 		report.Status = runtimev1alpha1.HostProviderStatusStatus{ObservedHostUID: "u1", ObservedGeneration: report.Generation,
 			ExclusionGuarantee: runtimev1alpha1.ExclusionProvided,
-			Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.Now()}}}
+			Conditions:         []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.Now()}}}
 		Expect(asProvider.Status().Update(ctx, report)).To(Succeed())
 
 		By("h1 replaced: its old incarnation's report goes, the new one gets its own")

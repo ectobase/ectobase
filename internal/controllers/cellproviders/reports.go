@@ -53,9 +53,9 @@ func Reports(cc *computev1alpha1.ComputeCell) []runtimev1alpha1.HostProviderStat
 					Labels: labels,
 				},
 				Spec: runtimev1alpha1.HostProviderStatusSpec{
-					HostRef:     runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID},
-					ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: p.Name, UID: p.UID},
-					Addresses:   slices.Clone(h.Addresses),
+					HostRef:           runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID},
+					ProviderRef:       runtimev1alpha1.ProviderReference{Kind: kind, Name: p.Name, UID: p.UID},
+					Addresses:         slices.Clone(h.Addresses),
 					ReadinessRequired: p.ReadinessRequired,
 				},
 			})

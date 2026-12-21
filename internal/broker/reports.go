@@ -86,7 +86,7 @@ func (r *ReportReflector) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	copied.Status = want
 	if err := r.Pool.Status().Update(ctx, copied, client.FieldOwner(FieldManager)); err != nil {
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-			return ctrl.Result{Requeue: true}, nil
+			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("reflecting report %s: %w", central.Name, err)
 	}

@@ -153,7 +153,7 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: m.Namespace,
 			Name:      FenceName(m, epoch),
-			Labels: labels,
+			Labels:    labels,
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: computev1alpha1.SchemeGroupVersion.String(),
 				Kind:       "Machine",
