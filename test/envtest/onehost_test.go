@@ -18,28 +18,28 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var _ = Describe("an offline migration in a one-host pool", func() {
+var _ = Describe("an offline migration in a one-host cell", func() {
 	ctx := context.Background()
 
 	It("ends Running on the same host: the fenced source is pruned at the advance, which frees the only host with room", func() {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "one-host-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
 
-		By("starting a second pool cluster, pool-b, whose only host is host-b1")
-		only := startOtherPool(ctx)
+		By("starting a second cell, cell-b, whose only host is host-b1")
+		only := startOtherCell(ctx)
 		m := &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "lone"},
 			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "small"},
-				MachinePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"golden": otherPool}},
-				Interfaces:          []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"golden": otherCell}},
+				Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
 			},
 		}
 		Expect(central.Create(ctx, m)).To(Succeed())
 		m = waitRunning(m, 1)
 		Expect(m.Status.Host).To(Equal(only.name))
 
-		By("asking for an offline migration, with a host hint naming no host of the pool")
+		By("asking for an offline migration, with a host hint naming no host of the cell")
 		Eventually(func(g Gomega) {
 			got := &computev1alpha1.Machine{}
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())

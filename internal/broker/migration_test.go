@@ -34,9 +34,9 @@ var _ = Describe("migration reflection", func() {
 		Expect(central.Create(ctx, &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
 			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "small"},
-				MachinePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"broker-test": servedPool}},
-				Interfaces:          []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"broker-test": servedCell}},
+				Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
 			},
 		})).To(Succeed())
 		copied := &runtimev1alpha1.MachineInstance{}
@@ -45,7 +45,7 @@ var _ = Describe("migration reflection", func() {
 		By("binding the copy to a draining live-migration host of group g1, as the host scheduler would")
 		host := &runtimev1alpha1.Host{
 			ObjectMeta: metav1.ObjectMeta{Name: ns.Name + "-h", Labels: map[string]string{
-				runtimev1alpha1.LabelPool: servedPool, runtimev1alpha1.LabelLiveMigration: "true", runtimev1alpha1.LabelMigrationGroup: "g1",
+				runtimev1alpha1.LabelLiveMigration: "true", runtimev1alpha1.LabelMigrationGroup: "g1",
 			}},
 			Spec: runtimev1alpha1.HostSpec{Drain: true, Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi"),
@@ -101,8 +101,8 @@ var _ = Describe("host facts reflection", func() {
 		Expect(central.Create(ctx, &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
 			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "small"},
-				MachinePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"broker-test": servedPool}},
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"broker-test": servedCell}},
 			},
 		})).To(Succeed())
 		copied := &runtimev1alpha1.MachineInstance{}
@@ -110,7 +110,7 @@ var _ = Describe("host facts reflection", func() {
 
 		host := &runtimev1alpha1.Host{
 			ObjectMeta: metav1.ObjectMeta{Name: ns.Name + "-h", Labels: map[string]string{
-				runtimev1alpha1.LabelPool: servedPool, runtimev1alpha1.LabelMigrationGroup: "g1",
+				runtimev1alpha1.LabelMigrationGroup: "g1",
 			}},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi"),

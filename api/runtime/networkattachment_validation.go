@@ -22,7 +22,7 @@ func (o *NetworkAttachment) Validate(_ context.Context) field.ErrorList {
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
 // status update). The pinned plugin, selectors, device kinds and
-// liveMigration are immutable, and spec.poolRef is set once.
+// liveMigration are immutable, and spec.cellRef is set once.
 func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := o.validate()
 	prev, ok := old.(*NetworkAttachment)
@@ -34,7 +34,7 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Selectors, prev.Spec.Selectors, spec.Child("selectors"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.DeviceKinds, prev.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.LiveMigration, prev.Spec.LiveMigration, spec.Child("liveMigration"))...)
-	errs = append(errs, validatePoolRefSetOnce(o.Spec.PoolRef, prev.Spec.PoolRef, spec.Child("poolRef"))...)
+	errs = append(errs, validateCellRefSetOnce(o.Spec.CellRef, prev.Spec.CellRef, spec.Child("cellRef"))...)
 	errs = append(errs, validateInstanceImmutable(o.Spec.InstanceName, prev.Spec.InstanceName, o.Spec.InstanceUID, prev.Spec.InstanceUID)...)
 	errs = append(errs, validateHostUIDFrozen(o.Annotations, prev.Annotations, o.Labels, prev.Labels)...)
 	return errs
@@ -42,7 +42,7 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 
 func (o *NetworkAttachment) validate() field.ErrorList {
 	errs := append(o.validateStatus(), o.validatePins()...)
-	errs = append(errs, validatePoolLabel(o.Labels, o.Spec.PoolRef)...)
+	errs = append(errs, validateCellLabel(o.Labels, o.Spec.CellRef)...)
 	return append(errs, validateInstanceUID(o.Spec.InstanceUID)...)
 }
 

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package testenv runs the ectobase apiserver for controller test suites:
-// central aggregated under envtest (Start), and a pool's cell standalone on
-// an etcd of its own (StartPool, StartCell). Call its functions from a
+// central aggregated under envtest (Start), and a cell standalone on an
+// etcd of its own (StartCellClient, StartCell). Call its functions from a
 // Ginkgo BeforeSuite.
 package testenv
 
@@ -73,11 +73,11 @@ func CreateNetworkClass(ctx context.Context, c client.Client, name, plugin strin
 	})).To(gomega.Succeed())
 }
 
-// EvpnProfile is the network profile a suite's hand-made pools report:
+// EvpnProfile is the network profile a suite's hand-made cells report:
 // plugin evpn, the plugin of the class its Machines name, with device kind
 // TAP.
-func EvpnProfile() *computeac.MachinePoolNetworkProfileApplyConfiguration {
-	return computeac.MachinePoolNetworkProfile().WithPlugins(computeac.MachinePoolNetworkPlugin().WithName("evpn").WithDeviceKinds("TAP"))
+func EvpnProfile() *computeac.CellNetworkProfileApplyConfiguration {
+	return computeac.CellNetworkProfile().WithPlugins(computeac.CellNetworkPlugin().WithName("evpn").WithDeviceKinds("TAP"))
 }
 
 // centralConfig is the config of the central apiserver Start booted last,

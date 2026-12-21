@@ -15,7 +15,7 @@ import (
 )
 
 // required are the flags every command line needs.
-var required = []string{"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a", "--pool=pool-a"}
+var required = []string{"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a"}
 
 func with(args ...string) []string { return append(append([]string{}, required...), args...) }
 
@@ -27,8 +27,8 @@ func TestParseFlags(t *testing.T) {
 	if c.cellKubeconfig != "/etc/cell" || c.centralKubeconfig != "/etc/central" {
 		t.Errorf("cell kubeconfig %q, central %q", c.cellKubeconfig, c.centralKubeconfig)
 	}
-	if c.cell != "cell-a" || c.pool != "pool-a" {
-		t.Errorf("cell %q pool %q", c.cell, c.pool)
+	if c.cell != "cell-a" {
+		t.Errorf("cell %q", c.cell)
 	}
 	if c.leaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace {
 		t.Errorf("lease namespace = %q", c.leaseNamespace)
@@ -59,10 +59,9 @@ func TestParseFlagsLeaderElectionCanBeTurnedOff(t *testing.T) {
 
 func TestParseFlagsRejects(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no central kubeconfig":  {"--cell-kubeconfig=/etc/cell", "--cell=cell-a", "--pool=pool-a"},
-		"no cell kubeconfig":     {"--central-kubeconfig=/etc/central", "--cell=cell-a", "--pool=pool-a"},
-		"no cell":                {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--pool=pool-a"},
-		"no pool":                {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a"},
+		"no central kubeconfig":  {"--cell-kubeconfig=/etc/cell", "--cell=cell-a"},
+		"no cell kubeconfig":     {"--central-kubeconfig=/etc/central", "--cell=cell-a"},
+		"no cell":                {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell"},
 		"unknown flag":           with("--bogus"),
 		"a sub-second heartbeat": with("--heartbeat-duration=500ms"),
 		"no health interval":     with("--health-interval=0s"),
@@ -74,12 +73,11 @@ func TestParseFlagsRejects(t *testing.T) {
 		"no election namespace":                  with("--leader-election-namespace="),
 		"no cell API rate":                       with("--cell-api-qps=0"),
 		"a central API burst below its rate":     with("--central-api-qps=20", "--central-api-burst=5"),
-		// A pool is a MachinePool name and a label value, a cell a
-		// ComputeCell name and part of a ServiceAccount's: DNS-1123 labels.
-		"a 64-character pool": {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a", "--pool=" + strings.Repeat("p", 64)},
-		"an uppercase pool":   {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a", "--pool=Pool_A"},
-		"two pools":           {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a", "--pool=pool-a,pool-b"},
-		"an uppercase cell":   {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=Cell_A", "--pool=pool-a"},
+		// A cell is a ComputeCell name, a label value and part of a
+		// ServiceAccount's name: a DNS-1123 label.
+		"a 64-character cell": {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=" + strings.Repeat("c", 64)},
+		"two cells":           {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=cell-a,cell-b"},
+		"an uppercase cell":   {"--central-kubeconfig=/etc/central", "--cell-kubeconfig=/etc/cell", "--cell=Cell_A"},
 	} {
 		if _, err := parseFlags(args); err == nil {
 			t.Errorf("%s: parseFlags accepted %v", name, args)
@@ -91,9 +89,10 @@ func TestParseFlagsRejects(t *testing.T) {
 // one says what replaced it.
 func TestParseFlagsNamesWhatReplacedTheRemovedFlags(t *testing.T) {
 	for flag, want := range map[string]string{
-		"--pools=pool-a":                     "was replaced by --cell and --pool",
+		"--pools=pool-a":                     "was replaced by --cell",
 		"--pool-lease-duration=40s":          "the heartbeat Lease is ectobase-cells/cell-<cell>",
 		"--pool-lease-namespace=ectobase-ns": "the heartbeat Lease is ectobase-cells/cell-<cell>",
+		"--pool=pool-a":                      "a broker serves one ComputeCell",
 		"--central-credential-status=/x":     "beside the token file of --central-kubeconfig",
 		"--host-grace=2m":                    "moved to CellConfiguration",
 		"--lost-host-quarantine=3h":          "moved to CellConfiguration",
@@ -139,8 +138,8 @@ func TestParseFlagsElectionNamespaceIsTheCells(t *testing.T) {
 }
 
 func TestParseFlagsNamesWhatIsRequired(t *testing.T) {
-	_, err := parseFlags([]string{"--central-kubeconfig=/etc/central", "--cell=cell-a", "--pool=pool-a"})
-	if err == nil || err.Error() != "--central-kubeconfig, --cell-kubeconfig, --cell and --pool are required" {
+	_, err := parseFlags([]string{"--central-kubeconfig=/etc/central", "--cell=cell-a"})
+	if err == nil || err.Error() != "--central-kubeconfig, --cell-kubeconfig and --cell are required" {
 		t.Errorf("parseFlags without --cell-kubeconfig: %v", err)
 	}
 }

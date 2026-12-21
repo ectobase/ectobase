@@ -16,16 +16,16 @@ import (
 // NetworkAttachmentStatus is written by the grant's network provider: its phase,
 // topology and context, whether it can be held from two hosts at once, the
 // epochs it committed and promoted the grant at, and Ready. Its binding is
-// written by the computelet on the pool copy, and by the broker on the central
+// written by the computelet on the cell copy, and by the broker on the central
 // grant.
 type NetworkAttachmentStatusApplyConfiguration struct {
 	// Phase is the grant's progress; empty means Pending.
 	Phase *runtimev1alpha1.GrantPhase `json:"phase,omitempty"`
-	// AllowedTopology lists the pools, as label selectors over MachinePool
+	// AllowedTopology lists the cells, as label selectors over ComputeCell
 	// labels, on which the provider can realize the grant. Any term may match;
-	// empty once Constrained means any pool.
+	// empty once Constrained means any cell.
 	AllowedTopology []v1.LabelSelectorApplyConfiguration `json:"allowedTopology,omitempty"`
-	// Context is opaque provider data for the pool's node agents, written once the grant is Ready.
+	// Context is opaque provider data for its cell's node agents, written once the grant is Ready.
 	Context []byte `json:"context,omitempty"`
 	// LiveMigration says the provider can hold the grant from two hosts at
 	// once (dual-hold), as a live migration needs.

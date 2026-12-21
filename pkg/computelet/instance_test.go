@@ -57,7 +57,7 @@ var _ = Describe("instance reconciler", func() {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{
 				runtimev1alpha1.LabelCentralUID: "ci-" + name,
-				runtimev1alpha1.LabelPool:       testPool,
+				runtimev1alpha1.LabelCell:       testCell,
 				runtimev1alpha1.LabelHost:       host,
 			}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
@@ -66,7 +66,7 @@ var _ = Describe("instance reconciler", func() {
 				Role:       runtimev1alpha1.RoleActive,
 				Power:      runtimev1alpha1.PowerOn,
 				Class:      runtimev1alpha1.InstanceClass{Name: "small", Resources: resources("1", "1Gi")},
-				PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: testPool},
+				CellRef:    &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
 				HostRef:    &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"},
 				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
 				Volumes: []runtimev1alpha1.InstanceVolume{
@@ -112,7 +112,7 @@ var _ = Describe("instance reconciler", func() {
 				}, Annotations: testenv.HostUIDAnnotation(inst), OwnerReferences: grantOwner(inst)},
 				Spec: runtimev1alpha1.NetworkAttachmentSpec{
 					ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface.Name, Plugin: plugin,
-					PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool},
+					CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
 					Epoch:   inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive,
 				},
 			}
@@ -138,7 +138,7 @@ var _ = Describe("instance reconciler", func() {
 				Spec: runtimev1alpha1.VolumeAttachmentSpec{
 					VolumeRef:    runtimev1alpha1.LocalObjectReference{Name: volume},
 					InstanceName: inst.Name, InstanceUID: inst.UID, Volume: vol.Name,
-					PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool},
+					CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
 					Epoch:   inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive,
 				},
 			}
@@ -310,7 +310,7 @@ var _ = Describe("instance reconciler", func() {
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: iface.AttachmentName, Labels: map[string]string{runtimev1alpha1.LabelHost: h.name},
 				Annotations: testenv.HostUIDAnnotation(inst), OwnerReferences: grantOwner(inst)},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface.Name, Plugin: "evpn",
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool}, Epoch: 2, Mode: runtimev1alpha1.GrantModeActive},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"}, Epoch: 2, Mode: runtimev1alpha1.GrantModeActive},
 		}
 		err := pool.Create(ctx, na.DeepCopy())
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "labelled at another epoch: %v", err)
@@ -883,7 +883,7 @@ var _ = Describe("instance reconciler", func() {
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth0"},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
 				ClassName: "evpn", InstanceName: "web", InstanceUID: "test-instance-uid", Interface: "eth0", Plugin: "evpn",
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: testPool},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
 				Epoch:   1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}

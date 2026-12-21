@@ -38,7 +38,7 @@ const (
 
 // Storage is the storage Start runs.
 type Storage struct {
-	// Pool is the VolumePool the volumeprovider serves: 1Ti, reachable from every MachinePool.
+	// Pool is the VolumePool the volumeprovider serves: 1Ti, reachable from every cell.
 	Pool string
 	// Backend is the fake VolumeRuntime the volumeprovider drives.
 	Backend *fake.VolumeRuntime

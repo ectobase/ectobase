@@ -199,7 +199,7 @@ func TestFenceForFencesAVolumeInEveryPoolThatHoldsAPublication(t *testing.T) {
 		volume("moved", "v-data", "vpool-b", 4),
 		volume("again", "v-data", "vpool-a", 2),
 	}
-	got := FenceFor(m, 2, runtimev1alpha1.FenceReasonPoolLost, nil, nil, vols)
+	got := FenceFor(m, 2, runtimev1alpha1.FenceReasonCellLost, nil, nil, vols)
 	want := []runtimev1alpha1.FenceVolume{
 		{VolumeUID: "v-data", UpToEpoch: 3, Pool: "vpool-a"},
 		{VolumeUID: "v-data", UpToEpoch: 4, Pool: "vpool-b"},
@@ -233,7 +233,7 @@ func TestFenceForFencesAVolumeInEveryPoolThatHoldsAPublication(t *testing.T) {
 }
 
 // TestFenceForFencesHostAddressesOnlyForALostHost: a Fence carries the
-// host's addresses only when the host is lost (HostLost, PoolLost). A Manual
+// host's addresses only when the host is lost (HostLost, CellLost). A Manual
 // or Migration Fence never does, whatever it is given: its host is alive,
 // and fencing the host's addresses would cut off healthy workloads on it.
 func TestFenceForFencesHostAddressesOnlyForALostHost(t *testing.T) {
@@ -243,7 +243,7 @@ func TestFenceForFencesHostAddressesOnlyForALostHost(t *testing.T) {
 		want   []string
 	}{
 		{runtimev1alpha1.FenceReasonHostLost, addrs},
-		{runtimev1alpha1.FenceReasonPoolLost, addrs},
+		{runtimev1alpha1.FenceReasonCellLost, addrs},
 		{runtimev1alpha1.FenceReasonManual, nil},
 		{runtimev1alpha1.FenceReasonMigration, nil},
 		{runtimev1alpha1.FenceReasonTerminated, nil},
@@ -274,10 +274,10 @@ func TestFenceForFencesHostAddressesOnlyForALostHost(t *testing.T) {
 // lost, also reports is never fenced (a docker0 bridge, a shared VIP); one
 // unique to the lost host, or shared only with hosts that are lost too, is.
 func TestSharedHostAddresses(t *testing.T) {
-	on := func(name, pool, host string, lost bool, addrs ...string) runtimev1alpha1.MachineInstance {
+	on := func(name, cell, host string, lost bool, addrs ...string) runtimev1alpha1.MachineInstance {
 		inst := runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: name, UID: types.UID(name)},
-			Spec:       runtimev1alpha1.MachineInstanceSpec{PoolRef: &runtimev1alpha1.LocalObjectReference{Name: pool}},
+			Spec:       runtimev1alpha1.MachineInstanceSpec{CellRef: &runtimev1alpha1.CellObjectReference{Name: cell, UID: types.UID("uid-" + cell)}},
 			Status:     runtimev1alpha1.MachineInstanceStatus{Host: host, HostAddresses: addrs},
 		}
 		if lost {
@@ -286,47 +286,58 @@ func TestSharedHostAddresses(t *testing.T) {
 		return inst
 	}
 	const docker0, unique, sharedWithLost = "172.17.0.1", "10.0.0.1", "10.0.9.9"
-	self := on("web.e1", "pool-a", "host-1", true, unique, docker0, sharedWithLost)
+	self := on("web.e1", "cell-a", "host-1", true, unique, docker0, sharedWithLost)
 	for _, tt := range []struct {
 		name      string
 		others    []runtimev1alpha1.MachineInstance
-		lostPools []string
+		lostCells []string
 		want      []string
 	}{
 		{name: "none else", want: nil},
 		{
 			name:   "a docker0 address another live host reports",
-			others: []runtimev1alpha1.MachineInstance{on("db.e1", "pool-a", "host-2", false, "10.0.0.2", docker0)},
+			others: []runtimev1alpha1.MachineInstance{on("db.e1", "cell-a", "host-2", false, "10.0.0.2", docker0)},
 			want:   []string{docker0},
 		},
 		{
 			name: "addresses shared only with a lost host",
 			others: []runtimev1alpha1.MachineInstance{
-				on("db.e1", "pool-a", "host-3", true, sharedWithLost),
-				on("db.e2", "pool-a", "host-3", false, docker0), // host-3 is lost: another of its instances says so
+				on("db.e1", "cell-a", "host-3", true, sharedWithLost),
+				on("db.e2", "cell-a", "host-3", false, docker0), // host-3 is lost: another of its instances says so
 			},
 			want: nil,
 		},
 		{
-			name:      "addresses shared only with hosts of a lost pool",
-			others:    []runtimev1alpha1.MachineInstance{on("db.e1", "pool-b", "host-1", false, docker0)},
-			lostPools: []string{"pool-b"},
+			name:      "addresses shared only with hosts of a lost cell",
+			others:    []runtimev1alpha1.MachineInstance{on("db.e1", "cell-b", "host-1", false, docker0)},
+			lostCells: []string{"uid-cell-b"},
 			want:      nil,
 		},
 		{
-			name:   "a host of the same name in another pool is another host",
-			others: []runtimev1alpha1.MachineInstance{on("db.e1", "pool-b", "host-1", false, docker0)},
+			name:   "a host of the same name in another cell is another host",
+			others: []runtimev1alpha1.MachineInstance{on("db.e1", "cell-b", "host-1", false, docker0)},
 			want:   []string{docker0},
 		},
 		{
+			// A cell recreated under the name is another cell: its host-1 is
+			// another host, which is not lost.
+			name: "a host of the same name in a recreated cell of the name is another host",
+			others: func() []runtimev1alpha1.MachineInstance {
+				other := on("db.e1", "cell-a", "host-1", false, docker0)
+				other.Spec.CellRef.UID = "uid-of-a-recreated-cell-a"
+				return []runtimev1alpha1.MachineInstance{other}
+			}(),
+			want: []string{docker0},
+		},
+		{
 			name:   "another instance on the lost host, not asked to recover yet",
-			others: []runtimev1alpha1.MachineInstance{on("db.e1", "pool-a", "host-1", false, unique, docker0)},
+			others: []runtimev1alpha1.MachineInstance{on("db.e1", "cell-a", "host-1", false, unique, docker0)},
 			want:   nil,
 		},
 		{
 			name: "a docker0 address of a live host whose machine terminated",
 			others: []runtimev1alpha1.MachineInstance{func() runtimev1alpha1.MachineInstance {
-				dead := on("db.e1", "pool-a", "host-2", false, docker0)
+				dead := on("db.e1", "cell-a", "host-2", false, docker0)
 				dead.Status.Conditions = []metav1.Condition{{
 					Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonTerminated,
 				}}
@@ -336,21 +347,21 @@ func TestSharedHostAddresses(t *testing.T) {
 		},
 		{
 			name:   "an instance bound to no host",
-			others: []runtimev1alpha1.MachineInstance{on("db.e1", "pool-a", "", false, docker0)},
+			others: []runtimev1alpha1.MachineInstance{on("db.e1", "cell-a", "", false, docker0)},
 			want:   nil,
 		},
 		{
 			name: "every address shared",
 			others: []runtimev1alpha1.MachineInstance{
-				on("db.e1", "pool-a", "host-2", false, docker0),
-				on("db.e2", "pool-a", "host-4", false, unique, sharedWithLost),
+				on("db.e1", "cell-a", "host-2", false, docker0),
+				on("db.e2", "cell-a", "host-4", false, unique, sharedWithLost),
 			},
 			want: []string{unique, docker0, sharedWithLost},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			all := append([]runtimev1alpha1.MachineInstance{self}, tt.others...)
-			got := SharedHostAddresses(self.Status.HostAddresses, &self, all, sets.New(tt.lostPools...))
+			got := SharedHostAddresses(self.Status.HostAddresses, &self, all, sets.New(tt.lostCells...))
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("SharedHostAddresses = %v, want %v", got, tt.want)
 			}
@@ -358,12 +369,12 @@ func TestSharedHostAddresses(t *testing.T) {
 	}
 }
 
-// TestHostIsLost: only HostLost and PoolLost fence a host that is lost as a
+// TestHostIsLost: only HostLost and CellLost fence a host that is lost as a
 // whole; Manual, Migration and Terminated fence an epoch on a live host.
 func TestHostIsLost(t *testing.T) {
 	for reason, want := range map[runtimev1alpha1.FenceReason]bool{
 		runtimev1alpha1.FenceReasonHostLost:   true,
-		runtimev1alpha1.FenceReasonPoolLost:   true,
+		runtimev1alpha1.FenceReasonCellLost:   true,
 		runtimev1alpha1.FenceReasonManual:     false,
 		runtimev1alpha1.FenceReasonMigration:  false,
 		runtimev1alpha1.FenceReasonTerminated: false,
@@ -439,22 +450,22 @@ func TestCoversEpoch(t *testing.T) {
 	}
 }
 
-// TestFenceForLabelsItsPools (design §4.26): a Fence carries a label for
-// each MachinePool its grants were assigned to, so the cells it involves
+// TestFenceForLabelsItsCells (design §4.26): a Fence carries a label for
+// each ComputeCell its grants were assigned to, so the cells it involves
 // keep its enforcers among their providers until it is gone.
-func TestFenceForLabelsItsPools(t *testing.T) {
+func TestFenceForLabelsItsCells(t *testing.T) {
 	net := network("eth0", "evpn", "evpn")
-	net.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}
+	net.Spec.CellRef = &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}
 	vol := volume("root", "v-root", "vpool-b", 7)
-	vol.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-b"}
+	vol.Spec.CellRef = &runtimev1alpha1.CellObjectReference{Name: "cell-b", UID: "c2"}
 	f := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonManual, nil,
 		[]runtimev1alpha1.NetworkAttachment{net}, []runtimev1alpha1.VolumeAttachment{vol, volume("data", "v-data", "vpool-b", 3)})
-	for _, pool := range []string{"pool-a", "pool-b"} {
-		if _, ok := f.Labels[runtimev1alpha1.FencePoolLabel(pool)]; !ok {
-			t.Errorf("no label of %s: %v", pool, f.Labels)
+	for _, cell := range []string{"cell-a", "cell-b"} {
+		if _, ok := f.Labels[runtimev1alpha1.FenceCellLabel(cell)]; !ok {
+			t.Errorf("no label of %s: %v", cell, f.Labels)
 		}
 	}
 	if len(f.Labels) != 5 {
-		t.Errorf("labels %v: want the machine's three and two pools", f.Labels)
+		t.Errorf("labels %v: want the machine's three and two cells", f.Labels)
 	}
 }

@@ -109,13 +109,13 @@ func TestValidateMachine(t *testing.T) {
 			wantErr: "spec.machineClassRef.name: Required value",
 		},
 		{
-			name: "invalid machinePoolSelector",
+			name: "invalid cellSelector",
 			mutate: func(m *Machine) {
-				m.Spec.MachinePoolSelector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				m.Spec.CellSelector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
 					{Key: "zone", Operator: "Bogus"},
 				}}
 			},
-			wantErr: "spec.machinePoolSelector.matchExpressions[0].operator",
+			wantErr: "spec.cellSelector.matchExpressions[0].operator",
 		},
 	}
 
@@ -366,7 +366,7 @@ func TestValidateMachineMigrationStatus(t *testing.T) {
 		},
 		{
 			name: "with its hints", epoch: 2,
-			st: with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.TargetHost, s.TargetPool = "host-9", "pool-b" }),
+			st: with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.TargetHost, s.TargetCell = "host-9", "pool-b" }),
 		},
 		{
 			name: "a target host that is not a label", epoch: 2,
@@ -375,8 +375,8 @@ func TestValidateMachineMigrationStatus(t *testing.T) {
 		},
 		{
 			name: "a target pool that is not a label", epoch: 2,
-			st:      with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.TargetPool = "Pool_B" }),
-			wantErr: "status.migration.targetPool: Invalid value",
+			st:      with(attempt(MigrationPhasePreparing, 3), func(s *MachineMigrationStatus) { s.TargetCell = "Pool_B" }),
+			wantErr: "status.migration.targetCell: Invalid value",
 		},
 		{
 			name: "rolling back, waiting for the source's outcome", epoch: 2,
@@ -471,7 +471,7 @@ func TestValidateMachineAnnotations(t *testing.T) {
 		{
 			name: "a full migrate request",
 			annotations: map[string]string{
-				AnnotationMigrate: "2", AnnotationMigrateMode: "Live", AnnotationMigrateHost: "host-9", AnnotationMigratePool: "pool-b",
+				AnnotationMigrate: "2", AnnotationMigrateMode: "Live", AnnotationMigrateHost: "host-9", AnnotationMigrateCell: "pool-b",
 			},
 		},
 		{name: "Offline", annotations: map[string]string{AnnotationMigrate: "1", AnnotationMigrateMode: "Offline"}},
@@ -490,8 +490,8 @@ func TestValidateMachineAnnotations(t *testing.T) {
 		{name: "host not a label", annotations: map[string]string{AnnotationMigrate: "2", AnnotationMigrateHost: "host.example"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-host]: Invalid value"},
 		{name: "host upper case", annotations: map[string]string{AnnotationMigrateHost: "Host-9"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-host]: Invalid value"},
 		{name: "empty host", annotations: map[string]string{AnnotationMigrateHost: ""}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-host]: Invalid value"},
-		{name: "pool not a label", annotations: map[string]string{AnnotationMigratePool: "pool_b"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-pool]: Invalid value"},
-		{name: "pool longer than a label", annotations: map[string]string{AnnotationMigratePool: strings.Repeat("p", 64)}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-pool]: Invalid value"},
+		{name: "pool not a label", annotations: map[string]string{AnnotationMigrateCell: "pool_b"}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-cell]: Invalid value"},
+		{name: "pool longer than a label", annotations: map[string]string{AnnotationMigrateCell: strings.Repeat("p", 64)}, wantErr: "metadata.annotations[compute.ectobase.dev/migrate-cell]: Invalid value"},
 		{name: "recover zero", annotations: map[string]string{AnnotationRecover: "0"}, wantErr: "metadata.annotations[compute.ectobase.dev/recover]: Invalid value"},
 		{name: "recover leading zero", annotations: map[string]string{AnnotationRecover: "03"}, wantErr: "metadata.annotations[compute.ectobase.dev/recover]: Invalid value"},
 		{name: "recover not a number", annotations: map[string]string{AnnotationRecover: "yes"}, wantErr: "metadata.annotations[compute.ectobase.dev/recover]: Invalid value"},

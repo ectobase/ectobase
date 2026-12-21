@@ -23,8 +23,8 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// stagingPool is the pool whose only host stages volumes on a fake VolumePlugin.
-const stagingPool = "pool-c"
+// stagingCell is the cell whose only host stages volumes on a fake VolumePlugin.
+const stagingCell = "cell-c"
 
 var _ = Describe("a host with a VolumePlugin", func() {
 	ctx := context.Background()
@@ -34,8 +34,8 @@ var _ = Describe("a host with a VolumePlugin", func() {
 		Expect(central.Create(ctx, ns)).To(Succeed())
 		key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 
-		By("starting a third pool cluster, pool-c, whose only host stages volumes on a fake VolumePlugin")
-		host := startPool(ctx, stagingPool, "host-c1", withVolumePlugin)
+		By("starting a third cell, cell-c, whose only host stages volumes on a fake VolumePlugin")
+		host := startNamedCell(ctx, stagingCell, "host-c1", withVolumePlugin)
 		poolC := func() []*fakeHost { return []*fakeHost{host} }
 
 		By("creating a Volume imported from an OCI disk artifact, whose import takes a while")
@@ -54,13 +54,13 @@ var _ = Describe("a host with a VolumePlugin", func() {
 		m := &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "booted"},
 			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "small"},
-				MachinePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"golden": stagingPool}},
-				Interfaces:          []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
-				Volumes:             []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}},
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"golden": stagingCell}},
+				Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
+				Volumes:         []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}},
 			},
 		}
-		// Registered after pool-c, so it runs before pool-c stops.
+		// Registered after cell-c, so it runs before cell-c stops.
 		releaseAtEnd(m, vol, host.client, poolC)
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
@@ -70,7 +70,7 @@ var _ = Describe("a host with a VolumePlugin", func() {
 			g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseProvisioning))
 		}).Should(Succeed())
 
-		By("booting a Machine from it on pool-c")
+		By("booting a Machine from it on cell-c")
 		Expect(central.Create(ctx, m)).To(Succeed())
 		violation := migrationHolds(vol, m, poolC)
 		m = waitRunning(m, 1)

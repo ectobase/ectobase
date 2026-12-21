@@ -10,5 +10,3 @@ type ComputeCellExpansion interface{}
 type MachineExpansion interface{}
 
 type MachineClassExpansion interface{}
-
-type MachinePoolExpansion interface{}

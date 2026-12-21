@@ -154,7 +154,7 @@ var _ = Describe("live-migration capability gating (§4.24)", func() {
 		withoutWriterHandoff()
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "wh", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		Eventually(func(g Gomega) {
 			va := &runtimev1alpha1.VolumeAttachment{}
 			g.Expect(central.Get(ctx, key("wh.e1.data"), va)).To(Succeed())
@@ -167,7 +167,7 @@ var _ = Describe("live-migration capability gating (§4.24)", func() {
 
 		By("Auto: Offline, the class allowing it")
 		m = offlineUnderAuto(m, writerHandoff)
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 	})
 
@@ -176,7 +176,7 @@ var _ = Describe("live-migration capability gating (§4.24)", func() {
 		createClass("live-only", computev1alpha1.MigrationModeLive)
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "lo", "live-only", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 
 		annotateMigrate(m, 1, nil)
 		Eventually(func(g Gomega) {
@@ -190,7 +190,7 @@ var _ = Describe("live-migration capability gating (§4.24)", func() {
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 		Expect(got.Status.Epoch).To(Equal(int64(1)))
 		annotateMigrate(m, 0, nil)
-		releaseMachine(m, 1, pool, hosts)
+		releaseMachine(m, 1, golden, hosts)
 		deleteVolume(vol)
 	})
 
@@ -198,7 +198,7 @@ var _ = Describe("live-migration capability gating (§4.24)", func() {
 		withoutRuntimeLiveMigration()
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "chd", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		hostRefusal := fmt.Sprintf("host %s does not support live migration: its MachineRuntime lacks %s", m.Status.Host, capability.LiveMigration)
 
 		Eventually(func(g Gomega) {
@@ -213,7 +213,7 @@ var _ = Describe("live-migration capability gating (§4.24)", func() {
 
 		By("Auto: Offline")
 		m = offlineUnderAuto(m, hostRefusal)
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 	})
 })

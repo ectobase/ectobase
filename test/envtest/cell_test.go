@@ -27,19 +27,19 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// goldenCell reads the golden pool's ComputeCell.
+// goldenCell reads the golden cell's ComputeCell.
 func goldenCell(g Gomega) *computev1alpha1.ComputeCell {
 	cc := &computev1alpha1.ComputeCell{}
-	g.Expect(central.Get(context.Background(), client.ObjectKey{Name: cellOf(goldenPool)}, cc)).To(Succeed())
+	g.Expect(central.Get(context.Background(), client.ObjectKey{Name: goldenName}, cc)).To(Succeed())
 	return cc
 }
 
-// expectPlaceable waits until the cell of pool takes placement (the golden
-// pool's if none is named): every condition placement requires is True.
-func expectPlaceable(pool ...string) {
-	name := cellOf(goldenPool)
-	if len(pool) > 0 {
-		name = cellOf(pool[0])
+// expectPlaceable waits until the cell of cell takes placement (the golden
+// cell's if none is named): every condition placement requires is True.
+func expectPlaceable(cell ...string) {
+	name := goldenName
+	if len(cell) > 0 {
+		name = cell[0]
 	}
 	Eventually(func(g Gomega) {
 		cc := &computev1alpha1.ComputeCell{}
@@ -54,7 +54,7 @@ func expectPlaceable(pool ...string) {
 // heartbeat reads the golden cell's heartbeat Lease.
 func heartbeat(g Gomega) *coordinationv1.Lease {
 	l := &coordinationv1.Lease{}
-	g.Expect(central.Get(context.Background(), client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(cellOf(goldenPool))}, l)).To(Succeed())
+	g.Expect(central.Get(context.Background(), client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(goldenName)}, l)).To(Succeed())
 	return l
 }
 
@@ -70,7 +70,7 @@ var _ = Describe("a registered cell", Ordered, func() {
 	It("registers, heartbeats and reports: the cell becomes placeable", func() {
 		expectPlaceable()
 		id := &runtimev1alpha1.CellIdentity{}
-		Expect(pool.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)).To(Succeed())
+		Expect(golden.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)).To(Succeed())
 		Expect(id.Status.Registration).To(Equal(runtimev1alpha1.CellRegistrationRegistered))
 		Expect(id.Spec.Central).To(Equal(mustEndpoint()), "the identity records the central endpoint the broker verified")
 		Eventually(func(g Gomega) {
@@ -89,7 +89,7 @@ var _ = Describe("a registered cell", Ordered, func() {
 		expectPlaceable()
 		By("restarting the golden broker without its health reporter")
 		stopGoldenBroker()
-		stopGoldenBroker = startBroker(poolCell, goldenPool, func(c *broker.Config) { c.DisableHealthReports = true })
+		stopGoldenBroker = startBroker(goldenEnv, goldenName, func(c *broker.Config) { c.DisableHealthReports = true })
 		DeferCleanup(func() {
 			stopGoldenBroker()
 			startGoldenBroker()
@@ -102,16 +102,16 @@ var _ = Describe("a registered cell", Ordered, func() {
 		}).WithTimeout(healthDeadline + 30*time.Second).Should(Succeed())
 		Expect(meta.IsStatusConditionTrue(goldenCell(Default).Status.Conditions, computev1alpha1.ConditionConnected)).To(BeTrue(), "the heartbeat goes on")
 
-		By("creating a Machine for the golden pool: it stays unscheduled")
-		m := createMachine(ns.Name, "quiet", "small", &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenPool}})
+		By("creating a Machine for the golden cell: it stays unscheduled")
+		m := createMachine(ns.Name, "quiet", "small", &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenName}})
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(central.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "quiet.e1"}, inst)).To(Succeed())
 			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonUnschedulable))
-			g.Expect(c.Message).To(ContainSubstring("whose cell takes no placement"))
-			g.Expect(inst.Spec.PoolRef).To(BeNil())
+			g.Expect(c.Message).To(ContainSubstring("1 take no placement"))
+			g.Expect(inst.Spec.CellRef).To(BeNil())
 		}).Should(Succeed())
 
 		By("reporting again: the Machine is placed and runs")
@@ -119,13 +119,13 @@ var _ = Describe("a registered cell", Ordered, func() {
 		startGoldenBroker()
 		expectPlaceable()
 		waitRunning(m, 1)
-		releaseMachine(m, 1, pool, hosts)
+		releaseMachine(m, 1, golden, hosts)
 	})
 
 	It("keeps the heartbeat and renews no authority while central's ectobase API is down", func() { // plan C adds the authority half
 		expectPlaceable()
 		id := &runtimev1alpha1.CellIdentity{}
-		Expect(pool.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)).To(Succeed())
+		Expect(golden.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)).To(Succeed())
 
 		By("taking central's ectobase API down: its APIServices point nowhere")
 		restore := breakAPIServices(ctx, runtimev1alpha1.SchemeGroupVersion.Group, computev1alpha1.SchemeGroupVersion.Group)
@@ -136,7 +136,7 @@ var _ = Describe("a registered cell", Ordered, func() {
 			expectPlaceable()
 		})
 		Eventually(func() error {
-			return central.Get(ctx, client.ObjectKey{Name: cellOf(goldenPool)}, &computev1alpha1.ComputeCell{})
+			return central.Get(ctx, client.ObjectKey{Name: goldenName}, &computev1alpha1.ComputeCell{})
 		}).Should(Satisfy(apierrors.IsServiceUnavailable))
 
 		By("restarting the golden broker while the API is down")
@@ -153,7 +153,7 @@ var _ = Describe("a registered cell", Ordered, func() {
 		}).Should(Succeed())
 		Eventually(func(g Gomega) {
 			g.Expect(heartbeat(g).Spec.RenewTime.After(seen.Time)).To(BeTrue())
-		}).WithTimeout(poolLease).Should(Succeed(), "renewed every quarter of the Lease, by the restarted broker")
+		}).WithTimeout(cellLease).Should(Succeed(), "renewed every quarter of the Lease, by the restarted broker")
 		// Renewed throughout the outage: the renewTime keeps advancing, never
 		// standing still for a whole Lease duration.
 		last, advancedAt := seen.Time, time.Now()
@@ -163,9 +163,9 @@ var _ = Describe("a registered cell", Ordered, func() {
 			if l.Spec.RenewTime.After(last) {
 				last, advancedAt = l.Spec.RenewTime.Time, time.Now()
 			}
-			g.Expect(time.Since(advancedAt)).To(BeNumerically("<", poolLease), "the renewTime stood still since %s", last)
-		}).WithTimeout(poolLease + poolGrace).Should(Succeed())
-		Expect(pool.Get(ctx, client.ObjectKeyFromObject(id), id)).To(Succeed())
+			g.Expect(time.Since(advancedAt)).To(BeNumerically("<", cellLease), "the renewTime stood still since %s", last)
+		}).WithTimeout(cellLease + cellGrace).Should(Succeed())
+		Expect(golden.Get(ctx, client.ObjectKeyFromObject(id), id)).To(Succeed())
 		Expect(id.Status.Registration).To(Equal(runtimev1alpha1.CellRegistrationRegistered))
 	})
 })
@@ -244,7 +244,7 @@ var _ = Describe("the central credential", func() {
 		now := time.Now()
 		write(credagent.Status{ExpiresAt: now.Add(9 * time.Minute), Lifetime: "10m0s", LastSuccess: now, LastAttempt: now})
 		stopGoldenBroker()
-		stopGoldenBroker = startBroker(poolCell, goldenPool, func(c *broker.Config) { c.CredentialToken = token })
+		stopGoldenBroker = startBroker(goldenEnv, goldenName, func(c *broker.Config) { c.CredentialToken = token })
 		DeferCleanup(func() {
 			stopGoldenBroker()
 			startGoldenBroker()

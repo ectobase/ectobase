@@ -24,7 +24,7 @@ type NetworkAttachmentSpec struct {
 	BackendRef *TypedObjectReference
 	// Parameters is opaque provider input, copied verbatim from the Machine.
 	Parameters *kruntime.RawExtension
-	PoolRef    *LocalObjectReference
+	CellRef    *CellObjectReference
 	Epoch      int64
 	Mode       GrantMode
 	// Plugin is the network plugin that realizes the grant on a host,
@@ -45,7 +45,7 @@ type NetworkAttachmentSpec struct {
 }
 
 // NetworkBinding is where a host plumbed a network grant: the computelet writes
-// it on the pool copy once its machine is created, and the broker reflects
+// it on the cell copy once its machine is created, and the broker reflects
 // it onto the central grant. The network provider commits the grant with it
 // (the ERI NetworkRuntime.Commit's node and mac).
 type NetworkBinding struct {
@@ -60,16 +60,16 @@ type NetworkBinding struct {
 // NetworkAttachmentStatus is written by the grant's network provider: its phase,
 // topology and context, whether it can be held from two hosts at once, the
 // epochs it committed and promoted the grant at, and Ready. Its binding is
-// written by the computelet on the pool copy, and by the broker on the central
+// written by the computelet on the cell copy, and by the broker on the central
 // grant.
 type NetworkAttachmentStatus struct {
 	// Phase is the grant's progress; empty means Pending.
 	Phase GrantPhase
-	// AllowedTopology lists the pools, as label selectors over MachinePool
+	// AllowedTopology lists the cells, as label selectors over ComputeCell
 	// labels, on which the provider can realize the grant. Any term may match;
-	// empty once Constrained means any pool.
+	// empty once Constrained means any cell.
 	AllowedTopology []metav1.LabelSelector
-	// Context is opaque provider data for the pool's node agents, written once the grant is Ready.
+	// Context is opaque provider data for its cell's node agents, written once the grant is Ready.
 	Context []byte
 	// LiveMigration says the provider can hold the grant from two hosts at
 	// once (dual-hold), as a live migration needs.

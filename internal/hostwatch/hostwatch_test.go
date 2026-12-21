@@ -48,7 +48,7 @@ var _ = Describe("hostwatch", func() {
 
 	newHost := func(suffix string) string {
 		h := &runtimev1alpha1.Host{
-			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{}},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi"),
 			}},
@@ -723,7 +723,7 @@ var _ = Describe("hostwatch", func() {
 	}
 
 	// Central fences a host's storage-network addresses only for HostLost
-	// (or PoolLost): a Terminated or NetworkRebind request of a copy on a
+	// (or CellLost): a Terminated or NetworkRebind request of a copy on a
 	// lost host would leave them unfenced, so the hostwatch upgrades it.
 	It("upgrades another writer's recovery request to HostLost and releases a deleted Host's copies", func() {
 		h := newHost("q")

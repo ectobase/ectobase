@@ -20,11 +20,11 @@ type VolumeAttachmentSpecApplyConfiguration struct {
 	// InstanceUID is the UID of the instance InstanceName names (on a cell
 	// copy: of the central instance). Set on create, immutable with
 	// InstanceName (cell-controllers spec §12).
-	InstanceUID *types.UID                              `json:"instanceUID,omitempty"`
-	Volume      *string                                 `json:"volume,omitempty"`
-	PoolRef     *LocalObjectReferenceApplyConfiguration `json:"poolRef,omitempty"`
-	Epoch       *int64                                  `json:"epoch,omitempty"`
-	Mode        *runtimev1alpha1.GrantMode              `json:"mode,omitempty"`
+	InstanceUID *types.UID                             `json:"instanceUID,omitempty"`
+	Volume      *string                                `json:"volume,omitempty"`
+	CellRef     *CellObjectReferenceApplyConfiguration `json:"cellRef,omitempty"`
+	Epoch       *int64                                 `json:"epoch,omitempty"`
+	Mode        *runtimev1alpha1.GrantMode             `json:"mode,omitempty"`
 	// StorageProviderRef is the VolumePool that serves the grant, by name
 	// and UID: set once, when the Volume is placed, and immutable. A cell
 	// reads the provider of a delivered grant from it, never from a label
@@ -70,11 +70,11 @@ func (b *VolumeAttachmentSpecApplyConfiguration) WithVolume(value string) *Volum
 	return b
 }
 
-// WithPoolRef sets the PoolRef field in the declarative configuration to the given value
+// WithCellRef sets the CellRef field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the PoolRef field is set to the value of the last call.
-func (b *VolumeAttachmentSpecApplyConfiguration) WithPoolRef(value *LocalObjectReferenceApplyConfiguration) *VolumeAttachmentSpecApplyConfiguration {
-	b.PoolRef = value
+// If called multiple times, the CellRef field is set to the value of the last call.
+func (b *VolumeAttachmentSpecApplyConfiguration) WithCellRef(value *CellObjectReferenceApplyConfiguration) *VolumeAttachmentSpecApplyConfiguration {
+	b.CellRef = value
 	return b
 }
 

@@ -31,8 +31,8 @@ import (
 	"github.com/ectobase/ectobase/internal/cellconfig"
 )
 
-// Reconciler delivers instances placed on PoolName from central into this pool
-// cluster and keeps the copies in sync. It also reflects what each pool copy
+// Reconciler delivers instances placed on CellName from central into this
+// cell and keeps the copies in sync. It also reflects what each pool copy
 // reports (its host, state, migration report and conditions, and the facts of
 // its host) back onto the central instance's status, next to Delivered (see
 // CentralStatusWith), and each network grant copy's binding onto its
@@ -59,8 +59,8 @@ type Reconciler struct {
 	// holder while this pool still uses it. SetupWithManager defaults it to
 	// the manager's.
 	PoolReader client.Reader
-	// PoolName is the pool this broker serves, its cell's.
-	PoolName string
+	// CellName is the ComputeCell this broker serves.
+	CellName string
 	// Refusals are the copies whose delivery the cell refused for changing a
 	// bound copy's frozen fields: each is backed off, reported
 	// (DeliveryHealthy) and counted, and its deletion, its grant copies and
@@ -124,7 +124,7 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Durati
 		if grants, err = r.centralGrants(ctx, central); err != nil {
 			return 0, err
 		}
-		deliverable = Deliverable(central, grants, r.PoolName)
+		deliverable = Deliverable(central, grants, r.CellName)
 	}
 
 	switch Decide(central, replica, deliverable) {
@@ -138,8 +138,8 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Durati
 			// Placement is sticky, so a live original the cache does not show
 			// has lost its pool label, or this broker serves the wrong pools.
 			// Either is misconfiguration, never a reason to delete or update.
-			log.FromContext(ctx).Info("keeping the copy: its central original is live but not on the served pool",
-				"pool", r.PoolName)
+			log.FromContext(ctx).Info("keeping the copy: its central original is live but not on the served cell",
+				"cell", r.CellName)
 			return 0, nil
 		}
 		// The deletion re-enqueues the instance, so a new incarnation is
@@ -528,8 +528,8 @@ func (r *Reconciler) pruneUnwanted(ctx context.Context, copied, original client.
 		return err
 	}
 	if !released {
-		log.FromContext(ctx).Info("keeping a grant copy: its central original is live but not on the served pool",
-			"grant", copied.GetName(), "pool", r.PoolName)
+		log.FromContext(ctx).Info("keeping a grant copy: its central original is live but not on the served cell",
+			"grant", copied.GetName(), "cell", r.CellName)
 		return nil
 	}
 	return deleteExact(ctx, r.Pool, copied)

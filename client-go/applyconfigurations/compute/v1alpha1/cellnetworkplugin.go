@@ -9,28 +9,28 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 )
 
-// MachinePoolNetworkPluginApplyConfiguration represents a declarative configuration of the MachinePoolNetworkPlugin type for use
+// CellNetworkPluginApplyConfiguration represents a declarative configuration of the CellNetworkPlugin type for use
 // with apply.
 //
-// MachinePoolNetworkPlugin is one network plugin of a profile: a host's
+// CellNetworkPlugin is one network plugin of a profile: a host's
 // NetworkPlugin without its capacity.
-type MachinePoolNetworkPluginApplyConfiguration struct {
+type CellNetworkPluginApplyConfiguration struct {
 	Name       *string                                             `json:"name,omitempty"`
 	Attributes map[string]NetworkPluginAttributeApplyConfiguration `json:"attributes,omitempty"`
 	// DeviceKinds are the kinds the hosts realize through the plugin.
 	DeviceKinds []computev1alpha1.DeviceKind `json:"deviceKinds,omitempty"`
 }
 
-// MachinePoolNetworkPluginApplyConfiguration constructs a declarative configuration of the MachinePoolNetworkPlugin type for use with
+// CellNetworkPluginApplyConfiguration constructs a declarative configuration of the CellNetworkPlugin type for use with
 // apply.
-func MachinePoolNetworkPlugin() *MachinePoolNetworkPluginApplyConfiguration {
-	return &MachinePoolNetworkPluginApplyConfiguration{}
+func CellNetworkPlugin() *CellNetworkPluginApplyConfiguration {
+	return &CellNetworkPluginApplyConfiguration{}
 }
 
 // WithName sets the Name field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Name field is set to the value of the last call.
-func (b *MachinePoolNetworkPluginApplyConfiguration) WithName(value string) *MachinePoolNetworkPluginApplyConfiguration {
+func (b *CellNetworkPluginApplyConfiguration) WithName(value string) *CellNetworkPluginApplyConfiguration {
 	b.Name = &value
 	return b
 }
@@ -39,7 +39,7 @@ func (b *MachinePoolNetworkPluginApplyConfiguration) WithName(value string) *Mac
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
 // If called multiple times, the entries provided by each call will be put on the Attributes field,
 // overwriting an existing map entries in Attributes field with the same key.
-func (b *MachinePoolNetworkPluginApplyConfiguration) WithAttributes(entries map[string]NetworkPluginAttributeApplyConfiguration) *MachinePoolNetworkPluginApplyConfiguration {
+func (b *CellNetworkPluginApplyConfiguration) WithAttributes(entries map[string]NetworkPluginAttributeApplyConfiguration) *CellNetworkPluginApplyConfiguration {
 	if b.Attributes == nil && len(entries) > 0 {
 		b.Attributes = make(map[string]NetworkPluginAttributeApplyConfiguration, len(entries))
 	}
@@ -52,7 +52,7 @@ func (b *MachinePoolNetworkPluginApplyConfiguration) WithAttributes(entries map[
 // WithDeviceKinds adds the given value to the DeviceKinds field in the declarative configuration
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
 // If called multiple times, values provided by each call will be appended to the DeviceKinds field.
-func (b *MachinePoolNetworkPluginApplyConfiguration) WithDeviceKinds(values ...computev1alpha1.DeviceKind) *MachinePoolNetworkPluginApplyConfiguration {
+func (b *CellNetworkPluginApplyConfiguration) WithDeviceKinds(values ...computev1alpha1.DeviceKind) *CellNetworkPluginApplyConfiguration {
 	for i := range values {
 		b.DeviceKinds = append(b.DeviceKinds, values[i])
 	}

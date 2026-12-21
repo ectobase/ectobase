@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package capacitytest_test runs the broker's capacity reporter alone,
-// against a central and a pool's cell. Specs create Hosts, Leases and
+// against a central and a cell. Specs create Hosts, Leases and
 // instance copies directly in the cell; no broker reconciler runs, so
 // nothing deletes copies that have no central original.
 package capacitytest_test
@@ -30,8 +30,8 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// reportedPool is the pool the reporter serves.
-const reportedPool = "pool-c"
+// reportedCell is the ComputeCell the reporter serves.
+const reportedCell = "cell-c"
 
 var central, pool client.Client
 
@@ -57,26 +57,26 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 			corev1.ResourceMemory: resource.MustParse("1Gi"),
 		}},
 	})).To(Succeed())
-	// The reporter runs as the registered principal of the pool's cell.
+	// The reporter runs as the registered principal of the cell.
 	testenv.CellClusterRole(ctx, central)
 	testenv.CreateCellNamespaces(ctx, central, testenv.CellClusterRoleName)
-	cc, _ := testenv.CreateCell(ctx, central, "cell-"+reportedPool, reportedPool, nil)
+	cc := testenv.CreateCell(ctx, central, reportedCell, nil)
 	principal, _ := testenv.CellPrincipal(ctx, cc.Name)
-	testenv.RegisterCell(ctx, central, cc, "identity-"+reportedPool)
+	testenv.RegisterCell(ctx, central, cc, "identity-"+reportedCell)
 
-	p, cell := testenv.StartPool(scheme, reportedPool)
+	p, cell := testenv.StartCellClient(scheme)
 	pool = p
 
 	mgr, err := ctrl.NewManager(cell.BrokerConfig(), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
 		Cache: testenv.LeaseCache(runtimev1alpha1.DefaultHostLeaseNamespace)})
 	Expect(err).NotTo(HaveOccurred())
-	centralCluster, err := broker.NewCentralCluster(principal, scheme, cc.Name, reportedPool)
+	centralCluster, err := broker.NewCentralCluster(principal, scheme, cc.Name)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(mgr.Add(centralCluster)).To(Succeed())
 	Expect((&broker.CapacityReporter{
 		Central:        centralCluster.GetClient(),
 		Pool:           mgr.GetClient(),
-		PoolName:       reportedPool,
+		CellName:       reportedCell,
 		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 		Config:         cellconfig.NewReader(mgr.GetClient()).Get,
 	}).SetupWithManager(mgr, centralCluster)).To(Succeed())
@@ -86,8 +86,8 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	// happen, not only found at the start (a renewTime only found counts
 	// for nothing, see liveness.Observer.Renewed).
 	Eventually(func(g Gomega) {
-		mp := &computev1alpha1.MachinePool{}
-		g.Expect(central.Get(ctx, client.ObjectKey{Name: reportedPool}, mp)).To(Succeed())
+		mp := &computev1alpha1.ComputeCell{}
+		g.Expect(central.Get(ctx, client.ObjectKey{Name: reportedCell}, mp)).To(Succeed())
 		g.Expect(mp.Status.Classes).NotTo(BeEmpty())
 	}).Should(Succeed())
 })

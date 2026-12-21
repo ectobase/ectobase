@@ -27,7 +27,7 @@ var _ = Describe("Host", func() {
 		return &runtimev1alpha1.Host{
 			ObjectMeta: metav1.ObjectMeta{
 				GenerateName: "host-",
-				Labels:       map[string]string{runtimev1alpha1.LabelPool: "pool-a"},
+				Labels:       map[string]string{"zone": "z1"},
 			},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{
 				corev1.ResourceCPU:    resource.MustParse("4"),

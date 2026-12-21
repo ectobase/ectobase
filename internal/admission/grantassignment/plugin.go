@@ -5,9 +5,9 @@
 // (cell-controllers spec §3.4, §12; plan A D-A7): a grant is created naming
 // the current UID of the instance spec.instanceName names (and a controller
 // ownerReference, if any, names that instance and UID), and its
-// spec.poolRef is set only to that instance's committed pool, the instance
-// identified by UID. With poolRef and instanceUID set once (validation),
-// a grant never reaches a pool its instance is not on.
+// spec.cellRef is set only to that instance's committed cell, by name and
+// UID, the instance identified by UID. With cellRef and instanceUID set
+// once (validation), a grant never reaches a cell its instance is not on.
 package grantassignment
 
 import (
@@ -30,8 +30,9 @@ const PluginName = "GrantAssignment"
 
 // Instance is what the plugin reads of an instance, uncached.
 type Instance struct {
-	UID  types.UID
-	Pool string // "" while unplaced
+	UID types.UID
+	// Cell is the instance's committed cell, nil while unplaced.
+	Cell *runtimeapi.CellObjectReference
 }
 
 // Lookup reads instance namespace/name; found is false if there is none.
@@ -68,7 +69,7 @@ func (p *Plugin) ValidateInitialization() error {
 }
 
 // Validate checks a grant's controller on every write (not of its status),
-// its create, and an update that assigns its pool.
+// its create, and an update that assigns its cell.
 func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
 	if a.GetSubresource() != "" {
 		return nil
@@ -79,23 +80,23 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	}
 	var name string
 	var uid types.UID
-	var cur, old *runtimeapi.LocalObjectReference
+	var cur, old *runtimeapi.CellObjectReference
 	switch o := a.GetObject().(type) {
 	case *runtimeapi.NetworkAttachment:
-		name, uid, cur = o.Spec.InstanceName, o.Spec.InstanceUID, o.Spec.PoolRef
+		name, uid, cur = o.Spec.InstanceName, o.Spec.InstanceUID, o.Spec.CellRef
 		if prev, ok := a.GetOldObject().(*runtimeapi.NetworkAttachment); ok {
-			old = prev.Spec.PoolRef
+			old = prev.Spec.CellRef
 		}
 	case *runtimeapi.VolumeAttachment:
-		name, uid, cur = o.Spec.InstanceName, o.Spec.InstanceUID, o.Spec.PoolRef
+		name, uid, cur = o.Spec.InstanceName, o.Spec.InstanceUID, o.Spec.CellRef
 		if prev, ok := a.GetOldObject().(*runtimeapi.VolumeAttachment); ok {
-			old = prev.Spec.PoolRef
+			old = prev.Spec.CellRef
 		}
 	default:
 		return nil
 	}
 	create := a.GetOperation() == admission.Create
-	assigns := cur != nil && (old == nil || old.Name != cur.Name)
+	assigns := cur != nil && (old == nil || *old != *cur)
 	// The controller, on create and on every update, is the grant's own
 	// instance: its group, name and UID are spec.instanceName's and
 	// spec.instanceUID's.
@@ -107,7 +108,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		}
 	}
 	if !create && !assigns {
-		return nil // nothing to check: instanceUID and an unchanged poolRef are validation's (set once)
+		return nil // nothing to check: instanceUID and an unchanged cellRef are validation's (set once)
 	}
 	inst, found, err := p.instance(ctx, a.GetNamespace(), name)
 	switch {
@@ -117,9 +118,9 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		return admission.NewForbidden(a, fmt.Errorf("instance %s does not exist", name))
 	case inst.UID != uid:
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is %s now, not %s: the grant names another incarnation", name, inst.UID, uid))
-	case assigns && inst.Pool != cur.Name:
-		return admission.NewForbidden(a, fmt.Errorf("instance %s is committed to pool %q, not %s: a grant is assigned only to its instance's committed pool",
-			name, inst.Pool, cur.Name))
+	case assigns && (inst.Cell == nil || *inst.Cell != *cur):
+		return admission.NewForbidden(a, fmt.Errorf("instance %s is committed to cell %s, not %s (%s): a grant is assigned only to its instance's committed cell",
+			name, describeCell(inst.Cell), cur.Name, cur.UID))
 	}
 	return nil
 }
@@ -132,4 +133,12 @@ func (i Initializer) Initialize(p admission.Interface) {
 	if g, ok := p.(*Plugin); ok {
 		g.SetInstance(i.Instance)
 	}
+}
+
+// describeCell names a committed cell, or says there is none.
+func describeCell(ref *runtimeapi.CellObjectReference) string {
+	if ref == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%s (%s)", ref.Name, ref.UID)
 }

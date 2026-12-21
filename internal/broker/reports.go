@@ -36,13 +36,13 @@ const DefaultReflectionProbe = 10 * time.Second
 // fails, every copy is marked Ready=Unknown/ReflectionLost, so the cell
 // never places on a provider state it can no longer refresh.
 type ReportReflector struct {
-	// Central reads the cell's reports (the cache, by the pool's label);
+	// Central reads the cell's reports (the cache, by the cell label);
 	// CentralReader past it, for the probe.
 	Central       client.Reader
 	CentralReader client.Reader
 	// Pool writes the copies.
 	Pool     client.Client
-	PoolName string
+	CellName string
 	// Probe paces the reflection probe (DefaultReflectionProbe if zero).
 	Probe time.Duration
 }
@@ -63,12 +63,12 @@ func (r *ReportReflector) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, client.IgnoreNotFound(r.Pool.Delete(ctx, copied, client.Preconditions{UID: &copied.UID}))
 	case err != nil:
 		return ctrl.Result{}, err
-	case central.Labels[runtimev1alpha1.LabelPool] != r.PoolName:
+	case central.Labels[runtimev1alpha1.LabelCell] != r.CellName:
 		return ctrl.Result{}, nil
 	}
 	if apierrors.IsNotFound(copyErr) {
 		copied = &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: central.Name,
-			Labels: map[string]string{runtimev1alpha1.LabelPool: r.PoolName, runtimev1alpha1.LabelCentralUID: string(central.UID)}}}
+			Labels: map[string]string{runtimev1alpha1.LabelCell: r.CellName, runtimev1alpha1.LabelCentralUID: string(central.UID)}}}
 		copied.Spec = *central.Spec.DeepCopy()
 		if err := r.Pool.Create(ctx, copied, client.FieldOwner(FieldManager)); err != nil {
 			return ctrl.Result{}, client.IgnoreAlreadyExists(err)
@@ -133,7 +133,7 @@ func (r *ReportReflector) Start(ctx context.Context) error {
 		case <-t.C:
 		}
 		pctx, cancel := context.WithTimeout(ctx, every)
-		err := r.CentralReader.List(pctx, &runtimev1alpha1.HostProviderStatusList{}, client.MatchingLabels{runtimev1alpha1.LabelPool: r.PoolName}, client.Limit(1))
+		err := r.CentralReader.List(pctx, &runtimev1alpha1.HostProviderStatusList{}, client.MatchingLabels{runtimev1alpha1.LabelCell: r.CellName}, client.Limit(1))
 		cancel()
 		if err == nil {
 			if lost {
@@ -194,7 +194,7 @@ func (r *ReportReflector) SetupWithManager(mgr ctrl.Manager, centralCluster clus
 // were.
 func (r *ReportReflector) refreshAll(ctx context.Context) bool {
 	reports := &runtimev1alpha1.HostProviderStatusList{}
-	if err := r.Central.List(ctx, reports, client.MatchingLabels{runtimev1alpha1.LabelPool: r.PoolName}); err != nil {
+	if err := r.Central.List(ctx, reports, client.MatchingLabels{runtimev1alpha1.LabelCell: r.CellName}); err != nil {
 		return false
 	}
 	ok := true

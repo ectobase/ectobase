@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package netplugin holds the validation the API groups share for network
-// plugins: a Host's advertised plugins (runtime), a MachinePool's profiles
+// plugins: a Host's advertised plugins (runtime), a ComputeCell's network profiles
 // (compute), a NetworkAttachmentClass and the grants that pin it
 // (networking, runtime). Each group has its own Go types; the checks live
 // here once so that they cannot drift.

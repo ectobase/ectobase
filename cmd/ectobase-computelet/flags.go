@@ -49,7 +49,6 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	var cpu, memory, hostLabels string
 	fs.StringVar(&c.cellKubeconfig, "cell-kubeconfig", "", "Kubeconfig of the cell-apiserver, with this host's certificate (required).")
 	fs.StringVar(&c.options.HostName, "host-name", "", "Name of this host's Host and Lease (required).")
-	fs.StringVar(&c.options.Pool, "pool", "", "Pool this host belongs to (required).")
 	fs.StringVar(&cpu, "cpu", "", "CPU the host offers to instances, e.g. 32 (required).")
 	fs.StringVar(&memory, "memory", "", "Memory the host offers to instances, e.g. 128Gi (required).")
 	fs.StringVar(&hostLabels, "host-labels", "", "Topology labels of the Host, as k=v,k2=v2.")
@@ -78,8 +77,8 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	c.cellAPI.Register(fs, "cell-api", "the cell-apiserver", clientrate.Host)
 	c.zap.BindFlags(fs)
 	return fs, func() (*config, error) {
-		if c.cellKubeconfig == "" || c.options.HostName == "" || c.options.Pool == "" || cpu == "" || memory == "" {
-			return nil, errors.New("--cell-kubeconfig, --host-name, --pool, --cpu and --memory are required")
+		if c.cellKubeconfig == "" || c.options.HostName == "" || cpu == "" || memory == "" {
+			return nil, errors.New("--cell-kubeconfig, --host-name, --cpu and --memory are required")
 		}
 		if err := c.cellAPI.Check("cell-api"); err != nil {
 			return nil, err

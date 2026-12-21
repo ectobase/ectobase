@@ -220,10 +220,10 @@ var _ = Describe("instance controller", func() {
 	It("leaves fields owned by other managers untouched", func() {
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web-0.e1"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
 
-		By("letting a different field manager (standing in for the scheduler) set poolRef")
+		By("letting a different field manager (standing in for the scheduler) set cellRef")
 		placement := runtimeac.MachineInstance("web-0.e1", ns.Name).
 			WithSpec(runtimeac.MachineInstanceSpec().
-				WithPoolRef(runtimeac.LocalObjectReference().WithName("pool-a")))
+				WithCellRef(runtimeac.CellObjectReference().WithName("cell-a").WithUID("cell-a-uid")))
 		Expect(k8sClient.Apply(ctx, placement, client.FieldOwner("test-scheduler"))).To(Succeed())
 
 		By("forcing a reconcile that rewrites the instance spec")
@@ -239,8 +239,8 @@ var _ = Describe("instance controller", func() {
 			g.Expect(k8sClient.Get(ctx, key("web-0.e1"), inst)).To(Succeed())
 			g.Expect(inst.Spec.Interfaces).To(HaveLen(3))
 		}).Should(Succeed())
-		Expect(inst.Spec.PoolRef).NotTo(BeNil())
-		Expect(inst.Spec.PoolRef.Name).To(Equal("pool-a"))
+		Expect(inst.Spec.CellRef).NotTo(BeNil())
+		Expect(*inst.Spec.CellRef).To(Equal(runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}))
 	})
 
 	It("keeps the class resolved at expansion when the MachineClass changes", func() {

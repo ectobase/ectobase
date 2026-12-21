@@ -4,14 +4,18 @@
 package lifecycle
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 )
 
 func TestTheMachineReconcilerRunsOneWorker(t *testing.T) {
@@ -45,18 +49,18 @@ func TestNextAdvance(t *testing.T) {
 
 func TestPlacedBeforeLost(t *testing.T) {
 	lostAt := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
-	pool := func(status metav1.ConditionStatus) *computev1alpha1.MachinePool {
-		mp := &computev1alpha1.MachinePool{}
+	cell := func(status metav1.ConditionStatus) *computev1alpha1.ComputeCell {
+		cc := &computev1alpha1.ComputeCell{}
 		if status != "" {
-			mp.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionLost, Status: status, LastTransitionTime: metav1.NewTime(lostAt)}}
+			cc.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionLost, Status: status, LastTransitionTime: metav1.NewTime(lostAt)}}
 		}
-		return mp
+		return cc
 	}
 	created := func(at time.Time) *runtimev1alpha1.MachineInstance {
 		return &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(at)}}
 	}
 	// scheduled is an instance created at createdAt, by the apiserver's
-	// clock, and placed at at, by the scheduler's, the pool reconciler's.
+	// clock, and placed at at, by the scheduler's, the cell reconciler's.
 	scheduled := func(createdAt, at time.Time) *runtimev1alpha1.MachineInstance {
 		inst := created(createdAt)
 		inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionScheduled, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(at)}}
@@ -65,33 +69,63 @@ func TestPlacedBeforeLost(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		inst *runtimev1alpha1.MachineInstance
-		pool *computev1alpha1.MachinePool
+		cell *computev1alpha1.ComputeCell
 		want bool
 	}{
-		{"created before the pool was Lost", created(lostAt.Add(-time.Minute)), pool(metav1.ConditionTrue), true},
-		{"created the second the pool was Lost", created(lostAt), pool(metav1.ConditionTrue), true},
-		{"created after the pool was Lost", created(lostAt.Add(time.Second)), pool(metav1.ConditionTrue), false},
-		{"on a pool that is not Lost", created(lostAt.Add(-time.Minute)), pool(metav1.ConditionFalse), false},
-		{"on a pool without the condition", created(lostAt.Add(-time.Minute)), pool(""), false},
-		{"scheduled before the pool was Lost", scheduled(lostAt.Add(-time.Hour), lostAt.Add(-time.Minute)), pool(metav1.ConditionTrue), true},
-		{"scheduled the second the pool was Lost", scheduled(lostAt.Add(-time.Hour), lostAt), pool(metav1.ConditionTrue), true},
-		{"created before the pool was Lost, but scheduled after", scheduled(lostAt.Add(-time.Minute), lostAt.Add(time.Second)), pool(metav1.ConditionTrue), false},
-		{"scheduled before, though the apiserver's clock runs ahead", scheduled(lostAt.Add(time.Hour), lostAt.Add(-time.Minute)), pool(metav1.ConditionTrue), true},
+		{"created before the cell was Lost", created(lostAt.Add(-time.Minute)), cell(metav1.ConditionTrue), true},
+		{"created the second the cell was Lost", created(lostAt), cell(metav1.ConditionTrue), true},
+		{"created after the cell was Lost", created(lostAt.Add(time.Second)), cell(metav1.ConditionTrue), false},
+		{"on a cell that is not Lost", created(lostAt.Add(-time.Minute)), cell(metav1.ConditionFalse), false},
+		{"on a cell without the condition", created(lostAt.Add(-time.Minute)), cell(""), false},
+		{"scheduled before the cell was Lost", scheduled(lostAt.Add(-time.Hour), lostAt.Add(-time.Minute)), cell(metav1.ConditionTrue), true},
+		{"scheduled the second the cell was Lost", scheduled(lostAt.Add(-time.Hour), lostAt), cell(metav1.ConditionTrue), true},
+		{"created before the cell was Lost, but scheduled after", scheduled(lostAt.Add(-time.Minute), lostAt.Add(time.Second)), cell(metav1.ConditionTrue), false},
+		{"scheduled before, though the apiserver's clock runs ahead", scheduled(lostAt.Add(time.Hour), lostAt.Add(-time.Minute)), cell(metav1.ConditionTrue), true},
 	} {
-		if got := PlacedBeforeLost(tt.inst, tt.pool); got != tt.want {
+		if got := PlacedBeforeLost(tt.inst, tt.cell); got != tt.want {
 			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }
 
-func TestPlacedOnLostPool(t *testing.T) {
-	c := PlacedOnLostPool(3, "pool-a")
+func TestPlacedOnLostCell(t *testing.T) {
+	c := PlacedOnLostCell(3, "cell-a")
 	if c.Status != metav1.ConditionFalse || c.Reason != computev1alpha1.ReasonAwaitingOperator {
 		t.Errorf("condition = %+v, want Recovery=False/AwaitingOperator", c)
 	}
-	for _, want := range []string{"epoch 3", "pool-a", "after it was Lost", computev1alpha1.AnnotationRecover + "=3"} {
+	for _, want := range []string{"epoch 3", "cell-a", "after it was Lost", computev1alpha1.AnnotationRecover + "=3"} {
 		if !strings.Contains(c.Message, want) {
 			t.Errorf("message %q does not name %q", c.Message, want)
 		}
+	}
+}
+
+// TestCellLostIgnoresARecreatedCell: an instance is a victim only of the
+// loss of its own cell, by name and UID. A cell recreated under the name
+// (another UID) is another cell: its Lost recovers nothing of the earlier
+// one's, and it is no cell of the instance.
+func TestCellLostIgnoresARecreatedCell(t *testing.T) {
+	ctx := context.Background()
+	lostAt := metav1.NewTime(time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC))
+	recreated := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c2"},
+		Status: computev1alpha1.ComputeCellStatus{Conditions: []metav1.Condition{
+			{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonHeartbeatLost, LastTransitionTime: lostAt}}}}
+	r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(testenv.Scheme()).WithObjects(recreated).Build()}
+	placed := func(uid types.UID) *runtimev1alpha1.MachineInstance {
+		return &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{runtimev1alpha1.AnnotationPlacedAt: "2026-12-21T09:00:00Z"}},
+			Spec:       runtimev1alpha1.MachineInstanceSpec{CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: uid}},
+		}
+	}
+
+	earlier := placed("c1")
+	if c, err := r.cellOf(ctx, earlier); err != nil || c != nil {
+		t.Fatalf("cellOf an instance of the earlier cell-a = %v, %v; want none", c, err)
+	}
+	if victim, late, err := r.cellLost(ctx, earlier); err != nil || victim || late != "" {
+		t.Fatalf("cellLost of the earlier cell-a's instance = %v, %q, %v; want no victim of the recreated cell's loss", victim, late, err)
+	}
+	if victim, _, err := r.cellLost(ctx, placed("c2")); err != nil || !victim {
+		t.Fatalf("cellLost of the recreated cell-a's own instance = %v, %v; want a victim", victim, err)
 	}
 }

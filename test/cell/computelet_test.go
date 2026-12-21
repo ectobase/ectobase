@@ -47,7 +47,6 @@ var _ = Describe("a computelet the contended specs run", Ordered, func() {
 		rt = fake.NewMachineRuntime()
 		opts = computelet.Options{
 			HostName:         host,
-			Pool:             "pool-a",
 			Resources:        corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")},
 			Config:           cc.HostConfig(host, net.ParseIP("10.250.0.1")),
 			StorageAddresses: []string{"10.250.0.1"},
@@ -74,13 +73,13 @@ var _ = Describe("a computelet the contended specs run", Ordered, func() {
 		GinkgoHelper()
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name, Labels: map[string]string{
-				runtimev1alpha1.LabelPool: "pool-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
+				runtimev1alpha1.LabelCell: "cell-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
 				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
 				Class: runtimev1alpha1.InstanceClass{Name: "one", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
 			},
 		}
 		Expect(c.Create(ctx, inst)).To(Succeed())

@@ -27,10 +27,10 @@ type NetworkAttachmentSpecApplyConfiguration struct {
 	// BackendRef is the user-owned provider object, copied verbatim from the Machine.
 	BackendRef *TypedObjectReferenceApplyConfiguration `json:"backendRef,omitempty"`
 	// Parameters is opaque provider input, copied verbatim from the Machine.
-	Parameters *runtime.RawExtension                   `json:"parameters,omitempty"`
-	PoolRef    *LocalObjectReferenceApplyConfiguration `json:"poolRef,omitempty"`
-	Epoch      *int64                                  `json:"epoch,omitempty"`
-	Mode       *runtimev1alpha1.GrantMode              `json:"mode,omitempty"`
+	Parameters *runtime.RawExtension                  `json:"parameters,omitempty"`
+	CellRef    *CellObjectReferenceApplyConfiguration `json:"cellRef,omitempty"`
+	Epoch      *int64                                 `json:"epoch,omitempty"`
+	Mode       *runtimev1alpha1.GrantMode             `json:"mode,omitempty"`
 	// Plugin is the network plugin that realizes the grant on a host,
 	// pinned from the interface's NetworkAttachmentClass at its first
 	// grant, and from its previous grant at later epochs. Immutable.
@@ -102,11 +102,11 @@ func (b *NetworkAttachmentSpecApplyConfiguration) WithParameters(value runtime.R
 	return b
 }
 
-// WithPoolRef sets the PoolRef field in the declarative configuration to the given value
+// WithCellRef sets the CellRef field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the PoolRef field is set to the value of the last call.
-func (b *NetworkAttachmentSpecApplyConfiguration) WithPoolRef(value *LocalObjectReferenceApplyConfiguration) *NetworkAttachmentSpecApplyConfiguration {
-	b.PoolRef = value
+// If called multiple times, the CellRef field is set to the value of the last call.
+func (b *NetworkAttachmentSpecApplyConfiguration) WithCellRef(value *CellObjectReferenceApplyConfiguration) *NetworkAttachmentSpecApplyConfiguration {
+	b.CellRef = value
 	return b
 }
 

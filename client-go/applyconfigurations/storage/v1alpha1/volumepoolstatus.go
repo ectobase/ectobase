@@ -19,7 +19,7 @@ type VolumePoolStatusApplyConfiguration struct {
 	Classes []VolumePoolClassStatusApplyConfiguration `json:"classes,omitempty"`
 	// Capacity is the pool's capacity in bytes.
 	Capacity *VolumePoolCapacityApplyConfiguration `json:"capacity,omitempty"`
-	// ReachableFrom selects, over MachinePool labels, the pools from which
+	// ReachableFrom selects, over ComputeCell labels, the cells from which
 	// the pool's volumes can be attached.
 	ReachableFrom *v1.LabelSelectorApplyConfiguration `json:"reachableFrom,omitempty"`
 	// Capabilities are what the pool's backend does beyond provisioning, as

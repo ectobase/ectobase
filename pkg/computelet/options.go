@@ -39,16 +39,13 @@ type Options struct {
 	// HostName names the Host, its Lease, and the runtime.ectobase.dev/host
 	// label value of the instances bound to it.
 	HostName string
-	// Pool is the pool the host belongs to.
-	Pool string
 	// Resources are the cpu and memory the host offers to instances.
 	Resources corev1.ResourceList
-	// Labels are the host's topology labels; the pool label is added. They
-	// must not set the labels the computelet sets itself: the pool label, and
-	// the live-migration and migration-group labels its MachineRuntime's
+	// Labels are the host's topology labels. They must not set the labels
+	// the computelet sets itself: the live-migration and migration-group labels its MachineRuntime's
 	// capabilities give (see MigrationLabels).
 	Labels map[string]string
-	// Config reaches the pool cluster.
+	// Config reaches the cell.
 	Config *rest.Config
 	// MachineRuntime is the host's MachineRuntime endpoint, which also serves
 	// Identity. Required.
@@ -135,9 +132,6 @@ func (o *Options) complete() error {
 	if o.HostName == "" {
 		missing = append(missing, "HostName")
 	}
-	if o.Pool == "" {
-		missing = append(missing, "Pool")
-	}
 	if o.Config == nil {
 		missing = append(missing, "Config")
 	}
@@ -147,7 +141,7 @@ func (o *Options) complete() error {
 	if len(missing) > 0 {
 		return fmt.Errorf("computelet options: %s required", strings.Join(missing, ", "))
 	}
-	for _, key := range []string{runtimev1alpha1.LabelPool, runtimev1alpha1.LabelLiveMigration, runtimev1alpha1.LabelMigrationGroup} {
+	for _, key := range []string{runtimev1alpha1.LabelLiveMigration, runtimev1alpha1.LabelMigrationGroup} {
 		if _, ok := o.Labels[key]; ok {
 			return fmt.Errorf("computelet options: Labels must not set %s, which the computelet sets itself", key)
 		}
@@ -210,12 +204,11 @@ func (o *Options) complete() error {
 	return nil
 }
 
-// hostLabels are the Host's labels: the topology labels plus the pool label.
+// hostLabels are the Host's labels: its topology labels.
 func (o *Options) hostLabels() map[string]string {
 	labels := maps.Clone(o.Labels)
 	if labels == nil {
 		labels = map[string]string{}
 	}
-	labels[runtimev1alpha1.LabelPool] = o.Pool
 	return labels
 }

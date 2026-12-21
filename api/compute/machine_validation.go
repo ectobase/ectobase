@@ -89,8 +89,8 @@ func validateMachine(m *Machine) field.ErrorList {
 	if m.Spec.MachineClassRef.Name == "" {
 		errs = append(errs, field.Required(spec.Child("machineClassRef", "name"), ""))
 	}
-	if sel := m.Spec.MachinePoolSelector; sel != nil {
-		errs = append(errs, metav1validation.ValidateLabelSelector(sel, metav1validation.LabelSelectorValidationOptions{}, spec.Child("machinePoolSelector"))...)
+	if sel := m.Spec.CellSelector; sel != nil {
+		errs = append(errs, metav1validation.ValidateLabelSelector(sel, metav1validation.LabelSelectorValidationOptions{}, spec.Child("cellSelector"))...)
 	}
 
 	if n := len(m.Spec.Interfaces); n > MaxMachineInterfaces {
@@ -177,12 +177,12 @@ func validateMigrationStatus(m *Machine) field.ErrorList {
 	if st.LiveAttempts < 0 {
 		errs = append(errs, field.Invalid(p.Child("liveAttempts"), st.LiveAttempts, "must not be negative"))
 	}
-	// The hints name a Host and a MachinePool: DNS-1123 labels.
+	// The hints name a Host and a ComputeCell: DNS-1123 labels.
 	if st.TargetHost != "" {
 		errs = append(errs, validateLabelName(st.TargetHost, p.Child("targetHost"))...)
 	}
-	if st.TargetPool != "" {
-		errs = append(errs, validateLabelName(st.TargetPool, p.Child("targetPool"))...)
+	if st.TargetCell != "" {
+		errs = append(errs, validateLabelName(st.TargetCell, p.Child("targetCell"))...)
 	}
 	if st.Phase == "" {
 		if st.TargetEpoch != 0 {

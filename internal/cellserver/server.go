@@ -53,10 +53,8 @@ type Options struct {
 	// against it. The file is watched: a rotated bundle applies without a
 	// restart.
 	ClientCAFile string
-	// Pool is the cell's pool: a Host's pool label must name it.
-	Pool string
-	// HostLabelKeys are the labels, besides the pool and migration labels,
-	// a host may set on its Host.
+	// HostLabelKeys are the labels, besides the migration labels, a host may
+	// set on its Host.
 	HostLabelKeys []string
 	// HostLeaseNamespace holds the hosts' Leases.
 	HostLeaseNamespace string
@@ -79,8 +77,7 @@ type Options struct {
 // AddFlags adds o's flags.
 func (o *Options) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.ClientCAFile, "client-ca-file", "", "The cell CA's certificate bundle (PEM): every client certificate is verified against it (required in cell mode).")
-	fs.StringVar(&o.Pool, "pool", "", "The cell's pool (required in cell mode): a host may register its Host only with this runtime.ectobase.dev/pool label.")
-	fs.StringSliceVar(&o.HostLabelKeys, "host-label-keys", nil, "Label keys a host may set on its Host, besides the pool and the migration labels.")
+	fs.StringSliceVar(&o.HostLabelKeys, "host-label-keys", nil, "Label keys a host may set on its Host, besides the migration labels.")
 	fs.StringVar(&o.HostLeaseNamespace, "host-lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the hosts' Leases; a host renews only its own Lease there.")
 	fs.DurationVar(&o.HostLeaseDurationMin, "host-lease-duration-min", 20*time.Second, "Shortest duration a host may give its Lease.")
 	fs.DurationVar(&o.HostLeaseDurationMax, "host-lease-duration-max", 60*time.Second, "Longest duration a host may give its Lease: liveness derives the host's expiry from it.")
@@ -91,9 +88,6 @@ func (o *Options) validate() error {
 	var errs []error
 	if o.ClientCAFile == "" {
 		errs = append(errs, errors.New("--client-ca-file is required in cell mode"))
-	}
-	if msgs := validation.IsDNS1123Label(o.Pool); len(msgs) > 0 {
-		errs = append(errs, fmt.Errorf("--pool %q: %s", o.Pool, strings.Join(msgs, "; ")))
 	}
 	for _, k := range o.HostLabelKeys {
 		if msgs := validation.IsQualifiedName(k); len(msgs) > 0 {
@@ -206,7 +200,7 @@ func (o *Options) admissionReading(owner func(ctx context.Context, namespace, na
 	plugins := []admission.Interface{
 		cellcontrollers.NewFencing(cc),
 		hvadmission.New(hvadmission.Options{
-			Pool: o.Pool, HostLabelKeys: o.HostLabelKeys, HostLeaseNamespace: o.HostLeaseNamespace,
+			HostLabelKeys: o.HostLabelKeys, HostLeaseNamespace: o.HostLeaseNamespace,
 			LeaseDurationMin: o.HostLeaseDurationMin, LeaseDurationMax: o.HostLeaseDurationMax,
 			Owner: owner, Host: host, Lease: leases, CredentialRevoked: o.boundary.CredentialRevoked,
 		}),

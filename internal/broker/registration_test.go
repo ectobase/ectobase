@@ -143,7 +143,6 @@ func TestPrincipal(t *testing.T) {
 
 const (
 	regCell = "cell-a"
-	regPool = "pool-a"
 	ccUID   = types.UID("cc-uid")
 )
 
@@ -192,7 +191,7 @@ func confirmedAs(principal types.UID) *runtimev1alpha1.CellIdentity {
 // newCentral is a fake central holding the ComputeCell regCell with reg;
 // fail, if set, fails every read of it (unavailable, forbidden).
 func newCentral(reg *computev1alpha1.CellRegistration, fail error, funcs interceptor.Funcs) client.Client {
-	cc := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: regCell, UID: ccUID}, Spec: computev1alpha1.ComputeCellSpec{Pool: regPool}}
+	cc := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: regCell, UID: ccUID}}
 	cc.Status.Registration = reg
 	if fail != nil {
 		funcs.Get = func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
@@ -221,7 +220,7 @@ func newLocal(local *runtimev1alpha1.CellIdentity, uid types.UID) client.Client 
 
 func newRegistration(central, local client.Client, principal types.UID) *broker.Registration {
 	return &broker.Registration{
-		Cell: regCell, Pool: regPool, Central: central, Local: local, Endpoint: regEndpoint,
+		Cell: regCell, Central: central, Local: local, Endpoint: regEndpoint,
 		Principal: func(context.Context) (types.UID, error) { return principal, nil },
 	}
 }
@@ -236,7 +235,6 @@ func TestRegistrationTable(t *testing.T) {
 		local     *runtimev1alpha1.CellIdentity // nil: missing
 		central   *computev1alpha1.CellRegistration
 		fail      error         // every read of central
-		pool      string        // the broker's pool; empty: regPool
 		principal types.UID     // the principal central sees; empty: p1
 		deniedFor time.Duration // central denied that long before this pass
 		want      broker.RegistrationState
@@ -287,8 +285,6 @@ func TestRegistrationTable(t *testing.T) {
 			fail: errDown, wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 		{name: "ComputeCell recreated: conflict", local: identityFor("i1", "old-uid", runtimev1alpha1.CellRegistrationRegistered, regEndpoint),
 			wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
-		{name: "ComputeCell designates another pool: conflict", local: registered(), central: matching, pool: "pool-b",
-			wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -299,9 +295,6 @@ func TestRegistrationTable(t *testing.T) {
 				principal = "p1"
 			}
 			r := newRegistration(central, local, principal)
-			if tc.pool != "" {
-				r.Pool = tc.pool
-			}
 			now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 			r.Now = func() time.Time { return now }
 			if tc.deniedFor > 0 {

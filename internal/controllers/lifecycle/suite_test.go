@@ -42,8 +42,8 @@ import (
 )
 
 const (
-	// poolGrace is the pool grace period of the suite's CellReconciler.
-	poolGrace = 2 * time.Second
+	// cellGrace is the cell grace period of the suite's CellReconciler.
+	cellGrace = 2 * time.Second
 	// advanceBackoff is the suite's shortest time between two automatic
 	// advances of one Machine.
 	advanceBackoff = 5 * time.Second
@@ -126,18 +126,18 @@ var _ = BeforeSuite(func() {
 		RetryDelay:         retryDelay,
 		DrainConcurrency:   1,
 	}).SetupWithManager(mgr)).To(Succeed())
-	// The cells' heartbeats declare their pools Lost (plan A interim).
+	// The cells' heartbeats declare their cells Lost (plan A interim).
 	Expect((&cell.Reconciler{
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
-		PoolGrace: poolGrace,
+		CellGrace: cellGrace,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 	// The network provider of every Machine's interfaces, and the enforcer of
 	// their Fences.
 	network = testnetwork.Start(k8sClient, cfg, "evpn")
 	// The CellReconciler declares nothing Lost for a grace period after it starts.
-	time.Sleep(poolGrace)
+	time.Sleep(cellGrace)
 })
 
 var _ = BeforeEach(func() {
@@ -181,7 +181,7 @@ func newMachineNamed(name, class string, mutate ...func(*computev1alpha1.Machine
 }
 
 // asBroker applies status to the central instance name, as the broker
-// reflects its pool copy, under the broker's field manager.
+// reflects its cell copy, under the broker's field manager.
 func asBroker(name string, status *runtimeac.MachineInstanceStatusApplyConfiguration) {
 	inst := &runtimev1alpha1.MachineInstance{}
 	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
@@ -205,7 +205,7 @@ func requestRecoveryOn(name, host string, addrs ...string) {
 
 // requestRecoveryFor puts RecoveryRequested=True with reason on the central
 // instance name, bound to host with the addresses addrs, as the broker
-// reflects its pool's request: the hostwatch's for a lost host (HostLost),
+// reflects its cell's request: the hostwatch's for a lost host (HostLost),
 // the computelet's for a machine that terminated (Terminated).
 func requestRecoveryFor(name, host, reason string, addrs ...string) {
 	msg := "host " + host + " is lost"

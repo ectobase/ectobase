@@ -55,7 +55,6 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 	register := func(ctx context.Context, h string) types.UID {
 		GinkgoHelper()
 		got, err := on(r1, r1.HostConfig(h)).Hosts().Apply(ctx, runtimeac.Host(h).
-			WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-a"}).
 			WithSpec(runtimeac.HostSpec().WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")})), computeletApply)
 		Expect(err).NotTo(HaveOccurred())
 		return got.UID

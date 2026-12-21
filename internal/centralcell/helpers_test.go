@@ -35,20 +35,21 @@ func sameSubjects(revs []fence.Revocation, subjects ...string) bool {
 	return slices.Equal(got, subjects)
 }
 
-func registeredCell(name, pool, principal string) *computev1alpha1.ComputeCell {
+func registeredCell(name, principal string) *computev1alpha1.ComputeCell {
 	c := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name)},
-		Spec: computev1alpha1.ComputeCellSpec{Pool: pool, Lifecycle: computev1alpha1.CellActive}}
+		Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
 	c.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i-" + types.UID(name), PrincipalUID: types.UID(principal)}
 	return c
 }
 
-func unregisteredCell(name, pool string) *computev1alpha1.ComputeCell {
-	c := registeredCell(name, pool, "")
+func unregisteredCell(name string) *computev1alpha1.ComputeCell {
+	c := registeredCell(name, "")
 	c.Status.Registration = nil
 	return c
 }
 
-func boundPool(name, cell string) *computev1alpha1.MachinePool {
-	return &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: computev1alpha1.MachinePoolSpec{CellRef: &computev1alpha1.CellReference{Name: cell, UID: types.UID("uid-" + cell)}}}
+func revokedCell(name, principal string) *computev1alpha1.ComputeCell {
+	c := registeredCell(name, principal)
+	c.Spec.Revoked = true
+	return c
 }

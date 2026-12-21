@@ -49,7 +49,7 @@ func annotateMigrate(m *computev1alpha1.Machine, epoch int64, extra map[string]s
 			got.Annotations = map[string]string{}
 		}
 		for _, k := range []string{computev1alpha1.AnnotationMigrate, computev1alpha1.AnnotationMigrateMode,
-			computev1alpha1.AnnotationMigratePool, computev1alpha1.AnnotationMigrateHost} {
+			computev1alpha1.AnnotationMigrateCell, computev1alpha1.AnnotationMigrateHost} {
 			delete(got.Annotations, k)
 		}
 		if epoch > 0 {
@@ -115,7 +115,7 @@ func undrain(h *fakeHost) {
 // when the spec ends, should the spec not have done so: a failed spec leaves
 // the next neither a Machine nor a publication. poolClient reaches the
 // cluster of m's last epoch, and hs are the hosts it may run on. Register it
-// after whatever the release still needs, such as a second pool cluster, so
+// after whatever the release still needs, such as a second cell, so
 // it runs first.
 func releaseAtEnd(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, poolClient client.Client, hs func() []*fakeHost) {
 	DeferCleanup(func(ctx SpecContext) {
@@ -213,7 +213,7 @@ func viewMachine(ctx context.Context, m *computev1alpha1.Machine) (machineView, 
 // recoveryFence reports whether a Fence of reason is a recovery's.
 func recoveryFence(reason runtimev1alpha1.FenceReason) bool {
 	switch reason {
-	case runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.FenceReasonPoolLost, runtimev1alpha1.FenceReasonManual, runtimev1alpha1.FenceReasonTerminated:
+	case runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.FenceReasonCellLost, runtimev1alpha1.FenceReasonManual, runtimev1alpha1.FenceReasonTerminated:
 		return true
 	}
 	return false
@@ -513,10 +513,10 @@ var _ = Describe("migration", func() {
 		Expect(central.Create(ctx, ns)).To(Succeed())
 	})
 
-	It("moves a running Machine live to the pool's other host, holding its Volume from both hosts only until the switchover", func() {
+	It("moves a running Machine live to the cell's other host, holding its Volume from both hosts only until the switchover", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "live", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		source := hostNamed(hosts, m.Status.Host)
 		target := otherHost(source)
 		expectRoute(m, 1)
@@ -539,7 +539,7 @@ var _ = Describe("migration", func() {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(central.Get(ctx, key("live.e2"), inst)).To(Succeed())
 			g.Expect(inst.Spec.Role).To(Equal(runtimev1alpha1.RoleActive))
-			g.Expect(inst.Spec.PreviousPoolRef.Name).To(Equal(goldenPool))
+			g.Expect(inst.Spec.PreviousCellRef.Name).To(Equal(goldenName))
 			g.Expect(meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionPromoted)).To(BeTrue())
 			va := &runtimev1alpha1.VolumeAttachment{}
 			g.Expect(central.Get(ctx, key("live.e2.data"), va)).To(Succeed())
@@ -556,7 +556,7 @@ var _ = Describe("migration", func() {
 		Eventually(central.Get).WithArguments(ctx, key("live.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
@@ -564,7 +564,7 @@ var _ = Describe("migration", func() {
 	It("rolls a failed live migration back: the Machine runs on at its epoch, and the target host ends empty", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "fail", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		first := &runtimev1alpha1.VolumeAttachment{}
 		Expect(central.Get(ctx, key("fail.e1.data"), first)).To(Succeed())
 		source := hostNamed(hosts, m.Status.Host)
@@ -597,7 +597,7 @@ var _ = Describe("migration", func() {
 		Eventually(storage.Backend.AttachmentIDs).Should(Equal([]string{string(first.UID)}))
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 1, pool, hosts)
+		releaseMachine(m, 1, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
@@ -606,9 +606,9 @@ var _ = Describe("migration", func() {
 		volA := teststorage.NewVolume(ctx, central, ns.Name, "a-data")
 		volB := teststorage.NewVolume(ctx, central, ns.Name, "b-data")
 		a := waitRunning(liveMachine(ns.Name, "a", "small", volA, goldenOnly), 1)
-		releaseAtEnd(a, volA, pool, goldenHosts)
+		releaseAtEnd(a, volA, golden, goldenHosts)
 		b := waitRunning(liveMachine(ns.Name, "b", "small", volB, goldenOnly), 1)
-		releaseAtEnd(b, volB, pool, goldenHosts)
+		releaseAtEnd(b, volB, golden, goldenHosts)
 		Expect(b.Status.Host).To(Equal(a.Status.Host), "the host scheduler packs both onto the more allocated host")
 		drained := hostNamed(hosts, a.Status.Host)
 		violationA := migrationHolds(volA, a, goldenHosts)
@@ -630,8 +630,8 @@ var _ = Describe("migration", func() {
 		Expect(violationB()).NotTo(HaveOccurred())
 
 		undrain(drained)
-		releaseMachine(a, 2, pool, hosts)
-		releaseMachine(b, 2, pool, hosts)
+		releaseMachine(a, 2, golden, hosts)
+		releaseMachine(b, 2, golden, hosts)
 		deleteVolume(volA)
 		deleteVolume(volB)
 		Expect(violationA()).NotTo(HaveOccurred())
@@ -650,7 +650,7 @@ var _ = Describe("migration", func() {
 		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "pin", "pinned", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		h := hostNamed(hosts, m.Status.Host)
 		violation := migrationHolds(vol, m, goldenHosts)
 
@@ -681,7 +681,7 @@ var _ = Describe("migration", func() {
 			g.Expect(meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionMigration)).To(BeNil(), "Blocked goes once nothing asks")
 		}).Should(Succeed())
 		Expect(violation()).NotTo(HaveOccurred())
-		releaseMachine(m, 1, pool, hosts)
+		releaseMachine(m, 1, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
@@ -689,7 +689,7 @@ var _ = Describe("migration", func() {
 	It("migrates a stopped Machine offline under Auto, with no live attempt", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "stop", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		expectRoute(m, 1)
 		fencedRoute := fencedRouteMonitor(m, 1)
 		DeferCleanup(func() { _ = fencedRoute() })
@@ -768,7 +768,7 @@ var _ = Describe("migration", func() {
 		Expect(violation()).NotTo(HaveOccurred())
 
 		undrain(source)
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	}
@@ -806,7 +806,7 @@ var _ = Describe("migration", func() {
 		createClass("offline-only", computev1alpha1.MigrationModeOffline)
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "cls", "offline-only", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		Eventually(func(g Gomega) {
 			g.Expect(liveRefusalAt(g, m, 1)).To(Equal("class offline-only does not allow Live"))
 		}).Should(Succeed())
@@ -826,15 +826,15 @@ var _ = Describe("migration", func() {
 		m := &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "net"},
 			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "live-or-offline"},
-				MachinePoolSelector: goldenOnly,
-				Interfaces:          []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: netClass.Name}}},
-				Volumes:             []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}},
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "live-or-offline"},
+				CellSelector:    goldenOnly,
+				Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: netClass.Name}}},
+				Volumes:         []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}},
 			},
 		}
 		Expect(central.Create(ctx, m)).To(Succeed())
 		m = waitRunning(m, 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		By("refusing Live for the network class alone: the Stage 1 AND rule")
 		Eventually(func(g Gomega) {
 			na := &runtimev1alpha1.NetworkAttachment{}
@@ -924,7 +924,7 @@ func TestRunViolation(t *testing.T) {
 func TestRecoveryFence(t *testing.T) {
 	for reason, want := range map[runtimev1alpha1.FenceReason]bool{
 		runtimev1alpha1.FenceReasonHostLost:   true,
-		runtimev1alpha1.FenceReasonPoolLost:   true,
+		runtimev1alpha1.FenceReasonCellLost:   true,
 		runtimev1alpha1.FenceReasonManual:     true,
 		runtimev1alpha1.FenceReasonTerminated: true,
 		runtimev1alpha1.FenceReasonMigration:  false,

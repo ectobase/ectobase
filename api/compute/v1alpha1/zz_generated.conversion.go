@@ -23,6 +23,16 @@ func init() {
 // RegisterConversions adds conversion functions to the given scheme.
 // Public to allow building arbitrary schemes.
 func RegisterConversions(s *runtime.Scheme) error {
+	if err := s.AddGeneratedConversionFunc((*CellClassStatus)(nil), (*compute.CellClassStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_CellClassStatus_To_compute_CellClassStatus(a.(*CellClassStatus), b.(*compute.CellClassStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.CellClassStatus)(nil), (*CellClassStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_CellClassStatus_To_v1alpha1_CellClassStatus(a.(*compute.CellClassStatus), b.(*CellClassStatus), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*CellFailureDomain)(nil), (*compute.CellFailureDomain)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_CellFailureDomain_To_compute_CellFailureDomain(a.(*CellFailureDomain), b.(*compute.CellFailureDomain), scope)
 	}); err != nil {
@@ -63,6 +73,26 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.AddGeneratedConversionFunc((*CellNetworkPlugin)(nil), (*compute.CellNetworkPlugin)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_CellNetworkPlugin_To_compute_CellNetworkPlugin(a.(*CellNetworkPlugin), b.(*compute.CellNetworkPlugin), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.CellNetworkPlugin)(nil), (*CellNetworkPlugin)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_CellNetworkPlugin_To_v1alpha1_CellNetworkPlugin(a.(*compute.CellNetworkPlugin), b.(*CellNetworkPlugin), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*CellNetworkProfile)(nil), (*compute.CellNetworkProfile)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_CellNetworkProfile_To_compute_CellNetworkProfile(a.(*CellNetworkProfile), b.(*compute.CellNetworkProfile), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*compute.CellNetworkProfile)(nil), (*CellNetworkProfile)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_compute_CellNetworkProfile_To_v1alpha1_CellNetworkProfile(a.(*compute.CellNetworkProfile), b.(*CellNetworkProfile), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*CellProvider)(nil), (*compute.CellProvider)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_CellProvider_To_compute_CellProvider(a.(*CellProvider), b.(*compute.CellProvider), scope)
 	}); err != nil {
@@ -70,16 +100,6 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}
 	if err := s.AddGeneratedConversionFunc((*compute.CellProvider)(nil), (*CellProvider)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_compute_CellProvider_To_v1alpha1_CellProvider(a.(*compute.CellProvider), b.(*CellProvider), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*CellReference)(nil), (*compute.CellReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_v1alpha1_CellReference_To_compute_CellReference(a.(*CellReference), b.(*compute.CellReference), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*compute.CellReference)(nil), (*CellReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_compute_CellReference_To_v1alpha1_CellReference(a.(*compute.CellReference), b.(*CellReference), scope)
 	}); err != nil {
 		return err
 	}
@@ -243,76 +263,6 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}); err != nil {
 		return err
 	}
-	if err := s.AddGeneratedConversionFunc((*MachinePool)(nil), (*compute.MachinePool)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_v1alpha1_MachinePool_To_compute_MachinePool(a.(*MachinePool), b.(*compute.MachinePool), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*compute.MachinePool)(nil), (*MachinePool)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_compute_MachinePool_To_v1alpha1_MachinePool(a.(*compute.MachinePool), b.(*MachinePool), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*MachinePoolClassStatus)(nil), (*compute.MachinePoolClassStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_v1alpha1_MachinePoolClassStatus_To_compute_MachinePoolClassStatus(a.(*MachinePoolClassStatus), b.(*compute.MachinePoolClassStatus), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*compute.MachinePoolClassStatus)(nil), (*MachinePoolClassStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_compute_MachinePoolClassStatus_To_v1alpha1_MachinePoolClassStatus(a.(*compute.MachinePoolClassStatus), b.(*MachinePoolClassStatus), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*MachinePoolList)(nil), (*compute.MachinePoolList)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_v1alpha1_MachinePoolList_To_compute_MachinePoolList(a.(*MachinePoolList), b.(*compute.MachinePoolList), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*compute.MachinePoolList)(nil), (*MachinePoolList)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_compute_MachinePoolList_To_v1alpha1_MachinePoolList(a.(*compute.MachinePoolList), b.(*MachinePoolList), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*MachinePoolNetworkPlugin)(nil), (*compute.MachinePoolNetworkPlugin)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_v1alpha1_MachinePoolNetworkPlugin_To_compute_MachinePoolNetworkPlugin(a.(*MachinePoolNetworkPlugin), b.(*compute.MachinePoolNetworkPlugin), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*compute.MachinePoolNetworkPlugin)(nil), (*MachinePoolNetworkPlugin)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_compute_MachinePoolNetworkPlugin_To_v1alpha1_MachinePoolNetworkPlugin(a.(*compute.MachinePoolNetworkPlugin), b.(*MachinePoolNetworkPlugin), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*MachinePoolNetworkProfile)(nil), (*compute.MachinePoolNetworkProfile)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_v1alpha1_MachinePoolNetworkProfile_To_compute_MachinePoolNetworkProfile(a.(*MachinePoolNetworkProfile), b.(*compute.MachinePoolNetworkProfile), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*compute.MachinePoolNetworkProfile)(nil), (*MachinePoolNetworkProfile)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_compute_MachinePoolNetworkProfile_To_v1alpha1_MachinePoolNetworkProfile(a.(*compute.MachinePoolNetworkProfile), b.(*MachinePoolNetworkProfile), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*MachinePoolSpec)(nil), (*compute.MachinePoolSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_v1alpha1_MachinePoolSpec_To_compute_MachinePoolSpec(a.(*MachinePoolSpec), b.(*compute.MachinePoolSpec), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*compute.MachinePoolSpec)(nil), (*MachinePoolSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_compute_MachinePoolSpec_To_v1alpha1_MachinePoolSpec(a.(*compute.MachinePoolSpec), b.(*MachinePoolSpec), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*MachinePoolStatus)(nil), (*compute.MachinePoolStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_v1alpha1_MachinePoolStatus_To_compute_MachinePoolStatus(a.(*MachinePoolStatus), b.(*compute.MachinePoolStatus), scope)
-	}); err != nil {
-		return err
-	}
-	if err := s.AddGeneratedConversionFunc((*compute.MachinePoolStatus)(nil), (*MachinePoolStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
-		return Convert_compute_MachinePoolStatus_To_v1alpha1_MachinePoolStatus(a.(*compute.MachinePoolStatus), b.(*MachinePoolStatus), scope)
-	}); err != nil {
-		return err
-	}
 	if err := s.AddGeneratedConversionFunc((*MachineSpec)(nil), (*compute.MachineSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_MachineSpec_To_compute_MachineSpec(a.(*MachineSpec), b.(*compute.MachineSpec), scope)
 	}); err != nil {
@@ -374,6 +324,26 @@ func RegisterConversions(s *runtime.Scheme) error {
 		return err
 	}
 	return nil
+}
+
+func autoConvert_v1alpha1_CellClassStatus_To_compute_CellClassStatus(in *CellClassStatus, out *compute.CellClassStatus, s conversion.Scope) error {
+	*out = *(*compute.CellClassStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_CellClassStatus_To_compute_CellClassStatus is an autogenerated conversion function.
+func Convert_v1alpha1_CellClassStatus_To_compute_CellClassStatus(in *CellClassStatus, out *compute.CellClassStatus, s conversion.Scope) error {
+	return autoConvert_v1alpha1_CellClassStatus_To_compute_CellClassStatus(in, out, s)
+}
+
+func autoConvert_compute_CellClassStatus_To_v1alpha1_CellClassStatus(in *compute.CellClassStatus, out *CellClassStatus, s conversion.Scope) error {
+	*out = *(*CellClassStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_CellClassStatus_To_v1alpha1_CellClassStatus is an autogenerated conversion function.
+func Convert_compute_CellClassStatus_To_v1alpha1_CellClassStatus(in *compute.CellClassStatus, out *CellClassStatus, s conversion.Scope) error {
+	return autoConvert_compute_CellClassStatus_To_v1alpha1_CellClassStatus(in, out, s)
 }
 
 func autoConvert_v1alpha1_CellFailureDomain_To_compute_CellFailureDomain(in *CellFailureDomain, out *compute.CellFailureDomain, s conversion.Scope) error {
@@ -456,6 +426,46 @@ func Convert_compute_CellHostCounts_To_v1alpha1_CellHostCounts(in *compute.CellH
 	return autoConvert_compute_CellHostCounts_To_v1alpha1_CellHostCounts(in, out, s)
 }
 
+func autoConvert_v1alpha1_CellNetworkPlugin_To_compute_CellNetworkPlugin(in *CellNetworkPlugin, out *compute.CellNetworkPlugin, s conversion.Scope) error {
+	*out = *(*compute.CellNetworkPlugin)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_CellNetworkPlugin_To_compute_CellNetworkPlugin is an autogenerated conversion function.
+func Convert_v1alpha1_CellNetworkPlugin_To_compute_CellNetworkPlugin(in *CellNetworkPlugin, out *compute.CellNetworkPlugin, s conversion.Scope) error {
+	return autoConvert_v1alpha1_CellNetworkPlugin_To_compute_CellNetworkPlugin(in, out, s)
+}
+
+func autoConvert_compute_CellNetworkPlugin_To_v1alpha1_CellNetworkPlugin(in *compute.CellNetworkPlugin, out *CellNetworkPlugin, s conversion.Scope) error {
+	*out = *(*CellNetworkPlugin)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_CellNetworkPlugin_To_v1alpha1_CellNetworkPlugin is an autogenerated conversion function.
+func Convert_compute_CellNetworkPlugin_To_v1alpha1_CellNetworkPlugin(in *compute.CellNetworkPlugin, out *CellNetworkPlugin, s conversion.Scope) error {
+	return autoConvert_compute_CellNetworkPlugin_To_v1alpha1_CellNetworkPlugin(in, out, s)
+}
+
+func autoConvert_v1alpha1_CellNetworkProfile_To_compute_CellNetworkProfile(in *CellNetworkProfile, out *compute.CellNetworkProfile, s conversion.Scope) error {
+	*out = *(*compute.CellNetworkProfile)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_CellNetworkProfile_To_compute_CellNetworkProfile is an autogenerated conversion function.
+func Convert_v1alpha1_CellNetworkProfile_To_compute_CellNetworkProfile(in *CellNetworkProfile, out *compute.CellNetworkProfile, s conversion.Scope) error {
+	return autoConvert_v1alpha1_CellNetworkProfile_To_compute_CellNetworkProfile(in, out, s)
+}
+
+func autoConvert_compute_CellNetworkProfile_To_v1alpha1_CellNetworkProfile(in *compute.CellNetworkProfile, out *CellNetworkProfile, s conversion.Scope) error {
+	*out = *(*CellNetworkProfile)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_compute_CellNetworkProfile_To_v1alpha1_CellNetworkProfile is an autogenerated conversion function.
+func Convert_compute_CellNetworkProfile_To_v1alpha1_CellNetworkProfile(in *compute.CellNetworkProfile, out *CellNetworkProfile, s conversion.Scope) error {
+	return autoConvert_compute_CellNetworkProfile_To_v1alpha1_CellNetworkProfile(in, out, s)
+}
+
 func autoConvert_v1alpha1_CellProvider_To_compute_CellProvider(in *CellProvider, out *compute.CellProvider, s conversion.Scope) error {
 	*out = *(*compute.CellProvider)(unsafe.Pointer(in))
 	return nil
@@ -474,26 +484,6 @@ func autoConvert_compute_CellProvider_To_v1alpha1_CellProvider(in *compute.CellP
 // Convert_compute_CellProvider_To_v1alpha1_CellProvider is an autogenerated conversion function.
 func Convert_compute_CellProvider_To_v1alpha1_CellProvider(in *compute.CellProvider, out *CellProvider, s conversion.Scope) error {
 	return autoConvert_compute_CellProvider_To_v1alpha1_CellProvider(in, out, s)
-}
-
-func autoConvert_v1alpha1_CellReference_To_compute_CellReference(in *CellReference, out *compute.CellReference, s conversion.Scope) error {
-	*out = *(*compute.CellReference)(unsafe.Pointer(in))
-	return nil
-}
-
-// Convert_v1alpha1_CellReference_To_compute_CellReference is an autogenerated conversion function.
-func Convert_v1alpha1_CellReference_To_compute_CellReference(in *CellReference, out *compute.CellReference, s conversion.Scope) error {
-	return autoConvert_v1alpha1_CellReference_To_compute_CellReference(in, out, s)
-}
-
-func autoConvert_compute_CellReference_To_v1alpha1_CellReference(in *compute.CellReference, out *CellReference, s conversion.Scope) error {
-	*out = *(*CellReference)(unsafe.Pointer(in))
-	return nil
-}
-
-// Convert_compute_CellReference_To_v1alpha1_CellReference is an autogenerated conversion function.
-func Convert_compute_CellReference_To_v1alpha1_CellReference(in *compute.CellReference, out *CellReference, s conversion.Scope) error {
-	return autoConvert_compute_CellReference_To_v1alpha1_CellReference(in, out, s)
 }
 
 func autoConvert_v1alpha1_CellRegistration_To_compute_CellRegistration(in *CellRegistration, out *compute.CellRegistration, s conversion.Scope) error {
@@ -850,160 +840,6 @@ func autoConvert_compute_MachineMigrationStatus_To_v1alpha1_MachineMigrationStat
 // Convert_compute_MachineMigrationStatus_To_v1alpha1_MachineMigrationStatus is an autogenerated conversion function.
 func Convert_compute_MachineMigrationStatus_To_v1alpha1_MachineMigrationStatus(in *compute.MachineMigrationStatus, out *MachineMigrationStatus, s conversion.Scope) error {
 	return autoConvert_compute_MachineMigrationStatus_To_v1alpha1_MachineMigrationStatus(in, out, s)
-}
-
-func autoConvert_v1alpha1_MachinePool_To_compute_MachinePool(in *MachinePool, out *compute.MachinePool, s conversion.Scope) error {
-	out.ObjectMeta = in.ObjectMeta
-	if err := Convert_v1alpha1_MachinePoolSpec_To_compute_MachinePoolSpec(&in.Spec, &out.Spec, s); err != nil {
-		return err
-	}
-	if err := Convert_v1alpha1_MachinePoolStatus_To_compute_MachinePoolStatus(&in.Status, &out.Status, s); err != nil {
-		return err
-	}
-	return nil
-}
-
-// Convert_v1alpha1_MachinePool_To_compute_MachinePool is an autogenerated conversion function.
-func Convert_v1alpha1_MachinePool_To_compute_MachinePool(in *MachinePool, out *compute.MachinePool, s conversion.Scope) error {
-	return autoConvert_v1alpha1_MachinePool_To_compute_MachinePool(in, out, s)
-}
-
-func autoConvert_compute_MachinePool_To_v1alpha1_MachinePool(in *compute.MachinePool, out *MachinePool, s conversion.Scope) error {
-	out.ObjectMeta = in.ObjectMeta
-	if err := Convert_compute_MachinePoolSpec_To_v1alpha1_MachinePoolSpec(&in.Spec, &out.Spec, s); err != nil {
-		return err
-	}
-	if err := Convert_compute_MachinePoolStatus_To_v1alpha1_MachinePoolStatus(&in.Status, &out.Status, s); err != nil {
-		return err
-	}
-	return nil
-}
-
-// Convert_compute_MachinePool_To_v1alpha1_MachinePool is an autogenerated conversion function.
-func Convert_compute_MachinePool_To_v1alpha1_MachinePool(in *compute.MachinePool, out *MachinePool, s conversion.Scope) error {
-	return autoConvert_compute_MachinePool_To_v1alpha1_MachinePool(in, out, s)
-}
-
-func autoConvert_v1alpha1_MachinePoolClassStatus_To_compute_MachinePoolClassStatus(in *MachinePoolClassStatus, out *compute.MachinePoolClassStatus, s conversion.Scope) error {
-	*out = *(*compute.MachinePoolClassStatus)(unsafe.Pointer(in))
-	return nil
-}
-
-// Convert_v1alpha1_MachinePoolClassStatus_To_compute_MachinePoolClassStatus is an autogenerated conversion function.
-func Convert_v1alpha1_MachinePoolClassStatus_To_compute_MachinePoolClassStatus(in *MachinePoolClassStatus, out *compute.MachinePoolClassStatus, s conversion.Scope) error {
-	return autoConvert_v1alpha1_MachinePoolClassStatus_To_compute_MachinePoolClassStatus(in, out, s)
-}
-
-func autoConvert_compute_MachinePoolClassStatus_To_v1alpha1_MachinePoolClassStatus(in *compute.MachinePoolClassStatus, out *MachinePoolClassStatus, s conversion.Scope) error {
-	*out = *(*MachinePoolClassStatus)(unsafe.Pointer(in))
-	return nil
-}
-
-// Convert_compute_MachinePoolClassStatus_To_v1alpha1_MachinePoolClassStatus is an autogenerated conversion function.
-func Convert_compute_MachinePoolClassStatus_To_v1alpha1_MachinePoolClassStatus(in *compute.MachinePoolClassStatus, out *MachinePoolClassStatus, s conversion.Scope) error {
-	return autoConvert_compute_MachinePoolClassStatus_To_v1alpha1_MachinePoolClassStatus(in, out, s)
-}
-
-func autoConvert_v1alpha1_MachinePoolList_To_compute_MachinePoolList(in *MachinePoolList, out *compute.MachinePoolList, s conversion.Scope) error {
-	out.ListMeta = in.ListMeta
-	out.Items = *(*[]compute.MachinePool)(unsafe.Pointer(&in.Items))
-	return nil
-}
-
-// Convert_v1alpha1_MachinePoolList_To_compute_MachinePoolList is an autogenerated conversion function.
-func Convert_v1alpha1_MachinePoolList_To_compute_MachinePoolList(in *MachinePoolList, out *compute.MachinePoolList, s conversion.Scope) error {
-	return autoConvert_v1alpha1_MachinePoolList_To_compute_MachinePoolList(in, out, s)
-}
-
-func autoConvert_compute_MachinePoolList_To_v1alpha1_MachinePoolList(in *compute.MachinePoolList, out *MachinePoolList, s conversion.Scope) error {
-	out.ListMeta = in.ListMeta
-	out.Items = *(*[]MachinePool)(unsafe.Pointer(&in.Items))
-	return nil
-}
-
-// Convert_compute_MachinePoolList_To_v1alpha1_MachinePoolList is an autogenerated conversion function.
-func Convert_compute_MachinePoolList_To_v1alpha1_MachinePoolList(in *compute.MachinePoolList, out *MachinePoolList, s conversion.Scope) error {
-	return autoConvert_compute_MachinePoolList_To_v1alpha1_MachinePoolList(in, out, s)
-}
-
-func autoConvert_v1alpha1_MachinePoolNetworkPlugin_To_compute_MachinePoolNetworkPlugin(in *MachinePoolNetworkPlugin, out *compute.MachinePoolNetworkPlugin, s conversion.Scope) error {
-	*out = *(*compute.MachinePoolNetworkPlugin)(unsafe.Pointer(in))
-	return nil
-}
-
-// Convert_v1alpha1_MachinePoolNetworkPlugin_To_compute_MachinePoolNetworkPlugin is an autogenerated conversion function.
-func Convert_v1alpha1_MachinePoolNetworkPlugin_To_compute_MachinePoolNetworkPlugin(in *MachinePoolNetworkPlugin, out *compute.MachinePoolNetworkPlugin, s conversion.Scope) error {
-	return autoConvert_v1alpha1_MachinePoolNetworkPlugin_To_compute_MachinePoolNetworkPlugin(in, out, s)
-}
-
-func autoConvert_compute_MachinePoolNetworkPlugin_To_v1alpha1_MachinePoolNetworkPlugin(in *compute.MachinePoolNetworkPlugin, out *MachinePoolNetworkPlugin, s conversion.Scope) error {
-	*out = *(*MachinePoolNetworkPlugin)(unsafe.Pointer(in))
-	return nil
-}
-
-// Convert_compute_MachinePoolNetworkPlugin_To_v1alpha1_MachinePoolNetworkPlugin is an autogenerated conversion function.
-func Convert_compute_MachinePoolNetworkPlugin_To_v1alpha1_MachinePoolNetworkPlugin(in *compute.MachinePoolNetworkPlugin, out *MachinePoolNetworkPlugin, s conversion.Scope) error {
-	return autoConvert_compute_MachinePoolNetworkPlugin_To_v1alpha1_MachinePoolNetworkPlugin(in, out, s)
-}
-
-func autoConvert_v1alpha1_MachinePoolNetworkProfile_To_compute_MachinePoolNetworkProfile(in *MachinePoolNetworkProfile, out *compute.MachinePoolNetworkProfile, s conversion.Scope) error {
-	*out = *(*compute.MachinePoolNetworkProfile)(unsafe.Pointer(in))
-	return nil
-}
-
-// Convert_v1alpha1_MachinePoolNetworkProfile_To_compute_MachinePoolNetworkProfile is an autogenerated conversion function.
-func Convert_v1alpha1_MachinePoolNetworkProfile_To_compute_MachinePoolNetworkProfile(in *MachinePoolNetworkProfile, out *compute.MachinePoolNetworkProfile, s conversion.Scope) error {
-	return autoConvert_v1alpha1_MachinePoolNetworkProfile_To_compute_MachinePoolNetworkProfile(in, out, s)
-}
-
-func autoConvert_compute_MachinePoolNetworkProfile_To_v1alpha1_MachinePoolNetworkProfile(in *compute.MachinePoolNetworkProfile, out *MachinePoolNetworkProfile, s conversion.Scope) error {
-	*out = *(*MachinePoolNetworkProfile)(unsafe.Pointer(in))
-	return nil
-}
-
-// Convert_compute_MachinePoolNetworkProfile_To_v1alpha1_MachinePoolNetworkProfile is an autogenerated conversion function.
-func Convert_compute_MachinePoolNetworkProfile_To_v1alpha1_MachinePoolNetworkProfile(in *compute.MachinePoolNetworkProfile, out *MachinePoolNetworkProfile, s conversion.Scope) error {
-	return autoConvert_compute_MachinePoolNetworkProfile_To_v1alpha1_MachinePoolNetworkProfile(in, out, s)
-}
-
-func autoConvert_v1alpha1_MachinePoolSpec_To_compute_MachinePoolSpec(in *MachinePoolSpec, out *compute.MachinePoolSpec, s conversion.Scope) error {
-	*out = *(*compute.MachinePoolSpec)(unsafe.Pointer(in))
-	return nil
-}
-
-// Convert_v1alpha1_MachinePoolSpec_To_compute_MachinePoolSpec is an autogenerated conversion function.
-func Convert_v1alpha1_MachinePoolSpec_To_compute_MachinePoolSpec(in *MachinePoolSpec, out *compute.MachinePoolSpec, s conversion.Scope) error {
-	return autoConvert_v1alpha1_MachinePoolSpec_To_compute_MachinePoolSpec(in, out, s)
-}
-
-func autoConvert_compute_MachinePoolSpec_To_v1alpha1_MachinePoolSpec(in *compute.MachinePoolSpec, out *MachinePoolSpec, s conversion.Scope) error {
-	*out = *(*MachinePoolSpec)(unsafe.Pointer(in))
-	return nil
-}
-
-// Convert_compute_MachinePoolSpec_To_v1alpha1_MachinePoolSpec is an autogenerated conversion function.
-func Convert_compute_MachinePoolSpec_To_v1alpha1_MachinePoolSpec(in *compute.MachinePoolSpec, out *MachinePoolSpec, s conversion.Scope) error {
-	return autoConvert_compute_MachinePoolSpec_To_v1alpha1_MachinePoolSpec(in, out, s)
-}
-
-func autoConvert_v1alpha1_MachinePoolStatus_To_compute_MachinePoolStatus(in *MachinePoolStatus, out *compute.MachinePoolStatus, s conversion.Scope) error {
-	*out = *(*compute.MachinePoolStatus)(unsafe.Pointer(in))
-	return nil
-}
-
-// Convert_v1alpha1_MachinePoolStatus_To_compute_MachinePoolStatus is an autogenerated conversion function.
-func Convert_v1alpha1_MachinePoolStatus_To_compute_MachinePoolStatus(in *MachinePoolStatus, out *compute.MachinePoolStatus, s conversion.Scope) error {
-	return autoConvert_v1alpha1_MachinePoolStatus_To_compute_MachinePoolStatus(in, out, s)
-}
-
-func autoConvert_compute_MachinePoolStatus_To_v1alpha1_MachinePoolStatus(in *compute.MachinePoolStatus, out *MachinePoolStatus, s conversion.Scope) error {
-	*out = *(*MachinePoolStatus)(unsafe.Pointer(in))
-	return nil
-}
-
-// Convert_compute_MachinePoolStatus_To_v1alpha1_MachinePoolStatus is an autogenerated conversion function.
-func Convert_compute_MachinePoolStatus_To_v1alpha1_MachinePoolStatus(in *compute.MachinePoolStatus, out *MachinePoolStatus, s conversion.Scope) error {
-	return autoConvert_compute_MachinePoolStatus_To_v1alpha1_MachinePoolStatus(in, out, s)
 }
 
 func autoConvert_v1alpha1_MachineSpec_To_compute_MachineSpec(in *MachineSpec, out *compute.MachineSpec, s conversion.Scope) error {

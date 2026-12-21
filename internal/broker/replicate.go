@@ -26,20 +26,22 @@ type Grants struct {
 	Volume  map[string]*runtimev1alpha1.VolumeAttachment
 }
 
-// Deliverable reports whether inst may be delivered to this pool cluster for
-// the first time: it is placed on pool and every grant it names is
-// Ready on that same pool and not being deleted. A grant's Ready is only
-// meaningful for the pool its provider made it Ready on.
-func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, pool string) bool {
-	if inst.Spec.PoolRef == nil || inst.Spec.PoolRef.Name != pool {
+// Deliverable reports whether inst may be delivered to this cell for the
+// first time: it is placed on cell and every grant it names is Ready on
+// that same cell (by name and UID, the instance's cellRef) and not being
+// deleted. A grant's Ready is only meaningful for the cell its provider
+// made it Ready on.
+func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, cell string) bool {
+	placed := inst.Spec.CellRef
+	if placed == nil || placed.Name != cell {
 		return false
 	}
-	readyOnPool := func(grant metav1.Object, phase runtimev1alpha1.GrantPhase, ref *runtimev1alpha1.LocalObjectReference) bool {
-		return grant.GetDeletionTimestamp().IsZero() && phase == runtimev1alpha1.GrantPhaseReady && ref != nil && ref.Name == pool
+	readyOnCell := func(grant metav1.Object, phase runtimev1alpha1.GrantPhase, ref *runtimev1alpha1.CellObjectReference) bool {
+		return grant.GetDeletionTimestamp().IsZero() && phase == runtimev1alpha1.GrantPhaseReady && ref != nil && *ref == *placed
 	}
 	for _, iface := range inst.Spec.Interfaces {
 		na, ok := grants.Network[iface.AttachmentName]
-		if !ok || !readyOnPool(na, na.Status.Phase, na.Spec.PoolRef) {
+		if !ok || !readyOnCell(na, na.Status.Phase, na.Spec.CellRef) {
 			return false
 		}
 	}
@@ -48,7 +50,7 @@ func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, pool stri
 			continue
 		}
 		va, ok := grants.Volume[vol.AttachmentName]
-		if !ok || !readyOnPool(va, va.Status.Phase, va.Spec.PoolRef) {
+		if !ok || !readyOnCell(va, va.Status.Phase, va.Spec.CellRef) {
 			return false
 		}
 	}
@@ -170,7 +172,7 @@ func Decide(central, replica *runtimev1alpha1.MachineInstance, deliverable bool)
 // given the original's UID as a live, uncached read of central shows it (""
 // if central does not have it). It is the only evidence that allows deleting
 // a copy: a live original with the copy's central UID keeps the copy, whatever
-// its pool label says.
+// its cell label says.
 func Superseded(copied metav1.Object, live types.UID) bool {
 	return live == "" || copied.GetLabels()[runtimev1alpha1.LabelCentralUID] != string(live)
 }

@@ -86,7 +86,7 @@ func hostUIDIn(ctx context.Context, admin client.Client, host string) types.UID 
 	h := &runtimev1alpha1.Host{}
 	if err := admin.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
-		h = &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host, Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+		h = &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}}}
 		if err := admin.Create(ctx, h); apierrors.IsAlreadyExists(err) {
 			Expect(admin.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
@@ -445,7 +445,7 @@ var _ = Describe("the resource boundary", func() {
 		hosts := hostClient(h).RuntimeV1alpha1().Hosts()
 		apply := func(name, cpu string) error {
 			_, err := hosts.Patch(ctx, name, types.ApplyPatchType, []byte(`{"apiVersion":"runtime.ectobase.dev/v1alpha1","kind":"Host",`+
-				`"metadata":{"name":"`+name+`","labels":{"`+runtimev1alpha1.LabelPool+`":"pool-a"}},`+
+				`"metadata":{"name":"`+name+`"},`+
 				`"spec":{"resources":{"cpu":"`+cpu+`","memory":"8Gi"}}}`), metav1.PatchOptions{FieldManager: "computelet"})
 			return err
 		}

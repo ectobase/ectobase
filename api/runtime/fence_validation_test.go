@@ -37,7 +37,7 @@ func TestValidateFence(t *testing.T) {
 		{name: "valid", mutate: func(*Fence) {}},
 		{name: "no network", mutate: func(f *Fence) { f.Spec.Network = nil }},
 		{name: "nothing to fence", mutate: func(f *Fence) { f.Spec.Network, f.Spec.Volumes, f.Spec.Enforcers = nil, nil, nil }},
-		{name: "pool lost", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonPoolLost }},
+		{name: "pool lost", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonCellLost }},
 		{name: "manual", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonManual }},
 		{name: "terminated", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonTerminated }},
 		{name: "network rebind", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonNetworkRebind }},
@@ -235,7 +235,7 @@ func TestValidateFence(t *testing.T) {
 		{
 			name: "a lost pool's host addresses",
 			mutate: func(f *Fence) {
-				f.Spec.Reason, f.Spec.HostAddresses = FenceReasonPoolLost, []string{"10.0.0.1"}
+				f.Spec.Reason, f.Spec.HostAddresses = FenceReasonCellLost, []string{"10.0.0.1"}
 			},
 		},
 		{

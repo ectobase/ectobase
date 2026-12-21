@@ -145,9 +145,9 @@ func (p *Provider) reconcileNetwork(ctx context.Context, req reconcile.Request) 
 		WithPhase(runtimev1alpha1.GrantPhaseConstrained).
 		WithAllowedTopology(topology...)
 	switch {
-	case na.Spec.PoolRef != nil && !heldReady:
+	case na.Spec.CellRef != nil && !heldReady:
 		status.WithPhase(runtimev1alpha1.GrantPhaseReady).
-			WithContext([]byte("fake-context:" + na.Spec.PoolRef.Name)...)
+			WithContext([]byte("fake-context:" + na.Spec.CellRef.Name)...)
 	case na.Status.Phase == runtimev1alpha1.GrantPhaseReady:
 		// Phases only move forward, and the status apply removes every field
 		// it omits: a grant held once it was Ready keeps its phase and context.

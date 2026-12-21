@@ -189,7 +189,7 @@ func recoveryControllerReady(ctl Controllers) metav1.Condition {
 }
 
 // Report computes the health of a cell's hosts (plan A D-A15): hosts are
-// the Hosts labelled with its pool, leases their Leases by host name, live
+// the cell's Hosts, leases their Leases by host name, live
 // whether a Lease was seen renewed by the local clock
 // (liveness.Observer.Renewed), cfg the cell's configuration, nil while the
 // cell has none, and observed is false while the broker has not watched
@@ -346,9 +346,8 @@ type HealthReporter struct {
 	// election and progress Leases in the election namespace (the
 	// manager's cache, CellCacheOptions).
 	Cell client.Reader
-	// CellName is the ComputeCell; Pool its pool, whose label the cell's
-	// Hosts carry; LeaseNamespace holds the hosts' Leases.
-	CellName, Pool, LeaseNamespace string
+	// CellName is the ComputeCell; LeaseNamespace holds the hosts' Leases.
+	CellName, LeaseNamespace string
 	// Config reads the cell's configuration (cellconfig.Reader.Get). While
 	// the cell has none (cellconfig.ErrMissing) the report says so
 	// (Report without a configuration: nothing schedulable); while it
@@ -456,7 +455,7 @@ func (r *HealthReporter) logConfigError(ctx context.Context, err error) {
 // configuration, nil while it has none.
 func (r *HealthReporter) observe(ctx context.Context, cfg *runtimev1alpha1.CellConfigurationSpec) (HealthReport, error) {
 	hosts := &runtimev1alpha1.HostList{}
-	if err := r.Cell.List(ctx, hosts, client.MatchingLabels{runtimev1alpha1.LabelPool: r.Pool}); err != nil {
+	if err := r.Cell.List(ctx, hosts); err != nil {
 		return HealthReport{}, fmt.Errorf("listing hosts: %w", err)
 	}
 	leases := &coordinationv1.LeaseList{}

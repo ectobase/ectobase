@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 
 	"github.com/ectobase/ectobase/api/compute"
@@ -18,7 +17,7 @@ import (
 
 func TestCellRevocations(t *testing.T) {
 	base := func() *computev1alpha1.ComputeCell {
-		c := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}, Spec: computev1alpha1.ComputeCellSpec{Pool: "pool-a", Lifecycle: computev1alpha1.CellActive}}
+		c := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}, Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
 		c.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}
 		return c
 	}
@@ -48,7 +47,10 @@ func TestCellRevocations(t *testing.T) {
 			c.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionRetired, Status: metav1.ConditionFalse}}
 		}, false},
 		{"deleting", func(c *computev1alpha1.ComputeCell) { c.DeletionTimestamp = &metav1.Time{} }, true},
-		{"pool", func(c *computev1alpha1.ComputeCell) { c.Spec.Pool = "pool-b" }, true},
+		{"capacity report", func(c *computev1alpha1.ComputeCell) {
+			c.Status.Classes = []computev1alpha1.CellClassStatus{{Name: "small", Allocatable: 3}}
+			c.Status.NetworkProfiles = []computev1alpha1.CellNetworkProfile{{Plugins: []computev1alpha1.CellNetworkPlugin{{Name: "evpn"}}}}
+		}, false},
 		{"recreated (UID)", func(c *computev1alpha1.ComputeCell) { c.UID = "c2" }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,14 +85,14 @@ func TestCellRevocations(t *testing.T) {
 func TestCellSourceTakesInternalObjects(t *testing.T) {
 	src := centralcell.NewCellSource()
 	if err := src.ResetList(&compute.ComputeCellList{Items: []compute.ComputeCell{{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"},
-		Spec: compute.ComputeCellSpec{Pool: "pool-a", Lifecycle: compute.CellActive}}}}); err != nil {
+		Spec: compute.ComputeCellSpec{Lifecycle: compute.CellActive}}}}); err != nil {
 		t.Fatal(err)
 	}
-	if c := src.Get("cell-a"); c == nil || c.Spec.Pool != "pool-a" {
+	if c := src.Get("cell-a"); c == nil || c.UID != "c1" {
 		t.Fatalf("got %+v", c)
 	}
 	in := &compute.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1", ResourceVersion: "5"},
-		Spec:   compute.ComputeCellSpec{Pool: "pool-a", Lifecycle: compute.CellActive},
+		Spec:   compute.ComputeCellSpec{Lifecycle: compute.CellActive},
 		Status: compute.ComputeCellStatus{Registration: &compute.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}}}
 	revs, err := src.Apply(watch.Event{Type: watch.Modified, Object: in})
 	if err != nil || !sameSubjects(revs, "cell-a") {
@@ -98,48 +100,5 @@ func TestCellSourceTakesInternalObjects(t *testing.T) {
 	}
 	if c := src.Get("cell-a"); c.Status.Registration == nil || c.Status.Registration.PrincipalUID != "p1" {
 		t.Fatalf("got %+v", c)
-	}
-}
-
-func TestPoolRevocations(t *testing.T) {
-	src := centralcell.NewPoolSource()
-	pool := func(cell, uid string) *computev1alpha1.MachinePool {
-		p := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "pool-a"}}
-		if cell != "" {
-			p.Spec.CellRef = &computev1alpha1.CellReference{Name: cell, UID: types.UID(uid)}
-		}
-		return p
-	}
-	src.Reset([]*computev1alpha1.MachinePool{pool("cell-a", "c1")})
-	revs, _ := src.Apply(watch.Event{Type: watch.Modified, Object: withRV(pool("cell-a", "c1"), 11)}) // status only
-	if len(revs) != 0 {
-		t.Fatalf("an unchanged binding revokes nothing: %v", revs)
-	}
-	revs, _ = src.Apply(watch.Event{Type: watch.Modified, Object: withRV(pool("cell-a", "c2"), 12)}) // a restore could do it
-	if !sameSubjects(revs, "cell-a") {
-		t.Fatalf("a changed cell UID revokes the cell: %v", revs)
-	}
-	revs, _ = src.Apply(watch.Event{Type: watch.Modified, Object: withRV(pool("cell-b", "c9"), 13)})
-	if !sameSubjects(revs, "cell-a", "cell-b") {
-		t.Fatalf("a changed binding revokes both cells: %v", revs)
-	}
-	revs, _ = src.Apply(watch.Event{Type: watch.Modified, Object: withRV(pool("", ""), 14)})
-	if !sameSubjects(revs, "cell-b") {
-		t.Fatalf("a removed binding revokes its cell: %v", revs)
-	}
-	revs, _ = src.Apply(watch.Event{Type: watch.Modified, Object: withRV(pool("cell-b", "c9"), 15)})
-	if !sameSubjects(revs, "cell-b") {
-		t.Fatalf("a new binding revokes its cell: %v", revs)
-	}
-	revs, _ = src.Apply(watch.Event{Type: watch.Deleted, Object: withRV(pool("cell-b", "c9"), 16)})
-	if !sameSubjects(revs, "cell-b") || src.Get("pool-a") != nil {
-		t.Fatalf("a deleted pool revokes its cell: %v", revs)
-	}
-	if err := src.ResetList(&compute.MachinePoolList{Items: []compute.MachinePool{{ObjectMeta: metav1.ObjectMeta{Name: "pool-x"},
-		Spec: compute.MachinePoolSpec{CellRef: &compute.CellReference{Name: "cell-x", UID: "cx"}}}}}); err != nil {
-		t.Fatal(err)
-	}
-	if p := src.Get("pool-x"); p == nil || p.Spec.CellRef.Name != "cell-x" {
-		t.Fatalf("got %+v", p)
 	}
 }

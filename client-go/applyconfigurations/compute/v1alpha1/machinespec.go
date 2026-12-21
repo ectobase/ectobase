@@ -16,8 +16,9 @@ type MachineSpecApplyConfiguration struct {
 	Power *computev1alpha1.Power `json:"power,omitempty"`
 	// MachineClassRef names the MachineClass, which sets the Machine's resources.
 	MachineClassRef *LocalObjectReferenceApplyConfiguration `json:"machineClassRef,omitempty"`
-	// MachinePoolSelector restricts the pools the Machine may be placed on.
-	MachinePoolSelector *v1.LabelSelectorApplyConfiguration `json:"machinePoolSelector,omitempty"`
+	// CellSelector restricts the cells the Machine may be placed on: it selects
+	// over ComputeCell labels.
+	CellSelector *v1.LabelSelectorApplyConfiguration `json:"cellSelector,omitempty"`
 	// Interfaces are the network interfaces; each is realized by a NetworkAttachment.
 	Interfaces []MachineInterfaceApplyConfiguration `json:"interfaces,omitempty"`
 	// Volumes are the disks; each volumeRef names a Volume in the Machine's namespace, attached through a VolumeAttachment.
@@ -48,11 +49,11 @@ func (b *MachineSpecApplyConfiguration) WithMachineClassRef(value *LocalObjectRe
 	return b
 }
 
-// WithMachinePoolSelector sets the MachinePoolSelector field in the declarative configuration to the given value
+// WithCellSelector sets the CellSelector field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the MachinePoolSelector field is set to the value of the last call.
-func (b *MachineSpecApplyConfiguration) WithMachinePoolSelector(value *v1.LabelSelectorApplyConfiguration) *MachineSpecApplyConfiguration {
-	b.MachinePoolSelector = value
+// If called multiple times, the CellSelector field is set to the value of the last call.
+func (b *MachineSpecApplyConfiguration) WithCellSelector(value *v1.LabelSelectorApplyConfiguration) *MachineSpecApplyConfiguration {
+	b.CellSelector = value
 	return b
 }
 

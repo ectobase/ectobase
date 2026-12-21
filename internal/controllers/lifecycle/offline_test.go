@@ -93,11 +93,11 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		}).WithTimeout(stopTimeout + time.Second).Should(Succeed())
 	})
 
-	It("rolls an offline migration back at once when its pool hint names no pool", func() {
+	It("rolls an offline migration back at once when its cell hint names no cell", func() {
 		m := newMachine("offline")
 		source("web.e1")
-		annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigratePool: "nowhere"})
-		expectMigration(m, computev1alpha1.ReasonRolledBack, "the target pool nowhere does not exist")
+		annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateCell: "nowhere"})
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "the target cell nowhere does not exist")
 		annotateMigrate(m, "", nil)
 	})
 

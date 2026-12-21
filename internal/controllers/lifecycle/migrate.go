@@ -99,7 +99,7 @@ func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, in
 		return r.block(ctx, m, why)
 	}
 	host := inst.Status.Host
-	source := DrainSource{Pool: poolName(inst), Host: host}
+	source := DrainSource{Cell: cellName(inst), Host: host}
 	if req.Trigger == computev1alpha1.MigrationTriggerDrain {
 		busy, err := r.drainBusy(ctx, source, m.UID)
 		if err != nil {
@@ -121,12 +121,12 @@ func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, in
 	return res, true, err
 }
 
-// poolName is the name of the pool inst is placed on, "" while it is not.
-func poolName(inst *runtimev1alpha1.MachineInstance) string {
-	if inst == nil || inst.Spec.PoolRef == nil {
+// cellName is the name of the cell inst is placed on, "" while it is not.
+func cellName(inst *runtimev1alpha1.MachineInstance) string {
+	if inst == nil || inst.Spec.CellRef == nil {
 		return ""
 	}
-	return inst.Spec.PoolRef.Name
+	return inst.Spec.CellRef.Name
 }
 
 // drive drives m's attempt in progress, whose current epoch's instance is
@@ -298,7 +298,7 @@ func (r *Reconciler) switchOver(ctx context.Context, m *computev1alpha1.Machine)
 // offlineFenced drives it forward.
 func (r *Reconciler) driveOffline(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason) (ctrl.Result, error) {
 	st := m.Status.Migration
-	missing, err := r.missingPool(ctx, st.TargetPool)
+	missing, err := r.missingCell(ctx, st.TargetCell)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -452,7 +452,7 @@ func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machi
 //     fences the epoch first, the kept target with it, or, where the
 //     recovery waits for the operator, keeps waiting (see awaitOutcome)
 //  4. a target seen Lost has the broker's hold on its grants dropped in its
-//     pool's place (see releaseLostTarget)
+//     cell's place (see releaseLostTarget)
 //  5. once the apiserver shows nothing of the target epoch, the attempt ends
 //     RolledBack: the instance controller deletes the target, and its
 //     release runs Delete, Detach and Unpublish, whose tombstones stop a
@@ -498,13 +498,13 @@ func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Mach
 // HandOffOutcome:
 //   - Succeeded: the attempt rolls forward, whatever its cause. A source that
 //     handed the Machine over never runs again; the target is the only copy.
-//     A target whose host or pool is Lost is then recovered at the new epoch
+//     A target whose host or cell is Lost is then recovered at the new epoch
 //     as any other
 //   - None (Failed or Cancelled): handedOff is cleared, so the target goes,
 //     and the rollback goes on
 //   - Unknown: it waits, for as long as it takes. Neither silence nor time is
 //     an answer: a source that cannot answer is in trouble, and the recovery
-//     its lost host or pool triggers ends the wait (as does the recover
+//     its lost host or cell triggers ends the wait (as does the recover
 //     annotation, should the source instance be gone or held: the message
 //     names it, see SourceCannotAnswer). That recovery first creates the
 //     Fence of the epoch while the target is kept, so it covers the target
@@ -604,9 +604,9 @@ func (r *Reconciler) fenceBeforeEnd(ctx context.Context, m *computev1alpha1.Mach
 }
 
 // releaseLostTarget drops the broker's hold on the grants of m's target
-// epoch being deleted, standing in for the pool that can no longer release
+// epoch being deleted, standing in for the cell that can no longer release
 // them (as a Complete Fence stands in for a recovered epoch's): a rollback
-// whose target's host or pool is Lost, and whose source reported no success
+// whose target's host or cell is Lost, and whose source reported no success
 // for the endpoint it was handed, or was never handed one. The volumeprovider
 // then unpublishes the target's MIGRATION_TARGET holder, which the backend
 // tombstones. This is safe without a Fence of the target epoch, which would
@@ -758,31 +758,25 @@ func (r *Reconciler) liveRefusal(ctx context.Context, m *computev1alpha1.Machine
 }
 
 // targetLost returns why the live target is lost (see TargetLost), reading
-// its MachinePool from the cache, or "".
+// its ComputeCell from the cache, or "".
 func (r *Reconciler) targetLost(ctx context.Context, target *runtimev1alpha1.MachineInstance) (string, error) {
 	if target == nil {
 		return "", nil
 	}
-	var pool *computev1alpha1.MachinePool
-	if ref := target.Spec.PoolRef; ref != nil {
-		p := &computev1alpha1.MachinePool{}
-		switch err := r.Get(ctx, client.ObjectKey{Name: ref.Name}, p); {
-		case err == nil:
-			pool = p
-		case !apierrors.IsNotFound(err):
-			return "", err
-		}
+	c, err := r.cellOf(ctx, target)
+	if err != nil {
+		return "", err
 	}
-	return TargetLost(target, pool), nil
+	return TargetLost(target, c), nil
 }
 
-// missingPool returns name when it names no MachinePool, as the apiserver
+// missingCell returns name when it names no ComputeCell, as the apiserver
 // shows it, and "" otherwise.
-func (r *Reconciler) missingPool(ctx context.Context, name string) (string, error) {
+func (r *Reconciler) missingCell(ctx context.Context, name string) (string, error) {
 	if name == "" {
 		return "", nil
 	}
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: name}, &computev1alpha1.MachinePool{}); err != nil {
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: name}, &computev1alpha1.ComputeCell{}); err != nil {
 		if apierrors.IsNotFound(err) {
 			return name, nil
 		}
@@ -867,22 +861,22 @@ func (r *Reconciler) drainBusy(ctx context.Context, source DrainSource, self typ
 		return 0, fmt.Errorf("listing machines: %w", err)
 	}
 	busy := DrainBusy(machines.Items, source, self, func(m *computev1alpha1.Machine) (string, bool) {
-		return r.sourcePool(ctx, m)
+		return r.sourceCell(ctx, m)
 	})
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return busy + pendingDrains(r.drainStarts, machines.Items, source, self, r.now()), nil
 }
 
-// sourcePool returns the pool of the source instance of m's attempt, as the
+// sourceCell returns the cell of the source instance of m's attempt, as the
 // cache shows it, and whether it could tell: not once the source is gone.
-func (r *Reconciler) sourcePool(ctx context.Context, m *computev1alpha1.Machine) (string, bool) {
+func (r *Reconciler) sourceCell(ctx context.Context, m *computev1alpha1.Machine) (string, bool) {
 	inst := &runtimev1alpha1.MachineInstance{}
 	key := client.ObjectKey{Namespace: m.Namespace, Name: instance.InstanceName(m, m.Status.Migration.SourceEpoch)}
 	if err := r.Get(ctx, key, inst); err != nil || inst.Labels[runtimev1alpha1.LabelMachineUID] != string(m.UID) {
 		return "", false
 	}
-	return poolName(inst), true
+	return cellName(inst), true
 }
 
 // assumeDrain records the drain attempt this controller started on the

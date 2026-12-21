@@ -59,7 +59,6 @@ const (
 
 	ReasonRegistered        = "Registered"
 	ReasonNotRegistered     = "NotRegistered"
-	ReasonPoolMismatch      = "PoolMismatch"
 	ReasonPrincipalMismatch = "PrincipalMismatch"
 	ReasonRevoked           = "Revoked"
 	ReasonHeartbeatFresh    = "HeartbeatFresh"
@@ -74,10 +73,10 @@ const (
 	ReasonEmpty     = "Empty"
 	ReasonNotEmpty  = "NotEmpty"
 	// ReasonDeletionWaits (Retired False): the cell is being deleted, and
-	// its deletion waits for lifecycle Retired and an empty pool.
+	// its deletion waits for lifecycle Retired and an empty cell.
 	ReasonDeletionWaits = "DeletionWaits"
-	// ReasonHeartbeatLost: a MachinePool is Lost because its cell's
-	// heartbeat Lease stayed expired for the pool grace (plan A interim,
+	// ReasonHeartbeatLost: a ComputeCell is Lost because its heartbeat
+	// Lease stayed expired for the cell grace (plan A interim,
 	// replaced by execution authority).
 	ReasonHeartbeatLost = "HeartbeatLost"
 

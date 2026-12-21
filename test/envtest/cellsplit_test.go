@@ -168,15 +168,15 @@ func writeToStatus(name string) func(*http.Request) bool {
 	}
 }
 
-// startSplitCell starts the cell split's cell of pool failoverPool (the
+// startSplitCell starts the cell split's cell of cell failoverCell (the
 // cellfaults build, with opts): the Ready hosts hostNames of one cpu each,
 // their Leases renewed every second as computelets would until the
 // container ends, their records cleared, and a filler instance bound to
-// the second, so the pool has exactly one free slot, on the first. It
+// the second, so the cell has exactly one free slot, on the first. It
 // returns the cell and a cell admin's client.
-func startSplitCell(ctx context.Context, failoverPool string, hostNames []string, opts ...testenv.CellOption) (*testenv.Cell, client.WithWatch) {
+func startSplitCell(ctx context.Context, failoverCell string, hostNames []string, opts ...testenv.CellOption) (*testenv.Cell, client.WithWatch) {
 	GinkgoHelper()
-	c, cellEnv := testenv.StartPool(scheme, failoverPool, append([]testenv.CellOption{testenv.WithFaults()}, opts...)...)
+	c, cellEnv := testenv.StartCellClient(scheme, append([]testenv.CellOption{testenv.WithFaults()}, opts...)...)
 	testenv.SetCellConfiguration(ctx, c, cellConfiguration())
 	admin, err := client.NewWithWatch(cellEnv.AdminConfig(), client.Options{Scheme: scheme})
 	Expect(err).NotTo(HaveOccurred())
@@ -184,7 +184,7 @@ func startSplitCell(ctx context.Context, failoverPool string, hostNames []string
 	By("two Ready hosts of one cpu each, their Leases renewed every second as computelets would")
 	for _, name := range hostNames {
 		h := &runtimev1alpha1.Host{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: failoverPool}},
+			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
 			}},
@@ -220,8 +220,8 @@ func startSplitCell(ctx context.Context, failoverPool string, hostNames []string
 		Expect(testenv.ReadyHost(ctx, admin, name)).To(Succeed())
 	}
 
-	By("a filler instance bound to " + hostNames[1] + ": the pool has exactly one free slot, on " + hostNames[0])
-	filler := failoverInstance("failover-filler", "filler", failoverPool)
+	By("a filler instance bound to " + hostNames[1] + ": the cell has exactly one free slot, on " + hostNames[0])
+	filler := failoverInstance("failover-filler", "filler", failoverCell)
 	filler.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostNames[1], UID: "host-uid"}
 	filler.Labels[runtimev1alpha1.LabelHost] = hostNames[1]
 	Expect(testenv.CreateBound(ctx, admin, filler)).To(Succeed())
@@ -229,7 +229,7 @@ func startSplitCell(ctx context.Context, failoverPool string, hostNames []string
 }
 
 var _ = Describe("the cell split", Ordered, func() {
-	const failoverPool = "pool-failover"
+	const failoverCell = "cell-failover"
 	hostNames := []string{"failover-1", "failover-2"}
 	var (
 		cellEnv *testenv.Cell
@@ -237,7 +237,7 @@ var _ = Describe("the cell split", Ordered, func() {
 	)
 
 	BeforeAll(func(ctx SpecContext) {
-		cellEnv, admin = startSplitCell(ctx, failoverPool, hostNames)
+		cellEnv, admin = startSplitCell(ctx, failoverCell, hostNames)
 	})
 
 	// §8: no double binding across a cell scheduler failover, and no late
@@ -248,7 +248,7 @@ var _ = Describe("the cell split", Ordered, func() {
 	It("refuses a deposed scheduler's late bind for its fencing token after a leadership change", func(ctx SpecContext) {
 		for round := range 3 {
 			By(fmt.Sprintf("failover %d of 3", round+1))
-			failover(ctx, admin, cellEnv, failoverPool, hostNames[0])
+			failover(ctx, admin, cellEnv, failoverCell, hostNames[0])
 		}
 	})
 
@@ -257,7 +257,7 @@ var _ = Describe("the cell split", Ordered, func() {
 	// current that commits after the follower took over, now paused after
 	// admission (the cellfaults pause hook).
 	Context("contended", func() {
-		contendedSpecs(func() (*testenv.Cell, client.WithWatch) { return cellEnv, admin }, failoverPool, hostNames[0], hostNames[1])
+		contendedSpecs(func() (*testenv.Cell, client.WithWatch) { return cellEnv, admin }, failoverCell, hostNames[0], hostNames[1])
 	})
 
 	// presenting is a client of the cell scheduler's identity that presents
@@ -404,14 +404,13 @@ var _ = Describe("the cell split", Ordered, func() {
 			Name: "uid-check", UID: chosen}}
 		Expect(admin.Create(ctx, l)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) { Expect(admin.Delete(ctx, l)).To(Succeed()) })
-		inst := failoverInstance("uid-check", "uid-check", "pool-elsewhere")
+		inst := failoverInstance("uid-check", "uid-check", "cell-elsewhere")
 		inst.UID = chosen
 		Expect(admin.Create(ctx, inst)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) { Expect(admin.Delete(ctx, inst)).To(Succeed()) })
 		// A Host's UID names its incarnation (cell allocation and fencing
 		// design §4.14, §10 A1): a recreated Host never takes a chosen one.
-		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "uid-check", UID: chosen,
-			Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-elsewhere"}},
+		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "uid-check", UID: chosen},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}}}
 		Expect(admin.Create(ctx, h)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) { Expect(admin.Delete(ctx, h)).To(Succeed()) })
@@ -429,11 +428,11 @@ var _ = Describe("the cell split", Ordered, func() {
 	})
 })
 
-// failoverInstance is an unbound instance copy name of one cpu in ns, of
-// pool.
-func failoverInstance(ns, name, pool string) *runtimev1alpha1.MachineInstance {
+// failoverInstance is an unbound instance copy name of one cpu in ns, on
+// cell.
+func failoverInstance(ns, name, cell string) *runtimev1alpha1.MachineInstance {
 	return &runtimev1alpha1.MachineInstance{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: pool,
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: cell,
 			// A copy is reserved by its Machine (sibling exclusion).
 			runtimev1alpha1.LabelMachineUID: "m-" + ns + "-" + name}},
 		Spec: runtimev1alpha1.MachineInstanceSpec{
@@ -444,7 +443,7 @@ func failoverInstance(ns, name, pool string) *runtimev1alpha1.MachineInstance {
 			Class: runtimev1alpha1.InstanceClass{Name: "one", Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
 			}},
-			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: pool},
+			CellRef: &runtimev1alpha1.CellObjectReference{Name: cell, UID: types.UID("uid-" + cell)},
 		},
 	}
 }
@@ -459,7 +458,7 @@ func electionHolder(ctx context.Context, c client.Client) string {
 	return *l.Spec.HolderIdentity
 }
 
-// failover runs one contended failover on cellEnv, whose pool has exactly
+// failover runs one contended failover on cellEnv, whose cell has exactly
 // one free slot, on host free. A leading cell scheduler's bind of instance
 // a is held on its way (a gate in its transport); then its election Lease
 // requests are held too, so it loses the lead after its renew deadline and
@@ -468,7 +467,7 @@ func electionHolder(ctx context.Context, c client.Client) string {
 // be refused by its fencing token (nothing else could, a being unwritten;
 // then the follower's bind goes on), every instance bound at most once and
 // never rebound, and free hold at most one instance.
-func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell, pool, free string) {
+func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell, cell, free string) {
 	ns := names.SimpleNameGenerator.GenerateName("failover-")
 	var cleanups []func()
 	defer func() {
@@ -477,7 +476,7 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 		}
 	}()
 	newInstance := func(name string) {
-		inst := failoverInstance(ns, name, pool)
+		inst := failoverInstance(ns, name, cell)
 		Expect(admin.Create(ctx, inst)).To(Succeed())
 		cleanups = append(cleanups, func() {
 			Expect(client.IgnoreNotFound(admin.Delete(context.Background(), inst))).To(Succeed())
@@ -631,15 +630,15 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonUnschedulable))
-			g.Expect(c.Message).To(ContainSubstring("whose cell takes no placement"))
-			g.Expect(inst.Spec.PoolRef).To(BeNil())
+			g.Expect(c.Message).To(ContainSubstring("1 take no placement"))
+			g.Expect(inst.Spec.CellRef).To(BeNil())
 		}).Should(Succeed())
 	}
 	// stopWithin is how soon a stopped process's condition turns False: its
 	// election Lease is handed back at once (or expires within its 15 s),
 	// the broker looks every second and reports within its health interval.
 	const stopWithin = 15*time.Second + healthInterval + 10*time.Second
-	golden := &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenPool}}
+	goldenSel := &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenName}}
 	// processesReported waits for a health report written after it was
 	// called that shows both cell processes operational. A report found at
 	// once may be the last one of a broker an earlier spec restarted: the
@@ -662,8 +661,8 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 
 	It("turns SchedulingReady False while the cell scheduler is down, and guests run on (§8)", func() {
 		expectPlaceable()
-		m := createMachine(ns.Name, "steady", "small", golden)
-		DeferCleanup(func() { releaseMachine(m, 1, pool, hosts) })
+		m := createMachine(ns.Name, "steady", "small", goldenSel)
+		DeferCleanup(func() { releaseMachine(m, 1, golden, hosts) })
 		waitRunning(m, 1)
 
 		processesReported()
@@ -685,8 +684,8 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		guestRunsOn(m)
 
 		By("a new Machine: the cell takes no placement")
-		late := createMachine(ns.Name, "late", "small", golden)
-		DeferCleanup(func() { releaseMachine(late, 1, pool, hosts) })
+		late := createMachine(ns.Name, "late", "small", goldenSel)
+		DeferCleanup(func() { releaseMachine(late, 1, golden, hosts) })
 		unschedulable("late")
 
 		By("starting the cell scheduler again")
@@ -699,8 +698,8 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 
 	It("turns RecoveryControllerReady False while the cell controller manager is down, and guests run on (§8)", func() {
 		expectPlaceable()
-		m := createMachine(ns.Name, "watched", "small", golden)
-		DeferCleanup(func() { releaseMachine(m, 1, pool, hosts) })
+		m := createMachine(ns.Name, "watched", "small", goldenSel)
+		DeferCleanup(func() { releaseMachine(m, 1, golden, hosts) })
 		waitRunning(m, 1)
 
 		processesReported()
@@ -734,7 +733,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 
 	It("keeps a drained host free and its migration request while central is down (§8)", func() {
 		expectPlaceable()
-		m := createMachine(ns.Name, "drained", "small", golden)
+		m := createMachine(ns.Name, "drained", "small", goldenSel)
 		running := waitRunning(m, 1)
 		drained := hostNamed(hosts, running.Status.Host)
 		Expect(drained).NotTo(BeNil())
@@ -742,9 +741,9 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		setDrain := func(on bool) {
 			Eventually(func(g Gomega) {
 				h := &runtimev1alpha1.Host{}
-				g.Expect(pool.Get(ctx, client.ObjectKey{Name: drained.name}, h)).To(Succeed())
+				g.Expect(golden.Get(ctx, client.ObjectKey{Name: drained.name}, h)).To(Succeed())
 				h.Spec.Drain = on
-				g.Expect(pool.Update(ctx, h)).To(Succeed())
+				g.Expect(golden.Update(ctx, h)).To(Succeed())
 			}).Should(Succeed())
 		}
 		migrationRequested := func(g Gomega, c client.Client) {
@@ -767,37 +766,37 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 			}
 		})
 		Eventually(func() error {
-			return central.Get(ctx, client.ObjectKey{Name: cellOf(goldenPool)}, &computev1alpha1.ComputeCell{})
+			return central.Get(ctx, client.ObjectKey{Name: goldenName}, &computev1alpha1.ComputeCell{})
 		}).Should(Satisfy(apierrors.IsServiceUnavailable))
 
 		By("a cell admin drains " + drained.name + ": the cell controller manager asks to migrate its instance, and the request stays")
 		setDrain(true)
 		DeferCleanup(func() { setDrain(false) })
-		Eventually(func(g Gomega) { migrationRequested(g, pool) }).Should(Succeed())
-		Consistently(func(g Gomega) { migrationRequested(g, pool) }).WithTimeout(5 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
+		Eventually(func(g Gomega) { migrationRequested(g, golden) }).Should(Succeed())
+		Consistently(func(g Gomega) { migrationRequested(g, golden) }).WithTimeout(5 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 
 		By("an instance copy waiting in the cell is bound, never to the drained host")
-		fresh := failoverInstance(ns.Name, "fresh.e1", goldenPool)
-		Expect(pool.Create(ctx, fresh)).To(Succeed())
+		fresh := failoverInstance(ns.Name, "fresh.e1", goldenName)
+		Expect(golden.Create(ctx, fresh)).To(Succeed())
 		other := hosts[0].name
 		if other == drained.name {
 			other = hosts[1].name
 		}
 		Eventually(func(g Gomega) string {
 			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(fresh), inst)).To(Succeed())
+			g.Expect(golden.Get(ctx, client.ObjectKeyFromObject(fresh), inst)).To(Succeed())
 			g.Expect(inst.Spec.HostRef).NotTo(BeNil())
 			return inst.Spec.HostRef.Name
 		}).Should(Equal(other), "the scheduler binds it, to the host not draining")
 		Consistently(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(fresh), inst)).To(Succeed())
+			g.Expect(golden.Get(ctx, client.ObjectKeyFromObject(fresh), inst)).To(Succeed())
 			if inst.Spec.HostRef != nil {
 				g.Expect(inst.Spec.HostRef.Name).NotTo(Equal(drained.name))
 			}
 		}).WithTimeout(5 * time.Second).WithPolling(200 * time.Millisecond).Should(Succeed())
-		Expect(pool.Delete(ctx, fresh)).To(Succeed())
-		Eventually(pool.Get).WithArguments(ctx, client.ObjectKeyFromObject(fresh), &runtimev1alpha1.MachineInstance{}).
+		Expect(golden.Delete(ctx, fresh)).To(Succeed())
+		Eventually(golden.Get).WithArguments(ctx, client.ObjectKeyFromObject(fresh), &runtimev1alpha1.MachineInstance{}).
 			Should(Satisfy(apierrors.IsNotFound))
 
 		By("central comes back: the migration request is reflected, and the guest leaves the drained host")
@@ -809,7 +808,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		Eventually(func(g Gomega) { migrationRequested(g, central) }).Should(Succeed())
 		moved := waitRunning(m, 2)
 		Expect(moved.Status.Host).NotTo(Equal(drained.name))
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 	})
 })
 
@@ -824,8 +823,8 @@ var _ = Describe("the cell split on two cell-apiservers", Ordered, func() {
 		admin   client.WithWatch
 	)
 	BeforeAll(func(ctx SpecContext) {
-		cellEnv, admin = startSplitCell(ctx, "pool-replicas", []string{"replicas-1", "replicas-2"}, testenv.WithAPIServerReplicas(2))
+		cellEnv, admin = startSplitCell(ctx, "cell-replicas", []string{"replicas-1", "replicas-2"}, testenv.WithAPIServerReplicas(2))
 		Expect(cellEnv.Replicas()).To(HaveLen(2))
 	})
-	contendedSpecs(func() (*testenv.Cell, client.WithWatch) { return cellEnv, admin }, "pool-replicas", "replicas-1", "replicas-2", "2", "4", "18", "19")
+	contendedSpecs(func() (*testenv.Cell, client.WithWatch) { return cellEnv, admin }, "cell-replicas", "replicas-1", "replicas-2", "2", "4", "18", "19")
 })

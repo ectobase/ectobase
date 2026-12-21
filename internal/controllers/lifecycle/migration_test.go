@@ -56,10 +56,10 @@ func TestRequested(t *testing.T) {
 	}
 	got := Requested(migratingMachine(map[string]string{
 		computev1alpha1.AnnotationMigrate:     "2",
-		computev1alpha1.AnnotationMigratePool: "pool-b",
+		computev1alpha1.AnnotationMigrateCell: "cell-b",
 		computev1alpha1.AnnotationMigrateHost: "host-9",
 	}), nil)
-	want := Request{Trigger: computev1alpha1.MigrationTriggerManual, Mode: auto, Pool: "pool-b", Host: "host-9"}
+	want := Request{Trigger: computev1alpha1.MigrationTriggerManual, Mode: auto, Cell: "cell-b", Host: "host-9"}
 	if got == nil || *got != want {
 		t.Errorf("the annotation at the epoch: %+v, want %+v", got, want)
 	}
@@ -106,9 +106,9 @@ func TestRequestedBlocksInvalidAnnotations(t *testing.T) {
 			want:        computev1alpha1.AnnotationMigrateHost,
 		},
 		{
-			name:        "a pool hint that is no label",
-			annotations: map[string]string{computev1alpha1.AnnotationMigrate: "2", computev1alpha1.AnnotationMigratePool: "Pool_B"},
-			want:        computev1alpha1.AnnotationMigratePool,
+			name:        "a cell hint that is no label",
+			annotations: map[string]string{computev1alpha1.AnnotationMigrate: "2", computev1alpha1.AnnotationMigrateCell: "Cell_B"},
+			want:        computev1alpha1.AnnotationMigrateCell,
 		},
 		{
 			name:        "an unknown mode",
@@ -344,12 +344,12 @@ func TestStartAndEnd(t *testing.T) {
 	now := metav1.NewTime(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
 	m := migratingMachine(nil)
 	m.Status.Migration = &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 4, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true}
-	req := Request{Trigger: computev1alpha1.MigrationTriggerManual, Mode: auto, Pool: "pool-b", Host: "host-9"}
+	req := Request{Trigger: computev1alpha1.MigrationTriggerManual, Mode: auto, Cell: "cell-b", Host: "host-9"}
 
 	st := Start(m, req, live, "", "host-1", now)
 	want := computev1alpha1.MachineMigrationStatus{
 		TargetEpoch: 5, LastAttemptEpoch: 5, Phase: computev1alpha1.MigrationPhasePreparing, Mode: live,
-		Trigger: computev1alpha1.MigrationTriggerManual, TargetPool: "pool-b", TargetHost: "host-9", SourceHost: "host-1",
+		Trigger: computev1alpha1.MigrationTriggerManual, TargetCell: "cell-b", TargetHost: "host-9", SourceHost: "host-1",
 		StartTime: &now, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true,
 	}
 	// A live attempt mints its id ([af] §4.22.1): a fresh one each time.
@@ -459,7 +459,7 @@ func TestRollbackCause(t *testing.T) {
 			want: "no compatible target became Ready within 5m0s", timedOut: true,
 		},
 		{
-			// LG.4: the pool's scheduler said why (design §4.24).
+			// LG.4: the cell's scheduler said why (design §4.24).
 			name: "no target in time, no host able to receive it",
 			a: attempt(func(a *LiveAttempt) {
 				a.Phase, a.Endpoint, a.Now = computev1alpha1.MigrationPhasePreparing, "", start.Add(5*time.Minute)
@@ -578,9 +578,9 @@ func TestOfflineRollbackCause(t *testing.T) {
 		missing   string
 		want      string
 	}{
-		{requested: true, recovery: runtimev1alpha1.FenceReasonPoolLost, want: "being recovered (PoolLost)"},
+		{requested: true, recovery: runtimev1alpha1.FenceReasonCellLost, want: "being recovered (CellLost)"},
 		{requested: false, want: "cancelled"},
-		{requested: true, missing: "pool-x", want: "the target pool pool-x does not exist"},
+		{requested: true, missing: "cell-x", want: "the target cell cell-x does not exist"},
 	} {
 		got, ok := OfflineRollbackCause(tt.requested, tt.recovery, tt.missing)
 		if !ok || !strings.Contains(got, tt.want) {
@@ -602,10 +602,10 @@ func TestTargetLost(t *testing.T) {
 		t.Errorf("a lost host: %q", got)
 	}
 	target.Status.Conditions = nil
-	pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "pool-b"},
-		Status: computev1alpha1.MachinePoolStatus{Conditions: []metav1.Condition{{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue}}}}
-	if got := TargetLost(target, pool); !strings.Contains(got, "pool pool-b is lost") {
-		t.Errorf("a lost pool: %q", got)
+	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-b"},
+		Status: computev1alpha1.ComputeCellStatus{Conditions: []metav1.Condition{{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue}}}}
+	if got := TargetLost(target, cell); !strings.Contains(got, "cell cell-b is lost") {
+		t.Errorf("a lost cell: %q", got)
 	}
 }
 
@@ -627,33 +627,33 @@ func TestDrainBusy(t *testing.T) {
 		migrating("f", computev1alpha1.MigrationTriggerDrain, "host-1", computev1alpha1.MigrationPhasePreparing),
 		migrating("g", computev1alpha1.MigrationTriggerDrain, "host-1", computev1alpha1.MigrationPhaseSwitchingOver),
 	}
-	// a and b migrate away from pool-a's host-1, f from pool-b's host-1, a
-	// host of the same name in another pool cluster; g's source is gone, so
-	// its pool is unknown.
-	pools := map[types.UID]string{"a": "pool-a", "b": "pool-a", "c": "pool-a", "d": "pool-a", "e": "pool-a", "f": "pool-b"}
-	poolOf := func(m *computev1alpha1.Machine) (string, bool) {
-		p, ok := pools[m.UID]
+	// a and b migrate away from cell-a's host-1, f from cell-b's host-1, a
+	// host of the same name in another cell; g's source is gone, so its
+	// cell is unknown.
+	cells := map[types.UID]string{"a": "cell-a", "b": "cell-a", "c": "cell-a", "d": "cell-a", "e": "cell-a", "f": "cell-b"}
+	cellOf := func(m *computev1alpha1.Machine) (string, bool) {
+		p, ok := cells[m.UID]
 		return p, ok
 	}
-	hostA := DrainSource{Pool: "pool-a", Host: "host-1"}
-	if got := DrainBusy(machines, hostA, "x", poolOf); got != 3 {
-		t.Errorf("pool-a's host-1: %d, want a, b, and g, whose pool is unknown", got)
+	hostA := DrainSource{Cell: "cell-a", Host: "host-1"}
+	if got := DrainBusy(machines, hostA, "x", cellOf); got != 3 {
+		t.Errorf("cell-a's host-1: %d, want a, b, and g, whose cell is unknown", got)
 	}
-	if got := DrainBusy(machines, hostA, "a", poolOf); got != 2 {
-		t.Errorf("pool-a's host-1 as seen by a: %d, want b and g", got)
+	if got := DrainBusy(machines, hostA, "a", cellOf); got != 2 {
+		t.Errorf("cell-a's host-1 as seen by a: %d, want b and g", got)
 	}
-	if got := DrainBusy(machines, DrainSource{Pool: "pool-b", Host: "host-1"}, "x", poolOf); got != 2 {
-		t.Errorf("pool-b's host-1: %d, want f and g: a host name is unique only within its pool cluster", got)
+	if got := DrainBusy(machines, DrainSource{Cell: "cell-b", Host: "host-1"}, "x", cellOf); got != 2 {
+		t.Errorf("cell-b's host-1: %d, want f and g: a host name is unique only within its cell", got)
 	}
 }
 
 // TestPendingDrains pins that the drain attempts this controller started
-// that the cache does not show yet count, by pool and host, and that no
+// that the cache does not show yet count, by cell and host, and that no
 // entry outlives its use: it goes once the cache shows the attempt, once the
 // Machine is gone, or after drainStartTTL.
 func TestPendingDrains(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	hostA := DrainSource{Pool: "pool-a", Host: "host-1"}
+	hostA := DrainSource{Cell: "cell-a", Host: "host-1"}
 	machine := func(uid string, active bool) computev1alpha1.Machine {
 		m := computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{UID: types.UID(uid)}}
 		if active {
@@ -664,22 +664,22 @@ func TestPendingDrains(t *testing.T) {
 	recent := now.Add(-time.Second)
 	starts := map[types.UID]drainStart{
 		"pending":    {source: hostA, at: recent},
-		"other-pool": {source: DrainSource{Pool: "pool-b", Host: "host-1"}, at: recent},
+		"other-cell": {source: DrainSource{Cell: "cell-b", Host: "host-1"}, at: recent},
 		"shown":      {source: hostA, at: recent},
 		"gone":       {source: hostA, at: recent},
 		"stale":      {source: hostA, at: now.Add(-drainStartTTL - time.Second)},
 		"self":       {source: hostA, at: recent},
 	}
-	machines := []computev1alpha1.Machine{machine("pending", false), machine("other-pool", false), machine("shown", true), machine("stale", false), machine("self", false)}
+	machines := []computev1alpha1.Machine{machine("pending", false), machine("other-cell", false), machine("shown", true), machine("stale", false), machine("self", false)}
 	if got := pendingDrains(starts, machines, hostA, "self", now); got != 1 {
-		t.Errorf("pending: %d, want the one the cache does not show yet, of pool-a's host-1", got)
+		t.Errorf("pending: %d, want the one the cache does not show yet, of cell-a's host-1", got)
 	}
 	var left []string
 	for uid := range starts {
 		left = append(left, string(uid))
 	}
 	slices.Sort(left)
-	if want := []string{"other-pool", "pending", "self"}; !reflect.DeepEqual(left, want) {
+	if want := []string{"other-cell", "pending", "self"}; !reflect.DeepEqual(left, want) {
 		t.Errorf("entries left: %v, want %v", left, want)
 	}
 }

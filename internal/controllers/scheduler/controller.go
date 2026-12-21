@@ -42,16 +42,16 @@ func constrained(phase runtimev1alpha1.GrantPhase) bool {
 	return phase == runtimev1alpha1.GrantPhaseConstrained || phase == runtimev1alpha1.GrantPhaseReady
 }
 
-// ReasonGrantOnOtherPool: a grant of a committed instance is assigned to
-// another pool than the instance's, or a grant of an uncommitted one to
-// any pool. Grants never move between pools (their poolRef is set once),
-// so the instance stays Scheduled=False until the grant is replaced. Only
-// data from before instance-first placement can be in this state: a grant
-// is assigned only to its instance's committed pool (GrantAssignment).
-const ReasonGrantOnOtherPool = "GrantOnOtherPool"
+// ReasonGrantOnOtherCell: a grant of a committed instance is assigned to
+// another cell than the instance's (by name or UID), or a grant of an
+// uncommitted one to any cell. Grants never move between cells (their
+// cellRef is set once), so the instance stays Scheduled=False until the
+// grant is replaced. A grant is assigned only to its instance's committed
+// cell (GrantAssignment), so only a restore or a bug leaves one here.
+const ReasonGrantOnOtherCell = "GrantOnOtherCell"
 
-// Reconciler places MachineInstances on MachinePools. It runs a single
-// worker, so two placements never race for the same pool's last slot.
+// Reconciler places MachineInstances on ComputeCells. It runs a single
+// worker, so two placements never race for the same cell's last slot.
 type Reconciler struct {
 	client.Client
 	// Now is the clock of the commit's placed-at time; nil is time.Now.
@@ -70,7 +70,8 @@ func (r *Reconciler) now() time.Time {
 
 // assumption is a placement the scheduler made that its cache may not show yet.
 type assumption struct {
-	pool, class string
+	cell  runtimev1alpha1.CellObjectReference
+	class string
 }
 
 // grant is the part of a NetworkAttachment or VolumeAttachment the scheduler needs.
@@ -80,7 +81,7 @@ type grant struct {
 	rv       string
 	network  bool
 	nic      netclass.NIC // a network grant's ask of a host's plugins
-	poolRef  *runtimev1alpha1.LocalObjectReference
+	cellRef  *runtimev1alpha1.CellObjectReference
 	topology []metav1.LabelSelector
 }
 
@@ -102,39 +103,37 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// An instance this scheduler placed but the cache does not show placed yet
 	// is placed all the same; scheduling it again would count its own
 	// assumption against it and could move it.
-	if pool, ok := r.placement(inst); ok {
-		// Placement is sticky. The instance's poolRef is the commit; grants
+	if placed, ok := r.placement(inst); ok {
+		// Placement is sticky. The instance's cellRef is the commit; grants
 		// follow it: re-applying the placement to the instance and every
 		// grant assigns grants added after placement, or left unassigned by
-		// an interrupted placement, to the committed pool, and restores a
-		// pool label that was lost or predates the label. Applying an
-		// unchanged placement writes nothing. A grant's poolRef is set once
-		// (validation): one that names another pool cannot follow, and is
-		// reported.
+		// an interrupted placement, to the committed cell, and restores a
+		// cell label that was lost. Applying an unchanged placement writes
+		// nothing. A grant's cellRef is set once (validation): one that
+		// names another cell cannot follow, and is reported.
 		for _, g := range grants {
-			if g.poolRef != nil && g.poolRef.Name != pool {
-				return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionFalse, ReasonGrantOnOtherPool,
-					fmt.Sprintf("grant %s is assigned to pool %s, the instance to %s: grants never move between pools", g.name, g.poolRef.Name, pool))
+			if g.cellRef != nil && *g.cellRef != placed {
+				return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionFalse, ReasonGrantOnOtherCell,
+					fmt.Sprintf("grant %s is assigned to cell %s (%s), the instance to %s (%s): grants never move between cells", g.name, g.cellRef.Name, g.cellRef.UID, placed.Name, placed.UID))
 			}
 		}
-		if err := r.placeInstance(ctx, inst, pool); err != nil {
+		if err := r.placeInstance(ctx, inst, placed); err != nil {
 			return retryStale(err)
 		}
-		if err := r.place(ctx, inst.Namespace, grants, pool); err != nil {
+		if err := r.place(ctx, inst.Namespace, grants, placed); err != nil {
 			return retryStale(err)
 		}
 		return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
-			fmt.Sprintf("placed on pool %s", pool))
+			fmt.Sprintf("placed on cell %s", placed.Name))
 	}
 
-	// A grant of an uncommitted instance that already names a pool could
-	// follow no pool chosen now but its own (its poolRef is set once): only
-	// data from before instance-first placement has one, and it is
-	// reported, not placed.
+	// A grant of an uncommitted instance that already names a cell could
+	// follow no cell chosen now but its own (its cellRef is set once): it
+	// is reported, not placed.
 	for _, g := range grants {
-		if g.poolRef != nil {
-			return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionFalse, ReasonGrantOnOtherPool,
-				fmt.Sprintf("grant %s is assigned to pool %s before its instance was committed: grants never move between pools", g.name, g.poolRef.Name))
+		if g.cellRef != nil {
+			return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionFalse, ReasonGrantOnOtherCell,
+				fmt.Sprintf("grant %s is assigned to cell %s before its instance was committed: grants never move between cells", g.name, g.cellRef.Name))
 		}
 	}
 
@@ -152,10 +151,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	pools := &computev1alpha1.MachinePoolList{}
-	if err := r.List(ctx, pools); err != nil {
-		return ctrl.Result{}, fmt.Errorf("listing pools: %w", err)
-	}
 	placed, err := r.placed(ctx, request.Class)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -165,58 +160,47 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.List(ctx, cells); err != nil {
 		return ctrl.Result{}, fmt.Errorf("listing cells: %w", err)
 	}
-	byName := make(map[string]*computev1alpha1.ComputeCell, len(cells.Items))
-	for i := range cells.Items {
-		byName[cells.Items[i].Name] = &cells.Items[i]
-	}
-	// A pool takes new instances only while its cell does (plan A D-A14).
-	placeable := func(p *computev1alpha1.MachinePool) (bool, string) {
-		if p.Spec.CellRef == nil {
-			return cell.Placeable(nil, p)
-		}
-		return cell.Placeable(byName[p.Spec.CellRef.Name], p)
-	}
-	candidates, rejections := Feasible(request, pools.Items, placed, placeable)
-	choice, ok := Prefer(candidates, request.PreviousPool)
+	// A cell takes new instances only while it is placeable (plan A D-A14).
+	candidates, rejections := Feasible(request, cells.Items, placed, cell.Placeable)
+	choice, ok := Prefer(candidates, request.PreviousCell)
 	if !ok {
 		choice, ok = Choose(candidates)
 	}
 	if !ok {
-		// Pool changes re-enqueue unplaced instances.
+		// Cell changes re-enqueue unplaced instances.
 		return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonUnschedulable, rejections.String())
 	}
 
-	// Instance first (cell-controllers spec §3.4): the instance's poolRef is
+	// Instance first (cell-controllers spec §3.4): the instance's cellRef is
 	// the durable decision, and it is counted at once, before any grant is
-	// assigned. A grant is then assigned to the committed pool only; its
-	// poolRef is immutable once set, so no grant ever moves between pools.
+	// assigned. A grant is then assigned to the committed cell only; its
+	// cellRef is immutable once set, so no grant ever moves between cells.
 	// An interruption leaves an unplaced instance (retried from the start)
 	// or a placed one with unassigned grants (placement(inst) resumes it).
 	// A grant or the instance that is gone ends the placement: its deletion,
 	// or the instance spec change that removed it, re-enqueues the instance.
-	if err := r.placeInstance(ctx, inst, choice.Pool); err != nil {
+	if err := r.placeInstance(ctx, inst, choice.Cell); err != nil {
 		return retryStale(err)
 	}
-	r.assume(inst.UID, choice.Pool, request.Class)
-	if err := r.place(ctx, inst.Namespace, grants, choice.Pool); err != nil {
+	r.assume(inst.UID, choice.Cell, request.Class)
+	if err := r.place(ctx, inst.Namespace, grants, choice.Cell); err != nil {
 		return retryStale(err)
 	}
 	return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
-		fmt.Sprintf("placed on pool %s", choice.Pool))
+		fmt.Sprintf("placed on cell %s", choice.Cell.Name))
 }
 
-// placeInstance applies inst's placement on pool: its poolRef, pool label and
-// placed-at annotation,
-// guarded by inst's UID and the resourceVersion it was read at (see place).
-func (r *Reconciler) placeInstance(ctx context.Context, inst *runtimev1alpha1.MachineInstance, pool string) error {
+// placeInstance applies inst's placement on cell: its cellRef, cell label
+// and placed-at annotation, guarded by inst's UID and the resourceVersion it was read at (see place).
+func (r *Reconciler) placeInstance(ctx context.Context, inst *runtimev1alpha1.MachineInstance, cell runtimev1alpha1.CellObjectReference) error {
 	placement := runtimeac.MachineInstance(inst.Name, inst.Namespace).
 		WithUID(inst.UID).
 		WithResourceVersion(inst.ResourceVersion).
-		WithLabels(map[string]string{runtimev1alpha1.LabelPool: pool}).
-		WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool)))
+		WithLabels(map[string]string{runtimev1alpha1.LabelCell: cell.Name}).
+		WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(cellRefOf(cell)))
 	// The commit carries its time (plan A D-A9), written once: a first
 	// commit stamps it, a re-applied placement keeps it. Validation admits
-	// it only in the update that sets the poolRef. It is stamped before the
+	// it only in the update that sets the cellRef. It is stamped before the
 	// apply, so it is at or before the commit: conservative, a placement
 	// never reads as later than it was. An instance committed before the
 	// annotation existed gets none (its PlacedAt falls back to the Scheduled
@@ -224,7 +208,7 @@ func (r *Reconciler) placeInstance(ctx context.Context, inst *runtimev1alpha1.Ma
 	// manager ever set it.
 	if at, ok := inst.Annotations[runtimev1alpha1.AnnotationPlacedAt]; ok {
 		placement.WithAnnotations(map[string]string{runtimev1alpha1.AnnotationPlacedAt: at})
-	} else if inst.Spec.PoolRef == nil {
+	} else if inst.Spec.CellRef == nil {
 		placement.WithAnnotations(map[string]string{runtimev1alpha1.AnnotationPlacedAt: r.now().UTC().Format(time.RFC3339)})
 	}
 	if err := r.Apply(ctx, placement, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
@@ -257,7 +241,7 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 		if na.Spec.InstanceUID != inst.UID || !constrained(na.Status.Phase) {
 			return nil, false, nil
 		}
-		grants = append(grants, grant{name: na.Name, uid: na.UID, rv: na.ResourceVersion, network: true, nic: netclass.FromGrant(na), poolRef: na.Spec.PoolRef, topology: na.Status.AllowedTopology})
+		grants = append(grants, grant{name: na.Name, uid: na.UID, rv: na.ResourceVersion, network: true, nic: netclass.FromGrant(na), cellRef: na.Spec.CellRef, topology: na.Status.AllowedTopology})
 	}
 	for _, vol := range inst.Spec.Volumes {
 		if vol.AttachmentName == "" {
@@ -273,35 +257,34 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 		if va.Spec.InstanceUID != inst.UID || !constrained(va.Status.Phase) {
 			return nil, false, nil
 		}
-		grants = append(grants, grant{name: va.Name, uid: va.UID, rv: va.ResourceVersion, poolRef: va.Spec.PoolRef, topology: va.Status.AllowedTopology})
+		grants = append(grants, grant{name: va.Name, uid: va.UID, rv: va.ResourceVersion, cellRef: va.Spec.CellRef, topology: va.Status.AllowedTopology})
 	}
 	return grants, true, nil
 }
 
-// place sets poolRef on the given grants, each apply guarded by the grant's
+// place sets cellRef on the given grants, each apply guarded by the grant's
 // UID and the resourceVersion it was read at. Grants follow their committed
-// instance: pool is the instance's poolRef, written before. Placement is
+// instance: cell is the instance's cellRef, written before. Placement is
 // sticky, and a
 // cache that has not seen a placement yet, with no assumption to cover it
 // (after a leader change), would otherwise move it: the guard turns that into
 // a conflict, which is retried once the cache shows the placement (see
 // retryStale).
-func (r *Reconciler) place(ctx context.Context, namespace string, grants []grant, pool string) error {
-	ref := runtimeac.LocalObjectReference().WithName(pool)
+func (r *Reconciler) place(ctx context.Context, namespace string, grants []grant, cell runtimev1alpha1.CellObjectReference) error {
 	for _, g := range grants {
 		var obj runtime.ApplyConfiguration
 		if g.network {
 			obj = runtimeac.NetworkAttachment(g.name, namespace).
 				WithUID(g.uid).
 				WithResourceVersion(g.rv).
-				WithLabels(map[string]string{runtimev1alpha1.LabelPool: pool}).
-				WithSpec(runtimeac.NetworkAttachmentSpec().WithPoolRef(ref))
+				WithLabels(map[string]string{runtimev1alpha1.LabelCell: cell.Name}).
+				WithSpec(runtimeac.NetworkAttachmentSpec().WithCellRef(cellRefOf(cell)))
 		} else {
 			obj = runtimeac.VolumeAttachment(g.name, namespace).
 				WithUID(g.uid).
 				WithResourceVersion(g.rv).
-				WithLabels(map[string]string{runtimev1alpha1.LabelPool: pool}).
-				WithSpec(runtimeac.VolumeAttachmentSpec().WithPoolRef(ref))
+				WithLabels(map[string]string{runtimev1alpha1.LabelCell: cell.Name}).
+				WithSpec(runtimeac.VolumeAttachmentSpec().WithCellRef(cellRefOf(cell)))
 		}
 		if err := r.Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 			return fmt.Errorf("placing grant %s: %w", g.name, err)
@@ -310,13 +293,14 @@ func (r *Reconciler) place(ctx context.Context, namespace string, grants []grant
 	return nil
 }
 
-// placed counts, per pool, the instances of class central has placed there:
-// those the cache shows with a poolRef, plus assumed placements the cache has
+// placed counts, per cell UID, the instances of class central has placed
+// there:
+// those the cache shows with a cellRef, plus assumed placements the cache has
 // not caught up with yet. A terminating instance does not count, as the
-// pool's allocated count leaves its terminating copies out: the room it
-// still holds on a host until its computelet released it is out of the pool's
-// allocatable already (hostscheduler.Capacity).
-func (r *Reconciler) placed(ctx context.Context, class string) (map[string]int64, error) {
+// cell's allocated count leaves its terminating copies out: the room it
+// still holds on a host until its computelet released it is out of the
+// cell's allocatable already (hostscheduler.Capacity).
+func (r *Reconciler) placed(ctx context.Context, class string) (map[types.UID]int64, error) {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, instances); err != nil {
 		return nil, fmt.Errorf("listing instances: %w", err)
@@ -324,17 +308,17 @@ func (r *Reconciler) placed(ctx context.Context, class string) (map[string]int64
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	counts := map[string]int64{}
+	counts := map[types.UID]int64{}
 	present := map[types.UID]bool{}
 	for i := range instances.Items {
 		inst := &instances.Items[i]
 		present[inst.UID] = true
-		if inst.Spec.PoolRef == nil {
+		if inst.Spec.CellRef == nil {
 			continue
 		}
 		delete(r.assumed, inst.UID) // the cache has caught up
 		if inst.Spec.Class.Name == class && inst.DeletionTimestamp.IsZero() {
-			counts[inst.Spec.PoolRef.Name]++
+			counts[inst.Spec.CellRef.UID]++
 		}
 	}
 	for uid, a := range r.assumed {
@@ -343,31 +327,36 @@ func (r *Reconciler) placed(ctx context.Context, class string) (map[string]int64
 			continue
 		}
 		if a.class == class {
-			counts[a.pool]++
+			counts[a.cell.UID]++
 		}
 	}
 	return counts, nil
 }
 
-func (r *Reconciler) assume(uid types.UID, pool, class string) {
+func (r *Reconciler) assume(uid types.UID, cell runtimev1alpha1.CellObjectReference, class string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.assumed == nil {
 		r.assumed = map[types.UID]assumption{}
 	}
-	r.assumed[uid] = assumption{pool: pool, class: class}
+	r.assumed[uid] = assumption{cell: cell, class: class}
 }
 
-// placement returns the pool inst is placed on: its poolRef, or else the
-// pool this scheduler assumed for it.
-func (r *Reconciler) placement(inst *runtimev1alpha1.MachineInstance) (string, bool) {
-	if inst.Spec.PoolRef != nil {
-		return inst.Spec.PoolRef.Name, true
+// placement returns the cell inst is placed on: its cellRef, or else the
+// cell this scheduler assumed for it.
+func (r *Reconciler) placement(inst *runtimev1alpha1.MachineInstance) (runtimev1alpha1.CellObjectReference, bool) {
+	if inst.Spec.CellRef != nil {
+		return *inst.Spec.CellRef, true
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	a, ok := r.assumed[inst.UID]
-	return a.pool, ok
+	return a.cell, ok
+}
+
+// cellRefOf is the apply configuration of a cell reference.
+func cellRefOf(c runtimev1alpha1.CellObjectReference) *runtimeac.CellObjectReferenceApplyConfiguration {
+	return runtimeac.CellObjectReference().WithName(c.Name).WithUID(c.UID)
 }
 
 // staleRetry is how soon an instance is reconciled again after a placement
@@ -457,15 +446,16 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: instance}}}
 	})
 
-	// Any pool change (labels, capacity) may make unplaced instances schedulable.
-	poolToUnplaced := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+	// A cell change that may change where instances fit (PlacementChanged)
+	// may make unplaced instances schedulable.
+	cellToUnplaced := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
 		instances := &runtimev1alpha1.MachineInstanceList{}
 		if err := r.List(ctx, instances); err != nil {
 			return nil
 		}
 		var reqs []reconcile.Request
 		for i := range instances.Items {
-			if instances.Items[i].Spec.PoolRef == nil {
+			if instances.Items[i].Spec.CellRef == nil {
 				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&instances.Items[i])})
 			}
 		}
@@ -477,20 +467,20 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&runtimev1alpha1.MachineInstance{}).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, grantToInstance).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, grantToInstance).
-		Watches(&computev1alpha1.MachinePool{}, poolToUnplaced).
-		// A cell turning placeable (registered, connected, reporting, ...)
-		// may make unplaced instances schedulable.
-		Watches(&computev1alpha1.ComputeCell{}, poolToUnplaced, builder.WithPredicates(predicate.Funcs{
+		// A cell turning placeable (registered, connected, reporting, ...),
+		// or changing its labels or capacity, may make unplaced instances
+		// schedulable.
+		Watches(&computev1alpha1.ComputeCell{}, cellToUnplaced, builder.WithPredicates(predicate.Funcs{
 			UpdateFunc: func(e event.UpdateEvent) bool {
 				old, oldOK := e.ObjectOld.(*computev1alpha1.ComputeCell)
 				cur, curOK := e.ObjectNew.(*computev1alpha1.ComputeCell)
-				return !oldOK || !curOK || PlaceabilityChanged(old, cur)
+				return !oldOK || !curOK || PlacementChanged(old, cur)
 			},
 		})).
 		// A deleted instance, or one that starts terminating, frees its slot
-		// even if its pool never accounted for it, in which case no pool
+		// even if its cell never accounted for it, in which case no cell
 		// status change would follow.
-		Watches(&runtimev1alpha1.MachineInstance{}, poolToUnplaced, builder.WithPredicates(predicate.Funcs{
+		Watches(&runtimev1alpha1.MachineInstance{}, cellToUnplaced, builder.WithPredicates(predicate.Funcs{
 			CreateFunc: func(event.CreateEvent) bool { return false },
 			UpdateFunc: func(e event.UpdateEvent) bool {
 				return e.ObjectOld.GetDeletionTimestamp().IsZero() && !e.ObjectNew.GetDeletionTimestamp().IsZero()
@@ -502,15 +492,19 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// PlaceabilityChanged reports whether a cell's update may change where
-// instances are placed: its spec, its deletion, or the status of one of
-// the placeable conditions. A health report alone (every 30 s per cell)
-// does not wake the scheduler.
-func PlaceabilityChanged(old, cur *computev1alpha1.ComputeCell) bool {
-	if !apiequality.Semantic.DeepEqual(old.Spec, cur.Spec) || old.DeletionTimestamp.IsZero() != cur.DeletionTimestamp.IsZero() {
+// PlacementChanged reports whether a cell's update may change where
+// instances are placed: its spec, labels, deletion, capacity report
+// (classes, network profiles), or the status of Lost or one of the
+// placeable conditions. A health report alone (every 30 s per cell) does
+// not wake the scheduler.
+func PlacementChanged(old, cur *computev1alpha1.ComputeCell) bool {
+	if !apiequality.Semantic.DeepEqual(old.Spec, cur.Spec) || old.DeletionTimestamp.IsZero() != cur.DeletionTimestamp.IsZero() ||
+		!apiequality.Semantic.DeepEqual(old.Labels, cur.Labels) ||
+		!apiequality.Semantic.DeepEqual(old.Status.Classes, cur.Status.Classes) ||
+		!apiequality.Semantic.DeepEqual(old.Status.NetworkProfiles, cur.Status.NetworkProfiles) {
 		return true
 	}
-	for _, t := range cell.PlaceableConditions {
+	for _, t := range append([]string{computev1alpha1.ConditionLost}, cell.PlaceableConditions...) {
 		if meta.IsStatusConditionTrue(old.Status.Conditions, t) != meta.IsStatusConditionTrue(cur.Status.Conditions, t) {
 			return true
 		}

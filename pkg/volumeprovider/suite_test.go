@@ -106,7 +106,7 @@ func (b *backend) newClass(name string, allowExpansion bool) {
 }
 
 // start runs a volumeprovider for b against central until the spec ends: pool
-// labels zone=a, reachable from MachinePools labelled zone=a, 100Gi, a 1s
+// labels zone=a, reachable from ComputeCells labelled zone=a, 100Gi, a 1s
 // resync, and no leader election. mutate adjusts its options.
 func (b *backend) start(mutate ...func(*volumeprovider.Options)) {
 	opts := volumeprovider.Options{
@@ -167,7 +167,7 @@ func newVolume(namespace, name, class, size, pool string) *storagev1alpha1.Volum
 
 // newGrant creates, as the instance controller would, a VolumeAttachment
 // named name of vol at epoch, labelled with vol's pool and UID. placed sets
-// its poolRef, as the machine scheduler would.
+// its cellRef, as the machine scheduler would.
 func newGrant(vol *storagev1alpha1.Volume, name string, epoch int64, placed bool) *runtimev1alpha1.VolumeAttachment {
 	va := &runtimev1alpha1.VolumeAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: vol.Namespace, Name: name, Labels: map[string]string{
@@ -184,14 +184,12 @@ func newGrant(vol *storagev1alpha1.Volume, name string, epoch int64, placed bool
 			Mode:         runtimev1alpha1.GrantModeActive,
 		},
 	}
-	pool := ""
+	var cell *runtimev1alpha1.CellObjectReference
 	if placed {
-		pool = "pool-a"
+		cell = testenv.TestCell()
 	}
-	va.Spec.InstanceUID = testenv.EnsureInstance(ctx, central, vol.Namespace, va.Spec.InstanceName, pool)
-	if placed {
-		va.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}
-	}
+	va.Spec.InstanceUID = testenv.EnsureInstance(ctx, central, vol.Namespace, va.Spec.InstanceName, cell)
+	va.Spec.CellRef = cell
 	Expect(central.Create(ctx, va)).To(Succeed())
 	return va
 }

@@ -117,7 +117,7 @@ var _ = Describe("instance controller across epochs", func() {
 		}).Should(Succeed())
 	})
 
-	It("expands the next epoch with the previous pool, then prunes the earlier epoch whole", func() {
+	It("expands the next epoch with the previous cell, then prunes the earlier epoch whole", func() {
 		m := newMachine("small")
 		e1 := &runtimev1alpha1.MachineInstance{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), e1).Should(Succeed())
@@ -126,9 +126,9 @@ var _ = Describe("instance controller across epochs", func() {
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.data"), e1Grant).Should(Succeed())
 		Expect(e1Grant.Spec.Epoch).To(Equal(int64(1)))
 
-		By("placing epoch 1 on pool-a, as the scheduler does")
+		By("placing epoch 1 on cell-a, as the scheduler does")
 		place := runtimeac.MachineInstance(e1.Name, ns.Name).WithUID(e1.UID).
-			WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName("pool-a")))
+			WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName("cell-a").WithUID("cell-a-uid")))
 		Expect(k8sClient.Apply(ctx, place, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).Should(Succeed())
 
@@ -138,9 +138,9 @@ var _ = Describe("instance controller across epochs", func() {
 			e2 := &runtimev1alpha1.MachineInstance{}
 			g.Expect(k8sClient.Get(ctx, key("web.e2"), e2)).To(Succeed())
 			g.Expect(e2.Spec.Epoch).To(Equal(int64(2)))
-			g.Expect(e2.Spec.PreviousPoolRef).NotTo(BeNil())
-			g.Expect(e2.Spec.PreviousPoolRef.Name).To(Equal("pool-a"))
-			g.Expect(e2.Spec.PoolRef).To(BeNil(), "the scheduler places the new epoch")
+			g.Expect(e2.Spec.PreviousCellRef).NotTo(BeNil())
+			g.Expect(*e2.Spec.PreviousCellRef).To(Equal(runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}))
+			g.Expect(e2.Spec.CellRef).To(BeNil(), "the scheduler places the new epoch")
 		}).Should(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
 		Eventually(func(g Gomega) {

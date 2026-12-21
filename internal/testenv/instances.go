@@ -22,11 +22,11 @@ import (
 
 // EnsureInstance returns the UID of the instance namespace/name on central,
 // creating it (class "small", Active, its Machine the name before ".e")
-// if there is none, and committing it to pool unless pool is empty or it
-// is committed already: a grant names its instance's UID, is created only
-// for an existing instance, and is assigned only to the pool its instance
-// is committed to (central's GrantAssignment admission).
-func EnsureInstance(ctx context.Context, c client.Client, namespace, name, pool string) types.UID {
+// if there is none, and committing it to cell unless cell is nil or it is
+// committed already: a grant names its instance's UID, is created only for
+// an existing instance, and is assigned only to the cell its instance is
+// committed to (central's GrantAssignment admission).
+func EnsureInstance(ctx context.Context, c client.Client, namespace, name string, cell *runtimev1alpha1.CellObjectReference) types.UID {
 	inst := &runtimev1alpha1.MachineInstance{}
 	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, inst)
 	if apierrors.IsNotFound(err) {
@@ -40,15 +40,13 @@ func EnsureInstance(ctx context.Context, c client.Client, namespace, name, pool 
 				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
 			},
 		}
-		if pool != "" {
-			inst.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: pool}
-		}
+		inst.Spec.CellRef = cell
 		gomega.Expect(c.Create(ctx, inst)).To(gomega.Succeed())
 		return inst.UID
 	}
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	if pool != "" && inst.Spec.PoolRef == nil {
-		inst.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: pool}
+	if cell != nil && inst.Spec.CellRef == nil {
+		inst.Spec.CellRef = cell
 		gomega.Expect(c.Update(ctx, inst)).To(gomega.Succeed())
 	}
 	return inst.UID
@@ -162,7 +160,7 @@ func withoutUngranted(ctx context.Context, c client.Client, inst *runtimev1alpha
 // binds it there as Bind does: its interfaces, whose grant copies cannot
 // exist before it does, are listed in the write that binds. Any other field
 // of inst is created as given. So that no scheduler binds the copy in
-// between, it is created without its pool (spec.poolRef and the pool
+// between, it is created without its pool (spec.cellRef and the pool
 // label), which the binding update sets (a pool is set once: from none to
 // its own).
 func CreateBound(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, opts ...client.CreateOption) error {
@@ -177,23 +175,23 @@ func CreateBound(ctx context.Context, c client.Client, inst *runtimev1alpha1.Mac
 	if err != nil {
 		return err
 	}
-	pool := inst.Spec.PoolRef
-	poolLabel, labelled := inst.Labels[runtimev1alpha1.LabelPool]
+	cell := inst.Spec.CellRef
+	cellLabel, labelled := inst.Labels[runtimev1alpha1.LabelCell]
 	interfaces := inst.Spec.Interfaces
-	inst.Spec.HostRef, inst.Spec.PoolRef = nil, nil
+	inst.Spec.HostRef, inst.Spec.CellRef = nil, nil
 	if !absent(uid) {
 		inst.Spec.Interfaces = nil
 	}
 	delete(inst.Labels, runtimev1alpha1.LabelHost)
-	delete(inst.Labels, runtimev1alpha1.LabelPool)
+	delete(inst.Labels, runtimev1alpha1.LabelCell)
 	if err := c.Create(ctx, inst, opts...); err != nil {
 		return err
 	}
 	bind := func(i *runtimev1alpha1.MachineInstance) {
 		if labelled {
-			i.Labels[runtimev1alpha1.LabelPool] = poolLabel
+			i.Labels[runtimev1alpha1.LabelCell] = cellLabel
 		}
-		i.Spec.PoolRef = pool
+		i.Spec.CellRef = cell
 		i.Spec.Interfaces = interfaces
 	}
 	if absent(uid) {

@@ -30,7 +30,7 @@ func main() {
 	}
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-computelet --cell-kubeconfig=PATH --host-name=NAME --pool=POOL --cpu=CPU --memory=MEMORY [--machine-runtime-endpoint=unix:///...] [--network-plugin-endpoint=unix:///... ...] [--volume-plugin-endpoint=unix:///...] [--cell-api-qps=20] [--cell-api-burst=40]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-computelet --cell-kubeconfig=PATH --host-name=NAME --cpu=CPU --memory=MEMORY [--machine-runtime-endpoint=unix:///...] [--network-plugin-endpoint=unix:///... ...] [--volume-plugin-endpoint=unix:///...] [--cell-api-qps=20] [--cell-api-burst=40]")
 		os.Exit(0)
 	}
 	if err != nil {

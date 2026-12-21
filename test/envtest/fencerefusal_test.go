@@ -122,7 +122,7 @@ var _ = Describe("a Fence the volume backend refuses", func() {
 		back = true
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).Should(Succeed())
 		Expect(violation()).NotTo(HaveOccurred())
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 	})
 
@@ -173,14 +173,14 @@ var _ = Describe("a Fence the volume backend refuses", func() {
 		back = true
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).Should(Succeed())
 		Expect(violation()).NotTo(HaveOccurred())
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 	})
 
 	It("keeps a Machine migrating offline at its epoch while the backend refuses the Migration Fence", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "mig", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, func() []*fakeHost { return hosts })
+		releaseAtEnd(m, vol, golden, func() []*fakeHost { return hosts })
 		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())

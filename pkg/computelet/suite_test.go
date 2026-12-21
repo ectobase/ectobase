@@ -25,7 +25,6 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
@@ -37,7 +36,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-const testPool = "pool-a"
+const testCell = "cell-a"
 
 // defaultStorageAddress is the storage address of a computelet whose spec
 // configures none.
@@ -60,7 +59,7 @@ var _ = AfterSuite(testenv.CleanupCellBinaries)
 
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
-	pool, cell = testenv.StartPool(testenv.Scheme(), testPool)
+	pool, cell = testenv.StartCellClient(testenv.Scheme())
 })
 
 func resources(cpu, mem string) corev1.ResourceList {
@@ -118,7 +117,7 @@ func newFakeHost(mutate ...func(*fakeHost)) *fakeHost {
 	hc, err := client.New(cell.HostConfig(h.name, net.ParseIP(defaultStorageAddress)), client.Options{Scheme: testenv.Scheme()})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(hc.Apply(context.Background(), runtimeac.Host(h.name).
-		WithLabels(map[string]string{runtimev1alpha1.LabelPool: testPool, "zone": "a"}).
+		WithLabels(map[string]string{"zone": "a"}).
 		WithSpec(runtimeac.HostSpec().WithResources(resources("4", "8Gi"))),
 		client.FieldOwner(computelet.FieldManager), client.ForceOwnership)).To(Succeed())
 	return h
@@ -130,7 +129,6 @@ func newFakeHost(mutate ...func(*fakeHost)) *fakeHost {
 func (h *fakeHost) start(mutate ...func(*computelet.Options)) (stop func()) {
 	opts := computelet.Options{
 		HostName:       h.name,
-		Pool:           testPool,
 		Resources:      resources("4", "8Gi"),
 		Labels:         map[string]string{"zone": "a"},
 		MachineRuntime: h.machineConn,

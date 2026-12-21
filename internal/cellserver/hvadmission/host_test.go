@@ -23,7 +23,7 @@ func storedHost() *runtimeapi.Host {
 	quarantineUntil := metav1.NewTime(time.Unix(2000, 0))
 	return &runtimeapi.Host{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "host-uid", ResourceVersion: "10", Generation: 2,
-			Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a", "zone": "z1"}},
+			Labels: map[string]string{"zone": "z1"}},
 		Spec: runtimeapi.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}},
 		Status: runtimeapi.HostStatus{
 			Addresses:       []string{"2001:db8::1"},
@@ -43,7 +43,7 @@ func TestHost(t *testing.T) {
 		return func() (runtime.Object, runtime.Object) {
 			h := &runtimeapi.Host{
 				ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "new-uid", Labels: map[string]string{
-					runtimev1alpha1.LabelPool: "pool-a", "zone": "z", runtimev1alpha1.LabelLiveMigration: "true", runtimev1alpha1.LabelMigrationGroup: "g",
+					"zone": "z", runtimev1alpha1.LabelLiveMigration: "true", runtimev1alpha1.LabelMigrationGroup: "g",
 				}},
 				Spec: runtimeapi.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}},
 			}
@@ -90,19 +90,12 @@ func TestHost(t *testing.T) {
 			update(func(h *runtimeapi.Host) { h.Spec.Drain = true }), true},
 
 		{"create another host's Host", hypervisor("b"), admission.Create, "", create(nothing), false},
-		{"create without the pool label", hypervisor("a"), admission.Create, "", create(func(h *runtimeapi.Host) {
-			delete(h.Labels, runtimev1alpha1.LabelPool)
-		}), false},
-		{"create in another pool", hypervisor("a"), admission.Create, "", create(func(h *runtimeapi.Host) {
-			h.Labels[runtimev1alpha1.LabelPool] = "pool-b"
+		// A Host carries no cell label: every Host of the cell is the cell's
+		// (direct cell placement), and the label is off the allowlist.
+		{"create with a cell label", hypervisor("a"), admission.Create, "", create(func(h *runtimeapi.Host) {
+			h.Labels[runtimev1alpha1.LabelCell] = "cell-b"
 		}), false},
 		{"create with spec.drain", hypervisor("a"), admission.Create, "", create(func(h *runtimeapi.Host) { h.Spec.Drain = true }), false},
-		{"change the pool label", hypervisor("a"), admission.Update, "", update(func(h *runtimeapi.Host) {
-			h.Labels[runtimev1alpha1.LabelPool] = "pool-b"
-		}), false},
-		{"remove the pool label", hypervisor("a"), admission.Update, "", update(func(h *runtimeapi.Host) {
-			delete(h.Labels, runtimev1alpha1.LabelPool)
-		}), false},
 		{"a label off the allowlist", hypervisor("a"), admission.Update, "", update(func(h *runtimeapi.Host) { h.Labels["other"] = "x" }), false},
 		{"an annotation", hypervisor("a"), admission.Update, "", update(func(h *runtimeapi.Host) {
 			h.Annotations = map[string]string{"x": "y"}

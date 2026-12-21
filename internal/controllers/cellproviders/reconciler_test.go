@@ -26,16 +26,16 @@ func plugin(name string) networkingv1alpha1.NetworkPlugin {
 }
 
 // TestProviders (user decision 2026-12-20; design §4.26): a cell's
-// providers are the pools reachable from its MachinePool, its profiles'
+// providers are the pools reachable from its labels, its profiles'
 // plugins, the providers of the grants assigned to it and every enforcer
 // of a Fence of its instances, each by its object's UID; a provider of
 // another cell is not among them.
 func TestProviders(t *testing.T) {
-	pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "pool-a", Labels: map[string]string{"zone": "a"}},
-		Status: computev1alpha1.MachinePoolStatus{NetworkProfiles: []computev1alpha1.MachinePoolNetworkProfile{
-			{Plugins: []computev1alpha1.MachinePoolNetworkPlugin{{Name: "evpn"}}}}}}
+	cc := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", Labels: map[string]string{"zone": "a"}},
+		Status: computev1alpha1.ComputeCellStatus{NetworkProfiles: []computev1alpha1.CellNetworkProfile{
+			{Plugins: []computev1alpha1.CellNetworkPlugin{{Name: "evpn"}}}}}}
 	in := Inputs{
-		Pool:    pool,
+		Cell:    cc,
 		Pools:   []storagev1alpha1.VolumePool{volumePool("ceph-a", "a"), volumePool("ceph-b", "b"), volumePool("ceph-old", "b"), volumePool("ceph-moved", "b")},
 		Plugins: []networkingv1alpha1.NetworkPlugin{plugin("evpn"), plugin("routed"), plugin("private-b")},
 	}
@@ -47,7 +47,7 @@ func TestProviders(t *testing.T) {
 		t.Fatalf("reachable: %+v, want %+v", got, want)
 	}
 
-	// A grant on the pool whose provider is no longer reachable from it, a
+	// A grant on the cell whose provider is no longer reachable from it, a
 	// network grant of another plugin, and a Fence whose obligation names
 	// a pool and a plugin the cell no longer reaches.
 	in.Volumes = []runtimev1alpha1.VolumeAttachment{{Spec: runtimev1alpha1.VolumeAttachmentSpec{
@@ -81,7 +81,7 @@ func TestProvidersCarryTheRequirement(t *testing.T) {
 	a, b := volumePool("ceph-a", "a"), volumePool("ceph-b", "a")
 	a.Spec.HostReadiness = storagev1alpha1.HostReadinessRequired
 	in := Inputs{
-		Pool:    &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "pool-a", Labels: map[string]string{"zone": "a"}}},
+		Cell:    &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", Labels: map[string]string{"zone": "a"}}},
 		Pools:   []storagev1alpha1.VolumePool{a, b, volumePool("ceph-c", "z")},
 		Volumes: []runtimev1alpha1.VolumeAttachment{{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{storagev1alpha1.LabelVolumePool: "ceph-c"}}}},
 	}

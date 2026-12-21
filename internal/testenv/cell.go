@@ -144,7 +144,6 @@ func StartCell(opts ...CellOption) *Cell {
 		"--tls-private-key-file=" + filepath.Join(dir, "serving.key"),
 		"--client-ca-file=" + filepath.Join(dir, "client-ca.crt"),
 		// The cell suites' computelets renew 4–8 s Leases and set zone.
-		"--pool=pool-a",
 		"--host-label-keys=zone",
 		"--host-lease-duration-min=1s",
 		"--host-lease-duration-max=1m",
@@ -413,13 +412,13 @@ func (c *Cell) HostConfig(host string, storage ...net.IP) *rest.Config {
 	return &rest.Config{Host: c.Host, TLSClientConfig: rest.TLSClientConfig{CAData: c.CA.PEM, CertData: crt, KeyData: key}}
 }
 
-// StartPool starts the cell of pool (StartCell with --pool=pool) and returns
-// a cell-admin client with scheme, for a suite's fixtures and assertions,
-// and the cell: its BrokerConfig and HostConfig are the identities of the
-// broker and computelets the suite runs. Register CleanupCellBinaries in the
-// suite's AfterSuite.
-func StartPool(scheme *runtime.Scheme, pool string, opts ...CellOption) (client.Client, *Cell) {
-	c := StartCell(append([]CellOption{WithArgs("--pool=" + pool)}, opts...)...)
+// StartCellClient starts a cell (StartCell) and returns a cell-admin client
+// with scheme, for a suite's fixtures and assertions, and the cell: its
+// BrokerConfig and HostConfig are the identities of the broker and
+// computelets the suite runs. Register CleanupCellBinaries in the suite's
+// AfterSuite.
+func StartCellClient(scheme *runtime.Scheme, opts ...CellOption) (client.Client, *Cell) {
+	c := StartCell(opts...)
 	cl, err := client.New(c.AdminConfig(), client.Options{Scheme: scheme})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	return cl, c

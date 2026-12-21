@@ -19,11 +19,10 @@ const (
 	CellRetired  CellLifecycle = "Retired"
 )
 
-// ComputeCellSpec is the operator's.
+// ComputeCellSpec is the operator's. The cell's labels are its placement
+// topology: a Machine's spec.cellSelector, a grant's allowed topology and
+// a VolumePool's reachableFrom select over them.
 type ComputeCellSpec struct {
-	// Pool is the cell's designated MachinePool, whose spec.cellRef names
-	// this cell back. Immutable.
-	Pool string
 	// Lifecycle: Active, Cordoned (no new placement), Draining (Machines
 	// migrated or deleted), Retired (empty, verified; final).
 	Lifecycle CellLifecycle
@@ -38,16 +37,26 @@ type CellFailureDomain struct {
 	Zone string
 }
 
-// ComputeCellStatus: registration and health are the cell's broker's;
-// conditions are one writer each (spec §4).
+// ComputeCellStatus: registration, health, classes and network profiles
+// are the cell's broker's; conditions are one writer each (spec §4).
 type ComputeCellStatus struct {
 	Registration *CellRegistration
 	Health       *CellHealth
-	Conditions   []metav1.Condition
+	// Classes reports the cell's capacity per machine class, written by its
+	// broker's capacity reporter.
+	Classes []CellClassStatus
+	// NetworkProfiles are the combinations of network plugins the cell's
+	// live hosts have, deduplicated, written by its broker's capacity
+	// reporter: the central scheduler places a Machine only on a cell one
+	// of whose profiles realizes every NIC. Capacity is left out.
+	NetworkProfiles []CellNetworkProfile
+	// Conditions: the broker's cell-owned ones and central's, Lost among
+	// them (written by central; only an operator clears it).
+	Conditions []metav1.Condition
 	// Providers are the central providers that apply to the cell, projected
 	// by central's controller manager: the VolumePools reachable from the
-	// cell's MachinePool or holding a grant assigned to it, the network
-	// plugins its MachinePool reports or a grant assigned to it names, and
+	// cell's labels or holding a grant assigned to it, the network plugins
+	// its network profiles list or a grant assigned to it names, and
 	// every provider with an outstanding obligation (a Fence) of an instance
 	// of the cell, until the obligation is settled. Stable identity and
 	// applicability only, never readiness: the broker reads it from its own
@@ -105,8 +114,9 @@ type CellHostCounts struct {
 // +genclient:nonNamespaced
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// ComputeCell is a cell registered with central: its designated pool, its
-// principal and its health.
+// ComputeCell is a cell registered with central, the unit of central
+// compute placement (direct cell placement): its principal, its capacity
+// and its health. Central selects a cell; the cell selects a host.
 type ComputeCell struct {
 	metav1.TypeMeta
 	metav1.ObjectMeta
@@ -125,8 +135,40 @@ type ComputeCellList struct {
 	Items []ComputeCell
 }
 
-// CellReference names a ComputeCell by name and UID.
-type CellReference struct {
+// CellClassStatus is the cell's capacity for one machine class.
+type CellClassStatus struct {
+	// Name is the MachineClass name.
 	Name string
-	UID  types.UID
+	// Allocatable is how many more instances of the class the cell can
+	// place, computed by the cell against its hosts.
+	Allocatable int64
+	// Allocated is how many instances of the class the cell has already
+	// accounted for in Allocatable.
+	Allocated int64
+}
+
+// CellNetworkProfile is the network plugins some live host of a cell has.
+type CellNetworkProfile struct {
+	Plugins []CellNetworkPlugin
+}
+
+// CellNetworkPlugin is one network plugin of a profile: a host's
+// NetworkPlugin without its capacity.
+type CellNetworkPlugin struct {
+	Name       string
+	Attributes map[string]NetworkPluginAttribute
+	// DeviceKinds are the kinds the hosts realize through the plugin.
+	DeviceKinds []DeviceKind
+}
+
+// DeviceKind is a kind of network device: TAP, VHOST_USER, VF, VDPA or
+// MACVTAP (one of capability.DeviceKindNames).
+type DeviceKind string
+
+// NetworkPluginAttribute is one typed attribute: exactly one field is set.
+type NetworkPluginAttribute struct {
+	String  *string
+	Int     *int64
+	Bool    *bool
+	Version *string
 }

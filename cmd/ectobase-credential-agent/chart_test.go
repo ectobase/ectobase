@@ -17,7 +17,7 @@ var templateSet = []string{"bootstrap-kubeconfig", "service-account", "token-fil
 // The chart renders the binary's flags at their defaults, and has a value
 // for each of them.
 func TestChartFlags(t *testing.T) {
-	objs := charttest.Render(t, chart, "-f", chart+"/ci/pool-values.yaml")
+	objs := charttest.Render(t, chart, "-f", chart+"/ci/cell-values.yaml")
 	d := charttest.Find(t, objs, "Deployment", charttest.Release+"-broker")
 	charttest.FlagsAreTheDefaults(t, charttest.ContainerArgs(t, d, "credential-agent"), parseFlags, templateSet...)
 	fs, _ := newFlagSet()

@@ -37,7 +37,7 @@ var _ = Describe("GrantAssignment", func() {
 	}
 
 	It("creates a grant only for its instance's current UID", func() {
-		inst := createInstance(ctx, ns, "web.e1", "")
+		inst := createInstance(ctx, ns, "web.e1", nil)
 		stale := grant(inst)
 		stale.Spec.InstanceUID = "an-earlier-incarnation"
 		err := k8sClient.Create(ctx, stale)
@@ -52,41 +52,46 @@ var _ = Describe("GrantAssignment", func() {
 		Expect(k8sClient.Create(ctx, grant(inst))).To(Succeed())
 	})
 
-	It("assigns a grant only to its instance's committed pool, once", func() {
-		inst := createInstance(ctx, ns, "web.e1", "")
+	It("assigns a grant only to its instance's committed cell, by name and UID, once", func() {
+		inst := createInstance(ctx, ns, "web.e1", nil)
 		g := grant(inst)
 		Expect(k8sClient.Create(ctx, g)).To(Succeed())
 
-		By("the pool assigned before the instance is committed")
-		g.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}
+		By("the cell assigned before the instance is committed")
+		g.Spec.CellRef = cellA
 		err := k8sClient.Update(ctx, g)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "an unplaced instance: expected Forbidden, got %v", err)
 
-		By("the instance committed to pool-a")
+		By("the instance committed to cell-a")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
-		inst.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}
+		inst.Spec.CellRef = cellA
 		Expect(k8sClient.Update(ctx, inst)).To(Succeed())
 
-		By("another pool")
+		By("another cell")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
-		g.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-b"}
+		g.Spec.CellRef = cellB
 		err = k8sClient.Update(ctx, g)
-		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "another pool: expected Forbidden, got %v", err)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "another cell: expected Forbidden, got %v", err)
 
-		By("the instance's pool")
-		g.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}
+		By("a cell recreated under the instance's cell's name")
+		g.Spec.CellRef = cellAAgain
+		err = k8sClient.Update(ctx, g)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a recreated cell: expected Forbidden, got %v", err)
+
+		By("the instance's cell")
+		g.Spec.CellRef = cellA
 		Expect(k8sClient.Update(ctx, g)).To(Succeed())
 
 		By("changed afterwards")
-		g.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-b"}
+		g.Spec.CellRef = cellB
 		err = k8sClient.Update(ctx, g)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a moved grant: expected Invalid (set once), got %v", err)
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
-		Expect(g.Spec.PoolRef.Name).To(Equal("pool-a"))
+		Expect(*g.Spec.CellRef).To(Equal(*cellA))
 	})
 
 	It("refuses a grant's instanceUID or instanceName to change", func() {
-		inst := createInstance(ctx, ns, "web.e1", "")
+		inst := createInstance(ctx, ns, "web.e1", nil)
 		g := grant(inst)
 		Expect(k8sClient.Create(ctx, g)).To(Succeed())
 		g.Spec.InstanceUID = "another"

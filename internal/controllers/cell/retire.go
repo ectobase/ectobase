@@ -19,61 +19,56 @@ import (
 	"github.com/ectobase/ectobase/internal/applyutil"
 )
 
-// workloadLister names the first instance or grant on pool ("" if none),
-// by its pool label or its spec.poolRef (which the label may disagree
-// with).
-type workloadLister func(ctx context.Context, pool string) (string, error)
+// workloadLister names the first instance or grant on the cell named
+// cell ("" if none), by its cell label or its spec.cellRef (which the label
+// may disagree with). It goes by name: an assignment of an earlier cell of
+// the name keeps a later one from Retired, which errs on the safe side.
+type workloadLister func(ctx context.Context, cell string) (string, error)
 
 // retired is the cell's Retired condition (spec §3.6), only for a cell
 // whose lifecycle is Retired (nil otherwise: the condition is removed).
 // It is True (Empty) when no MachineInstance, NetworkAttachment or
-// VolumeAttachment is on the cell's pool (by list), and when the cell is
-// bound to no pool (pool nil, or the binding disagrees: nothing of a pool
-// is the cell's then, and its principal is denied anyway).
-func (r *Reconciler) retired(ctx context.Context, cc *computev1alpha1.ComputeCell, pool *computev1alpha1.MachinePool, list workloadLister) (*metav1.Condition, error) {
+// VolumeAttachment is on the cell (by list).
+func (r *Reconciler) retired(ctx context.Context, cc *computev1alpha1.ComputeCell, list workloadLister) (*metav1.Condition, error) {
 	if cc.Spec.Lifecycle != computev1alpha1.CellRetired {
 		return nil, nil
 	}
 	c := &metav1.Condition{Type: computev1alpha1.ConditionRetired, ObservedGeneration: cc.Generation}
-	if !computev1alpha1.BindingAgrees(cc, pool) {
-		c.Status, c.Reason, c.Message = metav1.ConditionTrue, computev1alpha1.ReasonEmpty, fmt.Sprintf("the cell is bound to no pool (%s does not name it back)", cc.Spec.Pool)
-		return c, nil
-	}
-	holder, err := list(ctx, cc.Spec.Pool)
+	holder, err := list(ctx, cc.Name)
 	if err != nil {
 		return nil, err
 	}
 	if holder != "" {
-		c.Status, c.Reason, c.Message = metav1.ConditionFalse, computev1alpha1.ReasonNotEmpty, fmt.Sprintf("%s is still on pool %s", holder, cc.Spec.Pool)
+		c.Status, c.Reason, c.Message = metav1.ConditionFalse, computev1alpha1.ReasonNotEmpty, fmt.Sprintf("%s is still on the cell", holder)
 		return c, nil
 	}
-	c.Status, c.Reason, c.Message = metav1.ConditionTrue, computev1alpha1.ReasonEmpty, fmt.Sprintf("nothing is on pool %s", cc.Spec.Pool)
+	c.Status, c.Reason, c.Message = metav1.ConditionTrue, computev1alpha1.ReasonEmpty, "nothing is on the cell"
 	return c, nil
 }
 
-// poolIndex indexes instances and grants in the manager's cache by the
-// pools they are on: their pool label and their spec.poolRef.
-const poolIndex = "cell.pool"
+// cellIndex indexes instances and grants in the manager's cache by the
+// names of the cells they are on: their cell label and their spec.cellRef.
+const cellIndex = "cell.name"
 
-// poolsOf is the poolIndex of obj.
-func poolsOf(obj client.Object) []string {
-	var ref *runtimev1alpha1.LocalObjectReference
+// cellsOf is the cellIndex of obj.
+func cellsOf(obj client.Object) []string {
+	var ref *runtimev1alpha1.CellObjectReference
 	switch o := obj.(type) {
 	case *runtimev1alpha1.MachineInstance:
-		ref = o.Spec.PoolRef
+		ref = o.Spec.CellRef
 	case *runtimev1alpha1.NetworkAttachment:
-		ref = o.Spec.PoolRef
+		ref = o.Spec.CellRef
 	case *runtimev1alpha1.VolumeAttachment:
-		ref = o.Spec.PoolRef
+		ref = o.Spec.CellRef
 	}
-	var pools []string
-	if l := obj.GetLabels()[runtimev1alpha1.LabelPool]; l != "" {
-		pools = append(pools, l)
+	var cells []string
+	if l := obj.GetLabels()[runtimev1alpha1.LabelCell]; l != "" {
+		cells = append(cells, l)
 	}
-	if ref != nil && ref.Name != "" && (len(pools) == 0 || pools[0] != ref.Name) {
-		pools = append(pools, ref.Name)
+	if ref != nil && ref.Name != "" && (len(cells) == 0 || cells[0] != ref.Name) {
+		cells = append(cells, ref.Name)
 	}
-	return pools
+	return cells
 }
 
 // workloadKinds are the lists retirement looks through, with their names.
@@ -92,10 +87,10 @@ func workloadKinds() []struct {
 }
 
 // cachedWorkload is workloadLister through the manager's cache and its
-// poolIndex: the conditions of a pass.
-func (r *Reconciler) cachedWorkload(ctx context.Context, pool string) (string, error) {
+// cellIndex: the conditions of a pass.
+func (r *Reconciler) cachedWorkload(ctx context.Context, cell string) (string, error) {
 	for _, k := range workloadKinds() {
-		if err := r.List(ctx, k.list, client.MatchingFields{poolIndex: pool}); err != nil {
+		if err := r.List(ctx, k.list, client.MatchingFields{cellIndex: cell}); err != nil {
 			return "", fmt.Errorf("listing %ss: %w", k.kind, err)
 		}
 		if items, _ := meta.ExtractList(k.list); len(items) > 0 {
@@ -109,7 +104,7 @@ func (r *Reconciler) cachedWorkload(ctx context.Context, pool string) (string, e
 // uncachedWorkload is workloadLister past the cache (every object listed:
 // retirement is rare): the release of the finalizer, which releases the
 // cell's principal, must not trust a cache that lags a placement.
-func (r *Reconciler) uncachedWorkload(ctx context.Context, pool string) (string, error) {
+func (r *Reconciler) uncachedWorkload(ctx context.Context, cell string) (string, error) {
 	for _, k := range workloadKinds() {
 		if err := r.APIReader.List(ctx, k.list); err != nil {
 			return "", fmt.Errorf("listing %ss: %w", k.kind, err)
@@ -117,7 +112,7 @@ func (r *Reconciler) uncachedWorkload(ctx context.Context, pool string) (string,
 		items, _ := meta.ExtractList(k.list)
 		for _, it := range items {
 			m, _ := meta.Accessor(it)
-			if slices.Contains(poolsOf(it.(client.Object)), pool) {
+			if slices.Contains(cellsOf(it.(client.Object)), cell) {
 				return k.kind + " " + m.GetNamespace() + "/" + m.GetName(), nil
 			}
 		}
@@ -130,8 +125,8 @@ func (r *Reconciler) uncachedWorkload(ctx context.Context, pool string) (string,
 // finalizer dropped (done). Until then it is not done: the cell is
 // reconciled as any other, and its Retired condition tells why it waits.
 // A workload's deletion enqueues the cell again.
-func (r *Reconciler) finalize(ctx context.Context, cc *computev1alpha1.ComputeCell, pool *computev1alpha1.MachinePool) (bool, error) {
-	retired, err := r.retired(ctx, cc, pool, r.uncachedWorkload)
+func (r *Reconciler) finalize(ctx context.Context, cc *computev1alpha1.ComputeCell) (bool, error) {
+	retired, err := r.retired(ctx, cc, r.uncachedWorkload)
 	if err != nil || retired == nil || retired.Status != metav1.ConditionTrue {
 		return false, err
 	}
@@ -163,20 +158,11 @@ func retiredUnlessSet(c *metav1.Condition) []string {
 	return []string{computev1alpha1.ConditionRetired}
 }
 
-// cellsOfWorkload maps an instance or grant to the cells whose pool its
-// pool label names.
+// cellsOfWorkload maps an instance or grant to the Retired cells its cell
+// label or spec.cellRef names.
 func (r *Reconciler) cellsOfWorkload(ctx context.Context, obj client.Object) []reconcile.Request {
-	pool := obj.GetLabels()[runtimev1alpha1.LabelPool]
-	var ref *runtimev1alpha1.LocalObjectReference
-	switch o := obj.(type) {
-	case *runtimev1alpha1.MachineInstance:
-		ref = o.Spec.PoolRef
-	case *runtimev1alpha1.NetworkAttachment:
-		ref = o.Spec.PoolRef
-	case *runtimev1alpha1.VolumeAttachment:
-		ref = o.Spec.PoolRef
-	}
-	if pool == "" && ref == nil {
+	names := cellsOf(obj)
+	if len(names) == 0 {
 		return nil
 	}
 	cells := &computev1alpha1.ComputeCellList{}
@@ -185,7 +171,7 @@ func (r *Reconciler) cellsOfWorkload(ctx context.Context, obj client.Object) []r
 	}
 	var reqs []reconcile.Request
 	for _, c := range cells.Items {
-		if c.Spec.Lifecycle == computev1alpha1.CellRetired && (c.Spec.Pool == pool || (ref != nil && c.Spec.Pool == ref.Name)) {
+		if c.Spec.Lifecycle == computev1alpha1.CellRetired && slices.Contains(names, c.Name) {
 			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: c.Name}})
 		}
 	}

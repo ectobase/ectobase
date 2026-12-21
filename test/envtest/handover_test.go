@@ -43,8 +43,8 @@ var _ = Describe("Volume handover", func() {
 		m := &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
 			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "small"},
-				MachinePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenPool}},
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenName}},
 				Volumes: []computev1alpha1.MachineVolume{
 					{Name: "boot", EmptyDisk: &computev1alpha1.EmptyDiskSource{Size: resource.NewQuantity(1<<30, resource.BinarySI)}},
 					{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: volume}},
@@ -158,12 +158,12 @@ var _ = Describe("Volume handover", func() {
 		} {
 			Expect(client.IgnoreNotFound(central.Delete(ctx, obj))).To(Succeed())
 		}
-		Eventually(pool.Get).WithArguments(ctx, key(m.Name+".e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(golden.Get).WithArguments(ctx, key(m.Name+".e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 		Eventually(central.Get).WithArguments(ctx, key(m.Name+".e1.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 	}
 
 	// cleanup releases the Machines and deletes the Volume, leaving the hosts,
-	// the pool's capacity and the backend as the golden path expects them.
+	// the cell's capacity and the backend as the golden path expects them.
 	cleanup := func(vol *storagev1alpha1.Volume, machines ...*computev1alpha1.Machine) {
 		for _, m := range machines {
 			release(m)

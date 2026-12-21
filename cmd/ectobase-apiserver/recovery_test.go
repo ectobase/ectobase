@@ -63,22 +63,22 @@ var _ = Describe("recovery fields", func() {
 		Expect(got.Status.Epoch).To(Equal(int64(3)))
 	})
 
-	It("keeps a MachinePool's Lost condition through a whole-status update of its classes", func() {
-		pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{GenerateName: "pool-"}}
+	It("keeps a ComputeCell's Lost condition through a whole-status update of its classes", func() {
+		pool := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{GenerateName: "cell-"}}
 		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, pool)
 
-		lost := computeac.MachinePool(pool.Name).WithUID(pool.UID).WithStatus(computeac.MachinePoolStatus().
+		lost := computeac.ComputeCell(pool.Name).WithUID(pool.UID).WithStatus(computeac.ComputeCellStatus().
 			WithConditions(condition(computev1alpha1.ConditionLost, computev1alpha1.ReasonLeaseExpired, metav1.ConditionTrue)))
 		Expect(k8sClient.Status().Apply(ctx, lost, client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
 
 		By("updating the classes as the capacity reporter does: the whole status, guarded by its resourceVersion")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), pool)).To(Succeed())
 		stale := pool.DeepCopy()
-		pool.Status.Classes = []computev1alpha1.MachinePoolClassStatus{{Name: "small", Allocatable: 2}}
+		pool.Status.Classes = []computev1alpha1.CellClassStatus{{Name: "small", Allocatable: 2}}
 		Expect(k8sClient.Status().Update(ctx, pool, client.FieldOwner("test-broker"))).To(Succeed())
 
-		got := &computev1alpha1.MachinePool{}
+		got := &computev1alpha1.ComputeCell{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), got)).To(Succeed())
 		Expect(got.Status.Classes).To(HaveLen(1))
 		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, computev1alpha1.ConditionLost)).To(BeTrue())
@@ -90,7 +90,7 @@ var _ = Describe("recovery fields", func() {
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "expected Conflict, got %v", err)
 	})
 
-	It("carries a class's recovery policy, and an instance's class recovery and previous pool", func() {
+	It("carries a class's recovery policy, and an instance's class recovery and previous cell", func() {
 		class := &computev1alpha1.MachineClass{
 			ObjectMeta: metav1.ObjectMeta{GenerateName: "careful-"},
 			Spec: computev1alpha1.MachineClassSpec{
@@ -117,13 +117,13 @@ var _ = Describe("recovery fields", func() {
 				Role:       runtimev1alpha1.RoleActive,
 				Class: runtimev1alpha1.InstanceClass{Name: "careful",
 					Recovery: &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyWait}},
-				PreviousPoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+				PreviousCellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
 		gotInst := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), gotInst)).To(Succeed())
 		Expect(gotInst.Spec.Class.Recovery.Policy).To(Equal(runtimev1alpha1.RecoveryPolicyWait))
-		Expect(gotInst.Spec.PreviousPoolRef.Name).To(Equal("pool-a"))
+		Expect(*gotInst.Spec.PreviousCellRef).To(Equal(runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}))
 	})
 })

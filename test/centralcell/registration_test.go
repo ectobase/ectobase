@@ -26,28 +26,28 @@ import (
 // brokers (broker.Assemble) on real cells: the compare-and-swap through
 // central's admission and boundary, and the conflicts.
 var _ = Describe("registration", func() {
-	// unregistered creates a cell bound to its pool, without a
-	// registration, and returns its name, its pool and its principal.
-	unregistered := func(ctx context.Context, base string) (string, string, *rest.Config) {
-		name, pool := uniq("cell-"+base), uniq("pool-"+base)
-		createCell(ctx, name, pool)
+	// unregistered creates a cell without a registration, and returns its
+	// name and its principal.
+	unregistered := func(ctx context.Context, base string) (string, *rest.Config) {
+		name := uniq("cell-" + base)
+		createCell(ctx, name)
 		cfg, _ := testenv.CellPrincipal(ctx, name)
-		return name, pool, cfg
+		return name, cfg
 	}
 	// localCell starts a cell and returns it with an admin client of it.
 	localCell := func() (*testenv.Cell, client.Client) {
 		c := testenv.StartCell()
 		return c, clientFor(c.AdminConfig())
 	}
-	start := func(c *testenv.Cell, cell, pool string, cfg *rest.Config) func() {
-		stop := testenv.StartBroker(c, central.Scheme(), broker.Config{Cell: cell, Pool: pool, CentralConfig: cfg, DisableHealthReports: true})
+	start := func(c *testenv.Cell, cell string, cfg *rest.Config) func() {
+		stop := testenv.StartBroker(c, central.Scheme(), broker.Config{Cell: cell, CentralConfig: cfg, DisableHealthReports: true})
 		DeferCleanup(stop)
 		return stop
 	}
 	// run is start for a broker that may stop by itself; it revalidates a
 	// confirmed registration every 500ms.
-	run := func(c *testenv.Cell, cell, pool string, cfg *rest.Config) *testenv.Broker {
-		b := testenv.RunBroker(c, central.Scheme(), broker.Config{Cell: cell, Pool: pool, CentralConfig: cfg, DisableHealthReports: true,
+	run := func(c *testenv.Cell, cell string, cfg *rest.Config) *testenv.Broker {
+		b := testenv.RunBroker(c, central.Scheme(), broker.Config{Cell: cell, CentralConfig: cfg, DisableHealthReports: true,
 			RevalidationInterval: 500 * time.Millisecond})
 		DeferCleanup(b.Stop)
 		return b
@@ -68,11 +68,11 @@ var _ = Describe("registration", func() {
 	}
 
 	It("lets exactly one of two concurrent first registrations win", func(ctx SpecContext) {
-		cell, pool, cfg := unregistered(ctx, "race")
+		cell, cfg := unregistered(ctx, "race")
 		a, localA := localCell()
 		b, localB := localCell()
-		start(a, cell, pool, cfg)
-		start(b, cell, pool, cfg)
+		start(a, cell, cfg)
+		start(b, cell, cfg)
 		Eventually(func(g Gomega) {
 			reg := registration(g, cell)
 			g.Expect(reg).NotTo(BeNil())
@@ -89,15 +89,15 @@ var _ = Describe("registration", func() {
 	})
 
 	It("rejects a second local cell", func(ctx SpecContext) {
-		cell, pool, cfg := unregistered(ctx, "second")
+		cell, cfg := unregistered(ctx, "second")
 		first, localFirst := localCell()
-		start(first, cell, pool, cfg)
+		start(first, cell, cfg)
 		Eventually(func(g Gomega) {
 			g.Expect(identityOf(g, localFirst).Status.Registration).To(Equal(runtimev1alpha1.CellRegistrationRegistered))
 		}).WithTimeout(30 * time.Second).Should(Succeed())
 
 		second, localSecond := localCell()
-		secondBroker := run(second, cell, pool, cfg)
+		secondBroker := run(second, cell, cfg)
 		Eventually(func(g Gomega) {
 			state, err := secondBroker.Registration.State()
 			g.Expect(state).To(Equal(broker.Unregistered))
@@ -111,8 +111,8 @@ var _ = Describe("registration", func() {
 		}
 		Consistently(noIdentity).WithTimeout(3 * time.Second).Should(BeTrue())
 
-		By("placing an instance on the pool: the registered cell gets it, the second nothing")
-		inst := placed(ctx, pool, uniq("reg"))
+		By("placing an instance on the cell: the registered cell gets it, the second nothing")
+		inst := placedOn(ctx, liveRef(ctx, cell), uniq("reg"))
 		Eventually(localFirst.Get).WithArguments(ctx, client.ObjectKeyFromObject(inst), &runtimev1alpha1.MachineInstance{}).
 			WithTimeout(30 * time.Second).Should(Succeed())
 		Consistently(func() bool {
@@ -127,34 +127,33 @@ var _ = Describe("registration", func() {
 	})
 
 	It("rejects the old cell after its ComputeCell is recreated", func(ctx SpecContext) {
-		cell, pool, cfg := unregistered(ctx, "recreated")
+		cell, cfg := unregistered(ctx, "recreated")
 		local, localClient := localCell()
-		stop := start(local, cell, pool, cfg)
+		stop := start(local, cell, cfg)
 		Eventually(func(g Gomega) {
 			g.Expect(identityOf(g, localClient).Status.Registration).To(Equal(runtimev1alpha1.CellRegistrationRegistered))
 		}).WithTimeout(30 * time.Second).Should(Succeed())
 		stop()
 
-		By("recreating the ComputeCell and its pool under the same names")
-		Expect(central.Delete(ctx, &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: pool}})).To(Succeed())
+		By("recreating the ComputeCell under the same name")
 		Expect(central.Delete(ctx, &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: cell}})).To(Succeed())
 		Eventually(func() bool {
 			return apierrors.IsNotFound(central.Get(ctx, client.ObjectKey{Name: cell}, &computev1alpha1.ComputeCell{}))
 		}).Should(BeTrue())
-		createCell(ctx, cell, pool)
+		createCell(ctx, cell)
 
 		By("starting the old cell's broker again: a conflict, and the new cell stays unregistered")
-		start(local, cell, pool, cfg)
+		start(local, cell, cfg)
 		Eventually(func(g Gomega) { conflicting(g, localClient) }).WithTimeout(30 * time.Second).Should(Succeed())
 		Consistently(func(g Gomega) { g.Expect(registration(g, cell)).To(BeNil()) }).WithTimeout(3 * time.Second).Should(Succeed())
 
 		By("central denies the principal everything but its registration")
-		err := clientFor(cfg).List(ctx, &runtimev1alpha1.MachineInstanceList{}, client.InNamespace(ns), client.MatchingLabels{runtimev1alpha1.LabelPool: pool})
+		err := clientFor(cfg).List(ctx, &runtimev1alpha1.MachineInstanceList{}, client.InNamespace(ns), client.MatchingLabels{runtimev1alpha1.LabelCell: cell})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
 	})
 
 	It("resumes a registration that crashed before the central CAS", func(ctx SpecContext) {
-		cell, pool, cfg := unregistered(ctx, "resume")
+		cell, cfg := unregistered(ctx, "resume")
 		cc := &computev1alpha1.ComputeCell{}
 		Expect(central.Get(ctx, client.ObjectKey{Name: cell}, cc)).To(Succeed())
 		endpoint, err := broker.CentralEndpointOf(cfg)
@@ -170,7 +169,7 @@ var _ = Describe("registration", func() {
 		}
 		Expect(localClient.Create(ctx, id)).To(Succeed())
 
-		start(local, cell, pool, cfg)
+		start(local, cell, cfg)
 		Eventually(func(g Gomega) {
 			reg := registration(g, cell)
 			g.Expect(reg).NotTo(BeNil())
@@ -185,9 +184,9 @@ var _ = Describe("registration", func() {
 	// broker stays detached. lost runs the scenario; lose loses the
 	// registration of cell, whose cell local serves.
 	lost := func(ctx SpecContext, base string, want error, lose func(cell string, local client.Client)) {
-		cell, pool, cfg := unregistered(ctx, base)
+		cell, cfg := unregistered(ctx, base)
 		local, localClient := localCell()
-		b := run(local, cell, pool, cfg)
+		b := run(local, cell, cfg)
 		Eventually(func(g Gomega) {
 			g.Expect(identityOf(g, localClient).Status.Registration).To(Equal(runtimev1alpha1.CellRegistrationRegistered))
 		}).WithTimeout(30 * time.Second).Should(Succeed())
@@ -214,7 +213,7 @@ var _ = Describe("registration", func() {
 		}
 
 		By("delivering and reflecting while the registration holds")
-		inst := placed(ctx, pool, uniq(base))
+		inst := placedOn(ctx, liveRef(ctx, cell), uniq(base))
 		Eventually(localClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(inst), &runtimev1alpha1.MachineInstance{}).
 			WithTimeout(30 * time.Second).Should(Succeed())
 		reflect(inst, "BeforeTheLoss")
@@ -228,7 +227,7 @@ var _ = Describe("registration", func() {
 		Expect(b.Err()).To(MatchError(want))
 
 		By("nothing is delivered or reflected any more")
-		later := placed(ctx, pool, uniq(base))
+		later := placedOn(ctx, liveRef(ctx, cell), uniq(base))
 		reflect(inst, "AfterTheLoss")
 		Consistently(func(g Gomega) {
 			g.Expect(apierrors.IsNotFound(localClient.Get(ctx, client.ObjectKeyFromObject(later), &runtimev1alpha1.MachineInstance{}))).To(BeTrue(), "delivered")
@@ -236,7 +235,7 @@ var _ = Describe("registration", func() {
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 
 		By("a restarted broker stays detached")
-		again := run(local, cell, pool, cfg)
+		again := run(local, cell, cfg)
 		Eventually(func(g Gomega) {
 			_, err := again.Registration.State()
 			g.Expect(err).To(MatchError(want))
@@ -266,17 +265,13 @@ var _ = Describe("registration", func() {
 	})
 })
 
-// createCell creates the cell name designated to pool and the pool bound
-// back to it, without a registration; the spec's end deletes both.
-func createCell(ctx context.Context, name, pool string) {
+// createCell creates the cell name without a registration; the spec's end
+// deletes it.
+func createCell(ctx context.Context, name string) {
 	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: computev1alpha1.ComputeCellSpec{Pool: pool, Lifecycle: computev1alpha1.CellActive}}
+		Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
 	Expect(central.Create(ctx, cell)).To(Succeed())
-	mp := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: pool},
-		Spec: computev1alpha1.MachinePoolSpec{CellRef: &computev1alpha1.CellReference{Name: name, UID: cell.UID}}}
-	Expect(central.Create(ctx, mp)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
-		_ = central.Delete(ctx, mp)
 		_ = central.Delete(ctx, cell)
 	})
 }

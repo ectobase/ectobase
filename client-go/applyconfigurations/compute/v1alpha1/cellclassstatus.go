@@ -5,31 +5,31 @@
 
 package v1alpha1
 
-// MachinePoolClassStatusApplyConfiguration represents a declarative configuration of the MachinePoolClassStatus type for use
+// CellClassStatusApplyConfiguration represents a declarative configuration of the CellClassStatus type for use
 // with apply.
 //
-// MachinePoolClassStatus is the pool's capacity for one machine class.
-type MachinePoolClassStatusApplyConfiguration struct {
+// CellClassStatus is the cell's capacity for one machine class.
+type CellClassStatusApplyConfiguration struct {
 	// Name is the MachineClass name.
 	Name *string `json:"name,omitempty"`
-	// Allocatable is how many more instances of the class the pool can place,
-	// computed by the pool against its hosts.
+	// Allocatable is how many more instances of the class the cell can
+	// place, computed by the cell against its hosts.
 	Allocatable *int64 `json:"allocatable,omitempty"`
-	// Allocated is how many instances of the class the pool has already
+	// Allocated is how many instances of the class the cell has already
 	// accounted for in Allocatable.
 	Allocated *int64 `json:"allocated,omitempty"`
 }
 
-// MachinePoolClassStatusApplyConfiguration constructs a declarative configuration of the MachinePoolClassStatus type for use with
+// CellClassStatusApplyConfiguration constructs a declarative configuration of the CellClassStatus type for use with
 // apply.
-func MachinePoolClassStatus() *MachinePoolClassStatusApplyConfiguration {
-	return &MachinePoolClassStatusApplyConfiguration{}
+func CellClassStatus() *CellClassStatusApplyConfiguration {
+	return &CellClassStatusApplyConfiguration{}
 }
 
 // WithName sets the Name field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Name field is set to the value of the last call.
-func (b *MachinePoolClassStatusApplyConfiguration) WithName(value string) *MachinePoolClassStatusApplyConfiguration {
+func (b *CellClassStatusApplyConfiguration) WithName(value string) *CellClassStatusApplyConfiguration {
 	b.Name = &value
 	return b
 }
@@ -37,7 +37,7 @@ func (b *MachinePoolClassStatusApplyConfiguration) WithName(value string) *Machi
 // WithAllocatable sets the Allocatable field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Allocatable field is set to the value of the last call.
-func (b *MachinePoolClassStatusApplyConfiguration) WithAllocatable(value int64) *MachinePoolClassStatusApplyConfiguration {
+func (b *CellClassStatusApplyConfiguration) WithAllocatable(value int64) *CellClassStatusApplyConfiguration {
 	b.Allocatable = &value
 	return b
 }
@@ -45,7 +45,7 @@ func (b *MachinePoolClassStatusApplyConfiguration) WithAllocatable(value int64) 
 // WithAllocated sets the Allocated field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Allocated field is set to the value of the last call.
-func (b *MachinePoolClassStatusApplyConfiguration) WithAllocated(value int64) *MachinePoolClassStatusApplyConfiguration {
+func (b *CellClassStatusApplyConfiguration) WithAllocated(value int64) *CellClassStatusApplyConfiguration {
 	b.Allocated = &value
 	return b
 }

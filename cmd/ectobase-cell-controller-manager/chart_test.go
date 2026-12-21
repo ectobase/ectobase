@@ -17,7 +17,7 @@ var templateSet = []string{"cell-kubeconfig"}
 // The chart renders the binary's flags at their defaults, and has a value
 // for each of them.
 func TestChartFlags(t *testing.T) {
-	objs := charttest.Render(t, chart, "-f", chart+"/ci/pool-values.yaml")
+	objs := charttest.Render(t, chart, "-f", chart+"/ci/cell-values.yaml")
 	d := charttest.Find(t, objs, "Deployment", charttest.Release+"-cell-controller-manager")
 	args := charttest.ContainerArgs(t, d, "cell-controller-manager")
 	charttest.FlagsAreTheDefaults(t, args, parseFlags, templateSet...)

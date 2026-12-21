@@ -15,18 +15,19 @@ const (
 	// LabelProvider carries the network plugin of a network grant (its
 	// spec.plugin); a networkprovider selects its grants by it.
 	LabelProvider = "runtime.ectobase.dev/provider"
-	// LabelPool carries the pool an instance or grant is placed on; brokers select by it.
-	LabelPool = runtimeapi.LabelPool
-	// LabelCentralUID, on a pool-cluster copy, carries the UID of its central original.
+	// LabelCell carries the name of the cell an instance or grant is placed
+	// on (spec.cellRef's); brokers select by it.
+	LabelCell = runtimeapi.LabelCell
+	// LabelCentralUID, on a cell copy, carries the UID of its central original.
 	LabelCentralUID = "runtime.ectobase.dev/central-uid"
-	// LabelHost, on a pool-cluster instance copy, carries the host the host
+	// LabelHost, on a cell instance copy, carries the host the host
 	// scheduler bound it to; computelets select their instances by it.
 	LabelHost = runtimeapi.LabelHost
 )
 
 // FinalizerBroker holds a central grant the broker delivered until its copy
-// is gone from the pool cluster, so central never hands the grant's resource
-// to another holder while the pool may still use it.
+// is gone from the cell, so central never hands the grant's resource
+// to another holder while the cell may still use it.
 const FinalizerBroker = "runtime.ectobase.dev/broker"
 
 // FinalizerComputelet holds an instance copy, the network grant copies its
@@ -40,7 +41,7 @@ const FinalizerComputelet = "runtime.ectobase.dev/computelet"
 // its backend and released what it prepared.
 const FinalizerNetworkProvider = "runtime.ectobase.dev/networkprovider"
 
-// DefaultHostLeaseNamespace is the pool-cluster namespace in which computelets
+// DefaultHostLeaseNamespace is the cell namespace in which computelets
 // renew their hosts' Leases, one per Host and named after it, unless
 // configured otherwise.
 const DefaultHostLeaseNamespace = "ectobase-system"
@@ -63,7 +64,7 @@ const LabelMigrationGroup = "runtime.ectobase.dev/migration-group"
 // instance's status.hostCapabilities, of a host labelled live-migration=true.
 const HostCapabilityLiveMigration = "live-migration"
 
-// AnnotationRejectedHosts, on a pool instance copy, lists the hosts whose
+// AnnotationRejectedHosts, on a cell instance copy, lists the hosts whose
 // computelet rejected it for want of room (comma-separated, sorted). The host
 // scheduler writes it, under a field manager of its own, before it takes
 // the binding back, and never binds the copy to one of them again: each
@@ -87,13 +88,13 @@ func ProviderLeaseName(plugin string) string { return "network-plugin." + plugin
 const FieldManagerHostScheduler = "ectobase-hostscheduler"
 
 // AnnotationPlacedAt is when central's scheduler committed an instance to
-// its pool (RFC 3339, the controller manager's clock), written in the same
-// apply as spec.poolRef and never changed: the lifecycle controller's
-// PlacedBeforeLost compares it with the pool's Lost time (cell-controllers
+// its cell (RFC 3339, the controller manager's clock), written in the same
+// apply as spec.cellRef and never changed: the lifecycle controller's
+// PlacedBeforeLost compares it with the cell's Lost time (cell-controllers
 // spec §3.4, plan A D-A9).
 const AnnotationPlacedAt = runtimeapi.AnnotationPlacedAt
 
-// AnnotationHostUID, on a pool-cluster grant copy, carries the UID of the
+// AnnotationHostUID, on a cell grant copy, carries the UID of the
 // Host incarnation its host label names. The cell scheduler sets and
 // removes it in the same write as the label, and it never changes while
 // the label is set (cell allocation and fencing design §4.14).

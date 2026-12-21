@@ -33,7 +33,7 @@ var _ = Describe("drain", func() {
 
 	newHost := func(drain bool) string {
 		h := &runtimev1alpha1.Host{
-			ObjectMeta: metav1.ObjectMeta{Name: ns.Name + "-h", Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+			ObjectMeta: metav1.ObjectMeta{Name: ns.Name + "-h", Labels: map[string]string{}},
 			Spec: runtimev1alpha1.HostSpec{Drain: drain, Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi"),
 			}},

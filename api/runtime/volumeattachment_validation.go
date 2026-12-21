@@ -15,11 +15,11 @@ import (
 // update). A VolumeAttachment's epoch and Volume are immutable: the epoch was
 // taken from that Volume's counter for this attachment alone, and ERI §7.2
 // forbids handing it out again. An attachment for another epoch or Volume is
-// a new attachment. spec.poolRef is set once; status.promotedEpoch is
+// a new attachment. spec.cellRef is set once; status.promotedEpoch is
 // checked as on create.
 func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := append(validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch), validateInstanceUID(o.Spec.InstanceUID)...)
-	errs = append(errs, validatePoolLabel(o.Labels, o.Spec.PoolRef)...)
+	errs = append(errs, validateCellLabel(o.Labels, o.Spec.CellRef)...)
 	errs = append(errs, validateStorageProvider(o.Labels, o.Spec.StorageProviderRef)...)
 	prev, ok := old.(*VolumeAttachment)
 	if !ok {
@@ -27,7 +27,7 @@ func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object
 	}
 	spec := field.NewPath("spec")
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Epoch, prev.Spec.Epoch, spec.Child("epoch"))...)
-	errs = append(errs, validatePoolRefSetOnce(o.Spec.PoolRef, prev.Spec.PoolRef, spec.Child("poolRef"))...)
+	errs = append(errs, validateCellRefSetOnce(o.Spec.CellRef, prev.Spec.CellRef, spec.Child("cellRef"))...)
 	if p := prev.Spec.StorageProviderRef; p != nil && (o.Spec.StorageProviderRef == nil || *o.Spec.StorageProviderRef != *p) {
 		errs = append(errs, field.Forbidden(spec.Child("storageProviderRef"), "is set once and never changes"))
 	}
@@ -40,7 +40,7 @@ func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object
 func (o *VolumeAttachment) Validate(_ context.Context) field.ErrorList {
 	errs := append(validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch), validateInstanceUID(o.Spec.InstanceUID)...)
 	errs = append(errs, validateStorageProvider(o.Labels, o.Spec.StorageProviderRef)...)
-	return append(errs, validatePoolLabel(o.Labels, o.Spec.PoolRef)...)
+	return append(errs, validateCellLabel(o.Labels, o.Spec.CellRef)...)
 }
 
 // labelVolumePool is storage.ectobase.dev/volume-pool

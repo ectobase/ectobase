@@ -35,7 +35,7 @@ var _ = Describe("host scheduler and migration", func() {
 	// its namespace) with labels, draining or not.
 	newHost := func(suffix string, labels map[string]string, drain bool) string {
 		h := &runtimev1alpha1.Host{
-			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{runtimev1alpha1.LabelPool: cellPool}},
+			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{}},
 			Spec: runtimev1alpha1.HostSpec{Drain: drain, Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi"),
 			}},
@@ -65,7 +65,7 @@ var _ = Describe("host scheduler and migration", func() {
 	newCopy := func(epoch int64, role runtimev1alpha1.Role, host string, mutate func(*runtimev1alpha1.MachineInstance)) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: fmt.Sprintf("web.e%d", epoch), Labels: map[string]string{
-				runtimev1alpha1.LabelPool: cellPool, runtimev1alpha1.LabelMachineUID: "m-web",
+				runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: "m-web",
 			}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: types.UID("m-web")},
@@ -75,7 +75,7 @@ var _ = Describe("host scheduler and migration", func() {
 				Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
 				}},
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: cellPool},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
 			},
 		}
 		if host != "" {

@@ -7,7 +7,7 @@ import "github.com/ectobase/ectobase/api/compute"
 
 const (
 	// ConditionRecovery reports, on a Machine, the lifecycle controller's
-	// recovery of its current epoch from a lost host or pool.
+	// recovery of its current epoch from a lost host or cell.
 	ConditionRecovery = "Recovery"
 	// ReasonFencing: the epoch's Fence waits for its enforcers.
 	ReasonFencing = "Fencing"
@@ -30,8 +30,9 @@ const (
 	// ReasonRecovered (True): the Machine runs at the epoch it moved to.
 	ReasonRecovered = "Recovered"
 
-	// ConditionLost reports, on a MachinePool, that its broker's Lease stayed
-	// expired longer than the pool grace period. Only an operator clears it.
+	// ConditionLost reports, on a ComputeCell, that its broker's heartbeat
+	// Lease stayed expired longer than the cell grace period. Only an
+	// operator clears it.
 	ConditionLost = "Lost"
 	// ReasonLeaseExpired: the Lease was not renewed in time.
 	ReasonLeaseExpired = "LeaseExpired"

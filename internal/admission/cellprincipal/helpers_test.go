@@ -15,8 +15,6 @@ func gvkResource(obj runtime.Object) schema.GroupVersionResource {
 	switch obj.(type) {
 	case *compute.ComputeCell:
 		return compute.SchemeGroupVersion.WithResource("computecells")
-	case *compute.MachinePool:
-		return compute.SchemeGroupVersion.WithResource("machinepools")
 	case *runtimeapi.MachineInstance:
 		return runtimeapi.SchemeGroupVersion.WithResource("machineinstances")
 	case *runtimeapi.NetworkAttachment:

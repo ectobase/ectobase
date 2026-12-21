@@ -30,8 +30,8 @@ type MachineMigrationStatusApplyConfiguration struct {
 	// the attempt ends; the Migration condition it ended with names it.
 	OfflineReason *string                           `json:"offlineReason,omitempty"`
 	Trigger       *computev1alpha1.MigrationTrigger `json:"trigger,omitempty"`
-	// TargetPool and TargetHost are the attempt's optional hints.
-	TargetPool *string `json:"targetPool,omitempty"`
+	// TargetCell and TargetHost are the attempt's optional hints.
+	TargetCell *string `json:"targetCell,omitempty"`
 	TargetHost *string `json:"targetHost,omitempty"`
 	// SourceHost is the host the source epoch ran on when the attempt started.
 	SourceHost *string  `json:"sourceHost,omitempty"`
@@ -50,9 +50,9 @@ type MachineMigrationStatusApplyConfiguration struct {
 	// Machine over: the source reports it durably Cancelled, or durably
 	// Failed before its transfer started.
 	HandedOff *string `json:"handedOff,omitempty"`
-	// TargetLost is set once a live attempt saw its target's host or pool
+	// TargetLost is set once a live attempt saw its target's host or cell
 	// Lost. Its rollback then releases the target's grants without waiting
-	// for the dead pool, once the source's outcome is known not to be a
+	// for the dead cell, once the source's outcome is known not to be a
 	// success: a target that never received the Machine was never promoted.
 	TargetLost *bool `json:"targetLost,omitempty"`
 	// LastAttemptEpoch is the target epoch of the latest attempt. No later
@@ -116,11 +116,11 @@ func (b *MachineMigrationStatusApplyConfiguration) WithTrigger(value computev1al
 	return b
 }
 
-// WithTargetPool sets the TargetPool field in the declarative configuration to the given value
+// WithTargetCell sets the TargetCell field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the TargetPool field is set to the value of the last call.
-func (b *MachineMigrationStatusApplyConfiguration) WithTargetPool(value string) *MachineMigrationStatusApplyConfiguration {
-	b.TargetPool = &value
+// If called multiple times, the TargetCell field is set to the value of the last call.
+func (b *MachineMigrationStatusApplyConfiguration) WithTargetCell(value string) *MachineMigrationStatusApplyConfiguration {
+	b.TargetCell = &value
 	return b
 }
 

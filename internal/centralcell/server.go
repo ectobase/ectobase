@@ -31,7 +31,6 @@ type Server struct {
 
 	table      *fence.Table
 	cells      *CellSource
-	pools      *PoolSource
 	index      *Index
 	bound      *Boundary
 	optsGetter generic.RESTOptionsGetter
@@ -44,9 +43,9 @@ type Server struct {
 // principals, and the preliminary authorizer ahead of the delegated one.
 func (s *Server) Configure(b *apiserver.Builder) *apiserver.Builder {
 	s.table = fence.NewTable(fenceMetrics, s.Hooks.Limits)
-	s.cells, s.pools = NewCellSource(), NewPoolSource()
+	s.cells = NewCellSource()
 	s.bound = NewBoundary(s.table)
-	s.index = NewIndex(s.table.Synced, s.cells, s.pools, s.bound.Barrier)
+	s.index = NewIndex(s.table.Synced, s.cells, s.bound.Barrier)
 	s.bound.SetIndex(s.index)
 	return b.
 		WithStorageDecorator(s.bound.Decorate).
@@ -75,13 +74,12 @@ func (s *Server) Classify(ctx context.Context, cell string, uid types.UID) (Scop
 	return s.index.Classify(ctx, cell, uid)
 }
 
-// start is the post-start hook that runs the fence's follower on two
-// sources, every ComputeCell and every MachinePool, from the stores'
-// own etcd prefixes.
+// start is the post-start hook that runs the fence's follower on its
+// source, every ComputeCell, from the store's own etcd prefix.
 func (s *Server) start(hc genericapiserver.PostStartHookContext) error {
 	b := s.bound
-	if s.optsGetter == nil || b.cells == nil || b.pools == nil {
-		return errors.New("central's cell boundary has no ComputeCell or MachinePool storage")
+	if s.optsGetter == nil || b.cells == nil {
+		return errors.New("central's cell boundary has no ComputeCell storage")
 	}
 	ctx := genericapirequest.NewContext()
 	return fence.NewFollower(s.table, s.Hooks).Start(hc, s.optsGetter,
@@ -89,10 +87,5 @@ func (s *Server) start(hc genericapiserver.PostStartHookContext) error {
 			GroupResource: computev1alpha1.SchemeGroupVersion.WithResource("computecells").GroupResource(),
 			New:           b.cells.NewFunc, NewList: b.cells.NewListFunc, Prefix: b.cells.KeyRootFunc(ctx),
 			Reset: s.cells.ResetList, Apply: s.cells.Apply,
-		},
-		fence.Source{
-			GroupResource: computev1alpha1.SchemeGroupVersion.WithResource("machinepools").GroupResource(),
-			New:           b.pools.NewFunc, NewList: b.pools.NewListFunc, Prefix: b.pools.KeyRootFunc(ctx),
-			Reset: s.pools.ResetList, Apply: s.pools.Apply,
 		})
 }

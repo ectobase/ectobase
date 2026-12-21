@@ -65,7 +65,7 @@ func expectOfflineAt(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, fr
 	Eventually(storage.Backend.AttachmentIDs).Should(Equal([]string{string(va.UID)}))
 }
 
-var _ = Describe("migration across pools and offline", func() {
+var _ = Describe("migration across cells and offline", func() {
 	ctx := context.Background()
 	var ns *corev1.Namespace
 
@@ -77,24 +77,24 @@ var _ = Describe("migration across pools and offline", func() {
 		Expect(central.Create(ctx, ns)).To(Succeed())
 	})
 
-	It("moves a running Machine live into a second pool cluster", func() {
+	It("moves a running Machine live into a second cell", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		either := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
-			Key: "golden", Operator: metav1.LabelSelectorOpIn, Values: []string{goldenPool, otherPool},
+			Key: "golden", Operator: metav1.LabelSelectorOpIn, Values: []string{goldenName, otherCell},
 		}}}
 		m := waitRunning(liveMachine(ns.Name, "far", "small", vol, either), 1)
 		e1 := &runtimev1alpha1.MachineInstance{}
 		Expect(central.Get(ctx, key("far.e1"), e1)).To(Succeed())
-		Expect(e1.Spec.PoolRef.Name).To(Equal(goldenPool), "the second pool does not exist yet")
+		Expect(e1.Spec.CellRef.Name).To(Equal(goldenName), "the second cell does not exist yet")
 		source := hostNamed(hosts, m.Status.Host)
 
-		By("starting a second pool cluster, pool-b, with its broker and one host")
-		hostB := startOtherPool(ctx)
+		By("starting a second cell, cell-b, with its broker and one host")
+		hostB := startOtherCell(ctx)
 		allHosts := func() []*fakeHost { return append(slices.Clone(hosts), hostB) }
 		releaseAtEnd(m, vol, hostB.client, allHosts)
 		violation := migrationHolds(vol, m, allHosts)
 
-		annotateMigrate(m, 1, map[string]string{computev1alpha1.AnnotationMigratePool: otherPool})
+		annotateMigrate(m, 1, map[string]string{computev1alpha1.AnnotationMigrateCell: otherCell})
 		m = waitMigrated(m, 2)
 		Expect(m.Status.Host).To(Equal(hostB.name))
 		Eventually(func(g Gomega) {
@@ -102,8 +102,8 @@ var _ = Describe("migration across pools and offline", func() {
 			g.Expect(c.Message).To(HavePrefix("live"))
 			e2 := &runtimev1alpha1.MachineInstance{}
 			g.Expect(central.Get(ctx, key("far.e2"), e2)).To(Succeed())
-			g.Expect(e2.Spec.PoolRef.Name).To(Equal(otherPool))
-			g.Expect(e2.Spec.PreviousPoolRef.Name).To(Equal(otherPool), "the pool hint")
+			g.Expect(e2.Spec.CellRef.Name).To(Equal(otherCell))
+			g.Expect(e2.Spec.PreviousCellRef.Name).To(Equal(otherCell), "the cell hint")
 			g.Expect(meta.IsStatusConditionTrue(e2.Status.Conditions, runtimev1alpha1.ConditionPromoted)).To(BeTrue())
 			va := &runtimev1alpha1.VolumeAttachment{}
 			g.Expect(central.Get(ctx, key("far.e2.data"), va)).To(Succeed())
@@ -111,9 +111,9 @@ var _ = Describe("migration across pools and offline", func() {
 		}).Should(Succeed())
 		Expect(central.Get(ctx, key("far.e1"), &runtimev1alpha1.Fence{})).To(Satisfy(apierrors.IsNotFound), "no Fence on success")
 
-		By("leaving one usable holder, on pool-b's host, once pool-a released the source")
+		By("leaving one usable holder, on cell-b's host, once cell-a released the source")
 		Eventually(func() ([]string, error) { return usableHolders(vol, allHosts()) }).Should(Equal([]string{hostB.name + "/" + string(m.UID)}))
-		Eventually(pool.Get).WithArguments(ctx, key("far.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(golden.Get).WithArguments(ctx, key("far.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, source, m)).To(BeFalse()) }).Should(Succeed())
 		Expect(violation()).NotTo(HaveOccurred())
 
@@ -125,7 +125,7 @@ var _ = Describe("migration across pools and offline", func() {
 	It("falls back to an offline migration when the only free host is of another migration group", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "inc", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		source := hostNamed(hosts, m.Status.Host)
 		other := otherHost(source)
 		setMigrationGroup(other, "other-rack")
@@ -151,7 +151,7 @@ var _ = Describe("migration across pools and offline", func() {
 		Expect(central.Get(ctx, key("inc.e2"), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound), "the burned target was deleted")
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 3, pool, hosts)
+		releaseMachine(m, 3, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
@@ -168,7 +168,7 @@ var _ = Describe("migration across pools and offline", func() {
 		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "ofl", "offline-only", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		violation := migrationHolds(vol, m, goldenHosts)
 
 		By("refusing Live, naming the class")
@@ -182,7 +182,7 @@ var _ = Describe("migration across pools and offline", func() {
 		Expect(m.Status.Migration.TargetTimedOut).To(BeFalse(), "no live attempt")
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
@@ -190,7 +190,7 @@ var _ = Describe("migration across pools and offline", func() {
 	It("never moves a Machine with an EmptyDisk live: Live is Blocked, and Auto goes straight to an offline migration", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "scratch", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		violation := migrationHolds(vol, m, goldenHosts)
 
 		By("refusing Live: the boot volume is an EmptyDisk, local to its host")
@@ -217,7 +217,7 @@ var _ = Describe("migration across pools and offline", func() {
 		Expect(m.Status.Migration.TargetTimedOut).To(BeFalse(), "no live attempt")
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
@@ -226,7 +226,7 @@ var _ = Describe("migration across pools and offline", func() {
 		network.DenyLiveMigration(key("deny.e1.eth0"))
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "deny", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		Eventually(func(g Gomega) {
 			na := &runtimev1alpha1.NetworkAttachment{}
 			g.Expect(central.Get(ctx, key("deny.e1.eth0"), na)).To(Succeed())
@@ -249,7 +249,7 @@ var _ = Describe("migration across pools and offline", func() {
 		Expect(m.Status.Migration.TargetTimedOut).To(BeFalse(), "no live attempt")
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})

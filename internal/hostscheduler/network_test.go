@@ -86,7 +86,7 @@ func TestNetworkMisfitMessage(t *testing.T) {
 
 	_, misfits := NetworkFit(hosts, nics, map[string]map[string]int64{"h-full": {"routed.test": 2}})
 	msg := NetworkMisfitMessage("p", misfits)
-	want := "no live host of pool p can realize the instance's interfaces: " +
+	want := "no live host of cell p can realize the instance's interfaces: " +
 		"interface eth0: plugin routed.test at capacity 2 has no room for the instance's 1 NIC(s) on it (host h-full); " +
 		"interface eth0: plugin routed.test is not offered (hosts h-00, h-01, h-02, h-03, h-04 and 25 more)"
 	if msg != want {

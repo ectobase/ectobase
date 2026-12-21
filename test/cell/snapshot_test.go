@@ -48,7 +48,7 @@ var _ = Describe("the allocation snapshot's exact-revision LISTs (a B7.5 gate)",
 
 	host := func(ctx context.Context, name string) *runtimev1alpha1.Host {
 		GinkgoHelper()
-		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}}}
 		Expect(adm.Create(ctx, h)).To(Succeed())
 		return h

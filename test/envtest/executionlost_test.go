@@ -42,7 +42,7 @@ var _ = Describe("a target whose execution state is lost before its promotion", 
 	It("is never promoted: the Machine is recovered past the lost epoch, which is fenced", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "lost", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		source := hostNamed(hosts, m.Status.Host)
 		target := otherHost(source)
 
@@ -59,7 +59,7 @@ var _ = Describe("a target whose execution state is lost before its promotion", 
 		Expect(promoted).To(BeFalse(), "the lost target was never promoted")
 		Expect(requested).To(BeTrue(), "its computelet asked for its recovery: True/Terminated, %s", computelet.ExecutionStateLostMessage)
 
-		releaseMachine(m, 3, pool, hosts)
+		releaseMachine(m, 3, golden, hosts)
 		deleteVolume(vol)
 	})
 
@@ -74,7 +74,7 @@ var _ = Describe("a target whose execution state is lost before its promotion", 
 	It("is never promoted when lost between its receive and central's commit: the source's outcome decides", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "early", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		source := hostNamed(hosts, m.Status.Host)
 		target := otherHost(source)
 		seen := watchLostTarget(client.ObjectKey{Namespace: ns.Name, Name: "early.e2"})
@@ -138,7 +138,7 @@ var _ = Describe("a target whose execution state is lost before its promotion", 
 		Expect(promoted).To(BeFalse(), "the lost target was never promoted")
 		Expect(requested).To(BeTrue(), "after the commit its computelet asked for its recovery: True/Terminated, %s", computelet.ExecutionStateLostMessage)
 
-		releaseMachine(m, 3, pool, hosts)
+		releaseMachine(m, 3, golden, hosts)
 		deleteVolume(vol)
 	})
 })

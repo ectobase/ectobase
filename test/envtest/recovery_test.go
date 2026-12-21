@@ -37,11 +37,11 @@ import (
 // fencing, advancing, and the next epoch booting.
 const recoveryTimeout = 90 * time.Second
 
-// goldenOnly selects the golden pool.
-var goldenOnly = &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenPool}}
+// goldenOnly selects the golden cell.
+var goldenOnly = &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenName}}
 
 // recoveryMachine creates the Machine name of class in namespace, on the
-// pools selector selects, with the interface eth0, an emptyDisk boot volume
+// cells selector selects, with the interface eth0, an emptyDisk boot volume
 // and the volume data naming vol.
 func recoveryMachine(namespace, name, class string, vol *storagev1alpha1.Volume, selector *metav1.LabelSelector) *computev1alpha1.Machine {
 	return createMachine(namespace, name, class, selector,
@@ -57,16 +57,16 @@ func liveMachine(namespace, name, class string, vol *storagev1alpha1.Volume, sel
 		computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}})
 }
 
-// createMachine creates the Machine name of class in namespace, on the pools
+// createMachine creates the Machine name of class in namespace, on the cells
 // selector selects, with the interface eth0 and volumes.
 func createMachine(namespace, name, class string, selector *metav1.LabelSelector, volumes ...computev1alpha1.MachineVolume) *computev1alpha1.Machine {
 	m := &computev1alpha1.Machine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 		Spec: computev1alpha1.MachineSpec{
-			MachineClassRef:     computev1alpha1.LocalObjectReference{Name: class},
-			MachinePoolSelector: selector,
-			Interfaces:          []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
-			Volumes:             volumes,
+			MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
+			CellSelector:    selector,
+			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
+			Volumes:         volumes,
 		},
 	}
 	Expect(central.Create(context.Background(), m)).To(Succeed())
@@ -265,7 +265,7 @@ var _ = Describe("recovery", func() {
 		Expect(central.Create(ctx, ns)).To(Succeed())
 	})
 
-	It("moves a Machine whose host is lost to the pool's other host, at the Volume's next epoch", func() {
+	It("moves a Machine whose host is lost to the cell's other host, at the Volume's next epoch", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "rec", "small", vol, goldenOnly), 1)
 		first := &runtimev1alpha1.VolumeAttachment{}
@@ -289,7 +289,7 @@ var _ = Describe("recovery", func() {
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name), "a Lost host gets nothing")
 		lost := &runtimev1alpha1.Host{}
 		Expect(lostHost.client.Get(ctx, client.ObjectKey{Name: lostHost.name}, lost)).To(Succeed())
-		Expect(lost.Status.LostAt).NotTo(BeNil(), "the pool records when it declared the host Lost, for its quarantine")
+		Expect(lost.Status.LostAt).NotTo(BeNil(), "the cell records when it declared the host Lost, for its quarantine")
 		expectFenced(ns.Name, "rec.e1", runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(Equal(lostHost.storageAddresses), "the volume backend got the lost host's addresses")
 		Expect(network.Fenced()).To(ContainElement(SatisfyAll(
@@ -304,8 +304,8 @@ var _ = Describe("recovery", func() {
 		Expect(second.Spec.Epoch).To(Equal(first.Spec.Epoch+1), "the next holder takes the Volume's next epoch, above the fence")
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(central.Get(ctx, key("rec.e2"), inst)).To(Succeed())
-		Expect(inst.Spec.PreviousPoolRef.Name).To(Equal(goldenPool))
-		Expect(inst.Spec.PoolRef.Name).To(Equal(goldenPool), "host loss stays in the pool")
+		Expect(inst.Spec.PreviousCellRef.Name).To(Equal(goldenName))
+		Expect(inst.Spec.CellRef.Name).To(Equal(goldenName), "host loss stays in the cell")
 
 		By("releasing epoch 1's Volume lock through the fence")
 		Eventually(central.Get).WithArguments(ctx, key("rec.e1.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
@@ -322,10 +322,10 @@ var _ = Describe("recovery", func() {
 		lostHost.returnToService()
 		back = true
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).Should(Succeed())
-		Eventually(pool.Get).WithArguments(ctx, key("rec.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(golden.Get).WithArguments(ctx, key("rec.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
@@ -382,7 +382,7 @@ var _ = Describe("recovery", func() {
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).Should(Succeed())
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 	})
 
@@ -435,7 +435,7 @@ var _ = Describe("recovery", func() {
 		}).Should(Succeed(), "the dead epoch's machine is deleted from its live host")
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
@@ -468,7 +468,7 @@ var _ = Describe("recovery", func() {
 		Eventually(recoveryReason).WithArguments(m).Should(Equal(computev1alpha1.ReasonRecovered))
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
@@ -505,14 +505,14 @@ var _ = Describe("recovery", func() {
 		m = waitRunning(m, 2)
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 	})
 
 	It("moves a Machine whose VM terminated as a migration races its recovery, whichever wins", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "race", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, func() []*fakeHost { return hosts })
+		releaseAtEnd(m, vol, golden, func() []*fakeHost { return hosts })
 		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
 
 		By("the VM dying, and a migration asked for as central sees it, within the terminated grace")
@@ -550,7 +550,7 @@ var _ = Describe("recovery", func() {
 		// the new one (foreign), and removed by the operator below.
 		epoch1 := h.network.AttachmentIDs()
 		old := &runtimev1alpha1.Host{}
-		Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, old)).To(Succeed())
+		Expect(golden.Get(ctx, client.ObjectKey{Name: h.name}, old)).To(Succeed())
 
 		By("stopping the cell controller manager")
 		goldenControllerManager.Stop()
@@ -562,19 +562,19 @@ var _ = Describe("recovery", func() {
 		})
 
 		By("deleting the Host: its computelet registers a new incarnation, Ready, renewing its Lease")
-		Expect(pool.Delete(ctx, old)).To(Succeed())
+		Expect(golden.Delete(ctx, old)).To(Succeed())
 		cur := &runtimev1alpha1.Host{}
 		Eventually(func(g Gomega) {
-			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, cur)).To(Succeed())
+			g.Expect(golden.Get(ctx, client.ObjectKey{Name: h.name}, cur)).To(Succeed())
 			g.Expect(cur.UID).NotTo(Equal(old.UID))
 			g.Expect(meta.IsStatusConditionTrue(cur.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
 			lease := &coordinationv1.Lease{}
-			g.Expect(pool.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)).To(Succeed())
+			g.Expect(golden.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)).To(Succeed())
 			g.Expect(hostlease.Of(cur.UID, lease)).NotTo(BeNil(), "the Lease names the new incarnation")
 		}).Should(Succeed())
 		copyRecovery := func(g Gomega) *metav1.Condition {
 			c := &runtimev1alpha1.MachineInstance{}
-			g.Expect(pool.Get(ctx, key("inc.e1"), c)).To(Succeed())
+			g.Expect(golden.Get(ctx, key("inc.e1"), c)).To(Succeed())
 			return meta.FindStatusCondition(c.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
 		}
 		Consistently(func(g Gomega) {
@@ -599,14 +599,14 @@ var _ = Describe("recovery", func() {
 		By("the new incarnation: neither Lost nor replaced, its Lease untouched, the new epoch not asked to recover")
 		Consistently(func(g Gomega) {
 			now := &runtimev1alpha1.Host{}
-			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, now)).To(Succeed())
+			g.Expect(golden.Get(ctx, client.ObjectKey{Name: h.name}, now)).To(Succeed())
 			g.Expect(now.UID).To(Equal(cur.UID))
 			g.Expect(meta.IsStatusConditionTrue(now.Status.Conditions, runtimev1alpha1.ConditionLost)).To(BeFalse())
 			lease := &coordinationv1.Lease{}
-			g.Expect(pool.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)).To(Succeed())
+			g.Expect(golden.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)).To(Succeed())
 			g.Expect(hostlease.Of(cur.UID, lease)).NotTo(BeNil())
 			second := &runtimev1alpha1.MachineInstance{}
-			g.Expect(pool.Get(ctx, key("inc.e2"), second)).To(Succeed())
+			g.Expect(golden.Get(ctx, key("inc.e2"), second)).To(Succeed())
 			g.Expect(meta.FindStatusCondition(second.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)).To(BeNil())
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 
@@ -623,7 +623,7 @@ var _ = Describe("recovery", func() {
 			_, err := h.network.Detach(ctx, &networkpluginv1alpha1.DetachRequest{AttachmentId: id})
 			Expect(err).NotTo(HaveOccurred())
 		}
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 	})
 })

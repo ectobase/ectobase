@@ -133,62 +133,58 @@ var _ = Describe("lifecycle controller", func() {
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 
-	It("recovers only the instances placed before their pool was Lost, so a new epoch placed on the Lost pool does not loop", func() {
+	It("recovers only the instances placed before their cell was Lost, so a new epoch placed on the Lost cell does not loop", func() {
 		m := newMachine("small")
 		e1 := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), e1)).To(Succeed())
-		pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "dead-" + ns.Name}}
-		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
-		DeferCleanup(testenv.DeletePool, ctx, k8sClient, pool)
-		// place plays a scheduler that keeps placing on the Lost pool, as one
+		cc := testenv.CreateCell(ctx, k8sClient, "dead-"+ns.Name, nil)
+		// place plays a scheduler that keeps placing on the Lost cell, as one
 		// whose cache has not seen Lost yet does.
 		place := func(name string) {
 			inst := &runtimev1alpha1.MachineInstance{}
-			if err := k8sClient.Get(ctx, key(name), inst); err != nil || inst.Spec.PoolRef != nil {
+			if err := k8sClient.Get(ctx, key(name), inst); err != nil || inst.Spec.CellRef != nil {
 				return
 			}
 			placement := runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).
-				WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool.Name)))
+				WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName(cc.Name).WithUID(cc.UID)))
 			Expect(k8sClient.Apply(ctx, placement, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
 		}
 		place("web.e1")
 		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost("host-1").WithHostAddresses(hostAddress))
 
-		By("declaring the pool Lost a second after epoch 1 was created, and later than that")
+		By("declaring the cell Lost a second after epoch 1 was created, and later than that")
 		lostAt := metav1.NewTime(e1.CreationTimestamp.Add(time.Second))
 		Eventually(time.Now).Should(BeTemporally(">", lostAt.Add(time.Second)))
-		lost := computeac.MachinePool(pool.Name).WithStatus(computeac.MachinePoolStatus().WithConditions(metav1ac.Condition().
+		lost := computeac.ComputeCell(cc.Name).WithStatus(computeac.ComputeCellStatus().WithConditions(metav1ac.Condition().
 			WithType(computev1alpha1.ConditionLost).WithStatus(metav1.ConditionTrue).WithReason(computev1alpha1.ReasonLeaseExpired).
 			WithMessage("test").WithLastTransitionTime(lostAt)))
 		Expect(k8sClient.Status().Apply(ctx, lost, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
 
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
-			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonPoolLost))
-			g.Expect(f.Spec.HostAddresses).To(Equal([]string{hostAddress}), "a lost pool's host is fenced at its addresses")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonCellLost))
+			g.Expect(f.Spec.HostAddresses).To(Equal([]string{hostAddress}), "a lost cell's host is fenced at its addresses")
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
 
-		By("placing every new epoch on the Lost pool")
+		By("placing every new epoch on the Lost cell")
 		Consistently(func(g Gomega) {
 			place(fmt.Sprintf("web.e%d", epochOf(g, m)))
-			g.Expect(epochOf(g, m)).To(Equal(int64(2)), "epoch 2 was placed after the pool was Lost: no victim of its loss")
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)), "epoch 2 was placed after the cell was Lost: no victim of its loss")
 			noFence(g, "web.e2")
 		}).WithTimeout(advanceBackoff + 3*time.Second).Should(Succeed())
 	})
 
-	It("reports an instance scheduled onto a pool after it was Lost, and leaves it to the operator", func() {
+	It("reports an instance scheduled onto a cell after it was Lost, and leaves it to the operator", func() {
 		m := newMachine("small")
 		e1 := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), e1)).To(Succeed())
-		pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "late-" + ns.Name}}
-		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
-		DeferCleanup(testenv.DeletePool, ctx, k8sClient, pool)
+		cc := testenv.CreateCell(ctx, k8sClient, "late-"+ns.Name, nil)
 
-		By("declaring the pool Lost a second after epoch 1 was created")
+		By("declaring the cell Lost a second after epoch 1 was created")
 		lostAt := metav1.NewTime(e1.CreationTimestamp.Add(time.Second))
 		Eventually(time.Now).Should(BeTemporally(">", lostAt.Add(time.Second)))
-		lost := computeac.MachinePool(pool.Name).WithStatus(computeac.MachinePoolStatus().WithConditions(metav1ac.Condition().
+		lost := computeac.ComputeCell(cc.Name).WithStatus(computeac.ComputeCellStatus().WithConditions(metav1ac.Condition().
 			WithType(computev1alpha1.ConditionLost).WithStatus(metav1.ConditionTrue).WithReason(computev1alpha1.ReasonLeaseExpired).
 			WithMessage("test").WithLastTransitionTime(lostAt)))
 		Expect(k8sClient.Status().Apply(ctx, lost, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
@@ -199,13 +195,13 @@ var _ = Describe("lifecycle controller", func() {
 				WithReason("Scheduled").WithMessage("test").WithLastTransitionTime(metav1.Now())))
 		Expect(k8sClient.Status().Apply(ctx, scheduled, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
 		placement := runtimeac.MachineInstance("web.e1", ns.Name).WithUID(e1.UID).
-			WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool.Name)))
+			WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName(cc.Name).WithUID(cc.UID)))
 		Expect(k8sClient.Apply(ctx, placement, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
 
 		Eventually(func(g Gomega) {
 			c := recoveryOf(g, m)
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
-			g.Expect(c.Message).To(ContainSubstring(pool.Name))
+			g.Expect(c.Message).To(ContainSubstring(cc.Name))
 			g.Expect(c.Message).To(ContainSubstring("after it was Lost"))
 			g.Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=1"))
 		}).Should(Succeed())
@@ -290,7 +286,7 @@ var _ = Describe("lifecycle controller", func() {
 
 		network.ReleaseFence(key("web.e1"))
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).
-			Should(Satisfy(apierrors.IsNotFound), "the Complete Fence stands in for the pool's release")
+			Should(Satisfy(apierrors.IsNotFound), "the Complete Fence stands in for the cell's release")
 	})
 
 	It("keeps the broker's hold on a grant of the fenced epoch that the Fence does not list", func() {
@@ -407,10 +403,10 @@ var _ = Describe("lifecycle controller", func() {
 		Consistently(func(g Gomega) { noFence(g, "web.e1") }).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 
-	It("reports a Machine every host of its pool rejected for want of room, and leaves it to the operator", func() {
+	It("reports a Machine every host of its cell rejected for want of room, and leaves it to the operator", func() {
 		m := newMachine("small")
 		rejected := condition("web.e1", runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonRejected).
-			WithStatus(metav1.ConditionFalse).WithMessage("no live host of pool pool-a has room for class small; hosts h-a, h-b rejected it for want of room")
+			WithStatus(metav1.ConditionFalse).WithMessage("no live host of cell cell-a has room for class small; hosts h-a, h-b rejected it for want of room")
 		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithConditions(rejected))
 		Eventually(func(g Gomega) {
 			c := recoveryOf(g, m)
@@ -432,10 +428,10 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
 		}).Should(Succeed())
 
-		By("deleting the Machine while the Wait policy holds its fenced epoch, whose pool never releases the grant")
+		By("deleting the Machine while the Wait policy holds its fenced epoch, whose cell never releases the grant")
 		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).
-			Should(Satisfy(apierrors.IsNotFound), "the Complete Fence stands in for the dead pool's release")
+			Should(Satisfy(apierrors.IsNotFound), "the Complete Fence stands in for the dead cell's release")
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web"), &computev1alpha1.Machine{}).Should(Satisfy(apierrors.IsNotFound))
 	})
 
@@ -468,7 +464,7 @@ var _ = Describe("lifecycle controller", func() {
 		}).WithTimeout(time.Second).Should(Succeed(), "held while it covers a grant the broker holds")
 		Expect(k8sClient.Delete(ctx, grant)).To(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).
-			Should(Satisfy(apierrors.IsNotFound), "the deleted Fence still stands in for the dead pool's release")
+			Should(Satisfy(apierrors.IsNotFound), "the deleted Fence still stands in for the dead cell's release")
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.Fence{}).Should(Satisfy(apierrors.IsNotFound))
 		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web"), &computev1alpha1.Machine{}).Should(Satisfy(apierrors.IsNotFound))

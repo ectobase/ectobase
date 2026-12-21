@@ -171,7 +171,7 @@ func TestCapacityAndExpansion(t *testing.T) {
 
 func TestFenceRequests(t *testing.T) {
 	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{
-		Reason:        runtimev1alpha1.FenceReasonPoolLost,
+		Reason:        runtimev1alpha1.FenceReasonCellLost,
 		HostAddresses: []string{"10.0.0.1", "fd00::1"},
 		Volumes: []runtimev1alpha1.FenceVolume{
 			{VolumeUID: "v1", UpToEpoch: 3, Pool: "vpool-a"},
@@ -187,9 +187,9 @@ func TestFenceRequests(t *testing.T) {
 		id    string
 		epoch int64
 	}{{"v1", 3}, {"v3", 1}} {
-		if got[i].GetVolumeId() != want.id || got[i].GetUpToEpoch() != want.epoch || got[i].GetReason() != "PoolLost" ||
+		if got[i].GetVolumeId() != want.id || got[i].GetUpToEpoch() != want.epoch || got[i].GetReason() != "CellLost" ||
 			!slices.Equal(got[i].GetHostAddresses(), []string{"10.0.0.1", "fd00::1"}) {
-			t.Errorf("request %d = %v, want %s up to %d for PoolLost, with the lost host's addresses", i, got[i], want.id, want.epoch)
+			t.Errorf("request %d = %v, want %s up to %d for CellLost, with the lost host's addresses", i, got[i], want.id, want.epoch)
 		}
 	}
 	if FenceRequests(f, "vpool-c") != nil {

@@ -53,7 +53,7 @@ var _ = AfterSuite(testenv.CleanupCellBinaries)
 var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	scheme := testenv.Scheme()
-	c, cell := testenv.StartPool(scheme, "pool-a")
+	c, cell := testenv.StartCellClient(scheme)
 	pool, cellEnv = c, cell
 
 	// The hostwatch runs as the cell controller manager (cell-controllers

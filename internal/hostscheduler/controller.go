@@ -55,8 +55,8 @@ const BindingFieldManager = "ectobase-host-binding"
 // which leaves it out, must not remove it.
 const NICFieldManager = "ectobase-host-scheduler-nics"
 
-// Reconciler binds the instances delivered to a pool cluster to live Hosts of
-// their pool. It runs a single worker, so two bindings never race for one
+// Reconciler binds the instances delivered to the cell to its live Hosts.
+// It runs a single worker, so two bindings never race for one
 // host's last room.
 type Reconciler struct {
 	client.Client
@@ -120,7 +120,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if inst.Spec.HostRef != nil {
 		return r.bound(ctx, inst, *inst.Spec.HostRef)
 	}
-	if inst.Spec.PoolRef == nil {
+	if inst.Spec.CellRef == nil {
 		return ctrl.Result{}, nil
 	}
 	if r.Classified != nil && !r.Classified() {
@@ -149,10 +149,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	pool := inst.Spec.PoolRef.Name
+	cell := inst.Spec.CellRef.Name
 	excluded := sets.New[string]()
 	for range placeAttempts {
-		hosts, records, misfits, quarantineEnd, err := r.candidates(ctx, pool, cfg, inst.UID)
+		hosts, records, misfits, quarantineEnd, err := r.candidates(ctx, cfg, inst.UID)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -181,7 +181,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		if !ok {
 			// Host and record changes, a Lease going live, instance
-			// deletions on the pool and configuration changes re-enqueue its
+			// deletions in the cell and configuration changes re-enqueue its
 			// bindable unbound instances. A quarantine ending makes no event:
 			// look again when the first ends.
 			reason := runtimev1alpha1.ReasonNoFit
@@ -190,12 +190,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				// operator is told (see UnplacedMessage), and central shows it.
 				reason = runtimev1alpha1.ReasonRejected
 			}
-			msg := UnplacedMessage(inst, pool, append(netMisfits, misfits...))
+			msg := UnplacedMessage(inst, cell, append(netMisfits, misfits...))
 			// A live target no host can receive at all is told which host
 			// lacks what (design §4.24), its own host aside.
 			if live := LiveTargetMessage(slices.DeleteFunc(slices.Clone(hosts), func(h HostInfo) bool { return siblings.Has(h.Name) }), inst); live != "" {
 				msg = live
-				if hint := RejectedHint(inst, pool); hint != "" {
+				if hint := RejectedHint(inst, cell); hint != "" {
 					msg += "; " + hint
 				}
 			}
@@ -588,16 +588,16 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 	return nets, vols, nil
 }
 
-// candidates returns pool's eligible hosts (LiveRecordedHosts: a Lease seen
+// candidates returns the cell's eligible hosts (LiveRecordedHosts: a Lease seen
 // renewed) that their allocation records, as the cache shows them, give
 // room (FromRecords), with each record's capacity and usage; the records by
 // host name; why the others were left out; and how long until the first of
-// pool's hosts in quarantine leaves it (see
+// the hosts in quarantine leaves it (see
 // hosteligibility.NextQuarantineEnd). The cache only proposes: each
 // placement reads its host's record and Host again (place).
-func (r *Reconciler) candidates(ctx context.Context, pool string, cfg runtimev1alpha1.CellConfigurationSpec, self types.UID) ([]HostInfo, map[string]*runtimev1alpha1.HostAllocation, []HostMisfit, time.Duration, error) {
+func (r *Reconciler) candidates(ctx context.Context, cfg runtimev1alpha1.CellConfigurationSpec, self types.UID) ([]HostInfo, map[string]*runtimev1alpha1.HostAllocation, []HostMisfit, time.Duration, error) {
 	hosts := &runtimev1alpha1.HostList{}
-	if err := r.List(ctx, hosts, client.MatchingLabels{runtimev1alpha1.LabelPool: pool}); err != nil {
+	if err := r.List(ctx, hosts); err != nil {
 		return nil, nil, nil, 0, fmt.Errorf("listing hosts: %w", err)
 	}
 	leases := &coordinationv1.LeaseList{}
@@ -617,7 +617,7 @@ func (r *Reconciler) candidates(ctx context.Context, pool string, cfg runtimev1a
 	// A host counts once a renewal of its Lease was seen: a renewTime only
 	// found (at a start) may have been written by a computelet long gone.
 	live := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
-	eligible := LiveRecordedHosts(pool, hosts.Items, leases.Items, records, nil, live, now, cfg)
+	eligible := LiveRecordedHosts(hosts.Items, leases.Items, records, nil, live, now, cfg)
 	roomy, misfits := FromRecords(eligible, records, self)
 	next := hosteligibility.Sooner(hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg), hosteligibility.NextRecordQuarantineEnd(records, now))
 	return roomy, records, misfits, next, nil
@@ -946,20 +946,11 @@ func ignoreGone(err error) error {
 	return err
 }
 
-// unboundIn returns a request for every instance of pool that a host with
-// room could take now: unbound, Active, not terminating, and with every grant
-// copy Ready (see Bindable). They are what a change that may make room on
-// pool wakes up.
-func (r *Reconciler) unboundIn(ctx context.Context, pool string) []reconcile.Request {
-	if pool == "" {
-		return nil
-	}
-	return r.unbound(ctx, func(p string) bool { return p == pool })
-}
-
-// unbound returns a request for every instance a host with room could take
-// now (see unboundIn) on a pool that matches.
-func (r *Reconciler) unbound(ctx context.Context, matches func(pool string) bool) []reconcile.Request {
+// unbound returns a request for every instance of the cell that a host
+// with room could take now: placed, unbound, Active, not terminating, and
+// with every grant copy Ready (see Bindable). They are what a change that
+// may make room wakes up.
+func (r *Reconciler) unbound(ctx context.Context) []reconcile.Request {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, instances); err != nil {
 		return nil
@@ -967,7 +958,7 @@ func (r *Reconciler) unbound(ctx context.Context, matches func(pool string) bool
 	var reqs []reconcile.Request
 	for i := range instances.Items {
 		inst := &instances.Items[i]
-		if inst.Spec.PoolRef == nil || !matches(inst.Spec.PoolRef.Name) || inst.Spec.HostRef != nil || !inst.DeletionTimestamp.IsZero() {
+		if inst.Spec.CellRef == nil || inst.Spec.HostRef != nil || !inst.DeletionTimestamp.IsZero() {
 			continue
 		}
 		nets, vols, err := r.grants(ctx, inst)
@@ -978,15 +969,6 @@ func (r *Reconciler) unbound(ctx context.Context, matches func(pool string) bool
 		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(inst)})
 	}
 	return reqs
-}
-
-// poolOfHost returns the pool of the Host named host, or "" if there is none.
-func (r *Reconciler) poolOfHost(ctx context.Context, host string) string {
-	h := &runtimev1alpha1.Host{}
-	if err := r.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
-		return ""
-	}
-	return h.Labels[runtimev1alpha1.LabelPool]
 }
 
 // SetupWithManager registers the host scheduler with a single worker.
@@ -1011,27 +993,13 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: instance}}}
 	})
 
-	// A change that may make room on a pool wakes that pool's instances
-	// waiting for room: a Host added, changed or removed (on an update, the
-	// pool before and after), a Lease going live, or an instance deleted.
-	byHost := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		return r.unboundIn(ctx, obj.GetLabels()[runtimev1alpha1.LabelPool])
-	})
-	byLeaseHost := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		return r.unboundIn(ctx, r.poolOfHost(ctx, obj.GetName()))
-	})
-	// A change of the cell's configuration (a quarantine shortened or
-	// lengthened, the configuration created at last) may make room on any
-	// pool, or take it away: every waiting instance looks again at once.
-	byConfiguration := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
-		return r.unbound(ctx, func(string) bool { return true })
-	})
-	byInstancePool := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		inst, ok := obj.(*runtimev1alpha1.MachineInstance)
-		if !ok || inst.Spec.PoolRef == nil {
-			return nil
-		}
-		return r.unboundIn(ctx, inst.Spec.PoolRef.Name)
+	// A change that may make room wakes the cell's instances waiting for
+	// room: a Host added, changed or removed, a Lease going live, a record
+	// changing, an instance deleted, or a change of the cell's
+	// configuration (a quarantine shortened or lengthened, the
+	// configuration created at last).
+	waiting := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+		return r.unbound(ctx)
 	})
 
 	// Only a Lease going live makes room: a renewal seen to happen after the
@@ -1064,13 +1032,13 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&runtimev1alpha1.MachineInstance{}).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, grantToInstance).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, grantToInstance).
-		Watches(&runtimev1alpha1.Host{}, byHost).
-		Watches(&coordinationv1.Lease{}, byLeaseHost, builder.WithPredicates(leaseWentLive)).
-		Watches(&runtimev1alpha1.MachineInstance{}, byInstancePool, builder.WithPredicates(deleted)).
-		Watches(&runtimev1alpha1.CellConfiguration{}, byConfiguration).
+		Watches(&runtimev1alpha1.Host{}, waiting).
+		Watches(&coordinationv1.Lease{}, waiting, builder.WithPredicates(leaseWentLive)).
+		Watches(&runtimev1alpha1.MachineInstance{}, waiting, builder.WithPredicates(deleted)).
+		Watches(&runtimev1alpha1.CellConfiguration{}, waiting).
 		// A record that changes (cleared, released, its capacity) may make
 		// room on its host.
-		Watches(&runtimev1alpha1.HostAllocation{}, byLeaseHost).
+		Watches(&runtimev1alpha1.HostAllocation{}, waiting).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r.tracked())
 }

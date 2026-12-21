@@ -25,7 +25,6 @@ type config struct {
 	centralKubeconfig       string
 	cellKubeconfig          string
 	cell                    string
-	pool                    string
 	leaseNamespace          string
 	metricsAddr             string
 	probeAddr               string
@@ -60,7 +59,8 @@ func parseFlags(args []string) (*config, error) {
 // replaced them (a hard cutover; cell-controllers plan A D-A10, D-A13,
 // plan B D-B8).
 var removed = map[string]string{
-	"pools":                     "--pools was replaced by --cell and --pool: a broker serves one cell and its one pool",
+	"pools":                     "--pools was replaced by --cell: a broker serves one cell",
+	"pool":                      "--pool was removed: a broker serves one ComputeCell (--cell), which central places on directly",
 	"pool-lease-duration":       "--pool-lease-duration was removed: the heartbeat Lease is ectobase-cells/cell-<cell>, see --heartbeat-duration",
 	"pool-lease-namespace":      "--pool-lease-namespace was removed: the heartbeat Lease is ectobase-cells/cell-<cell>",
 	"central-credential-status": "--central-credential-status was removed: the credential status is read beside the token file of --central-kubeconfig (<tokenFile>.status.json)",
@@ -77,7 +77,6 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.StringVar(&c.centralKubeconfig, "central-kubeconfig", "", "Kubeconfig of central, as the cell's principal ectobase-cells/<cell>, with central's CA (required).")
 	fs.StringVar(&c.cellKubeconfig, "cell-kubeconfig", "", "Kubeconfig of the cell-apiserver, with the broker's certificate (required). The broker reaches no other API of its cell.")
 	fs.StringVar(&c.cell, "cell", "", "The ComputeCell this cell is (required).")
-	fs.StringVar(&c.pool, "pool", "", "The cell's MachinePool, which its ComputeCell designates (required).")
 	fs.StringVar(&c.leaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the hosts' Leases, which computelets renew.")
 	fs.StringVar(&c.metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
 	fs.StringVar(&c.probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
@@ -92,16 +91,14 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	c.centralAPI.Register(fs, "central-api", "central", clientrate.Controllers)
 	c.zap.BindFlags(fs)
 	return fs, func() (*config, error) {
-		if c.centralKubeconfig == "" || c.cellKubeconfig == "" || c.cell == "" || c.pool == "" {
-			return nil, errors.New("--central-kubeconfig, --cell-kubeconfig, --cell and --pool are required")
+		if c.centralKubeconfig == "" || c.cellKubeconfig == "" || c.cell == "" {
+			return nil, errors.New("--central-kubeconfig, --cell-kubeconfig and --cell are required")
 		}
-		// A cell names a ComputeCell and its principal's ServiceAccount, a
-		// pool a MachinePool and a label value: DNS-1123 labels. A name
-		// central can never serve would keep the broker retrying forever.
-		for flagName, v := range map[string]string{"--cell": c.cell, "--pool": c.pool} {
-			if errs := validation.IsDNS1123Label(v); len(errs) > 0 {
-				return nil, fmt.Errorf("%s: %q is not a DNS-1123 label: %s", flagName, v, strings.Join(errs, "; "))
-			}
+		// A cell names a ComputeCell, its principal's ServiceAccount and a
+		// label value: a DNS-1123 label. A name central can never serve
+		// would keep the broker retrying forever.
+		if errs := validation.IsDNS1123Label(c.cell); len(errs) > 0 {
+			return nil, fmt.Errorf("--cell: %q is not a DNS-1123 label: %s", c.cell, strings.Join(errs, "; "))
 		}
 		switch {
 		case c.heartbeatDuration < time.Second:

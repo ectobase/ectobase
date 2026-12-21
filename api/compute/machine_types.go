@@ -22,8 +22,9 @@ type MachineSpec struct {
 	Power Power
 	// MachineClassRef names the MachineClass, which sets the Machine's resources.
 	MachineClassRef LocalObjectReference
-	// MachinePoolSelector restricts the pools the Machine may be placed on.
-	MachinePoolSelector *metav1.LabelSelector
+	// CellSelector restricts the cells the Machine may be placed on: it selects
+	// over ComputeCell labels.
+	CellSelector *metav1.LabelSelector
 	// Interfaces are the network interfaces; each is realized by a NetworkAttachment.
 	Interfaces []MachineInterface
 	// Volumes are the disks; each volumeRef names a Volume in the Machine's namespace, attached through a VolumeAttachment.
@@ -145,8 +146,8 @@ type MachineMigrationStatus struct {
 	// the attempt ends; the Migration condition it ended with names it.
 	OfflineReason string
 	Trigger       MigrationTrigger
-	// TargetPool and TargetHost are the attempt's optional hints.
-	TargetPool string
+	// TargetCell and TargetHost are the attempt's optional hints.
+	TargetCell string
 	TargetHost string
 	// SourceHost is the host the source epoch ran on when the attempt started.
 	SourceHost string
@@ -165,9 +166,9 @@ type MachineMigrationStatus struct {
 	// Machine over: the source reports it durably Cancelled, or durably
 	// Failed before its transfer started.
 	HandedOff string
-	// TargetLost is set once a live attempt saw its target's host or pool
+	// TargetLost is set once a live attempt saw its target's host or cell
 	// Lost. Its rollback then releases the target's grants without waiting
-	// for the dead pool, once the source's outcome is known not to be a
+	// for the dead cell, once the source's outcome is known not to be a
 	// success: a target that never received the Machine was never promoted.
 	TargetLost bool
 
@@ -198,7 +199,7 @@ type MachineStatus struct {
 	Migration *MachineMigrationStatus
 	// Conditions holds VolumesReady, written by the instance controller,
 	// Recovery, written by the lifecycle controller while it recovers the
-	// Machine from a lost host or pool or on the recover annotation, and
+	// Machine from a lost host or cell or on the recover annotation, and
 	// Migration, written by the lifecycle controller while it migrates it.
 	Conditions []metav1.Condition
 }

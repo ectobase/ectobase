@@ -25,11 +25,11 @@ import (
 
 // The central cache holds the cell's own objects only, by the selectors
 // central's authorizer accepts from the cell's principal (spec §3.4): its
-// ComputeCell and MachinePool by name, the runtime objects by its pool's
+// ComputeCell by name, the runtime objects by its cell
 // label (Equals, never "in"); MachineClasses, which every cell reads, in
 // full; nothing else.
 func TestCentralCacheOptions(t *testing.T) {
-	o := broker.CentralCacheOptions("cell-a", "pool-a")
+	o := broker.CentralCacheOptions("cell-a")
 	byName := map[reflect.Type]string{}
 	for obj, by := range o.ByObject {
 		typ := reflect.TypeOf(obj).Elem()
@@ -38,12 +38,8 @@ func TestCentralCacheOptions(t *testing.T) {
 			if by.Field == nil || by.Field.String() != fields.OneTermEqualSelector("metadata.name", "cell-a").String() || by.Label != nil {
 				t.Errorf("ComputeCell by %v / %v", by.Field, by.Label)
 			}
-		case *computev1alpha1.MachinePool:
-			if by.Field == nil || by.Field.String() != fields.OneTermEqualSelector("metadata.name", "pool-a").String() || by.Label != nil {
-				t.Errorf("MachinePool by %v / %v", by.Field, by.Label)
-			}
 		case *runtimev1alpha1.MachineInstance, *runtimev1alpha1.NetworkAttachment, *runtimev1alpha1.VolumeAttachment, *runtimev1alpha1.HostProviderStatus:
-			if by.Label == nil || by.Label.String() != labels.SelectorFromSet(labels.Set{runtimev1alpha1.LabelPool: "pool-a"}).String() || by.Field != nil {
+			if by.Label == nil || by.Label.String() != labels.SelectorFromSet(labels.Set{runtimev1alpha1.LabelCell: "cell-a"}).String() || by.Field != nil {
 				t.Errorf("%s by %v / %v", typ.Name(), by.Field, by.Label)
 			}
 		default:
@@ -51,8 +47,8 @@ func TestCentralCacheOptions(t *testing.T) {
 		}
 		byName[typ] = typ.Name()
 	}
-	if len(byName) != 6 {
-		t.Errorf("selected kinds %v, want ComputeCell, MachinePool, MachineInstance, NetworkAttachment, VolumeAttachment, HostProviderStatus", byName)
+	if len(byName) != 5 {
+		t.Errorf("selected kinds %v, want ComputeCell, MachineInstance, NetworkAttachment, VolumeAttachment, HostProviderStatus", byName)
 	}
 	if o.DefaultLabelSelector != nil || o.DefaultFieldSelector != nil || len(o.DefaultNamespaces) != 0 {
 		t.Errorf("defaults %+v: only MachineClasses are cached unscoped", o)
@@ -85,7 +81,7 @@ func TestAssembleRunsNoHostControllers(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := &recorder{Manager: mgr}
-	if _, err := broker.Assemble(rec, broker.Config{Cell: "cell-a", Pool: "pool-a", CentralConfig: cfg, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}); err != nil {
+	if _, err := broker.Assemble(rec, broker.Config{Cell: "cell-a", CentralConfig: cfg, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}); err != nil {
 		t.Fatal(err)
 	}
 	if len(rec.added) == 0 {

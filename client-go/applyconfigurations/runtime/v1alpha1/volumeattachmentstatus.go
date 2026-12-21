@@ -19,9 +19,9 @@ import (
 type VolumeAttachmentStatusApplyConfiguration struct {
 	// Phase is the grant's progress; empty means Pending.
 	Phase *runtimev1alpha1.GrantPhase `json:"phase,omitempty"`
-	// AllowedTopology lists the pools, as label selectors over MachinePool
+	// AllowedTopology lists the cells, as label selectors over ComputeCell
 	// labels, on which the provider can realize the grant. Any term may match;
-	// empty once Constrained means any pool.
+	// empty once Constrained means any cell.
 	AllowedTopology []v1.LabelSelectorApplyConfiguration `json:"allowedTopology,omitempty"`
 	// Context is the protobuf-encoded ERI VolumeConnection, written once the grant is Ready.
 	Context []byte `json:"context,omitempty"`

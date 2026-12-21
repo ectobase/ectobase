@@ -17,19 +17,22 @@ type MachineInstanceSpec struct {
 	Power Power `json:"power,omitempty"`
 	// Class is the machine class resolved when the instance was expanded.
 	Class InstanceClass `json:"class"`
-	// PoolSelector restricts the pools the instance may be placed on.
+	// CellSelector restricts the cells the instance may be placed on: it
+	// selects over ComputeCell labels.
 	// +optional
-	PoolSelector *metav1.LabelSelector `json:"poolSelector,omitempty"`
-	// PoolRef is the pool the scheduler placed the instance on.
+	CellSelector *metav1.LabelSelector `json:"cellSelector,omitempty"`
+	// CellRef is the ComputeCell the scheduler placed the instance on, by
+	// name and UID: set once (the commit), never changed. A cell recreated
+	// under the name is another cell, and inherits nothing.
 	// +optional
-	PoolRef *LocalObjectReference `json:"poolRef,omitempty"`
-	// PreviousPoolRef is the pool the previous epoch's instance was placed
+	CellRef *CellObjectReference `json:"cellRef,omitempty"`
+	// PreviousCellRef is the cell the previous epoch's instance was placed
 	// on, set by the instance controller when it expands the next epoch. The
-	// scheduler prefers it among the pools that fit.
+	// scheduler prefers it among the cells that fit.
 	// +optional
-	PreviousPoolRef *LocalObjectReference `json:"previousPoolRef,omitempty"`
+	PreviousCellRef *CellObjectReference `json:"previousCellRef,omitempty"`
 	// HostRef is the host incarnation the host scheduler bound the instance
-	// to: the Host's name and UID. It is set only on a pool-cluster copy.
+	// to: the Host's name and UID. It is set only on a cell copy.
 	// +optional
 	HostRef *HostReference `json:"hostRef,omitempty"`
 	// Migration, on a live migration's source, carries the target's endpoint.
@@ -102,7 +105,7 @@ type MachineInstanceStatus struct {
 	// the bound host's storage-network addresses (Host status.addresses).
 	// A Host that is gone keeps its last reflection, as a lost host must
 	// stay fenceable. The lifecycle controller copies it into a HostLost or
-	// PoolLost Fence of the instance's epoch (spec.hostAddresses).
+	// CellLost Fence of the instance's epoch (spec.hostAddresses).
 	// +optional
 	// +listType=atomic
 	HostAddresses []string `json:"hostAddresses,omitempty"`
@@ -115,7 +118,7 @@ type MachineInstanceStatus struct {
 // +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// MachineInstance is the realization of one Machine at one epoch on one pool.
+// MachineInstance is the realization of one Machine at one epoch on one cell.
 type MachineInstance struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

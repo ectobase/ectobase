@@ -1,8 +1,8 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package hostscheduler binds the instances delivered to a pool cluster to
-// the hosts of their pool, and computes the capacity those hosts offer.
+// Package hostscheduler binds the instances delivered to a cell to the
+// cell's hosts, and computes the capacity those hosts offer.
 package hostscheduler
 
 import (
@@ -128,21 +128,21 @@ func AddUsage(used map[string]corev1.ResourceList, host string, resources corev1
 	}
 }
 
-// LiveHosts returns the hosts labelled with pool that are eligible at now
+// LiveHosts returns the cell's hosts that are eligible at now
 // (hosteligibility.Eligible: Lease live, not Lost, not quarantined, not
 // draining, Ready), each with its Lease the Lease named after it, and with
 // their usage from used. live is a liveness.Observer's Live at the local
 // time, now: a Lease's renewTime is never compared with the local clock.
 // cfg is the cell's configuration.
-func LiveHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool,
+func LiveHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool,
 	now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) []HostInfo {
-	return LiveRecordedHosts(pool, hosts, leases, nil, used, live, now, cfg)
+	return LiveRecordedHosts(hosts, leases, nil, used, live, now, cfg)
 }
 
 // LiveRecordedHosts is LiveHosts that also leaves out a host whose
 // allocation record, in records by host name, runs a lost-host quarantine
 // (lostQuarantineUntil; hosteligibility.Eligible).
-func LiveRecordedHosts(pool string, hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, records map[string]*runtimev1alpha1.HostAllocation,
+func LiveRecordedHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, records map[string]*runtimev1alpha1.HostAllocation,
 	used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) []HostInfo {
 	byName := make(map[string]*coordinationv1.Lease, len(leases))
 	for i := range leases {
@@ -151,7 +151,7 @@ func LiveRecordedHosts(pool string, hosts []runtimev1alpha1.Host, leases []coord
 	var infos []HostInfo
 	for i := range hosts {
 		h := &hosts[i]
-		if h.Labels[runtimev1alpha1.LabelPool] != pool || !hosteligibility.Eligible(h, byName[h.Name], records[h.Name], live, now, cfg) {
+		if !hosteligibility.Eligible(h, byName[h.Name], records[h.Name], live, now, cfg) {
 			continue
 		}
 		info := HostInfo{Name: h.Name, UID: h.UID, Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels}
@@ -216,14 +216,14 @@ func readyAt(phase runtimev1alpha1.GrantPhase, grantEpoch, epoch int64) bool {
 	return phase == runtimev1alpha1.GrantPhaseReady && grantEpoch == epoch
 }
 
-// ClassCapacity is what a pool reports for one machine class.
+// ClassCapacity is what a cell reports for one machine class.
 type ClassCapacity struct {
 	Name        string
 	Allocatable int64
 	Allocated   int64
 }
 
-// Capacity computes a pool's capacity per class from its live hosts and its
+// Capacity computes a cell's capacity per class from its live hosts and its
 // instances:
 //   - allocated(c) is the instances of class c, bound or queued, not terminating
 //   - allocatable(c) is max(0, Σ_h fits_h(c) − queued_unbound(c))
@@ -361,16 +361,16 @@ func LiveTargetMessage(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance) 
 	return fmt.Sprintf("no host in migration group %q supports live migration: %s", inst.Spec.MigrationGroup, strings.Join(parts, "; "))
 }
 
-// NoFitMessage says why no host of pool takes inst.
-func NoFitMessage(inst *runtimev1alpha1.MachineInstance, pool string) string {
-	msg := fmt.Sprintf("no live host of pool %s has room for class %s", pool, inst.Spec.Class.Name)
+// NoFitMessage says why no host of cell takes inst.
+func NoFitMessage(inst *runtimev1alpha1.MachineInstance, cell string) string {
+	msg := fmt.Sprintf("no live host of cell %s has room for class %s", cell, inst.Spec.Class.Name)
 	if inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
 		msg += fmt.Sprintf(" among the live-migration hosts of migration group %q", inst.Spec.MigrationGroup)
 	}
 	if ref := inst.Spec.TargetHostRef; ref != nil && inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
 		msg += fmt.Sprintf(" on host %s, which the migration asks for", ref.Name)
 	}
-	if hint := RejectedHint(inst, pool); hint != "" {
+	if hint := RejectedHint(inst, cell); hint != "" {
 		msg += "; " + hint
 	}
 	return msg
@@ -378,13 +378,13 @@ func NoFitMessage(inst *runtimev1alpha1.MachineInstance, pool string) string {
 
 // RejectedHint names the hosts that rejected inst (RejectedHosts) and how to
 // move it on, or is empty when none did.
-func RejectedHint(inst *runtimev1alpha1.MachineInstance, pool string) string {
+func RejectedHint(inst *runtimev1alpha1.MachineInstance, cell string) string {
 	rejected := RejectedHosts(inst)
 	if rejected.Len() == 0 {
 		return ""
 	}
-	return fmt.Sprintf("hosts %s rejected it for want of room, and never take it at epoch %d: add capacity to pool %s, or annotate the Machine %s=%d to move it to a new epoch",
-		strings.Join(sets.List(rejected), ", "), inst.Spec.Epoch, pool, computev1alpha1.AnnotationRecover, inst.Spec.Epoch)
+	return fmt.Sprintf("hosts %s rejected it for want of room, and never take it at epoch %d: add capacity to cell %s, or annotate the Machine %s=%d to move it to a new epoch",
+		strings.Join(sets.List(rejected), ", "), inst.Spec.Epoch, cell, computev1alpha1.AnnotationRecover, inst.Spec.Epoch)
 }
 
 // Rejected reports whether inst's host rejected it for want of room

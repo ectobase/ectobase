@@ -42,9 +42,9 @@ const (
 	// epoch; removing it before the switchover cancels the migration. The
 	// apiserver rejects a malformed value, and an invalid hint or mode.
 	AnnotationMigrate = compute.AnnotationMigrate
-	// AnnotationMigratePool optionally names the MachinePool to migrate to:
+	// AnnotationMigrateCell optionally names the ComputeCell to migrate to:
 	// a DNS-1123 label.
-	AnnotationMigratePool = compute.AnnotationMigratePool
+	AnnotationMigrateCell = compute.AnnotationMigrateCell
 	// AnnotationMigrateHost optionally names the Host to migrate to: a
 	// DNS-1123 label.
 	AnnotationMigrateHost = compute.AnnotationMigrateHost
@@ -60,7 +60,7 @@ func MigrationActive(st *MachineMigrationStatus) bool {
 
 // InvalidAnnotations returns what the apiserver's validation finds wrong
 // with the lifecycle annotations among annotations (migrate, migrate-mode,
-// migrate-host, migrate-pool and recover), or nil. The apiserver rejects a
+// migrate-host, migrate-cell and recover), or nil. The apiserver rejects a
 // Machine carrying them; a controller that meets one anyway treats it as a
 // refusal, never as no request.
 func InvalidAnnotations(annotations map[string]string) error {

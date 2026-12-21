@@ -134,10 +134,10 @@ func TestExpandInstanceWithOptions(t *testing.T) {
 	class := testClass()
 	class.Migration = &runtimev1alpha1.InstanceClassMigration{}
 	got := ExpandInstanceWith(testMachine(), 3, class, InstanceOptions{
-		Role: runtimev1alpha1.RoleMigrationTarget, PowerOff: true, PreviousPool: "pool-b", MigrationGroup: "g1", TargetHost: "host-9", ReceiveAttemptID: "a-1",
+		Role: runtimev1alpha1.RoleMigrationTarget, PowerOff: true, PreviousCell: &runtimev1alpha1.CellObjectReference{Name: "cell-b", UID: "c2"}, MigrationGroup: "g1", TargetHost: "host-9", ReceiveAttemptID: "a-1",
 	})
 	s := got.Spec
-	if *s.Role != runtimev1alpha1.RoleMigrationTarget || *s.Power != runtimev1alpha1.PowerOff || *s.PreviousPoolRef.Name != "pool-b" ||
+	if *s.Role != runtimev1alpha1.RoleMigrationTarget || *s.Power != runtimev1alpha1.PowerOff || *s.PreviousCellRef.Name != "cell-b" || *s.PreviousCellRef.UID != "c2" ||
 		*s.MigrationGroup != "g1" || *s.TargetHostRef.Name != "host-9" || *s.Migration.ReceiveAttemptID != "a-1" {
 		t.Fatalf("spec = %+v", s)
 	}

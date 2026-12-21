@@ -27,11 +27,11 @@ type Request struct {
 	// Mode is the mode asked for: Live, Offline or Auto, or an unknown value,
 	// which ChooseMode blocks.
 	Mode computev1alpha1.MigrationMode
-	// Pool and Host are a manual request's optional hints.
-	Pool, Host string
+	// Cell and Host are a manual request's optional hints.
+	Cell, Host string
 	// Blocked, when set, says why the request cannot start: a manual
 	// request whose annotations the apiserver would reject. The Machine is
-	// Blocked with it; Mode, Pool and Host are then unset.
+	// Blocked with it; Mode, Cell and Host are then unset.
 	Blocked string
 }
 
@@ -39,8 +39,8 @@ type Request struct {
 // none), to migrate, or nil (migration spec §2):
 //  1. the annotation compute.ectobase.dev/migrate naming N: Manual, in the
 //     mode compute.ectobase.dev/migrate-mode names (Auto without it), with
-//     the migrate-pool and migrate-host hints
-//  2. inst's MigrationRequested, which its pool sets while its host drains:
+//     the migrate-cell and migrate-host hints
+//  2. inst's MigrationRequested, which its cell sets while its host drains:
 //     Drain, Auto, without hints
 //
 // The apiserver rejects malformed migrate annotations; one met anyway is
@@ -65,7 +65,7 @@ func Requested(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance
 		return &Request{
 			Trigger: computev1alpha1.MigrationTriggerManual,
 			Mode:    mode,
-			Pool:    m.Annotations[computev1alpha1.AnnotationMigratePool],
+			Cell:    m.Annotations[computev1alpha1.AnnotationMigrateCell],
 			Host:    m.Annotations[computev1alpha1.AnnotationMigrateHost],
 		}
 	}
@@ -85,7 +85,7 @@ func blockedRequest(err error) *Request {
 func migrateAnnotations(m *computev1alpha1.Machine) map[string]string {
 	out := map[string]string{}
 	for _, key := range []string{computev1alpha1.AnnotationMigrate, computev1alpha1.AnnotationMigrateMode,
-		computev1alpha1.AnnotationMigratePool, computev1alpha1.AnnotationMigrateHost} {
+		computev1alpha1.AnnotationMigrateCell, computev1alpha1.AnnotationMigrateHost} {
 		if v, ok := m.Annotations[key]; ok {
 			out[key] = v
 		}
@@ -113,7 +113,7 @@ func manualRequest(m *computev1alpha1.Machine) bool {
 	return ok && m.Status.Epoch > 0 && v == strconv.FormatInt(m.Status.Epoch, 10)
 }
 
-// drainRequest reports whether inst's pool asks for its migration.
+// drainRequest reports whether inst's cell asks for its migration.
 func drainRequest(inst *runtimev1alpha1.MachineInstance) bool {
 	return inst != nil && meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
 }
@@ -300,7 +300,7 @@ func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.Migrati
 		Mode:             mode,
 		OfflineReason:    offlineReason,
 		Trigger:          req.Trigger,
-		TargetPool:       req.Pool,
+		TargetCell:       req.Cell,
 		TargetHost:       req.Host,
 		SourceHost:       sourceHost,
 		StartTime:        &now,
@@ -338,8 +338,8 @@ type Cause struct {
 	MigrateFailed bool
 	// TargetTimedOut: no target became Ready within the prepare timeout.
 	TargetTimedOut bool
-	// TargetLost: the target's host or pool is lost, whichever cause the
-	// message names. The rollback releases its grants without the dead pool.
+	// TargetLost: the target's host or cell is lost, whichever cause the
+	// message names. The rollback releases its grants without the dead cell.
 	TargetLost bool
 }
 
@@ -489,32 +489,32 @@ func rollbackCause(a LiveAttempt) (Cause, bool) {
 
 // OfflineRollbackCause returns why an offline attempt that has no Fence yet
 // rolls back (migration spec §3a), or false: the source epoch's recovery,
-// the trigger gone (cancel), or a pool hint, missingPool, naming no pool.
+// the trigger gone (cancel), or a cell hint, missingCell, naming no cell.
 // Once its Fence exists, an offline attempt runs forward.
-func OfflineRollbackCause(requested bool, sourceRecovery runtimev1alpha1.FenceReason, missingPool string) (string, bool) {
+func OfflineRollbackCause(requested bool, sourceRecovery runtimev1alpha1.FenceReason, missingCell string) (string, bool) {
 	switch {
 	case sourceRecovery != "":
 		return fmt.Sprintf("the source epoch is being recovered (%s)", sourceRecovery), true
 	case !requested:
 		return "cancelled: nothing asks for the migration any more", true
-	case missingPool != "":
-		return fmt.Sprintf("the target pool %s does not exist", missingPool), true
+	case missingCell != "":
+		return fmt.Sprintf("the target cell %s does not exist", missingCell), true
 	}
 	return "", false
 }
 
-// TargetLost says why a live target, whose MachinePool is pool (nil if
-// unplaced or unknown), is lost, or returns "": its pool asks for its
-// recovery from a lost host (HostLossRequested), or its pool is Lost.
-func TargetLost(target *runtimev1alpha1.MachineInstance, pool *computev1alpha1.MachinePool) string {
+// TargetLost says why a live target, whose ComputeCell is cell (nil if
+// unplaced or unknown), is lost, or returns "": its cell asks for its
+// recovery from a lost host (HostLossRequested), or its cell is Lost.
+func TargetLost(target *runtimev1alpha1.MachineInstance, cell *computev1alpha1.ComputeCell) string {
 	if target == nil {
 		return ""
 	}
 	if HostLossRequested(target) {
 		return fmt.Sprintf("the target's host %s is lost", target.Status.Host)
 	}
-	if pool != nil && meta.IsStatusConditionTrue(pool.Status.Conditions, computev1alpha1.ConditionLost) {
-		return fmt.Sprintf("the target's pool %s is lost", pool.Name)
+	if cell != nil && meta.IsStatusConditionTrue(cell.Status.Conditions, computev1alpha1.ConditionLost) {
+		return fmt.Sprintf("the target's cell %s is lost", cell.Name)
 	}
 	return ""
 }
@@ -529,18 +529,18 @@ func Endpoint(target *runtimev1alpha1.MachineInstance) string {
 }
 
 // DrainSource is the host a drain attempt migrates away from: a host of a
-// pool. Host names are unique only within their pool cluster, so a host is
+// cell. Host names are unique only within their cell, so a host is
 // told apart by both.
 type DrainSource struct {
-	Pool, Host string
+	Cell, Host string
 }
 
 // DrainBusy counts the Machines among machines, self left out, whose attempt
 // in progress was started by the drain of source: its sourceHost is
-// source's host, and poolOf names source's pool as the pool of the attempt's
-// source. An attempt whose pool poolOf cannot tell (its source instance is
+// source's host, and cellNameOf names source's cell as the cell of the attempt's
+// source. An attempt whose cell cellNameOf cannot tell (its source instance is
 // gone) counts: a drain waits rather than overruns its concurrency.
-func DrainBusy(machines []computev1alpha1.Machine, source DrainSource, self types.UID, poolOf func(*computev1alpha1.Machine) (string, bool)) int {
+func DrainBusy(machines []computev1alpha1.Machine, source DrainSource, self types.UID, cellNameOf func(*computev1alpha1.Machine) (string, bool)) int {
 	busy := 0
 	for i := range machines {
 		m := &machines[i]
@@ -548,7 +548,7 @@ func DrainBusy(machines []computev1alpha1.Machine, source DrainSource, self type
 		if m.UID == self || !computev1alpha1.MigrationActive(st) || st.Trigger != computev1alpha1.MigrationTriggerDrain || st.SourceHost != source.Host {
 			continue
 		}
-		if pool, known := poolOf(m); known && pool != source.Pool {
+		if cell, known := cellNameOf(m); known && cell != source.Cell {
 			continue
 		}
 		busy++
@@ -678,7 +678,7 @@ func TargetRefusal(target *runtimev1alpha1.MachineInstance) string {
 }
 
 // TargetUnplaced is the message of the live target's HostScheduled=False,
-// or "": its pool's scheduler names the hosts that cannot receive it and
+// or "": its cell's scheduler names the hosts that cannot receive it and
 // what they lack (design §4.24). An explicit Live reports it when it rolls
 // back, and never turns into Offline.
 func TargetUnplaced(target *runtimev1alpha1.MachineInstance) string {

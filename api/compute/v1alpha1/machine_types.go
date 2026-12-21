@@ -21,9 +21,10 @@ type MachineSpec struct {
 	Power Power `json:"power,omitempty" protobuf:"bytes,1,opt,name=power,casttype=Power"`
 	// MachineClassRef names the MachineClass, which sets the Machine's resources.
 	MachineClassRef LocalObjectReference `json:"machineClassRef"`
-	// MachinePoolSelector restricts the pools the Machine may be placed on.
+	// CellSelector restricts the cells the Machine may be placed on: it selects
+	// over ComputeCell labels.
 	// +optional
-	MachinePoolSelector *metav1.LabelSelector `json:"machinePoolSelector,omitempty"`
+	CellSelector *metav1.LabelSelector `json:"cellSelector,omitempty"`
 	// Interfaces are the network interfaces; each is realized by a NetworkAttachment.
 	// +optional
 	// +listType=map
@@ -162,9 +163,9 @@ type MachineMigrationStatus struct {
 	OfflineReason string `json:"offlineReason,omitempty"`
 	// +optional
 	Trigger MigrationTrigger `json:"trigger,omitempty"`
-	// TargetPool and TargetHost are the attempt's optional hints.
+	// TargetCell and TargetHost are the attempt's optional hints.
 	// +optional
-	TargetPool string `json:"targetPool,omitempty"`
+	TargetCell string `json:"targetCell,omitempty"`
 	// +optional
 	TargetHost string `json:"targetHost,omitempty"`
 	// SourceHost is the host the source epoch ran on when the attempt started.
@@ -189,9 +190,9 @@ type MachineMigrationStatus struct {
 	// Failed before its transfer started.
 	// +optional
 	HandedOff string `json:"handedOff,omitempty"`
-	// TargetLost is set once a live attempt saw its target's host or pool
+	// TargetLost is set once a live attempt saw its target's host or cell
 	// Lost. Its rollback then releases the target's grants without waiting
-	// for the dead pool, once the source's outcome is known not to be a
+	// for the dead cell, once the source's outcome is known not to be a
 	// success: a target that never received the Machine was never promoted.
 	// +optional
 	TargetLost bool `json:"targetLost,omitempty"`
@@ -231,7 +232,7 @@ type MachineStatus struct {
 	Migration *MachineMigrationStatus `json:"migration,omitempty"`
 	// Conditions holds VolumesReady, written by the instance controller,
 	// Recovery, written by the lifecycle controller while it recovers the
-	// Machine from a lost host or pool or on the recover annotation, and
+	// Machine from a lost host or cell or on the recover annotation, and
 	// Migration, written by the lifecycle controller while it migrates it.
 	// +optional
 	// +listType=map

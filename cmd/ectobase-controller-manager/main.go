@@ -111,7 +111,7 @@ func main() {
 	if err := (&cell.Reconciler{
 		Client:           mgr.GetClient(),
 		APIReader:        mgr.GetAPIReader(),
-		PoolGrace:        c.poolGrace,
+		CellGrace:        c.cellGrace,
 		HealthDeadline:   c.cellHealthDeadline,
 		LeaseDurationMax: c.cellLeaseDurationMax,
 	}).SetupWithManager(mgr); err != nil {

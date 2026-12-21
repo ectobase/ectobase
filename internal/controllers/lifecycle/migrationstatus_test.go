@@ -141,13 +141,13 @@ func TestMigrationApplyCarriesEveryField(t *testing.T) {
 	start := metav1.NewTime(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
 	st := &computev1alpha1.MachineMigrationStatus{
 		TargetEpoch: 3, LastAttemptEpoch: 3, SourceEpoch: 2, Phase: computev1alpha1.MigrationPhaseMigrating, Mode: live,
-		Trigger: computev1alpha1.MigrationTriggerDrain, TargetPool: "pool-b", TargetHost: "host-9", SourceHost: "host-1",
+		Trigger: computev1alpha1.MigrationTriggerDrain, TargetCell: "cell-b", TargetHost: "host-9", SourceHost: "host-1",
 		StartTime: &start, Message: "m", LiveAttempts: 1, TargetTimedOut: true, EndTime: &start,
 	}
 	a := migrationApply(st)
 	back := computev1alpha1.MachineMigrationStatus{
 		TargetEpoch: *a.TargetEpoch, LastAttemptEpoch: *a.LastAttemptEpoch, SourceEpoch: *a.SourceEpoch, Phase: *a.Phase, Mode: *a.Mode,
-		Trigger: *a.Trigger, TargetPool: *a.TargetPool, TargetHost: *a.TargetHost, SourceHost: *a.SourceHost,
+		Trigger: *a.Trigger, TargetCell: *a.TargetCell, TargetHost: *a.TargetHost, SourceHost: *a.SourceHost,
 		StartTime: a.StartTime, Message: *a.Message, LiveAttempts: *a.LiveAttempts, TargetTimedOut: *a.TargetTimedOut, EndTime: a.EndTime,
 	}
 	if !reflect.DeepEqual(back, *st) {

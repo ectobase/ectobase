@@ -63,16 +63,16 @@ func validateFence(f *Fence) field.ErrorList {
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), f.Name, "must be <spec.machineRef.name>.e<spec.epoch>, "+want))
 	}
 	switch f.Spec.Reason {
-	case FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated, FenceReasonNetworkRebind:
+	case FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated, FenceReasonNetworkRebind:
 	default:
 		errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason,
-			[]FenceReason{FenceReasonHostLost, FenceReasonPoolLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated, FenceReasonNetworkRebind}))
+			[]FenceReason{FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated, FenceReasonNetworkRebind}))
 	}
 	// A lost host is fenced at its addresses; a live one never is: a Manual,
 	// Migration or Terminated Fence runs while the host is alive, and fencing
 	// its addresses would cut off healthy workloads on it.
-	if len(f.Spec.HostAddresses) > 0 && f.Spec.Reason != FenceReasonHostLost && f.Spec.Reason != FenceReasonPoolLost {
-		errs = append(errs, field.Forbidden(spec.Child("hostAddresses"), "only a HostLost or PoolLost Fence fences its host's addresses"))
+	if len(f.Spec.HostAddresses) > 0 && f.Spec.Reason != FenceReasonHostLost && f.Spec.Reason != FenceReasonCellLost {
+		errs = append(errs, field.Forbidden(spec.Child("hostAddresses"), "only a HostLost or CellLost Fence fences its host's addresses"))
 	}
 	errs = append(errs, validateHostAddresses(f.Spec.HostAddresses, spec.Child("hostAddresses"))...)
 	enforcers := sets.New[string]()

@@ -48,7 +48,7 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 //     changed between epochs belongs to both
 //   - hostAddresses: hostAddresses, the storage-network addresses its
 //     central instance reflects of the host the epoch ran on, but only for
-//     HostLost and PoolLost: that host is lost as a whole. A Manual,
+//     HostLost and CellLost: that host is lost as a whole. A Manual,
 //     Migration or Terminated Fence never carries them, whatever it is
 //     given: it runs while the host is alive, and fencing the host's
 //     addresses would cut off healthy workloads on it.
@@ -138,15 +138,15 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 		runtimev1alpha1.LabelMachine:    m.Name,
 		runtimev1alpha1.LabelEpoch:      strconv.FormatInt(epoch, 10),
 	}
-	// Each MachinePool its grants were assigned to: the cells it involves.
+	// Each cell its grants were assigned to (by name): the cells it involves.
 	for i := range nets {
-		if ref := nets[i].Spec.PoolRef; ref != nil {
-			labels[runtimev1alpha1.FencePoolLabel(ref.Name)] = ""
+		if ref := nets[i].Spec.CellRef; ref != nil {
+			labels[runtimev1alpha1.FenceCellLabel(ref.Name)] = ""
 		}
 	}
 	for i := range vols {
-		if ref := vols[i].Spec.PoolRef; ref != nil {
-			labels[runtimev1alpha1.FencePoolLabel(ref.Name)] = ""
+		if ref := vols[i].Spec.CellRef; ref != nil {
+			labels[runtimev1alpha1.FenceCellLabel(ref.Name)] = ""
 		}
 	}
 	return &runtimev1alpha1.Fence{
@@ -204,7 +204,7 @@ func grantEpoch(grant client.Object) (int64, bool) {
 }
 
 // Covers reports whether f cut grant off at its backend, so that a Complete f
-// stands in for the release its pool can no longer confirm:
+// stands in for the release its cell can no longer confirm:
 //   - a NetworkAttachment of f's Machine, of an interface f lists, at an epoch
 //     up to f's network upToEpoch
 //   - a VolumeAttachment of f's Machine whose volume f lists in the grant's
@@ -258,10 +258,10 @@ func Complete(f *runtimev1alpha1.Fence) bool {
 }
 
 // HostIsLost reports whether a Fence for reason fences a host that is lost as
-// a whole (HostLost, PoolLost), and so its addresses: a Manual, Migration or
+// a whole (HostLost, CellLost), and so its addresses: a Manual, Migration or
 // Terminated Fence fences an epoch whose host may be, or is, alive.
 func HostIsLost(reason runtimev1alpha1.FenceReason) bool {
-	return reason == runtimev1alpha1.FenceReasonHostLost || reason == runtimev1alpha1.FenceReasonPoolLost
+	return reason == runtimev1alpha1.FenceReasonHostLost || reason == runtimev1alpha1.FenceReasonCellLost
 }
 
 // SharedHostAddresses returns those of addrs, the addresses of self's lost
@@ -270,31 +270,31 @@ func HostIsLost(reason runtimev1alpha1.FenceReason) bool {
 // VIP or NAT address every host shares, or another host's address a host
 // claims; fencing them would cut off healthy hosts. instances are the central
 // instances, as their status.host and status.hostAddresses reflect their
-// hosts; lostPools the MachinePools that are Lost.
+// hosts; lostCells the UIDs of the ComputeCells that are Lost.
 //
-// A host is its pool and status.host: self's is the lost one, and an instance
-// bound to no host shows none. A host is lost when one of its instances asks
-// for recovery from a lost host (HostLossRequested, which its pool sets for
-// every instance of a lost host; a machine that terminated on a live host
-// says nothing of its host) or its pool is Lost. Another instance on self's
+// A host is its cell (by UID) and status.host: self's is the lost one, and
+// an instance bound to no host shows none. A host is lost when one of its
+// instances asks for recovery from a lost host (HostLossRequested, which its
+// cell sets for every instance of a lost host; a machine that terminated on
+// a live host says nothing of its host) or its cell is Lost. Another instance on self's
 // host counts as that host whatever it shows, so a lost host whose other
 // instances are not asked to recover yet never loses its own addresses.
-func SharedHostAddresses(addrs []string, self *runtimev1alpha1.MachineInstance, instances []runtimev1alpha1.MachineInstance, lostPools sets.Set[string]) []string {
+func SharedHostAddresses(addrs []string, self *runtimev1alpha1.MachineInstance, instances []runtimev1alpha1.MachineInstance, lostCells sets.Set[string]) []string {
 	if len(addrs) == 0 {
 		return nil
 	}
-	type host struct{ pool, name string }
+	type host struct{ cell, name string }
 	hostOf := func(inst *runtimev1alpha1.MachineInstance) host {
 		h := host{name: inst.Status.Host}
-		if inst.Spec.PoolRef != nil {
-			h.pool = inst.Spec.PoolRef.Name
+		if inst.Spec.CellRef != nil {
+			h.cell = string(inst.Spec.CellRef.UID)
 		}
 		return h
 	}
 	lost := sets.New(hostOf(self))
 	for i := range instances {
 		inst := &instances[i]
-		if h := hostOf(inst); lostPools.Has(h.pool) || HostLossRequested(inst) {
+		if h := hostOf(inst); lostCells.Has(h.cell) || HostLossRequested(inst) {
 			lost.Insert(h)
 		}
 	}

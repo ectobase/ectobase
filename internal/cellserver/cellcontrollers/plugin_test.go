@@ -140,9 +140,9 @@ func cond(typ string, status metav1.ConditionStatus, reason string) metav1.Condi
 func instance() *runtimeapi.MachineInstance {
 	return &runtimeapi.MachineInstance{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1", UID: "u1", ResourceVersion: "10",
-			Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "c1", runtimev1alpha1.LabelPool: "pool-a"}},
+			Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "c1", runtimev1alpha1.LabelCell: "cell-a"}},
 		Spec: runtimeapi.MachineInstanceSpec{MachineRef: runtimeapi.MachineReference{Name: "web"}, Epoch: 1,
-			Role: runtimeapi.RoleActive, Class: runtimeapi.InstanceClass{Name: "small"}, PoolRef: &runtimeapi.LocalObjectReference{Name: "pool-a"}},
+			Role: runtimeapi.RoleActive, Class: runtimeapi.InstanceClass{Name: "small"}, CellRef: &runtimeapi.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}},
 	}
 }
 

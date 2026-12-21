@@ -45,8 +45,8 @@ type Options struct {
 	Pool string
 	// Labels are the pool's topology labels.
 	Labels map[string]string
-	// ReachableFrom selects, over MachinePool labels, the pools from which the
-	// pool's volumes can be attached. Default: every pool.
+	// ReachableFrom selects, over ComputeCell labels, the cells from which the
+	// pool's volumes can be attached. Default: every cell.
 	ReachableFrom *metav1.LabelSelector
 	// Provisioner selects the classes the pool serves: every VolumeClass whose
 	// provisioner equals it.

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,16 +46,28 @@ func (f *fakeInfo) UpdatedObject(context.Context, runtime.Object) (runtime.Objec
 
 var _ rest.UpdatedObjectInfo = &fakeInfo{}
 
-func stored(pool string) *runtimeapi.MachineInstance {
+// stored is an instance assigned to the cell cell names: "name" is the cell
+// with UID "uid-<name>", "name@uid" another cell of the name.
+func stored(cell string) *runtimeapi.MachineInstance {
+	ref := testCellRef(cell)
 	return &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web", UID: "i1", ResourceVersion: "9",
-		Labels: map[string]string{runtimev1alpha1.LabelPool: pool}}, Spec: runtimeapi.MachineInstanceSpec{PoolRef: &runtimeapi.LocalObjectReference{Name: pool}}}
+		Labels: map[string]string{runtimev1alpha1.LabelCell: ref.Name}}, Spec: runtimeapi.MachineInstanceSpec{CellRef: ref}}
+}
+
+// testCellRef is the reference cell names (see stored).
+func testCellRef(cell string) *runtimeapi.CellObjectReference {
+	name, uid, ok := strings.Cut(cell, "@")
+	if !ok {
+		uid = "uid-" + name
+	}
+	return &runtimeapi.CellObjectReference{Name: name, UID: types.UID(uid)}
 }
 
 // An identity carrying the cells' group is a principal at the boundary
 // whatever its name: one of no cell is denied, never passed through.
 func TestGroupOnlyIdentityIsAPrincipal(t *testing.T) {
 	b := NewBoundary(fence.NewTable(fenceMetrics))
-	b.SetIndex(NewStaticIndex(true, nil, nil))
+	b.SetIndex(NewStaticIndex(true, nil))
 	// An embedded store without storage: a request passed through panics.
 	s := &Store{Store: &genericregistry.Store{DefaultQualifiedResource: schema.GroupResource{Resource: "machineinstances"}},
 		kind: kindInstance, resource: "machineinstances", b: b}
@@ -81,11 +94,11 @@ func TestGroupOnlyIdentityIsAPrincipal(t *testing.T) {
 }
 
 // A write is decided on the stored object before anything of the request is
-// applied to it: another pool's object answers NotFound whatever the
+// applied to it: another cell's object answers NotFound whatever the
 // request's preconditions or patch would answer (409, 422: an oracle).
 func TestWritesDecidedBeforePreconditions(t *testing.T) {
 	s := &Store{kind: kindInstance, resource: "machineinstances"}
-	scope := Scope{Cell: "cell-a", Pool: "pool-a", Registered: true}
+	scope := Scope{Cell: "cell-a", CellUID: "uid-cell-a", Registered: true}
 	check := func(ctx context.Context, old runtime.Object) error {
 		switch v, _ := s.judge(ctx, scope, old, nil); v {
 		case OutOfScope:
@@ -103,13 +116,16 @@ func TestWritesDecidedBeforePreconditions(t *testing.T) {
 		want    func(error) bool
 		applied bool
 	}{
-		{"another pool's, stale resourceVersion", stored("pool-b"), &fakeInfo{pre: &metav1.Preconditions{ResourceVersion: ptr("1")}}, apierrors.IsNotFound, false},
-		{"another pool's, other UID", stored("pool-b"), &fakeInfo{pre: &metav1.Preconditions{UID: ptr(types.UID("x"))}}, apierrors.IsNotFound, false},
-		{"another pool's, failing patch test", stored("pool-b"), &fakeInfo{err: invalid}, apierrors.IsNotFound, false},
-		{"disagreeing, failing patch test", stored2("pool-a", "pool-b"), &fakeInfo{err: invalid}, apierrors.IsForbidden, false},
-		{"own, stale resourceVersion", stored("pool-a"), &fakeInfo{pre: &metav1.Preconditions{ResourceVersion: ptr("1")}}, storage.IsInvalidObj, false}, // the store answers it 409
-		{"own, failing patch test", stored("pool-a"), &fakeInfo{err: invalid}, apierrors.IsInvalid, true},
-		{"own", stored("pool-a"), &fakeInfo{out: stored("pool-a")}, func(err error) bool { return err == nil }, true},
+		{"another cell's, stale resourceVersion", stored("cell-b"), &fakeInfo{pre: &metav1.Preconditions{ResourceVersion: ptr("1")}}, apierrors.IsNotFound, false},
+		{"another cell's, other UID", stored("cell-b"), &fakeInfo{pre: &metav1.Preconditions{UID: ptr(types.UID("x"))}}, apierrors.IsNotFound, false},
+		{"another cell's, failing patch test", stored("cell-b"), &fakeInfo{err: invalid}, apierrors.IsNotFound, false},
+		{"disagreeing, failing patch test", stored2("cell-a", "cell-b"), &fakeInfo{err: invalid}, apierrors.IsForbidden, false},
+		// A cell recreated under the name inherits nothing of the earlier one.
+		{"an earlier cell's of the name, failing patch test", stored("cell-a@old"), &fakeInfo{err: invalid}, apierrors.IsNotFound, false},
+		{"an earlier cell's of the name", stored("cell-a@old"), &fakeInfo{out: stored("cell-a@old")}, apierrors.IsNotFound, false},
+		{"own, stale resourceVersion", stored("cell-a"), &fakeInfo{pre: &metav1.Preconditions{ResourceVersion: ptr("1")}}, storage.IsInvalidObj, false}, // the store answers it 409
+		{"own, failing patch test", stored("cell-a"), &fakeInfo{err: invalid}, apierrors.IsInvalid, true},
+		{"own", stored("cell-a"), &fakeInfo{out: stored("cell-a")}, func(err error) bool { return err == nil }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := &guardedInfo{UpdatedObjectInfo: tc.info, key: "web", check: check}
@@ -126,7 +142,7 @@ func TestWritesDecidedBeforePreconditions(t *testing.T) {
 
 func stored2(pool, label string) *runtimeapi.MachineInstance {
 	i := stored(pool)
-	i.Labels[runtimev1alpha1.LabelPool] = label
+	i.Labels[runtimev1alpha1.LabelCell] = label
 	return i
 }
 
@@ -136,7 +152,7 @@ func ptr[T any](v T) *T { return &v }
 // resourceVersion it read.
 func TestCellStatusWriteIsACompareAndSwap(t *testing.T) {
 	ok := func(context.Context, runtime.Object) error { return nil }
-	old := stored("pool-a")
+	old := stored("cell-a")
 	noRV := old.DeepCopy()
 	noRV.ResourceVersion = ""
 	g := &guardedInfo{UpdatedObjectInfo: &fakeInfo{out: noRV}, key: "cell-a", cas: true, check: ok}
@@ -153,11 +169,11 @@ func TestCellStatusWriteIsACompareAndSwap(t *testing.T) {
 // alone, everything else as a read would decide it; a disagreement ends the
 // watch with a 403 (fence.Forbid).
 func TestJudgeEvent(t *testing.T) {
-	scope := Scope{Cell: "cell-a", Pool: "pool-a", Registered: true}
+	scope := Scope{Cell: "cell-a", CellUID: "uid-cell-a", Registered: true}
 	grant := func(pool, label string) *runtimeapi.NetworkAttachment {
 		return &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "na", ResourceVersion: "20",
-			Labels: map[string]string{runtimev1alpha1.LabelPool: label}},
-			Spec: runtimeapi.NetworkAttachmentSpec{PoolRef: &runtimeapi.LocalObjectReference{Name: pool}, InstanceName: "web", InstanceUID: "i1"}}
+			Labels: map[string]string{runtimev1alpha1.LabelCell: label}},
+			Spec: runtimeapi.NetworkAttachmentSpec{CellRef: testCellRef(pool), InstanceName: "web", InstanceUID: "i1"}}
 	}
 	for _, tc := range []struct {
 		name    string
@@ -168,14 +184,16 @@ func TestJudgeEvent(t *testing.T) {
 		want    fence.Verdict
 		wantErr bool
 	}{
-		{"added, in scope", watch.Added, grant("pool-a", "pool-a"), stored("pool-a"), nil, fence.Show, false},
-		{"modified, its instance elsewhere", watch.Modified, grant("pool-a", "pool-a"), stored("pool-b"), nil, fence.Forbid, false},
-		{"modified, label disagrees", watch.Modified, grant("pool-a", "pool-b"), nil, nil, fence.Forbid, false},
-		{"modified, another pool's", watch.Modified, grant("pool-b", "pool-b"), nil, nil, fence.Withhold, false},
-		{"deleted, by payload (instance not read)", watch.Deleted, grant("pool-a", "pool-a"), nil, errors.New("not read"), fence.Show, false},
-		{"deleted, another pool's payload", watch.Deleted, grant("pool-b", "pool-b"), nil, nil, fence.Withhold, false},
-		{"deleted, disagreeing payload", watch.Deleted, grant("pool-a", "pool-b"), nil, nil, fence.Forbid, false},
-		{"modified, the instance cannot be read", watch.Modified, grant("pool-a", "pool-a"), nil, errors.New("etcd unavailable"), fence.Withhold, true},
+		{"added, in scope", watch.Added, grant("cell-a", "cell-a"), stored("cell-a"), nil, fence.Show, false},
+		{"modified, its instance elsewhere", watch.Modified, grant("cell-a", "cell-a"), stored("cell-b"), nil, fence.Forbid, false},
+		{"modified, label disagrees", watch.Modified, grant("cell-a", "cell-b"), nil, nil, fence.Forbid, false},
+		{"modified, another cell's", watch.Modified, grant("cell-b", "cell-b"), nil, nil, fence.Withhold, false},
+		{"modified, an earlier cell's of the name", watch.Modified, grant("cell-a@old", "cell-a"), nil, nil, fence.Withhold, false},
+		{"deleted, an earlier cell's of the name", watch.Deleted, grant("cell-a@old", "cell-a"), nil, nil, fence.Withhold, false},
+		{"deleted, by payload (instance not read)", watch.Deleted, grant("cell-a", "cell-a"), nil, errors.New("not read"), fence.Show, false},
+		{"deleted, another cell's payload", watch.Deleted, grant("cell-b", "cell-b"), nil, nil, fence.Withhold, false},
+		{"deleted, disagreeing payload", watch.Deleted, grant("cell-a", "cell-b"), nil, nil, fence.Forbid, false},
+		{"modified, the instance cannot be read", watch.Modified, grant("cell-a", "cell-a"), nil, errors.New("etcd unavailable"), fence.Withhold, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			table := fence.NewTable(fenceMetrics)

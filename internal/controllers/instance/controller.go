@@ -52,7 +52,7 @@ const EpochFieldManager = "ectobase-instance-controller-epoch"
 
 // Reconciler expands a Machine into its MachineInstance and grants for the
 // current epoch. It writes only the fields it owns, so fields written by
-// other controllers (e.g. the scheduler's poolRef) are never touched.
+// other controllers (e.g. the scheduler's cellRef) are never touched.
 type Reconciler struct {
 	client.Client
 	// APIReader reads past the cache: the SingleWriter check and the Volume's
@@ -313,16 +313,14 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 }
 
 // activeOptions are the options of m's Active instance at epoch: what its
-// first expansion decided (the pool to prefer, the hint host, a former live
-// target's migration group) is kept; at its first expansion the pool is the
+// first expansion decided (the cell to prefer, the hint host, a former live
+// target's migration group) is kept; at its first expansion the cell is the
 // epoch below's, or an offline migration's hint, which moved the Machine to
 // it. Its power is Off while an offline migration stops it.
 func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machine, epoch int64, existing *runtimev1alpha1.MachineInstance, found bool) (InstanceOptions, error) {
 	opts := InstanceOptions{Role: runtimev1alpha1.RoleActive, PowerOff: OfflinePowerOff(m)}
 	if found {
-		if ref := existing.Spec.PreviousPoolRef; ref != nil {
-			opts.PreviousPool = ref.Name
-		}
+		opts.PreviousCell = existing.Spec.PreviousCellRef
 		if ref := existing.Spec.TargetHostRef; ref != nil {
 			opts.TargetHost = ref.Name
 		}
@@ -330,14 +328,16 @@ func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machi
 		opts.ReceiveAttemptID = receiveAttempt(existing)
 		return opts, nil
 	}
-	pool, err := r.previousPool(ctx, m, epoch)
+	prev, err := r.previousCell(ctx, m, epoch)
 	if err != nil {
 		return opts, err
 	}
-	opts.PreviousPool = pool
+	opts.PreviousCell = prev
 	if st := m.Status.Migration; computev1alpha1.MigrationActive(st) && st.TargetEpoch == epoch {
-		if st.TargetPool != "" {
-			opts.PreviousPool = st.TargetPool
+		if hint, err := r.cellNamed(ctx, st.TargetCell); err != nil {
+			return opts, err
+		} else if hint != nil {
+			opts.PreviousCell = hint
 		}
 		opts.TargetHost = st.TargetHost
 	}
@@ -348,7 +348,7 @@ func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machi
 // (migration spec §3.2), whose source epoch's instance is source (nil while
 // the cache shows none): a MigrationTarget instance, its grants in
 // MigrationTarget mode at new volume epochs. Its first expansion records the
-// source host's migration group, which the host scheduler matches, the pool
+// source host's migration group, which the host scheduler matches, the cell
 // to prefer (the hint, else the source's), and the hint host. Nothing is
 // expanded until the source's group is known: its reflection enqueues the
 // Machine.
@@ -367,9 +367,7 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 	case found:
 		opts.MigrationGroup = existing.Spec.MigrationGroup
 		opts.ReceiveAttemptID = receiveAttempt(existing)
-		if ref := existing.Spec.PreviousPoolRef; ref != nil {
-			opts.PreviousPool = ref.Name
-		}
+		opts.PreviousCell = existing.Spec.PreviousCellRef
 		if ref := existing.Spec.TargetHostRef; ref != nil {
 			opts.TargetHost = ref.Name
 		}
@@ -377,10 +375,15 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 		return nil, nil
 	default:
 		st := m.Status.Migration
-		opts.MigrationGroup, opts.PreviousPool, opts.TargetHost = source.Status.HostMigrationGroup, st.TargetPool, st.TargetHost
+		opts.MigrationGroup, opts.TargetHost = source.Status.HostMigrationGroup, st.TargetHost
 		opts.ReceiveAttemptID = st.AttemptID
-		if opts.PreviousPool == "" && source.Spec.PoolRef != nil {
-			opts.PreviousPool = source.Spec.PoolRef.Name
+		hint, err := r.cellNamed(ctx, st.TargetCell)
+		if err != nil {
+			return nil, err
+		}
+		opts.PreviousCell = hint
+		if hint == nil {
+			opts.PreviousCell = source.Spec.CellRef
 		}
 	}
 	volumes, stop, err := r.expand(ctx, m, target, existing, found, opts)
@@ -687,15 +690,31 @@ func (r *Reconciler) fenced(ctx context.Context, m *computev1alpha1.Machine, epo
 	return ok && f.Spec.MachineRef.UID == m.UID && f.Spec.Epoch == epoch, nil
 }
 
-// previousPool returns the pool to record as a new instance's
-// previousPoolRef at epoch: the pool of m's instance of the highest epoch
+// previousCell returns the cell to record as a new instance's
+// previousCellRef at epoch: the cell of m's instance of the highest epoch
 // below, as the cache shows it, if it is placed.
-func (r *Reconciler) previousPool(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (string, error) {
+func (r *Reconciler) previousCell(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (*runtimev1alpha1.CellObjectReference, error) {
 	prev, err := instanceBelow(ctx, r.Client, m, epoch)
-	if err != nil || prev == nil || prev.Spec.PoolRef == nil {
-		return "", err
+	if err != nil || prev == nil {
+		return nil, err
 	}
-	return prev.Spec.PoolRef.Name, nil
+	return prev.Spec.CellRef, nil
+}
+
+// cellNamed returns the ComputeCell name (a migration's hint) by name and
+// UID, read past the cache (the first expansion records it, and keeps it:
+// a cache that has not seen the cell yet would drop the hint for good),
+// nil for no name or no such cell: a hint naming no cell prefers none (the
+// lifecycle controller rolls such an offline attempt back).
+func (r *Reconciler) cellNamed(ctx context.Context, name string) (*runtimev1alpha1.CellObjectReference, error) {
+	if name == "" {
+		return nil, nil
+	}
+	cc := &computev1alpha1.ComputeCell{}
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: name}, cc); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	return &runtimev1alpha1.CellObjectReference{Name: cc.Name, UID: cc.UID}, nil
 }
 
 // pruneEpochs deletes m's instances and grants of other epochs than epoch,

@@ -33,6 +33,23 @@ var _ = Describe("instance controller and migration", func() {
 
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 
+	// cell is the ComputeCell name, created if it does not exist yet: a
+	// migration's cell hint is resolved to the cell's UID.
+	cell := func(name string) runtimev1alpha1.CellObjectReference {
+		cc := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		if err := k8sClient.Create(ctx, cc); apierrors.IsAlreadyExists(err) {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+		} else {
+			Expect(err).NotTo(HaveOccurred())
+		}
+		return runtimev1alpha1.CellObjectReference{Name: cc.Name, UID: cc.UID}
+	}
+	// cellRef is the apply configuration of cell(name).
+	cellRef := func(name string) *runtimeac.CellObjectReferenceApplyConfiguration {
+		c := cell(name)
+		return runtimeac.CellObjectReference().WithName(c.Name).WithUID(c.UID)
+	}
+
 	// newMachine creates the Machine web of class with interface eth0 and the
 	// volume data naming the Volume data, and waits for its epoch 1.
 	newMachine := func(class string) *computev1alpha1.Machine {
@@ -54,7 +71,7 @@ var _ = Describe("instance controller and migration", func() {
 		mode       computev1alpha1.MigrationMode
 		phase      computev1alpha1.MigrationPhase
 		target     int64
-		pool, host string
+		cell, host string
 		// handedOff is the endpoint handed to the source.
 		handedOff string
 	}
@@ -68,8 +85,8 @@ var _ = Describe("instance controller and migration", func() {
 				st.WithAttemptID("attempt-" + strconv.FormatInt(a.target, 10))
 			}
 		}
-		if a.pool != "" {
-			st.WithTargetPool(a.pool)
+		if a.cell != "" {
+			st.WithTargetCell(a.cell)
 		}
 		if a.host != "" {
 			st.WithTargetHost(a.host)
@@ -84,13 +101,13 @@ var _ = Describe("instance controller and migration", func() {
 		obj := computeac.Machine(m.Name, ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithEpoch(epoch))
 		Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
 	}
-	// placeSource places web.e1 on pool-a and reports it on host-1 of the
+	// placeSource places web.e1 on cell-a and reports it on host-1 of the
 	// migration group g1, as the scheduler and the broker would.
 	placeSource := func() {
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
 		place := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).
-			WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName("pool-a")))
+			WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(cellRef("cell-a")))
 		Expect(k8sClient.Apply(ctx, place, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
 		report := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
 			WithHost("host-1").WithState(runtimev1alpha1.InstanceStateRunning).
@@ -145,7 +162,7 @@ var _ = Describe("instance controller and migration", func() {
 			g.Expect(k8sClient.Get(ctx, key("web.e2"), target)).To(Succeed())
 			g.Expect(target.Spec.Role).To(Equal(runtimev1alpha1.RoleMigrationTarget))
 			g.Expect(target.Spec.MigrationGroup).To(Equal("g1"))
-			g.Expect(target.Spec.PreviousPoolRef.Name).To(Equal("pool-a"), "the source's pool, without a pool hint")
+			g.Expect(*target.Spec.PreviousCellRef).To(Equal(cell("cell-a")), "the source's cell, without a cell hint")
 			g.Expect(target.Spec.TargetHostRef.Name).To(Equal("host-9"))
 			g.Expect(target.Spec.Migration).NotTo(BeNil())
 			g.Expect(target.Spec.Migration.ReceiveAttemptID).To(Equal("attempt-2"), "the attempt it receives, from the Machine's status")
@@ -197,11 +214,12 @@ var _ = Describe("instance controller and migration", func() {
 	It("deletes a rolled-back target and every epoch above the current one but a live target", func() {
 		m := newMachine("small")
 		placeSource()
-		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhaseMigrating, target: 2, pool: "pool-b"})
+		cell("cell-b") // the hint names an existing cell
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhaseMigrating, target: 2, cell: "cell-b"})
 		Eventually(func(g Gomega) {
 			target := &runtimev1alpha1.MachineInstance{}
 			g.Expect(k8sClient.Get(ctx, key("web.e2"), target)).To(Succeed())
-			g.Expect(target.Spec.PreviousPoolRef.Name).To(Equal("pool-b"), "the pool hint")
+			g.Expect(*target.Spec.PreviousCellRef).To(Equal(cell("cell-b")), "the cell hint, by name and UID")
 		}).Should(Succeed())
 
 		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhaseRollingBack, target: 2})
@@ -271,7 +289,8 @@ var _ = Describe("instance controller and migration", func() {
 		migrate(m, attempt{target: 2})
 
 		By("a second attempt, past the burned epoch 2, whose class the MachineClass no longer has")
-		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseStopping, target: 3, pool: "pool-b", host: "host-9"})
+		cell("cell-b") // the hint names an existing cell
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseStopping, target: 3, cell: "cell-b", host: "host-9"})
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOff))
 		Expect(k8sClient.Delete(ctx, inherited)).To(Succeed())
 		keptOff := func(g Gomega) {
@@ -281,7 +300,7 @@ var _ = Describe("instance controller and migration", func() {
 		By("fencing the source: it stays, and stays Off")
 		fence(m, 1)
 		Consistently(keptOff).WithTimeout(2*time.Second).Should(Succeed(), "fenced")
-		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseSwitchingOver, target: 3, pool: "pool-b", host: "host-9"})
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseSwitchingOver, target: 3, cell: "cell-b", host: "host-9"})
 		Consistently(keptOff).WithTimeout(2*time.Second).Should(Succeed(), "switching over, not advanced: the source is kept until the advance")
 
 		By("advancing: the source goes, Off until it is gone")
@@ -292,7 +311,7 @@ var _ = Describe("instance controller and migration", func() {
 			g.Expect(inst.Spec.Role).To(Equal(runtimev1alpha1.RoleActive))
 			g.Expect(inst.Spec.Power).To(Equal(runtimev1alpha1.PowerOn), "the new epoch boots fresh with the Machine's own power")
 			g.Expect(inst.Spec.Class.Name).To(Equal(inherited.Name), "inherited from the epoch below the gap")
-			g.Expect(inst.Spec.PreviousPoolRef.Name).To(Equal("pool-b"))
+			g.Expect(*inst.Spec.PreviousCellRef).To(Equal(cell("cell-b")))
 			g.Expect(inst.Spec.TargetHostRef.Name).To(Equal("host-9"))
 		}).Should(Succeed())
 		Expect(k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound), "the burned epoch was never expanded")
@@ -328,19 +347,19 @@ var _ = Describe("instance controller and migration", func() {
 			Should(Satisfy(apierrors.IsNotFound), "a grant made after the Fence was derived would not be cut off by it")
 	})
 
-	It("takes the pool to prefer from the source, not from a rolled-back target still terminating", func() {
+	It("takes the cell to prefer from the source, not from a rolled-back target still terminating", func() {
 		m := newMachine("small")
 		placeSource()
 		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhasePreparing, target: 2})
 		failed := &runtimev1alpha1.MachineInstance{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), failed).Should(Succeed())
 		held := runtimeac.MachineInstance(failed.Name, ns.Name).WithUID(failed.UID).WithFinalizers(runtimev1alpha1.FinalizerBroker).
-			WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName("pool-b")))
+			WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(cellRef("cell-b")))
 		Expect(k8sClient.Apply(ctx, held, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
 		DeferCleanup(func() {
-			// Only the hold goes: the poolRef is set once.
+			// Only the hold goes: the cellRef is set once.
 			release := runtimeac.MachineInstance(failed.Name, ns.Name).WithUID(failed.UID).
-				WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName("pool-b")))
+				WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(cellRef("cell-b")))
 			Expect(client.IgnoreNotFound(k8sClient.Apply(ctx, release, client.FieldOwner("test-broker"), client.ForceOwnership))).To(Succeed())
 		})
 
@@ -355,8 +374,8 @@ var _ = Describe("instance controller and migration", func() {
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(k8sClient.Get(ctx, key("web.e3"), inst)).To(Succeed())
-			g.Expect(inst.Spec.PreviousPoolRef).NotTo(BeNil())
-			g.Expect(inst.Spec.PreviousPoolRef.Name).To(Equal("pool-a"), "the source's pool, not the failed target's")
+			g.Expect(inst.Spec.PreviousCellRef).NotTo(BeNil())
+			g.Expect(*inst.Spec.PreviousCellRef).To(Equal(cell("cell-a")), "the source's cell, not the failed target's")
 		}).Should(Succeed())
 	})
 

@@ -66,15 +66,15 @@ var _ = Describe("provider discovery", func() {
 	})
 })
 
-// A cell reads the reports central made for its own hosts, by its pool's
+// A cell reads the reports central made for its own hosts, by its cell's
 // label, and no other cell's (design §4.26; plan B PR.4).
 var _ = Describe("central provider reports", func() {
 	It("are read by their own cell only", func(ctx SpecContext) {
 		a, b := newCell(ctx, "ra"), newCell(ctx, "rb")
-		report := func(pool, host string) *runtimev1alpha1.HostProviderStatus {
+		report := func(cell, host string) *runtimev1alpha1.HostProviderStatus {
 			r := &runtimev1alpha1.HostProviderStatus{
 				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(types.UID(host), runtimev1alpha1.ProviderVolumePool, "pool-uid"),
-					Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
+					Labels: map[string]string{runtimev1alpha1.LabelCell: cell}},
 				Spec: runtimev1alpha1.HostProviderStatusSpec{
 					HostRef:     runtimev1alpha1.HostReference{Name: "h", UID: types.UID(host)},
 					ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph", UID: "pool-uid"},
@@ -84,16 +84,16 @@ var _ = Describe("central provider reports", func() {
 			DeferCleanup(func(ctx SpecContext) { Expect(client.IgnoreNotFound(central.Delete(ctx, r))).To(Succeed()) })
 			return r
 		}
-		ra, rb := report(a.Pool, uniq("ha")), report(b.Pool, uniq("hb"))
+		ra, rb := report(a.Name, uniq("ha")), report(b.Name, uniq("hb"))
 
 		own := &runtimev1alpha1.HostProviderStatusList{}
-		Expect(a.C.List(ctx, own, client.MatchingLabels{runtimev1alpha1.LabelPool: a.Pool})).To(Succeed())
+		Expect(a.C.List(ctx, own, client.MatchingLabels{runtimev1alpha1.LabelCell: a.Name})).To(Succeed())
 		Expect(own.Items).To(HaveLen(1))
 		Expect(own.Items[0].Name).To(Equal(ra.Name))
 		Expect(a.C.Get(ctx, client.ObjectKeyFromObject(ra), &runtimev1alpha1.HostProviderStatus{})).To(Succeed())
 		err := a.C.Get(ctx, client.ObjectKeyFromObject(rb), &runtimev1alpha1.HostProviderStatus{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "another cell's report: %v", err)
-		Expect(apierrors.IsForbidden(a.C.List(ctx, &runtimev1alpha1.HostProviderStatusList{}, client.MatchingLabels{runtimev1alpha1.LabelPool: b.Pool}))).To(BeTrue())
+		Expect(apierrors.IsForbidden(a.C.List(ctx, &runtimev1alpha1.HostProviderStatusList{}, client.MatchingLabels{runtimev1alpha1.LabelCell: b.Name}))).To(BeTrue())
 
 		By("and writes none of them")
 		got := &runtimev1alpha1.HostProviderStatus{}

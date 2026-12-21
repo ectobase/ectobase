@@ -16,34 +16,34 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// The pool's Lost condition is the CellReconciler's (plan A interim, until
-// execution authority): its cell's heartbeat Lease expired for the pool
-// grace. The Machines on it are recovered.
-var _ = Describe("pool loss by the cell's heartbeat", func() {
-	It("keeps a pool whose cell renews its heartbeat, declares it Lost once the renewals stop, and recovers what ran there", func() {
-		cc, pool := testenv.CreateCell(ctx, k8sClient, "cell-"+ns.Name, ns.Name, nil)
+// A cell's Lost condition is the CellReconciler's (plan A interim, until
+// execution authority): its heartbeat Lease expired for the cell grace.
+// The Machines on it are recovered.
+var _ = Describe("cell loss by its heartbeat", func() {
+	It("keeps a cell that renews its heartbeat, declares it Lost once the renewals stop, and recovers what ran there", func() {
+		cc := testenv.CreateCell(ctx, k8sClient, "cell-"+ns.Name, nil)
 		testenv.RegisterCell(ctx, k8sClient, cc, "identity-"+ns.Name)
 		stop := testenv.StartCellHeartbeat(ctx, k8sClient, cc.Name, "identity-"+ns.Name, 2)
 		lost := func(g Gomega) bool {
-			p := &computev1alpha1.MachinePool{}
-			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), p)).To(Succeed())
+			p := &computev1alpha1.ComputeCell{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), p)).To(Succeed())
 			return meta.IsStatusConditionTrue(p.Status.Conditions, computev1alpha1.ConditionLost)
 		}
-		Consistently(func(g Gomega) { g.Expect(lost(g)).To(BeFalse()) }).WithTimeout(3 * poolGrace).Should(Succeed())
+		Consistently(func(g Gomega) { g.Expect(lost(g)).To(BeFalse()) }).WithTimeout(3 * cellGrace).Should(Succeed())
 
-		By("placing a Machine's epoch 1 on the pool, as the scheduler does")
+		By("placing a Machine's epoch 1 on the cell, as the scheduler does")
 		m := newMachine("small")
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
 		place := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).
-			WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool.Name)))
+			WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName(cc.Name).WithUID(cc.UID)))
 		Expect(k8sClient.Apply(ctx, place, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
 
 		By("stopping the cell's renewals")
 		stop()
 		Eventually(func(g Gomega) { g.Expect(lost(g)).To(BeTrue()) }).Should(Succeed())
 		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonPoolLost))
+			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonCellLost))
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
 	})

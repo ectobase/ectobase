@@ -47,7 +47,7 @@ var _ = Describe("allocation records", func() {
 	// slots and sriov unlimited.
 	newHost := func(suffix, cpu, mem string) *runtimev1alpha1.Host {
 		h := &runtimev1alpha1.Host{
-			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{runtimev1alpha1.LabelPool: cellPool}},
+			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{}},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(mem)}},
 		}

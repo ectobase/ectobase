@@ -39,7 +39,7 @@ func (a Action) String() string {
 }
 
 // Decide is the policy table (recovery spec §4). The operator's annotation
-// always fences and advances. A lost host or pool does what the policy says:
+// always fences and advances. A lost host or cell does what the policy says:
 // FenceAndRecover (also the empty policy) fences and advances, Wait fences
 // and holds, Manual only reports that it waits.
 func Decide(policy runtimev1alpha1.RecoveryPolicy, trigger runtimev1alpha1.FenceReason) Action {
@@ -67,15 +67,15 @@ func PolicyOf(inst *runtimev1alpha1.MachineInstance) runtimev1alpha1.RecoveryPol
 
 // Trigger is why m must leave its current epoch N, or "" if nothing asks it
 // to. inst is m's instance at N (nil if there is none), fence the Fence of N
-// (nil if there is none), and poolLost whether inst's pool is Lost. In order:
+// (nil if there is none), and cellLost whether inst's cell is Lost. In order:
 //  1. the annotation compute.ectobase.dev/recover naming N: Manual
 //  2. a Fence of N: its reason. A fenced epoch is cut off at the backends and
 //     must be left even if what triggered the Fence went away.
-//  3. inst's RecoveryRequested, which its pool sets when its host is lost
+//  3. inst's RecoveryRequested, which its cell sets when its host is lost
 //     (HostLost) or its machine terminated on a live host (Terminated):
 //     see RequestedReason
-//  4. inst's pool being Lost: PoolLost
-func Trigger(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, fence *runtimev1alpha1.Fence, poolLost bool) runtimev1alpha1.FenceReason {
+//  4. inst's cell being Lost: CellLost
+func Trigger(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, fence *runtimev1alpha1.Fence, cellLost bool) runtimev1alpha1.FenceReason {
 	switch {
 	case RecoveryAsked(m):
 		return runtimev1alpha1.FenceReasonManual
@@ -83,8 +83,8 @@ func Trigger(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, 
 		return fence.Spec.Reason
 	case inst != nil && meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested):
 		return RequestedReason(inst)
-	case poolLost:
-		return runtimev1alpha1.FenceReasonPoolLost
+	case cellLost:
+		return runtimev1alpha1.FenceReasonCellLost
 	default:
 		return ""
 	}
@@ -109,7 +109,7 @@ func RequestedReason(inst *runtimev1alpha1.MachineInstance) runtimev1alpha1.Fenc
 	return runtimev1alpha1.FenceReasonHostLost
 }
 
-// HostLossRequested reports whether inst's pool asks for its recovery
+// HostLossRequested reports whether inst's cell asks for its recovery
 // because its host is lost: RecoveryRequested=True for any reason but
 // Terminated, which says the host is alive.
 func HostLossRequested(inst *runtimev1alpha1.MachineInstance) bool {
@@ -137,7 +137,7 @@ func Reached(inst *runtimev1alpha1.MachineInstance) bool {
 	return inst.Status.State == want
 }
 
-// RejectedEverywhere reports whether inst's pool reports that no host takes
+// RejectedEverywhere reports whether inst's cell reports that no host takes
 // it, and hosts of it rejected it for want of room: HostScheduled=False with
 // reason Rejected, as the broker reflects it. Its Machine then waits for the
 // operator (NoHostFits).

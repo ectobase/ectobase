@@ -107,7 +107,7 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 // grant constrains or publishes va, a grant not held of an Available
 // Volume, and writes facts with what it finds (see Reconcile).
 func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, facts grantFacts) (ctrl.Result, error) {
-	if va.Spec.PoolRef == nil {
+	if va.Spec.CellRef == nil {
 		// Constrain, without overwriting a later phase.
 		phase := runtimev1alpha1.GrantPhaseConstrained
 		if va.Status.Phase == runtimev1alpha1.GrantPhaseReady {

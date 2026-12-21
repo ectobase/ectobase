@@ -35,9 +35,6 @@ func TestSameAfterIgnoresServerFieldsAndConditionOrder(t *testing.T) {
 		{"cell",
 			&compute.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "c"}, Status: compute.ComputeCellStatus{Conditions: conds("A", "B")}},
 			&compute.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "c"}, Status: compute.ComputeCellStatus{Conditions: conds("B", "A")}}},
-		{"pool",
-			&compute.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "p"}, Status: compute.MachinePoolStatus{Conditions: conds("A", "B")}},
-			&compute.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "p"}, Status: compute.MachinePoolStatus{Conditions: conds("B", "A")}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !fieldallow.SameAfter(tc.a, tc.b) {

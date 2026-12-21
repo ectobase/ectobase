@@ -215,7 +215,7 @@ var _ = Describe("storage", func() {
 	})
 
 	It("lets a VolumeAttachment carry conditions and tracks its generation", func() {
-		inst := createInstance(ctx, ns.Name, "web.e1", "pool-a")
+		inst := createInstance(ctx, ns.Name, "web.e1", cellA)
 		va := &runtimev1alpha1.VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.root"},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{
@@ -237,7 +237,7 @@ var _ = Describe("storage", func() {
 		Expect(k8sClient.Status().Apply(ctx, ready, client.FieldOwner("test-volumeprovider"), client.ForceOwnership)).To(Succeed())
 
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed(), "the status apply moved the resourceVersion")
-		va.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}
+		va.Spec.CellRef = cellA
 		Expect(k8sClient.Update(ctx, va)).To(Succeed())
 		got := &runtimev1alpha1.VolumeAttachment{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(va), got)).To(Succeed())
@@ -246,7 +246,7 @@ var _ = Describe("storage", func() {
 	})
 
 	It("keeps a VolumeAttachment's epoch and Volume immutable, also under apply", func() {
-		inst := createInstance(ctx, ns.Name, "web.e1", "")
+		inst := createInstance(ctx, ns.Name, "web.e1", nil)
 		va := &runtimev1alpha1.VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.root"},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{

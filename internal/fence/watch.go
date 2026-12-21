@@ -56,7 +56,7 @@ const (
 	// that breaks the invariant) the watch ends with an in-stream 410.
 	Withhold
 	// Forbid: the object breaks the subject's assignment (central's pool
-	// label and poolRef disagree): the watch ends, with an in-stream 403
+	// label and cellRef disagree): the watch ends, with an in-stream 403
 	// unless its subject was revoked since its start. It is never filtered:
 	// a disagreement fails closed and is reported.
 	Forbid

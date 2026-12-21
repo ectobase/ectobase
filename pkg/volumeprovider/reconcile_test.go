@@ -286,7 +286,7 @@ func placedGrant() *runtimev1alpha1.VolumeAttachment {
 		}},
 		Spec: runtimev1alpha1.VolumeAttachmentSpec{
 			VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: "web.e1", InstanceUID: "test-instance-uid", Volume: "root",
-			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 		},
 	}
 }

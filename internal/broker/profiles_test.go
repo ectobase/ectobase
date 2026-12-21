@@ -28,14 +28,14 @@ func TestNetworkProfiles(t *testing.T) {
 		{Name: "d", NetworkPlugins: []netclass.Plugin{evpn(0), routed}}, // the same as c
 		{Name: "e"}, // no plugins, no profile
 	})
-	evpnProfile := computev1alpha1.MachinePoolNetworkPlugin{Name: "evpn.test", DeviceKinds: []computev1alpha1.DeviceKind{"TAP"},
+	evpnProfile := computev1alpha1.CellNetworkPlugin{Name: "evpn.test", DeviceKinds: []computev1alpha1.DeviceKind{"TAP"},
 		Attributes: map[string]computev1alpha1.NetworkPluginAttribute{"evpn.test/fabric": {String: ptr.To("default")}}}
-	routedProfile := computev1alpha1.MachinePoolNetworkPlugin{Name: "routed.test", DeviceKinds: []computev1alpha1.DeviceKind{"TAP", "VF"}}
+	routedProfile := computev1alpha1.CellNetworkPlugin{Name: "routed.test", DeviceKinds: []computev1alpha1.DeviceKind{"TAP", "VF"}}
 	// Sorted by JSON form: after the shared first plugin, "," (another
 	// plugin follows) sorts before "]".
-	want := []computev1alpha1.MachinePoolNetworkProfile{
-		{Plugins: []computev1alpha1.MachinePoolNetworkPlugin{evpnProfile, routedProfile}},
-		{Plugins: []computev1alpha1.MachinePoolNetworkPlugin{evpnProfile}},
+	want := []computev1alpha1.CellNetworkProfile{
+		{Plugins: []computev1alpha1.CellNetworkPlugin{evpnProfile, routedProfile}},
+		{Plugins: []computev1alpha1.CellNetworkPlugin{evpnProfile}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("NetworkProfiles =\n%+v\nwant\n%+v", got, want)

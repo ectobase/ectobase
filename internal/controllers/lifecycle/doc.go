@@ -17,7 +17,7 @@ package lifecycle
 // FieldManager is the server-side-apply field manager of the lifecycle
 // controller. It owns Machine.status.epoch (once initialised), the Recovery
 // condition and the Machine's FinalizerRelease, a Fence's Complete
-// condition and FinalizerRelease. (A MachinePool's Lost condition is the
+// condition and FinalizerRelease. (A ComputeCell's Lost condition is the
 // CellReconciler's, internal/controllers/cell.)
 const FieldManager = "ectobase-lifecycle"
 
@@ -29,7 +29,7 @@ const FieldManager = "ectobase-lifecycle"
 const MigrationFieldManager = "ectobase-lifecycle-migration"
 
 // ReasonSharedHostAddresses is the reason of the Warning event the lifecycle
-// controller records on a Machine when the HostLost or PoolLost Fence it
+// controller records on a Machine when the HostLost or CellLost Fence it
 // creates leaves out addresses of the lost host that a host which is not lost
 // reports too (see SharedHostAddresses). Its note names them.
 const ReasonSharedHostAddresses = "SharedHostAddressesNotFenced"

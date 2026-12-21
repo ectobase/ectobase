@@ -14,8 +14,9 @@ import (
 // ComputeCellApplyConfiguration represents a declarative configuration of the ComputeCell type for use
 // with apply.
 //
-// ComputeCell is a cell registered with central: its designated pool, its
-// principal and its health.
+// ComputeCell is a cell registered with central, the unit of central
+// compute placement (direct cell placement): its principal, its capacity
+// and its health. Central selects a cell; the cell selects a host.
 type ComputeCellApplyConfiguration struct {
 	v1.TypeMetaApplyConfiguration    `json:""`
 	*v1.ObjectMetaApplyConfiguration `json:"metadata,omitempty"`

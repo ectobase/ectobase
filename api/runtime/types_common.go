@@ -66,7 +66,7 @@ type EmptyDiskSource struct {
 }
 
 // RecoveryPolicy is what the lifecycle controller does with an instance whose
-// host or pool is lost. It mirrors the compute group's.
+// host or cell is lost. It mirrors the compute group's.
 type RecoveryPolicy string
 
 const (
@@ -205,20 +205,41 @@ type CELSelector struct {
 }
 
 // AnnotationPlacedAt is when central's scheduler committed an instance to
-// its pool (RFC 3339, the controller manager's clock), written in the same
-// apply as spec.poolRef and never changed: the lifecycle controller's
-// PlacedBeforeLost compares it with the pool's Lost time (cell-controllers
+// its cell (RFC 3339, the controller manager's clock), written in the same
+// apply as spec.cellRef and never changed: the lifecycle controller's
+// PlacedBeforeLost compares it with the cell's Lost time (cell-controllers
 // spec §3.4, plan A D-A9).
 const AnnotationPlacedAt = "runtime.ectobase.dev/placed-at"
 
-// validatePoolRefSetOnce: a pool assignment, once set, never changes or
-// goes (cell-controllers spec §3.4: grants and instances move between
-// pools only as new objects of a new epoch).
-func validatePoolRefSetOnce(cur, old *LocalObjectReference, p *field.Path) field.ErrorList {
+// validateCellRef: a cell assignment names its ComputeCell by name and UID
+// (direct cell placement: the UID is the committed identity, so a cell
+// recreated under the name is never the assignee).
+func validateCellRef(ref *CellObjectReference, p *field.Path) field.ErrorList {
+	if ref == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	if ref.Name == "" {
+		errs = append(errs, field.Required(p.Child("name"), ""))
+	} else {
+		for _, msg := range apimachineryvalidation.NameIsDNSLabel(ref.Name, false) {
+			errs = append(errs, field.Invalid(p.Child("name"), ref.Name, msg))
+		}
+	}
+	if ref.UID == "" {
+		errs = append(errs, field.Required(p.Child("uid"), "the cell's UID"))
+	}
+	return errs
+}
+
+// validateCellRefSetOnce: a cell assignment, once set, never changes or
+// goes, by name or by UID (cell-controllers spec §3.4: grants and
+// instances move between cells only as new objects of a new epoch).
+func validateCellRefSetOnce(cur, old *CellObjectReference, p *field.Path) field.ErrorList {
 	if old == nil {
 		return nil
 	}
-	if cur == nil || cur.Name != old.Name {
+	if cur == nil || *cur != *old {
 		return field.ErrorList{field.Forbidden(p, "is set once and never changes")}
 	}
 	return nil
@@ -241,32 +262,35 @@ func validateInstanceImmutable(name, oldName string, uid, oldUID types.UID) fiel
 	return append(errs, apimachineryvalidation.ValidateImmutableField(uid, oldUID, spec.Child("instanceUID"))...)
 }
 
-// LabelPool carries the pool an instance or grant is placed on: an index
-// label derived from spec.poolRef, which is authoritative (cell-controllers
-// spec §3.4). Brokers and cell principals select by it.
-const LabelPool = "runtime.ectobase.dev/pool"
+// LabelCell carries the name of the cell an instance or grant is placed
+// on: an index label derived from spec.cellRef, which is authoritative
+// (cell-controllers spec §3.4). Brokers and cell principals select by it;
+// the central boundary decides on spec.cellRef, by name and UID.
+const LabelCell = "runtime.ectobase.dev/cell"
 
-// validatePoolLabel: the pool label is derived from spec.poolRef, so it is
-// absent or the poolRef's name. With poolRef set once, a label once set
+// validateCellLabel: the cell label is derived from spec.cellRef, so it is
+// absent or the cellRef's name. With cellRef set once, a label once set
 // can be removed and restored (the scheduler restores a lost one), never
-// changed. A label naming another pool would make the central boundary
-// deny either cell everything that lists or watches it.
-func validatePoolLabel(labels map[string]string, ref *LocalObjectReference) field.ErrorList {
-	label, ok := labels[LabelPool]
+// changed. A label naming another cell would make the central boundary
+// deny either cell everything that lists or watches it. The reference
+// itself names a cell by name and UID (validateCellRef).
+func validateCellLabel(labels map[string]string, ref *CellObjectReference) field.ErrorList {
+	errs := validateCellRef(ref, field.NewPath("spec", "cellRef"))
+	label, ok := labels[LabelCell]
 	if !ok || (ref != nil && label == ref.Name) {
-		return nil
+		return errs
 	}
-	return field.ErrorList{field.Invalid(field.NewPath("metadata", "labels").Key(LabelPool), label, "is derived from spec.poolRef: absent, or its name")}
+	return append(errs, field.Invalid(field.NewPath("metadata", "labels").Key(LabelCell), label, "is derived from spec.cellRef: absent, or its name"))
 }
 
 // LabelMachineUID carries the UID of the Machine a runtime object realizes.
 const LabelMachineUID = "runtime.ectobase.dev/machine-uid"
 
-// LabelHost, on a pool-cluster instance copy, carries the host the cell
+// LabelHost, on a cell instance copy, carries the host the cell
 // scheduler bound it to; on a grant copy, its owner's host.
 const LabelHost = "runtime.ectobase.dev/host"
 
-// AnnotationHostUID, on a pool-cluster grant copy, carries the UID of the
+// AnnotationHostUID, on a cell grant copy, carries the UID of the
 // Host incarnation its host label names (cell allocation and fencing design
 // §4.14).
 const AnnotationHostUID = "runtime.ectobase.dev/host-uid"

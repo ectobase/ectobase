@@ -131,17 +131,17 @@ func TestOwnershipOfAHostAndALease(t *testing.T) {
 	p := testPlugin()
 	host := func(fields string) *runtimeapi.Host {
 		return &runtimeapi.Host{
-			ObjectMeta: metav1.ObjectMeta{Name: "a", Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a", "zone": "z"},
+			ObjectMeta: metav1.ObjectMeta{Name: "a", Labels: map[string]string{"zone": "z"},
 				ManagedFields: []metav1.ManagedFieldsEntry{managed("ectobase-computelet", metav1.ManagedFieldsOperationApply, "", fields)}},
 			Spec: runtimeapi.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}},
 		}
 	}
 	if err := validate(p, attrs(hypervisor("a"), admission.Create, "", host(
-		`{"f:metadata":{"f:labels":{"f:runtime.ectobase.dev/pool":{},"f:zone":{}}},"f:spec":{"f:resources":{"f:cpu":{}}}}`), nil)); err != nil {
+		`{"f:metadata":{"f:labels":{"f:zone":{}}},"f:spec":{"f:resources":{"f:cpu":{}}}}`), nil)); err != nil {
 		t.Errorf("a host registering itself: %v", err)
 	}
 	if err := validate(p, attrs(hypervisor("a"), admission.Create, "", host(
-		`{"f:metadata":{"f:labels":{"f:runtime.ectobase.dev/pool":{}}},"f:spec":{"f:drain":{}}}`), nil)); err == nil {
+		`{"f:metadata":{"f:labels":{"f:zone":{}}},"f:spec":{"f:drain":{}}}`), nil)); err == nil {
 		t.Error("a host took spec.drain on registering")
 	}
 

@@ -12,21 +12,21 @@ import (
 type FenceReason string
 
 const (
-	// FenceReasonHostLost: the instance's host is lost (its pool asked).
+	// FenceReasonHostLost: the instance's host is lost (its cell asked).
 	FenceReasonHostLost FenceReason = "HostLost"
-	// FenceReasonPoolLost: the instance's pool is lost.
-	FenceReasonPoolLost FenceReason = "PoolLost"
+	// FenceReasonCellLost: the instance's cell is lost.
+	FenceReasonCellLost FenceReason = "CellLost"
 	// FenceReasonManual: an operator asked, by annotation.
 	FenceReasonManual FenceReason = "Manual"
 	// FenceReasonMigration: an offline migration fences the stopped source.
 	FenceReasonMigration FenceReason = "Migration"
 	// FenceReasonTerminated: the instance's machine terminated (its VM died)
-	// on a host that is alive; its pool asked. Its host's addresses are
+	// on a host that is alive; its cell asked. Its host's addresses are
 	// never fenced.
 	FenceReasonTerminated FenceReason = "Terminated"
 	// FenceReasonNetworkRebind: the host that runs the instance reported
 	// another node or mac for an attachment it had bound at the epoch; its
-	// pool asked. The host is alive: its addresses are never fenced.
+	// cell asked. The host is alive: its addresses are never fenced.
 	FenceReasonNetworkRebind FenceReason = "NetworkRebind"
 )
 
@@ -75,7 +75,7 @@ type FenceSpec struct {
 	// HostAddresses are the storage-network addresses (plain IPs, never CIDRs)
 	// of the host the epoch ran on, copied from its central instance's
 	// status.hostAddresses. They are set only when reason is HostLost or
-	// PoolLost: the host is lost as a whole, and every enforcer passes them
+	// CellLost: the host is lost as a whole, and every enforcer passes them
 	// on (the ERI FenceRequest's host_addresses), so a backend that can cuts
 	// off every client at them, not only the fenced holders. They are never
 	// set for Manual, Migration or Terminated: those fence an epoch while

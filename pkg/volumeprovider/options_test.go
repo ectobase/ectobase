@@ -37,7 +37,7 @@ func TestOptionsDefaults(t *testing.T) {
 		t.Errorf("leader election namespace %q, metrics %q", o.LeaderElectionNamespace, o.MetricsBindAddress)
 	}
 	if o.ReachableFrom == nil || len(o.ReachableFrom.MatchLabels) != 0 || len(o.ReachableFrom.MatchExpressions) != 0 {
-		t.Errorf("reachableFrom %v, want the empty selector: every MachinePool", o.ReachableFrom)
+		t.Errorf("reachableFrom %v, want the empty selector: every ComputeCell", o.ReachableFrom)
 	}
 
 	mo := o.managerOptions(runtime.NewScheme())

@@ -4,29 +4,29 @@
 package v1alpha1
 
 const (
-	// ConditionScheduled reports whether the scheduler placed the instance on a pool.
+	// ConditionScheduled reports whether the scheduler placed the instance on a cell.
 	ConditionScheduled = "Scheduled"
 
-	// ReasonScheduled: the instance was placed on a pool.
+	// ReasonScheduled: the instance was placed on a cell.
 	ReasonScheduled = "Scheduled"
-	// ReasonUnschedulable: no pool satisfies the instance's constraints.
+	// ReasonUnschedulable: no cell satisfies the instance's constraints.
 	ReasonUnschedulable = "Unschedulable"
 
-	// ConditionDelivered reports whether a broker delivered the instance to its pool cluster.
+	// ConditionDelivered reports whether a broker delivered the instance to its cell.
 	ConditionDelivered = "Delivered"
-	// ReasonDelivered: the instance and its grants are in the pool cluster.
+	// ReasonDelivered: the instance and its grants are in the cell.
 	ReasonDelivered = "Delivered"
 
 	// ConditionHostScheduled reports whether the host scheduler bound the
-	// instance to a host of its pool.
+	// instance to a host of its cell.
 	ConditionHostScheduled = "HostScheduled"
 	// ReasonHostScheduled: the instance is bound to a host.
 	ReasonHostScheduled = "HostScheduled"
-	// ReasonNoFit: no live host of the instance's pool has room for its class.
+	// ReasonNoFit: no live host of the instance's cell has room for its class.
 	// On Ready, the computelet's: its host cannot fit the machine, and it released
 	// everything it acquired for it; the host scheduler binds it elsewhere.
 	ReasonNoFit = "NoFit"
-	// ReasonRejected (HostScheduled False): no live host of the pool takes
+	// ReasonRejected (HostScheduled False): no live host of the cell takes
 	// the instance, and hosts of it rejected it for want of room
 	// (runtime.ectobase.dev/rejected-hosts), which never take it at this
 	// epoch: its Machine waits for capacity or the operator's recover.
@@ -83,9 +83,9 @@ const (
 	// ReasonLeaseExpired: the Lease was not renewed in time.
 	ReasonLeaseExpired = "LeaseExpired"
 
-	// ConditionRecoveryRequested reports, on an instance, that its pool asks
+	// ConditionRecoveryRequested reports, on an instance, that its cell asks
 	// central to recover it away from its epoch. The hostwatch sets it on a
-	// pool copy whose host is lost, its computelet on one whose machine
+	// cell copy whose host is lost, its computelet on one whose machine
 	// terminated; the broker reflects it to central.
 	ConditionRecoveryRequested = "RecoveryRequested"
 	// ReasonHostLost: the host the instance is bound to is lost.
@@ -138,9 +138,9 @@ const (
 	// Host's label said when it was placed.
 	ReasonLiveMigrationUnsupported = "LiveMigrationUnsupported"
 
-	// ConditionMigrationRequested reports, on an instance, that its pool asks
+	// ConditionMigrationRequested reports, on an instance, that its cell asks
 	// central to migrate it away from its host. The hostwatch sets it on a
-	// pool copy while the host drains; the broker reflects it to central.
+	// cell copy while the host drains; the broker reflects it to central.
 	ConditionMigrationRequested = "MigrationRequested"
 	// ReasonDrain: the host the instance is bound to drains.
 	ReasonDrain = "Drain"
@@ -195,7 +195,7 @@ const (
 	ReasonRegistered = "Registered"
 )
 
-// BrokerReflectedConditions are the pool copy's conditions the broker
+// BrokerReflectedConditions are the cell copy's conditions the broker
 // reflects to central: its host scheduler's and computelet's (Ready,
 // Promoted, a migration target's MigrationTargetReady), and the
 // hostwatch's requests to recover the instance from a lost host and to

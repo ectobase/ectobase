@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 
@@ -227,8 +228,13 @@ func TestValidateMachineInstance(t *testing.T) {
 			wantErr: "spec.class.recovery.policy: Unsupported value",
 		},
 		{
-			name:   "a previous pool",
-			mutate: func(i *MachineInstance) { i.Spec.PreviousPoolRef = &LocalObjectReference{Name: "pool-a"} },
+			name:   "a previous cell",
+			mutate: func(i *MachineInstance) { i.Spec.PreviousCellRef = &CellObjectReference{Name: "cell-a", UID: "c1"} },
+		},
+		{
+			name:    "a previous cell without its UID",
+			mutate:  func(i *MachineInstance) { i.Spec.PreviousCellRef = &CellObjectReference{Name: "cell-a"} },
+			wantErr: "spec.previousCellRef.uid: Required value",
 		},
 		{
 			name: "a migration target with its group and host",
@@ -438,7 +444,12 @@ func TestValidateVolumeAttachmentUpdate(t *testing.T) {
 		wantErr string
 	}{
 		{name: "unchanged", mutate: func(*VolumeAttachment) {}},
-		{name: "placed on a pool", mutate: func(va *VolumeAttachment) { va.Spec.PoolRef = &LocalObjectReference{Name: "pool-a"} }},
+		{name: "placed on a cell", mutate: func(va *VolumeAttachment) { va.Spec.CellRef = &CellObjectReference{Name: "cell-a", UID: "c1"} }},
+		{
+			name:    "placed on a cell without its UID",
+			mutate:  func(va *VolumeAttachment) { va.Spec.CellRef = &CellObjectReference{Name: "cell-a"} },
+			wantErr: "spec.cellRef.uid: Required value",
+		},
 		{
 			name:    "epoch changed",
 			mutate:  func(va *VolumeAttachment) { va.Spec.Epoch = 5 },
@@ -656,33 +667,36 @@ func TestValidateHostNameIsTheOne(t *testing.T) {
 	}
 }
 
-func TestPoolRefIsSetOnce(t *testing.T) {
-	ref := func(n string) *LocalObjectReference { return &LocalObjectReference{Name: n} }
+// A cell assignment is set once, by name and UID: a cell recreated under
+// its name is another cell, and an assignment never moves to it.
+func TestCellRefIsSetOnce(t *testing.T) {
+	ref := func(n, uid string) *CellObjectReference { return &CellObjectReference{Name: n, UID: types.UID(uid)} }
 	for _, tc := range []struct {
 		name     string
-		old, cur *LocalObjectReference
+		old, cur *CellObjectReference
 		ok       bool
 	}{
-		{"unset to set", nil, ref("a"), true},
-		{"unchanged", ref("a"), ref("a"), true},
-		{"moved", ref("a"), ref("b"), false},
-		{"cleared", ref("a"), nil, false},
+		{"unset to set", nil, ref("a", "u1"), true},
+		{"unchanged", ref("a", "u1"), ref("a", "u1"), true},
+		{"moved", ref("a", "u1"), ref("b", "u2"), false},
+		{"to a recreated cell of the name", ref("a", "u1"), ref("a", "u2"), false},
+		{"cleared", ref("a", "u1"), nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			na := &NetworkAttachment{Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", PoolRef: tc.cur, Epoch: 1}}
-			oldNA := &NetworkAttachment{Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", PoolRef: tc.old, Epoch: 1}}
+			na := &NetworkAttachment{Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: tc.cur, Epoch: 1}}
+			oldNA := &NetworkAttachment{Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: tc.old, Epoch: 1}}
 			if errs := na.ValidateUpdate(context.Background(), oldNA); (len(errs) == 0) != tc.ok {
 				t.Errorf("NetworkAttachment: %v", errs)
 			}
-			va := &VolumeAttachment{Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", PoolRef: tc.cur, Epoch: 1}}
-			oldVA := &VolumeAttachment{Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", PoolRef: tc.old, Epoch: 1}}
+			va := &VolumeAttachment{Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: tc.cur, Epoch: 1}}
+			oldVA := &VolumeAttachment{Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: tc.old, Epoch: 1}}
 			if errs := va.ValidateUpdate(context.Background(), oldVA); (len(errs) == 0) != tc.ok {
 				t.Errorf("VolumeAttachment: %v", errs)
 			}
 			inst := validMachineInstance()
-			inst.Spec.PoolRef = tc.cur
+			inst.Spec.CellRef = tc.cur
 			oldInst := validMachineInstance()
-			oldInst.Spec.PoolRef = tc.old
+			oldInst.Spec.CellRef = tc.old
 			if errs := inst.ValidateUpdate(context.Background(), oldInst); (len(errs) == 0) != tc.ok {
 				t.Errorf("MachineInstance: %v", errs)
 			}
@@ -711,16 +725,16 @@ func TestPlacedAtIsSetOnce(t *testing.T) {
 	}
 
 	// It is written only with the commit: in the update that sets the
-	// poolRef, never later (no backdating a commit).
-	pool := &LocalObjectReference{Name: "pool-a"}
+	// cellRef, never later (no backdating a commit).
+	pool := &CellObjectReference{Name: "cell-a", UID: "c1"}
 	unplaced, committing := validMachineInstance(), validMachineInstance()
-	committing.Spec.PoolRef = pool
+	committing.Spec.CellRef = pool
 	committing.Annotations = map[string]string{AnnotationPlacedAt: "2026-12-18T10:00:00Z"}
 	if errs := committing.ValidateUpdate(context.Background(), unplaced); len(errs) > 0 {
 		t.Fatalf("placed-at with the commit: %v", errs)
 	}
 	committed, late := validMachineInstance(), validMachineInstance()
-	committed.Spec.PoolRef, late.Spec.PoolRef = pool, pool
+	committed.Spec.CellRef, late.Spec.CellRef = pool, pool
 	late.Annotations = map[string]string{AnnotationPlacedAt: "2026-12-18T09:00:00Z"}
 	if errs := late.ValidateUpdate(context.Background(), committed); len(errs) == 0 {
 		t.Fatal("a placed-at added after the commit must be refused")
@@ -772,28 +786,28 @@ func TestInstanceUIDIsSetOnce(t *testing.T) {
 	}
 }
 
-// The pool label is derived from spec.poolRef (cell-controllers spec
-// §3.4): absent, or the poolRef's name. A mislabelled object would make
+// The cell label is derived from spec.cellRef (cell-controllers spec
+// §3.4): absent, or the cellRef's name. A mislabelled object would make
 // the central boundary deny a cell its whole list and every watch.
-func TestPoolLabelIsDerived(t *testing.T) {
-	ref := func(n string) *LocalObjectReference { return &LocalObjectReference{Name: n} }
+func TestCellLabelIsDerived(t *testing.T) {
+	ref := func(n string) *CellObjectReference { return &CellObjectReference{Name: n, UID: types.UID("uid-" + n)} }
 	labelled := func(v string) map[string]string {
 		if v == "" {
 			return nil
 		}
-		return map[string]string{LabelPool: v}
+		return map[string]string{LabelCell: v}
 	}
-	na := func(label string, pool *LocalObjectReference) *NetworkAttachment {
+	na := func(label string, pool *CellObjectReference) *NetworkAttachment {
 		return &NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Labels: labelled(label)},
-			Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", PoolRef: pool, Epoch: 1}}
+			Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: pool, Epoch: 1}}
 	}
-	va := func(label string, pool *LocalObjectReference) *VolumeAttachment {
+	va := func(label string, pool *CellObjectReference) *VolumeAttachment {
 		return &VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Labels: labelled(label)},
-			Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", PoolRef: pool, Epoch: 1}}
+			Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: pool, Epoch: 1}}
 	}
-	mi := func(label string, pool *LocalObjectReference) *MachineInstance {
+	mi := func(label string, pool *CellObjectReference) *MachineInstance {
 		i := validMachineInstance()
-		i.Labels, i.Spec.PoolRef = labelled(label), pool
+		i.Labels, i.Spec.CellRef = labelled(label), pool
 		return i
 	}
 	check := func(t *testing.T, what string, errs field.ErrorList, ok bool) {
@@ -805,14 +819,14 @@ func TestPoolLabelIsDerived(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		label string
-		pool  *LocalObjectReference
+		pool  *CellObjectReference
 		ok    bool
 	}{
 		{"unlabelled, unplaced", "", nil, true},
 		{"unlabelled, placed", "", ref("a"), true},
 		{"labelled as placed", "a", ref("a"), true},
 		{"labelled, unplaced", "a", nil, false},
-		{"labelled with another pool", "b", ref("a"), false},
+		{"labelled with another cell", "b", ref("a"), false},
 	} {
 		t.Run("create: "+tc.name, func(t *testing.T) {
 			check(t, "NetworkAttachment", na(tc.label, tc.pool).Validate(context.Background()), tc.ok)

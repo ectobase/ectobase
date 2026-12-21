@@ -70,8 +70,7 @@ func (o *ComputeCell) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
-// status update): spec.pool is immutable, the lifecycle moves only along
-// cellTransitions.
+// status update): the lifecycle moves only along cellTransitions.
 func (o *ComputeCell) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
 	errs := validateComputeCell(o)
 	prev, ok := old.(*ComputeCell)
@@ -79,9 +78,6 @@ func (o *ComputeCell) ValidateUpdate(_ context.Context, old runtime.Object) fiel
 		return errs
 	}
 	spec := field.NewPath("spec")
-	if o.Spec.Pool != prev.Spec.Pool {
-		errs = append(errs, field.Forbidden(spec.Child("pool"), "is immutable"))
-	}
 	from, to := prev.Spec.Lifecycle, o.Spec.Lifecycle
 	if from != to {
 		allowed := false
@@ -110,13 +106,6 @@ func validateComputeCell(c *ComputeCell) field.ErrorList {
 	if slices.Contains(ReservedCellNames, c.Name) {
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), c.Name, "is reserved"))
 	}
-	if c.Spec.Pool == "" {
-		errs = append(errs, field.Required(spec.Child("pool"), ""))
-	} else {
-		for _, msg := range validation.IsDNS1123Label(c.Spec.Pool) {
-			errs = append(errs, field.Invalid(spec.Child("pool"), c.Spec.Pool, msg))
-		}
-	}
 	valid := false
 	for _, l := range cellLifecycles {
 		valid = valid || l == c.Spec.Lifecycle
@@ -139,6 +128,8 @@ func validateComputeCell(c *ComputeCell) field.ErrorList {
 	if h := c.Status.Health; h != nil && h.Sequence < 0 {
 		errs = append(errs, field.Invalid(status.Child("health", "sequence"), h.Sequence, "must not be negative"))
 	}
+	errs = append(errs, validateCellClasses(c.Status.Classes, status.Child("classes"))...)
+	errs = append(errs, validateNetworkProfiles(c.Status.NetworkProfiles, status.Child("networkProfiles"))...)
 	hostNames := map[string]bool{}
 	for i, h := range c.Status.Hosts {
 		path := status.Child("hosts").Index(i)
@@ -176,18 +167,6 @@ func validateComputeCell(c *ComputeCell) field.ErrorList {
 		} else {
 			seen[k] = true
 		}
-	}
-	return errs
-}
-
-// validateCellReference: a reference names its cell and the cell's UID.
-func validateCellReference(ref *CellReference, p *field.Path) field.ErrorList {
-	var errs field.ErrorList
-	if ref.Name == "" {
-		errs = append(errs, field.Required(p.Child("name"), ""))
-	}
-	if ref.UID == "" {
-		errs = append(errs, field.Required(p.Child("uid"), ""))
 	}
 	return errs
 }

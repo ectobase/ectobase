@@ -50,7 +50,7 @@ func instance(pool string) *runtimev1alpha1.MachineInstance {
 		},
 	}
 	if pool != "" {
-		inst.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: pool}
+		inst.Spec.CellRef = &runtimev1alpha1.CellObjectReference{Name: pool, UID: "cell-uid"}
 	}
 	return inst
 }
@@ -63,7 +63,7 @@ func grants(netPhase, volPhase runtimev1alpha1.GrantPhase) Grants {
 				ClassName: "evpn", InstanceName: "web.e1", InstanceUID: "central-inst-uid", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 				BackendRef: &runtimev1alpha1.TypedObjectReference{Kind: "FabricNIC", Name: "nic"},
 				Parameters: &runtime.RawExtension{Raw: []byte(`{"vni":42}`)},
-				PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+				CellRef:    &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-uid"},
 			},
 			Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: netPhase, Context: []byte("ctx")},
 		}},
@@ -78,13 +78,13 @@ func grants(netPhase, volPhase runtimev1alpha1.GrantPhase) Grants {
 }
 
 func TestDeliverable(t *testing.T) {
-	pools := "pool-a"
+	cell := "cell-a"
 	ready := runtimev1alpha1.GrantPhaseReady
-	// readyOn returns Ready grants whose volume grant is placed on pool ("" for unplaced).
+	// readyOn returns Ready grants whose volume grant is placed on cell ("" for unplaced).
 	readyOn := func(pool string) Grants {
 		g := grants(ready, ready)
 		if pool != "" {
-			g.Volume["web.e1.root"].Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: pool}
+			g.Volume["web.e1.root"].Spec.CellRef = &runtimev1alpha1.CellObjectReference{Name: pool, UID: "cell-uid"}
 		}
 		return g
 	}
@@ -94,22 +94,27 @@ func TestDeliverable(t *testing.T) {
 		grants Grants
 		want   bool
 	}{
-		{name: "placed on a served pool, all grants Ready on it", inst: instance("pool-a"), grants: readyOn("pool-a"), want: true},
-		{name: "not placed", inst: instance(""), grants: readyOn("pool-a")},
-		{name: "placed on another pool", inst: instance("pool-b"), grants: readyOn("pool-a")},
-		{name: "a grant only Constrained", inst: instance("pool-a"), grants: grants(ready, runtimev1alpha1.GrantPhaseConstrained)},
-		{name: "a grant missing", inst: instance("pool-a"), grants: Grants{Network: readyOn("pool-a").Network}},
-		{name: "a grant Ready but not placed", inst: instance("pool-a"), grants: readyOn("")},
-		{name: "a grant Ready on a different pool", inst: instance("pool-a"), grants: readyOn("pool-b")},
-		{name: "a grant being deleted", inst: instance("pool-a"), grants: func() Grants {
-			g := readyOn("pool-a")
+		{name: "placed on the served cell, all grants Ready on it", inst: instance("cell-a"), grants: readyOn("cell-a"), want: true},
+		{name: "not placed", inst: instance(""), grants: readyOn("cell-a")},
+		{name: "placed on another cell", inst: instance("cell-b"), grants: readyOn("cell-a")},
+		{name: "a grant only Constrained", inst: instance("cell-a"), grants: grants(ready, runtimev1alpha1.GrantPhaseConstrained)},
+		{name: "a grant missing", inst: instance("cell-a"), grants: Grants{Network: readyOn("cell-a").Network}},
+		{name: "a grant Ready but not placed", inst: instance("cell-a"), grants: readyOn("")},
+		{name: "a grant Ready on a different cell", inst: instance("cell-a"), grants: readyOn("cell-b")},
+		{name: "a grant Ready on an earlier cell of the name", inst: instance("cell-a"), grants: func() Grants {
+			g := readyOn("cell-a")
+			g.Volume["web.e1.root"].Spec.CellRef.UID = "earlier-cell-uid"
+			return g
+		}()},
+		{name: "a grant being deleted", inst: instance("cell-a"), grants: func() Grants {
+			g := readyOn("cell-a")
 			g.Volume["web.e1.root"].DeletionTimestamp = &metav1.Time{Time: time.Now()}
 			return g
 		}()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := Deliverable(tt.inst, tt.grants, pools); got != tt.want {
+			if got := Deliverable(tt.inst, tt.grants, cell); got != tt.want {
 				t.Fatalf("Deliverable = %v, want %v", got, tt.want)
 			}
 		})
@@ -117,7 +122,7 @@ func TestDeliverable(t *testing.T) {
 }
 
 func TestInstanceReplica(t *testing.T) {
-	replica, err := InstanceReplica(instance("pool-a"))
+	replica, err := InstanceReplica(instance("cell-a"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +139,7 @@ func TestInstanceReplica(t *testing.T) {
 			"epoch": 1,
 			"role": "Active",
 			"class": {"name": "small"},
-			"poolRef": {"name": "pool-a"},
+			"cellRef": {"name": "cell-a", "uid": "cell-uid"},
 			"interfaces": [{"name": "eth0", "attachmentName": "web.e1.eth0"}],
 			"volumes": [{"name": "root", "attachmentName": "web.e1.root"}, {"name": "scratch", "emptyDisk": {}}]
 		}
@@ -164,7 +169,7 @@ func TestNetworkAttachmentReplica(t *testing.T) {
 		},
 		"spec": {
 			"className": "evpn", "instanceName": "web.e1", "instanceUID": "central-inst-uid", "interface": "eth0",
-			"poolRef": {"name": "pool-a"}, "epoch": 1, "mode": "Active"
+			"cellRef": {"name": "cell-a", "uid": "cell-uid"}, "epoch": 1, "mode": "Active"
 		}
 	}`)
 	assertJSON(t, status.Status, `{"phase": "Ready", "context": "Y3R4"}`)
@@ -207,7 +212,7 @@ func TestSuperseded(t *testing.T) {
 }
 
 func TestDecide(t *testing.T) {
-	central := instance("pool-a")
+	central := instance("cell-a")
 	same := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{
 		Labels: map[string]string{runtimev1alpha1.LabelCentralUID: string(central.UID)},
 	}}
@@ -310,7 +315,7 @@ func TestNetworkAttachmentReplicaKeepsThePins(t *testing.T) {
 // TestReplicasNeverCarryTheHostLabel: the host label is cell-owned (spec
 // §4.4); a central object that carries one does not hand it to its copy.
 func TestReplicasNeverCarryTheHostLabel(t *testing.T) {
-	inst := instance("pool-a")
+	inst := instance("cell-a")
 	inst.Labels = map[string]string{runtimev1alpha1.LabelHost: "mallory", "keep": "me"}
 	replica, err := InstanceReplica(inst)
 	if err != nil {
@@ -346,7 +351,7 @@ func TestReplicasNeverCarryTheHostLabel(t *testing.T) {
 // on a bound copy, be refused as a rebind and stop its sync. The migration
 // hint spec.targetHostRef is central's and is copied.
 func TestInstanceReplicaNeverCarriesTheHostRef(t *testing.T) {
-	inst := instance("pool-a")
+	inst := instance("cell-a")
 	inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "mallory", UID: "host-uid"}
 	inst.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "host-9"}
 	replica, err := InstanceReplica(inst)
@@ -371,7 +376,7 @@ func TestInstanceReplicaCarriesItsMachineUID(t *testing.T) {
 		"another": {runtimev1alpha1.LabelMachineUID: "someone-else"},
 		"its own": {runtimev1alpha1.LabelMachineUID: "m-uid"},
 	} {
-		inst := instance("pool-a")
+		inst := instance("cell-a")
 		inst.Spec.MachineRef.UID = "m-uid"
 		inst.Labels = labels
 		replica, err := InstanceReplica(inst)

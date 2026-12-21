@@ -23,7 +23,7 @@ type MachineStatusApplyConfiguration struct {
 	Migration *MachineMigrationStatusApplyConfiguration `json:"migration,omitempty"`
 	// Conditions holds VolumesReady, written by the instance controller,
 	// Recovery, written by the lifecycle controller while it recovers the
-	// Machine from a lost host or pool or on the recover annotation, and
+	// Machine from a lost host or cell or on the recover annotation, and
 	// Migration, written by the lifecycle controller while it migrates it.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }

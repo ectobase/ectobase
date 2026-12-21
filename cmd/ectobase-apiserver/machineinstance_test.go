@@ -46,7 +46,7 @@ var _ = Describe("MachineInstance", func() {
 		Expect(inst.Generation).To(Equal(int64(1)), "a new instance starts at generation 1")
 
 		By("updating the spec")
-		inst.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "a"}
+		inst.Spec.CellRef = cellA
 		Expect(k8sClient.Update(ctx, inst)).To(Succeed())
 		Expect(inst.Generation).To(Equal(int64(2)), "a spec update bumps the generation")
 

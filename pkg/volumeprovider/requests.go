@@ -183,7 +183,7 @@ func NeedsExpansion(vol *storagev1alpha1.Volume) bool {
 
 // FenceRequests are the backend Fence calls f owes pool: one per volume of f
 // on pool, up to the volume epoch f gives it, with f's reason and f's host
-// addresses, which only a HostLost or PoolLost Fence has: each call carries
+// addresses, which only a HostLost or CellLost Fence has: each call carries
 // them, so the backend cuts off every client of the lost host however it
 // meets them first. A Fence carries only epochs taken from the fenced
 // instance's own grants.

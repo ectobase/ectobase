@@ -293,27 +293,27 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		Expect(src.Spec.Migration).To(BeNil(), "the hand-off is cleared once answered")
 	})
 
-	It("ends a rollback waiting for the source's answer once the source's pool is Lost, and recovers the Machine", func() {
-		cc, pool := testenv.CreateCell(ctx, k8sClient, "cell-"+ns.Name, ns.Name, nil)
+	It("ends a rollback waiting for the source's answer once the source's cell is Lost, and recovers the Machine", func() {
+		cc := testenv.CreateCell(ctx, k8sClient, "cell-"+ns.Name, nil)
 		testenv.RegisterCell(ctx, k8sClient, cc, "identity-"+ns.Name)
 		stop := testenv.StartCellHeartbeat(ctx, k8sClient, cc.Name, "identity-"+ns.Name, 2)
 		m := newMachine("small")
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
 		place := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).
-			WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool.Name)))
+			WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName(cc.Name).WithUID(cc.UID)))
 		Expect(k8sClient.Apply(ctx, place, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
 		handedOff(m, nil)
 		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationRunning))
 		annotateMigrate(m, "", nil)
 		expectMigration(m, computev1alpha1.ReasonRollingBack, "waiting for the source")
 
-		By("the source's pool going Lost: its cell renews nothing any more, and the source can never answer")
+		By("the source's cell going Lost: it renews nothing any more, and the source can never answer")
 		stop()
 		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
 		Expect(st.LastAttemptEpoch).To(Equal(int64(2)))
 		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonPoolLost))
+			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonCellLost))
 			g.Expect(epochOf(g, m)).To(Equal(int64(3)), "recovery skips the epoch the attempt burned")
 		}).Should(Succeed())
 	})
@@ -362,7 +362,7 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
 		Expect(st.LastAttemptEpoch).To(Equal(int64(2)))
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth0"), grant).Should(Satisfy(apierrors.IsNotFound),
-			"the Fence stands in for the target pool's release of the burned target's grant")
+			"the Fence stands in for the target cell's release of the burned target's grant")
 	})
 
 	It("never rolls a rollback forward once its source epoch's Fence covers the target", func() {
@@ -457,7 +457,7 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		noFence(Default, "web.e1")
 	})
 
-	It("releases the grants of a lost target without its pool once the source reports no success", func() {
+	It("releases the grants of a lost target without its cell once the source reports no success", func() {
 		m := newMachine("small")
 		handedOff(m, nil)
 		grant := &runtimev1alpha1.NetworkAttachment{}
@@ -481,7 +481,7 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		noFence(Default, "web.e1")
 	})
 
-	It("keeps the broker's hold on a target's grants while its pool lives", func() {
+	It("keeps the broker's hold on a target's grants while its cell lives", func() {
 		m := newMachine("small")
 		handedOff(m, nil)
 		grant := &runtimev1alpha1.NetworkAttachment{}
@@ -493,10 +493,10 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 			g.Expect(k8sClient.Get(ctx, key("web.e2.eth0"), grant)).To(Succeed())
 			g.Expect(controllerutil.ContainsFinalizer(grant, runtimev1alpha1.FinalizerBroker)).To(BeTrue())
 			c, _ := migrationOf(g, m)
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRollingBack), "the rollback waits for the pool's release")
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRollingBack), "the rollback waits for the cell's release")
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 
-		By("the broker releasing it, as the pool let it go")
+		By("the broker releasing it, as the cell let it go")
 		Expect(k8sClient.Get(ctx, key("web.e2.eth0"), grant)).To(Succeed())
 		controllerutil.RemoveFinalizer(grant, runtimev1alpha1.FinalizerBroker)
 		Expect(k8sClient.Update(ctx, grant)).To(Succeed())

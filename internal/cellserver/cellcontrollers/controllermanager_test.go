@@ -28,7 +28,7 @@ import (
 // storedHost is Host name as its computelet registered it: Ready.
 func storedHost(name string) *runtimeapi.Host {
 	return &runtimeapi.Host{
-		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("h-" + name), Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("h-" + name), Labels: map[string]string{"zone": "z1"}},
 		Status: runtimeapi.HostStatus{Addresses: []string{"2001:db8::1"},
 			Conditions: []metav1.Condition{cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, "Ready")}},
 	}

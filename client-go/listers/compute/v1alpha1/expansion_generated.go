@@ -20,7 +20,3 @@ type MachineNamespaceListerExpansion interface{}
 // MachineClassListerExpansion allows custom methods to be added to
 // MachineClassLister.
 type MachineClassListerExpansion interface{}
-
-// MachinePoolListerExpansion allows custom methods to be added to
-// MachinePoolLister.
-type MachinePoolListerExpansion interface{}

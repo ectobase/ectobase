@@ -3,6 +3,6 @@
 
 package hostscheduler
 
-// UnboundIn exposes, to the envtest suite, the requests a change on pool
-// enqueues.
-var UnboundIn = (*Reconciler).unboundIn
+// Unbound exposes, to the envtest suite, the requests a change that may
+// make room enqueues.
+var Unbound = (*Reconciler).unbound

@@ -36,7 +36,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-const slicePool = "pool-slice"
+const sliceCell = "cell-slice"
 
 // pluginRecorder is a fake NetworkPlugin's socket that records the
 // attachment id of every Attach and Detach, and fails the next failAttach
@@ -83,7 +83,7 @@ func (r *pluginRecorder) detachIDs() []string {
 	return slices.Clone(r.detaches)
 }
 
-// sliceHost is a fake host of the slice pool with fake network plugins.
+// sliceHost is a fake host of the slice cell with fake network plugins.
 type sliceHost struct {
 	name        string
 	machineConn grpc.ClientConnInterface
@@ -128,7 +128,7 @@ func (h *sliceHost) start(plugins ...string) {
 		eps = append(eps, computelet.NetworkPluginEndpoint{Endpoint: "unix:///run/ectobase/" + p + ".sock", Conn: h.sockets[p]})
 	}
 	pl, err := computelet.New(computelet.Options{
-		HostName: h.name, Pool: slicePool,
+		HostName:         h.name,
 		Resources:        corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")},
 		Config:           h.cell.HostConfig(h.name, net.ParseIP(h.address)),
 		MachineRuntime:   h.machineConn,
@@ -195,13 +195,13 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Expect(central.Create(ctx, c)).To(Succeed())
 		DeferCleanup(func(ctx SpecContext) { Expect(client.IgnoreNotFound(central.Delete(ctx, c))).To(Succeed()) })
 	}
-	// machine is a Machine of class small on the slice pool, its interfaces
+	// machine is a Machine of class small on the slice cell, its interfaces
 	// eth0, eth1, ... of the given classes.
 	machine := func(name string, classes ...string) *computev1alpha1.Machine {
 		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name}, Spec: computev1alpha1.MachineSpec{
-			Power:               computev1alpha1.PowerOn,
-			MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "small"},
-			MachinePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"slice": "true"}},
+			Power:           computev1alpha1.PowerOn,
+			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+			CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"slice": "true"}},
 		}}
 		for i, c := range classes {
 			m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{Name: fmt.Sprintf("eth%d", i),
@@ -234,10 +234,10 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		}
 		return names
 	}
-	poolProfiles := func(g Gomega) []computev1alpha1.MachinePoolNetworkProfile {
-		mp := &computev1alpha1.MachinePool{}
-		g.Expect(central.Get(ctx, client.ObjectKey{Name: slicePool}, mp)).To(Succeed())
-		return mp.Status.NetworkProfiles
+	cellProfiles := func(g Gomega) []computev1alpha1.CellNetworkProfile {
+		cc := &computev1alpha1.ComputeCell{}
+		g.Expect(central.Get(ctx, client.ObjectKey{Name: sliceCell}, cc)).To(Succeed())
+		return cc.Status.NetworkProfiles
 	}
 	// expectUnschedulable waits until central reports the instance of
 	// Machine name's first epoch Unschedulable for want of a profile.
@@ -251,7 +251,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 			g.Expect(c.Message).To(ContainSubstring("1 without a network profile that realizes every interface"))
 		}).Should(Succeed())
 	}
-	// expectKept waits until the pool copy of two.e1 shows its eth1 kept on
+	// expectKept waits until the cell copy of two.e1 shows its eth1 kept on
 	// the dual host without routed.test, Ready, or Ready=False/Overcommitted
 	// once its machine was stopped (no power-on on an Overcommitted record).
 	expectKept := func(ready bool) {
@@ -289,23 +289,22 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "plugins-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
 
-		By("central: the slice pool, its classes, a networkprovider per plugin")
-		_, mp := testenv.CreateCell(ctx, central, cellOf(slicePool), slicePool, map[string]string{"slice": "true"})
+		By("central: the slice cell, its classes, a networkprovider per plugin")
+		testenv.CreateCell(ctx, central, sliceCell, map[string]string{"slice": "true"})
 		newClass("slice-evpn", "evpn.test", `plugin.attributes["evpn.test/fabric"].string == "default"`)
 		newClass("slice-routed", "routed.test")
 		testnetwork.Start(central, centralCfg, "evpn.test")
 		testnetwork.Start(central, centralCfg, "routed.test")
 
-		By("the slice pool's cell, its broker, and three hosts: evpn only, routed only, both")
+		By("the slice cell, its broker, and three hosts: evpn only, routed only, both")
 		var cell *testenv.Cell
-		slice, cell = testenv.StartPool(scheme, slicePool)
-		stopBroker := startCell(cell, slicePool)
+		slice, cell = testenv.StartCellClient(scheme)
+		stopBroker := startCell(cell, sliceCell)
 		DeferCleanup(func(ctx SpecContext) {
 			stopBroker()
-			// Nothing renews the cell's heartbeat any more: remove the pool
-			// before the CellReconciler declares it Lost, then the cell.
-			Expect(client.IgnoreNotFound(central.Delete(ctx, mp))).To(Succeed())
-			testenv.DeleteCell(ctx, central, cellOf(slicePool))
+			// Nothing renews the cell's heartbeat any more: retire and
+			// delete the cell.
+			testenv.DeleteCell(ctx, central, sliceCell)
 		})
 		evpnHost = newSliceHost(cell, "plugins-evpn", "evpn.test")
 		routedHst = newSliceHost(cell, "plugins-routed", "routed.test")
@@ -324,7 +323,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 			Eventually(func(g Gomega) {
 				insts := &runtimev1alpha1.MachineInstanceList{}
 				g.Expect(slice.List(ctx, insts, client.InNamespace(ns.Name))).To(Succeed())
-				g.Expect(insts.Items).To(BeEmpty(), "the pool copies are released")
+				g.Expect(insts.Items).To(BeEmpty(), "the cell copies are released")
 				for _, h := range []*sliceHost{evpnHost, routedHst, dual} {
 					g.Expect(h.machines()).To(BeEmpty(), h.name)
 				}
@@ -338,8 +337,8 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 				g.Expect(grants.Items).To(BeEmpty())
 			}).Should(Succeed())
 		})
-		Eventually(poolProfiles).Should(HaveLen(3), "evpn, routed, and both")
-		expectPlaceable(slicePool)
+		Eventually(cellProfiles).Should(HaveLen(3), "evpn, routed, and both")
+		expectPlaceable(sliceCell)
 	})
 
 	It("places a two-NIC Machine only on the host with both plugins, attaches each NIC through its own socket, and retries a failed second Attach with the same ids", func() {
@@ -370,7 +369,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		By("the dual host's routed socket failing its check: the host drops the plugin")
 		dual.serves("routed.test", false)
 		Eventually(hostPlugins).WithArguments(dual).Should(ConsistOf("evpn.test"))
-		Eventually(poolProfiles).Should(HaveLen(2), "evpn, routed")
+		Eventually(cellProfiles).Should(HaveLen(2), "evpn, routed")
 		expectKept(true)
 
 		By("a new two-NIC Machine has no host to go to")

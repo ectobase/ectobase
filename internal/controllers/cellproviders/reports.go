@@ -29,7 +29,7 @@ const ReportFieldManager = "ectobase-provider-reports"
 // (design §4.26, plan B PR.4): one per Host incarnation the cell lists on
 // its ComputeCell (status.hosts, its broker's) and central provider it
 // applies (status.providers, central's projection), named
-// HostProviderStatusName, labelled with the cell's pool, by which the cell
+// HostProviderStatusName, labelled with the cell's name, by which the cell
 // reads them, and with the provider (a pool's
 // storage.ectobase.dev/volume-pool, a plugin's runtime.ectobase.dev/provider),
 // by which the provider selects them, with the host's addresses. A cell's broker creates nothing in
@@ -40,7 +40,7 @@ func Reports(cc *computev1alpha1.ComputeCell) []runtimev1alpha1.HostProviderStat
 	for _, h := range cc.Status.Hosts {
 		for _, p := range cc.Status.Providers {
 			kind := runtimev1alpha1.ProviderKind(p.Kind)
-			labels := map[string]string{runtimev1alpha1.LabelPool: cc.Spec.Pool}
+			labels := map[string]string{runtimev1alpha1.LabelCell: cc.Name}
 			switch kind {
 			case runtimev1alpha1.ProviderVolumePool:
 				labels[storagev1alpha1.LabelVolumePool] = p.Name
@@ -78,7 +78,7 @@ func (r *ReportReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	have := &runtimev1alpha1.HostProviderStatusList{}
-	if err := r.List(ctx, have, client.MatchingLabels{runtimev1alpha1.LabelPool: cc.Spec.Pool}); err != nil {
+	if err := r.List(ctx, have, client.MatchingLabels{runtimev1alpha1.LabelCell: cc.Name}); err != nil {
 		return ctrl.Result{}, err
 	}
 	stored := map[string]*runtimev1alpha1.HostProviderStatus{}
@@ -121,18 +121,11 @@ func (r *ReportReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 // ComputeCell, and a report changed or deleted by anyone else is put back.
 func (r *ReportReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	toCell := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		pool := obj.GetLabels()[runtimev1alpha1.LabelPool]
-		cells := &computev1alpha1.ComputeCellList{}
-		if pool == "" || r.List(ctx, cells) != nil {
+		cell := obj.GetLabels()[runtimev1alpha1.LabelCell]
+		if cell == "" {
 			return nil
 		}
-		var reqs []reconcile.Request
-		for _, c := range cells.Items {
-			if c.Spec.Pool == pool {
-				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: c.Name}})
-			}
-		}
-		return reqs
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: cell}}}
 	})
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("cell-provider-reports").

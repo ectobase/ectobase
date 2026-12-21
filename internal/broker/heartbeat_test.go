@@ -30,7 +30,7 @@ var _ = Describe("the cell's heartbeat", func() {
 	// heartbeat through it can never reach central's ectobase API.
 	heartbeatCell := func(ctx context.Context, name string) client.Client {
 		testenv.CreateCellNamespaces(ctx, central, testenv.CellClusterRoleName)
-		cc, _ := testenv.CreateCell(ctx, central, name, "pool-"+name, nil)
+		cc := testenv.CreateCell(ctx, central, name, nil)
 		for _, obj := range cell.Objects(cc) {
 			Expect(central.Create(ctx, obj)).To(Succeed())
 		}

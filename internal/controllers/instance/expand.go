@@ -51,9 +51,9 @@ type InstanceOptions struct {
 	// PowerOff overrides the Machine's power while an offline migration stops
 	// the instance.
 	PowerOff bool
-	// PreviousPool is the pool the scheduler prefers: a migration's hint, or
-	// the pool of the epoch before.
-	PreviousPool string
+	// PreviousCell is the cell the scheduler prefers, by name and UID: a
+	// migration's hint, or the cell of the epoch before.
+	PreviousCell *runtimev1alpha1.CellObjectReference
 	// MigrationGroup is, on a live target, the source host's migration group.
 	MigrationGroup string
 	// TargetHost is the host a migration's hint binds the instance to.
@@ -66,11 +66,11 @@ type InstanceOptions struct {
 
 // ExpandInstance returns the MachineInstance fields the instance controller
 // owns for m at epoch, an Active instance realized with the resolved class
-// (its recovery and migration included). previousPool, when not empty, is
-// the pool the previous epoch's instance was placed on; the scheduler
+// (its recovery and migration included). previousCell, when not nil, is
+// the cell the previous epoch's instance was placed on; the scheduler
 // prefers it.
-func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alpha1.InstanceClass, previousPool string) *runtimeac.MachineInstanceApplyConfiguration {
-	return ExpandInstanceWith(m, epoch, class, InstanceOptions{PreviousPool: previousPool})
+func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alpha1.InstanceClass, previousCell *runtimev1alpha1.CellObjectReference) *runtimeac.MachineInstanceApplyConfiguration {
+	return ExpandInstanceWith(m, epoch, class, InstanceOptions{PreviousCell: previousCell})
 }
 
 // ExpandInstanceWith is ExpandInstance with the options opts.
@@ -99,8 +99,8 @@ func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1
 		WithRole(role).
 		WithPower(power).
 		WithClass(instanceClass)
-	if opts.PreviousPool != "" {
-		spec.WithPreviousPoolRef(runtimeac.LocalObjectReference().WithName(opts.PreviousPool))
+	if c := opts.PreviousCell; c != nil {
+		spec.WithPreviousCellRef(runtimeac.CellObjectReference().WithName(c.Name).WithUID(c.UID))
 	}
 	if opts.MigrationGroup != "" {
 		spec.WithMigrationGroup(opts.MigrationGroup)
@@ -111,8 +111,8 @@ func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1
 	if opts.ReceiveAttemptID != "" {
 		spec.WithMigration(runtimeac.InstanceMigration().WithReceiveAttemptID(opts.ReceiveAttemptID))
 	}
-	if sel := applyutil.LabelSelector(m.Spec.MachinePoolSelector); sel != nil {
-		spec.WithPoolSelector(sel)
+	if sel := applyutil.LabelSelector(m.Spec.CellSelector); sel != nil {
+		spec.WithCellSelector(sel)
 	}
 
 	for _, iface := range m.Spec.Interfaces {

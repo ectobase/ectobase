@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 
@@ -50,14 +49,14 @@ func emptied(c *computev1alpha1.ComputeCell) bool {
 
 // fingerprint is what authorizes a cell's principal (§3.4): registration
 // (identity and principal UID), revocation, lifecycle and the Retired
-// condition, deletion, pool and the object's UID. Health, the other
+// condition, deletion and the object's UID. Health, capacity, the other
 // conditions, labels and annotations are not.
 func fingerprint(c *computev1alpha1.ComputeCell) string {
 	reg := "-"
 	if r := c.Status.Registration; r != nil {
 		reg = string(r.CellIdentityUID) + "/" + string(r.PrincipalUID)
 	}
-	return strings.Join([]string{string(c.UID), c.Spec.Pool, string(c.Spec.Lifecycle), strconv.FormatBool(emptied(c)),
+	return strings.Join([]string{string(c.UID), string(c.Spec.Lifecycle), strconv.FormatBool(emptied(c)),
 		strconv.FormatBool(c.Spec.Revoked), strconv.FormatBool(c.DeletionTimestamp != nil), reg}, "|")
 }
 
@@ -143,143 +142,4 @@ func toCell(obj runtime.Object) (*computev1alpha1.ComputeCell, error) {
 		return out, nil
 	}
 	return nil, fmt.Errorf("the cell watch sent a %T", obj)
-}
-
-// PoolSource follows every MachinePool: its state is the pools' bindings as
-// applied up to the fence's progress. A changed or removed spec.cellRef,
-// and a deleted or new pool, revoke the cells it named before and names now.
-type PoolSource struct {
-	mu    sync.RWMutex
-	pools map[string]*computev1alpha1.MachinePool
-}
-
-// NewPoolSource returns an empty source.
-func NewPoolSource() *PoolSource {
-	return &PoolSource{pools: map[string]*computev1alpha1.MachinePool{}}
-}
-
-// Reset replaces the source's state by pools.
-func (s *PoolSource) Reset(pools []*computev1alpha1.MachinePool) {
-	m := make(map[string]*computev1alpha1.MachinePool, len(pools))
-	for _, p := range pools {
-		m[p.Name] = binding(p)
-	}
-	s.mu.Lock()
-	s.pools = m
-	s.mu.Unlock()
-}
-
-// ResetList is Reset from a list, as the follower lists it (fence.Source).
-func (s *PoolSource) ResetList(list runtime.Object) error {
-	var pools []*computev1alpha1.MachinePool
-	switch l := list.(type) {
-	case *compute.MachinePoolList:
-		for i := range l.Items {
-			p, err := toPool(&l.Items[i])
-			if err != nil {
-				return err
-			}
-			pools = append(pools, p)
-		}
-	case *computev1alpha1.MachinePoolList:
-		for i := range l.Items {
-			pools = append(pools, &l.Items[i])
-		}
-	default:
-		return fmt.Errorf("the pool list is a %T", list)
-	}
-	s.Reset(pools)
-	return nil
-}
-
-// Apply applies ev and returns the revocations it causes.
-func (s *PoolSource) Apply(ev watch.Event) ([]fence.Revocation, error) {
-	p, err := toPool(ev.Object)
-	if err != nil {
-		return nil, err
-	}
-	rv := fence.ResourceVersion(p)
-	if rv == 0 {
-		return nil, errors.New("a MachinePool event without a resourceVersion")
-	}
-	p = binding(p)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	old := s.pools[p.Name]
-	cur := p
-	if ev.Type == watch.Deleted {
-		delete(s.pools, p.Name)
-		cur = nil
-	} else {
-		s.pools[p.Name] = p
-	}
-	var revs []fence.Revocation
-	was, now := cellRefOf(old), cellRefOf(cur)
-	if was == now {
-		return nil, nil
-	}
-	for _, r := range []*computev1alpha1.CellReference{was.ref(), now.ref()} {
-		if r != nil && !containsSubject(revs, r.Name) {
-			revs = append(revs, fence.Revocation{Subject: r.Name, Revision: rv})
-		}
-	}
-	return revs, nil
-}
-
-// Get returns a copy of the pool name as applied (its binding: name, UID,
-// resourceVersion, deletion and spec), nil if there is none.
-func (s *PoolSource) Get(name string) *computev1alpha1.MachinePool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.pools[name].DeepCopy()
-}
-
-// cellRef is a pool's binding, comparable; "" when the pool or its
-// cellRef does not exist.
-type cellRef string
-
-func cellRefOf(p *computev1alpha1.MachinePool) cellRef {
-	if p == nil || p.Spec.CellRef == nil {
-		return ""
-	}
-	return cellRef(p.Spec.CellRef.Name + "/" + string(p.Spec.CellRef.UID))
-}
-
-func (r cellRef) ref() *computev1alpha1.CellReference {
-	if r == "" {
-		return nil
-	}
-	name, _, _ := strings.Cut(string(r), "/")
-	return &computev1alpha1.CellReference{Name: name}
-}
-
-func containsSubject(revs []fence.Revocation, subject string) bool {
-	for _, r := range revs {
-		if r.Subject == subject {
-			return true
-		}
-	}
-	return false
-}
-
-// binding keeps what classification reads of a pool: its identity and
-// spec, not its status (classes, profiles, conditions).
-func binding(p *computev1alpha1.MachinePool) *computev1alpha1.MachinePool {
-	return &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: p.Name, UID: p.UID, ResourceVersion: p.ResourceVersion,
-		DeletionTimestamp: p.DeletionTimestamp}, Spec: *p.Spec.DeepCopy()}
-}
-
-// toPool returns obj as a versioned MachinePool (a copy).
-func toPool(obj runtime.Object) (*computev1alpha1.MachinePool, error) {
-	switch p := obj.(type) {
-	case *computev1alpha1.MachinePool:
-		return p.DeepCopy(), nil
-	case *compute.MachinePool:
-		out := &computev1alpha1.MachinePool{}
-		if err := computev1alpha1.Convert_compute_MachinePool_To_v1alpha1_MachinePool(p.DeepCopy(), out, nil); err != nil {
-			return nil, err
-		}
-		return out, nil
-	}
-	return nil, fmt.Errorf("the pool watch sent a %T", obj)
 }

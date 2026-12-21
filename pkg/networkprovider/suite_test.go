@@ -123,7 +123,7 @@ func subject(machine string) *corev1alpha1.NetworkSubject {
 
 // newGrant creates, as the instance controller would, the NetworkAttachment
 // <machine>.e<epoch>.eth0 of b's plugin for Machine m-<machine> in ns, in mode;
-// placed sets its poolRef, as the machine scheduler would.
+// placed sets its cellRef, as the machine scheduler would.
 func (b *backend) newGrant(ns, machine string, epoch int64, mode runtimev1alpha1.GrantMode, placed bool) *runtimev1alpha1.NetworkAttachment {
 	na := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("%s.e%d.eth0", machine, epoch), Labels: map[string]string{
@@ -137,14 +137,12 @@ func (b *backend) newGrant(ns, machine string, epoch int64, mode runtimev1alpha1
 			Epoch: epoch, Mode: mode,
 		},
 	}
-	pool := ""
+	var cell *runtimev1alpha1.CellObjectReference
 	if placed {
-		pool = "pool-a"
+		cell = testenv.TestCell()
 	}
-	na.Spec.InstanceUID = testenv.EnsureInstance(ctx, central, ns, na.Spec.InstanceName, pool)
-	if placed {
-		na.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}
-	}
+	na.Spec.InstanceUID = testenv.EnsureInstance(ctx, central, ns, na.Spec.InstanceName, cell)
+	na.Spec.CellRef = cell
 	Expect(central.Create(ctx, na)).To(Succeed())
 	return na
 }

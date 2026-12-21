@@ -24,7 +24,7 @@ func testGrant() *runtimev1alpha1.NetworkAttachment {
 			Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m-web", runtimev1alpha1.LabelProvider: "evpn"}},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
 			ClassName: "evpn", InstanceName: "web.e3", InstanceUID: "test-instance-uid", Interface: "eth0", Epoch: 3, Mode: runtimev1alpha1.GrantModeActive,
-			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+			CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
 		},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{
 			Phase:   runtimev1alpha1.GrantPhaseReady,

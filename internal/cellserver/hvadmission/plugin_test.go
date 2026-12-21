@@ -36,7 +36,7 @@ func attrs(u user.Info, op admission.Operation, sub string, cur, old runtime.Obj
 }
 
 func testPlugin(owners ...*runtimeapi.MachineInstance) *Plugin {
-	return New(Options{Pool: "pool-a", HostLabelKeys: []string{"zone"}, HostLeaseNamespace: "ectobase-system",
+	return New(Options{HostLabelKeys: []string{"zone"}, HostLeaseNamespace: "ectobase-system",
 		LeaseDurationMin: 10 * time.Second, LeaseDurationMax: time.Minute,
 		Host: func(_ context.Context, name string) (*runtimeapi.Host, error) {
 			return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: name, UID: hostUID(name)}}, nil

@@ -33,21 +33,21 @@ var _ = Describe("capacity reporter", func() {
 		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(mem)}
 	}
 
-	// capacity returns what central shows for class on the reported pool.
-	capacity := func(class string) computev1alpha1.MachinePoolClassStatus {
-		mp := &computev1alpha1.MachinePool{}
-		if err := central.Get(ctx, client.ObjectKey{Name: reportedPool}, mp); err != nil {
-			return computev1alpha1.MachinePoolClassStatus{}
+	// capacity returns what central shows for class on the reported cell.
+	capacity := func(class string) computev1alpha1.CellClassStatus {
+		mp := &computev1alpha1.ComputeCell{}
+		if err := central.Get(ctx, client.ObjectKey{Name: reportedCell}, mp); err != nil {
+			return computev1alpha1.CellClassStatus{}
 		}
 		for _, c := range mp.Status.Classes {
 			if c.Name == class {
 				return c
 			}
 		}
-		return computev1alpha1.MachinePoolClassStatus{}
+		return computev1alpha1.CellClassStatus{}
 	}
-	report := func(class string, allocatable, allocated int64) computev1alpha1.MachinePoolClassStatus {
-		return computev1alpha1.MachinePoolClassStatus{Name: class, Allocatable: allocatable, Allocated: allocated}
+	report := func(class string, allocatable, allocated int64) computev1alpha1.CellClassStatus {
+		return computev1alpha1.CellClassStatus{Name: class, Allocatable: allocatable, Allocated: allocated}
 	}
 
 	// setReady writes the host's Ready condition as its computelet would
@@ -61,7 +61,7 @@ var _ = Describe("capacity reporter", func() {
 
 	newHost := func(cpu, mem string) string {
 		h := &runtimev1alpha1.Host{
-			ObjectMeta: metav1.ObjectMeta{Name: ns.Name + "-h", Labels: map[string]string{runtimev1alpha1.LabelPool: reportedPool}},
+			ObjectMeta: metav1.ObjectMeta{Name: ns.Name + "-h"},
 			Spec:       runtimev1alpha1.HostSpec{Resources: resources(cpu, mem)},
 		}
 		Expect(pool.Create(ctx, h)).To(Succeed())
@@ -98,17 +98,17 @@ var _ = Describe("capacity reporter", func() {
 		}
 	}
 
-	// newCopy creates an instance copy on the reported pool, of class with
+	// newCopy creates an instance copy on the reported cell, of class with
 	// the given resources, bound to host unless host is empty.
 	newCopy := func(name, class string, res corev1.ResourceList, host string) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: reportedPool}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: reportedCell}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
 				Epoch:      1,
 				Role:       runtimev1alpha1.RoleActive,
 				Class:      runtimev1alpha1.InstanceClass{Name: class, Resources: res},
-				PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: reportedPool},
+				CellRef:    &runtimev1alpha1.CellObjectReference{Name: reportedCell, UID: "cell-uid"},
 			},
 		}
 		if host != "" {
@@ -140,11 +140,11 @@ var _ = Describe("capacity reporter", func() {
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 2)))
 
 		By("writing nothing more while nothing changes")
-		mp := &computev1alpha1.MachinePool{}
-		Expect(central.Get(ctx, client.ObjectKey{Name: reportedPool}, mp)).To(Succeed())
+		mp := &computev1alpha1.ComputeCell{}
+		Expect(central.Get(ctx, client.ObjectKey{Name: reportedCell}, mp)).To(Succeed())
 		Consistently(func() string {
-			got := &computev1alpha1.MachinePool{}
-			if err := central.Get(ctx, client.ObjectKey{Name: reportedPool}, got); err != nil {
+			got := &computev1alpha1.ComputeCell{}
+			if err := central.Get(ctx, client.ObjectKey{Name: reportedCell}, got); err != nil {
 				return ""
 			}
 			return got.ResourceVersion
@@ -166,7 +166,7 @@ var _ = Describe("capacity reporter", func() {
 	It("reports the live hosts' network profiles, deduplicated, without capacity", func() {
 		h := newHost("2", "2Gi")
 		other := &runtimev1alpha1.Host{
-			ObjectMeta: metav1.ObjectMeta{Name: ns.Name + "-h2", Labels: map[string]string{runtimev1alpha1.LabelPool: reportedPool}},
+			ObjectMeta: metav1.ObjectMeta{Name: ns.Name + "-h2"},
 			Spec:       runtimev1alpha1.HostSpec{Resources: resources("2", "2Gi")},
 		}
 		Expect(pool.Create(ctx, other)).To(Succeed())
@@ -176,13 +176,13 @@ var _ = Describe("capacity reporter", func() {
 			status := runtimeac.HostStatus().WithNetworkPlugins(plugins...)
 			Expect(pool.Status().Apply(ctx, runtimeac.Host(host).WithStatus(status), client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		}
-		poolStatus := func(g Gomega) *computev1alpha1.MachinePool {
-			mp := &computev1alpha1.MachinePool{}
-			g.Expect(central.Get(ctx, client.ObjectKey{Name: reportedPool}, mp)).To(Succeed())
+		cellStatus := func(g Gomega) *computev1alpha1.ComputeCell {
+			mp := &computev1alpha1.ComputeCell{}
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: reportedCell}, mp)).To(Succeed())
 			return mp
 		}
-		profiles := func(g Gomega) []computev1alpha1.MachinePoolNetworkProfile {
-			return poolStatus(g).Status.NetworkProfiles
+		profiles := func(g Gomega) []computev1alpha1.CellNetworkProfile {
+			return cellStatus(g).Status.NetworkProfiles
 		}
 		evpn := func(capacity int64) *runtimeac.NetworkPluginApplyConfiguration {
 			return runtimeac.NetworkPlugin().WithName("evpn.test").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithCapacity(capacity)
@@ -191,18 +191,18 @@ var _ = Describe("capacity reporter", func() {
 		advertise(other.Name, evpn(8)) // the same plugin set: capacity is left out
 		renew(h)
 		renew(other.Name)
-		want := []computev1alpha1.MachinePoolNetworkProfile{{Plugins: []computev1alpha1.MachinePoolNetworkPlugin{
+		want := []computev1alpha1.CellNetworkProfile{{Plugins: []computev1alpha1.CellNetworkPlugin{
 			{Name: "evpn.test", DeviceKinds: []computev1alpha1.DeviceKind{"TAP"}},
 		}}}
 		Eventually(func(g Gomega) {
 			g.Expect(profiles(g)).To(Equal(want), "two hosts with the same plugins make one profile")
-			g.Expect(poolStatus(g).Status.Classes).To(ContainElement(report("small", 4, 0)), "both hosts are counted")
+			g.Expect(cellStatus(g).Status.Classes).To(ContainElement(report("small", 4, 0)), "both hosts are counted")
 		}).Should(Succeed())
 
 		By("writing nothing more while the report does not change")
-		rv := poolStatus(Default).ResourceVersion
+		rv := cellStatus(Default).ResourceVersion
 		advertise(h, evpn(2)) // a capacity change alone changes no profile
-		Consistently(func(g Gomega) string { return poolStatus(g).ResourceVersion }).WithTimeout(2 * time.Second).Should(Equal(rv))
+		Consistently(func(g Gomega) string { return cellStatus(g).ResourceVersion }).WithTimeout(2 * time.Second).Should(Equal(rv))
 
 		By("the hosts dropping their plugins")
 		advertise(h)
@@ -240,8 +240,8 @@ var _ = Describe("capacity reporter", func() {
 
 		Expect(pool.Delete(ctx, obsolete)).To(Succeed())
 		Eventually(func(g Gomega) []string {
-			mp := &computev1alpha1.MachinePool{}
-			g.Expect(central.Get(ctx, client.ObjectKey{Name: reportedPool}, mp)).To(Succeed())
+			mp := &computev1alpha1.ComputeCell{}
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: reportedCell}, mp)).To(Succeed())
 			var names []string
 			for _, c := range mp.Status.Classes {
 				names = append(names, c.Name)
@@ -250,11 +250,11 @@ var _ = Describe("capacity reporter", func() {
 		}).ShouldNot(ContainElement("obsolete"), "earlier specs leave other classes named")
 
 		By("writing nothing more while nothing changes")
-		mp := &computev1alpha1.MachinePool{}
-		Expect(central.Get(ctx, client.ObjectKey{Name: reportedPool}, mp)).To(Succeed())
+		mp := &computev1alpha1.ComputeCell{}
+		Expect(central.Get(ctx, client.ObjectKey{Name: reportedCell}, mp)).To(Succeed())
 		Consistently(func() string {
-			got := &computev1alpha1.MachinePool{}
-			if err := central.Get(ctx, client.ObjectKey{Name: reportedPool}, got); err != nil {
+			got := &computev1alpha1.ComputeCell{}
+			if err := central.Get(ctx, client.ObjectKey{Name: reportedCell}, got); err != nil {
 				return ""
 			}
 			return got.ResourceVersion

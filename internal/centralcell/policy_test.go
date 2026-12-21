@@ -18,13 +18,12 @@ import (
 
 func TestAuthorize(t *testing.T) {
 	x := centralcell.NewStaticIndex(true,
-		[]*computev1alpha1.ComputeCell{registeredCell("cell-a", "pool-a", "p1"), unregisteredCell("cell-u", "pool-u"), registeredCell("cell-r", "pool-r", "p3")},
-		[]*computev1alpha1.MachinePool{boundPool("pool-a", "cell-a"), boundPool("pool-u", "cell-u")})
+		[]*computev1alpha1.ComputeCell{registeredCell("cell-a", "p1"), unregisteredCell("cell-u"), revokedCell("cell-r", "p3")})
 	a := centralcell.NewAuthorizer(x)
 	cellA := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1", Groups: []string{"system:serviceaccounts", "system:authenticated"}}
 	cellA2 := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p2", Groups: []string{"system:serviceaccounts", "system:authenticated"}}
 	cellU := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-u", UID: "p7", Groups: []string{"system:authenticated"}}
-	cellR := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-r", UID: "p3"} // its pool does not name it
+	cellR := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-r", UID: "p3"} // revoked
 	unknown := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:default", UID: "d"}
 	other := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-system:controller-manager"}
 	// The coarse ClusterRole's group without a cell principal's name (a
@@ -55,8 +54,8 @@ func TestAuthorize(t *testing.T) {
 		{"not a cell principal", other, res("get", rt, "volumeattachments", "", "t", "x"), authorizer.DecisionNoOpinion},
 		{"not a cell principal, impersonating", other, res("impersonate", "", "users", "", "", "x"), authorizer.DecisionNoOpinion},
 		{"the cells' group only: get", groupOnly, res("get", rt, "volumeattachments", "", "t", "x"), authorizer.DecisionDeny},
-		{"the cells' group only: list", groupOnly, withLabel(res("list", rt, "volumeattachments", "", "", ""), "runtime.ectobase.dev/pool=pool-a"), authorizer.DecisionDeny},
-		{"the cells' group only: watch", groupOnly, res("watch", cp, "machinepools", "", "", ""), authorizer.DecisionDeny},
+		{"the cells' group only: list", groupOnly, withLabel(res("list", rt, "volumeattachments", "", "", ""), "runtime.ectobase.dev/cell=cell-a"), authorizer.DecisionDeny},
+		{"the cells' group only: watch", groupOnly, res("watch", cp, "computecells", "", "", ""), authorizer.DecisionDeny},
 		{"the cells' group only: update", groupOnly, res("update", rt, "machineinstances", "status", "t", "i"), authorizer.DecisionDeny},
 		{"the cells' group only: discovery", groupOnly, authorizer.AttributesRecord{Verb: "get", Path: "/apis"}, authorizer.DecisionDeny},
 		{"the cells' group, another namespace's ServiceAccount", groupOtherSA, res("get", cp, "computecells", "", "", "cell-a"), authorizer.DecisionDeny},
@@ -73,23 +72,18 @@ func TestAuthorize(t *testing.T) {
 		{"update another cell's status", cellA, res("update", cp, "computecells", "status", "", "cell-b"), authorizer.DecisionDeny},
 		{"update own cell spec", cellA, res("update", cp, "computecells", "", "", "cell-a"), authorizer.DecisionDeny},
 		{"delete own cell", cellA, res("delete", cp, "computecells", "", "", "cell-a"), authorizer.DecisionDeny},
-		{"get own pool", cellA, res("get", cp, "machinepools", "", "", "pool-a"), authorizer.DecisionAllow},
-		{"watch own pool by name", cellA, withField(res("watch", cp, "machinepools", "", "", ""), "metadata.name=pool-a"), authorizer.DecisionAllow},
-		{"list pools unselected", cellA, res("list", cp, "machinepools", "", "", ""), authorizer.DecisionDeny},
-		{"patch own pool status", cellA, res("patch", cp, "machinepools", "status", "", "pool-a"), authorizer.DecisionAllow},
-		{"update own pool status", cellA, res("update", cp, "machinepools", "status", "", "pool-a"), authorizer.DecisionAllow},
-		{"update own pool spec", cellA, res("update", cp, "machinepools", "", "", "pool-a"), authorizer.DecisionDeny},
-		{"get another pool", cellA, res("get", cp, "machinepools", "", "", "pool-b"), authorizer.DecisionDeny},
+		// MachinePools are gone: no such resource is in the scope.
+		{"get a machine pool", cellA, res("get", cp, "machinepools", "", "", "pool-a"), authorizer.DecisionDeny},
 		{"list machine classes", cellA, res("list", cp, "machineclasses", "", "", ""), authorizer.DecisionAllow},
 		{"watch machine classes", cellA, res("watch", cp, "machineclasses", "", "", ""), authorizer.DecisionAllow},
 		{"update a machine class", cellA, res("update", cp, "machineclasses", "", "", "c"), authorizer.DecisionDeny},
-		{"list grants with own pool", cellA, withLabel(res("list", rt, "volumeattachments", "", "", ""), "runtime.ectobase.dev/pool=pool-a"), authorizer.DecisionAllow},
-		{"watch grants with own pool, narrowed", cellA, withLabel(res("watch", rt, "networkattachments", "", "t", ""), "runtime.ectobase.dev/pool=pool-a,x=y"), authorizer.DecisionAllow},
+		{"list grants with own cell", cellA, withLabel(res("list", rt, "volumeattachments", "", "", ""), "runtime.ectobase.dev/cell=cell-a"), authorizer.DecisionAllow},
+		{"watch grants with own cell, narrowed", cellA, withLabel(res("watch", rt, "networkattachments", "", "t", ""), "runtime.ectobase.dev/cell=cell-a,x=y"), authorizer.DecisionAllow},
 		{"list grants unselected", cellA, res("list", rt, "volumeattachments", "", "", ""), authorizer.DecisionDeny},
-		{"watch grants of another pool", cellA, withLabel(res("watch", rt, "volumeattachments", "", "", ""), "runtime.ectobase.dev/pool=pool-b"), authorizer.DecisionDeny},
-		{"list with a set", cellA, withLabel(res("list", rt, "machineinstances", "", "", ""), "runtime.ectobase.dev/pool in (pool-a,pool-b)"), authorizer.DecisionDeny},
-		{"list with a negation", cellA, withLabel(res("list", rt, "machineinstances", "", "", ""), "runtime.ectobase.dev/pool!=pool-b"), authorizer.DecisionDeny},
-		{"list with existence", cellA, withLabel(res("list", rt, "machineinstances", "", "", ""), "runtime.ectobase.dev/pool"), authorizer.DecisionDeny},
+		{"watch grants of another cell", cellA, withLabel(res("watch", rt, "volumeattachments", "", "", ""), "runtime.ectobase.dev/cell=cell-b"), authorizer.DecisionDeny},
+		{"list with a set", cellA, withLabel(res("list", rt, "machineinstances", "", "", ""), "runtime.ectobase.dev/cell in (cell-a,cell-b)"), authorizer.DecisionDeny},
+		{"list with a negation", cellA, withLabel(res("list", rt, "machineinstances", "", "", ""), "runtime.ectobase.dev/cell!=cell-b"), authorizer.DecisionDeny},
+		{"list with existence", cellA, withLabel(res("list", rt, "machineinstances", "", "", ""), "runtime.ectobase.dev/cell"), authorizer.DecisionDeny},
 		{"get a grant (boundary decides)", cellA, res("get", rt, "volumeattachments", "", "t", "g"), authorizer.DecisionAllow},
 		{"status of an instance", cellA, res("patch", rt, "machineinstances", "status", "t", "i"), authorizer.DecisionAllow},
 		{"finalizer update of a grant", cellA, res("update", rt, "networkattachments", "", "t", "g"), authorizer.DecisionAllow},
@@ -98,7 +92,7 @@ func TestAuthorize(t *testing.T) {
 		{"read a volume grant's status", cellA, res("get", rt, "volumeattachments", "status", "t", "g"), authorizer.DecisionDeny},
 		{"create an instance", cellA, res("create", rt, "machineinstances", "", "t", ""), authorizer.DecisionDeny},
 		{"delete a grant", cellA, res("delete", rt, "networkattachments", "", "t", "g"), authorizer.DecisionDeny},
-		{"deletecollection of grants", cellA, withLabel(res("deletecollection", rt, "networkattachments", "", "t", ""), "runtime.ectobase.dev/pool=pool-a"), authorizer.DecisionDeny},
+		{"deletecollection of grants", cellA, withLabel(res("deletecollection", rt, "networkattachments", "", "t", ""), "runtime.ectobase.dev/cell=cell-a"), authorizer.DecisionDeny},
 		{"read a Fence", cellA, res("get", rt, "fences", "", "t", "f"), authorizer.DecisionDeny},
 		{"read a Machine", cellA, res("get", cp, "machines", "", "t", "m"), authorizer.DecisionDeny},
 		{"read a Volume", cellA, res("get", "storage.ectobase.dev", "volumes", "", "t", "v"), authorizer.DecisionDeny},
@@ -117,12 +111,11 @@ func TestAuthorize(t *testing.T) {
 		{"another principal UID: discovery", cellA2, authorizer.AttributesRecord{Verb: "get", Path: "/apis"}, authorizer.DecisionDeny},
 		{"no UID", &user.DefaultInfo{Name: cellA.Name}, res("get", cp, "computecells", "", "", "cell-a"), authorizer.DecisionDeny},
 		{"unknown cell (default)", unknown, res("get", cp, "computecells", "", "", "default"), authorizer.DecisionDeny},
-		{"unbound cell", cellR, res("get", cp, "computecells", "", "", "cell-r"), authorizer.DecisionDeny},
+		{"revoked cell", cellR, res("get", cp, "computecells", "", "", "cell-r"), authorizer.DecisionDeny},
 		{"unregistered: get own cell", cellU, res("get", cp, "computecells", "", "", "cell-u"), authorizer.DecisionAllow},
 		{"unregistered: status", cellU, res("update", cp, "computecells", "status", "", "cell-u"), authorizer.DecisionAllow},
-		{"unregistered: own pool", cellU, res("get", cp, "machinepools", "", "", "pool-u"), authorizer.DecisionDeny},
 		{"unregistered: machine classes", cellU, res("list", cp, "machineclasses", "", "", ""), authorizer.DecisionDeny},
-		{"unregistered: grants", cellU, withLabel(res("list", rt, "machineinstances", "", "", ""), "runtime.ectobase.dev/pool=pool-u"), authorizer.DecisionDeny},
+		{"unregistered: grants", cellU, withLabel(res("list", rt, "machineinstances", "", "", ""), "runtime.ectobase.dev/cell=cell-u"), authorizer.DecisionDeny},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.a.User = tc.u
@@ -135,8 +128,7 @@ func TestAuthorize(t *testing.T) {
 }
 
 func TestAuthorizeBeforeSync(t *testing.T) {
-	a := centralcell.NewAuthorizer(centralcell.NewStaticIndex(false, []*computev1alpha1.ComputeCell{registeredCell("cell-a", "pool-a", "p1")},
-		[]*computev1alpha1.MachinePool{boundPool("pool-a", "cell-a")}))
+	a := centralcell.NewAuthorizer(centralcell.NewStaticIndex(false, []*computev1alpha1.ComputeCell{registeredCell("cell-a", "p1")}))
 	u := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1"}
 	got, _, _ := a.Authorize(context.Background(), authorizer.AttributesRecord{User: u, Verb: "get", APIGroup: "compute.ectobase.dev",
 		Resource: "computecells", Name: "cell-a", ResourceRequest: true})

@@ -6,16 +6,16 @@
 //     controllers (migration included), a networkprovider of the plugin evpn on
 //     a fake NetworkRuntime, the volume scheduler and a volumeprovider on a
 //     fake VolumeRuntime whose class allows live migration
-//   - central runs the CellReconciler: every pool is a ComputeCell's
-//   - the pool's cell runs its three processes, each under its own
+//   - central runs the CellReconciler and places directly on ComputeCells
+//   - the golden cell runs its three processes, each under its own
 //     certificate: the broker as its cell's registered principal
 //     (broker.Assemble: registration, heartbeat, health report, delivery,
 //     capacity), the cell scheduler (hostscheduler.Assemble) and the cell
 //     controller manager (hostwatch.Assemble); and two computelets on fake
 //     hosts
 //
-// The pool loss spec starts a second cell of its own. The network-plugins
-// spec runs its first slice on a cell of its own, pool-slice: three hosts
+// The cell loss spec starts a second cell of its own. The network-plugins
+// spec runs its first slice on a cell of its own, cell-slice: three hosts
 // with the fake plugins evpn.test and routed.test, and a networkprovider per
 // plugin.
 package envtest_test
@@ -68,17 +68,18 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-const goldenPool = "pool-a"
+// goldenName is the golden cell's ComputeCell.
+const goldenName = "cell-a"
 
 // Recovery timings, short so the recovery specs run in seconds: a host is
-// Lost hostGrace after its Lease (hostLease long) expired, a pool poolGrace
-// after its Lease (poolLease long) did. A host declared Lost binds nothing
+// Lost hostGrace after its Lease (hostLease long) expired, a cell cellGrace
+// after its heartbeat Lease (cellLease long) did. A host declared Lost binds nothing
 // for lostHostQuarantine after, even once it is back in service.
 const (
 	hostLease          = 8 * time.Second
 	hostGrace          = 2 * time.Second
-	poolLease          = 6 * time.Second
-	poolGrace          = 4 * time.Second
+	cellLease          = 6 * time.Second
+	cellGrace          = 4 * time.Second
 	lostHostQuarantine = 5 * time.Second
 	// A cell's broker reports its health every healthInterval; central
 	// turns HealthReported False once the sequence stood still for
@@ -103,9 +104,9 @@ const (
 
 // fakeHost is one fake ERI host and the computelet that runs it.
 type fakeHost struct {
-	name, pool string
-	machines   machinev1alpha1.MachineRuntimeClient
-	network    *fake.NetworkPlugin
+	name     string
+	machines machinev1alpha1.MachineRuntimeClient
+	network  *fake.NetworkPlugin
 	// rt is the host's fake MachineRuntime: specs set its migration hook and
 	// group while it serves.
 	rt *fake.MachineRuntime
@@ -130,18 +131,19 @@ type fakeHost struct {
 }
 
 var (
-	central    client.Client
-	pool       client.Client
+	central client.Client
+	// golden is a cell admin's client of the golden cell.
+	golden     client.Client
 	centralCfg *rest.Config
-	// poolCell is the golden pool's cell.
-	poolCell *testenv.Cell
-	scheme   *runtime.Scheme
-	hosts    []*fakeHost
-	storage  *teststorage.Storage
+	// goldenEnv is the golden cell.
+	goldenEnv *testenv.Cell
+	scheme    *runtime.Scheme
+	hosts     []*fakeHost
+	storage   *teststorage.Storage
 	// network is central's network provider: a networkprovider of the plugin
 	// evpn on a fake NetworkRuntime, whose routes the specs check.
 	network *testnetwork.Network
-	// stopGoldenBroker stops the golden pool's broker; startGoldenBroker
+	// stopGoldenBroker stops the golden cell's broker; startGoldenBroker
 	// runs a new one.
 	stopGoldenBroker func()
 	// goldenScheduler and goldenControllerManager are the golden cell's
@@ -182,16 +184,15 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		RetryDelay:         retryDelay,
 		DrainConcurrency:   1,
 	}).SetupWithManager(centralMgr)).To(Succeed())
-	// Every pool is a cell's: the CellReconciler makes each cell's
-	// principal, writes Registered, Connected and HealthReported, and
-	// declares a pool Lost once its cell's heartbeat stayed expired for
-	// poolGrace (plan A interim).
+	// The CellReconciler makes each cell's principal, writes Registered,
+	// Connected and HealthReported, and declares a cell Lost once its
+	// heartbeat stayed expired for cellGrace (plan A interim).
 	testenv.CellClusterRole(ctx, central)
 	testenv.CreateCellNamespaces(ctx, central, testenv.CellClusterRoleName)
 	Expect((&cell.Reconciler{
 		Client:         centralMgr.GetClient(),
 		APIReader:      centralMgr.GetAPIReader(),
-		PoolGrace:      poolGrace,
+		CellGrace:      cellGrace,
 		HealthDeadline: healthDeadline,
 	}).SetupWithManager(centralMgr)).To(Succeed())
 	testenv.RunManager(centralMgr)
@@ -209,11 +210,12 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 			corev1.ResourceMemory: resource.MustParse("1Gi"),
 		}},
 	})).To(Succeed())
-	// No status: the pool's capacity reporter reports it.
-	testenv.CreateCell(ctx, central, cellOf(goldenPool), goldenPool, map[string]string{"golden": goldenPool})
+	// No status: the cell's capacity reporter reports it. Its label is
+	// what the specs' cell selectors match.
+	testenv.CreateCell(ctx, central, goldenName, map[string]string{"golden": goldenName})
 
-	By("starting the golden pool's cell with its broker, a registered cell principal, its cell scheduler and its cell controller manager")
-	pool, poolCell = testenv.StartPool(scheme, goldenPool)
+	By("starting the golden cell with its broker, a registered cell principal, its cell scheduler and its cell controller manager")
+	golden, goldenEnv = testenv.StartCellClient(scheme)
 	startGoldenBroker()
 	DeferCleanup(func() { stopGoldenBroker() })
 	startGoldenScheduler()
@@ -225,29 +227,26 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	By("starting two computelets on fake hosts of 2 cpu and 2Gi each")
 	for _, name := range []string{"host-1", "host-2"} {
-		h := newFakeHost(name, goldenPool, pool, poolCell)
+		h := newFakeHost(name, golden, goldenEnv)
 		h.start()
 		DeferCleanup(func() { h.stop() })
 		hosts = append(hosts, h)
 	}
 })
 
-// startGoldenBroker runs a new broker for the golden pool.
-func startGoldenBroker() { stopGoldenBroker = startBroker(poolCell, goldenPool) }
+// startGoldenBroker runs a new broker for the golden cell.
+func startGoldenBroker() { stopGoldenBroker = startBroker(goldenEnv, goldenName) }
 
 // startGoldenScheduler runs a new cell scheduler in the golden cell.
 func startGoldenScheduler() {
-	goldenScheduler = testenv.RunCellScheduler(poolCell, scheme, testenv.CellProcessOptions{})
+	goldenScheduler = testenv.RunCellScheduler(goldenEnv, scheme, testenv.CellProcessOptions{})
 }
 
 // startGoldenControllerManager runs a new cell controller manager in the
 // golden cell.
 func startGoldenControllerManager() {
-	goldenControllerManager = testenv.RunCellControllerManager(poolCell, scheme, testenv.CellProcessOptions{})
+	goldenControllerManager = testenv.RunCellControllerManager(goldenEnv, scheme, testenv.CellProcessOptions{})
 }
-
-// cellOf names the cell whose designated pool is pool.
-func cellOf(pool string) string { return "cell-" + pool }
 
 // cellConfiguration is every suite cell's CellConfiguration: the default
 // with the suite's host grace period and lost-host quarantine.
@@ -261,13 +260,13 @@ func cellConfiguration() runtimev1alpha1.CellConfigurationSpec {
 }
 
 // startBroker runs, against cell with the broker's certificate and against
-// central as the registered principal of cellOf(name), what
-// cmd/ectobase-broker runs for pool name (broker.Assemble): the
+// central as the registered principal of cell name, what
+// cmd/ectobase-broker runs for it (broker.Assemble): the
 // registration, the heartbeat, the health report, the delivery and
 // reflection, and the capacity reporter, until the returned func is
 // called. It first sets the cell's configuration
 // (cellConfiguration), as its installer would. Every call builds a new
-// manager and mints a new token, so a spec can stop a pool's broker and
+// manager and mints a new token, so a spec can stop a cell's broker and
 // start it again. opts adjust the broker's configuration.
 func startBroker(cell *testenv.Cell, name string, opts ...func(*broker.Config)) func() {
 	admin, err := client.New(cell.AdminConfig(), client.Options{Scheme: scheme})
@@ -280,7 +279,7 @@ func startBroker(cell *testenv.Cell, name string, opts ...func(*broker.Config)) 
 	return testenv.StartBroker(cell, scheme, c)
 }
 
-// startCell runs cell's three processes for pool name: its broker
+// startCell runs the three processes of cell, the ComputeCell name: its broker
 // (startBroker, with opts), its cell scheduler and its cell controller
 // manager (testenv.StartCellControllers), until the returned func is called.
 func startCell(cell *testenv.Cell, name string, opts ...func(*broker.Config)) func() {
@@ -292,13 +291,12 @@ func startCell(cell *testenv.Cell, name string, opts ...func(*broker.Config)) fu
 	}
 }
 
-// brokerConfig is the configuration of pool name's broker in this suite.
+// brokerConfig is the configuration of cell name's broker in this suite.
 func brokerConfig(name string) broker.Config {
 	return broker.Config{
-		Cell:              cellOf(name),
-		Pool:              name,
-		CentralConfig:     testenv.ReconciledCellPrincipal(context.Background(), central, cellOf(name)),
-		HeartbeatDuration: poolLease,
+		Cell:              name,
+		CentralConfig:     testenv.ReconciledCellPrincipal(context.Background(), central, name),
+		HeartbeatDuration: cellLease,
 		Health:            broker.Cadence{Interval: healthInterval},
 	}
 }
@@ -310,9 +308,9 @@ var hostSeq atomic.Int64
 // receive them paused.
 var migrationLink = fake.NewMigrationLink()
 
-// newFakeHost serves a fake host named name of pool, in cell, which c (a
-// cell admin) reaches; start runs its computelet.
-func newFakeHost(name, poolName string, c client.Client, cell *testenv.Cell) *fakeHost {
+// newFakeHost serves a fake host named name in cell, which c (a cell
+// admin) reaches; start runs its computelet.
+func newFakeHost(name string, c client.Client, cell *testenv.Cell) *fakeHost {
 	n := hostSeq.Add(1)
 	machines, network := fake.NewMachineRuntime(), fake.NewNetworkPlugin()
 	machines.Link(migrationLink)
@@ -320,7 +318,6 @@ func newFakeHost(name, poolName string, c client.Client, cell *testenv.Cell) *fa
 	h := &fakeHost{
 		name:             name,
 		storageAddresses: []string{fmt.Sprintf("10.0.%d.%d", n/250, n%250+1), fmt.Sprintf("fd00:10::%x", n)},
-		pool:             poolName,
 		machineConn:      &timedConn{ClientConnInterface: fake.Serve(GinkgoT(), machines.Register), host: name},
 		networkConn:      &timedConn{ClientConnInterface: fake.Serve(GinkgoT(), network.Register), host: name},
 		network:          network,
@@ -342,7 +339,6 @@ func (h *fakeHost) start() {
 	}
 	opts := computelet.Options{
 		HostName: h.name,
-		Pool:     h.pool,
 		Resources: corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("2"),
 			corev1.ResourceMemory: resource.MustParse("2Gi"),
@@ -438,7 +434,7 @@ func hostLost(g Gomega, h *fakeHost) bool {
 	return hosteligibility.Lost(host)
 }
 
-// returned is the Lost=False an operator applies to put a host or pool back
+// returned is the Lost=False an operator applies to put a host or cell back
 // in service.
 func returned() *metav1ac.ConditionApplyConfiguration {
 	return metav1ac.Condition().WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).

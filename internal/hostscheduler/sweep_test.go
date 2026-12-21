@@ -316,7 +316,7 @@ func TestPlacementWaitsForClassification(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending := sweepInstance("web", unbound, func(i *runtimev1alpha1.MachineInstance) {
-		i.Spec.PoolRef = &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}
+		i.Spec.CellRef = &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}
 	})
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&pending).Build()
 	var classified atomic.Bool

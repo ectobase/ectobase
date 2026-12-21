@@ -69,7 +69,6 @@ var _ = Describe("inventory and journal", Ordered, func() {
 	options := func(host string, ip net.IP, rt *fake.MachineRuntime, dir string) computelet.Options {
 		return computelet.Options{
 			HostName:         host,
-			Pool:             "pool-a",
 			Resources:        resources,
 			Config:           cc.HostConfig(host, ip),
 			StorageAddresses: []string{ip.String()},
@@ -114,13 +113,13 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		GinkgoHelper()
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "inv", Name: name, Labels: map[string]string{
-				runtimev1alpha1.LabelPool: "pool-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
+				runtimev1alpha1.LabelCell: "cell-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
 				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
 				Class: runtimev1alpha1.InstanceClass{Name: class, Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
 			},
 		}
 		Expect(c.Create(ctx, inst)).To(Succeed())
@@ -161,7 +160,7 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		By("the Host registers by its own identity, as its computelet's first heartbeat does")
 		hc, err := client.New(cc.HostConfig(host, ip), client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(hc.Create(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host, Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+		Expect(hc.Create(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host},
 			Spec: runtimev1alpha1.HostSpec{Resources: resources}})).To(Succeed())
 		Eventually(func(g Gomega) {
 			rec := record(ctx, g, host)
@@ -177,7 +176,7 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		a := newInstance(ctx, "a21", "c21")
 		Consistently(func(g Gomega) {
 			g.Expect(boundTo(ctx, a)(g)).To(BeEmpty())
-			allocatable, allocated := brokerReport(ctx, g, c, "pool-a", "c21")
+			allocatable, allocated := brokerReport(ctx, g, c, "c21")
 			g.Expect(allocatable).To(BeZero())
 			g.Expect(allocated).To(BeEquivalentTo(1))
 		}).WithTimeout(3 * time.Second).Should(Succeed())
@@ -273,7 +272,7 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		ip := net.ParseIP("10.251.0.27")
 		hc, err := client.New(cc.HostConfig(host, ip), client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(hc.Create(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host, Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+		Expect(hc.Create(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host},
 			Spec: runtimev1alpha1.HostSpec{Resources: resources}})).To(Succeed())
 		By("an old incarnation: the Host is recreated")
 		old := hostOf(ctx, Default, host).UID

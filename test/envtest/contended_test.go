@@ -41,7 +41,7 @@ import (
 
 // The contended specs of the cell allocation and fencing design (§7 #2,
 // 2b, 3, 4, 5; B7.4c.3) on the cell split's cell: two hosts of one cpu,
-// the second filled, so the pool has exactly one free slot, on the first
+// the second filled, so the cell has exactly one free slot, on the first
 // (H). Each spec starts its own cell schedulers; none runs between specs.
 
 // inFlight sends a process's matching writes detached from their caller:
@@ -374,13 +374,13 @@ func (s staleClient) List(ctx context.Context, list client.ObjectList, opts ...c
 
 // contendedSpecs are §7 #2, 2b, 3, 4, 5, 18 and 19 on the cell split's cell
 // (see the Describe "the cell split"): env returns its cell and a cell
-// admin's client, pool its pool, free the host with the pool's one free
+// admin's client, cell its cell, free the host with the cell's one free
 // slot, and filled the host its filler (failover-filler/filler) fills.
 // The first scheduler of a spec (L1) and its pauses use the cell's first
 // cell-apiserver, every other its last (§7 #8: on a cell of two
 // replicas, L1 and L2 write through different ones). only, if given,
 // names the specs to run (by their §7 number).
-func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free, filled string, only ...string) {
+func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, filled string, only ...string) {
 	fillerKey := client.ObjectKey{Namespace: "failover-filler", Name: "filler"}
 	it := func(number, text string, body func(SpecContext)) {
 		if len(only) == 0 || slices.Contains(only, number) {
@@ -416,7 +416,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free, fi
 
 	newInstance := func(ctx context.Context, name string) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
-		inst := failoverInstance(ns, name, pool)
+		inst := failoverInstance(ns, name, cell)
 		Expect(admin.Create(ctx, inst)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) {
 			Expect(client.IgnoreNotFound(admin.Delete(ctx, inst))).To(Succeed())
@@ -880,7 +880,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free, fi
 					g.Expect(admin.Update(ctx, rec)).To(Succeed())
 				}
 			}).Should(Succeed())
-			refill := failoverInstance(fillerKey.Namespace, fillerKey.Name, pool)
+			refill := failoverInstance(fillerKey.Namespace, fillerKey.Name, cell)
 			refill.Spec.HostRef = &runtimev1alpha1.HostReference{Name: filled, UID: "host-uid"}
 			refill.Labels[runtimev1alpha1.LabelHost] = filled
 			Expect(testenv.CreateBound(ctx, admin, refill)).To(Succeed())

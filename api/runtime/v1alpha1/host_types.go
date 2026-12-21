@@ -71,8 +71,8 @@ type HostStatus struct {
 // +genclient:nonNamespaced
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// Host is one host of a pool, registered by its computelet. Its
-// runtime.ectobase.dev/pool label names the pool; its other labels are topology.
+// Host is one host of a cell, registered by its computelet. Its labels are
+// topology.
 type Host struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

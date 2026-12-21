@@ -41,12 +41,12 @@ const (
 // it allocates for one, and how it frees that. Each is given the central
 // NetworkAttachment, and must not change it.
 type Hooks interface {
-	// Constrain decides where the grant can live: the pools, as selectors
-	// over MachinePool labels (none means any pool), and whether it can be
+	// Constrain decides where the grant can live: the cells, as selectors
+	// over ComputeCell labels (none means any cell), and whether it can be
 	// held from two hosts at once, as a live migration needs. It is called
 	// on every pass while the grant is not placed.
 	Constrain(ctx context.Context, grant *runtimev1alpha1.NetworkAttachment) (allowedTopology []metav1.LabelSelector, liveMigration bool, err error)
-	// Prepare allocates what the grant needs once it is placed (its poolRef
+	// Prepare allocates what the grant needs once it is placed (its cellRef
 	// is set), and returns its opaque status.context, which the computelet
 	// hands to NetworkPlugin.Attach and the library to NetworkRuntime.Commit.
 	// It must be idempotent per grant UID: a pass that could not record its

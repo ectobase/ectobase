@@ -1418,19 +1418,19 @@ func (in *MachineInstanceSpec) DeepCopyInto(out *MachineInstanceSpec) {
 	*out = *in
 	out.MachineRef = in.MachineRef
 	in.Class.DeepCopyInto(&out.Class)
-	if in.PoolSelector != nil {
-		in, out := &in.PoolSelector, &out.PoolSelector
+	if in.CellSelector != nil {
+		in, out := &in.CellSelector, &out.CellSelector
 		*out = new(metav1.LabelSelector)
 		(*in).DeepCopyInto(*out)
 	}
-	if in.PoolRef != nil {
-		in, out := &in.PoolRef, &out.PoolRef
-		*out = new(LocalObjectReference)
+	if in.CellRef != nil {
+		in, out := &in.CellRef, &out.CellRef
+		*out = new(CellObjectReference)
 		**out = **in
 	}
-	if in.PreviousPoolRef != nil {
-		in, out := &in.PreviousPoolRef, &out.PreviousPoolRef
-		*out = new(LocalObjectReference)
+	if in.PreviousCellRef != nil {
+		in, out := &in.PreviousCellRef, &out.PreviousCellRef
+		*out = new(CellObjectReference)
 		**out = **in
 	}
 	if in.HostRef != nil {
@@ -1601,9 +1601,9 @@ func (in *NetworkAttachmentSpec) DeepCopyInto(out *NetworkAttachmentSpec) {
 		*out = new(runtime.RawExtension)
 		(*in).DeepCopyInto(*out)
 	}
-	if in.PoolRef != nil {
-		in, out := &in.PoolRef, &out.PoolRef
-		*out = new(LocalObjectReference)
+	if in.CellRef != nil {
+		in, out := &in.CellRef, &out.CellRef
+		*out = new(CellObjectReference)
 		**out = **in
 	}
 	if in.Selectors != nil {
@@ -1996,9 +1996,9 @@ func (in *VolumeAttachmentList) DeepCopyObject() runtime.Object {
 func (in *VolumeAttachmentSpec) DeepCopyInto(out *VolumeAttachmentSpec) {
 	*out = *in
 	out.VolumeRef = in.VolumeRef
-	if in.PoolRef != nil {
-		in, out := &in.PoolRef, &out.PoolRef
-		*out = new(LocalObjectReference)
+	if in.CellRef != nil {
+		in, out := &in.CellRef, &out.CellRef
+		*out = new(CellObjectReference)
 		**out = **in
 	}
 	if in.StorageProviderRef != nil {

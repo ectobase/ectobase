@@ -49,7 +49,7 @@ type VolumePoolStatus struct {
 	Classes []VolumePoolClassStatus
 	// Capacity is the pool's capacity in bytes.
 	Capacity VolumePoolCapacity
-	// ReachableFrom selects, over MachinePool labels, the pools from which
+	// ReachableFrom selects, over ComputeCell labels, the cells from which
 	// the pool's volumes can be attached.
 	ReachableFrom *metav1.LabelSelector
 	// Capabilities are what the pool's backend does beyond provisioning:

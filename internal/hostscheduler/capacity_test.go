@@ -41,10 +41,10 @@ func lease(name string, renewed time.Time, seconds int32) coordinationv1.Lease {
 	}
 }
 
-// host is a Ready host of pool.
-func host(name, pool string, capacity corev1.ResourceList) runtimev1alpha1.Host {
+// host is a Ready host of the cell.
+func host(name string, capacity corev1.ResourceList) runtimev1alpha1.Host {
 	return runtimev1alpha1.Host{
-		ObjectMeta: metav1.ObjectMeta{Name: name, UID: apitypes.UID("hu-" + name), Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: apitypes.UID("hu-" + name), Labels: map[string]string{}},
 		Spec:       runtimev1alpha1.HostSpec{Resources: capacity},
 		Status:     runtimev1alpha1.HostStatus{Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Test"}}},
 	}
@@ -165,13 +165,12 @@ func TestUsage(t *testing.T) {
 // changes.
 func TestLiveHosts(t *testing.T) {
 	hosts := []runtimev1alpha1.Host{
-		host("live", "pool-a", res("4", "4Gi")),
-		host("skewed", "pool-a", res("4", "4Gi")),
-		host("ahead", "pool-a", res("4", "4Gi")),
-		host("frozen-ahead", "pool-a", res("4", "4Gi")),
-		host("stale", "pool-a", res("4", "4Gi")),
-		host("leaseless", "pool-a", res("4", "4Gi")),
-		host("elsewhere", "pool-b", res("4", "4Gi")),
+		host("live", res("4", "4Gi")),
+		host("skewed", res("4", "4Gi")),
+		host("ahead", res("4", "4Gi")),
+		host("frozen-ahead", res("4", "4Gi")),
+		host("stale", res("4", "4Gi")),
+		host("leaseless", res("4", "4Gi")),
 	}
 	var o liveness.Observer
 	leases := func(at time.Time) []coordinationv1.Lease {
@@ -185,7 +184,6 @@ func TestLiveHosts(t *testing.T) {
 			lease("frozen-ahead", now.Add(3*time.Hour), 40),
 			// Written once, before this process started; never renewed since.
 			lease("stale", now, 40),
-			lease("elsewhere", at, 40),
 		}
 	}
 	used := map[string]corev1.ResourceList{"live": res("1", "1Gi")}
@@ -193,21 +191,21 @@ func TestLiveHosts(t *testing.T) {
 		return func(l *coordinationv1.Lease) bool { return o.Renewed(l, at) }
 	}
 
-	if got := LiveHosts("pool-a", hosts, leases(now), used, renewedAt(now), now, cfg); len(got) != 0 {
+	if got := LiveHosts(hosts, leases(now), used, renewedAt(now), now, cfg); len(got) != 0 {
 		t.Fatalf("LiveHosts at the first look = %v, want none: a renewTime only found is no renewal seen", hostNames(got))
 	}
 
 	later := now.Add(10 * time.Second)
-	got := LiveHosts("pool-a", hosts, leases(later), used, renewedAt(later), later, cfg)
+	got := LiveHosts(hosts, leases(later), used, renewedAt(later), later, cfg)
 	if names := hostNames(got); !reflect.DeepEqual(names, []string{"live", "skewed", "ahead"}) {
-		t.Fatalf("LiveHosts after a renewal = %v, want the hosts of pool-a seen renewed, the skewed ones included", names)
+		t.Fatalf("LiveHosts after a renewal = %v, want the hosts seen renewed, the skewed ones included", names)
 	}
 	if got[0].Used.Cpu().MilliValue() != 1000 || got[0].Capacity.Cpu().MilliValue() != 4000 {
 		t.Fatalf("LiveHosts carried capacity %v and usage %v", got[0].Capacity, got[0].Used)
 	}
 
 	muchLater := now.Add(time.Hour)
-	got = LiveHosts("pool-a", hosts, leases(later), used, renewedAt(muchLater), muchLater, cfg)
+	got = LiveHosts(hosts, leases(later), used, renewedAt(muchLater), muchLater, cfg)
 	if len(got) != 0 {
 		t.Fatalf("LiveHosts an hour after the last renewal = %v, want none", hostNames(got))
 	}
@@ -353,26 +351,26 @@ func TestCapacity(t *testing.T) {
 }
 
 func TestLiveHostsLeavesLostHostsOut(t *testing.T) {
-	lost := host("h-lost", "p", res("4", "8Gi"))
+	lost := host("h-lost", res("4", "8Gi"))
 	lost.Status.Conditions = append(lost.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonLeaseExpired})
-	returned := host("h-returned", "p", res("4", "8Gi"))
+	returned := host("h-returned", res("4", "8Gi"))
 	returned.Status.Conditions = append(returned.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionFalse, Reason: "Returned"})
 	leases := []coordinationv1.Lease{lease("h-lost", now, 40), lease("h-returned", now, 40)}
 
-	live := LiveHosts("p", []runtimev1alpha1.Host{lost, returned}, leases, nil, func(*coordinationv1.Lease) bool { return true }, now, cfg)
+	live := LiveHosts([]runtimev1alpha1.Host{lost, returned}, leases, nil, func(*coordinationv1.Lease) bool { return true }, now, cfg)
 	if len(live) != 1 || live[0].Name != "h-returned" {
 		t.Fatalf("live hosts = %+v, want only h-returned: a Lost host is out whatever its Lease says", live)
 	}
 }
 
 func TestLiveHostsLeavesDrainingHostsOut(t *testing.T) {
-	draining := host("h-draining", "p", res("4", "8Gi"))
+	draining := host("h-draining", res("4", "8Gi"))
 	draining.Spec.Drain = true
-	open := host("h-open", "p", res("4", "8Gi"))
+	open := host("h-open", res("4", "8Gi"))
 	open.Labels[runtimev1alpha1.LabelMigrationGroup] = "g1"
 	leases := []coordinationv1.Lease{lease("h-draining", now, 40), lease("h-open", now, 40)}
 
-	live := LiveHosts("p", []runtimev1alpha1.Host{draining, open}, leases, nil, func(*coordinationv1.Lease) bool { return true }, now, cfg)
+	live := LiveHosts([]runtimev1alpha1.Host{draining, open}, leases, nil, func(*coordinationv1.Lease) bool { return true }, now, cfg)
 	if len(live) != 1 || live[0].Name != "h-open" {
 		t.Fatalf("live hosts = %+v, want only h-open: a draining host binds nothing new", live)
 	}
@@ -488,7 +486,7 @@ func TestPlace(t *testing.T) {
 // addresses.
 func TestLiveHostsQuarantinesReturnedLostHosts(t *testing.T) {
 	returned := func(name string, lostAt time.Time) runtimev1alpha1.Host {
-		h := host(name, "p", res("4", "8Gi"))
+		h := host(name, res("4", "8Gi"))
 		h.Status.LostAt = &metav1.Time{Time: lostAt}
 		h.Status.Conditions = append(h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionFalse, Reason: "Returned"})
 		return h
@@ -496,16 +494,16 @@ func TestLiveHostsQuarantinesReturnedLostHosts(t *testing.T) {
 	hosts := []runtimev1alpha1.Host{
 		returned("h-recent", now.Add(-time.Hour)),
 		returned("h-served", now.Add(-cfg.LostHostQuarantine.Duration)),
-		host("h-never", "p", res("4", "8Gi")),
+		host("h-never", res("4", "8Gi")),
 	}
 	leases := []coordinationv1.Lease{lease("h-recent", now, 40), lease("h-served", now, 40), lease("h-never", now, 40)}
 	always := func(*coordinationv1.Lease) bool { return true }
 
-	if names := hostNames(LiveHosts("p", hosts, leases, nil, always, now, cfg)); !reflect.DeepEqual(names, []string{"h-served", "h-never"}) {
+	if names := hostNames(LiveHosts(hosts, leases, nil, always, now, cfg)); !reflect.DeepEqual(names, []string{"h-served", "h-never"}) {
 		t.Fatalf("live hosts = %v, want h-recent left out until its quarantine ends", names)
 	}
 	later := now.Add(2 * time.Hour)
-	if names := hostNames(LiveHosts("p", hosts, leases, nil, always, later, cfg)); !reflect.DeepEqual(names, []string{"h-recent", "h-served", "h-never"}) {
+	if names := hostNames(LiveHosts(hosts, leases, nil, always, later, cfg)); !reflect.DeepEqual(names, []string{"h-recent", "h-served", "h-never"}) {
 		t.Fatalf("live hosts two hours later = %v, want h-recent back once lostAt plus the quarantine passed", names)
 	}
 }
@@ -514,14 +512,14 @@ func TestLiveHostsQuarantinesReturnedLostHosts(t *testing.T) {
 // host eligible while its computelet reports it not Ready (cell-controllers
 // spec §4, the shared predicate).
 func TestLiveHostsLeavesHostsThatAreNotReadyOut(t *testing.T) {
-	notReady := host("h-not-ready", "p", res("4", "8Gi"))
+	notReady := host("h-not-ready", res("4", "8Gi"))
 	notReady.Status.Conditions[0].Status = metav1.ConditionFalse
-	unreported := host("h-unreported", "p", res("4", "8Gi"))
+	unreported := host("h-unreported", res("4", "8Gi"))
 	unreported.Status.Conditions = nil
-	ready := host("h-ready", "p", res("4", "8Gi"))
+	ready := host("h-ready", res("4", "8Gi"))
 	leases := []coordinationv1.Lease{lease("h-not-ready", now, 40), lease("h-unreported", now, 40), lease("h-ready", now, 40)}
 	always := func(*coordinationv1.Lease) bool { return true }
-	if names := hostNames(LiveHosts("p", []runtimev1alpha1.Host{notReady, unreported, ready}, leases, nil, always, now, cfg)); !reflect.DeepEqual(names, []string{"h-ready"}) {
+	if names := hostNames(LiveHosts([]runtimev1alpha1.Host{notReady, unreported, ready}, leases, nil, always, now, cfg)); !reflect.DeepEqual(names, []string{"h-ready"}) {
 		t.Fatalf("live hosts = %v, want only h-ready", names)
 	}
 }

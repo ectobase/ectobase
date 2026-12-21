@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,19 +27,17 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
 const (
 	// FieldManager is the CellReconciler's field manager: the conditions it
-	// writes on a ComputeCell, and (interim, plan A D-A13) a MachinePool's
-	// Lost condition.
+	// writes on a ComputeCell, Lost (interim, plan A D-A13) among them.
 	FieldManager = "ectobase-cell"
-	// DefaultPoolGrace is how long a cell's heartbeat Lease must stay
-	// expired before its pool is Lost, unless configured otherwise
-	// (--pool-grace).
-	DefaultPoolGrace = 5 * time.Minute
+	// DefaultCellGrace is how long a cell's heartbeat Lease must stay
+	// expired before the cell is Lost, unless configured otherwise
+	// (--cell-grace).
+	DefaultCellGrace = 5 * time.Minute
 	// DefaultLeaseDurationMax is the longest heartbeat Lease duration
 	// trusted unless configured otherwise (--cell-lease-duration-max).
 	DefaultLeaseDurationMax = computev1alpha1.CellLeaseDurationMax
@@ -50,26 +47,26 @@ const (
 // ComputeCell it keeps the cell's Kubernetes objects, its finalizer and
 // retirement, and the central-written conditions Registered, Connected,
 // HealthReported and Retired; until execution authority (plan C), it also
-// declares the cell's MachinePool Lost when the heartbeat Lease stayed
-// expired for PoolGrace.
+// declares the cell Lost when the heartbeat Lease stayed expired for
+// CellGrace.
 //
 // Renewals of the heartbeat Lease count only from the registered holder
 // (the cell's CellIdentity UID), timed by the local clock as they are seen
 // (liveness.Observer), never by comparing a renewTime with it. After it
 // starts, or takes leadership, nothing is seen renewed yet, so it declares
-// nothing Lost until a whole Lease duration plus PoolGrace has passed
+// nothing Lost until a whole Lease duration plus CellGrace has passed
 // (Frozen): a restarted central never takes its own downtime for a loss.
 // Only an operator clears Lost.
 type Reconciler struct {
 	client.Client
 	// APIReader reads past the cache (retirement's emptiness).
 	APIReader client.Reader
-	// PoolGrace is how long the heartbeat must stay expired before the
-	// pool is Lost (interim; DefaultPoolGrace if zero).
-	PoolGrace time.Duration
+	// CellGrace is how long the heartbeat must stay expired before the
+	// cell is Lost (interim; DefaultCellGrace if zero).
+	CellGrace time.Duration
 	// LeaseDurationMax caps the heartbeat Lease duration a cell writes: a
 	// longer one counts as this long (DefaultLeaseDurationMax if zero), so
-	// a cell cannot stay Connected, or keep its pool from Lost, for longer
+	// a cell cannot stay Connected, or keep itself from Lost, for longer
 	// by declaring a long Lease.
 	LeaseDurationMax time.Duration
 	// HealthDeadline is how long a health sequence may stand still before
@@ -91,18 +88,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if deleting && !controllerutil.ContainsFinalizer(cc, computev1alpha1.FinalizerCellProtection) {
 		return ctrl.Result{}, nil
 	}
-	pool := &computev1alpha1.MachinePool{}
-	if err := r.Get(ctx, client.ObjectKey{Name: cc.Spec.Pool}, pool); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, err
-		}
-		pool = nil
-	}
 	// A cell being deleted is released once it is Retired and empty; until
 	// then it stays a cell like any other: its objects, its conditions and
 	// (interim) its heartbeat loss go on.
 	if deleting {
-		if done, err := r.finalize(ctx, cc, pool); done || err != nil {
+		if done, err := r.finalize(ctx, cc); done || err != nil {
 			return ctrl.Result{}, err
 		}
 	} else if !controllerutil.ContainsFinalizer(cc, computev1alpha1.FinalizerCellProtection) {
@@ -132,23 +122,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	lease = CapLeaseDuration(lease, r.leaseDurationMax())
 
 	now := r.now()
-	registered := Registered(cc, pool, sa)
+	registered := Registered(cc, sa)
 	connected, next := r.connected(cc, lease, now)
 	reported, reportNext := r.healthReported(cc, now)
-	retired, err := r.retired(ctx, cc, pool, r.cachedWorkload)
+	retired, err := r.retired(ctx, cc, r.cachedWorkload)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if deleting && retired == nil {
 		retired = &metav1.Condition{Type: computev1alpha1.ConditionRetired, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonDeletionWaits,
-			ObservedGeneration: cc.Generation, Message: "the cell is being deleted: its deletion waits for lifecycle Retired and an empty pool"}
+			ObservedGeneration: cc.Generation, Message: "the cell is being deleted: its deletion waits for lifecycle Retired and an empty cell"}
 	}
+	lost, lossNext := r.heartbeatLoss(cc, lease, now)
 	set := append([]metav1.Condition{registered, connected, reported}, conditionsOf(retired)...)
+	set = append(set, conditionsOf(lost)...)
 	if err := r.writeConditions(ctx, cc, set, retiredUnlessSet(retired)); err != nil {
-		return ctrl.Result{}, err
-	}
-	lossNext, err := r.heartbeatLoss(ctx, cc, pool, lease, now)
-	if err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: minPositive(next, reportNext, lossNext)}, nil
@@ -190,44 +178,25 @@ func (r *Reconciler) connected(cc *computev1alpha1.ComputeCell, lease *coordinat
 }
 
 // heartbeatLoss (interim, plan A D-A13; plan C replaces it with execution
-// authority) declares the cell's pool Lost once the registered holder's
-// renewals stayed away for PoolGrace beyond the Lease's expiry. It returns
-// when to look again.
-func (r *Reconciler) heartbeatLoss(ctx context.Context, cc *computev1alpha1.ComputeCell, pool *computev1alpha1.MachinePool, lease *coordinationv1.Lease, now time.Time) (time.Duration, error) {
-	if !registeredHolder(cc, lease) || !computev1alpha1.BindingAgrees(cc, pool) ||
-		meta.IsStatusConditionTrue(pool.Status.Conditions, computev1alpha1.ConditionLost) {
-		return 0, nil
+// authority) is the cell's Lost condition to set once the registered
+// holder's renewals stayed away for CellGrace beyond the Lease's expiry
+// (nil while they did not, or the cell is Lost already: Lost is never
+// set back by this controller, only an operator clears it), and when to
+// look again. Its lastTransitionTime is the loss's time
+// (writeConditions' clock), which the lifecycle controller compares
+// placements with.
+func (r *Reconciler) heartbeatLoss(cc *computev1alpha1.ComputeCell, lease *coordinationv1.Lease, now time.Time) (*metav1.Condition, time.Duration) {
+	if !registeredHolder(cc, lease) || meta.IsStatusConditionTrue(cc.Status.Conditions, computev1alpha1.ConditionLost) {
+		return nil, 0
 	}
-	if !r.leases.Lost(lease, now, r.poolGrace()) {
+	if !r.leases.Lost(lease, now, r.cellGrace()) {
 		// A Lease lapsing makes no event: look again when it would be Lost.
-		return r.leases.Next(lease, now, r.poolGrace()), nil
+		return nil, r.leases.Next(lease, now, r.cellGrace())
 	}
-	return 0, r.setLost(ctx, pool, lease, now)
-}
-
-// setLost applies the pool's Lost condition, guarded by its UID and the
-// resourceVersion it was read at. A conflict is dropped: the change behind
-// it enqueues the cell again.
-func (r *Reconciler) setLost(ctx context.Context, pool *computev1alpha1.MachinePool, lease *coordinationv1.Lease, now time.Time) error {
 	expiry, _ := r.leases.Expiry(lease, now)
-	lost := metav1ac.Condition().
-		WithType(computev1alpha1.ConditionLost).
-		WithStatus(metav1.ConditionTrue).
-		WithReason(computev1alpha1.ReasonHeartbeatLost).
-		WithMessage(fmt.Sprintf("the cell's heartbeat Lease expired at %s, by this clock, and was not renewed within %s", expiry.UTC().Format(time.RFC3339), r.poolGrace())).
-		WithObservedGeneration(pool.Generation).
-		WithLastTransitionTime(metav1.Now())
-	obj := computeac.MachinePool(pool.Name).
-		WithUID(pool.UID).
-		WithResourceVersion(pool.ResourceVersion).
-		WithStatus(computeac.MachinePoolStatus().WithConditions(lost))
-	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
-			return nil
-		}
-		return fmt.Errorf("declaring pool %s lost: %w", pool.Name, err)
-	}
-	return nil
+	return &metav1.Condition{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonHeartbeatLost,
+		ObservedGeneration: cc.Generation,
+		Message:            fmt.Sprintf("the cell's heartbeat Lease expired at %s, by this clock, and was not renewed within %s", expiry.UTC().Format(time.RFC3339), r.cellGrace())}, 0
 }
 
 // writeConditions sets conds on the cell, removes the conditions of the
@@ -276,11 +245,11 @@ func (r *Reconciler) leaseDurationMax() time.Duration {
 	return DefaultLeaseDurationMax
 }
 
-func (r *Reconciler) poolGrace() time.Duration {
-	if r.PoolGrace > 0 {
-		return r.PoolGrace
+func (r *Reconciler) cellGrace() time.Duration {
+	if r.CellGrace > 0 {
+		return r.CellGrace
 	}
-	return DefaultPoolGrace
+	return DefaultCellGrace
 }
 
 func (r *Reconciler) now() time.Time {
@@ -301,16 +270,14 @@ func minPositive(ds ...time.Duration) time.Duration {
 	return m
 }
 
-// SetupWithManager registers the CellReconciler. A MachinePool maps to the
-// cell its cellRef names and to every cell whose spec.pool names it; a
-// heartbeat Lease and a principal ServiceAccount (in CellNamespace) to
+// SetupWithManager registers the CellReconciler. A heartbeat Lease and a principal ServiceAccount (in CellNamespace) to
 // their cell; the deletion of an instance or grant to the Retired cells of
-// its pool. A leader-election runnable forgets every renewal and health
+// its cell. A leader-election runnable forgets every renewal and health
 // report seen before this leadership began (Frozen, see liveness.Observer
 // and SequenceObserver).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	for _, obj := range []client.Object{&runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.NetworkAttachment{}, &runtimev1alpha1.VolumeAttachment{}} {
-		if err := mgr.GetFieldIndexer().IndexField(context.Background(), obj, poolIndex, poolsOf); err != nil {
+		if err := mgr.GetFieldIndexer().IndexField(context.Background(), obj, cellIndex, cellsOf); err != nil {
 			return err
 		}
 	}
@@ -322,22 +289,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})); err != nil {
 		return err
 	}
-	byPool := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		var reqs []reconcile.Request
-		if p, ok := obj.(*computev1alpha1.MachinePool); ok && p.Spec.CellRef != nil {
-			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Spec.CellRef.Name}})
-		}
-		cells := &computev1alpha1.ComputeCellList{}
-		if err := r.List(ctx, cells); err != nil {
-			return reqs
-		}
-		for _, c := range cells.Items {
-			if c.Spec.Pool == obj.GetName() {
-				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: c.Name}})
-			}
-		}
-		return reqs
-	})
 	byLease := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		if obj.GetNamespace() != computev1alpha1.CellNamespace {
 			return nil
@@ -354,7 +305,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: obj.GetName()}}}
 	})
-	// A workload leaving a Retired cell's pool may empty it.
+	// A workload leaving a Retired cell may empty it.
 	byWorkload := handler.EnqueueRequestsFromMapFunc(r.cellsOfWorkload)
 	deletions := builder.WithPredicates(predicate.Funcs{
 		CreateFunc:  func(event.CreateEvent) bool { return false },
@@ -364,7 +315,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("cell").
 		For(&computev1alpha1.ComputeCell{}).
-		Watches(&computev1alpha1.MachinePool{}, byPool).
 		Watches(&coordinationv1.Lease{}, byLease).
 		Watches(&corev1.ServiceAccount{}, byName).
 		Watches(&runtimev1alpha1.MachineInstance{}, byWorkload, deletions).

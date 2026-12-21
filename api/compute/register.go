@@ -31,7 +31,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(SchemeGroupVersion,
 		&Machine{},
 		&MachineList{},
-		&MachineClass{}, &MachineClassList{}, &MachinePool{}, &MachinePoolList{},
+		&MachineClass{}, &MachineClassList{},
 		&ComputeCell{}, &ComputeCellList{},
 	)
 	return nil

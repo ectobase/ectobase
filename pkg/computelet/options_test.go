@@ -22,7 +22,6 @@ type nopConn struct{ grpc.ClientConnInterface }
 func validOptions() Options {
 	return Options{
 		HostName: "host-1",
-		Pool:     "pool-a",
 		Resources: corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("4"),
 			corev1.ResourceMemory: resource.MustParse("8Gi"),
@@ -45,15 +44,14 @@ func TestOptionsDefaults(t *testing.T) {
 		t.Fatalf("defaults not applied: %+v", o)
 	}
 	labels := o.hostLabels()
-	if labels["zone"] != "a" || labels[runtimev1alpha1.LabelPool] != "pool-a" {
-		t.Fatalf("hostLabels = %v, want the topology labels and the pool label", labels)
+	if labels["zone"] != "a" || len(labels) != 1 {
+		t.Fatalf("hostLabels = %v, want the topology labels only", labels)
 	}
 }
 
 func TestOptionsValidation(t *testing.T) {
 	tests := map[string]func(*Options){
 		"no host name":                          func(o *Options) { o.HostName = "" },
-		"no pool":                               func(o *Options) { o.Pool = "" },
 		"no config":                             func(o *Options) { o.Config = nil },
 		"no MachineRuntime":                     func(o *Options) { o.MachineRuntime = nil },
 		"no cpu":                                func(o *Options) { delete(o.Resources, corev1.ResourceCPU) },
@@ -62,7 +60,6 @@ func TestOptionsValidation(t *testing.T) {
 		"negative call timeout":                 func(o *Options) { o.CallTimeout = -time.Second },
 		"negative terminated grace":             func(o *Options) { o.TerminatedGrace = -time.Second },
 		"negative migration poll interval":      func(o *Options) { o.MigrationPollInterval = -time.Second },
-		"a pool label":                          func(o *Options) { o.Labels[runtimev1alpha1.LabelPool] = "pool-b" },
 		"a live-migration label":                func(o *Options) { o.Labels[runtimev1alpha1.LabelLiveMigration] = "true" },
 		"a migration-group label":               func(o *Options) { o.Labels[runtimev1alpha1.LabelMigrationGroup] = "g1" },
 		"a storage address that is a host name": func(o *Options) { o.StorageAddresses = []string{"storage-1.example"} },

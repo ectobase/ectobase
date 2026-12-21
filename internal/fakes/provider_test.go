@@ -31,9 +31,9 @@ func TestHeldReadyKeepsContext(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1.eth0", UID: "na"},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
 			InstanceName: "web.e1", InstanceUID: "test-instance-uid", Interface: "eth0", Epoch: 1,
-			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+			CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
 		},
-		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("fake-context:pool-a")},
+		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("fake-context:cell-a")},
 	}
 	var applied *runtimeac.NetworkAttachmentApplyConfiguration
 	c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(na).
@@ -57,7 +57,7 @@ func TestHeldReadyKeepsContext(t *testing.T) {
 	if got := applied.Status.Phase; got == nil || *got != runtimev1alpha1.GrantPhaseReady {
 		t.Errorf("phase = %q, want Ready kept", ptr.Deref(got, ""))
 	}
-	if got := string(applied.Status.Context); got != "fake-context:pool-a" {
+	if got := string(applied.Status.Context); got != "fake-context:cell-a" {
 		t.Errorf("context = %q, want the grant's context kept", got)
 	}
 }
@@ -78,14 +78,14 @@ func TestProviderReportsLiveMigrationAndPromotesNothing(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e2.eth0", UID: "na-2"},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
 			InstanceName: "web.e2", InstanceUID: "test-instance-uid", Interface: "eth0", Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget,
-			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+			CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
 		},
 	}
 	denied := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "db.e1.eth0", UID: "na-db"},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
 			InstanceName: "db.e1", InstanceUID: "test-instance-uid", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
-			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+			CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
 		},
 	}
 	var applied *runtimeac.NetworkAttachmentApplyConfiguration

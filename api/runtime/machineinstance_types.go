@@ -16,15 +16,18 @@ type MachineInstanceSpec struct {
 	Power Power
 	// Class is the machine class resolved when the instance was expanded.
 	Class InstanceClass
-	// PoolSelector restricts the pools the instance may be placed on.
-	PoolSelector *metav1.LabelSelector
-	// PoolRef is the pool the scheduler placed the instance on.
-	PoolRef *LocalObjectReference
-	// PreviousPoolRef is the pool the previous epoch's instance was placed
-	// on. The scheduler prefers it among the pools that fit.
-	PreviousPoolRef *LocalObjectReference
+	// CellSelector restricts the cells the instance may be placed on: it
+	// selects over ComputeCell labels.
+	CellSelector *metav1.LabelSelector
+	// CellRef is the ComputeCell the scheduler placed the instance on, by
+	// name and UID: set once (the commit), never changed. A cell recreated
+	// under the name is another cell, and inherits nothing.
+	CellRef *CellObjectReference
+	// PreviousCellRef is the cell the previous epoch's instance was placed
+	// on. The scheduler prefers it among the cells that fit.
+	PreviousCellRef *CellObjectReference
 	// HostRef is the host incarnation the host scheduler bound the instance
-	// to: the Host's name and UID. It is set only on a pool-cluster copy.
+	// to: the Host's name and UID. It is set only on a cell copy.
 	HostRef *HostReference
 	// Migration, on a live migration's source, carries the target's endpoint.
 	Migration *InstanceMigration
@@ -76,7 +79,7 @@ type MachineInstanceStatus struct {
 	HostDraining bool
 	// HostAddresses is, on a central instance, the broker's reflection of
 	// the bound host's storage-network addresses (Host status.addresses),
-	// kept once the Host is gone. A HostLost or PoolLost Fence of the
+	// kept once the Host is gone. A HostLost or CellLost Fence of the
 	// instance's epoch fences them.
 	HostAddresses []string
 	Conditions    []metav1.Condition
@@ -135,7 +138,7 @@ type InstanceMigrationStatus struct {
 // +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// MachineInstance is the realization of one Machine at one epoch on one pool.
+// MachineInstance is the realization of one Machine at one epoch on one cell.
 type MachineInstance struct {
 	metav1.TypeMeta
 	metav1.ObjectMeta

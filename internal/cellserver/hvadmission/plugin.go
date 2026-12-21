@@ -37,10 +37,8 @@ const PluginName = "HypervisorAdmission"
 
 // Options are the installer's settings (cell-apiserver flags).
 type Options struct {
-	// Pool is the cell's pool: a Host's runtime.ectobase.dev/pool label must name it.
-	Pool string
-	// HostLabelKeys are the labels, besides the pool and migration labels, a
-	// host may set on its Host.
+	// HostLabelKeys are the labels, besides the migration labels, a host may
+	// set on its Host.
 	HostLabelKeys []string
 	// HostLeaseNamespace holds the hosts' Leases.
 	HostLeaseNamespace string

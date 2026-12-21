@@ -57,30 +57,13 @@ func validateMachineClass(c *MachineClass) field.ErrorList {
 	return errs
 }
 
-// Validate implements apiserver-kit's Validater (create).
-func (o *MachinePool) Validate(_ context.Context) field.ErrorList {
-	return validateMachinePool(o)
-}
-
-// ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
-// status update). spec.cellRef is set once.
-func (o *MachinePool) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
-	errs := validateMachinePool(o)
-	if prev, ok := old.(*MachinePool); ok && prev.Spec.CellRef != nil &&
-		(o.Spec.CellRef == nil || *o.Spec.CellRef != *prev.Spec.CellRef) {
-		errs = append(errs, field.Forbidden(field.NewPath("spec", "cellRef"), "is set once and never changes"))
-	}
-	return errs
-}
-
-func validateMachinePool(p *MachinePool) field.ErrorList {
+// validateCellClasses checks a cell's capacity report: one entry per class
+// name, no negative count.
+func validateCellClasses(classes []CellClassStatus, p *field.Path) field.ErrorList {
 	var errs field.ErrorList
-	if ref := p.Spec.CellRef; ref != nil {
-		errs = append(errs, validateCellReference(ref, field.NewPath("spec", "cellRef"))...)
-	}
 	seen := sets.New[string]()
-	for i, c := range p.Status.Classes {
-		path := field.NewPath("status", "classes").Index(i)
+	for i, c := range classes {
+		path := p.Index(i)
 		switch {
 		case c.Name == "":
 			errs = append(errs, field.Required(path.Child("name"), ""))
@@ -95,7 +78,6 @@ func validateMachinePool(p *MachinePool) field.ErrorList {
 			errs = append(errs, field.Invalid(path.Child("allocated"), c.Allocated, "must not be negative"))
 		}
 	}
-	errs = append(errs, validateNetworkProfiles(p.Status.NetworkProfiles, field.NewPath("status", "networkProfiles"))...)
 	return errs
 }
 
@@ -110,11 +92,11 @@ func validateRecoveryPolicy(p RecoveryPolicy, path *field.Path) field.ErrorList 
 	}
 }
 
-// validateNetworkProfiles checks the pool's profiles: each lists a plugin
+// validateNetworkProfiles checks a cell's profiles: each lists a plugin
 // once, by a valid name, with known device kinds without duplicates and
 // valid typed attributes (as a Host's networkPlugins; see
 // netplugin.ValidateAttributes).
-func validateNetworkProfiles(profiles []MachinePoolNetworkProfile, p *field.Path) field.ErrorList {
+func validateNetworkProfiles(profiles []CellNetworkProfile, p *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	for i, prof := range profiles {
 		seen := map[string]bool{}

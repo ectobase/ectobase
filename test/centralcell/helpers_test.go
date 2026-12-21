@@ -36,21 +36,26 @@ import (
 
 var seq atomic.Int64
 
-// uniq is base made unique in the suite: every spec has cells, pools and
+// uniq is base made unique in the suite: every spec has cells and
 // objects of its own, so one spec's revocations touch no other's.
 func uniq(base string) string { return fmt.Sprintf("%s-%d", base, seq.Add(1)) }
 
-// cellFixture is a registered cell bound to its pool, and its principal.
+// cellFixture is a registered cell and its principal.
 type cellFixture struct {
-	Name, Pool string
-	CellUID    types.UID
-	UID        types.UID     // the principal's ServiceAccount UID
-	Cfg        *rest.Config  // the principal, through kube-apiserver
-	C          client.Client // the principal's client, through kube-apiserver
+	Name    string
+	CellUID types.UID
+	UID     types.UID     // the principal's ServiceAccount UID
+	Cfg     *rest.Config  // the principal, through kube-apiserver
+	C       client.Client // the principal's client, through kube-apiserver
 }
 
 // User is the principal's user name.
 func (f *cellFixture) User() string { return "system:serviceaccount:ectobase-cells:" + f.Name }
+
+// Ref is the cell by name and UID, as an assignment names it.
+func (f *cellFixture) Ref() *runtimev1alpha1.CellObjectReference {
+	return &runtimev1alpha1.CellObjectReference{Name: f.Name, UID: f.CellUID}
+}
 
 // On is the principal on replica r, reached directly with its user, UID
 // and groups (as kube-apiserver's aggregator forwards them).
@@ -58,18 +63,14 @@ func (f *cellFixture) On(r *envtest.Replica) *rest.Config {
 	return r.Config(f.User(), string(f.UID), testenv.PrincipalGroups...)
 }
 
-// newCell creates a registered cell bound to its pool, and its principal.
+// newCell creates a registered cell and its principal.
 func newCell(ctx context.Context, base string) *cellFixture {
-	f := &cellFixture{Name: uniq("cell-" + base), Pool: uniq("pool-" + base)}
+	f := &cellFixture{Name: uniq("cell-" + base)}
 	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: f.Name},
-		Spec: computev1alpha1.ComputeCellSpec{Pool: f.Pool, Lifecycle: computev1alpha1.CellActive}}
+		Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
 	Expect(central.Create(ctx, cell)).To(Succeed())
 	f.CellUID = cell.UID
-	pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: f.Pool},
-		Spec: computev1alpha1.MachinePoolSpec{CellRef: &computev1alpha1.CellReference{Name: f.Name, UID: cell.UID}}}
-	Expect(central.Create(ctx, pool)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
-		_ = central.Delete(ctx, pool)
 		_ = central.Delete(ctx, &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: f.Name}})
 	})
 	f.Cfg, f.UID = testenv.CellPrincipal(ctx, f.Name)
@@ -126,26 +127,32 @@ func cordon(ctx context.Context, cell string) uint64 {
 	return rv
 }
 
-// placed creates the instance name committed to pool (poolRef and label).
-func placed(ctx context.Context, pool, name string) *runtimev1alpha1.MachineInstance {
+// placed creates the instance name committed to cell (cellRef, by name and
+// UID, and label).
+func placed(ctx context.Context, cell *cellFixture, name string) *runtimev1alpha1.MachineInstance {
+	return placedOn(ctx, cell.Ref(), name)
+}
+
+// placedOn creates the instance name committed to ref (cellRef and label).
+func placedOn(ctx context.Context, ref *runtimev1alpha1.CellObjectReference, name string) *runtimev1alpha1.MachineInstance {
 	inst := &runtimev1alpha1.MachineInstance{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: ref.Name}},
 		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: name}, Epoch: 1,
 			Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"},
-			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: pool}},
+			CellRef: ref},
 	}
 	Expect(central.Create(ctx, inst)).To(Succeed())
 	return inst
 }
 
-// volumeGrant creates a VolumeAttachment of inst on inst's pool.
+// volumeGrant creates a VolumeAttachment of inst on inst's cell.
 func volumeGrant(ctx context.Context, inst *runtimev1alpha1.MachineInstance, name string) *runtimev1alpha1.VolumeAttachment {
-	pool := inst.Spec.PoolRef.Name
+	ref := inst.Spec.CellRef
 	g := &runtimev1alpha1.VolumeAttachment{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: ref.Name}},
 		Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "vol-" + name},
 			InstanceName: inst.Name, InstanceUID: inst.UID, Volume: "vol-" + name, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
-			PoolRef: &runtimev1alpha1.LocalObjectReference{Name: pool}},
+			CellRef: ref},
 	}
 	Expect(central.Create(ctx, g)).To(Succeed())
 	return g
@@ -176,20 +183,20 @@ func clientFor(cfg *rest.Config) client.Client {
 	return c
 }
 
-// poolSelector selects pool's objects.
-func poolSelector(pool string) string { return runtimev1alpha1.LabelPool + "=" + pool }
+// cellSelector selects cell's objects.
+func cellSelector(cell string) string { return runtimev1alpha1.LabelCell + "=" + cell }
 
-// grantsOf lists pool's VolumeAttachments with cfg; it returns the list's
+// grantsOf lists cell's VolumeAttachments with cfg; it returns the list's
 // resourceVersion.
-func grantsOf(ctx context.Context, cfg *rest.Config, pool string) (*runtimev1alpha1.VolumeAttachmentList, error) {
-	return versioned.NewForConfigOrDie(cfg).RuntimeV1alpha1().VolumeAttachments(ns).List(ctx, metav1.ListOptions{LabelSelector: poolSelector(pool)})
+func grantsOf(ctx context.Context, cfg *rest.Config, cell string) (*runtimev1alpha1.VolumeAttachmentList, error) {
+	return versioned.NewForConfigOrDie(cfg).RuntimeV1alpha1().VolumeAttachments(ns).List(ctx, metav1.ListOptions{LabelSelector: cellSelector(cell)})
 }
 
-// watchGrants watches pool's VolumeAttachments with cfg from rv ("": from
+// watchGrants watches cell's VolumeAttachments with cfg from rv ("": from
 // current state), with bookmarks.
-func watchGrants(ctx context.Context, cfg *rest.Config, pool, rv string) (watch.Interface, error) {
+func watchGrants(ctx context.Context, cfg *rest.Config, cell, rv string) (watch.Interface, error) {
 	return versioned.NewForConfigOrDie(cfg).RuntimeV1alpha1().VolumeAttachments(ns).Watch(ctx,
-		metav1.ListOptions{LabelSelector: poolSelector(pool), ResourceVersion: rv, AllowWatchBookmarks: true})
+		metav1.ListOptions{LabelSelector: cellSelector(cell), ResourceVersion: rv, AllowWatchBookmarks: true})
 }
 
 // recorder collects a watch's events until it closes.
@@ -301,16 +308,23 @@ func rawGet(ctx context.Context, cfg *rest.Config, path string) (int, string) {
 	return resp.StatusCode, resp.Header.Get("Retry-After")
 }
 
-// grantPath is the path of pool's VolumeAttachments (name: one of them),
+// grantPath is the path of cell's VolumeAttachments (name: one of them),
 // watch: a watch of them.
-func grantPath(pool, name string, watch bool) string {
+func grantPath(cell, name string, watch bool) string {
 	p := "/apis/runtime.ectobase.dev/v1alpha1/namespaces/" + ns + "/volumeattachments"
 	if name != "" {
 		return p + "/" + name
 	}
-	p += "?labelSelector=" + url.QueryEscape(poolSelector(pool))
+	p += "?labelSelector=" + url.QueryEscape(cellSelector(cell))
 	if watch {
 		p += "&watch=1"
 	}
 	return p
+}
+
+// liveRef is the cell name as central has it now, by name and UID.
+func liveRef(ctx context.Context, name string) *runtimev1alpha1.CellObjectReference {
+	c := &computev1alpha1.ComputeCell{}
+	Expect(central.Get(ctx, client.ObjectKey{Name: name}, c)).To(Succeed())
+	return &runtimev1alpha1.CellObjectReference{Name: c.Name, UID: c.UID}
 }

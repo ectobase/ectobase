@@ -22,7 +22,7 @@ func (o *MachineInstance) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
-// status update). spec.poolRef and the placed-at annotation are set once:
+// status update). spec.cellRef and the placed-at annotation are set once:
 // the commit of central's scheduler (cell-controllers spec §3.4).
 func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := validateMachineInstance(o)
@@ -30,7 +30,7 @@ func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object)
 	if !ok {
 		return errs
 	}
-	errs = append(errs, validatePoolRefSetOnce(o.Spec.PoolRef, prev.Spec.PoolRef, field.NewPath("spec", "poolRef"))...)
+	errs = append(errs, validateCellRefSetOnce(o.Spec.CellRef, prev.Spec.CellRef, field.NewPath("spec", "cellRef"))...)
 	if was, now := prev.Spec.Migration, o.Spec.Migration; was != nil && now != nil && was.TargetEndpoint != "" &&
 		now.TargetEndpoint == was.TargetEndpoint && was.AttemptID != "" && now.AttemptID != was.AttemptID {
 		errs = append(errs, field.Invalid(field.NewPath("spec", "migration", "attemptID"), now.AttemptID,
@@ -46,10 +46,10 @@ func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object)
 	switch {
 	case had && o.Annotations[AnnotationPlacedAt] != was:
 		errs = append(errs, field.Forbidden(placedAt, "is set once and never changes"))
-	case !had && has && (prev.Spec.PoolRef != nil || o.Spec.PoolRef == nil):
+	case !had && has && (prev.Spec.CellRef != nil || o.Spec.CellRef == nil):
 		// Only the commit carries its time: a placed-at added later could
 		// backdate it.
-		errs = append(errs, field.Forbidden(placedAt, "is set only in the update that sets spec.poolRef"))
+		errs = append(errs, field.Forbidden(placedAt, "is set only in the update that sets spec.cellRef"))
 	}
 	// Whenever the stored or the written instance is bound (review minor
 	// 1): the bind itself is checked against the reservation of the stored
@@ -103,8 +103,9 @@ func validateFrozenWhileBound(cur, prev *MachineInstance) field.ErrorList {
 }
 
 func validateMachineInstance(inst *MachineInstance) field.ErrorList {
-	errs := validatePoolLabel(inst.Labels, inst.Spec.PoolRef)
+	errs := validateCellLabel(inst.Labels, inst.Spec.CellRef)
 	spec, status := field.NewPath("spec"), field.NewPath("status")
+	errs = append(errs, validateCellRef(inst.Spec.PreviousCellRef, spec.Child("previousCellRef"))...)
 	if v, ok := inst.Annotations[AnnotationPlacedAt]; ok {
 		if _, err := time.Parse(time.RFC3339, v); err != nil {
 			errs = append(errs, field.Invalid(field.NewPath("metadata", "annotations").Key(AnnotationPlacedAt), v, "must be an RFC 3339 time"))

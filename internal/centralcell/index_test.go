@@ -18,57 +18,48 @@ import (
 
 func TestClassify(t *testing.T) {
 	cell := func(mut func(*computev1alpha1.ComputeCell)) *computev1alpha1.ComputeCell {
-		c := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}, Spec: computev1alpha1.ComputeCellSpec{Pool: "pool-a", Lifecycle: computev1alpha1.CellActive}}
+		c := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}, Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
 		c.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}
 		if mut != nil {
 			mut(c)
 		}
 		return c
 	}
-	pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "pool-a"}, Spec: computev1alpha1.MachinePoolSpec{CellRef: &computev1alpha1.CellReference{Name: "cell-a", UID: "c1"}}}
 	cells := func(c ...*computev1alpha1.ComputeCell) []*computev1alpha1.ComputeCell { return c }
 	for _, tc := range []struct {
 		name   string
 		synced bool
 		cells  []*computev1alpha1.ComputeCell
-		pools  []*computev1alpha1.MachinePool
 		uid    string
 		want   error
 		reg    bool
 	}{
-		{"not synced", false, cells(cell(nil)), nil, "p1", centralcell.ErrNotSynced, false},
-		{"unknown", true, nil, nil, "p1", centralcell.ErrUnknownCell, false},
-		{"revoked", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.Spec.Revoked = true })), nil, "p1", centralcell.ErrRevoked, false},
-		{"mismatched pool", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.Spec.Pool = "pool-b" })), nil, "p1", centralcell.ErrPoolMismatch, false},
-		{"pool names another cell UID (recreated cell)", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.UID = "c2" })), nil, "p1", centralcell.ErrPoolMismatch, false},
-		{"pool gone", true, cells(cell(nil)), []*computev1alpha1.MachinePool{}, "p1", centralcell.ErrPoolMismatch, false},
+		{"not synced", false, cells(cell(nil)), "p1", centralcell.ErrNotSynced, false},
+		{"unknown", true, nil, "p1", centralcell.ErrUnknownCell, false},
+		{"revoked", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.Spec.Revoked = true })), "p1", centralcell.ErrRevoked, false},
 		{"retired and empty", true, cells(cell(func(c *computev1alpha1.ComputeCell) {
 			c.Spec.Lifecycle = computev1alpha1.CellRetired
 			c.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionRetired, Status: metav1.ConditionTrue}}
-		})), nil, "p1", centralcell.ErrRetired, false},
+		})), "p1", centralcell.ErrRetired, false},
 		{"retired, not empty yet: Draining scope", true, cells(cell(func(c *computev1alpha1.ComputeCell) {
 			c.Spec.Lifecycle = computev1alpha1.CellRetired
 			c.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionRetired, Status: metav1.ConditionFalse}}
-		})), nil, "p1", nil, true},
-		{"retired, not checked yet: Draining scope", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.Spec.Lifecycle = computev1alpha1.CellRetired })), nil, "p1", nil, true},
+		})), "p1", nil, true},
+		{"retired, not checked yet: Draining scope", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.Spec.Lifecycle = computev1alpha1.CellRetired })), "p1", nil, true},
 		{"active with a stale Retired=True", true, cells(cell(func(c *computev1alpha1.ComputeCell) {
 			c.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionRetired, Status: metav1.ConditionTrue}}
-		})), nil, "p1", nil, true},
-		{"principal UID", true, cells(cell(nil)), nil, "p2", centralcell.ErrPrincipalMismatch, false},
-		{"no UID", true, cells(cell(nil)), nil, "", centralcell.ErrNoUID, false},
-		{"no UID, unregistered", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.Status.Registration = nil })), nil, "", centralcell.ErrNoUID, false},
-		{"valid", true, cells(cell(nil)), nil, "p1", nil, true},
-		{"cordoned is valid", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.Spec.Lifecycle = computev1alpha1.CellCordoned })), nil, "p1", nil, true},
-		{"draining is valid", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.Spec.Lifecycle = computev1alpha1.CellDraining })), nil, "p1", nil, true},
-		{"deleting, not retired, is valid", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.DeletionTimestamp = &metav1.Time{} })), nil, "p1", nil, true},
-		{"unregistered: any UID, registration scope", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.Status.Registration = nil })), nil, "p9", nil, false},
+		})), "p1", nil, true},
+		{"principal UID", true, cells(cell(nil)), "p2", centralcell.ErrPrincipalMismatch, false},
+		{"no UID", true, cells(cell(nil)), "", centralcell.ErrNoUID, false},
+		{"no UID, unregistered", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.Status.Registration = nil })), "", centralcell.ErrNoUID, false},
+		{"valid", true, cells(cell(nil)), "p1", nil, true},
+		{"cordoned is valid", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.Spec.Lifecycle = computev1alpha1.CellCordoned })), "p1", nil, true},
+		{"draining is valid", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.Spec.Lifecycle = computev1alpha1.CellDraining })), "p1", nil, true},
+		{"deleting, not retired, is valid", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.DeletionTimestamp = &metav1.Time{} })), "p1", nil, true},
+		{"unregistered: any UID, registration scope", true, cells(cell(func(c *computev1alpha1.ComputeCell) { c.Status.Registration = nil })), "p9", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pools := tc.pools
-			if pools == nil {
-				pools = []*computev1alpha1.MachinePool{pool}
-			}
-			x := centralcell.NewStaticIndex(tc.synced, tc.cells, pools)
+			x := centralcell.NewStaticIndex(tc.synced, tc.cells)
 			for _, decide := range []func() (centralcell.Scope, error){
 				func() (centralcell.Scope, error) {
 					return x.Classify(context.Background(), "cell-a", types.UID(tc.uid))
@@ -79,7 +70,7 @@ func TestClassify(t *testing.T) {
 				if !errors.Is(err, tc.want) {
 					t.Fatalf("err %v, want %v", err, tc.want)
 				}
-				if err == nil && (s.Pool != "pool-a" || s.Cell != "cell-a" || s.Registered != tc.reg) {
+				if err == nil && (s.CellUID != "c1" || s.Cell != "cell-a" || s.Registered != tc.reg) {
 					t.Fatalf("scope %+v", s)
 				}
 			}
@@ -89,7 +80,7 @@ func TestClassify(t *testing.T) {
 
 func TestClassifyWaitsForTheBarrier(t *testing.T) {
 	barrierErr := errors.New("behind etcd")
-	x := centralcell.NewIndex(func() bool { return true }, centralcell.NewCellSource(), centralcell.NewPoolSource(),
+	x := centralcell.NewIndex(func() bool { return true }, centralcell.NewCellSource(),
 		func(context.Context) (uint64, error) { return 0, barrierErr })
 	if _, err := x.Classify(context.Background(), "cell-a", "p1"); !errors.Is(err, barrierErr) {
 		t.Fatalf("Classify decided past a failing barrier: %v", err)

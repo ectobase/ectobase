@@ -46,7 +46,6 @@ var _ = Describe("host scheduler", func() {
 
 	// Hosts are cluster-scoped, so every spec gets its own pool, named after
 	// its namespace, and its own host names.
-	poolName := func() string { return cellPool }
 	hostName := func(suffix string) string { return ns.Name + "-" + suffix }
 
 	resources := func(cpu, mem string) corev1.ResourceList {
@@ -75,10 +74,10 @@ var _ = Describe("host scheduler", func() {
 	// (under a field manager of its own, so advertising plugins keeps it).
 	setReady := func(host string, status metav1.ConditionStatus) { markReady(ctx, host, status) }
 
-	// newHost creates a Ready host of this spec's pool that advertises evpnPlugin.
+	// newHost creates a Ready host of the cell that advertises evpnPlugin.
 	newHost := func(suffix, cpu, mem string) string {
 		h := &runtimev1alpha1.Host{
-			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{runtimev1alpha1.LabelPool: poolName()}},
+			ObjectMeta: metav1.ObjectMeta{Name: hostName(suffix), Labels: map[string]string{}},
 			Spec:       runtimev1alpha1.HostSpec{Resources: resources(cpu, mem)},
 		}
 		Expect(pool.Create(ctx, h)).To(Succeed())
@@ -116,14 +115,14 @@ var _ = Describe("host scheduler", func() {
 	// spec's pool, with one interface eth0 whose grant is <name>.eth0.
 	newInstance := func(name, cpu, mem string) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: poolName(), runtimev1alpha1.LabelMachineUID: "m-" + name}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: "m-" + name}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
 				Epoch:      1,
 				Role:       runtimev1alpha1.RoleActive,
 				Power:      runtimev1alpha1.PowerOn,
 				Class:      runtimev1alpha1.InstanceClass{Name: "c-" + cpu, Resources: resources(cpu, mem)},
-				PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: poolName()},
+				CellRef:    &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
 				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
 			},
 		}
@@ -141,7 +140,7 @@ var _ = Describe("host scheduler", func() {
 			}}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
 				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", Plugin: "evpn",
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: poolName()},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
 				Epoch:   epoch, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
@@ -316,6 +315,9 @@ var _ = Describe("host scheduler", func() {
 		group := func(host string) {
 			h := &runtimev1alpha1.Host{}
 			Expect(pool.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
+			if h.Labels == nil {
+				h.Labels = map[string]string{}
+			}
 			h.Labels[runtimev1alpha1.LabelLiveMigration] = "true"
 			h.Labels[runtimev1alpha1.LabelMigrationGroup] = "g1"
 			Expect(pool.Update(ctx, h)).To(Succeed())
@@ -328,7 +330,7 @@ var _ = Describe("host scheduler", func() {
 		renew(routed)
 
 		target := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web", Labels: map[string]string{runtimev1alpha1.LabelPool: poolName(), runtimev1alpha1.LabelMachineUID: "m-web"}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web", Labels: map[string]string{runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: "m-web"}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef:     runtimev1alpha1.MachineReference{Name: "web", UID: types.UID("m-web")},
 				Epoch:          1,
@@ -336,7 +338,7 @@ var _ = Describe("host scheduler", func() {
 				MigrationGroup: "g1",
 				Power:          runtimev1alpha1.PowerOn,
 				Class:          runtimev1alpha1.InstanceClass{Name: "c-1", Resources: resources("1", "1Gi")},
-				PoolRef:        &runtimev1alpha1.LocalObjectReference{Name: poolName()},
+				CellRef:        &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
 				Interfaces:     []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.eth0"}},
 			},
 		}
@@ -757,9 +759,8 @@ var _ = Describe("host scheduler", func() {
 		})
 
 		r := &hostscheduler.Reconciler{Client: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}
-		Expect(hostscheduler.UnboundIn(r, ctx, poolName())).To(ConsistOf(
+		Expect(hostscheduler.Unbound(r, ctx)).To(ConsistOf(
 			reconcile.Request{NamespacedName: key("ready")}))
-		Expect(hostscheduler.UnboundIn(r, ctx, "other-pool")).To(BeEmpty())
 	})
 
 	// rejectAs reports, as host's computelet would after its release, that host
@@ -905,7 +906,7 @@ var _ = Describe("host scheduler", func() {
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, Plugin: "evpn",
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: poolName()}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
 		}
 		Expect(pool.Create(ctx, na)).To(Succeed())
 		na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")}

@@ -23,8 +23,8 @@ func testMachine() *computev1alpha1.Machine {
 	return &computev1alpha1.Machine{
 		ObjectMeta: metav1.ObjectMeta{Name: "web-0", Namespace: "tenant-a", UID: "m-uid"},
 		Spec: computev1alpha1.MachineSpec{
-			MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "small"},
-			MachinePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"zone": "a"}},
+			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+			CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"zone": "a"}},
 			Interfaces: []computev1alpha1.MachineInterface{
 				{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{
 					ClassName: "evpn",
@@ -88,7 +88,7 @@ func TestGrantNamesAreUnambiguous(t *testing.T) {
 }
 
 func TestExpandInstance(t *testing.T) {
-	assertJSON(t, ExpandInstance(testMachine(), 2, testClass(), ""), `{
+	assertJSON(t, ExpandInstance(testMachine(), 2, testClass(), nil), `{
 		"kind": "MachineInstance",
 		"apiVersion": "runtime.ectobase.dev/v1alpha1",
 		"metadata": {
@@ -114,7 +114,7 @@ func TestExpandInstance(t *testing.T) {
 			"role": "Active",
 			"power": "On",
 			"class": {"name": "small", "resources": {"cpu": "2", "memory": "4Gi"}},
-			"poolSelector": {"matchLabels": {"zone": "a"}},
+			"cellSelector": {"matchLabels": {"zone": "a"}},
 			"interfaces": [
 				{"name": "eth0", "attachmentName": "web-0.e2.eth0"},
 				{"name": "eth1", "attachmentName": "web-0.e2.eth1"}
@@ -240,8 +240,8 @@ func TestExpandGrantsVolumes(t *testing.T) {
 }
 
 func TestExpandIsDeterministic(t *testing.T) {
-	a, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass(), ""))
-	b, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass(), ""))
+	a, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass(), nil))
+	b, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass(), nil))
 	if string(a) != string(b) {
 		t.Fatalf("ExpandInstance is not deterministic:\n%s\n%s", a, b)
 	}
@@ -256,29 +256,29 @@ func TestExpandIsDeterministic(t *testing.T) {
 
 func TestExpandInstancePower(t *testing.T) {
 	m := testMachine()
-	if got := *ExpandInstance(m, 1, testClass(), "").Spec.Power; got != runtimev1alpha1.PowerOn {
+	if got := *ExpandInstance(m, 1, testClass(), nil).Spec.Power; got != runtimev1alpha1.PowerOn {
 		t.Fatalf("power of a Machine without one = %q, want On", got)
 	}
 	m.Spec.Power = computev1alpha1.PowerOff
-	if got := *ExpandInstance(m, 1, testClass(), "").Spec.Power; got != runtimev1alpha1.PowerOff {
+	if got := *ExpandInstance(m, 1, testClass(), nil).Spec.Power; got != runtimev1alpha1.PowerOff {
 		t.Fatalf("power = %q, want Off", got)
 	}
 }
 
-func TestExpandInstanceCarriesTheClassRecoveryAndThePreviousPool(t *testing.T) {
+func TestExpandInstanceCarriesTheClassRecoveryAndThePreviousCell(t *testing.T) {
 	class := testClass()
 	class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyWait}
-	got := ExpandInstance(testMachine(), 2, class, "pool-a")
+	got := ExpandInstance(testMachine(), 2, class, &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"})
 	if got.Spec.Class.Recovery == nil || *got.Spec.Class.Recovery.Policy != runtimev1alpha1.RecoveryPolicyWait {
 		t.Fatalf("class = %+v, want the Wait policy copied", got.Spec.Class)
 	}
-	if got.Spec.PreviousPoolRef == nil || *got.Spec.PreviousPoolRef.Name != "pool-a" {
-		t.Fatalf("previousPoolRef = %+v, want pool-a", got.Spec.PreviousPoolRef)
+	if p := got.Spec.PreviousCellRef; p == nil || *p.Name != "cell-a" || *p.UID != "c1" {
+		t.Fatalf("previousCellRef = %+v, want cell-a (c1)", p)
 	}
 
-	first := ExpandInstance(testMachine(), 1, testClass(), "")
-	if first.Spec.Class.Recovery != nil || first.Spec.PreviousPoolRef != nil {
-		t.Fatalf("an instance without either got %+v and %+v", first.Spec.Class.Recovery, first.Spec.PreviousPoolRef)
+	first := ExpandInstance(testMachine(), 1, testClass(), nil)
+	if first.Spec.Class.Recovery != nil || first.Spec.PreviousCellRef != nil {
+		t.Fatalf("an instance without either got %+v and %+v", first.Spec.Class.Recovery, first.Spec.PreviousCellRef)
 	}
 }
 

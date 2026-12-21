@@ -17,8 +17,6 @@ type Interface interface {
 	Machines() TypedMachineInformer
 	// MachineClasses returns a MachineClassInformer.
 	MachineClasses() TypedMachineClassInformer
-	// MachinePools returns a MachinePoolInformer.
-	MachinePools() TypedMachinePoolInformer
 }
 
 type version struct {
@@ -45,9 +43,4 @@ func (v *version) Machines() TypedMachineInformer {
 // MachineClasses returns a TypedMachineClassInformer.
 func (v *version) MachineClasses() TypedMachineClassInformer {
 	return &machineClassInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
-}
-
-// MachinePools returns a TypedMachinePoolInformer.
-func (v *version) MachinePools() TypedMachinePoolInformer {
-	return &machinePoolInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

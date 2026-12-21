@@ -22,16 +22,19 @@ type MachineInstanceSpecApplyConfiguration struct {
 	Power *runtimev1alpha1.Power `json:"power,omitempty"`
 	// Class is the machine class resolved when the instance was expanded.
 	Class *InstanceClassApplyConfiguration `json:"class,omitempty"`
-	// PoolSelector restricts the pools the instance may be placed on.
-	PoolSelector *v1.LabelSelectorApplyConfiguration `json:"poolSelector,omitempty"`
-	// PoolRef is the pool the scheduler placed the instance on.
-	PoolRef *LocalObjectReferenceApplyConfiguration `json:"poolRef,omitempty"`
-	// PreviousPoolRef is the pool the previous epoch's instance was placed
+	// CellSelector restricts the cells the instance may be placed on: it
+	// selects over ComputeCell labels.
+	CellSelector *v1.LabelSelectorApplyConfiguration `json:"cellSelector,omitempty"`
+	// CellRef is the ComputeCell the scheduler placed the instance on, by
+	// name and UID: set once (the commit), never changed. A cell recreated
+	// under the name is another cell, and inherits nothing.
+	CellRef *CellObjectReferenceApplyConfiguration `json:"cellRef,omitempty"`
+	// PreviousCellRef is the cell the previous epoch's instance was placed
 	// on, set by the instance controller when it expands the next epoch. The
-	// scheduler prefers it among the pools that fit.
-	PreviousPoolRef *LocalObjectReferenceApplyConfiguration `json:"previousPoolRef,omitempty"`
+	// scheduler prefers it among the cells that fit.
+	PreviousCellRef *CellObjectReferenceApplyConfiguration `json:"previousCellRef,omitempty"`
 	// HostRef is the host incarnation the host scheduler bound the instance
-	// to: the Host's name and UID. It is set only on a pool-cluster copy.
+	// to: the Host's name and UID. It is set only on a cell copy.
 	HostRef *HostReferenceApplyConfiguration `json:"hostRef,omitempty"`
 	// Migration, on a live migration's source, carries the target's endpoint.
 	Migration *InstanceMigrationApplyConfiguration `json:"migration,omitempty"`
@@ -94,27 +97,27 @@ func (b *MachineInstanceSpecApplyConfiguration) WithClass(value *InstanceClassAp
 	return b
 }
 
-// WithPoolSelector sets the PoolSelector field in the declarative configuration to the given value
+// WithCellSelector sets the CellSelector field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the PoolSelector field is set to the value of the last call.
-func (b *MachineInstanceSpecApplyConfiguration) WithPoolSelector(value *v1.LabelSelectorApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
-	b.PoolSelector = value
+// If called multiple times, the CellSelector field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithCellSelector(value *v1.LabelSelectorApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
+	b.CellSelector = value
 	return b
 }
 
-// WithPoolRef sets the PoolRef field in the declarative configuration to the given value
+// WithCellRef sets the CellRef field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the PoolRef field is set to the value of the last call.
-func (b *MachineInstanceSpecApplyConfiguration) WithPoolRef(value *LocalObjectReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
-	b.PoolRef = value
+// If called multiple times, the CellRef field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithCellRef(value *CellObjectReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
+	b.CellRef = value
 	return b
 }
 
-// WithPreviousPoolRef sets the PreviousPoolRef field in the declarative configuration to the given value
+// WithPreviousCellRef sets the PreviousCellRef field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the PreviousPoolRef field is set to the value of the last call.
-func (b *MachineInstanceSpecApplyConfiguration) WithPreviousPoolRef(value *LocalObjectReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
-	b.PreviousPoolRef = value
+// If called multiple times, the PreviousCellRef field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithPreviousCellRef(value *CellObjectReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
+	b.PreviousCellRef = value
 	return b
 }
 

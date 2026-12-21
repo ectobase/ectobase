@@ -13,13 +13,13 @@ type FenceReason string
 
 const (
 	FenceReasonHostLost   FenceReason = "HostLost"
-	FenceReasonPoolLost   FenceReason = "PoolLost"
+	FenceReasonCellLost   FenceReason = "CellLost"
 	FenceReasonManual     FenceReason = "Manual"
 	FenceReasonMigration  FenceReason = "Migration"
 	FenceReasonTerminated FenceReason = "Terminated"
 	// FenceReasonNetworkRebind: the host that runs the instance reported
 	// another node or mac for an attachment it had bound at the epoch; its
-	// pool asked. The host is alive: its addresses are never fenced.
+	// cell asked. The host is alive: its addresses are never fenced.
 	FenceReasonNetworkRebind FenceReason = "NetworkRebind"
 )
 
@@ -52,7 +52,7 @@ type FenceSpec struct {
 	// Enforcers must each report Enforced before the Fence is Complete.
 	Enforcers []string
 	// HostAddresses are the storage-network addresses of the lost host the
-	// epoch ran on: set for HostLost and PoolLost only, never for Manual,
+	// epoch ran on: set for HostLost and CellLost only, never for Manual,
 	// Migration or Terminated, whose host is alive.
 	HostAddresses []string
 }

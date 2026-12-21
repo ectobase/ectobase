@@ -21,12 +21,12 @@ import (
 	"github.com/ectobase/ectobase/internal/testenv"
 )
 
-// TestGrantOnOtherPoolIsReported: a committed instance whose grant names
-// another pool is reported, and the grant is not moved. Since grant pools
-// are set once and assigned only to their instance's committed pool
-// (GrantAssignment), this state predates 2c and cannot be produced through
-// the API: the fake client runs no validation or admission.
-func TestGrantOnOtherPoolIsReported(t *testing.T) {
+// TestGrantOnOtherCellIsReported: a committed instance whose grant names
+// another cell is reported, and the grant is not moved. Since grant cells
+// are set once and assigned only to their instance's committed cell
+// (GrantAssignment), this state cannot be produced through the API: the
+// fake client runs no validation or admission.
+func TestGrantOnOtherCellIsReported(t *testing.T) {
 	ctx := context.Background()
 	inst := &runtimev1alpha1.MachineInstance{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web", UID: "i1"},
@@ -36,13 +36,13 @@ func TestGrantOnOtherPoolIsReported(t *testing.T) {
 			Role:       runtimev1alpha1.RoleActive,
 			Class:      runtimev1alpha1.InstanceClass{Name: "small"},
 			Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.eth0"}},
-			PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: "a"},
+			CellRef:    &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"},
 		},
 	}
 	na := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.eth0", UID: "g1"},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web", InstanceUID: "i1", Interface: "eth0", Epoch: 1,
-			Mode: runtimev1alpha1.GrantModeActive, PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "b"}},
+			Mode: runtimev1alpha1.GrantModeActive, CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-b", UID: "c2"}},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseConstrained},
 	}
 	c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).
@@ -55,28 +55,28 @@ func TestGrantOnOtherPoolIsReported(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(na), na); err != nil {
 		t.Fatal(err)
 	}
-	if na.Spec.PoolRef == nil || na.Spec.PoolRef.Name != "b" {
-		t.Fatalf("the grant moved to %v", na.Spec.PoolRef)
+	if na.Spec.CellRef == nil || na.Spec.CellRef.Name != "cell-b" {
+		t.Fatalf("the grant moved to %v", na.Spec.CellRef)
 	}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
 		t.Fatal(err)
 	}
 	cond := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled)
-	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != scheduler.ReasonGrantOnOtherPool {
-		t.Fatalf("Scheduled = %+v, want False/%s", cond, scheduler.ReasonGrantOnOtherPool)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != scheduler.ReasonGrantOnOtherCell {
+		t.Fatalf("Scheduled = %+v, want False/%s", cond, scheduler.ReasonGrantOnOtherCell)
 	}
 }
 
-// TestGrantOnAPoolRefusesAFreshPlacement: an uncommitted instance whose
-// grant already names a pool (pre-2c data, as above) is not placed: the
-// grant could not follow any pool chosen now but its own. A feasible
-// placeable pool exists (TestFeasiblePoolPlacesAFreshInstance).
-func TestGrantOnAPoolRefusesAFreshPlacement(t *testing.T) {
+// TestGrantOnACellRefusesAFreshPlacement: an uncommitted instance whose
+// grant already names a cell (as above) is not placed: the grant could not
+// follow any cell chosen now but its own. A feasible placeable cell exists
+// (TestFeasibleCellPlacesAFreshInstance).
+func TestGrantOnACellRefusesAFreshPlacement(t *testing.T) {
 	ctx := context.Background()
 	inst, na := freshInstance()
 	c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).
 		WithTypeConverters(managedfields.NewDeducedTypeConverter()).
-		WithObjects(append(feasiblePool(), inst, na)...).WithStatusSubresource(inst, na).Build()
+		WithObjects(append(feasibleCell(), inst, na)...).WithStatusSubresource(inst, na).Build()
 	r := &scheduler.Reconciler{Client: c}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
 		t.Fatal(err)
@@ -84,44 +84,42 @@ func TestGrantOnAPoolRefusesAFreshPlacement(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
 		t.Fatal(err)
 	}
-	if inst.Spec.PoolRef != nil {
-		t.Fatalf("placed on %s", inst.Spec.PoolRef.Name)
+	if inst.Spec.CellRef != nil {
+		t.Fatalf("placed on %s", inst.Spec.CellRef.Name)
 	}
 	cond := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled)
-	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != scheduler.ReasonGrantOnOtherPool {
-		t.Fatalf("Scheduled = %+v, want False/%s", cond, scheduler.ReasonGrantOnOtherPool)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != scheduler.ReasonGrantOnOtherCell {
+		t.Fatalf("Scheduled = %+v, want False/%s", cond, scheduler.ReasonGrantOnOtherCell)
 	}
 }
 
-// feasiblePool is pool "a", placeable and with room for class "small" and
-// the evpn network profile, with its cell: the place a fresh placement of
-// TestGrantOnAPoolRefusesAFreshPlacement's instance would go to.
-func feasiblePool() []client.Object {
+// feasibleCell is cell "cell-a", placeable and with room for class "small"
+// and the evpn network profile: the place a fresh placement of
+// TestGrantOnACellRefusesAFreshPlacement's instance would go to.
+func feasibleCell() []client.Object {
 	cc := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"},
-		Spec: computev1alpha1.ComputeCellSpec{Pool: "a", Lifecycle: computev1alpha1.CellActive}}
+		Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive},
+		Status: computev1alpha1.ComputeCellStatus{
+			Classes: []computev1alpha1.CellClassStatus{{Name: "small", Allocatable: 10}},
+			NetworkProfiles: []computev1alpha1.CellNetworkProfile{{Plugins: []computev1alpha1.CellNetworkPlugin{
+				{Name: "evpn", DeviceKinds: []computev1alpha1.DeviceKind{"TAP"}}}}},
+		}}
 	for _, t := range cell.PlaceableConditions {
 		meta.SetStatusCondition(&cc.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue, Reason: "Test"})
 	}
-	pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "a"},
-		Spec: computev1alpha1.MachinePoolSpec{CellRef: &computev1alpha1.CellReference{Name: "cell-a", UID: "c1"}},
-		Status: computev1alpha1.MachinePoolStatus{
-			Classes: []computev1alpha1.MachinePoolClassStatus{{Name: "small", Allocatable: 10}},
-			NetworkProfiles: []computev1alpha1.MachinePoolNetworkProfile{{Plugins: []computev1alpha1.MachinePoolNetworkPlugin{
-				{Name: "evpn", DeviceKinds: []computev1alpha1.DeviceKind{"TAP"}}}}},
-		}}
-	return []client.Object{cc, pool}
+	return []client.Object{cc}
 }
 
-// The control of TestGrantOnAPoolRefusesAFreshPlacement: the same instance,
-// its grant naming no pool, is placed on the feasible pool; so "not placed"
+// The control of TestGrantOnACellRefusesAFreshPlacement: the same instance,
+// its grant naming no cell, is placed on the feasible cell; so "not placed"
 // there is the grant's doing.
-func TestFeasiblePoolPlacesAFreshInstance(t *testing.T) {
+func TestFeasibleCellPlacesAFreshInstance(t *testing.T) {
 	ctx := context.Background()
 	inst, na := freshInstance()
-	na.Spec.PoolRef = nil
+	na.Spec.CellRef = nil
 	c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).
 		WithTypeConverters(managedfields.NewDeducedTypeConverter()).
-		WithObjects(append(feasiblePool(), inst, na)...).WithStatusSubresource(inst, na).Build()
+		WithObjects(append(feasibleCell(), inst, na)...).WithStatusSubresource(inst, na).Build()
 	r := &scheduler.Reconciler{Client: c}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
 		t.Fatal(err)
@@ -129,12 +127,12 @@ func TestFeasiblePoolPlacesAFreshInstance(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
 		t.Fatal(err)
 	}
-	if inst.Spec.PoolRef == nil || inst.Spec.PoolRef.Name != "a" {
-		t.Fatalf("not placed on the feasible pool: %+v, %+v", inst.Spec.PoolRef, inst.Status.Conditions)
+	if inst.Spec.CellRef == nil || *inst.Spec.CellRef != (runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}) {
+		t.Fatalf("not placed on the feasible cell, by name and UID: %+v, %+v", inst.Spec.CellRef, inst.Status.Conditions)
 	}
 }
 
-// freshInstance is an uncommitted instance and its network grant on pool b.
+// freshInstance is an uncommitted instance and its network grant on cell b.
 func freshInstance() (*runtimev1alpha1.MachineInstance, *runtimev1alpha1.NetworkAttachment) {
 	inst := &runtimev1alpha1.MachineInstance{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web", UID: "i1"},
@@ -149,7 +147,7 @@ func freshInstance() (*runtimev1alpha1.MachineInstance, *runtimev1alpha1.Network
 	na := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.eth0", UID: "g1"},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web", InstanceUID: "i1", Interface: "eth0", Epoch: 1, Plugin: "evpn",
-			Mode: runtimev1alpha1.GrantModeActive, PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "b"}},
+			Mode: runtimev1alpha1.GrantModeActive, CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-b", UID: "c2"}},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseConstrained},
 	}
 	return inst, na
@@ -160,11 +158,11 @@ func freshInstance() (*runtimev1alpha1.MachineInstance, *runtimev1alpha1.Network
 func TestGrantOfAnotherIncarnationIsNotPresent(t *testing.T) {
 	ctx := context.Background()
 	inst, na := freshInstance()
-	na.Spec.PoolRef = nil
+	na.Spec.CellRef = nil
 	na.Spec.InstanceUID = "i0"
 	c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).
 		WithTypeConverters(managedfields.NewDeducedTypeConverter()).
-		WithObjects(append(feasiblePool(), inst, na)...).WithStatusSubresource(inst, na).Build()
+		WithObjects(append(feasibleCell(), inst, na)...).WithStatusSubresource(inst, na).Build()
 	r := &scheduler.Reconciler{Client: c}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
 		t.Fatal(err)
@@ -172,14 +170,14 @@ func TestGrantOfAnotherIncarnationIsNotPresent(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
 		t.Fatal(err)
 	}
-	if inst.Spec.PoolRef != nil {
-		t.Fatalf("placed with another incarnation's grant: %s", inst.Spec.PoolRef.Name)
+	if inst.Spec.CellRef != nil {
+		t.Fatalf("placed with another incarnation's grant: %s", inst.Spec.CellRef.Name)
 	}
 }
 
-func TestPlaceabilityChanged(t *testing.T) {
+func TestPlacementChanged(t *testing.T) {
 	base := func() *computev1alpha1.ComputeCell {
-		c := &computev1alpha1.ComputeCell{Spec: computev1alpha1.ComputeCellSpec{Pool: "a", Lifecycle: computev1alpha1.CellActive}}
+		c := &computev1alpha1.ComputeCell{Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
 		c.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionConnected, Status: metav1.ConditionTrue}}
 		return c
 	}
@@ -196,10 +194,20 @@ func TestPlaceabilityChanged(t *testing.T) {
 		{"the lifecycle", func(c *computev1alpha1.ComputeCell) { c.Spec.Lifecycle = computev1alpha1.CellCordoned }, true},
 		{"revoked", func(c *computev1alpha1.ComputeCell) { c.Spec.Revoked = true }, true},
 		{"deleted", func(c *computev1alpha1.ComputeCell) { now := metav1.Now(); c.DeletionTimestamp = &now }, true},
+		{"a label", func(c *computev1alpha1.ComputeCell) { c.Labels = map[string]string{"zone": "a"} }, true},
+		{"the capacity", func(c *computev1alpha1.ComputeCell) {
+			c.Status.Classes = []computev1alpha1.CellClassStatus{{Name: "small", Allocatable: 1}}
+		}, true},
+		{"the network profiles", func(c *computev1alpha1.ComputeCell) {
+			c.Status.NetworkProfiles = []computev1alpha1.CellNetworkProfile{{Plugins: []computev1alpha1.CellNetworkPlugin{{Name: "evpn"}}}}
+		}, true},
+		{"Lost", func(c *computev1alpha1.ComputeCell) {
+			c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue})
+		}, true},
 	} {
 		cur := base()
 		tc.mut(cur)
-		if got := scheduler.PlaceabilityChanged(base(), cur); got != tc.want {
+		if got := scheduler.PlacementChanged(base(), cur); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}

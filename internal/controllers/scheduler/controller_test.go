@@ -36,34 +36,37 @@ var _ = Describe("scheduler", func() {
 		return client.ObjectKey{Namespace: ns.Name, Name: name}
 	}
 
-	// poolName scopes cluster-scoped pools to this spec's namespace.
-	poolName := func(name string) string { return ns.Name + "-" + name }
+	// cellName scopes cluster-scoped cells to this spec's namespace.
+	cellName := func(name string) string { return ns.Name + "-" + name }
 
-	// report sets the pool's capacity for class "small", as the pool would.
+	// report sets the cell's capacity for class "small", as its broker would.
 	report := func(name string, allocatable, allocated int64) {
-		status := computeac.MachinePool(poolName(name)).WithStatus(computeac.MachinePoolStatus().WithClasses(
-			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(allocated)).WithNetworkProfiles(testenv.EvpnProfile()))
-		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())
+		status := computeac.ComputeCell(cellName(name)).WithStatus(computeac.ComputeCellStatus().WithClasses(
+			computeac.CellClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(allocated)).WithNetworkProfiles(testenv.EvpnProfile()))
+		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-cell"), client.ForceOwnership)).To(Succeed())
 	}
 
-	// newPool creates a pool labeled for this spec (plus extra labels) and reports its capacity.
-	newPool := func(name string, extra map[string]string, allocatable, allocated int64) {
+	// cellUIDs are the UIDs of this spec's cells, by short name.
+	cellUIDs := map[string]types.UID{}
+
+	// newCell creates a cell labeled for this spec (plus extra labels) and reports its capacity.
+	newCell := func(name string, extra map[string]string, allocatable, allocated int64) {
 		lbls := map[string]string{"test": ns.Name}
 		for k, v := range extra {
 			lbls[k] = v
 		}
-		testenv.CreatePlaceablePool(ctx, k8sClient, poolName(name), lbls)
+		cellUIDs[name] = testenv.CreatePlaceableCell(ctx, k8sClient, cellName(name), lbls).UID
 		report(name, allocatable, allocated)
 	}
 
-	// newMachine creates a Machine of class "small", restricted to this spec's pools,
+	// newMachine creates a Machine of class "small", restricted to this spec's cells,
 	// with a root volume and the given interfaces.
 	newMachine := func(name string, interfaces ...string) *computev1alpha1.Machine {
 		m := &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
 			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "small"},
-				MachinePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
 				Volumes: []computev1alpha1.MachineVolume{
 					{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: name + "-root"}},
 				},
@@ -85,28 +88,28 @@ var _ = Describe("scheduler", func() {
 		return m
 	}
 
-	instancePool := func(instance string) string {
+	instanceCell := func(instance string) string {
 		inst := &runtimev1alpha1.MachineInstance{}
-		if err := k8sClient.Get(ctx, key(instance), inst); err != nil || inst.Spec.PoolRef == nil {
+		if err := k8sClient.Get(ctx, key(instance), inst); err != nil || inst.Spec.CellRef == nil {
 			return ""
 		}
-		return inst.Spec.PoolRef.Name
+		return inst.Spec.CellRef.Name
 	}
 
-	networkPool := func(grant string) string {
+	networkCell := func(grant string) string {
 		na := &runtimev1alpha1.NetworkAttachment{}
-		if err := k8sClient.Get(ctx, key(grant), na); err != nil || na.Spec.PoolRef == nil {
+		if err := k8sClient.Get(ctx, key(grant), na); err != nil || na.Spec.CellRef == nil {
 			return ""
 		}
-		return na.Spec.PoolRef.Name
+		return na.Spec.CellRef.Name
 	}
 
-	volumePool := func(grant string) string {
+	volumeCell := func(grant string) string {
 		va := &runtimev1alpha1.VolumeAttachment{}
-		if err := k8sClient.Get(ctx, key(grant), va); err != nil || va.Spec.PoolRef == nil {
+		if err := k8sClient.Get(ctx, key(grant), va); err != nil || va.Spec.CellRef == nil {
 			return ""
 		}
-		return va.Spec.PoolRef.Name
+		return va.Spec.CellRef.Name
 	}
 
 	scheduledReason := func(instance string) string {
@@ -148,34 +151,34 @@ var _ = Describe("scheduler", func() {
 		}
 	})
 
-	It("places an instance and all its grants on a pool", func() {
-		newPool("a", nil, 5, 0)
+	It("places an instance and all its grants on a cell", func() {
+		newCell("a", nil, 5, 0)
 		newMachine("web", "eth0")
 
-		Eventually(instancePool).WithArguments("web.e1").Should(Equal(poolName("a")))
-		Eventually(networkPool).WithArguments("web.e1.eth0").Should(Equal(poolName("a")))
-		Eventually(volumePool).WithArguments("web.e1.root").Should(Equal(poolName("a")))
+		Eventually(instanceCell).WithArguments("web.e1").Should(Equal(cellName("a")))
+		Eventually(networkCell).WithArguments("web.e1.eth0").Should(Equal(cellName("a")))
+		Eventually(volumeCell).WithArguments("web.e1.root").Should(Equal(cellName("a")))
 		Eventually(scheduledReason).WithArguments("web.e1").Should(Equal(runtimev1alpha1.ReasonScheduled))
 		Eventually(scheduledObservedCurrent).WithArguments("web.e1").Should(BeTrue(),
-			"the Scheduled condition's ObservedGeneration should catch up to the generation the poolRef apply bumped")
+			"the Scheduled condition's ObservedGeneration should catch up to the generation the cellRef apply bumped")
 	})
 
 	It("respects the topology a provider allows for a grant", func() {
-		newPool("roomy", map[string]string{"zone": "1"}, 10, 0)
-		newPool("tight", map[string]string{"zone": "2"}, 1, 0)
+		newCell("roomy", map[string]string{"zone": "1"}, 10, 0)
+		newCell("tight", map[string]string{"zone": "2"}, 1, 0)
 		provider.SetTopology(key("web.e1.eth0"), metav1.LabelSelector{MatchLabels: map[string]string{"zone": "2"}})
 		newMachine("web", "eth0")
 
-		Eventually(instancePool).WithArguments("web.e1").Should(Equal(poolName("tight")))
+		Eventually(instanceCell).WithArguments("web.e1").Should(Equal(cellName("tight")))
 	})
 
-	It("places an instance only on a pool one of whose network profiles realizes its interfaces", func() {
-		newPool("routed", nil, 10, 0)
-		routed := computeac.MachinePool(poolName("routed")).WithStatus(computeac.MachinePoolStatus().
-			WithClasses(computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(10).WithAllocated(0)).
-			WithNetworkProfiles(computeac.MachinePoolNetworkProfile().WithPlugins(
-				computeac.MachinePoolNetworkPlugin().WithName("routed.test").WithDeviceKinds("TAP"))))
-		Expect(k8sClient.Status().Apply(ctx, routed, client.FieldOwner("test-pool"), client.ForceOwnership)).To(Succeed())
+	It("places an instance only on a cell one of whose network profiles realizes its interfaces", func() {
+		newCell("routed", nil, 10, 0)
+		routed := computeac.ComputeCell(cellName("routed")).WithStatus(computeac.ComputeCellStatus().
+			WithClasses(computeac.CellClassStatus().WithName("small").WithAllocatable(10).WithAllocated(0)).
+			WithNetworkProfiles(computeac.CellNetworkProfile().WithPlugins(
+				computeac.CellNetworkPlugin().WithName("routed.test").WithDeviceKinds("TAP"))))
+		Expect(k8sClient.Status().Apply(ctx, routed, client.FieldOwner("test-cell"), client.ForceOwnership)).To(Succeed())
 		newMachine("web", "eth0")
 
 		Eventually(func(g Gomega) {
@@ -185,32 +188,32 @@ var _ = Describe("scheduler", func() {
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonUnschedulable))
 			g.Expect(c.Message).To(ContainSubstring("1 without a network profile that realizes every interface"))
-			g.Expect(c.Message).To(ContainSubstring("; pool " + poolName("routed") + ": interface eth0: plugin evpn is not offered"))
+			g.Expect(c.Message).To(ContainSubstring("; cell " + cellName("routed") + ": interface eth0: plugin evpn is not offered"))
 		}).Should(Succeed())
 
-		By("a pool with less room whose profile has the class's plugin")
-		newPool("evpn", nil, 1, 0)
-		Eventually(instancePool).WithArguments("web.e1").Should(Equal(poolName("evpn")))
+		By("a cell with less room whose profile has the class's plugin")
+		newCell("evpn", nil, 1, 0)
+		Eventually(instanceCell).WithArguments("web.e1").Should(Equal(cellName("evpn")))
 	})
 
-	It("does not overbook a pool and places once the pool reports room", func() {
-		newPool("a", nil, 1, 0)
+	It("does not overbook a cell and places once the cell reports room", func() {
+		newCell("a", nil, 1, 0)
 		newMachine("one", "eth0")
-		Eventually(instancePool).WithArguments("one.e1").Should(Equal(poolName("a")))
+		Eventually(instanceCell).WithArguments("one.e1").Should(Equal(cellName("a")))
 
 		newMachine("two", "eth0")
 		Eventually(scheduledReason).WithArguments("two.e1").Should(Equal(runtimev1alpha1.ReasonUnschedulable))
-		Consistently(instancePool).WithArguments("two.e1").WithTimeout(2 * time.Second).Should(BeEmpty())
+		Consistently(instanceCell).WithArguments("two.e1").WithTimeout(2 * time.Second).Should(BeEmpty())
 
-		By("the pool accounting for the first instance and reporting room for one more")
+		By("the cell accounting for the first instance and reporting room for one more")
 		report("a", 1, 1)
-		Eventually(instancePool).WithArguments("two.e1").Should(Equal(poolName("a")))
+		Eventually(instanceCell).WithArguments("two.e1").Should(Equal(cellName("a")))
 	})
 
-	It("places a waiting instance once a placed instance is deleted before its pool accounted for it", func() {
-		newPool("a", nil, 1, 0)
+	It("places a waiting instance once a placed instance is deleted before its cell accounted for it", func() {
+		newCell("a", nil, 1, 0)
 		one := newMachine("one", "eth0")
-		Eventually(instancePool).WithArguments("one.e1").Should(Equal(poolName("a")))
+		Eventually(instanceCell).WithArguments("one.e1").Should(Equal(cellName("a")))
 
 		newMachine("two", "eth0")
 		Eventually(scheduledReason).WithArguments("two.e1").Should(Equal(runtimev1alpha1.ReasonUnschedulable))
@@ -224,32 +227,32 @@ var _ = Describe("scheduler", func() {
 		Expect(k8sClient.Get(ctx, key("one.e1"), inst)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
 
-		By("the waiting instance being placed without any pool change")
-		Eventually(instancePool).WithArguments("two.e1").Should(Equal(poolName("a")))
+		By("the waiting instance being placed without any cell change")
+		Eventually(instanceCell).WithArguments("two.e1").Should(Equal(cellName("a")))
 	})
 
 	It("waits until every grant is constrained", func() {
 		provider.Hold(key("web.e1.eth0"))
-		newPool("a", nil, 5, 0)
+		newCell("a", nil, 5, 0)
 		newMachine("web", "eth0")
 
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
-		Consistently(instancePool).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(BeEmpty())
+		Consistently(instanceCell).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(BeEmpty())
 
 		By("the provider constraining the held grant")
 		constrained := runtimeac.NetworkAttachment("web.e1.eth0", ns.Name).
 			WithStatus(runtimeac.NetworkAttachmentStatus().WithPhase(runtimev1alpha1.GrantPhaseConstrained))
 		Expect(k8sClient.Status().Apply(ctx, constrained, client.FieldOwner(fakes.ProviderFieldManager), client.ForceOwnership)).To(Succeed())
-		Eventually(instancePool).WithArguments("web.e1").Should(Equal(poolName("a")))
+		Eventually(instanceCell).WithArguments("web.e1").Should(Equal(cellName("a")))
 	})
 
-	It("keeps a placement sticky and places later interfaces on the same pool", func() {
-		newPool("a", nil, 5, 0)
+	It("keeps a placement sticky and places later interfaces on the same cell", func() {
+		newCell("a", nil, 5, 0)
 		m := newMachine("web", "eth0")
-		Eventually(instancePool).WithArguments("web.e1").Should(Equal(poolName("a")))
+		Eventually(instanceCell).WithArguments("web.e1").Should(Equal(cellName("a")))
 
-		By("adding a roomier pool and an interface")
-		newPool("b", nil, 50, 0)
+		By("adding a roomier cell and an interface")
+		newCell("b", nil, 50, 0)
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
 			m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{
@@ -258,46 +261,46 @@ var _ = Describe("scheduler", func() {
 			g.Expect(k8sClient.Update(ctx, m)).To(Succeed())
 		}).Should(Succeed())
 
-		Eventually(networkPool).WithArguments("web.e1.eth1").Should(Equal(poolName("a")))
+		Eventually(networkCell).WithArguments("web.e1.eth1").Should(Equal(cellName("a")))
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
 			g.Expect(inst.Spec.Interfaces).To(HaveLen(2), "the instance controller re-applied the spec")
 		}).Should(Succeed())
-		Consistently(instancePool).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(Equal(poolName("a")))
+		Consistently(instanceCell).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(Equal(cellName("a")))
 		Eventually(scheduledObservedCurrent).WithArguments("web.e1").Should(BeTrue(),
 			"the Scheduled condition should be re-stamped after the instance controller's later spec change bumped the generation again")
 	})
 
-	It("restores lost pool labels on a placed instance and its grants without churning it", func() {
-		newPool("a", nil, 5, 0)
+	It("restores lost cell labels on a placed instance and its grants without churning it", func() {
+		newCell("a", nil, 5, 0)
 		newMachine("web", "eth0")
 
 		inst := &runtimev1alpha1.MachineInstance{}
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
-			g.Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
+			g.Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelCell, cellName("a")))
 			g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
-			g.Expect(na.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
+			g.Expect(na.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelCell, cellName("a")))
 			g.Expect(scheduledObservedCurrent("web.e1")).To(BeTrue())
 		}).Should(Succeed())
 
-		By("removing the pool label from the placed instance and its grant")
+		By("removing the cell label from the placed instance and its grant")
 		unlabeledGrant := na.DeepCopy()
-		delete(unlabeledGrant.Labels, runtimev1alpha1.LabelPool)
+		delete(unlabeledGrant.Labels, runtimev1alpha1.LabelCell)
 		Expect(k8sClient.Patch(ctx, unlabeledGrant, client.MergeFrom(na))).To(Succeed())
 		unlabeledInst := inst.DeepCopy()
-		delete(unlabeledInst.Labels, runtimev1alpha1.LabelPool)
+		delete(unlabeledInst.Labels, runtimev1alpha1.LabelCell)
 		Expect(k8sClient.Patch(ctx, unlabeledInst, client.MergeFrom(inst))).To(Succeed())
 
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
-			g.Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
-			g.Expect(inst.Spec.PoolRef).NotTo(BeNil())
-			g.Expect(inst.Spec.PoolRef.Name).To(Equal(poolName("a")))
+			g.Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelCell, cellName("a")))
+			g.Expect(inst.Spec.CellRef).NotTo(BeNil())
+			g.Expect(inst.Spec.CellRef.Name).To(Equal(cellName("a")))
 			g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
-			g.Expect(na.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
+			g.Expect(na.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelCell, cellName("a")))
 		}).Should(Succeed())
 
 		By("reconciling the placed instance again, through touches of its grant")
@@ -322,32 +325,32 @@ var _ = Describe("scheduler", func() {
 		}).WithTimeout(2*time.Second).Should(Equal(settled), "re-applying an unchanged placement must not write")
 	})
 
-	It("labels the placement with its pool and lets providers make placed grants Ready", func() {
-		newPool("a", nil, 5, 0)
+	It("labels the placement with its cell and lets providers make placed grants Ready", func() {
+		newCell("a", nil, 5, 0)
 		newMachine("web", "eth0")
 
-		Eventually(instancePool).WithArguments("web.e1").Should(Equal(poolName("a")))
+		Eventually(instanceCell).WithArguments("web.e1").Should(Equal(cellName("a")))
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
-			g.Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
+			g.Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelCell, cellName("a")))
 
 			na := &runtimev1alpha1.NetworkAttachment{}
 			g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
-			g.Expect(na.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
+			g.Expect(na.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelCell, cellName("a")))
 			g.Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
-			g.Expect(string(na.Status.Context)).To(Equal("fake-context:" + poolName("a")))
+			g.Expect(string(na.Status.Context)).To(Equal("fake-context:" + cellName("a")))
 
 			va := &runtimev1alpha1.VolumeAttachment{}
 			g.Expect(k8sClient.Get(ctx, key("web.e1.root"), va)).To(Succeed())
-			g.Expect(va.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, poolName("a")))
+			g.Expect(va.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelCell, cellName("a")))
 			g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
 		}).Should(Succeed())
 	})
 
 	// newRecovered creates, as the instance controller expands a Machine's
 	// next epoch, an instance of class "small" restricted to this spec's
-	// pools, with no grants, whose previous epoch ran on the pool previous.
+	// cells, with no grants, whose previous epoch ran on the cell previous.
 	newRecovered := func(name, previous string) {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
@@ -357,33 +360,33 @@ var _ = Describe("scheduler", func() {
 				Role:            runtimev1alpha1.RoleActive,
 				Power:           runtimev1alpha1.PowerOn,
 				Class:           runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-				PoolSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
-				PreviousPoolRef: &runtimev1alpha1.LocalObjectReference{Name: poolName(previous)},
+				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
+				PreviousCellRef: &runtimev1alpha1.CellObjectReference{Name: cellName(previous), UID: cellUIDs[previous]},
 			},
 		}
 		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
 	}
 
-	It("places a recovered instance back on its previous pool when it fits there, over a roomier one", func() {
-		newPool("roomy", nil, 10, 0)
-		newPool("previous", nil, 2, 0)
+	It("places a recovered instance back on its previous cell when it fits there, over a roomier one", func() {
+		newCell("roomy", nil, 10, 0)
+		newCell("previous", nil, 2, 0)
 		newRecovered("web.e2", "previous")
-		Eventually(instancePool).WithArguments("web.e2").Should(Equal(poolName("previous")))
+		Eventually(instanceCell).WithArguments("web.e2").Should(Equal(cellName("previous")))
 
-		By("placing it elsewhere when its previous pool is full")
-		newPool("full", nil, 0, 0)
+		By("placing it elsewhere when its previous cell is full")
+		newCell("full", nil, 0, 0)
 		newRecovered("db.e2", "full")
-		Eventually(instancePool).WithArguments("db.e2").Should(Equal(poolName("roomy")))
+		Eventually(instanceCell).WithArguments("db.e2").Should(Equal(cellName("roomy")))
 	})
 
-	It("does not count a terminating instance against its pool, and places a waiting one once it starts terminating", func() {
-		newPool("a", nil, 1, 0)
+	It("does not count a terminating instance against its cell, and places a waiting one once it starts terminating", func() {
+		newCell("a", nil, 1, 0)
 		one := newMachine("one", "eth0")
-		Eventually(instancePool).WithArguments("one.e1").Should(Equal(poolName("a")))
+		Eventually(instanceCell).WithArguments("one.e1").Should(Equal(cellName("a")))
 		newMachine("two", "eth0")
 		Eventually(scheduledReason).WithArguments("two.e1").Should(Equal(runtimev1alpha1.ReasonUnschedulable))
 
-		By("deleting the first instance, held by a finalizer, before its pool accounted for it")
+		By("deleting the first instance, held by a finalizer, before its cell accounted for it")
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("one.e1"), inst)).To(Succeed())
 		hold := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).WithFinalizers("test.ectobase.dev/hold")
@@ -396,8 +399,8 @@ var _ = Describe("scheduler", func() {
 		Expect(k8sClient.Delete(ctx, one)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
 
-		By("placing the waiting instance on the room the terminating one no longer takes, without any pool change")
-		Eventually(instancePool).WithArguments("two.e1").Should(Equal(poolName("a")))
+		By("placing the waiting instance on the room the terminating one no longer takes, without any cell change")
+		Eventually(instanceCell).WithArguments("two.e1").Should(Equal(cellName("a")))
 	})
 
 	It("marks a Pending grant whose plugin no networkprovider serves NoProvider, on the grant and on the Machine, and clears it once one does", func() {

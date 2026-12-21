@@ -102,9 +102,8 @@ const DefaultDenialGrace = time.Minute
 // Registration is the broker's registration state machine (spec §3.5). It
 // is not safe for concurrent use: one RegistrationLoop runs it.
 type Registration struct {
-	// Cell is the ComputeCell this cell is; Pool its designated pool, which
-	// the ComputeCell must name.
-	Cell, Pool string
+	// Cell is the ComputeCell this cell is.
+	Cell string
 	// Central reads and writes central's ectobase API as the cell's
 	// principal; reads must be uncached.
 	Central client.Client
@@ -174,9 +173,6 @@ func (r *Registration) ensure(ctx context.Context, local *runtimev1alpha1.CellId
 		return RegisteredUnconfirmed, fmt.Errorf("central's ectobase API is unreachable, the heartbeat goes on: %w", err)
 	}
 	r.deniedSince = time.Time{}
-	if r.Pool != "" && cc.Spec.Pool != r.Pool {
-		return Unregistered, fmt.Errorf("%w: ComputeCell %s designates pool %q, this cell serves %q", ErrIdentityConflict, cc.Name, cc.Spec.Pool, r.Pool)
-	}
 	if local != nil && (local.Spec.ComputeCellRef.Name != cc.Name || local.Spec.ComputeCellRef.UID != cc.UID) {
 		return Unregistered, fmt.Errorf("%w: the cell was created for ComputeCell %s (UID %s), central has %s (UID %s)", ErrIdentityConflict,
 			local.Spec.ComputeCellRef.Name, local.Spec.ComputeCellRef.UID, cc.Name, cc.UID)

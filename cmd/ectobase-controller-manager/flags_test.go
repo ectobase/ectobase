@@ -24,8 +24,8 @@ func TestParseFlags(t *testing.T) {
 	if !c.leaderElect {
 		t.Error("leader election is off by default")
 	}
-	if c.poolGrace != cell.DefaultPoolGrace || c.providerLeaseNamespace != runtimev1alpha1.DefaultProviderLeaseNamespace {
-		t.Errorf("defaults: pool grace %v, provider leases in %q", c.poolGrace, c.providerLeaseNamespace)
+	if c.cellGrace != cell.DefaultCellGrace || c.providerLeaseNamespace != runtimev1alpha1.DefaultProviderLeaseNamespace {
+		t.Errorf("defaults: cell grace %v, provider leases in %q", c.cellGrace, c.providerLeaseNamespace)
 	}
 	if c.cellHealthDeadline != cell.DefaultHealthDeadline || c.cellLeaseDurationMax != cell.DefaultLeaseDurationMax {
 		t.Errorf("defaults: health deadline %v, lease duration max %v", c.cellHealthDeadline, c.cellLeaseDurationMax)
@@ -37,12 +37,12 @@ func TestParseFlags(t *testing.T) {
 		t.Errorf("defaults: advance backoff %v up to %v", c.advanceBackoff, c.maxAdvanceBackoff)
 	}
 
-	c, err = parseFlags([]string{"--leader-elect=false", "--pool-grace=30s", "--provider-lease-namespace=leases", "--leader-election-namespace=kube-system",
+	c, err = parseFlags([]string{"--leader-elect=false", "--cell-grace=30s", "--provider-lease-namespace=leases", "--leader-election-namespace=kube-system",
 		"--advance-backoff=2s", "--max-advance-backoff=1m", "--cell-health-deadline=40s", "--cell-lease-duration-max=30s"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.leaderElect || c.poolGrace != 30*time.Second || c.providerLeaseNamespace != "leases" || c.leaderElectionNamespace != "kube-system" ||
+	if c.leaderElect || c.cellGrace != 30*time.Second || c.providerLeaseNamespace != "leases" || c.leaderElectionNamespace != "kube-system" ||
 		c.advanceBackoff != 2*time.Second || c.maxAdvanceBackoff != time.Minute || c.cellHealthDeadline != 40*time.Second || c.cellLeaseDurationMax != 30*time.Second {
 		t.Errorf("set: %+v", c)
 	}
@@ -65,7 +65,7 @@ func TestParseFlags(t *testing.T) {
 
 func TestParseFlagsRejects(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no pool grace":                          {"--pool-grace=0s"},
+		"no cell grace":                          {"--cell-grace=0s"},
 		"no provider lease namespace":            {"--provider-lease-namespace="},
 		"no advance backoff":                     {"--advance-backoff=0s"},
 		"negative advance backoff":               {"--advance-backoff=-1s"},
@@ -86,7 +86,7 @@ func TestParseFlagsRejects(t *testing.T) {
 }
 
 func TestUsageNamesTheLifecycleFlags(t *testing.T) {
-	for _, flag := range []string{"--leader-elect", "--leader-election-namespace", "--pool-grace", "--provider-lease-namespace", "--advance-backoff", "--max-advance-backoff",
+	for _, flag := range []string{"--leader-elect", "--leader-election-namespace", "--cell-grace", "--provider-lease-namespace", "--advance-backoff", "--max-advance-backoff",
 		"--migration-prepare-timeout", "--migration-timeout", "--offline-stop-timeout", "--drain-concurrency", "--cell-health-deadline", "--cell-lease-duration-max"} {
 		if !strings.Contains(usage, flag+"=") {
 			t.Errorf("the usage line does not name %s: %s", flag, usage)

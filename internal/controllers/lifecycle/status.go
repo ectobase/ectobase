@@ -54,16 +54,16 @@ func AwaitingOperator(epoch int64, trigger runtimev1alpha1.FenceReason, fenced b
 	}
 }
 
-// PlacedOnLostPool is the Recovery condition of an epoch placed on pool after
+// PlacedOnLostCell is the Recovery condition of an epoch placed on cell after
 // it was Lost: no victim of the loss, so nothing recovers it automatically,
-// and placement is sticky, so it stays there until the pool returns or the
+// and placement is sticky, so it stays there until the cell returns or the
 // operator's annotation moves the Machine on.
-func PlacedOnLostPool(epoch int64, pool string) metav1.Condition {
+func PlacedOnLostCell(epoch int64, cell string) metav1.Condition {
 	return metav1.Condition{
 		Status: metav1.ConditionFalse,
 		Reason: computev1alpha1.ReasonAwaitingOperator,
-		Message: fmt.Sprintf("epoch %d was placed on pool %s after it was Lost, and stays there: annotate %s=%d to recover",
-			epoch, pool, computev1alpha1.AnnotationRecover, epoch),
+		Message: fmt.Sprintf("epoch %d was placed on cell %s after it was Lost, and stays there: annotate %s=%d to recover",
+			epoch, cell, computev1alpha1.AnnotationRecover, epoch),
 	}
 }
 
@@ -158,16 +158,16 @@ func AwaitingSourceAnswer(epoch int64, trigger runtimev1alpha1.FenceReason, sour
 }
 
 // NoHostFits is the Recovery condition of an epoch whose copy no host of its
-// pool takes, and hosts of which rejected it for want of room (see
+// cell takes, and hosts of which rejected it for want of room (see
 // RejectedEverywhere): those never take it at this epoch, so it waits for
 // added capacity or the operator's annotation, which moves the Machine to a
-// new epoch with new ids. why is the pool's own word, its HostScheduled
+// new epoch with new ids. why is the cell's own word, its HostScheduled
 // message.
-func NoHostFits(epoch int64, pool, why string) metav1.Condition {
+func NoHostFits(epoch int64, cell, why string) metav1.Condition {
 	return metav1.Condition{
 		Status: metav1.ConditionFalse,
 		Reason: computev1alpha1.ReasonAwaitingOperator,
-		Message: fmt.Sprintf("no host of pool %s can fit epoch %d (%s): add capacity to the pool, or annotate %s=%d to move the Machine to a new epoch",
-			pool, epoch, why, computev1alpha1.AnnotationRecover, epoch),
+		Message: fmt.Sprintf("no host of cell %s can fit epoch %d (%s): add capacity to the cell, or annotate %s=%d to move the Machine to a new epoch",
+			cell, epoch, why, computev1alpha1.AnnotationRecover, epoch),
 	}
 }

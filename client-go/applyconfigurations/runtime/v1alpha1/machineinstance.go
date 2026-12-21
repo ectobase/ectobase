@@ -14,7 +14,7 @@ import (
 // MachineInstanceApplyConfiguration represents a declarative configuration of the MachineInstance type for use
 // with apply.
 //
-// MachineInstance is the realization of one Machine at one epoch on one pool.
+// MachineInstance is the realization of one Machine at one epoch on one cell.
 type MachineInstanceApplyConfiguration struct {
 	v1.TypeMetaApplyConfiguration    `json:""`
 	*v1.ObjectMetaApplyConfiguration `json:"metadata,omitempty"`

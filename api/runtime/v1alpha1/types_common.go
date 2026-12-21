@@ -68,7 +68,7 @@ type EmptyDiskSource struct {
 }
 
 // RecoveryPolicy is what the lifecycle controller does with an instance whose
-// host or pool is lost. It mirrors the compute group's.
+// host or cell is lost. It mirrors the compute group's.
 type RecoveryPolicy string
 
 const (

@@ -43,7 +43,6 @@ import (
 	"github.com/ectobase/ectobase/internal/admission/centralinstance"
 	"github.com/ectobase/ectobase/internal/admission/grantassignment"
 	"github.com/ectobase/ectobase/internal/admission/networkclass"
-	"github.com/ectobase/ectobase/internal/admission/poolreferences"
 	"github.com/ectobase/ectobase/internal/admission/providerprincipal"
 	"github.com/ectobase/ectobase/internal/cellserver"
 	"github.com/ectobase/ectobase/internal/centralcell"
@@ -93,9 +92,8 @@ func main() {
 		b = b.
 			With(apiserver.Resource(&compute.Machine{}, computev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&compute.MachineClass{}, computev1alpha1.SchemeGroupVersion)).
-			With(apiserver.Resource(&compute.MachinePool{}, computev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&compute.ComputeCell{}, computev1alpha1.SchemeGroupVersion)).
-			// Storage is central only: pools reach volumes through grants.
+			// Storage is central only: cells reach volumes through grants.
 			With(apiserver.Resource(&storage.Volume{}, storagev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&storage.VolumeClass{}, storagev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&storage.VolumePool{}, storagev1alpha1.SchemeGroupVersion)).
@@ -104,17 +102,14 @@ func main() {
 			// A network plugin's provider registration (design §4.26).
 			With(apiserver.Resource(&networking.NetworkPlugin{}, networkingv1alpha1.SchemeGroupVersion)).
 			// A Machine interface must name an existing class (central only:
-			// pools serve no Machines).
+			// cells serve no Machines).
 			WithAdmissionPlugin(networkclass.PluginName, networkclass.Register).
 			// A central instance is never bound to a host: placement on a host
 			// is a cell's (cell-apiserver spec §4.4).
 			WithAdmissionPlugin(centralinstance.PluginName, centralinstance.Register).
 			// A grant names its instance by UID and is assigned only to that
-			// instance's committed pool (cell-controllers spec §3.4, §12).
+			// instance's committed cell (cell-controllers spec §3.4, §12).
 			WithAdmissionPlugin(grantassignment.PluginName, grantassignment.Register).
-			// A pool is deleted only once no instance or grant is assigned to
-			// it: one recreated under its name inherits nothing (spec §3.4).
-			WithAdmissionPlugin(poolreferences.PluginName, poolreferences.Register).
 			// A cell principal writes only the fields its broker owns
 			// (cell-controllers spec §3.4, §5.4).
 			WithAdmissionPlugin(cellprincipal.PluginName, cellprincipal.Register).
@@ -248,7 +243,7 @@ func runtimeResource[E resource.Object, T resource.ObjectWithDeepCopy[E]](obj T)
 // through this apiserver's loopback client (no resourceVersion: read from
 // etcd, never a cache): NetworkAttachmentClassExists a GET of the class, so
 // a class created just before its Machine is always seen; GrantAssignment a
-// GET of a grant's instance, its UID and committed pool; CellPrincipalWrites
+// GET of a grant's instance, its UID and committed cell; CellPrincipalWrites
 // the fenced classification of cell principals. The informer
 // factory returned has no informers; the builder starts it.
 func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.SharedInformerFactory, []admission.PluginInitializer, error) {
@@ -275,56 +270,15 @@ func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.Share
 			return grantassignment.Instance{}, false, err
 		}
 		i := grantassignment.Instance{UID: inst.UID}
-		if inst.Spec.PoolRef != nil {
-			i.Pool = inst.Spec.PoolRef.Name
+		if ref := inst.Spec.CellRef; ref != nil {
+			i.Cell = &runtimeapi.CellObjectReference{Name: ref.Name, UID: ref.UID}
 		}
 		return i, true, nil
 	}
 	return externalversions.NewSharedInformerFactory(cs, 0), []admission.PluginInitializer{
 		networkclass.Initializer{Exists: exists},
 		grantassignment.Initializer{Instance: instance},
-		poolreferences.Initializer{Referrer: assignedTo(cs)},
 		cellprincipal.Initializer{Classify: central.Classify},
 		providerprincipal.Initializer{Lookup: providerLookup{cs}},
 	}, nil
-}
-
-// assignedTo is PoolReferences' lookup: it lists every instance and grant
-// from etcd (a list without a resourceVersion bypasses the watch cache) and
-// names one assigned to the pool. Pools are deleted rarely; the lists are
-// whole, as spec.poolRef has no field selector and the pool label may be
-// missing.
-func assignedTo(cs versioned.Interface) poolreferences.Referrer {
-	return func(ctx context.Context, pool string) (string, error) {
-		rt := cs.RuntimeV1alpha1()
-		on := func(ref *runtimev1alpha1.LocalObjectReference) bool { return ref != nil && ref.Name == pool }
-		insts, err := rt.MachineInstances("").List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return "", err
-		}
-		for _, i := range insts.Items {
-			if on(i.Spec.PoolRef) {
-				return "machineinstance " + i.Namespace + "/" + i.Name, nil
-			}
-		}
-		nets, err := rt.NetworkAttachments("").List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return "", err
-		}
-		for _, g := range nets.Items {
-			if on(g.Spec.PoolRef) {
-				return "networkattachment " + g.Namespace + "/" + g.Name, nil
-			}
-		}
-		vols, err := rt.VolumeAttachments("").List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return "", err
-		}
-		for _, g := range vols.Items {
-			if on(g.Spec.PoolRef) {
-				return "volumeattachment " + g.Namespace + "/" + g.Name, nil
-			}
-		}
-		return "", nil
-	}
 }

@@ -45,12 +45,11 @@ var pool client.Client
 // cellEnv is the suite's cell: its hosts' identities hold copies (Hold).
 var cellEnv *testenv.Cell
 
-// cellPool is the suite cell's pool. Every Host of a cell carries it (its
-// computelet could not write it otherwise, and only its computelet reports
-// its inventory, B7.4b.16 Step 4), so the specs share it: each deletes the
-// instances it leaves behind (deleteInstances), so no later spec's hosts
-// take them.
-const cellPool = "pool-a"
+// testCell is the ComputeCell the suite's instance copies are placed on.
+// Every Host of the cell takes them, so the specs share it: each deletes
+// the instances it leaves behind (deleteInstances), so no later spec's
+// hosts take them.
+const testCell = "cell-a"
 
 // deleteInstances deletes, when the spec ends, every instance copy left in
 // namespace ns.
@@ -79,7 +78,7 @@ var _ = AfterSuite(testenv.CleanupCellBinaries)
 var _ = BeforeSuite(func(ctx SpecContext) {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	scheme := testenv.Scheme()
-	c, cell := testenv.StartPool(scheme, cellPool)
+	c, cell := testenv.StartCellClient(scheme)
 	pool, cellEnv = c, cell
 
 	// The host scheduler runs as the cell scheduler (cell-controllers spec
@@ -119,7 +118,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 			Epoch:      1,
 			Role:       runtimev1alpha1.RoleActive,
 			Class:      runtimev1alpha1.InstanceClass{Name: "probe"},
-			PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: "suite-probe"},
+			CellRef:    &runtimev1alpha1.CellObjectReference{Name: "suite-probe", UID: "cell-uid"},
 		},
 	}
 	Expect(pool.Create(ctx, probe)).To(Succeed())

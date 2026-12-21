@@ -32,26 +32,25 @@ import (
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
-// CapacityReporter writes, for the pool the broker serves, what the pool's
-// live hosts offer per machine class to central's MachinePool.status.classes,
+// CapacityReporter writes, for the cell the broker serves, what the cell's
+// live hosts offer per machine class to its ComputeCell's status.classes,
 // and the deduplicated network profiles of its live hosts
-// (status.networkProfiles). It runs in the pool cluster's manager, like the
-// broker.
+// (status.networkProfiles). It runs in the cell's manager, like the broker.
 type CapacityReporter struct {
-	// Central reads MachinePools and MachineClasses from central's cache and
-	// writes MachinePool status.
+	// Central reads the ComputeCell and MachineClasses from central's cache
+	// and writes the ComputeCell's status.
 	Central client.Client
-	// Pool reads the pool cluster's Hosts, Leases and instance copies.
+	// Pool reads the cell's Hosts, Leases and instance copies.
 	Pool client.Client
-	// PoolName is the pool this broker serves, its cell's.
-	PoolName string
+	// CellName is the ComputeCell this broker serves.
+	CellName string
 	// LeaseNamespace holds the hosts' Leases.
 	LeaseNamespace string
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
 	// Config reads the cell's configuration (cellconfig.Reader.Get): a host
 	// counts only while hosteligibility.Eligible. While the cell has none
-	// (cellconfig.ErrMissing) no host counts: the pool is reported with no
+	// (cellconfig.ErrMissing) no host counts: the cell is reported with no
 	// room, so central places nothing the cell would not bind, and looked
 	// at again every cellconfig.Retry.
 	Config func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error)
@@ -60,15 +59,15 @@ type CapacityReporter struct {
 	leases liveness.Observer
 }
 
-// Reconcile reports the capacity of the pool named by req.
+// Reconcile reports the capacity of the cell named by req.
 func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	name := req.Name
-	if name != r.PoolName {
+	if name != r.CellName {
 		return ctrl.Result{}, nil
 	}
-	mp := &computev1alpha1.MachinePool{}
-	if err := r.Central.Get(ctx, client.ObjectKey{Name: name}, mp); err != nil {
-		// A pool central does not have gets nothing; its creation re-enqueues it.
+	cc := &computev1alpha1.ComputeCell{}
+	if err := r.Central.Get(ctx, client.ObjectKey{Name: name}, cc); err != nil {
+		// A cell central does not have gets nothing; its creation re-enqueues it.
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
@@ -88,12 +87,12 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.Pool.List(ctx, instances); err != nil {
 		return ctrl.Result{}, fmt.Errorf("listing instance copies: %w", err)
 	}
-	var onPool []runtimev1alpha1.MachineInstance
+	var onCell []runtimev1alpha1.MachineInstance
 	for _, inst := range instances.Items {
-		if inst.Spec.PoolRef == nil || inst.Spec.PoolRef.Name != name {
+		if inst.Spec.CellRef == nil || inst.Spec.CellRef.Name != name {
 			continue
 		}
-		onPool = append(onPool, inst)
+		onCell = append(onCell, inst)
 		// A class no MachineClass describes any more is still reported,
 		// with the resources its instances were resolved with.
 		if _, ok := classes[inst.Spec.Class.Name]; !ok {
@@ -102,7 +101,7 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	hosts := &runtimev1alpha1.HostList{}
-	if err := r.Pool.List(ctx, hosts, client.MatchingLabels{runtimev1alpha1.LabelPool: name}); err != nil {
+	if err := r.Pool.List(ctx, hosts); err != nil {
 		return ctrl.Result{}, fmt.Errorf("listing hosts: %w", err)
 	}
 	leases := &coordinationv1.LeaseList{}
@@ -126,10 +125,10 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return ctrl.Result{}, err
 		}
 		isLive := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
-		live = hostscheduler.LiveRecordedHosts(name, hosts.Items, leases.Items, records, nil, isLive, now, cfg)
+		live = hostscheduler.LiveRecordedHosts(hosts.Items, leases.Items, records, nil, isLive, now, cfg)
 		roomy, _ = hostscheduler.FromRecords(live, records, "")
 	}
-	report := hostscheduler.Capacity(roomy, onPool, classes)
+	report := hostscheduler.Capacity(roomy, onCell, classes)
 	profiles := NetworkProfiles(live)
 
 	// A host going stale, or leaving quarantine, makes no event; look again
@@ -141,29 +140,30 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	} else if end := hosteligibility.Sooner(hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg), hosteligibility.NextRecordQuarantineEnd(records, now)); end > 0 && (result.RequeueAfter == 0 || end < result.RequeueAfter) {
 		result.RequeueAfter = end
 	}
-	if sameCapacity(mp.Status.Classes, report) && apiequality.Semantic.DeepEqual(mp.Status.NetworkProfiles, profiles) {
+	if sameCapacity(cc.Status.Classes, report) && apiequality.Semantic.DeepEqual(cc.Status.NetworkProfiles, profiles) {
 		return result, nil
 	}
 	// The report replaces the whole list, so a class nothing names any more
 	// is dropped; the profiles are replaced the same way. The update carries
-	// the pool's UID and resourceVersion, so it fails rather than overwrite
-	// a pool that was replaced or changed since it was read. The status it
-	// sends is the one it read, so the lifecycle controller's Lost
-	// condition, the only other part of MachinePool status, is never
-	// overwritten: a change to it since the read is a conflict.
-	mp.Status.Classes = make([]computev1alpha1.MachinePoolClassStatus, 0, len(report))
+	// the cell's UID and resourceVersion (central admits a cell's write of
+	// its ComputeCell only as a compare-and-swap), so it fails rather than
+	// overwrite a cell that was replaced or changed since it was read. The
+	// status it sends is the one it read, so central's conditions and
+	// providers are never overwritten: a change to them since the read is
+	// a conflict.
+	cc.Status.Classes = make([]computev1alpha1.CellClassStatus, 0, len(report))
 	for _, c := range report {
-		mp.Status.Classes = append(mp.Status.Classes, computev1alpha1.MachinePoolClassStatus{
+		cc.Status.Classes = append(cc.Status.Classes, computev1alpha1.CellClassStatus{
 			Name: c.Name, Allocatable: c.Allocatable, Allocated: c.Allocated,
 		})
 	}
-	mp.Status.NetworkProfiles = profiles
-	if err := r.Central.Status().Update(ctx, mp, client.FieldOwner(FieldManager)); err != nil {
+	cc.Status.NetworkProfiles = profiles
+	if err := r.Central.Status().Update(ctx, cc, client.FieldOwner(FieldManager)); err != nil {
 		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
-			// The pool is gone or changed; its deletion or change re-enqueues it.
+			// The cell is gone or changed; its deletion or change re-enqueues it.
 			return ctrl.Result{}, nil
 		}
-		return ctrl.Result{}, fmt.Errorf("reporting the capacity of pool %s: %w", name, err)
+		return ctrl.Result{}, fmt.Errorf("reporting the capacity of cell %s: %w", name, err)
 	}
 	return result, nil
 }
@@ -212,11 +212,11 @@ func (r *CapacityReporter) nextExpiry(hosts []runtimev1alpha1.Host, leases []coo
 }
 
 // sameCapacity reports whether central already shows exactly the report.
-func sameCapacity(have []computev1alpha1.MachinePoolClassStatus, want []hostscheduler.ClassCapacity) bool {
+func sameCapacity(have []computev1alpha1.CellClassStatus, want []hostscheduler.ClassCapacity) bool {
 	if len(have) != len(want) {
 		return false
 	}
-	byName := make(map[string]computev1alpha1.MachinePoolClassStatus, len(have))
+	byName := make(map[string]computev1alpha1.CellClassStatus, len(have))
 	for _, c := range have {
 		byName[c.Name] = c
 	}
@@ -229,34 +229,34 @@ func sameCapacity(have []computev1alpha1.MachinePoolClassStatus, want []hostsche
 	return true
 }
 
-// SetupWithManager registers the reporter with the pool cluster's manager. It
-// watches central's MachinePools and MachineClasses through centralCluster,
-// and the pool cluster's Hosts, Leases and instance copies.
+// SetupWithManager registers the reporter with the cell's manager. It
+// watches its ComputeCell and central's MachineClasses through
+// centralCluster, and the cell's Hosts, Leases and instance copies.
 func (r *CapacityReporter) SetupWithManager(mgr ctrl.Manager, centralCluster cluster.Cluster) error {
-	allPools := func() []reconcile.Request {
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: r.PoolName}}}
+	self := func() []reconcile.Request {
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: r.CellName}}}
 	}
-	served := func(pool string) []reconcile.Request {
-		if pool != r.PoolName {
+	served := func(cell string) []reconcile.Request {
+		if cell != r.CellName {
 			return nil
 		}
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: pool}}}
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: cell}}}
 	}
 
-	byPool := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, mp *computev1alpha1.MachinePool) []reconcile.Request {
-		return served(mp.Name)
+	byCell := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, cc *computev1alpha1.ComputeCell) []reconcile.Request {
+		return served(cc.Name)
 	})
 	byClass := handler.TypedEnqueueRequestsFromMapFunc(func(context.Context, *computev1alpha1.MachineClass) []reconcile.Request {
-		return allPools()
+		return self()
 	})
-	byHost := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, h *runtimev1alpha1.Host) []reconcile.Request {
-		return served(h.Labels[runtimev1alpha1.LabelPool])
+	byHost := handler.TypedEnqueueRequestsFromMapFunc(func(context.Context, *runtimev1alpha1.Host) []reconcile.Request {
+		return self()
 	})
 	byLease := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, l *coordinationv1.Lease) []reconcile.Request {
 		if l.Namespace != r.LeaseNamespace {
 			return nil
 		}
-		return allPools()
+		return self()
 	})
 	// Every renewal is looked at as it arrives, so two renewals that one
 	// pass would see as one are each seen (liveness.Observer.Renewed).
@@ -273,18 +273,18 @@ func (r *CapacityReporter) SetupWithManager(mgr ctrl.Manager, centralCluster clu
 	// A change of the cell's configuration (a quarantine changed, the
 	// configuration created or deleted) is reported at once.
 	byConfiguration := handler.TypedEnqueueRequestsFromMapFunc(func(context.Context, *runtimev1alpha1.CellConfiguration) []reconcile.Request {
-		return allPools()
+		return self()
 	})
 	byInstance := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, inst *runtimev1alpha1.MachineInstance) []reconcile.Request {
-		if inst.Spec.PoolRef == nil {
+		if inst.Spec.CellRef == nil {
 			return nil
 		}
-		return served(inst.Spec.PoolRef.Name)
+		return served(inst.Spec.CellRef.Name)
 	})
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("capacity-reporter").
-		WatchesRawSource(source.Kind(centralCluster.GetCache(), &computev1alpha1.MachinePool{}, byPool)).
+		WatchesRawSource(source.Kind(centralCluster.GetCache(), &computev1alpha1.ComputeCell{}, byCell)).
 		WatchesRawSource(source.Kind(centralCluster.GetCache(), &computev1alpha1.MachineClass{}, byClass)).
 		WatchesRawSource(source.Kind(mgr.GetCache(), &runtimev1alpha1.Host{}, byHost)).
 		WatchesRawSource(source.Kind(mgr.GetCache(), &coordinationv1.Lease{}, byLease, observe)).
@@ -292,7 +292,7 @@ func (r *CapacityReporter) SetupWithManager(mgr ctrl.Manager, centralCluster clu
 		WatchesRawSource(source.Kind(mgr.GetCache(), &runtimev1alpha1.CellConfiguration{}, byConfiguration)).
 		// A record changing (cleared, its capacity, an entry) changes the room.
 		WatchesRawSource(source.Kind(mgr.GetCache(), &runtimev1alpha1.HostAllocation{}, handler.TypedEnqueueRequestsFromMapFunc(
-			func(context.Context, *runtimev1alpha1.HostAllocation) []reconcile.Request { return allPools() }))).
+			func(context.Context, *runtimev1alpha1.HostAllocation) []reconcile.Request { return self() }))).
 		Complete(r)
 }
 

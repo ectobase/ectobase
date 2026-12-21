@@ -9,6 +9,11 @@
 package v1alpha1
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellClassStatus) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.CellClassStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in CellFailureDomain) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.CellFailureDomain"
 }
@@ -29,13 +34,18 @@ func (in CellHostCounts) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in CellProvider) OpenAPIModelName() string {
-	return "dev.ectobase.compute.v1alpha1.CellProvider"
+func (in CellNetworkPlugin) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.CellNetworkPlugin"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in CellReference) OpenAPIModelName() string {
-	return "dev.ectobase.compute.v1alpha1.CellReference"
+func (in CellNetworkProfile) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.CellNetworkProfile"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellProvider) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.CellProvider"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -116,41 +126,6 @@ func (in MachineList) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in MachineMigrationStatus) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.MachineMigrationStatus"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
-func (in MachinePool) OpenAPIModelName() string {
-	return "dev.ectobase.compute.v1alpha1.MachinePool"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
-func (in MachinePoolClassStatus) OpenAPIModelName() string {
-	return "dev.ectobase.compute.v1alpha1.MachinePoolClassStatus"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
-func (in MachinePoolList) OpenAPIModelName() string {
-	return "dev.ectobase.compute.v1alpha1.MachinePoolList"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
-func (in MachinePoolNetworkPlugin) OpenAPIModelName() string {
-	return "dev.ectobase.compute.v1alpha1.MachinePoolNetworkPlugin"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
-func (in MachinePoolNetworkProfile) OpenAPIModelName() string {
-	return "dev.ectobase.compute.v1alpha1.MachinePoolNetworkProfile"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
-func (in MachinePoolSpec) OpenAPIModelName() string {
-	return "dev.ectobase.compute.v1alpha1.MachinePoolSpec"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
-func (in MachinePoolStatus) OpenAPIModelName() string {
-	return "dev.ectobase.compute.v1alpha1.MachinePoolStatus"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

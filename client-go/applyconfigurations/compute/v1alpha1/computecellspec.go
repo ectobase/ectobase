@@ -12,11 +12,10 @@ import (
 // ComputeCellSpecApplyConfiguration represents a declarative configuration of the ComputeCellSpec type for use
 // with apply.
 //
-// ComputeCellSpec is the operator's.
+// ComputeCellSpec is the operator's. The cell's labels are its placement
+// topology: a Machine's spec.cellSelector, a grant's allowed topology and
+// a VolumePool's reachableFrom select over them.
 type ComputeCellSpecApplyConfiguration struct {
-	// Pool is the cell's designated MachinePool, whose spec.cellRef names
-	// this cell back. Immutable.
-	Pool *string `json:"pool,omitempty"`
 	// Lifecycle: Active (the default), Cordoned (no new placement),
 	// Draining (Machines migrated or deleted), Retired (empty, verified;
 	// final). A cell is created Active or Cordoned; it moves Active ↔
@@ -32,14 +31,6 @@ type ComputeCellSpecApplyConfiguration struct {
 // apply.
 func ComputeCellSpec() *ComputeCellSpecApplyConfiguration {
 	return &ComputeCellSpecApplyConfiguration{}
-}
-
-// WithPool sets the Pool field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Pool field is set to the value of the last call.
-func (b *ComputeCellSpecApplyConfiguration) WithPool(value string) *ComputeCellSpecApplyConfiguration {
-	b.Pool = &value
-	return b
 }
 
 // WithLifecycle sets the Lifecycle field in the declarative configuration to the given value

@@ -47,7 +47,7 @@ var _ = Describe("the restore barrier", Ordered, func() {
 
 	newHost := func(ctx context.Context) string {
 		GinkgoHelper()
-		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "r-" + uuidShort(), Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "r-" + uuidShort()},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}}}
 		Expect(radmin.Create(ctx, h)).To(Succeed())
 		return h.Name
@@ -205,7 +205,7 @@ var _ = Describe("an etcd restore", Ordered, func() {
 	runComputelet := func() *testenv.Computelet {
 		ip := net.ParseIP("10.253.0.1")
 		p := testenv.RunComputelet(computelet.Options{
-			HostName: host, Pool: "pool-a",
+			HostName:  host,
 			Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("4Gi")},
 			Config:    cc.HostConfig(host, ip), StorageAddresses: []string{ip.String()},
 			MachineRuntime: fake.Serve(GinkgoT(), rt.Register), JournalDir: dir,
@@ -218,13 +218,13 @@ var _ = Describe("an etcd restore", Ordered, func() {
 		GinkgoHelper()
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "rs", Name: name, Labels: map[string]string{
-				runtimev1alpha1.LabelPool: "pool-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
+				runtimev1alpha1.LabelCell: "cell-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
 				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: power,
 				Class: runtimev1alpha1.InstanceClass{Name: "one", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
 			},
 		}
 		Expect(c.Create(ctx, inst)).To(Succeed())

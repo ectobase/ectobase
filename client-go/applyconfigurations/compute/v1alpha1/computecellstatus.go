@@ -12,18 +12,28 @@ import (
 // ComputeCellStatusApplyConfiguration represents a declarative configuration of the ComputeCellStatus type for use
 // with apply.
 //
-// ComputeCellStatus: registration and health are the cell's broker's;
-// conditions are one writer each (spec §4).
+// ComputeCellStatus: registration, health, classes and network profiles
+// are the cell's broker's; conditions are one writer each (spec §4).
 type ComputeCellStatusApplyConfiguration struct {
 	// Registration binds the cell's CellIdentity and its principal.
 	Registration *CellRegistrationApplyConfiguration `json:"registration,omitempty"`
 	// Health is the broker's report.
-	Health     *CellHealthApplyConfiguration    `json:"health,omitempty"`
+	Health *CellHealthApplyConfiguration `json:"health,omitempty"`
+	// Classes reports the cell's capacity per machine class, written by its
+	// broker's capacity reporter.
+	Classes []CellClassStatusApplyConfiguration `json:"classes,omitempty"`
+	// NetworkProfiles are the combinations of network plugins the cell's
+	// live hosts have, deduplicated, written by its broker's capacity
+	// reporter: the central scheduler places a Machine only on a cell one
+	// of whose profiles realizes every NIC. Capacity is left out.
+	NetworkProfiles []CellNetworkProfileApplyConfiguration `json:"networkProfiles,omitempty"`
+	// Conditions: the broker's cell-owned ones and central's, Lost among
+	// them (written by central; only an operator clears it).
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 	// Providers are the central providers that apply to the cell, projected
 	// by central's controller manager: the VolumePools reachable from the
-	// cell's MachinePool or holding a grant assigned to it, the network
-	// plugins its MachinePool reports or a grant assigned to it names, and
+	// cell's labels or holding a grant assigned to it, the network plugins
+	// its network profiles list or a grant assigned to it names, and
 	// every provider with an outstanding obligation (a Fence) of an instance
 	// of the cell, until the obligation is settled. Stable identity and
 	// applicability only, never readiness: the broker reads it from its own
@@ -54,6 +64,32 @@ func (b *ComputeCellStatusApplyConfiguration) WithRegistration(value *CellRegist
 // If called multiple times, the Health field is set to the value of the last call.
 func (b *ComputeCellStatusApplyConfiguration) WithHealth(value *CellHealthApplyConfiguration) *ComputeCellStatusApplyConfiguration {
 	b.Health = value
+	return b
+}
+
+// WithClasses adds the given value to the Classes field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Classes field.
+func (b *ComputeCellStatusApplyConfiguration) WithClasses(values ...*CellClassStatusApplyConfiguration) *ComputeCellStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithClasses")
+		}
+		b.Classes = append(b.Classes, *values[i])
+	}
+	return b
+}
+
+// WithNetworkProfiles adds the given value to the NetworkProfiles field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the NetworkProfiles field.
+func (b *ComputeCellStatusApplyConfiguration) WithNetworkProfiles(values ...*CellNetworkProfileApplyConfiguration) *ComputeCellStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithNetworkProfiles")
+		}
+		b.NetworkProfiles = append(b.NetworkProfiles, *values[i])
+	}
 	return b
 }
 

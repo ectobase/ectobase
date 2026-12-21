@@ -43,8 +43,8 @@ func FromGrant(na *runtimev1alpha1.NetworkAttachment) NIC {
 
 // ToProfile is p as a pool profile lists it: without its capacity, its
 // device kinds sorted.
-func ToProfile(p Plugin) computev1alpha1.MachinePoolNetworkPlugin {
-	out := computev1alpha1.MachinePoolNetworkPlugin{Name: p.Name}
+func ToProfile(p Plugin) computev1alpha1.CellNetworkPlugin {
+	out := computev1alpha1.CellNetworkPlugin{Name: p.Name}
 	for _, k := range slices.Sorted(slices.Values(p.DeviceKinds)) {
 		out.DeviceKinds = append(out.DeviceKinds, computev1alpha1.DeviceKind(k))
 	}
@@ -58,7 +58,7 @@ func ToProfile(p Plugin) computev1alpha1.MachinePoolNetworkPlugin {
 }
 
 // FromProfile is a pool profile's plugin.
-func FromProfile(p computev1alpha1.MachinePoolNetworkPlugin) Plugin {
+func FromProfile(p computev1alpha1.CellNetworkPlugin) Plugin {
 	out := Plugin{Name: p.Name}
 	for _, k := range p.DeviceKinds {
 		out.DeviceKinds = append(out.DeviceKinds, string(k))

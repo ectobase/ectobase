@@ -40,11 +40,11 @@ const (
 	KindNetworkPlugin = "NetworkPlugin"
 )
 
-// Inputs are what a cell's providers are projected from: the cell's
-// MachinePool (nil if missing), every provider object, the grants assigned
-// to the pool and the Fences of its instances.
+// Inputs are what a cell's providers are projected from: the cell (its
+// labels and network profiles), every provider object, the grants assigned
+// to the cell and the Fences of its instances.
 type Inputs struct {
-	Pool    *computev1alpha1.MachinePool
+	Cell    *computev1alpha1.ComputeCell
 	Pools   []storagev1alpha1.VolumePool
 	Plugins []networkingv1alpha1.NetworkPlugin
 	Volumes []runtimev1alpha1.VolumeAttachment
@@ -54,12 +54,12 @@ type Inputs struct {
 
 // Providers are the providers that apply to a cell, sorted by kind and
 // name, each with its provider object's UID:
-//   - every VolumePool whose reachableFrom selects the MachinePool's labels;
-//   - every network plugin a profile of the MachinePool lists;
-//   - the storage provider of every volume grant assigned to the pool (by
+//   - every VolumePool whose reachableFrom selects the cell's labels;
+//   - every network plugin a profile of the cell lists;
+//   - the storage provider of every volume grant assigned to the cell (by
 //     its spec.storageProviderRef; a grant without one needs none), and
 //     the plugin of every network grant assigned to it;
-//   - every enforcer of a Fence of an instance of the pool, until the Fence
+//   - every enforcer of a Fence of an instance of the cell, until the Fence
 //     is gone: an obligation keeps its provider discoverable, whatever the
 //     provider's reachability now.
 //
@@ -90,8 +90,8 @@ func Providers(in Inputs) []computev1alpha1.CellProvider {
 			out[key{KindNetworkPlugin, name}] = uid
 		}
 	}
-	if in.Pool != nil {
-		set := labels.Set(in.Pool.Labels)
+	if in.Cell != nil {
+		set := labels.Set(in.Cell.Labels)
 		for _, p := range in.Pools {
 			if sel := p.Status.ReachableFrom; sel != nil {
 				if s, err := metav1.LabelSelectorAsSelector(sel); err == nil && s.Matches(set) {
@@ -99,7 +99,7 @@ func Providers(in Inputs) []computev1alpha1.CellProvider {
 				}
 			}
 		}
-		for _, profile := range in.Pool.Status.NetworkProfiles {
+		for _, profile := range in.Cell.Status.NetworkProfiles {
 			for _, plugin := range profile.Plugins {
 				addPlugin(plugin.Name)
 			}
@@ -145,13 +145,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Get(ctx, req.NamespacedName, cc); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	in := Inputs{}
-	pool := &computev1alpha1.MachinePool{}
-	if err := r.Get(ctx, client.ObjectKey{Name: cc.Spec.Pool}, pool); client.IgnoreNotFound(err) != nil {
-		return ctrl.Result{}, err
-	} else if err == nil {
-		in.Pool = pool
-	}
+	in := Inputs{Cell: cc}
 	pools := &storagev1alpha1.VolumePoolList{}
 	plugins := &networkingv1alpha1.NetworkPluginList{}
 	vas := &runtimev1alpha1.VolumeAttachmentList{}
@@ -162,18 +156,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	if err := r.List(ctx, fences, client.HasLabels{runtimev1alpha1.FencePoolLabel(cc.Spec.Pool)}); err != nil {
+	if err := r.List(ctx, fences, client.HasLabels{runtimev1alpha1.FenceCellLabel(cc.Name)}); err != nil {
 		return ctrl.Result{}, err
 	}
 	in.Pools, in.Plugins, in.Fences = pools.Items, plugins.Items, fences.Items
-	onPool := func(ref *runtimev1alpha1.LocalObjectReference) bool { return ref != nil && ref.Name == cc.Spec.Pool }
+	// A grant is the cell's by name and UID: one assigned to an earlier
+	// cell of the name is not.
+	onCell := func(ref *runtimev1alpha1.CellObjectReference) bool {
+		return ref != nil && ref.Name == cc.Name && ref.UID == cc.UID
+	}
 	for _, va := range vas.Items {
-		if onPool(va.Spec.PoolRef) {
+		if onCell(va.Spec.CellRef) {
 			in.Volumes = append(in.Volumes, va)
 		}
 	}
 	for _, na := range nas.Items {
-		if onPool(na.Spec.PoolRef) {
+		if onCell(na.Spec.CellRef) {
 			in.Nets = append(in.Nets, na)
 		}
 	}
@@ -209,7 +207,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("cell-providers").
 		For(&computev1alpha1.ComputeCell{}).
-		Watches(&computev1alpha1.MachinePool{}, all).
 		Watches(&storagev1alpha1.VolumePool{}, all).
 		Watches(&networkingv1alpha1.NetworkPlugin{}, all).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, all).

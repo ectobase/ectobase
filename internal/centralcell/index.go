@@ -23,28 +23,27 @@ var (
 	ErrNoUID             = errors.New("the request carries no user UID: kube-apiserver must forward it (--requestheader-uid-headers=X-Remote-Uid)")
 	ErrUnknownCell       = errors.New("no ComputeCell of this name exists")
 	ErrRevoked           = errors.New("the cell is revoked (spec.revoked)")
-	ErrPoolMismatch      = errors.New("the cell and its pool do not name each other (spec.pool, spec.cellRef)")
 	ErrRetired           = errors.New("the cell is Retired and empty")
 	ErrPrincipalMismatch = errors.New("the principal is not the one the cell registered (status.registration.principalUID)")
 	ErrNoCell            = errors.New("the identity carries the cells' group but is no ServiceAccount of the cells' namespace")
 )
 
-// Scope is what a cell's principal may reach: its cell, its pool, and with
-// a registration the pool's objects (§3.4's scope table). Before
+// Scope is what a cell's principal may reach: its cell, and with a
+// registration the objects assigned to it (§3.4's scope table; direct
+// cell placement: an assignment names the cell by name and UID). Before
 // registration it may only read its ComputeCell and register (D-A5).
 type Scope struct {
-	Cell, Pool string
+	Cell       string
 	Registered bool
-	// CellUID and PoolUID are the UIDs of the cell and its pool the
-	// classification decided on: a cell or pool recreated since is not the
-	// principal's.
-	CellUID, PoolUID types.UID
+	// CellUID is the UID of the cell the classification decided on: a cell
+	// recreated since is not the principal's, and neither is anything
+	// assigned to an earlier cell of the name.
+	CellUID types.UID
 }
 
 // Index decides a principal's classification from the fenced state.
 type Index struct {
 	cells  *CellSource
-	pools  *PoolSource
 	synced func() bool
 	// barrier waits until the fence has applied etcd's current revision
 	// (a linearizable read), bounded, and returns that revision; a static
@@ -54,17 +53,16 @@ type Index struct {
 
 // NewIndex returns an index on the sources' state, synced once synced says
 // so, deciding after barrier.
-func NewIndex(synced func() bool, cells *CellSource, pools *PoolSource, barrier func(context.Context) (uint64, error)) *Index {
-	return &Index{cells: cells, pools: pools, synced: synced, barrier: barrier}
+func NewIndex(synced func() bool, cells *CellSource, barrier func(context.Context) (uint64, error)) *Index {
+	return &Index{cells: cells, synced: synced, barrier: barrier}
 }
 
 // NewStaticIndex is an index of fixed state, for unit tests: synced as
 // given, with a no-op barrier.
-func NewStaticIndex(synced bool, cells []*computev1alpha1.ComputeCell, pools []*computev1alpha1.MachinePool) *Index {
-	cs, ps := NewCellSource(), NewPoolSource()
+func NewStaticIndex(synced bool, cells []*computev1alpha1.ComputeCell) *Index {
+	cs := NewCellSource()
 	cs.Reset(cells)
-	ps.Reset(pools)
-	return NewIndex(func() bool { return synced }, cs, ps, func(context.Context) (uint64, error) { return 0, nil })
+	return NewIndex(func() bool { return synced }, cs, func(context.Context) (uint64, error) { return 0, nil })
 }
 
 // Classify is the §3.4 table on state at least as new as the request: it
@@ -110,21 +108,15 @@ func (x *Index) classify(name string, uid types.UID) (Scope, error) {
 		return Scope{}, ErrNoUID
 	}
 	cell := x.cells.Get(name)
-	var pool *computev1alpha1.MachinePool
-	if cell != nil {
-		pool = x.pools.Get(cell.Spec.Pool)
-	}
 	switch {
 	case cell == nil:
 		return Scope{}, ErrUnknownCell
 	case cell.Spec.Revoked:
 		return Scope{}, ErrRevoked
-	case !computev1alpha1.BindingAgrees(cell, pool):
-		return Scope{}, ErrPoolMismatch
 	case retiredAndEmpty(cell):
 		return Scope{}, ErrRetired
 	}
-	s := Scope{Cell: name, Pool: cell.Spec.Pool, CellUID: cell.UID, PoolUID: pool.UID}
+	s := Scope{Cell: name, CellUID: cell.UID}
 	if reg := cell.Status.Registration; reg != nil {
 		if reg.PrincipalUID != uid {
 			return Scope{}, ErrPrincipalMismatch

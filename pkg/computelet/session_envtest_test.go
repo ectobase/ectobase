@@ -31,7 +31,7 @@ var _ = Describe("computelet session", func() {
 	// run starts a computelet for h with opts' changes and returns Start's
 	// answer, once it returns, and a stop.
 	run := func(h *fakeHost, mutate ...func(*computelet.Options)) (<-chan error, func()) {
-		opts := computelet.Options{HostName: h.name, Pool: testPool, Resources: resources("4", "8Gi"),
+		opts := computelet.Options{HostName: h.name, Resources: resources("4", "8Gi"),
 			MachineRuntime: h.machineConn, NetworkPlugins: []computelet.NetworkPluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}},
 			ResyncInterval: time.Second, LeaseDuration: 4 * time.Second, CallTimeout: 2 * time.Second,
 			StorageAddresses: []string{defaultStorageAddress},

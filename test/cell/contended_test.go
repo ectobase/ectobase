@@ -58,7 +58,7 @@ var _ = Describe("the contended specs' test environment", Ordered, func() {
 	// record cleared.
 	newHost := func(ctx context.Context, name string) *runtimev1alpha1.Host {
 		GinkgoHelper()
-		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"zone": "z"}},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}}}
 		Expect(r1.Create(ctx, h)).To(Succeed())
 		ready := metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionTrue).
@@ -88,14 +88,14 @@ var _ = Describe("the contended specs' test environment", Ordered, func() {
 	newInstance := func(ctx context.Context, ns, name string) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a",
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: "cell-a",
 				runtimev1alpha1.LabelMachineUID: "m-" + ns + "-" + name}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + ns + "-" + name)},
 				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
 				Class: runtimev1alpha1.InstanceClass{Name: "one", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
 			},
 		}
 		Expect(r1.Create(ctx, inst)).To(Succeed())

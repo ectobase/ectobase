@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -136,7 +137,7 @@ func annotateMigrate(m *computev1alpha1.Machine, value string, extra map[string]
 			got.Annotations = map[string]string{}
 		}
 		for _, k := range []string{computev1alpha1.AnnotationMigrate, computev1alpha1.AnnotationMigrateMode,
-			computev1alpha1.AnnotationMigratePool, computev1alpha1.AnnotationMigrateHost} {
+			computev1alpha1.AnnotationMigrateCell, computev1alpha1.AnnotationMigrateHost} {
 			delete(got.Annotations, k)
 		}
 		if value != "" {
@@ -471,13 +472,13 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		expectMigration(second, computev1alpha1.ReasonPreparing, "preparing epoch 2")
 	})
 
-	It("tells draining hosts of one name in two pools apart", func() {
+	It("tells draining hosts of one name in two cells apart", func() {
 		a, b := newMachineNamed("a", "small"), newMachineNamed("b", "small")
-		for name, pool := range map[string]string{"a.e1": "pool-a", "b.e1": "pool-b"} {
+		for name, cell := range map[string]string{"a.e1": "cell-a", "b.e1": "cell-b"} {
 			inst := &runtimev1alpha1.MachineInstance{}
 			Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
 			place := runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).
-				WithSpec(runtimeac.MachineInstanceSpec().WithPoolRef(runtimeac.LocalObjectReference().WithName(pool)))
+				WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName(cell).WithUID(types.UID("uid-" + cell))))
 			Expect(k8sClient.Apply(ctx, place, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
 		}
 		for _, name := range []string{"a.e1", "b.e1"} {

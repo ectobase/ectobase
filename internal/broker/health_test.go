@@ -37,7 +37,7 @@ import (
 type hostOpt func(*runtimev1alpha1.Host)
 
 func host(name string, opts ...hostOpt) runtimev1alpha1.Host {
-	h := runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name), Labels: map[string]string{runtimev1alpha1.LabelPool: regPool}}}
+	h := runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name), Labels: map[string]string{}}}
 	for _, o := range opts {
 		o(&h)
 	}
@@ -402,7 +402,7 @@ func TestReporterCountsHostsSeenRenewed(t *testing.T) {
 		return runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: time.Hour}, HostGracePeriod: metav1.Duration{Duration: time.Minute}}, nil
 	}
 	r := &broker.HealthReporter{
-		Central: central, Reader: central, Cell: cell, CellName: regCell, Pool: regPool,
+		Central: central, Reader: central, Cell: cell, CellName: regCell,
 		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: config,
 		Cadence: broker.Cadence{Interval: 200 * time.Millisecond, MinSpacing: 100 * time.Millisecond},
 	}

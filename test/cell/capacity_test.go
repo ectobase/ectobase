@@ -111,7 +111,6 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 	runComputelet := func(resources corev1.ResourceList) {
 		comp = testenv.RunComputelet(computelet.Options{
 			HostName:         host,
-			Pool:             "pool-a",
 			Resources:        resources,
 			Config:           cc.Replicas()[1].HostConfig(host, hostIP),
 			StorageAddresses: []string{hostIP.String()},
@@ -203,7 +202,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: plugin, InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, Plugin: plugin,
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
 		}
 		Expect(admin.Create(ctx, na)).To(Succeed())
 		na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")}
@@ -221,13 +220,13 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		GinkgoHelper()
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{
-				runtimev1alpha1.LabelPool: "pool-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
+				runtimev1alpha1.LabelCell: "cell-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
 				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: power,
 				Class: runtimev1alpha1.InstanceClass{Name: "one-" + strings.ToLower(m), Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse(m)}},
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
 			},
 		}
 		for _, f := range ifaces {
@@ -331,9 +330,9 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		return meta.FindStatusCondition(get(ctx, g, name).Status.Conditions, runtimev1alpha1.ConditionReady)
 	}
 	// reported is what the broker's capacity reporter computes for the
-	// pool's class class from the cell as it is (brokerReport).
+	// class class from the cell as it is (brokerReport).
 	reported := func(ctx context.Context, g Gomega, class string) (int64, int64) {
-		return brokerReport(ctx, g, admin, "pool-a", class)
+		return brokerReport(ctx, g, admin, class)
 	}
 	registryKey := func(ctx context.Context, suffix string) string {
 		GinkgoHelper()
@@ -892,7 +891,6 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 	foreignHost := func(ctx context.Context, name string, plugins []runtimev1alpha1.NetworkPlugin, foreignOn string, n int) {
 		GinkgoHelper()
 		_, err := versioned.NewForConfigOrDie(cc.HostConfig(name)).RuntimeV1alpha1().Hosts().Apply(ctx, runtimeac.Host(name).
-			WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-a"}).
 			WithSpec(runtimeac.HostSpec().WithResources(mem("8Gi"))), metav1.ApplyOptions{FieldManager: "ectobase-computelet", Force: true})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(testenv.ReadyHost(ctx, admin, name)).To(Succeed())
@@ -902,19 +900,18 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 			g.Expect(recordOf(ctx, g, name).Spec.ForeignUsage.NICs[foreignOn]).To(BeEquivalentTo(n))
 		}).WithTimeout(time.Minute).Should(Succeed())
 	}
-	// spare is an instance of pool-z (no host's) with an interface on
-	// plugin, never placed by the scheduler: what a reservation is made of.
+	// spare is an unplaced instance (no cellRef: the scheduler never binds
+	// it) with an interface on plugin: what a reservation is made of.
 	spare := func(ctx context.Context, name, plugin string) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{
-				runtimev1alpha1.LabelPool: "pool-z", runtimev1alpha1.LabelMachineUID: "m-" + name}},
+				runtimev1alpha1.LabelMachineUID: "m-" + name}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
 				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
 				Class: runtimev1alpha1.InstanceClass{Name: "one-1gi", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-				PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: "pool-z"},
 				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
 			},
 		}
@@ -974,7 +971,6 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 
 		By("(e) a quarantine clear paused after admission while a capacity write with a newer inventory commits")
 		_, err = versioned.NewForConfigOrDie(cc.HostConfig("f35e")).RuntimeV1alpha1().Hosts().Apply(ctx, runtimeac.Host("f35e").
-			WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-a"}).
 			WithSpec(runtimeac.HostSpec().WithResources(mem("8Gi"))), metav1.ApplyOptions{FieldManager: "ectobase-computelet", Force: true})
 		Expect(err).NotTo(HaveOccurred())
 		var nonce string

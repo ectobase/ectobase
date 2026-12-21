@@ -70,7 +70,7 @@ var _ = Describe("migration fields", func() {
 		Expect(got.Status.Migration).To(Equal(&computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 2, SourceEpoch: 1}))
 	})
 
-	It("rejects a malformed migrate or recover annotation, and a hint that names no Host or pool", func() {
+	It("rejects a malformed migrate or recover annotation, and a hint that names no Host or cell", func() {
 		machine := func(annotations map[string]string) *computev1alpha1.Machine {
 			return &computev1alpha1.Machine{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, GenerateName: "web-", Annotations: annotations},
@@ -82,7 +82,7 @@ var _ = Describe("migration fields", func() {
 			{computev1alpha1.AnnotationMigrate: "0"},
 			{computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigrateMode: "Fast"},
 			{computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigrateHost: "host.example"},
-			{computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigratePool: "Pool_B"},
+			{computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigrateCell: "Cell_B"},
 			{computev1alpha1.AnnotationRecover: "one"},
 		} {
 			err := k8sClient.Create(ctx, machine(bad))
@@ -91,7 +91,7 @@ var _ = Describe("migration fields", func() {
 
 		m := machine(map[string]string{
 			computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigrateMode: "Offline",
-			computev1alpha1.AnnotationMigrateHost: "host-2", computev1alpha1.AnnotationMigratePool: "pool-b",
+			computev1alpha1.AnnotationMigrateHost: "host-2", computev1alpha1.AnnotationMigrateCell: "cell-b",
 		})
 		Expect(k8sClient.Create(ctx, m)).To(Succeed())
 

@@ -13,19 +13,14 @@ import (
 )
 
 // Registered is the cell's Registered condition (spec §3.5, §4), the first
-// failing check deciding: revoked; the pool binding, both ways (pool nil
-// when the pool does not exist); a registration recorded; and the
+// failing check deciding: revoked; a registration recorded; and the
 // principal sa (nil when gone) still the one that registered.
-func Registered(cell *computev1alpha1.ComputeCell, pool *computev1alpha1.MachinePool, sa *corev1.ServiceAccount) metav1.Condition {
+func Registered(cell *computev1alpha1.ComputeCell, sa *corev1.ServiceAccount) metav1.Condition {
 	c := metav1.Condition{Type: computev1alpha1.ConditionRegistered, Status: metav1.ConditionFalse, ObservedGeneration: cell.Generation}
 	reg := cell.Status.Registration
 	switch {
 	case cell.Spec.Revoked:
 		c.Reason, c.Message = computev1alpha1.ReasonRevoked, "the cell is revoked (spec.revoked)"
-	case pool == nil:
-		c.Reason, c.Message = computev1alpha1.ReasonPoolMismatch, fmt.Sprintf("MachinePool %s does not exist", cell.Spec.Pool)
-	case !computev1alpha1.BindingAgrees(cell, pool):
-		c.Reason, c.Message = computev1alpha1.ReasonPoolMismatch, fmt.Sprintf("MachinePool %s does not name this cell (%s) in spec.cellRef", pool.Name, cell.UID)
 	case reg == nil:
 		c.Reason, c.Message = computev1alpha1.ReasonNotRegistered, "no broker registered the cell yet"
 	case sa == nil:

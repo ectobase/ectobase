@@ -50,7 +50,7 @@ const (
 // FinalizerRelease holds a Machine that has a Fence while it is deleted,
 // until the broker's hold on every grant its Complete Fences cover is
 // released and its Fences are let go (see Reconciler.finalize): once the
-// Machine is gone, nothing stands in for a dead pool's release of them. The
+// Machine is gone, nothing stands in for a dead cell's release of them. The
 // same finalizer holds each Complete Fence (see Reconciler.releaseFence), so
 // a Fence deleted before the grants it covers still stands in for that
 // release. Both are the lifecycle controller's, named by its group as the
@@ -109,8 +109,8 @@ type Reconciler struct {
 //     releaseFence). A Fence whose Machine is gone, or is an earlier
 //     incarnation, is released as one of a Machine being deleted.
 //  2. without a trigger: report Recovered once epoch N runs, or
-//     AwaitingOperator while it is placed on a pool after that was Lost, or
-//     while hosts of its pool rejected it for want of room and none takes it
+//     AwaitingOperator while it is placed on a cell after that was Lost, or
+//     while hosts of its cell rejected it for want of room and none takes it
 //  3. with one, per the policy table: report AwaitingOperator; or create the
 //     Fence of N and report Fencing; or, once every enforcer reported,
 //     mark the Fence Complete; then hold (AwaitingOperator) or advance the
@@ -177,25 +177,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// An offline migration's Fence runs forward, whatever else happens.
 		return r.offlineFenced(ctx, m, fence)
 	}
-	poolLost, late, err := r.poolLost(ctx, inst)
+	cellLost, late, err := r.cellLost(ctx, inst)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	trigger := Trigger(m, inst, fence, poolLost)
+	trigger := Trigger(m, inst, fence, cellLost)
 	if res, handled, err := r.migrate(ctx, m, inst, fence, trigger); handled || err != nil {
 		return res, err
 	}
 	if trigger == "" {
 		if late != "" {
 			// Nothing recovers it, and nothing moves it: the operator is told.
-			return r.setRecovery(ctx, m, epoch, PlacedOnLostPool(epoch, late))
+			return r.setRecovery(ctx, m, epoch, PlacedOnLostCell(epoch, late))
 		}
 		if inst != nil && RejectedEverywhere(inst) {
-			// Hosts of its pool rejected it for want of room, and none takes
+			// Hosts of its cell rejected it for want of room, and none takes
 			// it: the operator is told.
 			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
-			return r.setRecovery(ctx, m, epoch, NoHostFits(epoch, poolName(inst), c.Message))
+			return r.setRecovery(ctx, m, epoch, NoHostFits(epoch, cellName(inst), c.Message))
 		}
 		return r.settle(ctx, m, inst)
 	}
@@ -430,55 +430,67 @@ func fenceOfEpoch(f *runtimev1alpha1.Fence, m *computev1alpha1.Machine, epoch in
 	return f.Spec.MachineRef.UID == m.UID && f.Spec.Epoch == epoch
 }
 
-// poolLost reports whether inst is a victim of its pool's loss: placed on a
-// MachinePool that is Lost, and placed before it was (see PlacedBeforeLost).
-// An inst placed on a Lost pool after its loss is no victim; it reports that
-// pool's name as late.
-func (r *Reconciler) poolLost(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (victim bool, late string, err error) {
-	if inst == nil || inst.Spec.PoolRef == nil {
-		return false, "", nil
+// cellLost reports whether inst is a victim of its cell's loss: placed on a
+// ComputeCell (by name and UID: a cell recreated under the name is not
+// inst's) that is Lost, and placed before it was (see PlacedBeforeLost). An
+// inst placed on a Lost cell after its loss is no victim; it reports that
+// cell's name as late.
+func (r *Reconciler) cellLost(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (victim bool, late string, err error) {
+	c, err := r.cellOf(ctx, inst)
+	if err != nil || c == nil || !meta.IsStatusConditionTrue(c.Status.Conditions, computev1alpha1.ConditionLost) {
+		return false, "", err
 	}
-	pool := &computev1alpha1.MachinePool{}
-	if err := r.Get(ctx, client.ObjectKey{Name: inst.Spec.PoolRef.Name}, pool); err != nil {
-		return false, "", client.IgnoreNotFound(err)
-	}
-	if !meta.IsStatusConditionTrue(pool.Status.Conditions, computev1alpha1.ConditionLost) {
-		return false, "", nil
-	}
-	if PlacedBeforeLost(inst, pool) {
+	if PlacedBeforeLost(inst, c) {
 		return true, "", nil
 	}
-	return false, pool.Name, nil
+	return false, c.Name, nil
 }
 
-// PlacedBeforeLost reports whether pool is Lost and inst may have been placed
+// cellOf returns the ComputeCell inst is placed on, from the cache: nil
+// while inst is unplaced, or its cell is gone (deleted, or recreated under
+// its name: another UID).
+func (r *Reconciler) cellOf(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (*computev1alpha1.ComputeCell, error) {
+	if inst == nil || inst.Spec.CellRef == nil {
+		return nil, nil
+	}
+	c := &computev1alpha1.ComputeCell{}
+	if err := r.Get(ctx, client.ObjectKey{Name: inst.Spec.CellRef.Name}, c); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	if c.UID != inst.Spec.CellRef.UID {
+		return nil, nil
+	}
+	return c, nil
+}
+
+// PlacedBeforeLost reports whether cell is Lost and inst may have been placed
 // on it before it was: inst was committed to it (PlacedAt) no later than
 // the Lost condition's lastTransitionTime (both have a resolution of a
 // second). The comparison needs (1) the placement time on the clock of the
 // Lost time: both are the controller-manager's (the scheduler's commit; the
-// pool's loss, declared there too); (2) the time of the commit
-// (spec.poolRef), not of Scheduled=True, which may come later (an instance
+// cell's loss, declared there too); (2) the time of the commit
+// (spec.cellRef), not of Scheduled=True, which may come later (an instance
 // committed while it showed an earlier Unschedulable); (3) a lower bound for
 // instances committed before the commit carried its time: the Scheduled
 // condition, else the creation, the apiserver's clock (cell-controllers
-// spec §3.4, plan A A1.4). One placed later was placed on a pool already
+// spec §3.4, plan A A1.4). One placed later was placed on a cell already
 // Lost: it is no victim of the loss and has nothing there to recover.
-// Placement is sticky, so it waits there for the pool's return or the
-// operator (see PlacedOnLostPool). Without this, an epoch placed on a Lost
-// pool (by a scheduler whose cache had not seen Lost yet) would be fenced
+// Placement is sticky, so it waits there for the cell's return or the
+// operator (see PlacedOnLostCell). Without this, an epoch placed on a Lost
+// cell (by a scheduler whose cache had not seen Lost yet) would be fenced
 // and advanced at once, and its successor too, without end.
-func PlacedBeforeLost(inst *runtimev1alpha1.MachineInstance, pool *computev1alpha1.MachinePool) bool {
-	lost := meta.FindStatusCondition(pool.Status.Conditions, computev1alpha1.ConditionLost)
+func PlacedBeforeLost(inst *runtimev1alpha1.MachineInstance, cell *computev1alpha1.ComputeCell) bool {
+	lost := meta.FindStatusCondition(cell.Status.Conditions, computev1alpha1.ConditionLost)
 	if lost == nil || lost.Status != metav1.ConditionTrue {
 		return false
 	}
 	return !PlacedAt(inst).After(lost.LastTransitionTime.Time)
 }
 
-// PlacedAt is when inst was committed to its pool (cell-controllers spec
+// PlacedAt is when inst was committed to its cell (cell-controllers spec
 // §3.4): the AnnotationPlacedAt central's scheduler writes with
-// spec.poolRef, on the controller manager's clock, which is also the clock
-// of the pool's Lost condition. An instance committed before the
+// spec.cellRef, on the controller manager's clock, which is also the clock
+// of the cell's Lost condition. An instance committed before the
 // annotation existed falls back to its Scheduled condition's
 // lastTransitionTime, and one without that to its creation (a lower bound
 // of its placement, the apiserver's clock).
@@ -568,7 +580,7 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 // reflection, status.hostAddresses, kept once its Host is gone), none when
 // there is no such instance, less those a different host that is not lost
 // reports too (see SharedHostAddresses), read from every central instance and
-// MachinePool. An instance is trusted as currentInstance trusts it.
+// ComputeCell. An instance is trusted as currentInstance trusts it.
 func (r *Reconciler) hostAddresses(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (fenced, shared []string, err error) {
 	inst := &runtimev1alpha1.MachineInstance{}
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: instance.InstanceName(m, epoch)}, inst); err != nil {
@@ -585,17 +597,17 @@ func (r *Reconciler) hostAddresses(ctx context.Context, m *computev1alpha1.Machi
 	if err := r.APIReader.List(ctx, instances); err != nil {
 		return nil, nil, fmt.Errorf("listing the instances whose hosts may share the addresses of epoch %d's: %w", epoch, err)
 	}
-	pools := &computev1alpha1.MachinePoolList{}
-	if err := r.APIReader.List(ctx, pools); err != nil {
-		return nil, nil, fmt.Errorf("listing the pools whose hosts may share the addresses of epoch %d's: %w", epoch, err)
+	cells := &computev1alpha1.ComputeCellList{}
+	if err := r.APIReader.List(ctx, cells); err != nil {
+		return nil, nil, fmt.Errorf("listing the cells whose hosts may share the addresses of epoch %d's: %w", epoch, err)
 	}
-	lostPools := sets.New[string]()
-	for i := range pools.Items {
-		if meta.IsStatusConditionTrue(pools.Items[i].Status.Conditions, computev1alpha1.ConditionLost) {
-			lostPools.Insert(pools.Items[i].Name)
+	lostCells := sets.New[string]()
+	for i := range cells.Items {
+		if meta.IsStatusConditionTrue(cells.Items[i].Status.Conditions, computev1alpha1.ConditionLost) {
+			lostCells.Insert(string(cells.Items[i].UID))
 		}
 	}
-	shared = SharedHostAddresses(inst.Status.HostAddresses, inst, instances.Items, lostPools)
+	shared = SharedHostAddresses(inst.Status.HostAddresses, inst, instances.Items, lostCells)
 	for _, a := range inst.Status.HostAddresses {
 		if !slices.Contains(shared, a) {
 			fenced = append(fenced, a)
@@ -660,12 +672,12 @@ func (r *Reconciler) setRecovery(ctx context.Context, m *computev1alpha1.Machine
 
 // releaseFenced drops the broker's finalizer from m's grants that are being
 // deleted and that a Complete Fence of m covers (recovery spec §5, step 4;
-// see Covers). The Fence stands in for the pool's confirmation that it let
-// them go, which a dead pool or host can never give; the volumeprovider then
+// see Covers). The Fence stands in for the cell's confirmation that it let
+// them go, which a dead cell or host can never give; the volumeprovider then
 // unpublishes the fenced holders, which ERI allows. This is how the Volumes
-// a dead pool locked are released. A grant of a fenced epoch the Fence does
+// a dead cell locked are released. A grant of a fenced epoch the Fence does
 // not list (created after the Fence was derived) keeps the broker's hold
-// until its pool lets it go.
+// until its cell lets it go.
 //
 // While m is being deleted (deleting), it also deletes the covered grants
 // the broker still holds that nobody deleted yet: the instance controller
@@ -734,7 +746,7 @@ func (r *Reconciler) releaseOrphans(ctx context.Context, machine types.Namespace
 //   - while f or m is being deleted, f is let go once the apiserver shows no
 //     covered grant the broker holds: a Fence deleted first (a namespace's
 //     deletion, the garbage collector's foreground deletion of m, a stray
-//     delete) still stands in for the dead pool's release
+//     delete) still stands in for the dead cell's release
 //   - otherwise f is held, until m moved past its epoch and the apiserver
 //     shows no covered grant left: an ordinary recovery leaves the Fence for
 //     audit, unheld
@@ -936,7 +948,7 @@ func (r *Reconciler) holdDeletion(ctx context.Context, m *computev1alpha1.Machin
 // applyutil.DropFinalizer): a foreground or orphaning deletion keeps its
 // foregroundDeletion or orphan finalizer. A Fence that never
 // completed covers nothing: what it would have fenced is released by its
-// pool, as without a Fence. The Fences are released even when m no longer
+// cell, as without a Fence. The Fences are released even when m no longer
 // carries FinalizerRelease.
 func (r *Reconciler) finalize(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, error) {
 	_, held, err := r.releaseFenced(ctx, m, true)
@@ -971,7 +983,7 @@ func (r *Reconciler) dropBrokerHold(ctx context.Context, grant client.Object) er
 
 // SetupWithManager registers the Machine reconciler with a single worker.
 // Instances, Fences and grants map to their Machine by its name label; a
-// MachinePool maps to the Machines with an instance placed on it.
+// ComputeCell maps to the Machines with an instance placed on it.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
@@ -986,7 +998,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: name}}}
 	})
-	poolToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+	cellToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		instances := &runtimev1alpha1.MachineInstanceList{}
 		if err := r.List(ctx, instances); err != nil {
 			return nil
@@ -995,7 +1007,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		for i := range instances.Items {
 			inst := &instances.Items[i]
 			name := inst.Labels[runtimev1alpha1.LabelMachine]
-			if inst.Spec.PoolRef == nil || inst.Spec.PoolRef.Name != obj.GetName() || name == "" {
+			if inst.Spec.CellRef == nil || inst.Spec.CellRef.UID != obj.GetUID() || name == "" {
 				continue
 			}
 			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: inst.Namespace, Name: name}})
@@ -1009,7 +1021,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&runtimev1alpha1.Fence{}, toMachine).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, toMachine).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, toMachine).
-		Watches(&computev1alpha1.MachinePool{}, poolToMachines, builder.WithPredicates(lostChanged())).
+		Watches(&computev1alpha1.ComputeCell{}, cellToMachines, builder.WithPredicates(lostChanged())).
 		WithOptions(controllerOptions()).
 		Complete(r)
 }
@@ -1021,11 +1033,11 @@ func controllerOptions() controller.Options {
 	return controller.Options{MaxConcurrentReconciles: 1}
 }
 
-// lostChanged lets through only the MachinePool events that can change a
-// trigger: a pool seen Lost for the first time (a new pool, or the initial
+// lostChanged lets through only the ComputeCell events that can change a
+// trigger: a cell seen Lost for the first time (a new cell, or the initial
 // list after a restart), and an update that changed its Lost condition, its
-// status or its lastTransitionTime. Capacity reports, the bulk of a pool's
-// updates, enqueue nothing. A pool deleted triggers nothing.
+// status or its lastTransitionTime. Health and capacity reports, the bulk
+// of a cell's updates, enqueue nothing. A cell deleted triggers nothing.
 func lostChanged() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
@@ -1044,11 +1056,11 @@ func lostChanged() predicate.Predicate {
 	}
 }
 
-// lostOf returns obj's Lost condition if obj is a MachinePool that has one.
+// lostOf returns obj's Lost condition if obj is a ComputeCell that has one.
 func lostOf(obj client.Object) *metav1.Condition {
-	pool, ok := obj.(*computev1alpha1.MachinePool)
+	c, ok := obj.(*computev1alpha1.ComputeCell)
 	if !ok {
 		return nil
 	}
-	return meta.FindStatusCondition(pool.Status.Conditions, computev1alpha1.ConditionLost)
+	return meta.FindStatusCondition(c.Status.Conditions, computev1alpha1.ConditionLost)
 }

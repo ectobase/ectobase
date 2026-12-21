@@ -77,11 +77,9 @@ func (noCreateOnUpdate) AllowCreateOnUpdate(context.Context) bool { return false
 // fence has applied by then refuses it retryably (its retry is decided
 // afresh), never serves it.
 func TestRevokedDuringTheRequest(t *testing.T) {
-	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"},
-		Spec: computev1alpha1.ComputeCellSpec{Pool: "pool-a", Lifecycle: computev1alpha1.CellActive}}
+	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "uid-cell-a"},
+		Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
 	cell.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}
-	pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "pool-a", UID: "pp"},
-		Spec: computev1alpha1.MachinePoolSpec{CellRef: &computev1alpha1.CellReference{Name: "cell-a", UID: "c1"}}}
 	ctx := genericapirequest.WithNamespace(genericapirequest.WithUser(context.Background(),
 		&user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1"}), "t")
 	retryable := func(err error) bool {
@@ -95,8 +93,8 @@ func TestRevokedDuringTheRequest(t *testing.T) {
 		table.SetRunning(true)
 		table.Advance(10)
 		b := NewBoundary(table)
-		b.SetIndex(NewStaticIndex(true, []*computev1alpha1.ComputeCell{cell}, []*computev1alpha1.MachinePool{pool})) // barrier: revision 0
-		inst := stored("pool-a")
+		b.SetIndex(NewStaticIndex(true, []*computev1alpha1.ComputeCell{cell})) // barrier: revision 0
+		inst := stored("cell-a")
 		rs := &racingStorage{obj: inst, listRV: "10", during: func() {
 			if revoked {
 				table.Revoke("cell-a", 5)
@@ -119,7 +117,7 @@ func TestRevokedDuringTheRequest(t *testing.T) {
 		if revoked != retryable(err) || (!revoked && err != nil) {
 			t.Errorf("get, revoked during it %v: %v", revoked, err)
 		}
-		sel, _ := labels.Parse("runtime.ectobase.dev/pool=pool-a")
+		sel, _ := labels.Parse("runtime.ectobase.dev/cell=cell-a")
 		_, err = s.List(ctx, &internalversion.ListOptions{LabelSelector: sel})
 		if revoked != retryable(err) || (!revoked && err != nil) {
 			t.Errorf("list, revoked during it %v: %v", revoked, err)

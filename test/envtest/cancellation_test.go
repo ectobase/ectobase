@@ -80,7 +80,7 @@ var _ = Describe("migration attempts and durable cancellation", func() {
 	It("never transfers a rolled-back attempt whose Migrate arrives late, across a provider restart, while a later attempt runs (MCMigrationRB, specs 43 and 44)", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "late", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		source := hostNamed(hosts, m.Status.Host)
 		target := otherHost(source)
 		violation := migrationHolds(vol, m, goldenHosts)
@@ -137,7 +137,7 @@ var _ = Describe("migration attempts and durable cancellation", func() {
 		m = waitRunning(m, 1)
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 1, pool, hosts)
+		releaseMachine(m, 1, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
@@ -145,7 +145,7 @@ var _ = Describe("migration attempts and durable cancellation", func() {
 	It("answers a withdrawn running attempt whose CancelMigration answer was lost: the repeat returns the established outcome (spec 42)", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "lost", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		source := hostNamed(hosts, m.Status.Host)
 		target := otherHost(source)
 		violation := migrationHolds(vol, m, goldenHosts)
@@ -171,7 +171,7 @@ var _ = Describe("migration attempts and durable cancellation", func() {
 		m = waitRunning(m, 1)
 		Expect(m.Status.Host).To(Equal(source.name))
 
-		releaseMachine(m, 1, pool, hosts)
+		releaseMachine(m, 1, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})

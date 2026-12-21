@@ -18,7 +18,7 @@ type VolumeAttachmentSpec struct {
 	// never by its mutable ownerReference (cell-controllers spec §12).
 	InstanceUID types.UID
 	Volume      string
-	PoolRef     *LocalObjectReference
+	CellRef     *CellObjectReference
 	Epoch       int64
 	Mode        GrantMode
 	// StorageProviderRef is the VolumePool that serves the grant, by name
@@ -34,9 +34,9 @@ type VolumeAttachmentSpec struct {
 type VolumeAttachmentStatus struct {
 	// Phase is the grant's progress; empty means Pending.
 	Phase GrantPhase
-	// AllowedTopology lists the pools, as label selectors over MachinePool
+	// AllowedTopology lists the cells, as label selectors over ComputeCell
 	// labels, on which the provider can realize the grant. Any term may match;
-	// empty once Constrained means any pool.
+	// empty once Constrained means any cell.
 	AllowedTopology []metav1.LabelSelector
 	// Context is the protobuf-encoded ERI VolumeConnection, written once the grant is Ready.
 	Context []byte

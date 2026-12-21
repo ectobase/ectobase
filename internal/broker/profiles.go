@@ -19,17 +19,17 @@ import (
 // each plugin without its capacity (a pool-level count would be a hint
 // only), plugins sorted by name, profiles by their JSON form. A host
 // without plugins makes none. nil when no host has any.
-func NetworkProfiles(hosts []hostscheduler.HostInfo) []computev1alpha1.MachinePoolNetworkProfile {
-	byKey := map[string]computev1alpha1.MachinePoolNetworkProfile{}
+func NetworkProfiles(hosts []hostscheduler.HostInfo) []computev1alpha1.CellNetworkProfile {
+	byKey := map[string]computev1alpha1.CellNetworkProfile{}
 	for _, h := range hosts {
 		if len(h.NetworkPlugins) == 0 {
 			continue
 		}
-		prof := computev1alpha1.MachinePoolNetworkProfile{}
+		prof := computev1alpha1.CellNetworkProfile{}
 		for _, p := range h.NetworkPlugins {
 			prof.Plugins = append(prof.Plugins, netclass.ToProfile(p))
 		}
-		slices.SortFunc(prof.Plugins, func(a, b computev1alpha1.MachinePoolNetworkPlugin) int { return strings.Compare(a.Name, b.Name) })
+		slices.SortFunc(prof.Plugins, func(a, b computev1alpha1.CellNetworkPlugin) int { return strings.Compare(a.Name, b.Name) })
 		key, err := json.Marshal(prof) // maps marshal with sorted keys
 		if err != nil {
 			continue
@@ -39,7 +39,7 @@ func NetworkProfiles(hosts []hostscheduler.HostInfo) []computev1alpha1.MachinePo
 	if len(byKey) == 0 {
 		return nil
 	}
-	profiles := make([]computev1alpha1.MachinePoolNetworkProfile, 0, len(byKey))
+	profiles := make([]computev1alpha1.CellNetworkProfile, 0, len(byKey))
 	for _, k := range slices.Sorted(maps.Keys(byKey)) {
 		profiles = append(profiles, byKey[k])
 	}

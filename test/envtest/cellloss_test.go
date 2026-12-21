@@ -26,25 +26,25 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// otherPool is the second pool the pool loss spec starts.
-const otherPool = "pool-b"
+// otherCell is the second cell the cell loss spec starts.
+const otherCell = "cell-b"
 
-// startOtherPool boots a second cell serving otherPool, labelled
-// golden=pool-b in central, with its own broker and one fake host, host-b1,
-// until the spec ends, and returns that host once the pool reports room.
-func startOtherPool(ctx context.Context) *fakeHost {
-	return startPool(ctx, otherPool, "host-b1")
+// startOtherCell boots a second cell serving otherCell, labelled
+// golden=cell-b in central, with its own broker and one fake host, host-b1,
+// until the spec ends, and returns that host once the cell reports room.
+func startOtherCell(ctx context.Context) *fakeHost {
+	return startNamedCell(ctx, otherCell, "host-b1")
 }
 
-// startPool boots a cell serving the pool name, labelled
-// golden=<name> in central, with its own three cell processes and one fake host,
-// hostName, until the spec ends, and returns that host once the pool
-// reports room and its cell takes placement. mutate adjusts the host before its computelet starts.
-func startPool(ctx context.Context, name, hostName string, mutate ...func(*fakeHost)) *fakeHost {
-	c, cell := testenv.StartPool(scheme, name)
-	_, mp := testenv.CreateCell(ctx, central, cellOf(name), name, map[string]string{"golden": name})
+// startNamedCell boots the cell name, labelled golden=<name> in central,
+// with its own three cell processes and one fake host, hostName, until the
+// spec ends, and returns that host once the cell reports room and takes
+// placement. mutate adjusts the host before its computelet starts.
+func startNamedCell(ctx context.Context, name, hostName string, mutate ...func(*fakeHost)) *fakeHost {
+	c, cell := testenv.StartCellClient(scheme)
+	testenv.CreateCell(ctx, central, name, map[string]string{"golden": name})
 	stopBroker := startCell(cell, name)
-	h := newFakeHost(hostName, name, c, cell)
+	h := newFakeHost(hostName, c, cell)
 	for _, m := range mutate {
 		m(h)
 	}
@@ -52,69 +52,67 @@ func startPool(ctx context.Context, name, hostName string, mutate ...func(*fakeH
 	DeferCleanup(func(ctx SpecContext) {
 		h.stop()
 		stopBroker()
-		// Nothing renews the cell's heartbeat any more: remove the pool
-		// before the CellReconciler declares it Lost, then the cell, so a
-		// later spec can make it again.
-		Expect(client.IgnoreNotFound(central.Delete(ctx, mp))).To(Succeed())
-		testenv.DeleteCell(ctx, central, cellOf(name))
+		// Nothing renews the cell's heartbeat any more: retire and delete
+		// the cell, so a later spec can make it again.
+		testenv.DeleteCell(ctx, central, name)
 	})
 	Eventually(func(g Gomega) {
-		got := &computev1alpha1.MachinePool{}
+		got := &computev1alpha1.ComputeCell{}
 		g.Expect(central.Get(ctx, client.ObjectKey{Name: name}, got)).To(Succeed())
-		g.Expect(got.Status.Classes).To(ContainElement(computev1alpha1.MachinePoolClassStatus{Name: "small", Allocatable: 2, Allocated: 0}))
+		g.Expect(got.Status.Classes).To(ContainElement(computev1alpha1.CellClassStatus{Name: "small", Allocatable: 2, Allocated: 0}))
 	}).Should(Succeed())
 	expectPlaceable(name)
 	return h
 }
 
-var _ = Describe("pool loss", func() {
+var _ = Describe("cell loss", func() {
 	ctx := context.Background()
 
-	It("moves a Machine whose pool is lost to another pool, releasing the Volume the dead pool held through the fence", func() {
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "pool-loss-"}}
+	It("moves a Machine whose cell is lost to another cell, releasing the Volume the dead cell held through the fence", func() {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "cell-loss-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
 		key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		either := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
-			Key: "golden", Operator: metav1.LabelSelectorOpIn, Values: []string{goldenPool, otherPool},
+			Key: "golden", Operator: metav1.LabelSelectorOpIn, Values: []string{goldenName, otherCell},
 		}}}
 		m := waitRunning(recoveryMachine(ns.Name, "far", "small", vol, either), 1)
 		first := &runtimev1alpha1.VolumeAttachment{}
 		Expect(central.Get(ctx, key("far.e1.data"), first)).To(Succeed())
-		Expect(first.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, goldenPool), "the second pool does not exist yet")
+		Expect(first.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelCell, goldenName), "the second cell does not exist yet")
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
 		zombieHost := hostNamed(hosts, m.Status.Host)
 
-		By("starting a second pool cluster, pool-b, with its broker and one host")
-		hostB := startOtherPool(ctx)
+		By("starting a second cell, cell-b, with its broker and one host")
+		hostB := startOtherCell(ctx)
 		allHosts := func() []*fakeHost { return append(slices.Clone(hosts), hostB) }
 		violation := atMostOneHolder(vol, allHosts)
 
-		By("stopping pool-a's broker; its computelets, and the Machine's machine, run on")
+		By("stopping cell-a's broker; its computelets, and the Machine's machine, run on")
 		stopGoldenBroker()
 		back := false
 		DeferCleanup(func() {
 			if !back {
 				startGoldenBroker()
-				poolReturnsToService(goldenPool)
+				cellReturnsToService(goldenName)
 			}
 		})
 		Eventually(func(g Gomega) {
-			mp := &computev1alpha1.MachinePool{}
-			g.Expect(central.Get(ctx, client.ObjectKey{Name: goldenPool}, mp)).To(Succeed())
-			g.Expect(meta.IsStatusConditionTrue(mp.Status.Conditions, computev1alpha1.ConditionLost)).To(BeTrue())
+			cc := &computev1alpha1.ComputeCell{}
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: goldenName}, cc)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(cc.Status.Conditions, computev1alpha1.ConditionLost)).To(BeTrue())
 		}).WithTimeout(recoveryTimeout).Should(Succeed())
 
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).To(Equal(hostB.name))
-		expectFenced(ns.Name, "far.e1", runtimev1alpha1.FenceReasonPoolLost, zombieHost.storageAddresses, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		expectFenced(ns.Name, "far.e1", runtimev1alpha1.FenceReasonCellLost, zombieHost.storageAddresses, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(central.Get(ctx, key("far.e2"), inst)).To(Succeed())
-		Expect(inst.Spec.PoolRef.Name).To(Equal(otherPool))
-		Expect(inst.Spec.PreviousPoolRef.Name).To(Equal(goldenPool), "preferred, but Lost")
+		Expect(inst.Spec.CellRef.Name).To(Equal(otherCell))
+		Expect(inst.Spec.PreviousCellRef.Name).To(Equal(goldenName), "preferred, but Lost")
 
-		By("releasing epoch 1's Volume lock, which pool-a's broker can never release, through the fence")
+		By("releasing epoch 1's Volume lock, which cell-a's broker can never release, through the fence")
 		second := &runtimev1alpha1.VolumeAttachment{}
 		Expect(central.Get(ctx, key("far.e2.data"), second)).To(Succeed())
 		Expect(second.Spec.Epoch).To(Equal(first.Spec.Epoch + 1))
@@ -126,11 +124,11 @@ var _ = Describe("pool loss", func() {
 		Expect(locked.Status.AttachmentEpoch).To(Equal(second.Spec.Epoch))
 		Expect(machineOn(Default, zombieHost, m)).To(BeTrue(), "the zombie runs on, cut off at the backend")
 
-		By("starting pool-a's broker again: it deletes the epoch-1 copy, and the zombie goes")
+		By("starting cell-a's broker again: it deletes the epoch-1 copy, and the zombie goes")
 		startGoldenBroker()
-		poolReturnsToService(goldenPool)
+		cellReturnsToService(goldenName)
 		back = true
-		Eventually(pool.Get).WithArguments(ctx, key("far.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(golden.Get).WithArguments(ctx, key("far.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 		Eventually(func(g Gomega) {
 			for _, h := range hosts {
 				g.Expect(machineOn(g, h, m)).To(BeFalse(), h.name)
@@ -145,27 +143,27 @@ var _ = Describe("pool loss", func() {
 	})
 })
 
-// poolReturnsToService puts the MachinePool name back in service as an
+// cellReturnsToService puts the ComputeCell name back in service as an
 // operator would, once its cell's broker renews the heartbeat Lease again:
 // it clears Lost.
-func poolReturnsToService(name string) {
+func cellReturnsToService(name string) {
 	ctx := context.Background()
 	Eventually(func(g Gomega) {
 		lease := &coordinationv1.Lease{}
-		g.Expect(central.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(cellOf(name))}, lease)).To(Succeed())
+		g.Expect(central.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(name)}, lease)).To(Succeed())
 		g.Expect(testenv.LeaseLive(lease, time.Now())).To(BeTrue())
 	}).Should(Succeed())
 	lost := func(g Gomega) bool {
-		mp := &computev1alpha1.MachinePool{}
-		g.Expect(central.Get(ctx, client.ObjectKey{Name: name}, mp)).To(Succeed())
-		return meta.IsStatusConditionTrue(mp.Status.Conditions, computev1alpha1.ConditionLost)
+		cc := &computev1alpha1.ComputeCell{}
+		g.Expect(central.Get(ctx, client.ObjectKey{Name: name}, cc)).To(Succeed())
+		return meta.IsStatusConditionTrue(cc.Status.Conditions, computev1alpha1.ConditionLost)
 	}
 	Eventually(func(g Gomega) {
 		if lost(g) {
-			clear := computeac.MachinePool(name).WithStatus(computeac.MachinePoolStatus().WithConditions(returned()))
+			clear := computeac.ComputeCell(name).WithStatus(computeac.ComputeCellStatus().WithConditions(returned()))
 			g.Expect(central.Status().Apply(ctx, clear, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
 		}
 		g.Consistently(func(g Gomega) { g.Expect(lost(g)).To(BeFalse()) }).
-			WithTimeout(poolGrace + time.Second).WithPolling(200 * time.Millisecond).Should(Succeed())
+			WithTimeout(cellGrace + time.Second).WithPolling(200 * time.Millisecond).Should(Succeed())
 	}).WithTimeout(30 * time.Second).Should(Succeed())
 }

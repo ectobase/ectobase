@@ -30,7 +30,7 @@ var noHook func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome
 
 // A live migration rolled back after its hand-off (migration spec §3.8): the
 // target is kept until the source reports its outcome, a Succeeded transfer
-// rolls the attempt forward, a lost target is released without its pool, and
+// rolls the attempt forward, a lost target is released without its cell, and
 // a recovery of the source ends a rollback that waits for it.
 var _ = Describe("migration rollback after the hand-off", func() {
 	ctx := context.Background()
@@ -58,7 +58,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 	It("ends a migration whose cancel raced its transfer's success Running at the target epoch, with one running copy", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "race", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		source := hostNamed(hosts, m.Status.Host)
 		target := otherHost(source)
 		violation := migrationHolds(vol, m, goldenHosts)
@@ -106,7 +106,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 		}).Should(Succeed())
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 2, pool, hosts)
+		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
@@ -114,7 +114,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 	It("rolls back a live migration whose target's host is lost, releasing the target without it, and runs on at its epoch", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "lost", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		first := &runtimev1alpha1.VolumeAttachment{}
 		Expect(central.Get(ctx, key("lost.e1.data"), first)).To(Succeed())
 		source := hostNamed(hosts, m.Status.Host)
@@ -135,7 +135,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 			}
 		})
 		// The rollback can end within one poll: the source cancels at once,
-		// and the grants go without the target's pool. Its RolledBack stands
+		// and the grants go without the target's cell. Its RolledBack stands
 		// for the retry delay, after which the annotation would start an
 		// attempt anew.
 		lostCause := "the target's host " + target.name + " is lost"
@@ -146,7 +146,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 		}).WithTimeout(migrationTimeout).WithPolling(50 * time.Millisecond).Should(Succeed())
 		annotateMigrate(m, 0, nil)
 
-		By("the source cancelling its transfer, then the target's grants released without its pool")
+		By("the source cancelling its transfer, then the target's grants released without its cell")
 		Eventually(func(g Gomega) {
 			c, st := migrationCondition(g, m)
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRolledBack))
@@ -177,7 +177,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, target, m)).To(BeFalse()) }).Should(Succeed())
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 1, pool, hosts)
+		releaseMachine(m, 1, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
@@ -185,7 +185,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 	It("ends a rollback waiting for a lost source's outcome, and recovers the Machine past the burned epoch", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "rec", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		source := hostNamed(hosts, m.Status.Host)
 		target := otherHost(source)
 		source.rt.SetMigrationHook(func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome { return fake.MigrationNeverFinishes })
@@ -243,7 +243,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, source, m)).To(BeFalse()) }).Should(Succeed())
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 3, pool, hosts)
+		releaseMachine(m, 3, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
@@ -251,7 +251,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 	It("fences the target's holders with the source epoch when the operator's recover ends a rollback waiting for the source", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "burn", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, goldenHosts)
+		releaseAtEnd(m, vol, golden, goldenHosts)
 		fencedRoute := fencedRouteMonitor(m, 1, 1, 2)
 		DeferCleanup(func() { _ = fencedRoute() })
 		source := hostNamed(hosts, m.Status.Host)
@@ -332,7 +332,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, source, m)).To(BeFalse()) }).Should(Succeed())
 		Expect(violation()).NotTo(HaveOccurred())
 
-		releaseMachine(m, 3, pool, hosts)
+		releaseMachine(m, 3, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
 	})

@@ -202,8 +202,8 @@ func migrationApply(st *computev1alpha1.MachineMigrationStatus) *computeac.Machi
 	if st.Trigger != "" {
 		a.WithTrigger(st.Trigger)
 	}
-	if st.TargetPool != "" {
-		a.WithTargetPool(st.TargetPool)
+	if st.TargetCell != "" {
+		a.WithTargetCell(st.TargetCell)
 	}
 	if st.TargetHost != "" {
 		a.WithTargetHost(st.TargetHost)

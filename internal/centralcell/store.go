@@ -40,13 +40,12 @@ type kind int
 
 const (
 	kindCell kind = iota
-	kindPool
 	kindClass
 	kindInstance
 	kindNetwork
 	kindVolume
 	// kindReport: a HostProviderStatus central made for the cell's hosts,
-	// labelled with its pool; read only (design §4.26).
+	// labelled with its cell's name; read only (design §4.26).
 	kindReport
 )
 
@@ -54,7 +53,7 @@ const (
 // groups passes through: the authorizer denies a cell principal every
 // resource not listed here.
 var kinds = map[string]map[string]kind{
-	computev1alpha1.SchemeGroupVersion.Group: {"computecells": kindCell, "machinepools": kindPool, "machineclasses": kindClass},
+	computev1alpha1.SchemeGroupVersion.Group: {"computecells": kindCell, "machineclasses": kindClass},
 	runtimev1alpha1.SchemeGroupVersion.Group: {"machineinstances": kindInstance, "networkattachments": kindNetwork, "volumeattachments": kindVolume,
 		"hostproviderstatuses": kindReport},
 }
@@ -68,11 +67,11 @@ const subsystem = "ectobase_central_cell_boundary"
 // fenceMetrics are the central fence's metrics.
 var fenceMetrics = fence.NewMetrics(subsystem)
 
-// disagreements counts objects denied because their pool label and
-// poolRef (or a grant's instance) disagree: data to reconcile (§3.4).
+// disagreements counts objects denied because their cell label and
+// cellRef (or a grant's instance) disagree: data to reconcile (§3.4).
 var disagreements = metrics.NewCounterVec(&metrics.CounterOpts{
 	Subsystem: subsystem, Name: "assignment_disagreements_total", StabilityLevel: metrics.ALPHA,
-	Help: "Objects denied to a cell principal because their pool label and spec.poolRef disagree, or a grant's instance (by UID) is on another pool; by resource.",
+	Help: "Objects denied to a cell principal because their cell label and spec.cellRef disagree, or a grant's instance (by UID) is on another cell; by resource.",
 }, []string{"resource"})
 
 func init() { legacyregistry.MustRegister(disagreements) }
@@ -94,7 +93,7 @@ type Boundary struct {
 
 	// The undecorated stores: instance reads for grants, and the stores
 	// the follower lists and watches.
-	instances, cells, pools *genericregistry.Store
+	instances, cells *genericregistry.Store
 }
 
 // NewBoundary returns a boundary on t; SetIndex gives it its
@@ -154,8 +153,6 @@ func (b *Boundary) Decorate(group, path string, s rest.Storage) (rest.Storage, e
 			if b.current == nil {
 				b.current = store.Storage.Storage.GetCurrentResourceVersion
 			}
-		case kindPool:
-			b.pools = store
 		}
 	}
 	var short []string
@@ -317,21 +314,19 @@ func (s *Store) scope(ctx context.Context, cell string, uid types.UID) (Scope, u
 	return scope, rv, nil
 }
 
-// ownName is the one object of kindCell (the cell) and kindPool (its pool)
+// ownName is the one object of kindCell (the cell)
 // a principal reaches, by name; "" for the other kinds.
 func (s *Store) ownName(scope Scope) string {
 	switch s.kind {
 	case kindCell:
 		return scope.Cell
-	case kindPool:
-		return scope.Pool
 	}
 	return ""
 }
 
-// own reports whether obj, of kindCell or kindPool, is the principal's own
-// cell or pool: by name and by the UID the classification knows. A cell or
-// pool recreated since is not.
+// own reports whether obj, of kindCell, is the principal's own cell (by
+// name and by the UID the classification knows: a cell recreated since is
+// not), or, of kindReport, a report of its hosts.
 func (s *Store) own(scope Scope, obj runtime.Object) bool {
 	m, err := meta.Accessor(obj)
 	if err != nil {
@@ -340,17 +335,15 @@ func (s *Store) own(scope Scope, obj runtime.Object) bool {
 	switch s.kind {
 	case kindCell:
 		return m.GetName() == scope.Cell && m.GetUID() == scope.CellUID
-	case kindPool:
-		return m.GetName() == scope.Pool && m.GetUID() == scope.PoolUID
 	case kindReport:
-		// Central labels a report with the pool of the cell whose host it
+		// Central labels a report with the name of the cell whose host it
 		// is; the label is central's (no cell writes a report).
-		return m.GetLabels()[runtimev1alpha1.LabelPool] == scope.Pool
+		return m.GetLabels()[runtimev1alpha1.LabelCell] == scope.Cell
 	}
 	return true
 }
 
-// judge decides on obj for scope: own cell or pool, any class, and an
+// judge decides on obj for scope: own cell, any class, and an
 // instance or grant by Judge.
 func (s *Store) judge(ctx context.Context, scope Scope, obj runtime.Object, lookup InstanceLookup) (Verdict, error) {
 	if c, ok := obj.(runtime.CacheableObject); ok {
@@ -369,7 +362,7 @@ func (s *Store) judge(ctx context.Context, scope Scope, obj runtime.Object, look
 func (s *Store) disagreement(name string) error {
 	disagreements.WithLabelValues(s.resource).Inc()
 	return apierrors.NewForbidden(s.DefaultQualifiedResource, name,
-		errors.New("the object's pool label and spec.poolRef (or its instance's) disagree: central must reconcile it"))
+		errors.New("the object's cell label and spec.cellRef (or its instance's) disagree: central must reconcile it"))
 }
 
 // readable reports whether the principal may read this subresource: the
@@ -378,7 +371,7 @@ func (s *Store) disagreement(name string) error {
 // withholds nothing: the main resource carries the status, and a
 // VolumeAttachment's status.context (the ERI VolumeConnection, which may
 // carry credentials) is what the cell's broker reads and copies to its
-// pool, by design. Isolation keeps it to the cell of its pool.
+// cell, by design. Isolation keeps it to the cell it is assigned to.
 func (s *Store) readable() bool {
 	return s.sub == "" || (s.sub == "status" && s.kind != kindVolume && s.kind != kindClass && s.kind != kindReport)
 }
@@ -419,14 +412,14 @@ func (s *Store) Get(ctx context.Context, name string, opts *metav1.GetOptions) (
 }
 
 // requireSelector: a principal's list or watch selects exactly its own
-// objects (refused, not filtered, otherwise): its cell or pool by
-// metadata.name, the runtime objects by its pool's label. Classes are
+// objects (refused, not filtered, otherwise): its cell by metadata.name,
+// the runtime objects by its cell label. Classes are
 // listed whole.
 func (s *Store) requireSelector(cell string, scope Scope, o *metainternalversion.ListOptions) error {
 	switch s.kind {
 	case kindClass:
 		return nil
-	case kindCell, kindPool:
+	case kindCell:
 		own := s.ownName(scope)
 		if o != nil && o.FieldSelector != nil {
 			if v, ok := o.FieldSelector.RequiresExactMatch("metadata.name"); ok && v == own {
@@ -436,11 +429,11 @@ func (s *Store) requireSelector(cell string, scope Scope, o *metainternalversion
 		return apierrors.NewForbidden(s.DefaultQualifiedResource, "", fmt.Errorf("cell %s lists and watches only with fieldSelector metadata.name=%s", cell, own))
 	}
 	if o != nil && o.LabelSelector != nil {
-		if v, ok := o.LabelSelector.RequiresExactMatch(runtimev1alpha1.LabelPool); ok && v == scope.Pool {
+		if v, ok := o.LabelSelector.RequiresExactMatch(runtimev1alpha1.LabelCell); ok && v == scope.Cell {
 			return nil
 		}
 	}
-	return apierrors.NewForbidden(s.DefaultQualifiedResource, "", fmt.Errorf("cell %s lists and watches only with labelSelector %s=%s", cell, runtimev1alpha1.LabelPool, scope.Pool))
+	return apierrors.NewForbidden(s.DefaultQualifiedResource, "", fmt.Errorf("cell %s lists and watches only with labelSelector %s=%s", cell, runtimev1alpha1.LabelCell, scope.Cell))
 }
 
 // List: classified after the barrier, selecting exactly the principal's
@@ -620,13 +613,13 @@ func (s *Store) judgeEventWith(ctx context.Context, scope Scope, t watch.EventTy
 	return fence.Withhold, nil
 }
 
-// writable reports whether a principal may write this path: its cell's and
-// its pool's status, and the instances and grants (main: the broker's
+// writable reports whether a principal may write this path: its cell's
+// status, and the instances and grants (main: the broker's
 // finalizer; status: what it reflects), but not a VolumeAttachment's
 // status.
 func (s *Store) writable() bool {
 	switch s.kind {
-	case kindCell, kindPool:
+	case kindCell:
 		return s.sub == "status"
 	case kindInstance, kindNetwork:
 		return s.sub == "" || s.sub == "status"
@@ -654,9 +647,8 @@ func (s *Store) writable() bool {
 // last check: the window it may outrun a revocation by is the fence's lag
 // behind etcd at that moment, not the request's duration. The inputs bound to the
 // written object itself are checked on the stored object at the
-// compare-and-swap: the own cell and pool by name and UID (a pool's
-// cellRef is set once, so a rebinding is a new pool UID), an instance or
-// grant by its spec.poolRef (set once).
+// compare-and-swap: the own cell by name and UID, an instance or grant by
+// its spec.cellRef, name and UID (set once).
 func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObjectInfo, createValidation rest.ValidateObjectFunc,
 	updateValidation rest.ValidateObjectUpdateFunc, forceAllowCreate bool, opts *metav1.UpdateOptions) (runtime.Object, bool, error) {
 	cell, uid, ok := principalFrom(ctx)
@@ -687,7 +679,7 @@ func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObj
 	}
 	guardUpdate := func(ctx context.Context, obj, old runtime.Object) error {
 		// old passed guardedInfo; the new object must stay in scope, judged
-		// on itself (its pool and label as written).
+		// on itself (its cellRef and label as written).
 		switch v, err := s.judge(ctx, scope, obj, s.b.instanceNow); {
 		case err != nil:
 			return checkFailed(cell, fmt.Errorf("checking %s %s: %w", s.resource, name, err))

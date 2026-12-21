@@ -44,8 +44,6 @@ func Scrub(obj runtime.Object) runtime.Object {
 		byType(o.Status.Conditions)
 	case *compute.ComputeCell:
 		byType(o.Status.Conditions)
-	case *compute.MachinePool:
-		byType(o.Status.Conditions)
 	case *runtimeapi.VolumeAttachment:
 		byType(o.Status.Conditions)
 	}

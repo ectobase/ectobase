@@ -39,7 +39,7 @@ func plugin(classify func(context.Context, string, types.UID) (centralcell.Scope
 }
 
 func valid(context.Context, string, types.UID) (centralcell.Scope, error) {
-	return centralcell.Scope{Cell: "cell-a", Pool: "pool-a", Registered: true}, nil
+	return centralcell.Scope{Cell: "cell-a", CellUID: "c1", Registered: true}, nil
 }
 
 func attrs(u user.Info, sub string, cur, old runtime.Object) admission.Attributes {
@@ -54,7 +54,7 @@ func validate(p *cellprincipal.Plugin, a admission.Attributes) error {
 
 func cell() *compute.ComputeCell {
 	c := &compute.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1", ResourceVersion: "5"},
-		Spec: compute.ComputeCellSpec{Pool: "pool-a", Lifecycle: compute.CellActive}}
+		Spec: compute.ComputeCellSpec{Lifecycle: compute.CellActive}}
 	c.Status.Registration = &compute.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1", RegisteredAt: metav1.Unix(100, 0)}
 	c.Status.Health = &compute.CellHealth{Sequence: 4, Hosts: compute.CellHostCounts{Total: 3}}
 	c.Status.Conditions = []metav1.Condition{
@@ -156,32 +156,49 @@ func TestComputeCellStatus(t *testing.T) {
 	}
 }
 
-func TestMachinePoolStatus(t *testing.T) {
+// The cell's capacity report (direct cell placement): the broker writes
+// status.classes and status.networkProfiles of its own, registered
+// ComputeCell; never Lost, which is central's, nor its providers.
+func TestComputeCellCapacity(t *testing.T) {
 	p := plugin(valid)
-	pool := func() *compute.MachinePool {
-		return &compute.MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "pool-a"},
-			Spec:   compute.MachinePoolSpec{CellRef: &compute.CellReference{Name: "cell-a", UID: "c1"}},
-			Status: compute.MachinePoolStatus{Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionFalse}}}}
+	withLost := func() *compute.ComputeCell {
+		c := cell()
+		c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionFalse})
+		return c
 	}
+	unregistered := func() *compute.ComputeCell { c := cell(); c.Status = compute.ComputeCellStatus{}; return c }
 	for _, tc := range []struct {
 		name  string
+		old   func() *compute.ComputeCell
 		sub   string
-		mut   func(*compute.MachinePool)
+		mut   func(*compute.ComputeCell)
 		admit bool
 	}{
-		{"classes", "status", func(p *compute.MachinePool) { p.Status.Classes = []compute.MachinePoolClassStatus{{Name: "c"}} }, true},
-		{"network profiles", "status", func(p *compute.MachinePool) {
-			p.Status.NetworkProfiles = []compute.MachinePoolNetworkProfile{{Plugins: []compute.MachinePoolNetworkPlugin{{Name: "evpn"}}}}
+		{"classes", withLost, "status", func(c *compute.ComputeCell) {
+			c.Status.Classes = []compute.CellClassStatus{{Name: "c", Allocatable: 2}}
 		}, true},
-		{"Lost", "status", func(p *compute.MachinePool) { p.Status.Conditions[0].Status = metav1.ConditionTrue }, false},
-		{"main", "", func(p *compute.MachinePool) { p.Labels = map[string]string{"x": "y"} }, false},
+		{"network profiles", withLost, "status", func(c *compute.ComputeCell) {
+			c.Status.NetworkProfiles = []compute.CellNetworkProfile{{Plugins: []compute.CellNetworkPlugin{{Name: "evpn"}}}}
+		}, true},
+		{"classes before registration", unregistered, "status", func(c *compute.ComputeCell) { c.Status.Classes = []compute.CellClassStatus{{Name: "c"}} }, false},
+		{"set Lost", withLost, "status", func(c *compute.ComputeCell) { c.Status.Conditions[2].Status = metav1.ConditionTrue }, false},
+		{"clear Lost", withLost, "status", func(c *compute.ComputeCell) { c.Status.Conditions = c.Status.Conditions[:2] }, false},
+		{"add Lost", cell, "status", func(c *compute.ComputeCell) {
+			c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue})
+		}, false},
+		{"classes with its providers", withLost, "status", func(c *compute.ComputeCell) {
+			c.Status.Classes = []compute.CellClassStatus{{Name: "c"}}
+			c.Status.Providers = []compute.CellProvider{{Kind: "VolumePool", Name: "ceph-b", UID: "u"}}
+		}, false},
+		{"classes on the main resource", withLost, "", func(c *compute.ComputeCell) { c.Status.Classes = []compute.CellClassStatus{{Name: "c"}} }, false},
+		{"a placement label", withLost, "", func(c *compute.ComputeCell) { c.Labels = map[string]string{"zone": "z"} }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			old := pool()
+			old := tc.old()
 			cur := old.DeepCopy()
 			tc.mut(cur)
 			if err := validate(p, attrs(cellA, tc.sub, cur, old)); (err == nil) != tc.admit {
-				t.Fatalf("err %v", err)
+				t.Fatalf("err %v, admit %v", err, tc.admit)
 			}
 		})
 	}
@@ -189,8 +206,8 @@ func TestMachinePoolStatus(t *testing.T) {
 
 func instance() *runtimeapi.MachineInstance {
 	return &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web", UID: "i1",
-		Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}, Finalizers: []string{"runtime.ectobase.dev/networkprovider"}},
-		Spec: runtimeapi.MachineInstanceSpec{PoolRef: &runtimeapi.LocalObjectReference{Name: "pool-a"}},
+		Labels: map[string]string{runtimev1alpha1.LabelCell: "cell-a"}, Finalizers: []string{"runtime.ectobase.dev/networkprovider"}},
+		Spec: runtimeapi.MachineInstanceSpec{CellRef: &runtimeapi.CellObjectReference{Name: "cell-a", UID: "c1"}},
 		Status: runtimeapi.MachineInstanceStatus{Conditions: []metav1.Condition{
 			{Type: runtimev1alpha1.ConditionScheduled, Status: metav1.ConditionTrue},
 			{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse}}}}
@@ -232,7 +249,7 @@ func TestMachineInstance(t *testing.T) {
 		{"the broker finalizer twice", "", func(i *runtimeapi.MachineInstance) {
 			i.Finalizers = append(i.Finalizers, runtimev1alpha1.FinalizerBroker, runtimev1alpha1.FinalizerBroker)
 		}, false},
-		{"a label", "", func(i *runtimeapi.MachineInstance) { i.Labels[runtimev1alpha1.LabelPool] = "pool-b" }, false},
+		{"a label", "", func(i *runtimeapi.MachineInstance) { i.Labels[runtimev1alpha1.LabelCell] = "cell-b" }, false},
 		{"an annotation", "", func(i *runtimeapi.MachineInstance) { i.Annotations = map[string]string{"x": "y"} }, false},
 		{"the spec", "", func(i *runtimeapi.MachineInstance) { i.Spec.Epoch = 3 }, false},
 	} {
@@ -256,12 +273,12 @@ func TestMachineInstance(t *testing.T) {
 func TestGrants(t *testing.T) {
 	p := plugin(valid)
 	na := func() *runtimeapi.NetworkAttachment {
-		return &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "na", Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
-			Spec: runtimeapi.NetworkAttachmentSpec{PoolRef: &runtimeapi.LocalObjectReference{Name: "pool-a"}, InstanceName: "web", InstanceUID: "i1"}}
+		return &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "na", Labels: map[string]string{runtimev1alpha1.LabelCell: "cell-a"}},
+			Spec: runtimeapi.NetworkAttachmentSpec{CellRef: &runtimeapi.CellObjectReference{Name: "cell-a", UID: "c1"}, InstanceName: "web", InstanceUID: "i1"}}
 	}
 	va := func() *runtimeapi.VolumeAttachment {
-		return &runtimeapi.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "va", Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
-			Spec: runtimeapi.VolumeAttachmentSpec{PoolRef: &runtimeapi.LocalObjectReference{Name: "pool-a"}, InstanceName: "web", InstanceUID: "i1"}}
+		return &runtimeapi.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "va", Labels: map[string]string{runtimev1alpha1.LabelCell: "cell-a"}},
+			Spec: runtimeapi.VolumeAttachmentSpec{CellRef: &runtimeapi.CellObjectReference{Name: "cell-a", UID: "c1"}, InstanceName: "web", InstanceUID: "i1"}}
 	}
 	for _, tc := range []struct {
 		name     string
@@ -340,7 +357,7 @@ func TestClassificationAndOthers(t *testing.T) {
 		t.Fatal("a failed classification admits")
 	}
 	unregistered := plugin(func(context.Context, string, types.UID) (centralcell.Scope, error) {
-		return centralcell.Scope{Cell: "cell-a", Pool: "pool-a"}, nil
+		return centralcell.Scope{Cell: "cell-a", CellUID: "c1"}, nil
 	})
 	if err := validate(unregistered, attrs(cellA, "status", cur, old)); err == nil {
 		t.Fatal("an unregistered principal writes an instance")

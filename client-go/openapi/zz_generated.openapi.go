@@ -25,12 +25,14 @@ import (
 
 func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenAPIDefinition {
 	return map[string]common.OpenAPIDefinition{
+		v1alpha1.CellClassStatus{}.OpenAPIModelName():                      schema_ectobase_api_compute_v1alpha1_CellClassStatus(ref),
 		v1alpha1.CellFailureDomain{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_CellFailureDomain(ref),
 		v1alpha1.CellHealth{}.OpenAPIModelName():                           schema_ectobase_api_compute_v1alpha1_CellHealth(ref),
 		v1alpha1.CellHost{}.OpenAPIModelName():                             schema_ectobase_api_compute_v1alpha1_CellHost(ref),
 		v1alpha1.CellHostCounts{}.OpenAPIModelName():                       schema_ectobase_api_compute_v1alpha1_CellHostCounts(ref),
+		v1alpha1.CellNetworkPlugin{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_CellNetworkPlugin(ref),
+		v1alpha1.CellNetworkProfile{}.OpenAPIModelName():                   schema_ectobase_api_compute_v1alpha1_CellNetworkProfile(ref),
 		v1alpha1.CellProvider{}.OpenAPIModelName():                         schema_ectobase_api_compute_v1alpha1_CellProvider(ref),
-		v1alpha1.CellReference{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_CellReference(ref),
 		v1alpha1.CellRegistration{}.OpenAPIModelName():                     schema_ectobase_api_compute_v1alpha1_CellRegistration(ref),
 		v1alpha1.ComputeCell{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_ComputeCell(ref),
 		v1alpha1.ComputeCellList{}.OpenAPIModelName():                      schema_ectobase_api_compute_v1alpha1_ComputeCellList(ref),
@@ -47,13 +49,6 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.MachineInterface{}.OpenAPIModelName():                     schema_ectobase_api_compute_v1alpha1_MachineInterface(ref),
 		v1alpha1.MachineList{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_MachineList(ref),
 		v1alpha1.MachineMigrationStatus{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref),
-		v1alpha1.MachinePool{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_MachinePool(ref),
-		v1alpha1.MachinePoolClassStatus{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachinePoolClassStatus(ref),
-		v1alpha1.MachinePoolList{}.OpenAPIModelName():                      schema_ectobase_api_compute_v1alpha1_MachinePoolList(ref),
-		v1alpha1.MachinePoolNetworkPlugin{}.OpenAPIModelName():             schema_ectobase_api_compute_v1alpha1_MachinePoolNetworkPlugin(ref),
-		v1alpha1.MachinePoolNetworkProfile{}.OpenAPIModelName():            schema_ectobase_api_compute_v1alpha1_MachinePoolNetworkProfile(ref),
-		v1alpha1.MachinePoolSpec{}.OpenAPIModelName():                      schema_ectobase_api_compute_v1alpha1_MachinePoolSpec(ref),
-		v1alpha1.MachinePoolStatus{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_MachinePoolStatus(ref),
 		v1alpha1.MachineSpec{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_MachineSpec(ref),
 		v1alpha1.MachineStatus{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_MachineStatus(ref),
 		v1alpha1.MachineVolume{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_MachineVolume(ref),
@@ -473,6 +468,44 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 	}
 }
 
+func schema_ectobase_api_compute_v1alpha1_CellClassStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellClassStatus is the cell's capacity for one machine class.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is the MachineClass name.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"allocatable": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Allocatable is how many more instances of the class the cell can place, computed by the cell against its hosts.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"allocated": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Allocated is how many instances of the class the cell has already accounted for in Allocatable.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+				},
+				Required: []string{"name", "allocatable", "allocated"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_compute_v1alpha1_CellFailureDomain(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -637,6 +670,97 @@ func schema_ectobase_api_compute_v1alpha1_CellHostCounts(ref common.ReferenceCal
 	}
 }
 
+func schema_ectobase_api_compute_v1alpha1_CellNetworkPlugin(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellNetworkPlugin is one network plugin of a profile: a host's NetworkPlugin without its capacity.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"attributes": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.NetworkPluginAttribute{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"deviceKinds": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "DeviceKinds are the kinds the hosts realize through the plugin.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"name"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.NetworkPluginAttribute{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_CellNetworkProfile(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellNetworkProfile is the network plugins some live host of a cell has.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"plugins": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.CellNetworkPlugin{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"plugins"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.CellNetworkPlugin{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_compute_v1alpha1_CellProvider(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -675,34 +799,6 @@ func schema_ectobase_api_compute_v1alpha1_CellProvider(ref common.ReferenceCallb
 					},
 				},
 				Required: []string{"kind", "name", "uid"},
-			},
-		},
-	}
-}
-
-func schema_ectobase_api_compute_v1alpha1_CellReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "CellReference names a ComputeCell by name and UID.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"name": {
-						SchemaProps: spec.SchemaProps{
-							Default: "",
-							Type:    []string{"string"},
-							Format:  "",
-						},
-					},
-					"uid": {
-						SchemaProps: spec.SchemaProps{
-							Default: "",
-							Type:    []string{"string"},
-							Format:  "",
-						},
-					},
-				},
-				Required: []string{"name", "uid"},
 			},
 		},
 	}
@@ -749,7 +845,7 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCell(ref common.ReferenceCallba
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "ComputeCell is a cell registered with central: its designated pool, its principal and its health.",
+				Description: "ComputeCell is a cell registered with central, the unit of central compute placement (direct cell placement): its principal, its capacity and its health. Central selects a cell; the cell selects a host.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -844,17 +940,9 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellSpec(ref common.ReferenceCa
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "ComputeCellSpec is the operator's.",
+				Description: "ComputeCellSpec is the operator's. The cell's labels are its placement topology: a Machine's spec.cellSelector, a grant's allowed topology and a VolumePool's reachableFrom select over them.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"pool": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Pool is the cell's designated MachinePool, whose spec.cellRef names this cell back. Immutable.",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
 					"lifecycle": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Lifecycle: Active (the default), Cordoned (no new placement), Draining (Machines migrated or deleted), Retired (empty, verified; final). A cell is created Active or Cordoned; it moves Active ↔ Cordoned ↔ Draining → Retired.",
@@ -877,7 +965,6 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellSpec(ref common.ReferenceCa
 						},
 					},
 				},
-				Required: []string{"pool"},
 			},
 		},
 		Dependencies: []string{
@@ -889,7 +976,7 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellStatus(ref common.Reference
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "ComputeCellStatus: registration and health are the cell's broker's; conditions are one writer each (spec §4).",
+				Description: "ComputeCellStatus: registration, health, classes and network profiles are the cell's broker's; conditions are one writer each (spec §4).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"registration": {
@@ -904,6 +991,45 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellStatus(ref common.Reference
 							Ref:         ref(v1alpha1.CellHealth{}.OpenAPIModelName()),
 						},
 					},
+					"classes": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Classes reports the cell's capacity per machine class, written by its broker's capacity reporter.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.CellClassStatus{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"networkProfiles": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "NetworkProfiles are the combinations of network plugins the cell's live hosts have, deduplicated, written by its broker's capacity reporter: the central scheduler places a Machine only on a cell one of whose profiles realizes every NIC. Capacity is left out.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.CellNetworkProfile{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -914,7 +1040,8 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellStatus(ref common.Reference
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Type: []string{"array"},
+							Description: "Conditions: the broker's cell-owned ones and central's, Lost among them (written by central; only an operator clears it).",
+							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
@@ -931,7 +1058,7 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellStatus(ref common.Reference
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Providers are the central providers that apply to the cell, projected by central's controller manager: the VolumePools reachable from the cell's MachinePool or holding a grant assigned to it, the network plugins its MachinePool reports or a grant assigned to it names, and every provider with an outstanding obligation (a Fence) of an instance of the cell, until the obligation is settled. Stable identity and applicability only, never readiness: the broker reads it from its own ComputeCell, and reads no provider object (design §4.26).",
+							Description: "Providers are the central providers that apply to the cell, projected by central's controller manager: the VolumePools reachable from the cell's labels or holding a grant assigned to it, the network plugins its network profiles list or a grant assigned to it names, and every provider with an outstanding obligation (a Fence) of an instance of the cell, until the obligation is settled. Stable identity and applicability only, never readiness: the broker reads it from its own ComputeCell, and reads no provider object (design §4.26).",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -964,7 +1091,7 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellStatus(ref common.Reference
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.CellHealth{}.OpenAPIModelName(), v1alpha1.CellHost{}.OpenAPIModelName(), v1alpha1.CellProvider{}.OpenAPIModelName(), v1alpha1.CellRegistration{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			v1alpha1.CellClassStatus{}.OpenAPIModelName(), v1alpha1.CellHealth{}.OpenAPIModelName(), v1alpha1.CellHost{}.OpenAPIModelName(), v1alpha1.CellNetworkProfile{}.OpenAPIModelName(), v1alpha1.CellProvider{}.OpenAPIModelName(), v1alpha1.CellRegistration{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -1181,7 +1308,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineClassRecovery(ref common.Refere
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "MachineClassRecovery is how Machines of the class recover from a lost host or pool.",
+				Description: "MachineClassRecovery is how Machines of the class recover from a lost host or cell.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"policy": {
@@ -1356,9 +1483,9 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 							Format: "",
 						},
 					},
-					"targetPool": {
+					"targetCell": {
 						SchemaProps: spec.SchemaProps{
-							Description: "TargetPool and TargetHost are the attempt's optional hints.",
+							Description: "TargetCell and TargetHost are the attempt's optional hints.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -1403,7 +1530,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 					},
 					"targetLost": {
 						SchemaProps: spec.SchemaProps{
-							Description: "TargetLost is set once a live attempt saw its target's host or pool Lost. Its rollback then releases the target's grants without waiting for the dead pool, once the source's outcome is known not to be a success: a target that never received the Machine was never promoted.",
+							Description: "TargetLost is set once a live attempt saw its target's host or cell Lost. Its rollback then releases the target's grants without waiting for the dead cell, once the source's outcome is known not to be a success: a target that never received the Machine was never promoted.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -1450,326 +1577,6 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 	}
 }
 
-func schema_ectobase_api_compute_v1alpha1_MachinePool(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "MachinePool is a set of hosts that Machines can be placed on.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"kind": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"apiVersion": {
-						SchemaProps: spec.SchemaProps{
-							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"metadata": {
-						SchemaProps: spec.SchemaProps{
-							Default: map[string]interface{}{},
-							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
-						},
-					},
-					"spec": {
-						SchemaProps: spec.SchemaProps{
-							Default: map[string]interface{}{},
-							Ref:     ref(v1alpha1.MachinePoolSpec{}.OpenAPIModelName()),
-						},
-					},
-					"status": {
-						SchemaProps: spec.SchemaProps{
-							Default: map[string]interface{}{},
-							Ref:     ref(v1alpha1.MachinePoolStatus{}.OpenAPIModelName()),
-						},
-					},
-				},
-			},
-		},
-		Dependencies: []string{
-			v1alpha1.MachinePoolSpec{}.OpenAPIModelName(), v1alpha1.MachinePoolStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
-	}
-}
-
-func schema_ectobase_api_compute_v1alpha1_MachinePoolClassStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "MachinePoolClassStatus is the pool's capacity for one machine class.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"name": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Name is the MachineClass name.",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"allocatable": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Allocatable is how many more instances of the class the pool can place, computed by the pool against its hosts.",
-							Default:     0,
-							Type:        []string{"integer"},
-							Format:      "int64",
-						},
-					},
-					"allocated": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Allocated is how many instances of the class the pool has already accounted for in Allocatable.",
-							Default:     0,
-							Type:        []string{"integer"},
-							Format:      "int64",
-						},
-					},
-				},
-				Required: []string{"name", "allocatable", "allocated"},
-			},
-		},
-	}
-}
-
-func schema_ectobase_api_compute_v1alpha1_MachinePoolList(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "MachinePoolList is a list of MachinePool objects.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"kind": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"apiVersion": {
-						SchemaProps: spec.SchemaProps{
-							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"metadata": {
-						SchemaProps: spec.SchemaProps{
-							Default: map[string]interface{}{},
-							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
-						},
-					},
-					"items": {
-						SchemaProps: spec.SchemaProps{
-							Type: []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.MachinePool{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
-				},
-				Required: []string{"items"},
-			},
-		},
-		Dependencies: []string{
-			v1alpha1.MachinePool{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
-	}
-}
-
-func schema_ectobase_api_compute_v1alpha1_MachinePoolNetworkPlugin(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "MachinePoolNetworkPlugin is one network plugin of a profile: a host's NetworkPlugin without its capacity.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"name": {
-						SchemaProps: spec.SchemaProps{
-							Default: "",
-							Type:    []string{"string"},
-							Format:  "",
-						},
-					},
-					"attributes": {
-						SchemaProps: spec.SchemaProps{
-							Type: []string{"object"},
-							AdditionalProperties: &spec.SchemaOrBool{
-								Allows: true,
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.NetworkPluginAttribute{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
-					"deviceKinds": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "set",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "DeviceKinds are the kinds the hosts realize through the plugin.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Type:   []string{"string"},
-										Format: "",
-									},
-								},
-							},
-						},
-					},
-				},
-				Required: []string{"name"},
-			},
-		},
-		Dependencies: []string{
-			v1alpha1.NetworkPluginAttribute{}.OpenAPIModelName()},
-	}
-}
-
-func schema_ectobase_api_compute_v1alpha1_MachinePoolNetworkProfile(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "MachinePoolNetworkProfile is the network plugins some live host of a pool has.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"plugins": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-map-keys": []interface{}{
-									"name",
-								},
-								"x-kubernetes-list-type": "map",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Type: []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.MachinePoolNetworkPlugin{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
-				},
-				Required: []string{"plugins"},
-			},
-		},
-		Dependencies: []string{
-			v1alpha1.MachinePoolNetworkPlugin{}.OpenAPIModelName()},
-	}
-}
-
-func schema_ectobase_api_compute_v1alpha1_MachinePoolSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "MachinePoolSpec: topology is expressed through the pool's labels.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"cellRef": {
-						SchemaProps: spec.SchemaProps{
-							Description: "CellRef is the ComputeCell the pool is designated to, by name and UID; set once. The cell's spec.pool names the pool back. Rebinding a pool to another cell means deleting and recreating the pool (and the cell, whose spec.pool is immutable too).",
-							Ref:         ref(v1alpha1.CellReference{}.OpenAPIModelName()),
-						},
-					},
-				},
-			},
-		},
-		Dependencies: []string{
-			v1alpha1.CellReference{}.OpenAPIModelName()},
-	}
-}
-
-func schema_ectobase_api_compute_v1alpha1_MachinePoolStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "MachinePoolStatus is reported by the pool, and by the lifecycle controller.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"classes": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-map-keys": []interface{}{
-									"name",
-								},
-								"x-kubernetes-list-type": "map",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "Classes reports the pool's capacity per machine class.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.MachinePoolClassStatus{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
-					"networkProfiles": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "atomic",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "NetworkProfiles are the combinations of network plugins the pool's live hosts have, deduplicated, written by its broker's capacity reporter: the central scheduler places a Machine only on a pool one of whose profiles realizes every NIC. Capacity is left out.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.MachinePoolNetworkProfile{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
-					"conditions": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-map-keys": []interface{}{
-									"type",
-								},
-								"x-kubernetes-list-type": "map",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "Conditions holds Lost, written by the lifecycle controller. Only an operator clears it.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		Dependencies: []string{
-			v1alpha1.MachinePoolClassStatus{}.OpenAPIModelName(), v1alpha1.MachinePoolNetworkProfile{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
-	}
-}
-
 func schema_ectobase_api_compute_v1alpha1_MachineSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1789,9 +1596,9 @@ func schema_ectobase_api_compute_v1alpha1_MachineSpec(ref common.ReferenceCallba
 							Ref:         ref(v1alpha1.LocalObjectReference{}.OpenAPIModelName()),
 						},
 					},
-					"machinePoolSelector": {
+					"cellSelector": {
 						SchemaProps: spec.SchemaProps{
-							Description: "MachinePoolSelector restricts the pools the Machine may be placed on.",
+							Description: "CellSelector restricts the cells the Machine may be placed on: it selects over ComputeCell labels.",
 							Ref:         ref(metav1.LabelSelector{}.OpenAPIModelName()),
 						},
 					},
@@ -1888,7 +1695,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions holds VolumesReady, written by the instance controller, Recovery, written by the lifecycle controller while it recovers the Machine from a lost host or pool or on the recover annotation, and Migration, written by the lifecycle controller while it migrates it.",
+							Description: "Conditions holds VolumesReady, written by the instance controller, Recovery, written by the lifecycle controller while it recovers the Machine from a lost host or cell or on the recover annotation, and Migration, written by the lifecycle controller while it migrates it.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3613,7 +3420,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set only when reason is HostLost or PoolLost: the host is lost as a whole, and every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. They are never set for Manual, Migration or Terminated: those fence an epoch while its host is alive, and fencing its addresses would cut off healthy workloads on it.",
+							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set only when reason is HostLost or CellLost: the host is lost as a whole, and every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. They are never set for Manual, Migration or Terminated: those fence an epoch while its host is alive, and fencing its addresses would cut off healthy workloads on it.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3860,7 +3667,7 @@ func schema_ectobase_api_runtime_v1alpha1_Host(ref common.ReferenceCallback) com
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Host is one host of a pool, registered by its computelet. Its runtime.ectobase.dev/pool label names the pool; its other labels are topology.",
+				Description: "Host is one host of a cell, registered by its computelet. Its labels are topology.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -5087,7 +4894,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstance(ref common.ReferenceCa
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "MachineInstance is the realization of one Machine at one epoch on one pool.",
+				Description: "MachineInstance is the realization of one Machine at one epoch on one cell.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -5219,27 +5026,27 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 							Ref:         ref(runtimev1alpha1.InstanceClass{}.OpenAPIModelName()),
 						},
 					},
-					"poolSelector": {
+					"cellSelector": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PoolSelector restricts the pools the instance may be placed on.",
+							Description: "CellSelector restricts the cells the instance may be placed on: it selects over ComputeCell labels.",
 							Ref:         ref(metav1.LabelSelector{}.OpenAPIModelName()),
 						},
 					},
-					"poolRef": {
+					"cellRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PoolRef is the pool the scheduler placed the instance on.",
-							Ref:         ref(runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
+							Description: "CellRef is the ComputeCell the scheduler placed the instance on, by name and UID: set once (the commit), never changed. A cell recreated under the name is another cell, and inherits nothing.",
+							Ref:         ref(runtimev1alpha1.CellObjectReference{}.OpenAPIModelName()),
 						},
 					},
-					"previousPoolRef": {
+					"previousCellRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PreviousPoolRef is the pool the previous epoch's instance was placed on, set by the instance controller when it expands the next epoch. The scheduler prefers it among the pools that fit.",
-							Ref:         ref(runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
+							Description: "PreviousCellRef is the cell the previous epoch's instance was placed on, set by the instance controller when it expands the next epoch. The scheduler prefers it among the cells that fit.",
+							Ref:         ref(runtimev1alpha1.CellObjectReference{}.OpenAPIModelName()),
 						},
 					},
 					"hostRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HostRef is the host incarnation the host scheduler bound the instance to: the Host's name and UID. It is set only on a pool-cluster copy.",
+							Description: "HostRef is the host incarnation the host scheduler bound the instance to: the Host's name and UID. It is set only on a cell copy.",
 							Ref:         ref(runtimev1alpha1.HostReference{}.OpenAPIModelName()),
 						},
 					},
@@ -5308,7 +5115,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.InstanceClass{}.OpenAPIModelName(), runtimev1alpha1.InstanceInterface{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigration{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolume{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+			runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.InstanceClass{}.OpenAPIModelName(), runtimev1alpha1.InstanceInterface{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigration{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolume{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
 	}
 }
 
@@ -5378,7 +5185,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "HostAddresses is, on a central instance, the broker's reflection of the bound host's storage-network addresses (Host status.addresses). A Host that is gone keeps its last reflection, as a lost host must stay fenceable. The lifecycle controller copies it into a HostLost or PoolLost Fence of the instance's epoch (spec.hostAddresses).",
+							Description: "HostAddresses is, on a central instance, the broker's reflection of the bound host's storage-network addresses (Host status.addresses). A Host that is gone keeps its last reflection, as a lost host must stay fenceable. The lifecycle controller copies it into a HostLost or CellLost Fence of the instance's epoch (spec.hostAddresses).",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -5590,9 +5397,9 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 							Ref:         ref(runtime.RawExtension{}.OpenAPIModelName()),
 						},
 					},
-					"poolRef": {
+					"cellRef": {
 						SchemaProps: spec.SchemaProps{
-							Ref: ref(runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
+							Ref: ref(runtimev1alpha1.CellObjectReference{}.OpenAPIModelName()),
 						},
 					},
 					"epoch": {
@@ -5665,7 +5472,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName(), runtimev1alpha1.TypedObjectReference{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
+			runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName(), runtimev1alpha1.TypedObjectReference{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
 	}
 }
 
@@ -5673,7 +5480,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "NetworkAttachmentStatus is written by the grant's network provider: its phase, topology and context, whether it can be held from two hosts at once, the epochs it committed and promoted the grant at, and Ready. Its binding is written by the computelet on the pool copy, and by the broker on the central grant.",
+				Description: "NetworkAttachmentStatus is written by the grant's network provider: its phase, topology and context, whether it can be held from two hosts at once, the epochs it committed and promoted the grant at, and Ready. Its binding is written by the computelet on the cell copy, and by the broker on the central grant.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"phase": {
@@ -5690,7 +5497,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "AllowedTopology lists the pools, as label selectors over MachinePool labels, on which the provider can realize the grant. Any term may match; empty once Constrained means any pool.",
+							Description: "AllowedTopology lists the cells, as label selectors over ComputeCell labels, on which the provider can realize the grant. Any term may match; empty once Constrained means any cell.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -5703,7 +5510,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 					},
 					"context": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Context is opaque provider data for the pool's node agents, written once the grant is Ready.",
+							Description: "Context is opaque provider data for its cell's node agents, written once the grant is Ready.",
 							Type:        []string{"string"},
 							Format:      "byte",
 						},
@@ -5768,7 +5575,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkBinding(ref common.ReferenceCal
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "NetworkBinding is where a host plumbed a network grant: the computelet writes it on the pool copy once its machine is created, and the broker reflects it onto the central grant. The network provider commits the grant with it (the ERI NetworkRuntime.Commit's node and mac).",
+				Description: "NetworkBinding is where a host plumbed a network grant: the computelet writes it on the cell copy once its machine is created, and the broker reflects it onto the central grant. The network provider commits the grant with it (the ERI NetworkRuntime.Commit's node and mac).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"node": {
@@ -6373,9 +6180,9 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentSpec(ref common.Refere
 							Format:  "",
 						},
 					},
-					"poolRef": {
+					"cellRef": {
 						SchemaProps: spec.SchemaProps{
-							Ref: ref(runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
+							Ref: ref(runtimev1alpha1.CellObjectReference{}.OpenAPIModelName()),
 						},
 					},
 					"epoch": {
@@ -6403,7 +6210,7 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentSpec(ref common.Refere
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.StorageProviderReference{}.OpenAPIModelName()},
+			runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.StorageProviderReference{}.OpenAPIModelName()},
 	}
 }
 
@@ -6428,7 +6235,7 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref common.Refe
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "AllowedTopology lists the pools, as label selectors over MachinePool labels, on which the provider can realize the grant. Any term may match; empty once Constrained means any pool.",
+							Description: "AllowedTopology lists the cells, as label selectors over ComputeCell labels, on which the provider can realize the grant. Any term may match; empty once Constrained means any cell.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -7025,7 +6832,7 @@ func schema_ectobase_api_storage_v1alpha1_VolumePoolStatus(ref common.ReferenceC
 					},
 					"reachableFrom": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ReachableFrom selects, over MachinePool labels, the pools from which the pool's volumes can be attached.",
+							Description: "ReachableFrom selects, over ComputeCell labels, the cells from which the pool's volumes can be attached.",
 							Ref:         ref(metav1.LabelSelector{}.OpenAPIModelName()),
 						},
 					},

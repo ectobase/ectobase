@@ -45,7 +45,7 @@ var _ = Describe("the report reflector", func() {
 		}}
 		ww, err := client.NewWithWatch(centralCfg, client.Options{Scheme: scheme})
 		Expect(err).NotTo(HaveOccurred())
-		r := &broker.ReportReflector{Central: reader, CentralReader: interceptor.NewClient(ww, failing), Pool: pool, PoolName: servedPool, Probe: 200 * time.Millisecond}
+		r := &broker.ReportReflector{Central: reader, CentralReader: interceptor.NewClient(ww, failing), Pool: pool, CellName: servedCell, Probe: 200 * time.Millisecond}
 		rctx, cancel := context.WithCancel(ctx)
 		DeferCleanup(cancel)
 		go func() {
@@ -58,7 +58,7 @@ var _ = Describe("the report reflector", func() {
 		host := uuid.NewUUID()
 		name := runtimev1alpha1.HostProviderStatusName(host, runtimev1alpha1.ProviderVolumePool, poolObj.UID)
 		report := &runtimev1alpha1.HostProviderStatus{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: servedPool}},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: servedCell}},
 			Spec: runtimev1alpha1.HostProviderStatusSpec{
 				HostRef:     runtimev1alpha1.HostReference{Name: "h1", UID: host},
 				ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: poolObj.Name, UID: poolObj.UID},

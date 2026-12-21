@@ -108,7 +108,7 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 		for range n {
 			name := fmt.Sprintf("%s-h%d", ns, seq.Add(1))
 			h := &runtimev1alpha1.Host{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: cellPool}},
+				ObjectMeta: metav1.ObjectMeta{Name: name},
 				Spec:       runtimev1alpha1.HostSpec{Resources: resources(cpu, mem)},
 			}
 			Expect(mc.Create(ctx, h)).To(Succeed())
@@ -205,12 +205,12 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 	// the scheduler works on it.
 	place := func(name, cpu, mem string) time.Time {
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: cellPool, runtimev1alpha1.LabelMachineUID: "m-" + name}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: "m-" + name}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
 				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
 				Class:      runtimev1alpha1.InstanceClass{Name: "c-" + cpu, Resources: resources(cpu, mem)},
-				PoolRef:    &runtimev1alpha1.LocalObjectReference{Name: cellPool},
+				CellRef:    &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
 				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
 			},
 		}
@@ -221,7 +221,7 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 			}}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
 				ClassName: "evpn", InstanceName: name, InstanceUID: inst.UID, Interface: "eth0", Plugin: "evpn",
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: cellPool}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
 		Expect(mc.Create(ctx, na)).To(Succeed())
@@ -516,12 +516,12 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 					name := fmt.Sprintf("s%d-%d", w[0], w[1])
 					inst := &runtimev1alpha1.MachineInstance{
 						ObjectMeta: metav1.ObjectMeta{Namespace: ns + "-sweep", Name: name,
-							Labels: map[string]string{runtimev1alpha1.LabelPool: cellPool, runtimev1alpha1.LabelMachineUID: "m-" + name}},
+							Labels: map[string]string{runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: "m-" + name}},
 						Spec: runtimev1alpha1.MachineInstanceSpec{
 							MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
 							Epoch:      1, Role: runtimev1alpha1.RoleActive,
 							Class:   runtimev1alpha1.InstanceClass{Name: "c-10m", Resources: resources("10m", "16Mi")},
-							PoolRef: &runtimev1alpha1.LocalObjectReference{Name: cellPool},
+							CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
 							HostRef: &runtimev1alpha1.HostReference{Name: hs[w[0]]},
 						},
 					}

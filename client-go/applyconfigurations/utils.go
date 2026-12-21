@@ -25,6 +25,8 @@ import (
 func ForKind(kind schema.GroupVersionKind) interface{} {
 	switch kind {
 	// Group=compute.ectobase.dev, Version=v1alpha1
+	case v1alpha1.SchemeGroupVersion.WithKind("CellClassStatus"):
+		return &computev1alpha1.CellClassStatusApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellFailureDomain"):
 		return &computev1alpha1.CellFailureDomainApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellHealth"):
@@ -33,10 +35,12 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.CellHostApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellHostCounts"):
 		return &computev1alpha1.CellHostCountsApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("CellNetworkPlugin"):
+		return &computev1alpha1.CellNetworkPluginApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("CellNetworkProfile"):
+		return &computev1alpha1.CellNetworkProfileApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellProvider"):
 		return &computev1alpha1.CellProviderApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("CellReference"):
-		return &computev1alpha1.CellReferenceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellRegistration"):
 		return &computev1alpha1.CellRegistrationApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ComputeCell"):
@@ -63,18 +67,6 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.MachineInterfaceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineMigrationStatus"):
 		return &computev1alpha1.MachineMigrationStatusApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("MachinePool"):
-		return &computev1alpha1.MachinePoolApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("MachinePoolClassStatus"):
-		return &computev1alpha1.MachinePoolClassStatusApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("MachinePoolNetworkPlugin"):
-		return &computev1alpha1.MachinePoolNetworkPluginApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("MachinePoolNetworkProfile"):
-		return &computev1alpha1.MachinePoolNetworkProfileApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("MachinePoolSpec"):
-		return &computev1alpha1.MachinePoolSpecApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("MachinePoolStatus"):
-		return &computev1alpha1.MachinePoolStatusApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineSpec"):
 		return &computev1alpha1.MachineSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineStatus"):

@@ -25,11 +25,11 @@ import (
 // its owner's. TestBrokerPathsCoverTheTypes fails when a type gains a field
 // no list places.
 var (
-	instanceSpecFields = []string{"machineRef", "epoch", "role", "power", "class", "poolSelector", "poolRef", "previousPoolRef",
+	instanceSpecFields = []string{"machineRef", "epoch", "role", "power", "class", "cellSelector", "cellRef", "previousCellRef",
 		"migration", "migrationGroup", "targetHostRef", "interfaces", "volumes"} // not hostRef: the cell scheduler's
-	networkSpecFields = []string{"className", "instanceName", "instanceUID", "interface", "backendRef", "parameters", "poolRef",
+	networkSpecFields = []string{"className", "instanceName", "instanceUID", "interface", "backendRef", "parameters", "cellRef",
 		"epoch", "mode", "plugin", "selectors", "deviceKinds", "liveMigration"}
-	volumeSpecFields    = []string{"volumeRef", "instanceName", "instanceUID", "volume", "poolRef", "epoch", "mode", "storageProviderRef"}
+	volumeSpecFields    = []string{"volumeRef", "instanceName", "instanceUID", "volume", "cellRef", "epoch", "mode", "storageProviderRef"}
 	networkStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "committedEpoch",
 		"conditions"} // not binding: the computelet's
 	volumeStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "liveMigrationRefusal", "promotedEpoch", "conditions"}

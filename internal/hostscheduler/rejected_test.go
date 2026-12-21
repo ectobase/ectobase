@@ -71,7 +71,7 @@ func TestEligibleLeavesRejectedHostsOut(t *testing.T) {
 	if got := hostNames(Eligible(hosts, &inst, nil)); !reflect.DeepEqual(got, []string{"h-b"}) {
 		t.Errorf("Eligible = %v, want h-b only", got)
 	}
-	if msg := NoFitMessage(&inst, "pool-a"); !strings.Contains(msg, "hosts h-a, h-c rejected it") || !strings.Contains(msg, "add capacity to pool pool-a, or annotate the Machine compute.ectobase.dev/recover=1") {
+	if msg := NoFitMessage(&inst, "cell-a"); !strings.Contains(msg, "hosts h-a, h-c rejected it") || !strings.Contains(msg, "add capacity to cell cell-a, or annotate the Machine compute.ectobase.dev/recover=1") {
 		t.Errorf("NoFitMessage = %q, want it to name the hosts that rejected it", msg)
 	}
 }

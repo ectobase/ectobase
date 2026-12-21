@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	poolGrace      = 4 * time.Second
+	cellGrace      = 4 * time.Second
 	healthDeadline = 3 * time.Second
 	clusterRole    = "ectobase-cell"
 )
@@ -50,16 +50,15 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect((&cell.Reconciler{
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
-		PoolGrace:      poolGrace,
+		CellGrace:      cellGrace,
 		HealthDeadline: healthDeadline,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 })
 
-// newCell creates the ComputeCell name designated to pool and the pool,
-// bound back to it, as an operator does.
-func newCell(ctx context.Context, name, pool string) (*computev1alpha1.ComputeCell, *computev1alpha1.MachinePool) {
-	return testenv.CreateCell(ctx, central, name, pool, nil)
+// newCell creates the ComputeCell name, as an operator does.
+func newCell(ctx context.Context, name string) *computev1alpha1.ComputeCell {
+	return testenv.CreateCell(ctx, central, name, nil)
 }
 
 // register records the cell's registration as its broker would, naming

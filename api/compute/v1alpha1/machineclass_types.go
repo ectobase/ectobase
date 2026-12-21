@@ -9,7 +9,7 @@ import (
 )
 
 // RecoveryPolicy is what the lifecycle controller does with a Machine of the
-// class whose host or pool is lost.
+// class whose host or cell is lost.
 type RecoveryPolicy string
 
 const (
@@ -18,13 +18,13 @@ const (
 	RecoveryPolicyFenceAndRecover RecoveryPolicy = "FenceAndRecover"
 	// RecoveryPolicyWait fences the lost epoch, then waits for an operator.
 	RecoveryPolicyWait RecoveryPolicy = "Wait"
-	// RecoveryPolicyManual does nothing about a lost host or pool until an
+	// RecoveryPolicyManual does nothing about a lost host or cell until an
 	// operator asks.
 	RecoveryPolicyManual RecoveryPolicy = "Manual"
 )
 
 // MachineClassRecovery is how Machines of the class recover from a lost host
-// or pool.
+// or cell.
 type MachineClassRecovery struct {
 	// Policy is empty or one of FenceAndRecover, Wait and Manual; empty means
 	// FenceAndRecover.

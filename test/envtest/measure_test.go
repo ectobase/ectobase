@@ -198,7 +198,7 @@ var _ = Describe("the live migration's downtime measurement", Ordered, func() {
 	It("measures each phase over repeated live migrations, plain and with the broker restarted during each", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "dt", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, pool, func() []*fakeHost { return hosts })
+		releaseAtEnd(m, vol, golden, func() []*fakeHost { return hosts })
 		epoch := int64(1)
 		run := func(name string, n int, disturb func()) {
 			var ps []phases
@@ -214,7 +214,7 @@ var _ = Describe("the live migration's downtime measurement", Ordered, func() {
 			stopGoldenBroker()
 			startGoldenBroker()
 		})
-		releaseMachine(m, epoch, pool, hosts)
+		releaseMachine(m, epoch, golden, hosts)
 		deleteVolume(vol)
 	})
 })

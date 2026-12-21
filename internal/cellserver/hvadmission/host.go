@@ -26,24 +26,18 @@ import (
 )
 
 // host admits a host's write to its own Host (spec §4.6): on the main
-// resource spec.resources and its labels from the allowlist (the pool label
-// naming the cell's pool, the migration labels, Options.HostLabelKeys); in
+// resource spec.resources and its labels from the allowlist (the migration
+// labels, Options.HostLabelKeys); in
 // status the Ready and NetworkPluginsReady conditions, the storage addresses
 // its certificate names (see storageAddresses) and the network plugins.
-// spec.drain, Lost, Drained, lostAt and everything else are protected, and
-// the pool label can be neither changed nor removed.
+// spec.drain, Lost, Drained, lostAt and everything else are protected.
 func (p *Plugin) host(ctx context.Context, host string, a admission.Attributes, cur *runtimeapi.Host) error {
 	if cur.Name != host {
 		return fmt.Errorf("host %s writes only its own Host", host)
 	}
-	if cur.Labels[runtimev1alpha1.LabelPool] != p.o.Pool {
-		return fmt.Errorf("a Host of this cell carries %s=%s", runtimev1alpha1.LabelPool, p.o.Pool)
-	}
 	old, _ := a.GetOldObject().(*runtimeapi.Host)
 	if old == nil {
 		old = &runtimeapi.Host{ObjectMeta: fieldallow.CreatedMeta(cur)}
-	} else if old.Labels[runtimev1alpha1.LabelPool] != cur.Labels[runtimev1alpha1.LabelPool] {
-		return errors.New("a host does not change its pool")
 	}
 	want := old.DeepCopy()
 	switch a.GetSubresource() {
@@ -83,7 +77,7 @@ func (p *Plugin) host(ctx context.Context, host string, a admission.Attributes, 
 
 // hostLabelKeys are the labels a host may set on its Host.
 func (p *Plugin) hostLabelKeys() []string {
-	return append([]string{runtimev1alpha1.LabelPool, runtimev1alpha1.LabelLiveMigration, runtimev1alpha1.LabelMigrationGroup}, p.o.HostLabelKeys...)
+	return append([]string{runtimev1alpha1.LabelLiveMigration, runtimev1alpha1.LabelMigrationGroup}, p.o.HostLabelKeys...)
 }
 
 // hostMainPaths are the fields a host may own on its Host's main resource.

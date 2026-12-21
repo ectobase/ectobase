@@ -56,7 +56,7 @@ type VolumePoolStatus struct {
 	// Capacity is the pool's capacity in bytes.
 	// +optional
 	Capacity VolumePoolCapacity `json:"capacity,omitempty"`
-	// ReachableFrom selects, over MachinePool labels, the pools from which
+	// ReachableFrom selects, over ComputeCell labels, the cells from which
 	// the pool's volumes can be attached.
 	// +optional
 	ReachableFrom *metav1.LabelSelector `json:"reachableFrom,omitempty"`

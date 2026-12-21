@@ -37,20 +37,18 @@ var _ = Describe("golden path", Ordered, func() {
 
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 
-	// small is what central's MachinePool shows for class small.
-	small := func(g Gomega) computev1alpha1.MachinePoolClassStatus {
-		mp := &computev1alpha1.MachinePool{}
-		g.Expect(central.Get(ctx, client.ObjectKey{Name: goldenPool}, mp)).To(Succeed())
-		for _, c := range mp.Status.Classes {
+	// small is what the golden ComputeCell shows for class small.
+	small := func(g Gomega) computev1alpha1.CellClassStatus {
+		for _, c := range goldenCell(g).Status.Classes {
 			if c.Name == "small" {
 				return c
 			}
 		}
-		return computev1alpha1.MachinePoolClassStatus{}
+		return computev1alpha1.CellClassStatus{}
 	}
 	expectCapacity := func(allocatable, allocated int64) {
 		Eventually(func(g Gomega) {
-			g.Expect(small(g)).To(Equal(computev1alpha1.MachinePoolClassStatus{Name: "small", Allocatable: allocatable, Allocated: allocated}))
+			g.Expect(small(g)).To(Equal(computev1alpha1.CellClassStatus{Name: "small", Allocatable: allocatable, Allocated: allocated}))
 		}).Should(Succeed())
 	}
 
@@ -60,8 +58,8 @@ var _ = Describe("golden path", Ordered, func() {
 		m := &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
 			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef:     computev1alpha1.LocalObjectReference{Name: "small"},
-				MachinePoolSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenPool}},
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenName}},
 				Interfaces: []computev1alpha1.MachineInterface{{
 					Name:       "eth0",
 					Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"},
@@ -76,7 +74,7 @@ var _ = Describe("golden path", Ordered, func() {
 	}
 
 	// expectState waits until m reports state on a host at epoch 1, and its
-	// central instance shows what its pool copy reports: the Machine's host
+	// central instance shows what its cell copy reports: the Machine's host
 	// and state, and HostScheduled and Ready True at central's generation.
 	expectState := func(m *computev1alpha1.Machine, state computev1alpha1.MachineState) {
 		Eventually(func(g Gomega) {
@@ -142,7 +140,7 @@ var _ = Describe("golden path", Ordered, func() {
 	}
 
 	// release deletes m and, as central's garbage collector would (envtest
-	// runs none), its instance and grants, then waits for their pool copies
+	// runs none), its instance and grants, then waits for their cell copies
 	// to go.
 	release := func(m *computev1alpha1.Machine) {
 		Expect(central.Delete(ctx, m)).To(Succeed())
@@ -153,9 +151,9 @@ var _ = Describe("golden path", Ordered, func() {
 		} {
 			Expect(client.IgnoreNotFound(central.Delete(ctx, obj))).To(Succeed())
 		}
-		Eventually(pool.Get).WithArguments(ctx, key(m.Name+".e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
-		Eventually(pool.Get).WithArguments(ctx, key(m.Name+".e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
-		Eventually(pool.Get).WithArguments(ctx, key(m.Name+".e1.root"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(golden.Get).WithArguments(ctx, key(m.Name+".e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(golden.Get).WithArguments(ctx, key(m.Name+".e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(golden.Get).WithArguments(ctx, key(m.Name+".e1.root"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 		Eventually(central.Get).WithArguments(ctx, key(m.Name+".e1.root"), &runtimev1alpha1.VolumeAttachment{}).
 			Should(Satisfy(apierrors.IsNotFound), "the volumeprovider unpublished the grant and let it go")
 		Eventually(central.Get).WithArguments(ctx, key(m.Name+".e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).
@@ -185,7 +183,7 @@ var _ = Describe("golden path", Ordered, func() {
 		Expect(vol.Status.AttachmentEpoch).To(Equal(int64(1)))
 	})
 
-	It("reports the instance against the pool's capacity", func() {
+	It("reports the instance against the cell's capacity", func() {
 		expectCapacity(3, 1)
 	})
 

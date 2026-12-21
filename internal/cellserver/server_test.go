@@ -32,7 +32,7 @@ import (
 
 func TestValidate(t *testing.T) {
 	valid := func() Options {
-		return Options{ClientCAFile: "/ca.crt", Pool: "pool-a", HostLabelKeys: []string{"zone", "topology.ectobase.dev/rack"},
+		return Options{ClientCAFile: "/ca.crt", HostLabelKeys: []string{"zone", "topology.ectobase.dev/rack"},
 			HostLeaseNamespace: "ectobase-system", HostLeaseDurationMin: 20 * time.Second, HostLeaseDurationMax: time.Minute}
 	}
 	for name, tt := range map[string]struct {
@@ -42,8 +42,6 @@ func TestValidate(t *testing.T) {
 		"valid":              {func(*Options) {}, true},
 		"min equals max":     {func(o *Options) { o.HostLeaseDurationMax = o.HostLeaseDurationMin }, true},
 		"no client CA":       {func(o *Options) { o.ClientCAFile = "" }, false},
-		"no pool":            {func(o *Options) { o.Pool = "" }, false},
-		"invalid pool":       {func(o *Options) { o.Pool = "Pool.A" }, false},
 		"invalid label key":  {func(o *Options) { o.HostLabelKeys = []string{"bad key"} }, false},
 		"election namespace": {func(o *Options) { o.HostLeaseNamespace = "ectobase-election" }, false},
 		"no lease namespace": {func(o *Options) { o.HostLeaseNamespace = "" }, false},
@@ -63,7 +61,7 @@ func TestValidate(t *testing.T) {
 // every writer, then the controllers' field ownership; each refuses what
 // the other would admit.
 func TestChainOrder(t *testing.T) {
-	o := &Options{Pool: "pool-a", HostLeaseNamespace: "ectobase-system", HostLeaseDurationMin: 20 * time.Second, HostLeaseDurationMax: time.Minute,
+	o := &Options{HostLeaseNamespace: "ectobase-system", HostLeaseDurationMin: 20 * time.Second, HostLeaseDurationMax: time.Minute,
 		boundary: boundary.New(boundary.Hooks{}), progress: &fencingtoken.Progress{}}
 	id := func(g string) user.Info {
 		return &user.DefaultInfo{Name: g, Groups: []string{g, user.AllAuthenticated}}

@@ -165,17 +165,17 @@ var _ = Describe("Machine", func() {
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
 	})
 
-	It("lets a pool report its capacity through the status subresource", func() {
-		pool := &computev1alpha1.MachinePool{ObjectMeta: metav1.ObjectMeta{GenerateName: "pool-"}}
+	It("lets a cell report its capacity through the status subresource", func() {
+		pool := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{GenerateName: "cell-"}}
 		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, pool)
 
-		status := computeac.MachinePool(pool.Name).WithStatus(computeac.MachinePoolStatus().WithClasses(
-			computeac.MachinePoolClassStatus().WithName("small").WithAllocatable(3).WithAllocated(1)))
-		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-pool"))).To(Succeed())
+		status := computeac.ComputeCell(pool.Name).WithStatus(computeac.ComputeCellStatus().WithClasses(
+			computeac.CellClassStatus().WithName("small").WithAllocatable(3).WithAllocated(1)))
+		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-broker"))).To(Succeed())
 
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), pool)).To(Succeed())
-		Expect(pool.Status.Classes).To(ConsistOf(computev1alpha1.MachinePoolClassStatus{Name: "small", Allocatable: 3, Allocated: 1}))
+		Expect(pool.Status.Classes).To(ConsistOf(computev1alpha1.CellClassStatus{Name: "small", Allocatable: 3, Allocated: 1}))
 	})
 
 	It("rejects an interface that names no NetworkAttachmentClass, on create and when it is added, and keeps an interface's class", func() {

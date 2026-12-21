@@ -58,7 +58,7 @@ func setStatusCondition(ctx context.Context, obj client.Object, conditions *[]me
 func registerHost(ctx context.Context, host string) {
 	GinkgoHelper()
 	_, err := hostClient(host).RuntimeV1alpha1().Hosts().Apply(ctx, runtimeac.Host(host).
-		WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-a", "zone": "z"}).
+		WithLabels(map[string]string{"zone": "z"}).
 		WithSpec(runtimeac.HostSpec().WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")})),
 		computeletApply)
 	Expect(err).NotTo(HaveOccurred())
@@ -121,7 +121,7 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 		Expect(got.Status.Addresses).To(Equal([]string{"10.0.0.1", "fd00:10::1"}))
 	})
 
-	It("refuses a host that clears Lost or Drained, sets spec.drain or changes its pool label (§8.2)", func(ctx SpecContext) {
+	It("refuses a host that clears Lost or Drained, sets spec.drain or labels its Host with a cell (§8.2)", func(ctx SpecContext) {
 		h := "h-" + uuidShort()
 		registerHost(ctx, h)
 		host := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}}
@@ -142,36 +142,35 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 			_, err := hosts.Patch(ctx, h, types.JSONPatchType, []byte(fmt.Sprintf(`[{"op":"remove","path":"/status/conditions/%d"}]`, i)), metav1.PatchOptions{}, "status")
 			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "removing %s: %v", c.Type, err)
 		}
-		_, err = hosts.Apply(ctx, runtimeac.Host(h).WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-a"}).
-			WithSpec(runtimeac.HostSpec().WithDrain(true)), metav1.ApplyOptions{FieldManager: "ectobase-computelet-drain", Force: true})
+		_, err = hosts.Apply(ctx, runtimeac.Host(h).WithSpec(runtimeac.HostSpec().WithDrain(true)), metav1.ApplyOptions{FieldManager: "ectobase-computelet-drain", Force: true})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "spec.drain: %v", err)
-		_, err = hosts.Apply(ctx, runtimeac.Host(h).WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-b", "zone": "z"}).
+		_, err = hosts.Apply(ctx, runtimeac.Host(h).WithLabels(map[string]string{runtimev1alpha1.LabelCell: "cell-b", "zone": "z"}).
 			WithSpec(runtimeac.HostSpec().WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")})),
 			computeletApply)
-		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "pool label: %v", err)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a cell label: %v", err)
 
 		got := &runtimev1alpha1.Host{}
 		Expect(admin.Get(ctx, client.ObjectKey{Name: h}, got)).To(Succeed())
 		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, runtimev1alpha1.ConditionLost)).To(BeTrue())
 		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, runtimev1alpha1.ConditionDrained)).To(BeTrue())
 		Expect(got.Spec.Drain).To(BeFalse())
-		Expect(got.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, "pool-a"))
+		Expect(got.Labels).NotTo(HaveKey(runtimev1alpha1.LabelCell))
 	})
 
-	It("lets a host register itself, and only itself, with the cell's pool and its allowed labels", func(ctx SpecContext) {
+	It("lets a host register itself, and only itself, with its allowed labels", func(ctx SpecContext) {
 		h := "h-" + uuidShort()
 		registerHost(ctx, h)
 		_, err := hostClient(h).RuntimeV1alpha1().Hosts().Apply(ctx, runtimeac.Host(h).
-			WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-a", "zone": "z", "other": "x"}).
+			WithLabels(map[string]string{"zone": "z", "other": "x"}).
 			WithSpec(runtimeac.HostSpec().WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")})),
 			computeletApply)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a label off the allowlist: %v", err)
 		g := "g-" + uuidShort()
 		_, err = hostClient(g).RuntimeV1alpha1().Hosts().Apply(ctx, runtimeac.Host(g).
-			WithLabels(map[string]string{runtimev1alpha1.LabelPool: "pool-b"}).
+			WithLabels(map[string]string{runtimev1alpha1.LabelCell: "cell-b"}).
 			WithSpec(runtimeac.HostSpec().WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")})),
 			computeletApply)
-		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "another pool: %v", err)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a cell label: %v", err)
 	})
 
 	It("refuses a host that renews the broker's election Lease or another host's Lease (§8.2)", func(ctx SpecContext) {

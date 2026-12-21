@@ -19,49 +19,32 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 )
 
-// CreatePlaceablePool creates the MachinePool name with labels, a
-// ComputeCell "cell-<name>" designated to it, both bound in both
-// directions, and the cell's conditions written as a central admin
-// (Registered, Connected, HealthReported, SchedulingReady True): a pool
-// central's scheduler places on, for suites that run no CellReconciler
-// and no broker. It returns the pool.
-func CreatePlaceablePool(ctx context.Context, c client.Client, name string, labels map[string]string) *computev1alpha1.MachinePool {
-	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-" + name}, Spec: computev1alpha1.ComputeCellSpec{Pool: name}}
+// CreatePlaceableCell creates the ComputeCell name with labels, and its
+// conditions written as a central admin (Registered, Connected,
+// HealthReported, SchedulingReady True): a cell central's scheduler places
+// on once it reports capacity, for suites that run no CellReconciler and
+// no broker. It returns the cell.
+func CreatePlaceableCell(ctx context.Context, c client.Client, name string, labels map[string]string) *computev1alpha1.ComputeCell {
+	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
 	gomega.Expect(c.Create(ctx, cell)).To(gomega.Succeed())
-	pool := &computev1alpha1.MachinePool{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
-		Spec:       computev1alpha1.MachinePoolSpec{CellRef: &computev1alpha1.CellReference{Name: cell.Name, UID: cell.UID}},
-	}
-	gomega.Expect(c.Create(ctx, pool)).To(gomega.Succeed())
 	now := metav1.Now()
 	for _, t := range PlaceableConditions {
 		meta.SetStatusCondition(&cell.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue, Reason: "Test", LastTransitionTime: now})
 	}
 	gomega.Expect(c.Status().Update(ctx, cell)).To(gomega.Succeed())
 	ginkgo.DeferCleanup(func(ctx context.Context) {
-		_ = c.Delete(ctx, pool)
 		_ = c.Delete(ctx, cell) // no finalizer: no CellReconciler runs
 	})
-	return pool
+	return cell
 }
 
 // PlaceableConditions are the cell conditions placement requires
 // (cell.PlaceableConditions).
 var PlaceableConditions = cell.PlaceableConditions
-
-// DeletePool deletes pool as a spec's cleanup: central refuses the deletion
-// of a pool an instance or grant is still assigned to (PoolReferences), and
-// envtest runs no namespace controller to delete a spec's instances, so a
-// refused pool stays (every spec names its pools uniquely).
-func DeletePool(ctx context.Context, c client.Client, pool *computev1alpha1.MachinePool) error {
-	if err := c.Delete(ctx, pool); err != nil && !apierrors.IsForbidden(err) && !apierrors.IsNotFound(err) {
-		return err
-	}
-	return nil
-}
 
 // CreateCellNamespaces creates the cells' namespaces and the cells' shared
 // ClusterRole (empty: the rules are central's, plan A D-A3) that the
@@ -73,23 +56,14 @@ func CreateCellNamespaces(ctx context.Context, c client.Client, clusterRole stri
 	gomega.Expect(client.IgnoreAlreadyExists(c.Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: clusterRole}}))).To(gomega.Succeed())
 }
 
-// CreateCell creates the ComputeCell name designated to pool, and the
-// MachinePool pool (with labels) bound back to it, as an operator does: no
-// condition is written. With a CellReconciler running, the cell is not
-// deleted at the end of the spec (its finalizer waits for retirement);
-// the pool is.
-func CreateCell(ctx context.Context, c client.Client, name, pool string, labels map[string]string) (*computev1alpha1.ComputeCell, *computev1alpha1.MachinePool) {
-	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: computev1alpha1.ComputeCellSpec{Pool: pool}}
+// CreateCell creates the ComputeCell name with labels, as an operator
+// does: no condition is written. With a CellReconciler running, the cell
+// is not deleted at the end of the spec (its finalizer waits for
+// retirement).
+func CreateCell(ctx context.Context, c client.Client, name string, labels map[string]string) *computev1alpha1.ComputeCell {
+	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
 	gomega.Expect(c.Create(ctx, cell)).To(gomega.Succeed())
-	mp := &computev1alpha1.MachinePool{
-		ObjectMeta: metav1.ObjectMeta{Name: pool, Labels: labels},
-		Spec:       computev1alpha1.MachinePoolSpec{CellRef: &computev1alpha1.CellReference{Name: cell.Name, UID: cell.UID}},
-	}
-	gomega.Expect(c.Create(ctx, mp)).To(gomega.Succeed())
-	ginkgo.DeferCleanup(func(ctx context.Context) {
-		_ = c.Delete(ctx, mp)
-	})
-	return cell, mp
+	return cell
 }
 
 // RegisterCell records cell's registration as its broker does: identity
@@ -154,7 +128,7 @@ func StartCellHeartbeat(ctx context.Context, c client.Client, cell, holder strin
 
 // DeleteCell retires the ComputeCell name as an operator does (Active →
 // Cordoned → Draining → Retired), deletes it and waits until the
-// CellReconciler released it: its pool must be empty or gone. A spec that
+// CellReconciler released it: it must be empty. A spec that
 // recreates a cell of the same name calls it first.
 func DeleteCell(ctx context.Context, c client.Client, name string) {
 	for _, l := range []computev1alpha1.CellLifecycle{computev1alpha1.CellCordoned, computev1alpha1.CellDraining, computev1alpha1.CellRetired} {
@@ -172,4 +146,11 @@ func DeleteCell(ctx context.Context, c client.Client, name string) {
 	gomega.Eventually(func() bool {
 		return apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Name: name}, &computev1alpha1.ComputeCell{}))
 	}).Should(gomega.BeTrue(), "the CellReconciler releases a Retired, empty cell")
+}
+
+// TestCell is the cell a suite without ComputeCells commits its instances
+// and grants to: a reference by name and UID, as the scheduler commits
+// one, to no stored cell (nothing checks that one exists).
+func TestCell() *runtimev1alpha1.CellObjectReference {
+	return &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}
 }

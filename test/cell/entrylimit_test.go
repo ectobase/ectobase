@@ -30,14 +30,14 @@ import (
 )
 
 // brokerReport is what the broker's capacity reporter computes for class of
-// pool from the cell as c reads it (internal/broker's
+// the cell as c reads it (internal/broker's
 // CapacityReporter.Reconcile: the live hosts' records): allocatable and
 // allocated; -1, -1 if the class is not reported.
-func brokerReport(ctx context.Context, g Gomega, c client.Client, pool, class string) (int64, int64) {
+func brokerReport(ctx context.Context, g Gomega, c client.Client, class string) (int64, int64) {
 	cfg := &runtimev1alpha1.CellConfiguration{}
 	g.Expect(c.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellConfigurationName}, cfg)).To(Succeed())
 	hosts := &runtimev1alpha1.HostList{}
-	g.Expect(c.List(ctx, hosts, client.MatchingLabels{runtimev1alpha1.LabelPool: pool})).To(Succeed())
+	g.Expect(c.List(ctx, hosts)).To(Succeed())
 	leases := &coordinationv1.LeaseList{}
 	g.Expect(c.List(ctx, leases, client.InNamespace(runtimev1alpha1.DefaultHostLeaseNamespace))).To(Succeed())
 	recs := &runtimev1alpha1.HostAllocationList{}
@@ -52,7 +52,7 @@ func brokerReport(ctx context.Context, g Gomega, c client.Client, pool, class st
 	for _, i := range insts.Items {
 		classes[i.Spec.Class.Name] = i.Spec.Class.Resources
 	}
-	live := hostscheduler.LiveRecordedHosts(pool, hosts.Items, leases.Items, records, nil,
+	live := hostscheduler.LiveRecordedHosts(hosts.Items, leases.Items, records, nil,
 		func(*coordinationv1.Lease) bool { return true }, time.Now(), cfg.Spec)
 	roomy, _ := hostscheduler.FromRecords(live, records, "")
 	for _, c := range hostscheduler.Capacity(roomy, insts.Items, classes) {
@@ -69,7 +69,7 @@ func brokerReport(ctx context.Context, g Gomega, c client.Client, pool, class st
 var _ = Describe("a record at its entry limit", Ordered, func() {
 	const (
 		host = "full-h"
-		pool = "pool-a"
+		cell = "cell-a"
 		ns   = "full"
 	)
 	var (
@@ -84,7 +84,7 @@ var _ = Describe("a record at its entry limit", Ordered, func() {
 		var err error
 		c, err = client.New(cfg, client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())
-		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host, Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
+		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000"), corev1.ResourceMemory: resource.MustParse("1Ti")}}}
 		Expect(c.Create(ctx, h)).To(Succeed())
 		ready := metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionTrue).
@@ -118,14 +118,14 @@ var _ = Describe("a record at its entry limit", Ordered, func() {
 	instance := func(i int) *runtimev1alpha1.MachineInstance {
 		name := fmt.Sprintf("i%03d", i)
 		return &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: pool,
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: cell,
 				runtimev1alpha1.LabelMachineUID: "m-" + name}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
 				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
 				Class: runtimev1alpha1.InstanceClass{Name: "tiny", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1m"), corev1.ResourceMemory: resource.MustParse("1Mi")}},
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: pool},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: cell, UID: "cell-uid"},
 			},
 		}
 	}
@@ -188,7 +188,7 @@ var _ = Describe("a record at its entry limit", Ordered, func() {
 
 		By("the broker reports no room for the class, and its 513 copies allocated")
 		Eventually(func(g Gomega) {
-			allocatable, allocated := brokerReport(ctx, g, c, pool, "tiny")
+			allocatable, allocated := brokerReport(ctx, g, c, "tiny")
 			g.Expect(allocatable).To(BeZero())
 			g.Expect(allocated).To(BeEquivalentTo(runtimeapi.MaxAllocationEntries+1), "the class's copies, bound or waiting")
 		}).Should(Succeed())

@@ -6,6 +6,7 @@ package grantassignment_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,7 +31,7 @@ func attrs(cur, old kruntime.Object, kind, resource string, u string) admission.
 }
 
 func TestGrantAssignment(t *testing.T) {
-	instances := map[string]grantassignment.Instance{"web": {UID: "i1", Pool: "pool-a"}, "unplaced": {UID: "i2"}}
+	instances := map[string]grantassignment.Instance{"web": {UID: "i1", Cell: cellRef("cell-a/ca1")}, "unplaced": {UID: "i2"}}
 	p := grantassignment.New()
 	p.SetInstance(func(_ context.Context, _, name string) (grantassignment.Instance, bool, error) {
 		i, ok := instances[name]
@@ -42,14 +43,14 @@ func TestGrantAssignment(t *testing.T) {
 	na := func(instance, uid, pool string) *runtime.NetworkAttachment {
 		g := &runtime.NetworkAttachment{Spec: runtime.NetworkAttachmentSpec{InstanceName: instance, InstanceUID: types.UID(uid)}}
 		if pool != "" {
-			g.Spec.PoolRef = &runtime.LocalObjectReference{Name: pool}
+			g.Spec.CellRef = cellRef(pool)
 		}
 		return g
 	}
 	va := func(instance, uid, pool string) *runtime.VolumeAttachment {
 		g := &runtime.VolumeAttachment{Spec: runtime.VolumeAttachmentSpec{InstanceName: instance, InstanceUID: types.UID(uid)}}
 		if pool != "" {
-			g.Spec.PoolRef = &runtime.LocalObjectReference{Name: pool}
+			g.Spec.CellRef = cellRef(pool)
 		}
 		return g
 	}
@@ -61,14 +62,17 @@ func TestGrantAssignment(t *testing.T) {
 		{"create with the instance's UID", nil, na("web", "i1", ""), true},
 		{"create with another UID", nil, na("web", "i0", ""), false},
 		{"create for a missing instance", nil, na("gone", "i1", ""), false},
-		{"create assigned to the instance's pool", nil, na("web", "i1", "pool-a"), true},
-		{"create assigned to another pool", nil, na("web", "i1", "pool-b"), false},
-		{"assign the instance's pool", na("web", "i1", ""), na("web", "i1", "pool-a"), true},
-		{"assign another pool", na("web", "i1", ""), na("web", "i1", "pool-b"), false},
-		{"assign while the instance is unplaced", na("unplaced", "i2", ""), na("unplaced", "i2", "pool-a"), false},
-		{"assign after the instance was replaced", na("web", "i0", ""), na("web", "i0", "pool-a"), false},
-		{"unchanged", na("web", "i1", "pool-a"), na("web", "i1", "pool-a"), true},
-		{"unchanged after the instance was replaced", na("web", "i0", "pool-a"), na("web", "i0", "pool-a"), true},
+		{"create assigned to the instance's cell", nil, na("web", "i1", "cell-a/ca1"), true},
+		{"create assigned to another cell", nil, na("web", "i1", "cell-b/cb1"), false},
+		{"assign the instance's cell", na("web", "i1", ""), na("web", "i1", "cell-a/ca1"), true},
+		{"assign another cell", na("web", "i1", ""), na("web", "i1", "cell-b/cb1"), false},
+		// A cell recreated under the name is another cell (another UID).
+		{"create assigned to a recreated cell of the name", nil, na("web", "i1", "cell-a/ca2"), false},
+		{"assign a recreated cell of the name", na("web", "i1", ""), na("web", "i1", "cell-a/ca2"), false},
+		{"assign while the instance is unplaced", na("unplaced", "i2", ""), na("unplaced", "i2", "cell-a/ca1"), false},
+		{"assign after the instance was replaced", na("web", "i0", ""), na("web", "i0", "cell-a/ca1"), false},
+		{"unchanged", na("web", "i1", "cell-a/ca1"), na("web", "i1", "cell-a/ca1"), true},
+		{"unchanged after the instance was replaced", na("web", "i0", "cell-a/ca1"), na("web", "i0", "cell-a/ca1"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var old kruntime.Object
@@ -79,10 +83,10 @@ func TestGrantAssignment(t *testing.T) {
 				t.Errorf("NetworkAttachment: err = %v", err)
 			}
 			// The same rows for a VolumeAttachment.
-			cur := va(tc.cur.Spec.InstanceName, string(tc.cur.Spec.InstanceUID), poolOf(tc.cur.Spec.PoolRef))
+			cur := va(tc.cur.Spec.InstanceName, string(tc.cur.Spec.InstanceUID), cellOf(tc.cur.Spec.CellRef))
 			var oldVA kruntime.Object
 			if tc.old != nil {
-				oldVA = va(tc.old.Spec.InstanceName, string(tc.old.Spec.InstanceUID), poolOf(tc.old.Spec.PoolRef))
+				oldVA = va(tc.old.Spec.InstanceName, string(tc.old.Spec.InstanceUID), cellOf(tc.old.Spec.CellRef))
 			}
 			if err := p.Validate(context.Background(), attrs(cur, oldVA, "VolumeAttachment", "volumeattachments", "scheduler"), nil); (err == nil) != tc.ok {
 				t.Errorf("VolumeAttachment: err = %v", err)
@@ -115,7 +119,7 @@ func TestGrantAssignment(t *testing.T) {
 		t.Fatalf("an update keeping the controller: %v", err)
 	}
 
-	status := attrs(na("web", "i0", "pool-b"), na("web", "i0", ""), "NetworkAttachment", "networkattachments", "provider")
+	status := attrs(na("web", "i0", "cell-b/cb1"), na("web", "i0", ""), "NetworkAttachment", "networkattachments", "provider")
 	status = admission.NewAttributesRecord(status.GetObject(), status.GetOldObject(), status.GetKind(), "ns", "g", status.GetResource(), "status",
 		admission.Update, nil, false, status.GetUserInfo())
 	if err := p.Validate(context.Background(), status, nil); err != nil {
@@ -142,9 +146,19 @@ func TestGrantAssignmentNeedsALookup(t *testing.T) {
 	}
 }
 
-func poolOf(r *runtime.LocalObjectReference) string {
+// cellOf is r as "name/uid", "" for none.
+func cellOf(r *runtime.CellObjectReference) string {
 	if r == nil {
 		return ""
 	}
-	return r.Name
+	return r.Name + "/" + string(r.UID)
+}
+
+// cellRef parses "name/uid" (nil for "").
+func cellRef(s string) *runtime.CellObjectReference {
+	if s == "" {
+		return nil
+	}
+	name, uid, _ := strings.Cut(s, "/")
+	return &runtime.CellObjectReference{Name: name, UID: types.UID(uid)}
 }

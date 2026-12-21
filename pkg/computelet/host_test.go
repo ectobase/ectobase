@@ -37,14 +37,14 @@ var _ = Describe("host registration", func() {
 		return client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}
 	}
 
-	It("registers its Host Ready with the pool label and its resources, and keeps renewing its Lease", func() {
+	It("registers its Host Ready with its labels and its resources, and keeps renewing its Lease", func() {
 		h := newFakeHost()
 		stop := h.start()
 
 		Eventually(func(g Gomega) {
 			host := &runtimev1alpha1.Host{}
 			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
-			g.Expect(host.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, testPool))
+			g.Expect(host.Labels).NotTo(HaveKey(runtimev1alpha1.LabelCell))
 			g.Expect(host.Labels).To(HaveKeyWithValue("zone", "a"))
 			g.Expect(host.Spec.Resources.Cpu().String()).To(Equal("4"))
 			g.Expect(host.Spec.Resources.Memory().String()).To(Equal("8Gi"))
@@ -175,7 +175,7 @@ var _ = Describe("host registration", func() {
 		Eventually(func(g Gomega) {
 			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelLiveMigration, "true"))
 			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelMigrationGroup, "fake"))
-			g.Expect(labels(g)).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, testPool))
+			g.Expect(labels(g)).NotTo(HaveKey(runtimev1alpha1.LabelCell))
 		}).Should(Succeed())
 
 		h.machines.SetMigrationGroup("rack-b")
@@ -188,7 +188,7 @@ var _ = Describe("host registration", func() {
 
 		h.machines.SetCapability(capability.LiveMigration, "")
 		Eventually(func(g Gomega) { g.Expect(labels(g)).NotTo(HaveKey(runtimev1alpha1.LabelLiveMigration)) }).Should(Succeed())
-		Expect(labels(Default)).To(HaveKeyWithValue(runtimev1alpha1.LabelPool, testPool))
+		Expect(labels(Default)).NotTo(HaveKey(runtimev1alpha1.LabelCell))
 	})
 
 	It("removes a live-migration label a cell admin added while its MachineRuntime lacks the protocol, and keeps one it set itself (§4.24)", func() {

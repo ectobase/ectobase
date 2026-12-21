@@ -83,14 +83,14 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// A placed grant keeps the topology and liveMigration it shows; one placed
 	// before it was ever constrained is constrained first.
 	topology := na.Status.AllowedTopology
-	if na.Spec.PoolRef == nil || na.Status.Phase == "" {
+	if na.Spec.CellRef == nil || na.Status.Phase == "" {
 		allowed, live, err := r.hooks.Constrain(ctx, na)
 		if err != nil {
 			return r.hookFailed(ctx, na, "constraining", err, facts)
 		}
 		topology, facts.liveMigration = allowed, live
 	}
-	if na.Spec.PoolRef == nil {
+	if na.Spec.CellRef == nil {
 		// Constrain, without overwriting a later phase.
 		phase := runtimev1alpha1.GrantPhaseConstrained
 		if na.Status.Phase == runtimev1alpha1.GrantPhaseReady {

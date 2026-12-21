@@ -18,9 +18,9 @@ type VolumeAttachmentSpec struct {
 	InstanceUID types.UID `json:"instanceUID"`
 	Volume      string    `json:"volume"`
 	// +optional
-	PoolRef *LocalObjectReference `json:"poolRef,omitempty"`
-	Epoch   int64                 `json:"epoch"`
-	Mode    GrantMode             `json:"mode"`
+	CellRef *CellObjectReference `json:"cellRef,omitempty"`
+	Epoch   int64                `json:"epoch"`
+	Mode    GrantMode            `json:"mode"`
 	// StorageProviderRef is the VolumePool that serves the grant, by name
 	// and UID: set once, when the Volume is placed, and immutable. A cell
 	// reads the provider of a delivered grant from it, never from a label
@@ -36,9 +36,9 @@ type VolumeAttachmentStatus struct {
 	// Phase is the grant's progress; empty means Pending.
 	// +optional
 	Phase GrantPhase `json:"phase,omitempty"`
-	// AllowedTopology lists the pools, as label selectors over MachinePool
+	// AllowedTopology lists the cells, as label selectors over ComputeCell
 	// labels, on which the provider can realize the grant. Any term may match;
-	// empty once Constrained means any pool.
+	// empty once Constrained means any cell.
 	// +optional
 	// +listType=atomic
 	AllowedTopology []metav1.LabelSelector `json:"allowedTopology,omitempty"`

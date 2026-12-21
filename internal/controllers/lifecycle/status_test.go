@@ -145,17 +145,17 @@ func TestAwaitingSourceAnswer(t *testing.T) {
 		!strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=1") {
 		t.Errorf("Manual policy: %+v", c)
 	}
-	if c := AwaitingSourceAnswer(1, runtimev1alpha1.FenceReasonPoolLost, true); !strings.Contains(c.Message, "its instance is gone") {
+	if c := AwaitingSourceAnswer(1, runtimev1alpha1.FenceReasonCellLost, true); !strings.Contains(c.Message, "its instance is gone") {
 		t.Errorf("source gone: %+v", c)
 	}
 }
 
-// TestNoHostFits: a copy every host of its pool rejected for want of room is
+// TestNoHostFits: a copy every host of its cell rejected for want of room is
 // the operator's, and the Recovery condition says what to do.
 func TestNoHostFits(t *testing.T) {
-	c := NoHostFits(2, "pool-a", "hosts h-a, h-b rejected it for want of room")
+	c := NoHostFits(2, "cell-a", "hosts h-a, h-b rejected it for want of room")
 	if c.Status != metav1.ConditionFalse || c.Reason != computev1alpha1.ReasonAwaitingOperator ||
-		!strings.Contains(c.Message, "no host of pool pool-a can fit epoch 2") || !strings.Contains(c.Message, "h-a, h-b") ||
+		!strings.Contains(c.Message, "no host of cell cell-a can fit epoch 2") || !strings.Contains(c.Message, "h-a, h-b") ||
 		!strings.Contains(c.Message, "add capacity") || !strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=2") {
 		t.Errorf("%+v", c)
 	}

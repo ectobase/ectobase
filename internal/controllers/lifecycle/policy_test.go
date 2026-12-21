@@ -15,7 +15,7 @@ import (
 func TestDecide(t *testing.T) {
 	const (
 		host   = runtimev1alpha1.FenceReasonHostLost
-		pool   = runtimev1alpha1.FenceReasonPoolLost
+		cell   = runtimev1alpha1.FenceReasonCellLost
 		manual = runtimev1alpha1.FenceReasonManual
 		dead   = runtimev1alpha1.FenceReasonTerminated
 	)
@@ -25,15 +25,15 @@ func TestDecide(t *testing.T) {
 		want    Action
 	}{
 		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, host, FenceThenAdvance},
-		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, pool, FenceThenAdvance},
+		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, cell, FenceThenAdvance},
 		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, manual, FenceThenAdvance},
 		{"", host, FenceThenAdvance},
-		{"", pool, FenceThenAdvance},
+		{"", cell, FenceThenAdvance},
 		{runtimev1alpha1.RecoveryPolicyWait, host, FenceThenHold},
-		{runtimev1alpha1.RecoveryPolicyWait, pool, FenceThenHold},
+		{runtimev1alpha1.RecoveryPolicyWait, cell, FenceThenHold},
 		{runtimev1alpha1.RecoveryPolicyWait, manual, FenceThenAdvance},
 		{runtimev1alpha1.RecoveryPolicyManual, host, AwaitOperator},
-		{runtimev1alpha1.RecoveryPolicyManual, pool, AwaitOperator},
+		{runtimev1alpha1.RecoveryPolicyManual, cell, AwaitOperator},
 		{runtimev1alpha1.RecoveryPolicyManual, manual, FenceThenAdvance},
 		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, dead, FenceThenAdvance},
 		{"", dead, FenceThenAdvance},
@@ -84,7 +84,7 @@ func TestTrigger(t *testing.T) {
 			Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: reason,
 		}}}}
 	}
-	fenced := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Reason: runtimev1alpha1.FenceReasonPoolLost}}
+	fenced := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Reason: runtimev1alpha1.FenceReasonCellLost}}
 	// lostTarget is a migration target turned Active at epoch 2 (central
 	// committed), never promoted, whose computelet found its received
 	// execution state lost ([af] §4.22.2, "The recovery path").
@@ -103,7 +103,7 @@ func TestTrigger(t *testing.T) {
 		m        *computev1alpha1.Machine
 		inst     *runtimev1alpha1.MachineInstance
 		fence    *runtimev1alpha1.Fence
-		poolLost bool
+		cellLost bool
 		want     runtimev1alpha1.FenceReason
 	}{
 		{name: "nothing", m: machine(1, ""), inst: notRequested},
@@ -113,21 +113,21 @@ func TestTrigger(t *testing.T) {
 		{name: "the annotation is no number", m: machine(2, "now")},
 		{name: "the annotation names epoch 0 of a Machine not yet initialised", m: machine(0, "0")},
 		{name: "the annotation outranks a host loss", m: machine(1, "1"), inst: requested, want: runtimev1alpha1.FenceReasonManual},
-		{name: "a Fence of the epoch", m: machine(1, ""), fence: fenced, want: runtimev1alpha1.FenceReasonPoolLost},
-		{name: "a Fence outranks a host loss", m: machine(1, ""), inst: requested, fence: fenced, want: runtimev1alpha1.FenceReasonPoolLost},
-		{name: "the pool asks for recovery", m: machine(1, ""), inst: requested, want: runtimev1alpha1.FenceReasonHostLost},
-		{name: "the host loss outranks the pool loss", m: machine(1, ""), inst: requested, poolLost: true, want: runtimev1alpha1.FenceReasonHostLost},
-		{name: "the pool is lost", m: machine(1, ""), inst: notRequested, poolLost: true, want: runtimev1alpha1.FenceReasonPoolLost},
+		{name: "a Fence of the epoch", m: machine(1, ""), fence: fenced, want: runtimev1alpha1.FenceReasonCellLost},
+		{name: "a Fence outranks a host loss", m: machine(1, ""), inst: requested, fence: fenced, want: runtimev1alpha1.FenceReasonCellLost},
+		{name: "the cell asks for recovery", m: machine(1, ""), inst: requested, want: runtimev1alpha1.FenceReasonHostLost},
+		{name: "the host loss outranks the cell loss", m: machine(1, ""), inst: requested, cellLost: true, want: runtimev1alpha1.FenceReasonHostLost},
+		{name: "the cell is lost", m: machine(1, ""), inst: notRequested, cellLost: true, want: runtimev1alpha1.FenceReasonCellLost},
 		{name: "the machine terminated", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonTerminated), want: runtimev1alpha1.FenceReasonTerminated},
 		{name: "an interface was rebound", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonNetworkRebind), want: runtimev1alpha1.FenceReasonNetworkRebind},
-		{name: "the machine terminated, and the pool is lost", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonTerminated), poolLost: true, want: runtimev1alpha1.FenceReasonTerminated},
+		{name: "the machine terminated, and the cell is lost", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonTerminated), cellLost: true, want: runtimev1alpha1.FenceReasonTerminated},
 		{name: "a committed, unpromoted target whose received execution state is lost asks for Terminated recovery, not HostLost", m: machine(2, ""),
 			inst: lostTarget, want: runtimev1alpha1.FenceReasonTerminated},
 		{name: "a reason this controller does not know reads as a lost host", m: machine(1, ""), inst: requestedFor("Unheard"), want: runtimev1alpha1.FenceReasonHostLost},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := Trigger(tt.m, tt.inst, tt.fence, tt.poolLost); got != tt.want {
+			if got := Trigger(tt.m, tt.inst, tt.fence, tt.cellLost); got != tt.want {
 				t.Fatalf("Trigger = %q, want %q", got, tt.want)
 			}
 		})

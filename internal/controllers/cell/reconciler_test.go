@@ -27,16 +27,16 @@ import (
 )
 
 var _ = Describe("the CellReconciler", func() {
-	lost := func(ctx context.Context, pool string) func() bool {
+	lost := func(ctx context.Context, name string) func() bool {
 		return func() bool {
-			p := &computev1alpha1.MachinePool{}
-			Expect(central.Get(ctx, client.ObjectKey{Name: pool}, p)).To(Succeed())
+			p := &computev1alpha1.ComputeCell{}
+			Expect(central.Get(ctx, client.ObjectKey{Name: name}, p)).To(Succeed())
 			return meta.IsStatusConditionTrue(p.Status.Conditions, computev1alpha1.ConditionLost)
 		}
 	}
 
 	It("makes a cell's objects, holds its finalizer and turns Connected with the registered holder only", func(ctx SpecContext) {
-		cc, _ := newCell(ctx, "cell-c1", "pool-c1")
+		cc := newCell(ctx, "cell-c1")
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
 			g.Expect(cc.Finalizers).To(ContainElement(computev1alpha1.FinalizerCellProtection))
@@ -54,8 +54,8 @@ var _ = Describe("the CellReconciler", func() {
 		Eventually(condition(ctx, cc, computev1alpha1.ConditionRegistered)).Should(Equal(metav1.ConditionTrue))
 	})
 
-	It("declares the pool Lost when the heartbeat stays expired for the pool grace (interim until plan C)", func(ctx SpecContext) {
-		cc, mp := newCell(ctx, "cell-c2", "pool-c2")
+	It("declares the cell Lost when the heartbeat stays expired for the cell grace (interim until plan C)", func(ctx SpecContext) {
+		cc := newCell(ctx, "cell-c2")
 		register(ctx, cc, "identity-2")
 		// Renewed until a renewal is seen (two renewals in a row may reach
 		// the cache as one, a renewTime first seen), then once for 1 s, then
@@ -66,13 +66,13 @@ var _ = Describe("the CellReconciler", func() {
 		}).WithPolling(time.Second).Should(Equal(metav1.ConditionTrue))
 		renew(ctx, "cell-c2", "identity-2", 1)
 		Eventually(condition(ctx, cc, computev1alpha1.ConditionConnected)).Should(Equal(metav1.ConditionFalse), "a transition: it expired")
-		Eventually(lost(ctx, mp.Name), "20s").Should(BeTrue())
-		Expect(central.Get(ctx, client.ObjectKeyFromObject(mp), mp)).To(Succeed())
-		Expect(meta.FindStatusCondition(mp.Status.Conditions, computev1alpha1.ConditionLost).Reason).To(Equal(computev1alpha1.ReasonHeartbeatLost))
+		Eventually(lost(ctx, cc.Name), "20s").Should(BeTrue())
+		Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+		Expect(meta.FindStatusCondition(cc.Status.Conditions, computev1alpha1.ConditionLost).Reason).To(Equal(computev1alpha1.ReasonHeartbeatLost))
 	})
 
-	It("keeps a pool whose cell's clock lags far behind, as long as it renews", func(ctx SpecContext) {
-		cc, mp := newCell(ctx, "cell-c3", "pool-c3")
+	It("keeps a cell whose clock lags far behind, as long as it renews", func(ctx SpecContext) {
+		cc := newCell(ctx, "cell-c3")
 		register(ctx, cc, "identity-3")
 		// Renewed every 200ms for a second each, by a clock three hours
 		// behind: every renewTime is long past by the local clock.
@@ -93,21 +93,21 @@ var _ = Describe("the CellReconciler", func() {
 			stop()
 			<-done
 		})
-		Consistently(lost(ctx, mp.Name)).WithTimeout(3 * (time.Second + poolGrace)).Should(BeFalse())
+		Consistently(lost(ctx, cc.Name)).WithTimeout(3 * (time.Second + cellGrace)).Should(BeFalse())
 
 		By("stopping the renewals")
 		stop()
 		<-done
-		Eventually(lost(ctx, mp.Name)).Should(BeTrue())
+		Eventually(lost(ctx, cc.Name)).Should(BeTrue())
 	})
 
 	// direct is a CellReconciler of its own, at a clock the spec sets.
 	direct := func(c client.Client, now *time.Time) *cell.Reconciler {
-		return &cell.Reconciler{Client: c, APIReader: central, PoolGrace: time.Minute, Now: func() time.Time { return *now }}
+		return &cell.Reconciler{Client: c, APIReader: central, CellGrace: time.Minute, Now: func() time.Time { return *now }}
 	}
 
 	It("declares nothing Lost before a whole Lease duration plus grace has passed since it first saw the Lease", func(ctx SpecContext) {
-		cc, mp := newCell(ctx, "cell-c4", "pool-c4")
+		cc := newCell(ctx, "cell-c4")
 		register(ctx, cc, "identity-4")
 		// Renewed an hour ago by the local clock, for 30 s: by the renewTime
 		// alone it would be long lost (and the suite's reconciler, which
@@ -123,54 +123,57 @@ var _ = Describe("the CellReconciler", func() {
 			return res
 		}
 		Expect(reconcile().RequeueAfter).To(Equal(30*time.Second), "looks again when the Lease would expire")
-		Expect(lost(ctx, mp.Name)()).To(BeFalse(), "a restarted central does not take its own downtime for a loss")
+		Expect(lost(ctx, cc.Name)()).To(BeFalse(), "a restarted central does not take its own downtime for a loss")
 
 		now = started.Add(89 * time.Second)
 		Expect(reconcile().RequeueAfter).To(Equal(time.Second), "looks again at the Lease's duration plus grace, with no event to wait for")
-		Expect(lost(ctx, mp.Name)()).To(BeFalse())
+		Expect(lost(ctx, cc.Name)()).To(BeFalse())
 
 		now = started.Add(90 * time.Second)
 		reconcile()
-		Expect(lost(ctx, mp.Name)()).To(BeTrue(), "unrenewed for a whole duration plus grace since it was first seen")
+		Expect(lost(ctx, cc.Name)()).To(BeTrue(), "unrenewed for a whole duration plus grace since it was first seen")
 	})
 
-	It("declares Lost only on the pool as it read it", func(ctx SpecContext) {
-		cc, mp := newCell(ctx, "cell-c5", "pool-c5")
+	It("declares Lost only on the cell as it read it", func(ctx SpecContext) {
+		cc := newCell(ctx, "cell-c5")
 		register(ctx, cc, "identity-5")
 		testenv.RenewCellLease(ctx, central, "cell-c5", "identity-5", 30, time.Now())
-		read := &computev1alpha1.MachinePool{}
-		Expect(central.Get(ctx, client.ObjectKeyFromObject(mp), read)).To(Succeed())
+		read := &computev1alpha1.ComputeCell{}
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), read)).To(Succeed())
+			g.Expect(read.Finalizers).To(ContainElement(computev1alpha1.FinalizerCellProtection))
+		}).Should(Succeed())
 
-		By("an operator changing the pool's status after the reconciler read it")
-		clear := computeac.MachinePool(mp.Name).WithStatus(computeac.MachinePoolStatus().WithConditions(metav1ac.Condition().
+		By("an operator changing the cell's status after the reconciler read it")
+		clear := computeac.ComputeCell(cc.Name).WithStatus(computeac.ComputeCellStatus().WithConditions(metav1ac.Condition().
 			WithType(computev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason("Returned").
 			WithMessage("back in service").WithLastTransitionTime(metav1.Now())))
 		Expect(central.Status().Apply(ctx, clear, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
 
 		started := time.Now()
 		now := started
-		r := direct(stalePool{Client: central, pool: read}, &now)
+		r := direct(staleCell{Client: central, cell: read}, &now)
 		for _, at := range []time.Duration{0, 90 * time.Second} {
 			now = started.Add(at)
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cc)})
-			Expect(err).NotTo(HaveOccurred(), "a pool changed since it was read is looked at again on its change")
+			Expect(err).NotTo(HaveOccurred(), "a cell changed since it was read is looked at again on its change")
 		}
-		Expect(central.Get(ctx, client.ObjectKeyFromObject(mp), mp)).To(Succeed())
-		c := meta.FindStatusCondition(mp.Status.Conditions, computev1alpha1.ConditionLost)
+		Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+		c := meta.FindStatusCondition(cc.Status.Conditions, computev1alpha1.ConditionLost)
 		Expect(c).NotTo(BeNil())
-		Expect(c.Reason).To(Equal("Returned"), "Lost was declared on a pool that changed since it was read")
+		Expect(c.Reason).To(Equal("Returned"), "Lost was declared on a cell that changed since it was read")
 	})
 })
 
-// stalePool reads the MachinePool pool as it was read before it changed.
-type stalePool struct {
+// staleCell reads the ComputeCell cell as it was read before it changed.
+type staleCell struct {
 	client.Client
-	pool *computev1alpha1.MachinePool
+	cell *computev1alpha1.ComputeCell
 }
 
-func (c stalePool) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if p, ok := obj.(*computev1alpha1.MachinePool); ok && key.Name == c.pool.Name {
-		c.pool.DeepCopyInto(p)
+func (c staleCell) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if p, ok := obj.(*computev1alpha1.ComputeCell); ok && key.Name == c.cell.Name {
+		c.cell.DeepCopyInto(p)
 		return nil
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
@@ -178,7 +181,7 @@ func (c stalePool) Get(ctx context.Context, key client.ObjectKey, obj client.Obj
 
 var _ = Describe("HealthReported", func() {
 	It("turns HealthReported False when the sequence stops", func(ctx SpecContext) {
-		cc, _ := newCell(ctx, "cell-h1", "pool-h1")
+		cc := newCell(ctx, "cell-h1")
 		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported)).Should(Equal(metav1.ConditionFalse), "no report yet")
 		report := func(seq int64) {
 			Eventually(func() error {
@@ -206,7 +209,7 @@ var _ = Describe("a CellReconciler that starts observing", func() {
 	// and a stale sequence are no evidence of a live cell. A new cell is
 	// first seen alike.
 	It("leaves a cell with a stale Lease and a stale sequence unplaceable", func(ctx SpecContext) {
-		cc, mp := newCell(ctx, "cell-o1", "pool-o1")
+		cc := newCell(ctx, "cell-o1")
 		register(ctx, cc, "identity-o1")
 		renew(ctx, "cell-o1", "identity-o1", 60)
 		Eventually(func() error {
@@ -222,7 +225,7 @@ var _ = Describe("a CellReconciler that starts observing", func() {
 		Consistently(func() bool {
 			got := &computev1alpha1.ComputeCell{}
 			Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), got)).To(Succeed())
-			ok, _ := cell.Placeable(got, mp)
+			ok, _ := cell.Placeable(got)
 			return ok
 		}, "2s").Should(BeFalse())
 		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported), "10s").Should(Equal(metav1.ConditionFalse), "the sequence did not advance")
@@ -233,7 +236,7 @@ var _ = Describe("a recreated cell", func() {
 	// No principal carries over: a ServiceAccount (or any per-cell object)
 	// left behind by an earlier cell of the same name is replaced.
 	It("gets a new principal even when the earlier one survived", func(ctx SpecContext) {
-		cc, _ := newCell(ctx, "cell-x1", "pool-x1")
+		cc := newCell(ctx, "cell-x1")
 		sa := &corev1.ServiceAccount{}
 		key := types.NamespacedName{Namespace: "ectobase-cells", Name: "cell-x1"}
 		Eventually(func() error { return central.Get(ctx, key, sa) }).Should(Succeed())
@@ -257,7 +260,7 @@ var _ = Describe("a recreated cell", func() {
 		Expect(sa.UID).To(Equal(oldUID), "the earlier principal survived")
 
 		again := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-x1"},
-			Spec: computev1alpha1.ComputeCellSpec{Pool: "pool-x1", Lifecycle: computev1alpha1.CellActive}}
+			Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
 		Expect(central.Create(ctx, again)).To(Succeed())
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, key, sa)).To(Succeed())

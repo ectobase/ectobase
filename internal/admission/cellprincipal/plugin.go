@@ -13,10 +13,11 @@
 //
 //   - ComputeCell status: before registration only status.registration, set
 //     once, naming the caller's own UID and an identity; once registered,
-//     status.health, each report the next of the sequence, and the
-//     cell-owned conditions, and status.hosts. The registration never
-//     changes; status.providers is central's.
-//   - MachinePool status: status.classes and status.networkProfiles.
+//     status.health, each report the next of the sequence, the
+//     cell-owned conditions, status.hosts, and the capacity report
+//     (status.classes, status.networkProfiles). The registration never
+//     changes; status.providers and the central conditions (Lost among
+//     them) are central's.
 //   - MachineInstance status: the reflected fields and conditions;
 //     NetworkAttachment status: status.binding; no VolumeAttachment status.
 //   - Instances and grants: the broker's finalizer, added or removed.
@@ -129,14 +130,6 @@ func (p *Plugin) update(scope centralcell.Scope, uid types.UID, sub string, cur,
 			return errors.New("writes only its ComputeCell's status")
 		}
 		return cellStatus(uid, o, c)
-	case *compute.MachinePool:
-		o, ok := old.(*compute.MachinePool)
-		if !ok || sub != "status" {
-			return errors.New("writes only its MachinePool's status")
-		}
-		want := o.DeepCopy()
-		want.Status.Classes, want.Status.NetworkProfiles = c.Status.Classes, c.Status.NetworkProfiles
-		return same(want, c, o, fieldallow.Path("status", "classes"), fieldallow.Path("status", "networkProfiles"))
 	case *runtimeapi.MachineInstance:
 		o, ok := old.(*runtimeapi.MachineInstance)
 		if !ok {
@@ -222,7 +215,8 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 
 // cellStatus admits a write of the cell's own status: the registration,
 // set once by the principal it names (D-A12); then the health report, each
-// the next of its sequence; and the cell-owned conditions.
+// the next of its sequence; the cell-owned conditions; its hosts; and its
+// capacity report (classes and network profiles).
 func cellStatus(uid types.UID, old, cur *compute.ComputeCell) error {
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
@@ -256,7 +250,10 @@ func cellStatus(uid types.UID, old, cur *compute.ComputeCell) error {
 	// The cell's Host incarnations, from which central makes its provider
 	// reports (design §4.26); never its providers, which central projects.
 	want.Status.Hosts = cur.Status.Hosts
+	// The cell's capacity report: what the central scheduler places by.
+	want.Status.Classes, want.Status.NetworkProfiles = cur.Status.Classes, cur.Status.NetworkProfiles
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, computev1alpha1.CellOwnedConditions...)
 	return same(want, cur, old, append(fieldallow.ConditionPaths(computev1alpha1.CellOwnedConditions...),
-		fieldallow.Path("status", "health"), fieldallow.Path("status", "hosts"))...)
+		fieldallow.Path("status", "health"), fieldallow.Path("status", "hosts"),
+		fieldallow.Path("status", "classes"), fieldallow.Path("status", "networkProfiles"))...)
 }

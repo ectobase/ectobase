@@ -170,7 +170,7 @@ func TestRefusalForgottenOnceBothGone(t *testing.T) {
 	d := &DeliveryRefusals{}
 	key := types.NamespacedName{Namespace: "t", Name: "web.e1"}
 	d.Refused(key, 2, []string{"spec.epoch"})
-	r := &Reconciler{Central: central, CentralReader: central, Pool: pool, PoolReader: pool, PoolName: "pool-a", Refusals: d}
+	r := &Reconciler{Central: central, CentralReader: central, Pool: pool, PoolReader: pool, CellName: "pool-a", Refusals: d}
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
 		t.Fatal(err)
 	}

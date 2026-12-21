@@ -55,9 +55,9 @@ var _ = Describe("a cell principal's watch from a future resourceVersion", func(
 			Expect(central.Delete(ctx, &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: f.Name}})).To(Succeed())
 			return before + 1
 		}},
-		{"MachinePool cellRef changed (an etcd restore)", func(ctx context.Context, f *cellFixture) uint64 {
-			return restore(ctx, "/machinepools/"+f.Pool, func(o map[string]any) {
-				o["spec"].(map[string]any)["cellRef"].(map[string]any)["uid"] = "restored"
+		{"ComputeCell UID changed (an etcd restore of a recreated cell)", func(ctx context.Context, f *cellFixture) uint64 {
+			return restore(ctx, "/computecells/"+f.Name, func(o map[string]any) {
+				o["metadata"].(map[string]any)["uid"] = "restored"
 			})
 		}},
 	}
@@ -66,10 +66,10 @@ var _ = Describe("a cell principal's watch from a future resourceVersion", func(
 		change := in.change
 		It("is refused 410, and nothing past a change before it is delivered: "+in.name, func(ctx SpecContext) {
 			f := newCell(ctx, "future")
-			g := volumeGrant(ctx, placed(ctx, f.Pool, uniq("web")), uniq("va"))
+			g := volumeGrant(ctx, placed(ctx, f, uniq("web")), uniq("va"))
 			e := etcd()
 			future := bump(ctx, e) + margin
-			w, err := watchGrants(ctx, f.Cfg, f.Pool, strconv.FormatUint(future, 10))
+			w, err := watchGrants(ctx, f.Cfg, f.Name, strconv.FormatUint(future, 10))
 			var rec *recorder
 			if err == nil {
 				rec = record(w)

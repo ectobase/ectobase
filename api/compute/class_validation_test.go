@@ -105,39 +105,40 @@ func TestValidateMachineClass(t *testing.T) {
 	}
 }
 
-func TestValidateMachinePool(t *testing.T) {
-	valid := func() *MachinePool {
-		return &MachinePool{
-			ObjectMeta: metav1.ObjectMeta{Name: "pool-a"},
-			Status: MachinePoolStatus{Classes: []MachinePoolClassStatus{
+func TestValidateCellClasses(t *testing.T) {
+	valid := func() *ComputeCell {
+		return &ComputeCell{
+			ObjectMeta: metav1.ObjectMeta{Name: "cell-a"},
+			Spec:       ComputeCellSpec{Lifecycle: CellActive},
+			Status: ComputeCellStatus{Classes: []CellClassStatus{
 				{Name: "small", Allocatable: 3, Allocated: 1},
 			}},
 		}
 	}
 	tests := []struct {
 		name    string
-		mutate  func(*MachinePool)
+		mutate  func(*ComputeCell)
 		wantErr string
 	}{
-		{name: "valid", mutate: func(*MachinePool) {}},
+		{name: "valid", mutate: func(*ComputeCell) {}},
 		{
 			name:    "duplicate class",
-			mutate:  func(p *MachinePool) { p.Status.Classes = append(p.Status.Classes, p.Status.Classes[0]) },
+			mutate:  func(p *ComputeCell) { p.Status.Classes = append(p.Status.Classes, p.Status.Classes[0]) },
 			wantErr: "status.classes[1].name: Duplicate value",
 		},
 		{
 			name:    "missing class name",
-			mutate:  func(p *MachinePool) { p.Status.Classes[0].Name = "" },
+			mutate:  func(p *ComputeCell) { p.Status.Classes[0].Name = "" },
 			wantErr: "status.classes[0].name: Required value",
 		},
 		{
 			name:    "negative allocatable",
-			mutate:  func(p *MachinePool) { p.Status.Classes[0].Allocatable = -1 },
+			mutate:  func(p *ComputeCell) { p.Status.Classes[0].Allocatable = -1 },
 			wantErr: "status.classes[0].allocatable: Invalid value",
 		},
 		{
 			name:    "negative allocated",
-			mutate:  func(p *MachinePool) { p.Status.Classes[0].Allocated = -1 },
+			mutate:  func(p *ComputeCell) { p.Status.Classes[0].Allocated = -1 },
 			wantErr: "status.classes[0].allocated: Invalid value",
 		},
 	}
@@ -151,36 +152,36 @@ func TestValidateMachinePool(t *testing.T) {
 	}
 }
 
-func TestValidateMachinePoolNetworkProfiles(t *testing.T) {
-	profile := func() MachinePoolNetworkProfile {
-		return MachinePoolNetworkProfile{Plugins: []MachinePoolNetworkPlugin{{Name: "evpn.ectobase.dev", DeviceKinds: []DeviceKind{"TAP"},
+func TestValidateCellNetworkProfiles(t *testing.T) {
+	profile := func() CellNetworkProfile {
+		return CellNetworkProfile{Plugins: []CellNetworkPlugin{{Name: "evpn.ectobase.dev", DeviceKinds: []DeviceKind{"TAP"},
 			Attributes: map[string]NetworkPluginAttribute{"evpn.ectobase.dev/fabric": {String: ptr.To("default")}}}}}
 	}
 	for name, tc := range map[string]struct {
-		mutate  func(p *MachinePoolNetworkProfile)
+		mutate  func(p *CellNetworkProfile)
 		wantErr string
 	}{
-		"valid":     {mutate: func(*MachinePoolNetworkProfile) {}},
-		"duplicate": {mutate: func(p *MachinePoolNetworkProfile) { p.Plugins = append(p.Plugins, p.Plugins[0]) }, wantErr: "status.networkProfiles[0].plugins[1].name: Duplicate value"},
-		"bad name":  {mutate: func(p *MachinePoolNetworkProfile) { p.Plugins[0].Name = "Evpn" }, wantErr: "status.networkProfiles[0].plugins[0].name: Invalid value"},
-		"no value": {mutate: func(p *MachinePoolNetworkProfile) {
+		"valid":     {mutate: func(*CellNetworkProfile) {}},
+		"duplicate": {mutate: func(p *CellNetworkProfile) { p.Plugins = append(p.Plugins, p.Plugins[0]) }, wantErr: "status.networkProfiles[0].plugins[1].name: Duplicate value"},
+		"bad name":  {mutate: func(p *CellNetworkProfile) { p.Plugins[0].Name = "Evpn" }, wantErr: "status.networkProfiles[0].plugins[0].name: Invalid value"},
+		"no value": {mutate: func(p *CellNetworkProfile) {
 			p.Plugins[0].Attributes["evpn.ectobase.dev/fabric"] = NetworkPluginAttribute{}
 		}, wantErr: "exactly one of string, int, bool or version"},
-		"unknown kind":   {mutate: func(p *MachinePoolNetworkProfile) { p.Plugins[0].DeviceKinds = []DeviceKind{"tap"} }, wantErr: "status.networkProfiles[0].plugins[0].deviceKinds[0]: Unsupported value"},
-		"duplicate kind": {mutate: func(p *MachinePoolNetworkProfile) { p.Plugins[0].DeviceKinds = []DeviceKind{"TAP", "TAP"} }, wantErr: "status.networkProfiles[0].plugins[0].deviceKinds[1]: Duplicate value"},
-		"too many attributes": {mutate: func(p *MachinePoolNetworkProfile) {
+		"unknown kind":   {mutate: func(p *CellNetworkProfile) { p.Plugins[0].DeviceKinds = []DeviceKind{"tap"} }, wantErr: "status.networkProfiles[0].plugins[0].deviceKinds[0]: Unsupported value"},
+		"duplicate kind": {mutate: func(p *CellNetworkProfile) { p.Plugins[0].DeviceKinds = []DeviceKind{"TAP", "TAP"} }, wantErr: "status.networkProfiles[0].plugins[0].deviceKinds[1]: Duplicate value"},
+		"too many attributes": {mutate: func(p *CellNetworkProfile) {
 			for i := range capability.MaxAttributes {
 				p.Plugins[0].Attributes[fmt.Sprintf("a%d", i)] = NetworkPluginAttribute{Bool: ptr.To(true)}
 			}
 		}, wantErr: "status.networkProfiles[0].plugins[0].attributes: Too many: 33: must have at most 32 items"},
-		"string too long": {mutate: func(p *MachinePoolNetworkProfile) {
+		"string too long": {mutate: func(p *CellNetworkProfile) {
 			p.Plugins[0].Attributes["evpn.ectobase.dev/fabric"] = NetworkPluginAttribute{String: ptr.To(strings.Repeat("x", capability.MaxValueLength+1))}
 		}, wantErr: "status.networkProfiles[0].plugins[0].attributes[evpn.ectobase.dev/fabric].string: Too long"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := profile()
 			tc.mutate(&p)
-			mp := &MachinePool{ObjectMeta: metav1.ObjectMeta{Name: "pool-a"}, Status: MachinePoolStatus{NetworkProfiles: []MachinePoolNetworkProfile{p}}}
+			mp := &ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a"}, Spec: ComputeCellSpec{Lifecycle: CellActive}, Status: ComputeCellStatus{NetworkProfiles: []CellNetworkProfile{p}}}
 			errs := mp.Validate(context.Background()).ToAggregate()
 			if tc.wantErr == "" && errs != nil || tc.wantErr != "" && (errs == nil || !strings.Contains(errs.Error(), tc.wantErr)) {
 				t.Fatalf("%v, want %q", errs, tc.wantErr)

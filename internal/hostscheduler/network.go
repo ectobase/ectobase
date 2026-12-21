@@ -33,7 +33,7 @@ func NICs(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha
 // PluginUsage counts, per host and plugin, the NICs of the instances bound
 // to each host (terminating ones included: they hold their NICs until
 // their computelet released them), by their grant copies' plugin. nets are
-// the pool's network grant copies. A copy counts only for the instance
+// the cell's network grant copies. A copy counts only for the instance
 // that owns it (see grantOf), so a lingering copy of an earlier
 // incarnation of a Machine re-created under its name is not counted.
 func PluginUsage(instances []runtimev1alpha1.MachineInstance, nets map[types.NamespacedName]*runtimev1alpha1.NetworkAttachment) map[string]map[string]int64 {
@@ -115,18 +115,18 @@ func hostMisfit(h HostInfo, nics []netclass.NIC, need, used map[string]int64) st
 	return ""
 }
 
-// The bounds of NetworkMisfitMessage, so a pool of many hosts still gets a
+// The bounds of NetworkMisfitMessage, so a cell of many hosts still gets a
 // short message.
 const (
 	maxMisfitReasons       = 5
 	maxMisfitHostsPerGroup = 5
 )
 
-// NetworkMisfitMessage says why no host of pool realizes an instance's NICs.
+// NetworkMisfitMessage says why no host of cell realizes an instance's NICs.
 // It groups the hosts by reason, sorted by reason. It lists at most
 // maxMisfitReasons reasons, each with at most maxMisfitHostsPerGroup of its
 // hosts (sorted), and counts the rest.
-func NetworkMisfitMessage(pool string, misfits []HostMisfit) string {
+func NetworkMisfitMessage(cell string, misfits []HostMisfit) string {
 	byReason := map[string][]string{}
 	for _, m := range misfits {
 		byReason[m.Reason] = append(byReason[m.Reason], m.Host)
@@ -153,18 +153,18 @@ func NetworkMisfitMessage(pool string, misfits []HostMisfit) string {
 	if omitted > 0 {
 		parts = append(parts, fmt.Sprintf("and %d more host(s) for other reasons", omitted))
 	}
-	return fmt.Sprintf("no live host of pool %s can realize the instance's interfaces: %s", pool, strings.Join(parts, "; "))
+	return fmt.Sprintf("no live host of cell %s can realize the instance's interfaces: %s", cell, strings.Join(parts, "; "))
 }
 
-// UnplacedMessage says why inst is bound to no host of pool: when no host
+// UnplacedMessage says why inst is bound to no host of cell: when no host
 // realizes its NICs (misfits), NetworkMisfitMessage, else NoFitMessage.
 // Either way it names the hosts that rejected inst (RejectedHint).
-func UnplacedMessage(inst *runtimev1alpha1.MachineInstance, pool string, misfits []HostMisfit) string {
+func UnplacedMessage(inst *runtimev1alpha1.MachineInstance, cell string, misfits []HostMisfit) string {
 	if len(misfits) == 0 {
-		return NoFitMessage(inst, pool)
+		return NoFitMessage(inst, cell)
 	}
-	msg := NetworkMisfitMessage(pool, misfits)
-	if hint := RejectedHint(inst, pool); hint != "" {
+	msg := NetworkMisfitMessage(cell, misfits)
+	if hint := RejectedHint(inst, cell); hint != "" {
 		msg += "; " + hint
 	}
 	return msg

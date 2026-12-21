@@ -27,26 +27,25 @@ var _ = Describe("a cell without its CellConfiguration", func() {
 	ctx := context.Background()
 
 	It("registers and heartbeats, tells central it takes no placement, binds nothing, and recovers once a cell admin creates it", func() {
-		const name = "pool-unconfigured"
+		const name = "cell-unconfigured"
 		By("a cell whose installer has not created its CellConfiguration yet, with its three processes and one host")
-		c, cell := testenv.StartPool(scheme, name, testenv.WithoutCellConfiguration())
-		_, mp := testenv.CreateCell(ctx, central, cellOf(name), name, map[string]string{"golden": name})
+		c, cell := testenv.StartCellClient(scheme, testenv.WithoutCellConfiguration())
+		cc := testenv.CreateCell(ctx, central, name, map[string]string{"golden": name})
 		b := testenv.RunBroker(cell, scheme, brokerConfig(name))
 		stopControllers := testenv.StartCellControllers(cell, scheme)
-		h := newFakeHost("host-u1", name, c, cell)
+		h := newFakeHost("host-u1", c, cell)
 		h.start()
 		DeferCleanup(func(ctx SpecContext) {
 			h.stop()
 			stopControllers()
 			b.Stop()
-			// Nothing renews the cell's heartbeat any more: remove the pool
-			// before the CellReconciler declares it Lost, then the cell.
-			Expect(client.IgnoreNotFound(central.Delete(ctx, mp))).To(Succeed())
-			testenv.DeleteCell(ctx, central, cellOf(name))
+			// Nothing renews the cell's heartbeat any more: retire and
+			// delete the cell.
+			testenv.DeleteCell(ctx, central, name)
 		})
 		computeCell := func(g Gomega) *computev1alpha1.ComputeCell {
 			cc := &computev1alpha1.ComputeCell{}
-			g.Expect(central.Get(ctx, client.ObjectKey{Name: cellOf(name)}, cc)).To(Succeed())
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: name}, cc)).To(Succeed())
 			return cc
 		}
 		condition := func(g Gomega, t string) *metav1.Condition {
@@ -55,8 +54,7 @@ var _ = Describe("a cell without its CellConfiguration", func() {
 			return cond
 		}
 		room := func(g Gomega) int64 {
-			got := &computev1alpha1.MachinePool{}
-			g.Expect(central.Get(ctx, client.ObjectKey{Name: name}, got)).To(Succeed())
+			got := computeCell(g)
 			for _, cl := range got.Status.Classes {
 				if cl.Name == "small" {
 					return cl.Allocatable
@@ -85,18 +83,18 @@ var _ = Describe("a cell without its CellConfiguration", func() {
 			g.Expect(health.Hosts.Total).To(Equal(int32(1)), "the host is counted")
 			g.Expect(health.Hosts.Ready).To(Equal(int32(1)))
 			g.Expect(health.Hosts.Schedulable).To(BeZero())
-			g.Expect(room(g)).To(BeZero(), "central sees no room in the pool")
+			g.Expect(room(g)).To(BeZero(), "central sees no room in the cell")
 		}).WithTimeout(recoveryTimeout).Should(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(condition(g, computev1alpha1.ConditionSchedulingReady).Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(condition(g, computev1alpha1.ConditionConnected).Status).To(Equal(metav1.ConditionTrue))
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 
-		By("an instance committed to the pool: delivered to the cell, and bound to no host")
+		By("an instance committed to the cell: delivered to it, and bound to no host")
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "unconfigured-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "idle.e1", Labels: map[string]string{runtimev1alpha1.LabelPool: name}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "idle.e1", Labels: map[string]string{runtimev1alpha1.LabelCell: name}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: "idle", UID: "m-idle"}, // a copy is reserved by its Machine
 				Epoch:      1,
@@ -104,7 +102,7 @@ var _ = Describe("a cell without its CellConfiguration", func() {
 				Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
 				}},
-				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: name},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: name, UID: cc.UID},
 			},
 		}
 		Expect(central.Create(ctx, inst)).To(Succeed())

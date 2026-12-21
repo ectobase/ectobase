@@ -4,15 +4,14 @@
 // Package centralcell is central's isolation of cell principals
 // (cell-controllers spec §3.4, §12): a cell's broker authenticates to
 // central as system:serviceaccount:ectobase-cells:<cell> and may read and
-// write only its own ComputeCell, its pool's MachinePool, and the
-// instances and grants assigned to that pool.
+// write only its own ComputeCell and the instances and grants assigned to
+// it (by name and UID).
 //
 // Every decision is on fenced state: a fence.Follower follows every
-// ComputeCell and every MachinePool from central's etcd (CellSource,
-// PoolSource) and revokes a cell, at the revision of the change, whenever
-// one of its authorization inputs changes (registration, principal UID,
-// lifecycle, revocation, deletion, pool binding, the object's UID). Before
-// it decides, a request passes the barrier: a linearizable read of etcd's
+// ComputeCell from central's etcd (CellSource) and revokes a cell, at the
+// revision of the change, whenever one of its authorization inputs changes
+// (registration, principal UID, lifecycle, revocation, deletion, the
+// object's UID). Before it decides, a request passes the barrier: a linearizable read of etcd's
 // current revision and a bounded wait until the follower has applied it.
 // So a replica decides as any other replica would, never on state older
 // than the request.

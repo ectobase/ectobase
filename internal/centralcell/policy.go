@@ -64,9 +64,8 @@ func discovery(path string) bool {
 
 // scopeRule is §3.4's scope table on the request's attributes: before a
 // registration only the cell's own ComputeCell (read, and its status
-// written by update, the compare-and-swap of a registration); with one its
-// pool's MachinePool, the MachineClasses, and the runtime objects selected
-// by its pool's label. Which instance or grant a get or a write reaches is
+// written by update, the compare-and-swap of a registration); with one the
+// MachineClasses too, and the runtime objects selected by its cell label. Which instance or grant a get or a write reaches is
 // the storage boundary's decision.
 func scopeRule(s Scope, a authorizer.Attributes) bool {
 	verb, sub, name := a.GetVerb(), a.GetSubresource(), a.GetName()
@@ -85,16 +84,6 @@ func scopeRule(s Scope, a authorizer.Attributes) bool {
 			case sub == "status" && verb == "update": // a compare-and-swap; a patch carries no resourceVersion of its own
 				return name == s.Cell
 			}
-		case "machinepools":
-			switch {
-			case !s.Registered:
-			case (sub == "" || sub == "status") && read:
-				return name == s.Pool
-			case sub == "" && collection:
-				return fieldallow.FieldSelects(a, "metadata.name", s.Pool)
-			case sub == "status" && write:
-				return name == s.Pool
-			}
 		case "machineclasses":
 			return s.Registered && sub == "" && (read || collection)
 		}
@@ -108,21 +97,21 @@ func scopeRule(s Scope, a authorizer.Attributes) bool {
 			case (sub == "" || sub == "status") && (read || write): // main-resource writes: the broker's finalizer only (admission)
 				return true
 			case sub == "" && collection:
-				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelPool, s.Pool)
+				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelCell, s.Cell)
 			}
 		case "hostproviderstatuses": // central's reports of the cell's hosts, read only (design §4.26)
 			switch {
 			case sub == "" && read:
 				return true
 			case sub == "" && collection:
-				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelPool, s.Pool)
+				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelCell, s.Cell)
 			}
 		case "volumeattachments": // no status path (no status to write); get, list and watch of the main resource return status.context, which the cell needs
 			switch {
 			case sub == "" && (read || write):
 				return true
 			case sub == "" && collection:
-				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelPool, s.Pool)
+				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelCell, s.Cell)
 			}
 		}
 	}

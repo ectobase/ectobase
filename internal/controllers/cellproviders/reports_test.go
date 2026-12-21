@@ -20,11 +20,11 @@ import (
 )
 
 // Central's reports (design §4.26; plan B PR.4): one per Host incarnation
-// a cell lists and provider that applies to it, labelled with its pool;
+// a cell lists and provider that applies to it, labelled with its cell's name;
 // a replaced incarnation's go, and the provider writes each status.
 var _ = Describe("a cell's provider reports", func() {
 	It("follow the cell's incarnations and providers, and take their provider's status", func(ctx SpecContext) {
-		cell, _ := testenv.CreateCell(ctx, central, "c2", "pool-c2", map[string]string{"zone": "c2"})
+		cell := testenv.CreateCell(ctx, central, "c2", map[string]string{"zone": "c2"})
 		providerCfg := testenv.RegisterVolumePool(ctx, central, centralCfg, "ceph-c2", "ceph-c2")
 		pool := &storagev1alpha1.VolumePool{}
 		Expect(central.Get(ctx, client.ObjectKey{Name: "ceph-c2"}, pool)).To(Succeed())
@@ -42,7 +42,7 @@ var _ = Describe("a cell's provider reports", func() {
 		}
 		names := func() []string {
 			l := &runtimev1alpha1.HostProviderStatusList{}
-			Expect(central.List(ctx, l, client.MatchingLabels{runtimev1alpha1.LabelPool: "pool-c2"})).To(Succeed())
+			Expect(central.List(ctx, l, client.MatchingLabels{runtimev1alpha1.LabelCell: "c2"})).To(Succeed())
 			var out []string
 			for _, r := range l.Items {
 				out = append(out, r.Name)

@@ -32,8 +32,8 @@ const (
 
 // Config is what one cell's broker runs with.
 type Config struct {
-	// Cell is the ComputeCell this cell is; Pool its designated pool.
-	Cell, Pool string
+	// Cell is the ComputeCell this cell is.
+	Cell string
 	// CentralConfig reaches central as the cell's principal (its token
 	// file kept fresh by the credential agent).
 	CentralConfig *rest.Config
@@ -99,7 +99,7 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 	}
 	loop := &RegistrationLoop{
 		Registration: &Registration{
-			Cell: c.Cell, Pool: c.Pool, Central: central, Local: local, Endpoint: c.CentralEndpoint, DenialGrace: c.DenialGrace,
+			Cell: c.Cell, Central: central, Local: local, Endpoint: c.CentralEndpoint, DenialGrace: c.DenialGrace,
 			Principal: func(ctx context.Context) (types.UID, error) { return Principal(ctx, cs, c.Cell) },
 		},
 		Interval:   c.RegistrationInterval,
@@ -123,7 +123,7 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 		cadence.Cell = c.Cell
 		if err := mgr.Add(&HealthReporter{
 			Central: central, Reader: central, Cell: mgr.GetClient(),
-			CellName: c.Cell, Pool: c.Pool, LeaseNamespace: c.LeaseNamespace,
+			CellName: c.Cell, LeaseNamespace: c.LeaseNamespace,
 			Config: cellConfig.Get, Cadence: cadence, Registered: loop.Confirmed, CredentialToken: c.CredentialToken,
 			Refusals: refusals,
 		}); err != nil {
@@ -140,7 +140,7 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 			if !loop.Confirmed() {
 				return nil, errors.New("the cell's registration with central is not confirmed yet")
 			}
-			return AttachCentral(c.CentralConfig, scheme, c.Cell, c.Pool, 10*time.Second)
+			return AttachCentral(c.CentralConfig, scheme, c.Cell, 10*time.Second)
 		},
 		Add:      mgr.Add,
 		Interval: c.AttachInterval,
@@ -150,7 +150,7 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 				CentralReader: cc.GetAPIReader(),
 				Pool:          mgr.GetClient(),
 				PoolReader:    mgr.GetAPIReader(),
-				PoolName:      c.Pool,
+				CellName:      c.Cell,
 				Refusals:      refusals,
 				Config:        cellConfig.Get,
 			}).SetupWithManager(mgr, cc); err != nil {
@@ -163,14 +163,14 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 				Central:       cc.GetClient(),
 				CentralReader: cc.GetAPIReader(),
 				Pool:          mgr.GetClient(),
-				PoolName:      c.Pool,
+				CellName:      c.Cell,
 			}).SetupWithManager(mgr, cc); err != nil {
 				return fmt.Errorf("setting up the report reflector: %w", err)
 			}
 			if err := (&CapacityReporter{
 				Central:        cc.GetClient(),
 				Pool:           mgr.GetClient(),
-				PoolName:       c.Pool,
+				CellName:       c.Cell,
 				LeaseNamespace: c.LeaseNamespace,
 				Config:         cellConfig.Get,
 			}).SetupWithManager(mgr, cc); err != nil {

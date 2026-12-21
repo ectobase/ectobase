@@ -107,7 +107,7 @@ func TestNetworkRuntimeRecordsFencedHostAddresses(t *testing.T) {
 		t.Fatalf("FencedHostAddresses after a Fence without addresses = %v, want none", got)
 	}
 	if _, err := c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{
-		Subject: subj, UpToEpoch: 2, Reason: "PoolLost", HostAddresses: []string{"fd00::2", "10.0.0.1"},
+		Subject: subj, UpToEpoch: 2, Reason: "CellLost", HostAddresses: []string{"fd00::2", "10.0.0.1"},
 	}); err != nil {
 		t.Fatal(err)
 	}

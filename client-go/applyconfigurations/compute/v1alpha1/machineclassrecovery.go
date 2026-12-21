@@ -13,7 +13,7 @@ import (
 // with apply.
 //
 // MachineClassRecovery is how Machines of the class recover from a lost host
-// or pool.
+// or cell.
 type MachineClassRecoveryApplyConfiguration struct {
 	// Policy is empty or one of FenceAndRecover, Wait and Manual; empty means
 	// FenceAndRecover.

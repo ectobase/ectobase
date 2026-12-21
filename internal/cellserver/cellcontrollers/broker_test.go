@@ -54,7 +54,7 @@ func TestBroker(t *testing.T) {
 		})), false},
 		{"create, owning its spec and labels", create(broker, with(inst, func(i *runtimeapi.MachineInstance) {
 			i.ManagedFields = []metav1.ManagedFieldsEntry{managed("ectobase-broker", "",
-				`{"f:metadata":{"f:labels":{"f:runtime.ectobase.dev/central-uid":{},"f:runtime.ectobase.dev/pool":{}}},"f:spec":{"f:epoch":{},"f:class":{"f:name":{}}}}`)}
+				`{"f:metadata":{"f:labels":{"f:runtime.ectobase.dev/central-uid":{},"f:runtime.ectobase.dev/cell":{}}},"f:spec":{"f:epoch":{},"f:class":{"f:name":{}}}}`)}
 		})), true},
 
 		// Updates of an instance copy: its spec and delivered metadata.
