@@ -1,0 +1,370 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cell_test
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/fencingtoken"
+	"github.com/ectobase/ectobase/internal/hostlease"
+	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/pkg/computelet"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// Inventory, journal and restore (cell allocation and fencing design §7
+// #21, 22, 23, 24, 27 and 38; B7.4c.7), on a cell of their own with the
+// cell scheduler: each spec's hosts are its own, run by computelets on fake
+// runtimes (or, for #27, by the raw hypervisor client).
+var _ = Describe("inventory and journal", Ordered, func() {
+	var (
+		cc    *testenv.Cell
+		c     client.Client
+		sched *testenv.Process
+	)
+	BeforeAll(func() {
+		cc = testenv.StartCell()
+		cfg := cc.AdminConfig()
+		cfg.QPS = -1
+		var err error
+		c, err = client.New(cfg, client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		sc := cc.SchedulerConfig()
+		sc.QPS, sc.Burst = 100, 200
+		sched = testenv.RunCellScheduler(cc, testenv.CellScheme(), testenv.CellProcessOptions{Config: sc})
+		DeferCleanup(sched.Stop)
+	})
+
+	resources := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")}
+	// options are the computelet options of host, on rt, with its journal
+	// in dir.
+	options := func(host string, ip net.IP, rt *fake.MachineRuntime, dir string) computelet.Options {
+		return computelet.Options{
+			HostName:         host,
+			Pool:             "pool-a",
+			Resources:        resources,
+			Config:           cc.HostConfig(host, ip),
+			StorageAddresses: []string{ip.String()},
+			MachineRuntime:   fake.Serve(GinkgoT(), rt.Register),
+			JournalDir:       dir,
+			ResyncInterval:   time.Second,
+			LeaseDuration:    8 * time.Second,
+		}
+	}
+	// gone deletes Host host when the spec ends: the next spec's instances
+	// have no other host to go to than its own.
+	gone := func(host string) {
+		DeferCleanup(func(ctx context.Context) {
+			Expect(client.IgnoreNotFound(c.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host}}))).To(Succeed())
+		})
+	}
+	run := func(o computelet.Options, faults *testenv.JournalFaults) *testenv.Computelet {
+		gone(o.HostName)
+		p := testenv.RunComputelet(o, faults)
+		DeferCleanup(p.Stop)
+		return p
+	}
+	record := func(ctx context.Context, g Gomega, host string) *runtimev1alpha1.HostAllocation {
+		rec := &runtimev1alpha1.HostAllocation{}
+		g.Expect(c.Get(ctx, client.ObjectKey{Name: host}, rec)).To(Succeed())
+		return rec
+	}
+	hostOf := func(ctx context.Context, g Gomega, host string) *runtimev1alpha1.Host {
+		h := &runtimev1alpha1.Host{}
+		g.Expect(c.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
+		return h
+	}
+	reasons := func(ctx context.Context, g Gomega, host string) []runtimev1alpha1.QuarantineReason {
+		q := record(ctx, g, host).Spec.Quarantine
+		if q == nil {
+			return nil
+		}
+		return q.All()
+	}
+	// newInstance creates copy name of 1 cpu and 1Gi, of class class, on.
+	newInstance := func(ctx context.Context, name, class string) *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "inv", Name: name, Labels: map[string]string{
+				runtimev1alpha1.LabelPool: "pool-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
+				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
+				Class: runtimev1alpha1.InstanceClass{Name: class, Resources: corev1.ResourceList{
+					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
+				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+			},
+		}
+		Expect(c.Create(ctx, inst)).To(Succeed())
+		DeferCleanup(func(ctx context.Context) {
+			Expect(client.IgnoreNotFound(c.Delete(ctx, inst))).To(Succeed())
+		})
+		return inst
+	}
+	boundTo := func(ctx context.Context, inst *runtimev1alpha1.MachineInstance) func(g Gomega) string {
+		return func(g Gomega) string {
+			cur := &runtimev1alpha1.MachineInstance{}
+			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(inst), cur)).To(Succeed())
+			if cur.Spec.HostRef == nil {
+				return ""
+			}
+			return cur.Spec.HostRef.Name
+		}
+	}
+	// asScheduler is a client of the cell scheduler's identity presenting
+	// the current tenure's fencing token, which the running scheduler holds.
+	asScheduler := func(ctx context.Context) client.Client {
+		GinkgoHelper()
+		l := &coordinationv1.Lease{}
+		Expect(c.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: policy.LeaseScheduler}, l)).To(Succeed())
+		tok := fencingtoken.Of(l)
+		cfg := rest.CopyConfig(cc.SchedulerConfig())
+		cfg.Wrap(fencingtoken.Transport(func() (fencingtoken.Token, error) { return tok, nil }, nil))
+		s, err := client.New(cfg, client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		return s
+	}
+
+	// §7 #21: a new Host, observed before its computelet reports.
+	It("creates a new host's record quarantined InventoryPending, reports no room on it, and places on it only after its first complete inventory (§7 #21)", func(ctx SpecContext) {
+		const host = "inv-21"
+		gone(host)
+		ip := net.ParseIP("10.251.0.21")
+		By("the Host registers by its own identity, as its computelet's first heartbeat does")
+		hc, err := client.New(cc.HostConfig(host, ip), client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(hc.Create(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host, Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+			Spec: runtimev1alpha1.HostSpec{Resources: resources}})).To(Succeed())
+		Eventually(func(g Gomega) {
+			rec := record(ctx, g, host)
+			g.Expect(rec.Spec.Quarantine).NotTo(BeNil())
+			g.Expect(rec.Spec.Quarantine.All()).To(ConsistOf(runtimev1alpha1.QuarantineInventoryPending))
+			cond := meta.FindStatusCondition(rec.Status.Conditions, runtimev1alpha1.ConditionAllocationConsistent)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(BeEquivalentTo(runtimev1alpha1.QuarantineInventoryPending))
+		}).Should(Succeed())
+
+		By("a pending instance is not placed on it, and the broker reports no room")
+		a := newInstance(ctx, "a21", "c21")
+		Consistently(func(g Gomega) {
+			g.Expect(boundTo(ctx, a)(g)).To(BeEmpty())
+			allocatable, allocated := brokerReport(ctx, g, c, "pool-a", "c21")
+			g.Expect(allocatable).To(BeZero())
+			g.Expect(allocated).To(BeEquivalentTo(1))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		By("its computelet reports a complete inventory with the record's nonce: the quarantine clears, and a is placed on it")
+		rt := fake.NewMachineRuntime()
+		run(options(host, ip, rt, testenv.NewJournalDir()), nil)
+		Eventually(func(g Gomega) {
+			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
+		}).WithTimeout(time.Minute).Should(Succeed())
+		Eventually(boundTo(ctx, a)).WithTimeout(time.Minute).Should(Equal(host))
+	})
+
+	// §7 #22: the runtime cannot list its machines.
+	It("keeps a host quarantined while its runtime cannot list its machines, refuses a clear without the evidence, and clears once the runtime recovers (§7 #22)", func(ctx SpecContext) {
+		const host = "inv-22"
+		rt := fake.NewMachineRuntime()
+		rt.FailListMachines(status.Error(codes.Unavailable, "the runtime is down"))
+		run(options(host, net.ParseIP("10.251.0.22"), rt, testenv.NewJournalDir()), nil)
+		Eventually(func(g Gomega) {
+			cond := meta.FindStatusCondition(hostOf(ctx, g, host).Status.Conditions, runtimev1alpha1.ConditionInventoryComplete)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal("RuntimeUnavailable"))
+			g.Expect(reasons(ctx, g, host)).To(ConsistOf(runtimev1alpha1.QuarantineInventoryPending))
+		}).WithTimeout(time.Minute).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(reasons(ctx, g, host)).To(ConsistOf(runtimev1alpha1.QuarantineInventoryPending))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		By("a raw clear as the scheduler, with its current token, is refused")
+		rec := record(ctx, Default, host)
+		// After a renewal of the host Lease since the record was stored: the
+		// clear is judged on the inventory (§4.28).
+		Eventually(func(g Gomega) {
+			l := &coordinationv1.Lease{}
+			g.Expect(c.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}, l)).To(Succeed())
+			g.Expect(rvOf(l)).To(BeNumerically(">", rvOf(rec)))
+		}).WithTimeout(30 * time.Second).Should(Succeed())
+		rec.Spec.Quarantine = nil
+		err := asScheduler(ctx).Update(ctx, rec)
+		GinkgoWriter.Printf("the raw clear: %v\n", err)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
+		Expect(err.Error()).To(ContainSubstring("not complete"))
+		Expect(reasons(ctx, Default, host)).To(ConsistOf(runtimev1alpha1.QuarantineInventoryPending))
+
+		By("the runtime recovers: the next inventory is complete, and the quarantine clears")
+		rt.FailListMachines(nil)
+		Eventually(func(g Gomega) {
+			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
+		}).WithTimeout(time.Minute).Should(Succeed())
+	})
+
+	// §7 #24: a running machine no copy of the new incarnation explains.
+	It("quarantines a host whose runtime runs a foreign machine, never stops or deletes it, and clears once the operator removed it (§7 #24)", func(ctx SpecContext) {
+		const host = "inv-24"
+		rt := fake.NewMachineRuntime()
+		y := &machinev1alpha1.MachineRef{Id: "foreign-y", MachineId: "m-foreign-y", Epoch: 1}
+		Expect(rt.Preload(&machinev1alpha1.CreateMachineRequest{Ref: y, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Spec: &machinev1alpha1.MachineSpec{
+			Resources: &machinev1alpha1.Resources{CpuMillis: 1000, MemoryBytes: 1 << 30}, Power: machinev1alpha1.Power_POWER_ON}})).To(Succeed())
+		p := run(options(host, net.ParseIP("10.251.0.24"), rt, testenv.NewJournalDir()), nil)
+		a := newInstance(ctx, "a24", "c24")
+		Eventually(func(g Gomega) {
+			h := hostOf(ctx, g, host)
+			g.Expect(meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionForeignMachines)).To(BeTrue())
+			g.Expect(h.Status.Inventory).NotTo(BeNil())
+			g.Expect(h.Status.Inventory.ForeignMachines).To(ContainElement(HaveField("ID", "foreign-y")))
+			g.Expect(reasons(ctx, g, host)).To(ContainElement(runtimev1alpha1.QuarantineForeignMachines))
+		}).WithTimeout(time.Minute).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(boundTo(ctx, a)(g)).To(BeEmpty(), "no placement on the host")
+			g.Expect(p.Calls()).NotTo(ContainElement(HaveSuffix(" foreign-y")), "y is never stopped or deleted")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		resp, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: y.GetId()})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.GetMachine().GetState()).To(Equal(machinev1alpha1.MachineState_MACHINE_STATE_RUNNING))
+
+		By("the operator removes y: a new inventory clears the quarantine, and a is placed")
+		_, err = rt.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: y})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
+		}).WithTimeout(time.Minute).Should(Succeed())
+		Eventually(boundTo(ctx, a)).WithTimeout(time.Minute).Should(Equal(host))
+	})
+
+	// §7 #27: inventories naming an old incarnation, an old session or an
+	// old nonce, sent by the raw hypervisor client of a host no computelet
+	// runs.
+	It("refuses an inventory of an old incarnation or session, and lets one echoing an old nonce clear nothing (§7 #27)", func(ctx SpecContext) {
+		const host = "inv-27"
+		gone(host)
+		ip := net.ParseIP("10.251.0.27")
+		hc, err := client.New(cc.HostConfig(host, ip), client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(hc.Create(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host, Labels: map[string]string{runtimev1alpha1.LabelPool: "pool-a"}},
+			Spec: runtimev1alpha1.HostSpec{Resources: resources}})).To(Succeed())
+		By("an old incarnation: the Host is recreated")
+		old := hostOf(ctx, Default, host).UID
+		uid, err := cc.RecreateHost(ctx, host)
+		Expect(err).NotTo(HaveOccurred())
+		var nonce string
+		Eventually(func(g Gomega) {
+			rec := record(ctx, g, host)
+			g.Expect(rec.Spec.HostUID).To(Equal(uid))
+			g.Expect(rec.Spec.Quarantine).NotTo(BeNil())
+			nonce = rec.Spec.Quarantine.InventoryNonce
+		}).WithTimeout(time.Minute).Should(Succeed())
+
+		By("the host's Lease names its session, renewed by the host until the spec ends")
+		session := string(uuid.NewUUID())
+		rctx, stop := context.WithCancel(context.Background())
+		DeferCleanup(stop)
+		renewed := make(chan struct{}, 1)
+		go func() {
+			defer GinkgoRecover()
+			for rctx.Err() == nil {
+				l := &coordinationv1.Lease{}
+				err := hc.Get(rctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}, l)
+				l.Namespace, l.Name = runtimev1alpha1.DefaultHostLeaseNamespace, host
+				l.Spec.HolderIdentity = ptr.To(hostlease.Holder(uid, session))
+				l.Spec.LeaseDurationSeconds = ptr.To(int32(40))
+				l.Spec.RenewTime = ptr.To(metav1.NowMicro())
+				if apierrors.IsNotFound(err) {
+					err = hc.Create(rctx, l)
+				} else if err == nil {
+					err = hc.Update(rctx, l)
+				}
+				if err == nil {
+					select {
+					case renewed <- struct{}{}:
+					default:
+					}
+				}
+				select {
+				case <-rctx.Done():
+				case <-time.After(time.Second):
+				}
+			}
+		}()
+		Eventually(renewed).WithTimeout(30 * time.Second).Should(Receive())
+
+		path := "/apis/" + runtimev1alpha1.SchemeGroupVersion.String() + "/hosts/" + host + "/status"
+		condition := func(t, s, reason string) map[string]any {
+			return map[string]any{"type": t, "status": s, "reason": reason, "message": "raw", "lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}
+		}
+		sequence := int64(0)
+		send := func(hostUID types.UID, session, nonce string) (int, string) {
+			GinkgoHelper()
+			sequence++
+			body, err := json.Marshal(map[string]any{"status": map[string]any{
+				"inventory": map[string]any{"hostUID": hostUID, "sessionUID": session, "sequence": sequence,
+					"observedAt": time.Now().UTC().Format(time.RFC3339), "machines": 0, "explained": 0, "allocationNonce": nonce},
+				"conditions": []map[string]any{
+					condition(runtimev1alpha1.ConditionReady, "True", "Raw"),
+					condition(runtimev1alpha1.ConditionInventoryComplete, "True", "Complete"),
+					condition(runtimev1alpha1.ConditionForeignMachines, "False", "None")}}})
+			Expect(err).NotTo(HaveOccurred())
+			code, answer, err := testenv.HTTPSend(cc.HostConfig(host, ip), http.MethodPatch, path, string(types.MergePatchType), body)
+			Expect(err).NotTo(HaveOccurred())
+			return code, answer
+		}
+		stays := func() {
+			GinkgoHelper()
+			Consistently(func(g Gomega) {
+				q := record(ctx, g, host).Spec.Quarantine
+				g.Expect(q).NotTo(BeNil(), "the quarantine stays")
+			}).WithTimeout(3 * time.Second).Should(Succeed())
+		}
+
+		By("the old incarnation's UID: refused")
+		code, answer := send(old, session, nonce)
+		Expect(code).To(Equal(http.StatusForbidden), answer)
+		stays()
+		By("an old session: refused")
+		code, answer = send(uid, string(uuid.NewUUID()), nonce)
+		Expect(code).To(Equal(http.StatusForbidden), answer)
+		Expect(answer).To(ContainSubstring("session"))
+		stays()
+		By("an old nonce: accepted, and ineffective")
+		code, answer = send(uid, session, "nonce-of-an-earlier-quarantine")
+		Expect(code).To(Equal(http.StatusOK), answer)
+		stays()
+
+		By("the record's own nonce, under the Lease's session: the quarantine clears")
+		code, answer = send(uid, session, nonce)
+		Expect(code).To(Equal(http.StatusOK), answer)
+		Eventually(func(g Gomega) {
+			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
+		}).WithTimeout(time.Minute).Should(Succeed())
+	})
+})
