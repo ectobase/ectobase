@@ -565,11 +565,60 @@ func containsAny(s string) bool {
 // promising is an endpoint that answers every call OK, and GetInfo with
 // eri.ectobase.dev/safe-retry listing ops.
 func promising(ops ...string) *fakeConn {
-	return &fakeConn{answer: func(_ context.Context, method string, _, reply any) error {
-		if method == identityv1alpha1.Identity_GetInfo_FullMethodName {
-			proto.Merge(reply.(proto.Message), &identityv1alpha1.GetInfoResponse{
-				Capabilities: map[string]string{capability.SafeRetry: strings.Join(ops, ",")}})
-		}
-		return nil
-	}}
+	return &fakeConn{info: &identityv1alpha1.GetInfoResponse{Provider: "evpn",
+		Capabilities: map[string]string{capability.SafeRetry: strings.Join(ops, ",")}}}
+}
+
+// TestPromisePinnedAtTheOriginalCall: whether the endpoint promised safe
+// retry is recorded with the call's intent. A promise gained after the
+// original call resolves nothing (the version that took the original may
+// not tombstone), nor does one lost since, nor another provider's: by a
+// repeat or by a release alike.
+func TestPromisePinnedAtTheOriginalCall(t *testing.T) {
+	setCap := func(h *eriHost, list string) {
+		h.machines.SetCapability(capability.SafeRetry, list)
+		h.nics.SetCapability(capability.SafeRetry, list)
+	}
+	for _, tc := range []struct {
+		name          string
+		before, after func(*eriHost)
+	}{
+		{"gained after the original call",
+			func(h *eriHost) { setCap(h, "") },
+			func(h *eriHost) { setCap(h, "AttachInterface,Attach") }},
+		{"lost since the original call", func(*eriHost) {}, func(h *eriHost) { setCap(h, "") }},
+		{"another provider's", func(*eriHost) {}, func(h *eriHost) {
+			h.machines.SetIdentity("other", []string{machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName})
+			h.nics.SetIdentity("other", []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName})
+		}},
+	} {
+		t.Run(tc.name+": a repeat", func(t *testing.T) {
+			h := newERIHost(t, initDir(t))
+			ref := h.machine(t)
+			tc.before(h)
+			h.mconn.hold[mAttachInterface] = true
+			_ = attachInterfaceCall.make(t, h, ref)
+			tc.after(h)
+			if err := attachInterfaceCall.make(t, h, ref); err != nil {
+				t.Fatal(err)
+			}
+			if got := h.j.Unresolved(); len(got) != 1 || got[0].ID != h.j.Entries()[0].ID {
+				t.Fatalf("unresolved %+v: the original stays uncertain", got)
+			}
+		})
+		t.Run(tc.name+": a release", func(t *testing.T) {
+			h := newERIHost(t, initDir(t))
+			tc.before(h)
+			h.nconn.hold[mAttach] = true
+			_ = attachCall.make(t, h, nil)
+			tc.after(h)
+			if _, err := h.nicClient().Detach(t.Context(), &networkpluginv1alpha1.DetachRequest{AttachmentId: "g-i1",
+				Subject: &corev1alpha1.NetworkSubject{MachineId: "m-i1", Interface: "eth0"}, Epoch: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if got := unresolvedOps(h.j); !slices.Equal(got, []JournalOp{JournalAttach}) {
+				t.Fatalf("unresolved %v: the release resolves nothing", got)
+			}
+		})
+	}
 }

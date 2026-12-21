@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 )
@@ -29,9 +30,19 @@ type fakeConn struct {
 	durable []bool
 	dir     string
 	answer  func(ctx context.Context, method string, args, reply any) error
+	// info is GetInfo's answer.
+	info *identityv1alpha1.GetInfoResponse
 }
 
 func (f *fakeConn) Invoke(ctx context.Context, method string, args, reply any, _ ...grpc.CallOption) error {
+	if method == identityv1alpha1.Identity_GetInfo_FullMethodName {
+		// The session asks whether the endpoint promises safe retry: info
+		// says (nil: it does not). Not an operation: not logged.
+		if f.info != nil {
+			proto.Merge(reply.(proto.Message), f.info)
+		}
+		return nil
+	}
 	f.mu.Lock()
 	f.calls = append(f.calls, method)
 	if f.dir != "" {

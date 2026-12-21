@@ -376,7 +376,7 @@ func TestJournalAttachments(t *testing.T) {
 	// An uncertain attach is resolved by its key's Done release only at a
 	// plugin that promises safe retry of Attach: elsewhere a delayed copy of
 	// the attach may still set it up, and it stays open and unresolved.
-	f, _ := j.Begin(JournalAttach, nicKey("i3"))
+	f, _ := j.BeginPromised(JournalAttach, nicKey("i3"), "evpn")
 	_ = j.Abandon()
 	if len(j.Unresolved()) != 1 {
 		t.Fatal("i3's attach is uncertain")
@@ -387,7 +387,7 @@ func TestJournalAttachments(t *testing.T) {
 		t.Fatalf("unresolved %+v, open %+v: a release at a plugin without safe retry resolves nothing", j.Unresolved(), j.OpenAttachments())
 	}
 	g, _ = j.Begin(JournalDetach, nicKey("i3"))
-	_ = j.EndSafe(g, JournalCompleted, "", true)
+	_ = j.EndSafe(g, JournalCompleted, "", "evpn")
 	if len(j.Unresolved()) != 0 || len(j.OpenAttachments()) != 1 {
 		t.Fatalf("unresolved %+v, open %+v", j.Unresolved(), j.OpenAttachments())
 	}

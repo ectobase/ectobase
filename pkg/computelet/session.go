@@ -116,7 +116,13 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	if err := c.retryOnly(ctx, op, key); err != nil {
 		return err
 	}
-	id, err := c.s.journal.Begin(op, key)
+	// Whether the endpoint promises safe retry of the call as it is made
+	// is part of its intent: a promise gained later resolves nothing.
+	promised := ""
+	if retriable(op, key) {
+		promised = c.safeRetry(ctx, op)
+	}
+	id, err := c.s.journal.BeginPromised(op, key, promised)
 	if err != nil {
 		if !releases(op) {
 			return fmt.Errorf("%s of %s is not made: %w", op, key.describe(), err)
@@ -130,10 +136,13 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	// An OK answer resolves an earlier uncertain call it repeats, or one of
 	// the attachment it releases, only at an endpoint that promises safe
 	// retry of the operation (EndSafe); it is asked only then.
-	safe := callErr == nil && c.s.journal.Resolvable(id, op, key) && c.safeRetry(ctx, op)
+	provider := ""
+	if callErr == nil && c.s.journal.Resolvable(id, op, key) {
+		provider = c.safeRetry(ctx, op)
+	}
 	// An outcome that cannot be recorded leaves the intent, read back
 	// Uncertain by the next session.
-	_ = c.s.journal.EndSafe(id, state, message, safe)
+	_ = c.s.journal.EndSafe(id, state, message, provider)
 	return callErr
 }
 
@@ -148,7 +157,7 @@ func (c *sessionConn) retryOnly(ctx context.Context, op JournalOp, key JournalKe
 	if !ok {
 		return nil
 	}
-	if op == want && c.s.journal.UnresolvedRetry(op, key) && c.safeRetry(ctx, op) {
+	if op == want && c.s.journal.UnresolvedRetry(op, key, c.safeRetry(ctx, op)) {
 		return nil
 	}
 	return &gateRefusal{Reason: runtimev1alpha1.ReasonAllocationQuarantined, Message: fmt.Sprintf(
@@ -156,11 +165,11 @@ func (c *sessionConn) retryOnly(ctx context.Context, op JournalOp, key JournalKe
 		op, key.describe(), runtimev1alpha1.QuarantineUnresolvedOperations)}
 }
 
-// safeRetry says whether the endpoint promises safe retry of op, or (a
-// release) of the attach op releases: it lists it in
-// eri.ectobase.dev/safe-retry now. An endpoint that does not answer
-// promises nothing.
-func (c *sessionConn) safeRetry(ctx context.Context, op JournalOp) bool {
+// safeRetry is the provider (its Identity's) whose endpoint promises safe
+// retry of op, or (a release) of the attach op releases: it lists it in
+// eri.ectobase.dev/safe-retry now; "" when it does not. An endpoint that
+// does not answer promises nothing.
+func (c *sessionConn) safeRetry(ctx context.Context, op JournalOp) string {
 	if attach, ok := opens[op]; ok {
 		op = attach
 	}
@@ -168,9 +177,12 @@ func (c *sessionConn) safeRetry(ctx context.Context, op JournalOp) bool {
 	defer cancel()
 	info := &identityv1alpha1.GetInfoResponse{}
 	if err := c.inner.Invoke(ctx, identityv1alpha1.Identity_GetInfo_FullMethodName, &identityv1alpha1.GetInfoRequest{}, info); err != nil {
-		return false
+		return ""
 	}
-	return capability.SafeRetries(info.GetCapabilities(), string(op))
+	if !capability.SafeRetries(info.GetCapabilities(), string(op)) || info.GetProvider() == "" {
+		return ""
+	}
+	return info.GetProvider()
 }
 
 func (c *sessionConn) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
