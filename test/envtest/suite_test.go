@@ -130,8 +130,9 @@ type fakeHost struct {
 }
 
 var (
-	central, pool client.Client
-	centralCfg    *rest.Config
+	central    client.Client
+	pool       client.Client
+	centralCfg *rest.Config
 	// poolCell is the golden pool's cell.
 	poolCell *testenv.Cell
 	scheme   *runtime.Scheme
