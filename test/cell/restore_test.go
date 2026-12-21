@@ -279,7 +279,7 @@ var _ = Describe("an etcd restore", Ordered, func() {
 		Expect(rec.Spec.Quarantine).NotTo(BeNil())
 
 		By("step 2: the processes run again; w waits, and y is asked to run: nothing is placed or activated on H")
-		sched = runScheduler()
+		runScheduler()
 		comp = runComputelet()
 		w := newInstance(ctx, "w29", runtimev1alpha1.PowerOn)
 		Eventually(func(g Gomega) {
@@ -308,35 +308,27 @@ var _ = Describe("an etcd restore", Ordered, func() {
 		}
 		quiet()
 
-		By("step 4: the operator removes z's machine; the inventory quarantine clears, and the barrier stays (#39)")
+		By("step 4: the operator removes z's machine; ForeignMachines leaves, and the quarantine and the barrier stand (#39)")
 		_, err = rt.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: &machinev1alpha1.MachineRef{Id: "c-z29", MachineId: "m-z29", Epoch: 1}})
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func(g Gomega) {
+			h := &runtimev1alpha1.Host{}
+			g.Expect(c.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
+			g.Expect(h.Status.Inventory.ForeignMachines).To(BeEmpty())
 			rec := record(ctx, g)
-			g.Expect(rec.Spec.Quarantine).To(BeNil())
-			g.Expect(rec.Spec.RestorePending).To(BeTrue(), "only the admin's restore clear lowers it")
+			g.Expect(rec.Spec.Quarantine).NotTo(BeNil())
+			g.Expect(h.Status.Inventory.AllocationNonce).To(Equal(rec.Spec.Quarantine.InventoryNonce), "the evidence holds")
 		}).WithTimeout(time.Minute).Should(Succeed())
+		// The scheduler runs, and keeps a restorePending record's quarantine
+		// standing: only the admin's restore clear ends it.
+		Consistently(func(g Gomega) {
+			rec := record(ctx, g)
+			g.Expect(rec.Spec.Quarantine).NotTo(BeNil(), "the scheduler never clears a restorePending record's quarantine")
+			g.Expect(rec.Spec.RestorePending).To(BeTrue(), "only the admin's restore clear lowers it")
+		}).WithTimeout(5 * time.Second).Should(Succeed())
 		quiet()
 
-		By("step 5 is refused on a record the scheduler cleared: the barrier is lowered only under a quarantine")
-		cleared := record(ctx, Default)
-		cleared.Spec.RestorePending = false
-		err = c.Update(ctx, cleared)
-		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
-		Expect(err.Error()).To(ContainSubstring("only under a quarantine"))
-
-		// The scheduler clears a quarantine whose evidence holds, restorePending
-		// or not, so the admin's quarantine and restore clear would race
-		// it: the admin stops it meanwhile (reported; see the B7.4c.7 notes).
-		By("step 5: with the scheduler stopped, the admin quarantines the record anew, and lowers the barrier with the clear once the inventory echoes it")
-		sched.Stop()
-		nonce := "restore-clear-" + uuidShort()
-		Eventually(func(g Gomega) {
-			rec := record(ctx, g)
-			rec.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineInventoryPending,
-				Message: "the restore clear", Since: metav1.Now(), InventoryNonce: nonce}
-			g.Expect(c.Update(ctx, rec)).To(Succeed())
-		}).Should(Succeed())
+		By("step 5, with the scheduler running: the admin lowers the barrier and clears the quarantine in one write")
 		Eventually(func(g Gomega) {
 			h := &runtimev1alpha1.Host{}
 			g.Expect(c.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
@@ -345,7 +337,6 @@ var _ = Describe("an etcd restore", Ordered, func() {
 			rec.Spec.Capacity, rec.Spec.ForeignUsage = testenv.Capacity(h), testenv.ForeignUsage(h)
 			g.Expect(c.Update(ctx, rec)).To(Succeed())
 		}).WithTimeout(time.Minute).Should(Succeed())
-		runScheduler()
 		Eventually(func(g Gomega) {
 			cfg := &runtimev1alpha1.CellConfiguration{}
 			g.Expect(c.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellConfigurationName}, cfg)).To(Succeed())

@@ -84,7 +84,9 @@ direct etcd write, and adopting it silently would hide that.
 
 The scheduler clears an allocation quarantine on its own when the
 inconsistency went away without a repair (for example, the unexplained
-instance was deleted), under the same checks. It never adopts.
+instance was deleted), under the same checks. It never adopts, and it
+never clears the quarantine of a `restorePending` record (see
+[Restoring a cell's etcd](#restoring-a-cells-etcd)).
 
 ## Releasing a lost-host quarantine
 
@@ -184,10 +186,15 @@ mandatory, before anything else of the cell runs again:
 4. **Resolve** with the host's operator wherever the evidence is
    incomplete: an unavailable runtime, an incomplete inventory, unresolved
    operations (`ectobase-computelet journal resolve`).
-5. **Clear** `restorePending` per host as a cell admin. The cell admits it
-   only while the record is quarantined and that quarantine is clearable:
-   the host consistent and a fresh inventory of its current session. Clear
-   the quarantine in the same write, or let the scheduler clear it. When no
+5. **Clear** `restorePending` per host as a cell admin. While a record is
+   `restorePending` the scheduler keeps its quarantine standing: it drops
+   each inventory reason whose evidence holds, but never the last reason,
+   and never clears the quarantine. The cell admits the clear only while
+   the record is quarantined and that quarantine is clearable: the host is
+   consistent, and the inventory of its current session is complete and
+   echoes the quarantine's nonce. Clear the quarantine in the same write,
+   or lower `restorePending` alone and let the scheduler clear the
+   quarantine after. The scheduler can keep running throughout. When no
    record is `restorePending`, remove `spec.restore` from the
    `CellConfiguration`.
 

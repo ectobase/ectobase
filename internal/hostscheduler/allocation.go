@@ -51,7 +51,9 @@ import (
 //     quarantine mirrored into lostQuarantineUntil (never lowered), and
 //     the clear of an inventory quarantine once the evidence holds (the
 //     liveness note of the review of B7.4b (1–9): one write, so a clear
-//     never waits on a capacity write of its own);
+//     never waits on a capacity write of its own), never on a
+//     restorePending record, whose quarantine only the admin's restore
+//     clear ends;
 //   - for a retired record (its Host gone, or recreated) it voids the
 //     Reserved entries, removes the Bound ones once their copies are
 //     released, and deletes the record once it is empty and its lost-host
@@ -165,7 +167,11 @@ func (r *AllocationReconciler) keep(ctx context.Context, h *runtimev1alpha1.Host
 	}
 	want.Spec.Entries = entries
 	clearing := false
-	if q := rec.Spec.Quarantine; q != nil {
+	// A restorePending record's quarantine stands until the admin's restore
+	// clear (design §4.17, the restore procedure's step 5), which needs it:
+	// the scheduler never clears it, whatever its reasons. A reason still
+	// leaves on its own evidence, never the last.
+	if q := rec.Spec.Quarantine; q != nil && !rec.Spec.RestorePending {
 		ok, err := r.evidence(ctx, h, q)
 		if err != nil {
 			return ctrl.Result{}, err

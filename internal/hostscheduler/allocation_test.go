@@ -346,6 +346,35 @@ var _ = Describe("allocation records", func() {
 		})
 	})
 
+	// Restore liveness (design §4.17, the restore procedure's step 5): the
+	// scheduler keeps a restorePending record's quarantine standing, so the
+	// admin's restore clear always finds the quarantine it needs.
+	It("never clears the quarantine of a restorePending record, and the admin's restore clear lowers both", func() {
+		h := newHost("a", "4", "8Gi")
+		Eventually(recordOf(h)).Should(Succeed())
+		Eventually(func() error {
+			rec := record(h.Name)
+			rec.Spec.RestorePending = true
+			return pool.Update(ctx, rec)
+		}).Should(Succeed())
+		renew(h)
+		report(h, 1, nil)
+		Consistently(func(g Gomega) {
+			rec := record(h.Name)
+			g.Expect(rec.Spec.RestorePending).To(BeTrue())
+			g.Expect(rec.Spec.Quarantine).NotTo(BeNil(), "the evidence holds, and the quarantine stands")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		By("the admin's restore clear")
+		Eventually(func() error {
+			renew(h)
+			rec, h := record(h.Name), host(h.Name)
+			rec.Spec.RestorePending, rec.Spec.Quarantine = false, nil
+			rec.Spec.Capacity, rec.Spec.ForeignUsage = testenv.Capacity(h), testenv.ForeignUsage(h)
+			return pool.Update(ctx, rec)
+		}).Should(Succeed())
+		Consistently(quarantine).WithArguments(h.Name).WithTimeout(time.Second).Should(BeEmpty())
+	})
+
 	It("follows the Host's capacity, and copies its inventory's foreign usage in the same write", func() {
 		h := newHost("a", "4", "8Gi")
 		cleared(h)
