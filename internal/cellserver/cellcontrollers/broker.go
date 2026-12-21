@@ -29,7 +29,7 @@ var (
 		"migration", "migrationGroup", "targetHostRef", "interfaces", "volumes"} // not hostRef: the cell scheduler's
 	networkSpecFields = []string{"className", "instanceName", "instanceUID", "interface", "backendRef", "parameters", "poolRef",
 		"epoch", "mode", "plugin", "selectors", "deviceKinds", "liveMigration"}
-	volumeSpecFields    = []string{"volumeRef", "instanceName", "instanceUID", "volume", "poolRef", "epoch", "mode"}
+	volumeSpecFields    = []string{"volumeRef", "instanceName", "instanceUID", "volume", "poolRef", "epoch", "mode", "storageProviderRef"}
 	networkStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "committedEpoch",
 		"conditions"} // not binding: the computelet's
 	volumeStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "liveMigrationRefusal", "promotedEpoch", "conditions"}
