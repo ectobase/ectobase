@@ -345,7 +345,7 @@ var _ = Describe("an etcd restore", Ordered, func() {
 			rec.Spec.Capacity, rec.Spec.ForeignUsage = testenv.Capacity(h), testenv.ForeignUsage(h)
 			g.Expect(c.Update(ctx, rec)).To(Succeed())
 		}).WithTimeout(time.Minute).Should(Succeed())
-		sched = runScheduler()
+		runScheduler()
 		Eventually(func(g Gomega) {
 			cfg := &runtimev1alpha1.CellConfiguration{}
 			g.Expect(c.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellConfigurationName}, cfg)).To(Succeed())
