@@ -196,13 +196,18 @@ func recoveryControllerReady(ctl Controllers) metav1.Condition {
 // its hosts' Leases for long enough to tell (ExecutionHealthy Unknown). The
 // counts overlap; schedulable counts the hosts hosteligibility.Eligible
 // admits, the one predicate the host scheduler and the capacity reporter
-// use too.
+// use too, with the host's allocation record (records, by host name).
+// A record of the incarnation that is quarantined (its journal or
+// inventory: unresolved operations, a missing journal, foreign machines),
+// or that runs a lost-host quarantine, counts its host quarantined and
+// unschedulable: the capacity report already leaves such a host out, and
+// central sees the journal's effect here, never the journal.
 // Without a configuration nothing is schedulable: SchedulingReady is
 // False and ExecutionHealthy Unknown, both CellConfigurationMissing, and
 // quarantined counts only the quarantines the hostwatch stamped.
 // SchedulingReady also needs the cell scheduler operational, and
 // RecoveryControllerReady is the cell controller manager's (ctl).
-func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Lease, live func(*coordinationv1.Lease) bool,
+func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Lease, records map[string]*runtimev1alpha1.HostAllocation, live func(*coordinationv1.Lease) bool,
 	now time.Time, cfg *runtimev1alpha1.CellConfigurationSpec, observed bool, ctl Controllers) HealthReport {
 	var c computev1alpha1.CellHostCounts
 	var spec runtimev1alpha1.CellConfigurationSpec
@@ -216,7 +221,9 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 		// A Lease is evidence only for the incarnation its holder names.
 		lease := hostlease.Of(h.UID, leases[h.Name])
 		isLost, isReady := hosteligibility.Lost(h), meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady)
-		isQuarantined, isLive := hosteligibility.Quarantined(h, now, spec), lease != nil && live(lease)
+		rec := records[h.Name]
+		recQuarantined := RecordQuarantined(h, rec, now)
+		isQuarantined, isLive := hosteligibility.Quarantined(h, now, spec) || recQuarantined, lease != nil && live(lease)
 		c.Total++
 		if isReady {
 			c.Ready++
@@ -233,7 +240,7 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 		if isQuarantined {
 			c.Quarantined++
 		}
-		if cfg != nil && hosteligibility.Eligible(h, lease, nil, live, now, spec) {
+		if cfg != nil && !recQuarantined && hosteligibility.Eligible(h, lease, rec, live, now, spec) {
 			c.Schedulable++
 		}
 		incarnations = append(incarnations, computev1alpha1.CellHost{Name: h.Name, UID: h.UID, Addresses: slices.Clone(h.Status.Addresses)})
@@ -485,7 +492,15 @@ func (r *HealthReporter) observe(ctx context.Context, cfg *runtimev1alpha1.CellC
 	}
 	r.controllers.Retain(runtimev1alpha1.DefaultElectionNamespace, controllerLeases.Items)
 	ctl := ControllerLiveness(controllerLeases.Items, &r.controllers, now, r.started)
-	rep := Report(hosts.Items, byName, live, now, cfg, observed, ctl)
+	allocations := &runtimev1alpha1.HostAllocationList{}
+	if err := r.Cell.List(ctx, allocations); err != nil {
+		return HealthReport{}, fmt.Errorf("listing allocation records: %w", err)
+	}
+	records := make(map[string]*runtimev1alpha1.HostAllocation, len(allocations.Items))
+	for i := range allocations.Items {
+		records[allocations.Items[i].Name] = &allocations.Items[i]
+	}
+	rep := Report(hosts.Items, byName, records, live, now, cfg, observed, ctl)
 	st, err := ReadCredentialStatus(r.CredentialToken)
 	if err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "reading the credential agent's status")
@@ -586,4 +601,18 @@ func (r *HealthReporter) now() time.Time {
 		return r.Now()
 	}
 	return time.Now()
+}
+
+// RecordQuarantined reports whether h's allocation record rec (nil: none)
+// keeps h quarantined at now: a record of h's incarnation with a quarantine
+// (spec.quarantine), or a lost-host quarantine (spec.lostQuarantineUntil,
+// which the name carries across incarnations) that has not ended.
+func RecordQuarantined(h *runtimev1alpha1.Host, rec *runtimev1alpha1.HostAllocation, now time.Time) bool {
+	if rec == nil {
+		return false
+	}
+	if u := rec.Spec.LostQuarantineUntil; u != nil && now.Before(u.Time) {
+		return true
+	}
+	return rec.Spec.HostUID == h.UID && rec.Spec.Quarantine != nil
 }

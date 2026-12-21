@@ -311,7 +311,7 @@ func report(hosts []runtimev1alpha1.Host, live map[string]bool, now time.Time, q
 		leases[name] = heldLease(name)
 	}
 	isLive := func(l *coordinationv1.Lease) bool { return live[l.Name] }
-	return broker.Report(hosts, leases, isLive, now, &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: quarantine}}, observed, allLive)
+	return broker.Report(hosts, leases, nil, isLive, now, &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: quarantine}}, observed, allLive)
 }
 
 // TestSchedulableIsEligible: the health report's schedulable count is the
@@ -353,7 +353,7 @@ func TestReportWithoutConfiguration(t *testing.T) {
 		"h2": heldLease("h2"),
 	}
 	live := func(*coordinationv1.Lease) bool { return true }
-	r := broker.Report(hosts, leases, live, now, nil, true, allLive)
+	r := broker.Report(hosts, leases, nil, live, now, nil, true, allLive)
 	if r.Hosts.Schedulable != 0 || r.Hosts.Total != 2 || r.Hosts.Ready != 2 {
 		t.Fatalf("counts %+v, want 2 hosts, 2 Ready, none schedulable", r.Hosts)
 	}
@@ -515,7 +515,7 @@ func TestControllerConditions(t *testing.T) {
 		{"scheduler's progress not observed yet", one, cfg, with(func(c *broker.Controllers) { c.SchedulerProgressing, c.SchedulerUnobserved = false, true }),
 			metav1.ConditionUnknown, metav1.ConditionTrue, computev1alpha1.ReasonInsufficientObservation, computev1alpha1.ReasonReady},
 	} {
-		r := broker.Report(tc.hosts, leases, live, now, tc.cfg, true, tc.ctl)
+		r := broker.Report(tc.hosts, leases, nil, live, now, tc.cfg, true, tc.ctl)
 		if r.SchedulingReady.Status != tc.sched || r.SchedulingReady.Reason != tc.schedWhy {
 			t.Errorf("%s: SchedulingReady %s/%s, want %s/%s", tc.name, r.SchedulingReady.Status, r.SchedulingReady.Reason, tc.sched, tc.schedWhy)
 		}
@@ -682,7 +682,7 @@ func TestLeaseOfAnotherIncarnation(t *testing.T) {
 	h := host("h1", ready(true))
 	old := heldLease("h1")
 	old.Spec.HolderIdentity = ptr.To(hostlease.Holder("uid-h1-old", "0f6c1e2a-8a3b-4c5d-9e7f-102030405060"))
-	r := broker.Report([]runtimev1alpha1.Host{h}, map[string]*coordinationv1.Lease{"h1": old}, func(*coordinationv1.Lease) bool { return true },
+	r := broker.Report([]runtimev1alpha1.Host{h}, map[string]*coordinationv1.Lease{"h1": old}, nil, func(*coordinationv1.Lease) bool { return true },
 		now, &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: time.Hour}}, true, allLive)
 	if r.Hosts.Schedulable != 0 || r.Hosts.Unavailable != 1 {
 		t.Fatalf("counts %+v, want the host unavailable and not schedulable", r.Hosts)
@@ -698,7 +698,7 @@ func TestReportNamesItsIncarnations(t *testing.T) {
 	h1.UID, h2.UID = "u1", "u2"
 	h1.Status.Addresses = []string{"192.0.2.1"}
 	live := func(*coordinationv1.Lease) bool { return true }
-	r := broker.Report([]runtimev1alpha1.Host{h2, h1}, map[string]*coordinationv1.Lease{}, live, now, nil, true, allLive)
+	r := broker.Report([]runtimev1alpha1.Host{h2, h1}, map[string]*coordinationv1.Lease{}, nil, live, now, nil, true, allLive)
 	want := []computev1alpha1.CellHost{{Name: "h1", UID: "u1", Addresses: []string{"192.0.2.1"}}, {Name: "h2", UID: "u2"}}
 	if !reflect.DeepEqual(r.Incarnations, want) {
 		t.Fatalf("incarnations %+v, want %+v", r.Incarnations, want)
@@ -708,5 +708,46 @@ func TestReportNamesItsIncarnations(t *testing.T) {
 	c := broker.Cadence{Interval: time.Hour, Cell: "cell-a"}
 	if !c.Due(r, replaced, broker.DefaultHealthMinSpacing) {
 		t.Fatal("a host replaced is a meaningful change")
+	}
+}
+
+// TestRecordQuarantineIsReported: a host whose allocation record is
+// quarantined (its journal shows unresolved operations, say) or runs a
+// lost-host quarantine counts quarantined and is not schedulable, as the
+// capacity report leaves it out; a record of an earlier incarnation of the
+// name carries only its lost-host quarantine. Central sees the journal's
+// effect in the report, never the journal.
+func TestRecordQuarantineIsReported(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	hosts := []runtimev1alpha1.Host{host("journal", ready(true)), host("lost", ready(true)), host("earlier", ready(true)), host("clean", ready(true))}
+	leases := map[string]*coordinationv1.Lease{}
+	for _, h := range hosts {
+		leases[h.Name] = heldLease(h.Name)
+	}
+	record := func(h runtimev1alpha1.Host, mut func(*runtimev1alpha1.HostAllocation)) *runtimev1alpha1.HostAllocation {
+		rec := &runtimev1alpha1.HostAllocation{ObjectMeta: metav1.ObjectMeta{Name: h.Name}, Spec: runtimev1alpha1.HostAllocationSpec{HostUID: h.UID}}
+		mut(rec)
+		return rec
+	}
+	unresolved := &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineUnresolvedOperations}
+	records := map[string]*runtimev1alpha1.HostAllocation{
+		"journal": record(hosts[0], func(r *runtimev1alpha1.HostAllocation) { r.Spec.Quarantine = unresolved }),
+		"lost": record(hosts[1], func(r *runtimev1alpha1.HostAllocation) {
+			r.Spec.LostQuarantineUntil = &metav1.Time{Time: now.Add(time.Hour)}
+		}),
+		"earlier": record(hosts[2], func(r *runtimev1alpha1.HostAllocation) {
+			r.Spec.HostUID, r.Spec.Quarantine = "an-earlier-incarnation", unresolved
+		}),
+		"clean": record(hosts[3], func(*runtimev1alpha1.HostAllocation) {}),
+	}
+	live := func(*coordinationv1.Lease) bool { return true }
+	cfg := &runtimev1alpha1.CellConfigurationSpec{}
+	r := broker.Report(hosts, leases, records, live, now, cfg, true, allLive)
+	if r.Hosts.Quarantined != 2 || r.Hosts.Schedulable != 2 {
+		t.Fatalf("counts %+v, want 2 quarantined (journal, lost), 2 schedulable (earlier, clean)", r.Hosts)
+	}
+	r = broker.Report(hosts[:2], leases, records, live, now, cfg, true, allLive)
+	if r.Hosts.Schedulable != 0 || r.SchedulingReady.Status != metav1.ConditionFalse || r.SchedulingReady.Reason != computev1alpha1.ReasonNoEligibleHosts {
+		t.Fatalf("every host's record quarantined: schedulable %d, SchedulingReady %s/%s", r.Hosts.Schedulable, r.SchedulingReady.Status, r.SchedulingReady.Reason)
 	}
 }
