@@ -15,9 +15,11 @@ describes what the chart runs now.
 
 **Each Ectobase installation has one logical central control plane and one or more compute cells.** Replicas provide high availability under the same authority. Cells can span separate failure domains and share providers where their capabilities permit it. Scheduling, ownership transfer and migration stay within the installation.
 
-Ectobase is a standalone IaaS project. Keep its `Machine`, `Volume`, runtime grants and Ectobase Runtime Interface (ERI) as the foundation. **Turn the pool cluster into a compute cell by moving authority for host changes into it.** Today the pool can place a delivered instance on a host, but central controllers still decide recovery and migration. A second API endpoint alone does not close that gap.
+Ectobase is a standalone IaaS project. Keep its `Machine`, `Volume`, runtime grants and Ectobase Runtime Interface (ERI) as the foundation. **Make each compute cell own its host changes.** Today a cell places a delivered instance on a host, but central controllers still decide recovery and migration. A second API endpoint alone does not close that gap.
 
-The central control plane owns tenant intent, quota, initial placement and which cell may run a Machine. The cell owns exact allocations, host choice and explicitly delegated moves within that assignment. Providers own network and storage semantics and enforce access. Hypervisors run the **computelet** (formerly the poollet) without requiring Kubernetes worker membership.
+The central control plane owns tenant intent, quota, initial placement and which cell may run a Machine. The cell owns exact allocations, host choice and explicitly delegated moves within that assignment. Providers own network and storage semantics and enforce access. Hypervisors run the **computelet** without requiring Kubernetes worker membership.
+
+**Direct cell placement.** `ComputeCell` is the unit of central compute placement, execution ownership and failure handling. Central selects a cell based on its advertised capabilities, available capacity, topology and policy. The cell independently selects a host and manages local resource allocation. Internal host groupings are implementation details of the cell unless explicitly exposed through a future capability contract. Storage and network providers retain independent identities, capabilities and failure domains.
 
 **Keep networking independently installable.** An EVPN network, a routed prefix and a VPC port can have different schemas, lifetimes and authorization rules. The common contract covers how a Machine requests an interface, where a provider can realize it, how the host receives a device and how the provider proves that access has moved or ended.
 
@@ -32,8 +34,8 @@ The Modular IronCore proposal (an internal design note of November 2026) supplie
 | Concept in this design | Current Ectobase implementation | Target change |
 |---|---|---|
 | Central control plane | Aggregated API, controller manager and provider controllers | Keep stable public UIDs and add an authoritative cell assignment |
-| Cell | Pool cluster with runtime API, broker, host scheduler and host watch | Give it independent serving, durable allocation and a local lifecycle controller |
-| Pool | `MachinePool` advertises capacity by class. `VolumePool` describes a storage backend | Register each compute pool in one cell. Start with one per cell, allow several sharing the same authority. Storage reachability may span cells |
+| Cell | `ComputeCell` in central; cell-apiserver with the runtime API, broker, cell scheduler and host watch | Give it independent serving, durable allocation and a local lifecycle controller |
+| Placement unit | `ComputeCell` advertises capacity by class and network profiles, and its labels are its topology (M1.5 removed `MachinePool`). `VolumePool` describes a storage backend | Central places on cells directly; a grouping of hosts inside a cell stays the cell's unless a capability contract exposes it. Storage reachability may span cells |
 | VM, flavor, instance, hypervisor | `Machine`, `MachineClass`, `MachineInstance`, `Host` | Reuse these kinds. A host move creates a new execution attempt under the same Machine UID |
 | Computelet | `ectobase-computelet` driving local ERI endpoints | Add durable acceptance, scoped access and provider dispatch |
 | Provider | Provider controller plus backend, host node agent where needed | Delegate narrowly scoped operations for existing grants |
@@ -151,7 +153,7 @@ The central control plane owns tenant and organization records, the product cata
 
 ### Cell registration and trust
 
-The broker verifies the configured central endpoint against its trusted CA. The installer designates a central `ComputeCell` for each cell. The cell persists the designated ComputeCell name and UID in a local `CellIdentity`. Central registration records the local object’s UID and the authenticated broker principal’s UID by compare-and-swap. The broker verifies both directions and the pool binding before synchronizing. A name match alone cannot authorize adoption after recreation. A mismatch blocks synchronization and new authority grants pending operator resolution.
+The broker verifies the configured central endpoint against its trusted CA. The installer designates a central `ComputeCell` for each cell. The cell persists the designated ComputeCell name and UID in a local `CellIdentity`. Central registration records the local object’s UID and the authenticated broker principal’s UID by compare-and-swap. The broker verifies both directions before synchronizing. A name match alone cannot authorize adoption after recreation. A mismatch blocks synchronization and new authority grants pending operator resolution.
 
 This registration needs no parent identity object. A snapshot can preserve all the recorded UIDs. Before restoring execution authority after a rollback or clone, operators must exclude competing writers and reconcile assignments with surviving cells and providers.
 
@@ -246,7 +248,7 @@ The example is illustrative, not a finalized API schema. A host in a distributed
 
 ### Consolidated profile
 
-Deploy multiple logical cell controllers in the central management cluster with independent host pools and allocation ownership. Separate namespaces, credentials, controller leaders, resource limits, rate limits and data keyspaces or databases. This enables independent placement, workload movement between cells and local maintenance without duplicating full management clusters. It does not isolate a total Kubernetes cluster failure, shared-store quorum failure, shared network outage or shared operational error.
+Deploy multiple logical cell controllers in the central management cluster with independent hosts and allocation ownership. Separate namespaces, credentials, controller leaders, resource limits, rate limits and data keyspaces or databases. This enables independent placement, workload movement between cells and local maintenance without duplicating full management clusters. It does not isolate a total Kubernetes cluster failure, shared-store quorum failure, shared network outage or shared operational error.
 
 ### Distributed profile
 
@@ -397,14 +399,16 @@ Use familiar Kubernetes API conventions and client-go informers/work queues, but
 
 ## 4.2. Current Ectobase resource lifecycle
 
-The [deployment chart](deployment.md) serves all groups centrally and `runtime` in the pool cluster. Both use Kubernetes aggregation today. The chart defaults to single-member etcd. The [broker binary](../cmd/ectobase-broker/main.go) also starts the host scheduler and host watch. Keep the following writer boundaries when splitting those processes.
+Since M1.5 central places directly on a `ComputeCell`: there is no `MachinePool`, instances and grants carry `spec.cellRef` (name and UID) instead of `spec.poolRef`, and a standalone cell-apiserver replaced the aggregated runtime API in the cell.
+
+The [deployment chart](deployment.md) serves all groups centrally through Kubernetes aggregation, and `runtime` in a cell through the standalone cell-apiserver. The chart defaults to single-member etcd. The [broker binary](../cmd/ectobase-broker/main.go) also starts the host scheduler and host watch. Keep the following writer boundaries when splitting those processes.
 
 | API at `v1alpha1` | Objects and responsibility |
 |---|---|
-| [compute.ectobase.dev](../api/compute/v1alpha1) | Tenant `Machine` selects a `MachineClass` and optionally restricts pools. Class sets resources, recovery policy and migration modes. Broker reports `MachinePool` capacity and renews its Lease |
+| [compute.ectobase.dev](../api/compute/v1alpha1) | Tenant `Machine` selects a `MachineClass` and optionally restricts cells. Class sets resources, recovery policy and migration modes. Broker reports its `ComputeCell` capacity and renews its Lease |
 | [storage.ectobase.dev](../api/storage/v1alpha1) | `Volume` selects a `VolumeClass`. Volume scheduler places it on a `VolumePool`. The volume provider reports reachability, capacity, handle and provisioning progress |
-| [runtime.ectobase.dev](../api/runtime/v1alpha1) centrally | Instance controller expands a Machine into `MachineInstance` and its `NetworkAttachment` and `VolumeAttachment` grants. Scheduler writes pool selection. Lifecycle controller coordinates `Fence`, recovery and migration. Providers report grant and enforcement status |
-| Same runtime group in the pool | Broker creates projections. Host scheduler owns `spec.hostRef`. The computelet reports execution and network binding. `Host` and host Leases drive local placement and loss detection. The tenant Machine stays central |
+| [runtime.ectobase.dev](../api/runtime/v1alpha1) centrally | Instance controller expands a Machine into `MachineInstance` and its `NetworkAttachment` and `VolumeAttachment` grants. Scheduler writes the cell selection. Lifecycle controller coordinates `Fence`, recovery and migration. Providers report grant and enforcement status |
+| Same runtime group in the cell | Broker creates projections. Host scheduler owns `spec.hostRef`. The computelet reports execution and network binding. `Host` and host Leases drive local placement and loss detection. The tenant Machine stays central |
 | Provider API groups | Each provider serves and reconciles its own resources. Only the provider interprets its object references and parameters |
 
 ### One boot, from intent to forwarding
@@ -433,12 +437,12 @@ sequenceDiagram
   participant R as Central controllers
   participant P as Provider controllers
   participant B as Broker
-  participant C as Pool scheduler
+  participant C as Cell host scheduler
   participant H as Computelet
   participant E as Host ERI
   R->>P: Resolve instance and request grants
-  P-->>R: Constrained with eligible pools
-  R->>P: Set poolRef on instance and grants
+  P-->>R: Constrained with eligible cells
+  R->>P: Set cellRef on instance and grants
   P-->>B: Ready grants with opaque context
   B->>C: Replicate assignment and grants
   C->>H: Bind hostRef
@@ -453,8 +457,8 @@ sequenceDiagram
 Arrows between reconcilers represent writes and observations through the API. Each step may retry independently. The [instance controller](../internal/controllers/instance), [scheduler](../internal/controllers/scheduler/controller.go), [broker](../internal/broker/replicate.go) and [host reconciler](../pkg/computelet) implement separate state machines.
 
 1. A persistent Volume progresses from `Pending` through `Provisioning` to `Available` or `Failed`. Its provider can import an [OCI disk](oci-disk-artifact.md). Expansion checks volume use and resolves the class into the instance. An `emptyDisk` is local scratch and has no VolumeAttachment.
-2. Each grant progresses from `Pending` to `Constrained` to `Ready`. Before scheduling, every grant must be at least constrained. Within one grant any allowed selector may match, with an empty list unrestricted once constrained. Across grants **all** must match the same eligible pool, together with the Machine selector and class capacity. An empty intersection leaves the attempt unscheduled.
-3. Providers prepare grants for the selected pool. Storage publishes access. Network prepares context. First delivery requires every named grant Ready, on that pool and outside deletion. The broker retains central UID labels, makes the local instance the owner of grant copies and strips network `backendRef` and `parameters`. Copies have their own Kubernetes UIDs.
+2. Each grant progresses from `Pending` to `Constrained` to `Ready`. Before scheduling, every grant must be at least constrained. Within one grant any allowed selector may match, with an empty list unrestricted once constrained. Across grants **all** must match the same eligible cell, together with the Machine selector and class capacity. An empty intersection leaves the attempt unscheduled.
+3. Providers prepare grants for the selected cell. Storage publishes access. Network prepares context. First delivery requires every named grant Ready, on that cell and outside deletion. The broker retains central UID labels, makes the local instance the owner of grant copies and strips network `backendRef` and `parameters`. Copies have their own Kubernetes UIDs.
 4. The [host scheduler](../internal/hostscheduler/controller.go) selects a live fitting Host. Binding is sticky except for rejection such as insufficient capacity. The computelet waits for local grants, prepares devices, realizes the guest and reports observations. The network provider commits after binding returns through the broker.
 5. The [status projection](../internal/controllers/instance/status.go) follows the current epoch only. Machine and instance states are `Pending`, `Running`, `Stopped` and `Terminated`. Desired power is `On` or `Off`. Scheduling, delivery, host binding, recovery and migration use separate conditions. `Terminated` can trigger recovery. It is not a request to delete tenant resources.
 
@@ -472,11 +476,11 @@ Arrows between reconcilers represent writes and observations through the API. Ea
 | Failed attempt | `RollingBack` reconciles cancellation and target release while rollback is safe. Ambiguous handoff requires positive evidence. `NextEpoch` exceeds both the current epoch and `lastAttemptEpoch`, so retries skip burned targets |
 | Offline migration | `Stopping` precedes the source Fence. Once that Fence exists, finish forward through enforcement and epoch advance. `Auto` can fall back to offline when allowed. Scratch data is lost |
 
-See the [lifecycle controller](../internal/controllers/lifecycle/doc.go), [migration decisions](../internal/controllers/lifecycle/migration.go) and [handoff implementation](../internal/controllers/lifecycle/migrate.go). The instance controller initializes `Machine.status.epoch`. Central lifecycle owns advances thereafter. A pool that loses central connectivity cannot independently perform that transition today.
+See the [lifecycle controller](../internal/controllers/lifecycle/doc.go), [migration decisions](../internal/controllers/lifecycle/migration.go) and [handoff implementation](../internal/controllers/lifecycle/migrate.go). The instance controller initializes `Machine.status.epoch`. Central lifecycle owns advances thereafter. A cell that loses central connectivity cannot independently perform that transition today.
 
 ### Introducing reservations without a dependency cycle
 
-In Section 5, run Reserve **after constraints and before first delivery**. Send an immutable request with class resources, topology, provider requirements and operation ID to the candidate cell over a separate reservation resource. It must be readable before Ready grants exist. Persist the chosen pool and token, prepare grants and commit the allocation only for the matching attempt. Require both committed allocation and deliverable grants before host execution. A committed allocation alone cannot start a guest. Reconcile expired holds and unwind provisional grants before another placement. Keep capacity reserved during uncertain cleanup.
+In Section 5, run Reserve **after constraints and before first delivery**. Send an immutable request with class resources, topology, provider requirements and operation ID to the candidate cell over a separate reservation resource. It must be readable before Ready grants exist. Persist the chosen cell and token, prepare grants and commit the allocation only for the matching attempt. Require both committed allocation and deliverable grants before host execution. A committed allocation alone cannot start a guest. Reconcile expired holds and unwind provisional grants before another placement. Keep capacity reserved during uncertain cleanup.
 
 # 5. Hierarchical placement and devices
 
@@ -535,7 +539,7 @@ flowchart TB
 
 *Figure 8. Illustrative resource-provider tree; actual NUMA/device connectivity is discovered on each host.*
 
-For each pool publish:
+For each cell publish, by hardware class (aggregates, never a central view of the cell's internal host groupings):
 
 - Hardware class and traits (model, memory, form factor, allocation mode, interconnect, CPU architecture, RDMA).
 - Capacity, allocated, outstanding reserved, unavailable and free quantities using disjoint accounting categories.
@@ -544,7 +548,7 @@ For each pool publish:
 
 ```yaml
 cell: cell-07
-pool: h100-sxm
+hardwareClass: h100-sxm
 epoch: 12
 generation: 1842
 observedAt: "2026-12-17T10:00:00Z"
@@ -622,7 +626,7 @@ Reserve, Commit, GetReservation and Release must be idempotent. Persist attempts
 | Hardware capabilities | Change event | On change |
 | Cell health | Heartbeat | 5–10 s |
 | Capacity summary | Batched delta | 5–15 s |
-| Flavor fit | Debounced / dirty pools | 5–30 s |
+| Flavor fit | Debounced / dirty cells | 5–30 s |
 | Exact feasibility | RPC on demand | During placement |
 | Full summary | Periodic snapshot | Every few minutes |
 
@@ -1242,7 +1246,7 @@ etcd documents a 2 GiB default backend quota and 8 GiB suggested maximum in typi
 
 These are arithmetic examples, not measured throughput. Raw live size excludes historical revisions, associated objects, serialization overhead and fragmentation. Workload transitions can be bursty; measure p99 latency under churn, watches and reconnect storms.
 
-For 100 cells with 10 pools each, the placement cache needs roughly 1,000 pool summaries instead of real-time records for every host/device. Central public VM metadata still scales with number of VMs; it is not eliminated by cells.
+For 100 cells with 10 hardware classes each, the placement cache needs roughly 1,000 summaries instead of real-time records for every host/device. Central public VM metadata still scales with number of VMs; it is not eliminated by cells.
 
 ## Partitioning sequence
 
@@ -1298,7 +1302,7 @@ Start with a connected, single-cell deployment. Preserve the existing Machine AP
 |---|---|---|
 | 0. Record the baseline | Pin compatible revisions of core, ERI and all three providers. Trace one Machine UID across grants, replicas and ERI calls | Boot EVPN + Ceph + Cloud Hypervisor, hot-plug a disk, migrate live and offline, delete and verify no leaked holders. Record actual behavior under central loss |
 | 1. Independent networking | Add class registry and local dispatch in `pkg/computelet`, class-aware fit in `internal/hostscheduler` and a second routed test provider. Extend ERI only for demonstrated missing binding semantics | One Machine has EVPN and routed NICs. Restart each agent, remove a class, replace a referenced object and replay stale Withdraw. Verify correct routing, rejection and independent cleanup |
-| 2. Standalone cell | Reuse `cmd/ectobase-apiserver` runtime storage. Add direct TLS serving with local authentication, authorization, discovery and host-scoped watches. Serve local Leases for heartbeats and elections. Register each cell and bind its pool. Extract host scheduling and watch from `cmd/ectobase-broker`. Journal computelet work | Stop both management Kubernetes and broker, restart cell services and computelet. Adopt existing guests without duplicate starts. Verify another host cannot read grant context. Repeat in compact and distributed profiles |
+| 2. Standalone cell | Reuse `cmd/ectobase-apiserver` runtime storage. Add direct TLS serving with local authentication, authorization, discovery and host-scoped watches. Serve local Leases for heartbeats and elections. Register each cell. Extract host scheduling and watch from `cmd/ectobase-broker`. Journal computelet work | Stop both management Kubernetes and broker, restart cell services and computelet. Adopt existing guests without duplicate starts. Verify another host cannot read grant context. Repeat in compact and distributed profiles |
 | 3. Allocation and assignment | Add explicit cell assignments and Reserve/Commit around `internal/controllers/scheduler` and `internal/hostscheduler`. Separate broker delivery from reflected status. Persist CPU/RAM holds first, then topology and device claims | Race for the last slot, lose acknowledgements and change leader. Prove one allocation, no use of expired holds and no duplicate VF allocation |
 | 4. Local lifecycle | Reuse `internal/controllers/lifecycle` transition logic with a cell-owned record. Introduce delegated ERI and independent provider authorities per Sections 7.3–7.4. Keep unsupported classes central | Partition during local move, race central reassignment, replay old promotion and restore stale state. Verify one owner, one writer and rejection of stale traffic. Pass the disconnected test in Section 7.8 |
 | 5. Multiple cells | Add the central transfer decision and two cell operations. Qualify offline first, then gated live transfer per provider combination. Load-test summaries, protected reserves and reconnects | Lose the commit response and restart both cells. Preserve Machine UID and provider identities. Demonstrate destination cannot execute early or source resume late |

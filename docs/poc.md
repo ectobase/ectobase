@@ -16,13 +16,19 @@ is M1's acceptance test. Its scenarios run in order on one environment:
 |---|---|
 | Environment | Every host is Ready through its cell. Each cell reaches only its own cell-apiserver and central's external endpoint: not the Kubernetes that hosts it, not central's in-cluster Services, not the other cell. |
 | GoldenPath | A Machine with a Network, a boot Volume imported from an OCI disk artifact, DHCP, host binding and ping; its data survives a power cycle. |
-| CellIsolation | A cell-apiserver accepts only its own cell's certificates. In central, each cell's principal reads and writes only its own pool's objects. |
+| CellIsolation | A cell-apiserver accepts only its own cell's certificates. In central, each cell's principal reads and writes only the objects assigned to its own cell. |
 | DrainOffline | A Machine moves offline to another host, and a host drain moves a Machine offline. |
 | OfflineMigration | A data volume added to a running VM is staged (not hot-plugged), is present after an offline move, and is then hot-unplugged. |
 | CentralLoss | Central's apiserver and controller manager are down for three minutes. The VMs keep running, a cell's broker and a computelet restart meanwhile, reconciliation resumes afterwards, and nothing moves. |
 | HostLoss | A host loses its cell-apiserver (a partition): it is fenced, its Machine recovers elsewhere, and the VM left on it is cut off. |
-| PoolLoss | An offline move across cells, then the loss of cell-b's pool (its broker stopped) and recovery into cell-a. |
+| CellLoss | An offline move across cells, then the loss of cell-b (its broker stopped) and recovery into cell-a. |
 | Cleanup | No leaked holders in central, the cells' allocation records, Ceph or the hosts. |
+
+Placement is direct (M1.5): central selects a `ComputeCell` by its labels,
+the Machine's `cellSelector`, its grants' allowed topology, the cell's
+network profiles and its capacity per class, and commits the Machine's
+instance and grants to it by name and UID; the cell selects the host.
+There is no `MachinePool`.
 
 ## Running it
 
@@ -50,8 +56,8 @@ namespace:
 - **Central** (`ectobase-system`): the ectobase apiserver (all API
   groups, aggregated into the kube-apiserver), the controller manager and
   etcd. The central providers run in `ectobase-providers`.
-- **cell-a** (`ectobase-cell-a`, pool-a, two hosts) and **cell-b**
-  (`ectobase-cell-b`, pool-b, one host): each has its own cell-apiserver
+- **cell-a** (`ectobase-cell-a`, two hosts) and **cell-b**
+  (`ectobase-cell-b`, one host): each has its own cell-apiserver
   and etcd, broker, cell scheduler and cell controller manager on the
   infra node, and a computelet, the Cloud Hypervisor runtime, the krbd
   volume plugin and the evpn agent on each of its hosts.
@@ -119,6 +125,11 @@ on the target. Scratch disks (`emptyDisk`) do not survive a move.
   quarantined until `spec.lostQuarantineUntil` passes or a cell admin
   lowers it after checking that the old incarnation is fenced
   ([Releasing a lost-host quarantine](operations.md#releasing-a-lost-host-quarantine)).
+- **Cell capacity is aggregated.** A cell reports its capacity per class
+  and the network profiles of its hosts as wholes: they do not prove that
+  one host satisfies every capability an instance asks for at once. Such
+  an instance is placed on the cell and then waits there unbound
+  (`HostScheduled=False`).
 - **A VolumePool must be created with its `identityRef`.** Registering
   the identity in a later update of a pool created without it leaves the
   provider's first apply owning the field, central refuses it, and the

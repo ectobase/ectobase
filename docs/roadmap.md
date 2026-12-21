@@ -8,10 +8,21 @@ preview. Each one ends with a demonstrated outcome, not a feature list.
 
 One central control plane and two cells in one cluster, with the real
 Ceph, evpn and Cloud Hypervisor providers: Machines with networks and
-persistent volumes, offline moves within and across cells, host and pool
+persistent volumes, offline moves within and across cells, host and cell
 loss with fencing and recovery, and VMs that run on through a central
 outage. [The cell PoC](poc.md) has what works, how to run it and the
 known limitations.
+
+## M1.5: direct cell placement (done)
+
+The `ComputeCell` is central's only unit of compute placement, capacity,
+lifecycle and failure handling: central selects a cell by its labels,
+network profiles and capacity, and the cell selects a host. `MachinePool`
+is gone, and with it the 1:1 binding of a pool to a cell; instances and
+grants are committed to a cell by name and UID, so a cell recreated under
+a name inherits nothing. Host groupings inside a cell stay the cell's own
+until a capability contract exposes them (a cell-local resource such as a
+host group, if ever needed).
 
 ## M2: disconnected operation
 
@@ -26,8 +37,8 @@ end, beyond the three minutes M1 shows.
 
 Central assigns each Machine to a cell explicitly, and the boundary of
 what central delivers to a cell is clear: which objects, under which
-authority, and what the cell reports back. Today the assignment follows
-from pool placement.
+authority, and what the cell reports back. Today the assignment is the
+committed `spec.cellRef` of each instance and grant.
 
 ## M4: provider modularity
 

@@ -19,23 +19,23 @@ Commit before building images meant to last.
 ## Profiles
 
 One chart serves both kinds of cluster; install it into `ectobase-system`,
-the namespace of the hosts' and pools' Leases.
+the namespace of the hosts' Leases.
 
 - **Central** (the defaults): etcd, the aggregated apiserver serving
   `compute`, `storage`, `networking` and `runtime` (`apiserver.mode:
   central`), the controller manager, and the cells' namespaces and
   rights ([Cells](#cells)). Central's kube-apiserver must forward the user
   UID ([Central requirements](#central-requirements)).
-- **A cell** (`ci/pool-values.yaml`, which also supplies etcd's certificate
-  Secrets for the golden file: leave those out to have them generated): a
-  pool's execution API, `apiserver.mode: cell`, `controllerManager.enabled:
+- **A cell** (`ci/cell-values.yaml`, which also supplies etcd's certificate
+  Secrets for the golden file: leave those out to have them generated): the
+  cell's execution API, `apiserver.mode: cell`, `controllerManager.enabled:
   false`, `computelet.enabled: true` with `--cpu`, `--memory` and the
   providers' endpoints, the hosts in `cell.hosts`, and the cell's broker
   with its credential agent. See [A cell](#a-cell).
 
-`apiserver.mode: pool` (an aggregated pool cluster) is gone and fails the
-render: a pool cluster runs a cell. Recreate labs that ran it; nothing
-migrates.
+`apiserver.mode: pool` (an aggregated runtime API, before cells) is gone and
+fails the render: a cluster that ran it runs a cell. Recreate labs that ran
+it; nothing migrates.
 
 ```
 helm install ectobase deploy/helm/ectobase -n ectobase-system --create-namespace \
@@ -115,11 +115,12 @@ with the kept CA, and generates both).
 
 ## A cell
 
-A cell is a pool's execution API: the cell-apiserver (`apiserver.mode:
+A cell is central's unit of compute placement with its own execution API:
+the cell-apiserver (`apiserver.mode:
 cell`) serves the runtime group (without central's Fences) and Leases,
 standalone on its own TLS endpoint, on its own etcd. Nothing of it is
-aggregated into the pool cluster's kube-apiserver, which only runs the
-pods: no cell component reads or writes it, and the chart grants the
+aggregated into the kube-apiserver of the Kubernetes it runs in, which
+only runs the pods: no cell component reads or writes it, and the chart grants the
 cell's ServiceAccounts nothing there (their tokens are not mounted).
 
 ```yaml
@@ -130,13 +131,12 @@ controllerManager:
 cell:
   name: cell-a                      # its ComputeCell in central
   server: https://<node IP>:30443   # what every cell client dials
-  pool: pool-a                      # --pool: a Host's pool label must name it
   central:
     server: https://<central kube-apiserver>:6443
     caSecret: ectobase-central-ca          # ca.crt: central's CA
     bootstrapSecret: ectobase-cell-bootstrap   # token: the agent's bootstrap token
     tokenLifetime: 10m
-  hostLabelKeys: [zone]             # labels a host may set besides pool and migration labels
+  hostLabelKeys: [zone]             # labels a host may set besides the migration labels
   hostLeaseDuration: {min: 20s, max: 60s}   # must contain computelet.flags.lease-duration
   service: {type: NodePort, nodePort: 30443}
   tlsSecret: ectobase-cell-tls      # tls.crt, tls.key: serving; ca.crt: the cell CA
@@ -212,8 +212,7 @@ writer; the broker, the cell scheduler and the cell controller manager
 read it. Without it each fails its readiness check `cell-configuration`
 and logs that it is missing once a minute; the cell scheduler binds
 nothing and the cell controller manager declares no host Lost. The broker
-reports zero capacity for its pool,
-and its health report says `SchedulingReady=False` and
+reports zero capacity for the cell, and its health report says `SchedulingReady=False` and
 `ExecutionHealthy=Unknown`, both with reason `CellConfigurationMissing`,
 with no host schedulable, so central places nothing in the cell.
 Registration, the heartbeat (`Connected`), delivery and reflection go on,
@@ -324,8 +323,9 @@ the chart sets `--cell-kubeconfig`):
 | `--cell-api-qps`, `--cell-api-burst` | scheduler `100`, `200`; controller manager `50`, `100` | the client-side rate limit of the process's cell-apiserver clients; a placement costs the scheduler about 8 requests |
 | `--metrics-bind-address`, `--health-probe-bind-address` | `:8080`, `:8081` | |
 
-Neither takes `--pool`: the scheduler binds each instance copy by its own
-`spec.poolRef`.
+The cell scheduler binds each instance copy that central placed on the
+cell (`spec.cellRef`) to any of the cell's Hosts: hosts carry no pool or
+cell label, and how a cell groups its hosts is its own.
 
 **Leadership fencing tokens.** When the cell scheduler or the cell
 controller manager wins its election, it records its tenure: the election
@@ -419,34 +419,37 @@ ServiceAccount is the principal of no cell and is denied.
 
 ## Cells
 
-A cell is registered in central as a `ComputeCell` with a `MachinePool`
-bound to it. Both are cluster-scoped, and both are created by an operator:
+A cell is registered in central as a `ComputeCell`, central's unit of
+compute placement: central selects a cell, and the cell selects a host. It
+is cluster-scoped and created by an operator:
 
 ```yaml
 apiVersion: compute.ectobase.dev/v1alpha1
 kind: ComputeCell
 metadata:
   name: cell-a                # a DNS-1123 label, at most 58 characters, not "default"
+  labels:                     # placement topology: what selectors match
+    topology.ectobase.dev/zone: zone-a
 spec:
-  pool: pool-a                # its pool, immutable
   lifecycle: Active           # Active (default) | Cordoned | Draining | Retired
   revoked: false              # emergency revocation
----
-apiVersion: compute.ectobase.dev/v1alpha1
-kind: MachinePool
-metadata:
-  name: pool-a
-spec:
-  cellRef: {name: cell-a, uid: <the ComputeCell's UID>}   # set once
+  failureDomain: {zone: zone-a}
 ```
 
-The binding holds only when both directions agree, by name and UID.
-Otherwise the cell is `Registered=False/PoolMismatch`, nothing is placed
-on it, and its principal is denied. `cellRef` is set once: to move a pool
-to another cell, delete the pool and create it again. Central refuses to
-delete a pool while any instance or grant names it in `spec.poolRef`, so
-delete the pool's Machines first. A pool created again under the same
-name inherits nothing.
+The cell's labels are its placement topology: a Machine's
+`spec.cellSelector`, a grant's `status.allowedTopology` (its provider's) and
+a VolumePool's `status.reachableFrom` select over them. Labels only filter;
+they authorize nothing.
+
+Central commits an instance and its grants to a cell by name and UID
+(`spec.cellRef: {name, uid}`, set once, with the index label
+`runtime.ectobase.dev/cell=<name>`). The cell's principal reaches only
+what names its cell's current UID: a cell deleted and created again under
+the same name is another cell and inherits no assignment. A cell is
+deleted only once it is Retired and empty (below).
+
+How a cell groups its hosts is its own. There is no central `MachinePool`
+any more (removed; hard cutover): recreate labs that had one.
 
 **What central makes per cell.** The controller manager (its
 CellReconciler) creates these objects for each `ComputeCell`, and deletes
@@ -472,16 +475,21 @@ token and renew any cell's heartbeat, so treat it as a trusted central
 component.
 
 **Conditions.** The CellReconciler writes `Registered` (the registration
-matches the principal and the pool binding agrees), `Connected` (the
+matches the principal), `Connected` (the
 heartbeat Lease is renewed by the registered `CellIdentity`; a cell's
 Lease duration counts as at most `--cell-lease-duration-max`, 2m),
 `HealthReported` (the broker's report advanced within
 `--cell-health-deadline`, 100s) and `Retired`. The broker writes
 `SchedulingReady`, `ExecutionHealthy`, `RecoveryControllerReady` and
-`CredentialRenewal`. Central places on a pool only if its cell is
-`Active`, not revoked, bound both ways, and `Registered`, `Connected`,
-`HealthReported` and `SchedulingReady` are True. A heartbeat expired for
-`--pool-grace` (5m) declares the pool Lost (`HeartbeatLost`).
+`CredentialRenewal`, and the cell's capacity report: `status.classes`
+(allocatable and allocated per machine class) and `status.networkProfiles`
+(the plugin sets of its live hosts). Central places on a cell only if it is
+`Active`, not revoked, not `Lost`, and `Registered`, `Connected`,
+`HealthReported` and `SchedulingReady` are True; among those, by the
+Machine's `cellSelector`, its grants' allowed topology, the network
+profiles and the class's capacity. A heartbeat expired for `--cell-grace`
+(5m) makes central declare the cell `Lost` (`HeartbeatLost`); only an
+operator clears it.
 
 **Lifecycle and retirement.** `spec.lifecycle` is the operator's:
 `Active ↔ Cordoned ↔ Draining → Retired`. A new cell starts `Active` or
@@ -491,7 +499,7 @@ Lease duration counts as at most `--cell-lease-duration-max`, 2m),
   operator migrates or deletes the cell's Machines. The broker keeps its
   full scope to reflect and clean up.
 - **Retired** is admitted from Draining. The CellReconciler then checks
-  that no instance or grant names the pool and sets `Retired=True/Empty`
+  that no instance or grant names the cell and sets `Retired=True/Empty`
   (`NotEmpty` while some remain). Until it is empty, the cell may go back
   to Draining; once `Retired=True`, Retired is final and the principal is
   denied.
@@ -512,7 +520,7 @@ ran there.
 identity no longer matches reports `IdentityConflict` on its
 `CellIdentity` and stops ([below](#the-broker-and-its-credentials)). That
 happens to a cell restored from another cell's etcd, pointed at another
-central, or whose ComputeCell designates another pool.
+or pointed at another central.
 
 **Resetting a registration** (`status.registration: null`) stops the cell
 that held it: its broker now finds central empty while it holds a
@@ -533,25 +541,25 @@ registration until the registration is reset the same way.
 
 ## The broker and its credentials
 
-Each cell runs one broker, `<release>-broker`, in its pool cluster. In
+Each cell runs one broker, `<release>-broker`, in the Kubernetes the cell
+runs in. In
 central it is the cell's principal,
 `system:serviceaccount:ectobase-cells:<cell.name>`. Brokers no longer run
 in central, and central has no broker ServiceAccounts: `brokerAccess` and
 `brokers` fail the render.
 
-The broker's flags (`broker.flags`; the chart sets the first four):
+The broker's flags (`broker.flags`; the chart sets the first three):
 
 | Flag | Default | |
 |---|---|---|
-| `--cell` | `cell.name` | the cell's ComputeCell |
-| `--pool` | `cell.pool` | its pool; central's cache selects `runtime.ectobase.dev/pool=<pool>` |
+| `--cell` | `cell.name` | the cell's ComputeCell; central's cache selects `runtime.ectobase.dev/cell=<cell>` |
 | `--central-kubeconfig` | `/etc/ectobase/central-kubeconfig/kubeconfig` | central, as the principal |
 | `--cell-kubeconfig` | `/etc/ectobase/cell-kubeconfig/kubeconfig` | the cell-apiserver, with `cell.brokerSecret` |
 | `--heartbeat-duration` | `40s` | the heartbeat Lease's duration, at most 2m (the longest central trusts); renewed every quarter of it |
 | `--health-interval`, `--health-jitter` | `30s`, `10s` | how often the health report is written when nothing changed; their sum must stay below central's health deadline (100s) |
 | `--cell-api-qps`, `--cell-api-burst`, `--central-api-qps`, `--central-api-burst` | `50`, `100`, `50`, `100` | the client-side rate limits of the broker's clients of its cell and of central |
 
-`--pools`, `--pool-lease-duration`, `--pool-lease-namespace`,
+`--pool`, `--pools`, `--pool-lease-duration`, `--pool-lease-namespace`,
 `--central-credential-status`, `--host-grace` and `--lost-host-quarantine`
 were removed and are refused by name (the last two are the cell's
 `CellConfiguration`; the chart also refuses `broker.flags.host-grace` and
@@ -628,7 +636,7 @@ Install a cell's credentials before its chart:
 # In central: central's CA, and the agent's bootstrap token.
 kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > ca.crt
 kubectl -n ectobase-cell-agents create token <cell> --duration=720h > token
-# In the cell's pool cluster.
+# In the Kubernetes the cell runs in.
 kubectl -n ectobase-system create secret generic ectobase-central-ca --from-file=ca.crt
 kubectl -n ectobase-system create secret generic ectobase-cell-bootstrap --from-file=token
 ```
@@ -661,7 +669,7 @@ left; `False/CredentialExpired`; `Unknown/NoCredentialStatus` without a
 status file. It also exports `ectobase_broker_central_token_expiry_timestamp_seconds`
 and `ectobase_broker_central_credential_renewal{reason}`. Alert on these.
 An expired token stops the broker's writes: the heartbeat is no longer
-renewed, `Connected` turns False, and after `--pool-grace` the pool is
+renewed, `Connected` turns False, and after `--cell-grace` the cell is
 declared Lost and its Machines are fenced. The last `RenewalFailing` or
 `CredentialExpiring` stays visible in the meantime.
 
@@ -679,9 +687,10 @@ outage for 60s only (above).
 A Deployment per host of the cell ([A cell](#a-cell)), root, host network,
 sharing `/run/ectobase` with the providers' per-host agents. Its
 `--host-name` and `--storage-address` come from its `cell.hosts` entry (a
-lost host is fenced at its storage addresses), `--pool` from `cell.pool`,
-and `--cell-kubeconfig` names the mounted cell kubeconfig: the computelet
-reaches only the cell, never the pool cluster's kube-apiserver.
+lost host is fenced at its storage addresses), and `--cell-kubeconfig`
+names the mounted cell kubeconfig: the computelet reaches only the cell,
+never the kube-apiserver of the Kubernetes the cell runs in. A Host
+carries no pool or cell label: every Host of the cell is the cell's.
 `computelet.priorityClassName` (empty by default) can keep the host's agent
 from being evicted before the workloads it runs, e.g.
 `system-node-critical`.
@@ -700,9 +709,9 @@ one pass of the idempotent create sequence (`Attach`, `Stage`,
 
 The computelet advertises the network plugins of its
 `--network-plugin-endpoint` sockets on its Host
-(`status.networkPlugins`), and the broker reports each pool's distinct
-plugin sets as `MachinePool.status.networkProfiles`. Central places an
-instance only on a pool with a profile that realizes every interface, and
+(`status.networkPlugins`), and the broker reports the cell's distinct
+plugin sets as `ComputeCell.status.networkProfiles`. Central places an
+instance only on a cell with a profile that realizes every interface, and
 the host scheduler binds it only to a host whose plugins realize every
 interface within their capacity (`eri.ectobase.dev/capacity`). A plugin
 that reports no capacity, or 0, is advertised `unlimited: true`; on the
@@ -727,13 +736,16 @@ Known limitations:
   scheduler's leader changes, the same as CPU and memory: the new leader
   does not know the bindings the old one assumed but its cache does not
   show yet.
-- Central has no per-plugin capacity signal. A pool whose profiles fit can
+- Central has no per-plugin capacity signal. A cell whose profiles fit can
   still have no host with room for the plugin, and the instance then
   waits there with `HostScheduled=False/NoFit`.
-- Keep plugin attributes shared across a pool's hosts. An attribute that
+- Keep plugin attributes shared across a cell's hosts. An attribute that
   is unique per host (a host name, a serial) makes every host a profile of
   its own: the profiles no longer deduplicate and
-  `MachinePool.status.networkProfiles` grows with the pool.
+  `ComputeCell.status.networkProfiles` grows with the cell. The profiles
+  and the class capacity are aggregates: they do not prove that one host
+  satisfies every requested capability at once (a reservation protocol
+  would, later); the cell then reports the instance unplaced.
 - An interface added to an instance that is already placed and bound is
   not checked against its host's plugins in the current epoch. Placement
   is sticky and the computelet does not hot-plug NICs, so the machine gets the
@@ -960,8 +972,7 @@ evpn) implements `AssessHosts`, and the machine runtime's report is not
 part of placement yet.
 
 Central projects, on each ComputeCell's `status.providers`, the providers
-that apply to the cell (reachable VolumePools, its pool's network
-plugins, the providers of its grants and of the Fences of its instances);
+that apply to the cell (reachable VolumePools, the network plugins of its profiles, the providers of its grants and of the Fences of its instances);
 a cell's broker reads them there and reads no provider object.
 
 ## RBAC
@@ -974,7 +985,7 @@ cells' principals share the ClusterRole `<release>-cell`, bound once to
 the group `system:serviceaccounts:ectobase-cells`
 ([Central requirements](#central-requirements)): it holds the coarse
 rights kube-apiserver checks before it proxies a request to the ectobase
-apiserver, which then decides each request by cell, pool and object. Its
+apiserver, which then decides each request by cell and object. Its
 rules equal `centralcell.ClusterRoleRules()`.
 
 In a cell the chart grants nothing: the cell-apiserver authorizes its
@@ -1000,8 +1011,8 @@ groups are a follow-up.
   and its anonymous health paths; the broker bootstrapped with an agent
   token, registered with its `CellIdentity`, renewing the heartbeat as it,
   `Connected` and `HealthReported`, and electing in the cell; its principal
-  answered NotFound for another pool's grant and Forbidden for an
-  unselected list; the computelet scheduled; certificates kept by `helm
+  answered NotFound for another cell's grant and for an earlier cell-a's
+  (another UID), and Forbidden for an unselected list; the computelet scheduled; certificates kept by `helm
   upgrade`; and the garbage collector deleting the cell's objects once
   its `ComputeCell` is gone.
 - `make test-nix-eri`: the Nix build compiles the working tree's `eri/`
