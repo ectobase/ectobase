@@ -54,7 +54,7 @@ var _ = Describe("the CellReconciler", func() {
 		Eventually(condition(ctx, cc, computev1alpha1.ConditionRegistered)).Should(Equal(metav1.ConditionTrue))
 	})
 
-	It("declares the cell Lost when the heartbeat stays expired for the cell grace (interim until plan C)", func(ctx SpecContext) {
+	It("declares the cell Lost when the heartbeat stays expired for the cell grace", func(ctx SpecContext) {
 		cc := newCell(ctx, "cell-c2")
 		register(ctx, cc, "identity-2")
 		// Renewed until a renewal is seen (two renewals in a row may reach
@@ -69,6 +69,11 @@ var _ = Describe("the CellReconciler", func() {
 		Eventually(lost(ctx, cc.Name), "20s").Should(BeTrue())
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
 		Expect(meta.FindStatusCondition(cc.Status.Conditions, computev1alpha1.ConditionLost).Reason).To(Equal(computev1alpha1.ReasonHeartbeatLost))
+		id := computev1alpha1.LossID(cc)
+		Expect(id).NotTo(BeEmpty(), "Lost names its loss")
+		lease := &coordinationv1.Lease{}
+		Expect(central.Get(ctx, types.NamespacedName{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(cc.Name)}, lease)).To(Succeed())
+		Expect(lease.Annotations).To(HaveKeyWithValue(computev1alpha1.AnnotationCellLost, id), "Lost projects the Lease's loss marker")
 	})
 
 	It("keeps a cell whose clock lags far behind, as long as it renews", func(ctx SpecContext) {
@@ -134,7 +139,7 @@ var _ = Describe("the CellReconciler", func() {
 		Expect(lost(ctx, cc.Name)()).To(BeTrue(), "unrenewed for a whole duration plus grace since it was first seen")
 	})
 
-	It("declares Lost only on the cell as it read it", func(ctx SpecContext) {
+	It("writes the conditions only on the cell as it read it; Lost follows the loss marker", func(ctx SpecContext) {
 		cc := newCell(ctx, "cell-c5")
 		register(ctx, cc, "identity-5")
 		testenv.RenewCellLease(ctx, central, "cell-c5", "identity-5", 30, time.Now())
@@ -158,10 +163,17 @@ var _ = Describe("the CellReconciler", func() {
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cc)})
 			Expect(err).NotTo(HaveOccurred(), "a cell changed since it was read is looked at again on its change")
 		}
-		Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
-		c := meta.FindStatusCondition(cc.Status.Conditions, computev1alpha1.ConditionLost)
-		Expect(c).NotTo(BeNil())
-		Expect(c.Reason).To(Equal("Returned"), "Lost was declared on a cell that changed since it was read")
+		// The stale write lost; the loss marker the pass wrote on the Lease
+		// decides, and Lost is projected from it by the next pass on the cell
+		// as it is.
+		lease := &coordinationv1.Lease{}
+		Expect(central.Get(ctx, types.NamespacedName{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(cc.Name)}, lease)).To(Succeed())
+		id := lease.Annotations[computev1alpha1.AnnotationCellLost]
+		Expect(id).NotTo(BeEmpty())
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+			g.Expect(computev1alpha1.LossID(cc)).To(Equal(id))
+		}).Should(Succeed())
 	})
 })
 

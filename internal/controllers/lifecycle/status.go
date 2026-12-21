@@ -171,3 +171,16 @@ func NoHostFits(epoch int64, cell, why string) metav1.Condition {
 			cell, epoch, why, computev1alpha1.AnnotationRecover, epoch),
 	}
 }
+
+// AwaitingExclusion is the Recovery condition of an epoch whose recovery
+// (any trigger, any policy, the operator's annotation too) would fence it
+// while a cell it is placed on is Lost: nothing fences or recovers it until
+// the operator confirms the exclusion of that loss on the cell (M2).
+func AwaitingExclusion(epoch int64, cell, loss string) metav1.Condition {
+	return metav1.Condition{
+		Status: metav1.ConditionFalse,
+		Reason: computev1alpha1.ReasonAwaitingExclusion,
+		Message: fmt.Sprintf("epoch %d is not recovered: cell %s is Lost (loss %s); confirm exclusion to recover: annotate the ComputeCell %s=%s",
+			epoch, cell, loss, computev1alpha1.AnnotationExclusionConfirmed, loss),
+	}
+}

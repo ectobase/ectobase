@@ -228,6 +228,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if errors.Is(err, errForeignFence) {
 			return ctrl.Result{RequeueAfter: foreignRetry}, nil
 		}
+		if held, ok := errors.AsType[*awaitingExclusion](err); ok {
+			// The confirmation's event (the cell's annotation) enqueues it.
+			res, err := r.setRecovery(ctx, m, epoch, AwaitingExclusion(epoch, held.cell, held.loss))
+			if err != nil || res.RequeueAfter > 0 {
+				return res, err
+			}
+			return ctrl.Result{RequeueAfter: exclusionRetry}, nil
+		}
 		if err != nil || created == nil {
 			return ctrl.Result{}, err
 		}
@@ -545,6 +553,11 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 		if e, ok := grantEpoch(&listedVols.Items[i]); ok && CoversEpoch(live, e) {
 			vols.Items = append(vols.Items, listedVols.Items[i])
 		}
+	}
+	// Nothing fences an epoch placed on a Lost cell before the operator
+	// confirmed its exclusion for that loss (M2), whatever the trigger.
+	if err := r.exclusionHold(ctx, live, epoch, nets.Items, vols.Items); err != nil {
+		return nil, err
 	}
 	var addresses, shared []string
 	if HostIsLost(reason) {
@@ -1035,8 +1048,9 @@ func controllerOptions() controller.Options {
 
 // lostChanged lets through only the ComputeCell events that can change a
 // trigger: a cell seen Lost for the first time (a new cell, or the initial
-// list after a restart), and an update that changed its Lost condition, its
-// status or its lastTransitionTime. Health and capacity reports, the bulk
+// list after a restart), an update that changed its Lost condition, its
+// status or its lastTransitionTime, and a change of the operator's
+// exclusion confirmation (AnnotationExclusionConfirmed). Health and capacity reports, the bulk
 // of a cell's updates, enqueue nothing. A cell deleted triggers nothing.
 func lostChanged() predicate.Predicate {
 	return predicate.Funcs{
@@ -1045,6 +1059,12 @@ func lostChanged() predicate.Predicate {
 			return c != nil && c.Status == metav1.ConditionTrue
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
+			// The operator's confirmation of a loss's exclusion releases the
+			// Machines held for it.
+			if e.ObjectOld.GetAnnotations()[computev1alpha1.AnnotationExclusionConfirmed] !=
+				e.ObjectNew.GetAnnotations()[computev1alpha1.AnnotationExclusionConfirmed] {
+				return true
+			}
 			old, cur := lostOf(e.ObjectOld), lostOf(e.ObjectNew)
 			if old == nil || cur == nil {
 				return old != cur

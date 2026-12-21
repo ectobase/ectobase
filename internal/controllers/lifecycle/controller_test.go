@@ -16,7 +16,6 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
@@ -152,13 +151,11 @@ var _ = Describe("lifecycle controller", func() {
 		place("web.e1")
 		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost("host-1").WithHostAddresses(hostAddress))
 
-		By("declaring the cell Lost a second after epoch 1 was created, and later than that")
+		By("declaring the cell Lost a second after epoch 1 was created, and later than that, and confirming its exclusion")
 		lostAt := metav1.NewTime(e1.CreationTimestamp.Add(time.Second))
 		Eventually(time.Now).Should(BeTemporally(">", lostAt.Add(time.Second)))
-		lost := computeac.ComputeCell(cc.Name).WithStatus(computeac.ComputeCellStatus().WithConditions(metav1ac.Condition().
-			WithType(computev1alpha1.ConditionLost).WithStatus(metav1.ConditionTrue).WithReason(computev1alpha1.ReasonLeaseExpired).
-			WithMessage("test").WithLastTransitionTime(lostAt)))
-		Expect(k8sClient.Status().Apply(ctx, lost, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
+		testenv.DeclareCellLost(ctx, k8sClient, cc, "loss-"+ns.Name, lostAt.Time)
+		testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, "loss-"+ns.Name)
 
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
@@ -181,13 +178,11 @@ var _ = Describe("lifecycle controller", func() {
 		Expect(k8sClient.Get(ctx, key("web.e1"), e1)).To(Succeed())
 		cc := testenv.CreateCell(ctx, k8sClient, "late-"+ns.Name, nil)
 
-		By("declaring the cell Lost a second after epoch 1 was created")
+		By("declaring the cell Lost a second after epoch 1 was created, and confirming its exclusion")
 		lostAt := metav1.NewTime(e1.CreationTimestamp.Add(time.Second))
 		Eventually(time.Now).Should(BeTemporally(">", lostAt.Add(time.Second)))
-		lost := computeac.ComputeCell(cc.Name).WithStatus(computeac.ComputeCellStatus().WithConditions(metav1ac.Condition().
-			WithType(computev1alpha1.ConditionLost).WithStatus(metav1.ConditionTrue).WithReason(computev1alpha1.ReasonLeaseExpired).
-			WithMessage("test").WithLastTransitionTime(lostAt)))
-		Expect(k8sClient.Status().Apply(ctx, lost, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
+		testenv.DeclareCellLost(ctx, k8sClient, cc, "loss-"+ns.Name, lostAt.Time)
+		testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, "loss-"+ns.Name)
 
 		By("scheduling epoch 1 onto it now, as a scheduler whose cache has not seen Lost yet")
 		scheduled := runtimeac.MachineInstance("web.e1", ns.Name).WithUID(e1.UID).WithStatus(runtimeac.MachineInstanceStatus().

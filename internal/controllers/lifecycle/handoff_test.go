@@ -310,6 +310,20 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 
 		By("the source's cell going Lost: it renews nothing any more, and the source can never answer")
 		stop()
+		var loss string
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.ComputeCell{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), got)).To(Succeed())
+			loss = computev1alpha1.LossID(got)
+			g.Expect(loss).NotTo(BeEmpty())
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			noFence(g, "web.e1")
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+		}).WithTimeout(2*time.Second).Should(Succeed(), "nothing recovers across the cell's loss before the operator confirms its exclusion")
+
+		By("the operator confirming the exclusion of the loss")
+		testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
 		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
 		Expect(st.LastAttemptEpoch).To(Equal(int64(2)))
 		Eventually(func(g Gomega) {

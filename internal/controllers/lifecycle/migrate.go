@@ -335,6 +335,15 @@ func (r *Reconciler) driveOffline(ctx context.Context, m *computev1alpha1.Machin
 	if errors.Is(err, errForeignFence) {
 		return ctrl.Result{RequeueAfter: foreignRetry}, nil
 	}
+	if held, ok := errors.AsType[*awaitingExclusion](err); ok {
+		next := *st
+		next.Message = fmt.Sprintf("not fencing epoch %d: %s", m.Status.Epoch, held.Error())
+		res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next)))
+		if err != nil || !res.IsZero() {
+			return res, err
+		}
+		return ctrl.Result{RequeueAfter: exclusionRetry}, nil
+	}
 	if err != nil || f == nil {
 		return ctrl.Result{}, err
 	}
@@ -591,9 +600,13 @@ func (r *Reconciler) fenceBeforeEnd(ctx context.Context, m *computev1alpha1.Mach
 		return ctrl.Result{}, false, err
 	}
 	f, err := r.createFence(ctx, m, m.Status.Epoch, trigger)
+	var held *awaitingExclusion
 	switch {
 	case errors.Is(err, errForeignFence):
 		return ctrl.Result{RequeueAfter: foreignRetry}, false, nil
+	case errors.As(err, &held):
+		// The rollback keeps waiting for the source's outcome.
+		return ctrl.Result{RequeueAfter: exclusionRetry}, false, nil
 	case err != nil:
 		return ctrl.Result{}, false, err
 	case f == nil:

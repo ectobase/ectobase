@@ -32,7 +32,7 @@ import (
 
 const (
 	// FieldManager is the CellReconciler's field manager: the conditions it
-	// writes on a ComputeCell, Lost (interim, plan A D-A13) among them.
+	// writes on a ComputeCell, Lost among them.
 	FieldManager = "ectobase-cell"
 	// DefaultCellGrace is how long a cell's heartbeat Lease must stay
 	// expired before the cell is Lost, unless configured otherwise
@@ -46,9 +46,10 @@ const (
 // Reconciler is the CellReconciler (cell-controllers spec §3, §4): per
 // ComputeCell it keeps the cell's Kubernetes objects, its finalizer and
 // retirement, and the central-written conditions Registered, Connected,
-// HealthReported and Retired; until execution authority (plan C), it also
-// declares the cell Lost when the heartbeat Lease stayed expired for
-// CellGrace.
+// HealthReported and Retired. It declares the cell lost when the
+// heartbeat Lease stayed expired for CellGrace, by a loss marker on the
+// Lease that Lost projects, and readmits it from that loss when an
+// operator asks (see loss).
 //
 // Renewals of the heartbeat Lease count only from the registered holder
 // (the cell's CellIdentity UID), timed by the local clock as they are seen
@@ -56,13 +57,13 @@ const (
 // starts, or takes leadership, nothing is seen renewed yet, so it declares
 // nothing Lost until a whole Lease duration plus CellGrace has passed
 // (Frozen): a restarted central never takes its own downtime for a loss.
-// Only an operator clears Lost.
+// Only the operator's readmission clears Lost.
 type Reconciler struct {
 	client.Client
 	// APIReader reads past the cache (retirement's emptiness).
 	APIReader client.Reader
 	// CellGrace is how long the heartbeat must stay expired before the
-	// cell is Lost (interim; DefaultCellGrace if zero).
+	// cell is Lost (DefaultCellGrace if zero).
 	CellGrace time.Duration
 	// LeaseDurationMax caps the heartbeat Lease duration a cell writes: a
 	// longer one counts as this long (DefaultLeaseDurationMax if zero), so
@@ -90,7 +91,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	// A cell being deleted is released once it is Retired and empty; until
 	// then it stays a cell like any other: its objects, its conditions and
-	// (interim) its heartbeat loss go on.
+	// its heartbeat loss go on.
 	if deleting {
 		if done, err := r.finalize(ctx, cc); done || err != nil {
 			return ctrl.Result{}, err
@@ -133,13 +134,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		retired = &metav1.Condition{Type: computev1alpha1.ConditionRetired, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonDeletionWaits,
 			ObservedGeneration: cc.Generation, Message: "the cell is being deleted: its deletion waits for lifecycle Retired and an empty cell"}
 	}
-	lost, lossNext := r.heartbeatLoss(cc, lease, now)
-	set := append([]metav1.Condition{registered, connected, reported}, conditionsOf(retired)...)
-	set = append(set, conditionsOf(lost)...)
-	if err := r.writeConditions(ctx, cc, set, retiredUnlessSet(retired)); err != nil {
+	loss, err := r.loss(ctx, cc, lease, now)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: minPositive(next, reportNext, lossNext)}, nil
+	set := append([]metav1.Condition{registered, connected, reported}, conditionsOf(retired)...)
+	set = append(set, conditionsOf(loss.lost)...)
+	drop := retiredUnlessSet(retired)
+	if loss.clear {
+		drop = append(drop, computev1alpha1.ConditionLost)
+	}
+	if err := r.writeConditions(ctx, cc, set, drop); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: minPositive(next, reportNext, loss.next)}, nil
 }
 
 // registeredHolder reports whether lease is renewed by the cell's
@@ -177,28 +185,6 @@ func (r *Reconciler) connected(cc *computev1alpha1.ComputeCell, lease *coordinat
 	return c, 0
 }
 
-// heartbeatLoss (interim, plan A D-A13; plan C replaces it with execution
-// authority) is the cell's Lost condition to set once the registered
-// holder's renewals stayed away for CellGrace beyond the Lease's expiry
-// (nil while they did not, or the cell is Lost already: Lost is never
-// set back by this controller, only an operator clears it), and when to
-// look again. Its lastTransitionTime is the loss's time
-// (writeConditions' clock), which the lifecycle controller compares
-// placements with.
-func (r *Reconciler) heartbeatLoss(cc *computev1alpha1.ComputeCell, lease *coordinationv1.Lease, now time.Time) (*metav1.Condition, time.Duration) {
-	if !registeredHolder(cc, lease) || meta.IsStatusConditionTrue(cc.Status.Conditions, computev1alpha1.ConditionLost) {
-		return nil, 0
-	}
-	if !r.leases.Lost(lease, now, r.cellGrace()) {
-		// A Lease lapsing makes no event: look again when it would be Lost.
-		return nil, r.leases.Next(lease, now, r.cellGrace())
-	}
-	expiry, _ := r.leases.Expiry(lease, now)
-	return &metav1.Condition{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonHeartbeatLost,
-		ObservedGeneration: cc.Generation,
-		Message:            fmt.Sprintf("the cell's heartbeat Lease expired at %s, by this clock, and was not renewed within %s", expiry.UTC().Format(time.RFC3339), r.cellGrace())}, 0
-}
-
 // writeConditions sets conds on the cell, removes the conditions of the
 // types in drop, and writes its status if anything changed, at the
 // resourceVersion it was read at: a conflict is dropped, the change behind
@@ -208,7 +194,9 @@ func (r *Reconciler) writeConditions(ctx context.Context, cc *computev1alpha1.Co
 	changed := false
 	now := metav1.NewTime(r.now())
 	for _, c := range conds {
-		c.LastTransitionTime = now
+		if c.LastTransitionTime.IsZero() {
+			c.LastTransitionTime = now
+		}
 		changed = meta.SetStatusCondition(&updated.Status.Conditions, c) || changed
 	}
 	for _, t := range drop {

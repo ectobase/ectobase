@@ -30,12 +30,52 @@ const (
 	// ReasonRecovered (True): the Machine runs at the epoch it moved to.
 	ReasonRecovered = "Recovered"
 
-	// ConditionLost reports, on a ComputeCell, that its broker's heartbeat
-	// Lease stayed expired longer than the cell grace period. Only an
-	// operator clears it.
+	// ReasonAwaitingExclusion: the epoch's cell is Lost, and nothing fences
+	// or recovers the Machine until an operator confirms that the cell's
+	// execution is excluded, for that loss (AnnotationExclusionConfirmed on
+	// the ComputeCell).
+	ReasonAwaitingExclusion = "AwaitingExclusion"
+
+	// ConditionLost reports, on a ComputeCell, that central declared the
+	// cell lost: its heartbeat Lease carries the loss marker
+	// (AnnotationCellLost), which the CellReconciler wrote once the Lease
+	// stayed expired longer than the cell grace period. The condition is
+	// the marker's projection: its message names the loss ID (LossID), its
+	// lastTransitionTime is the declaration's. Only the operator's
+	// readmission (AnnotationReadmit) clears it.
 	ConditionLost = "Lost"
 	// ReasonLeaseExpired: the Lease was not renewed in time.
 	ReasonLeaseExpired = "LeaseExpired"
+
+	// AnnotationCellLost, on a cell's heartbeat Lease, is central's
+	// declaration of the cell's loss: a UUID, the loss ID. The
+	// CellReconciler writes it by an update conditional on the
+	// resourceVersion it saw the Lease expired at, so a renewal that
+	// commits first wins. The broker reads it in every renewal's response:
+	// it revokes the cell's execution authority and keeps it revoked.
+	AnnotationCellLost = "compute.ectobase.dev/lost"
+	// AnnotationCellLostAt, beside AnnotationCellLost, is when the loss was
+	// declared (RFC 3339, the controller manager's clock): diagnostics, and
+	// the Lost condition's lastTransitionTime.
+	AnnotationCellLostAt = "compute.ectobase.dev/lost-at"
+	// AnnotationCellReadmitted, on a cell's heartbeat Lease, is the loss ID
+	// central readmitted the cell from, written as it removes the loss
+	// marker. Only a renewal response that shows it for the loss the
+	// broker recorded restores the cell's execution authority: a renewal
+	// that was answered before the loss never does.
+	AnnotationCellReadmitted = "compute.ectobase.dev/readmitted"
+	// AnnotationExclusionConfirmed, on a ComputeCell, is the operator's
+	// confirmation that nothing executes in the cell any more, for the loss
+	// it names: the loss ID of the cell's current Lost. Until it names the
+	// current loss, the lifecycle controller fences and recovers nothing
+	// placed on the cell. Only operators write a ComputeCell's metadata.
+	AnnotationExclusionConfirmed = "compute.ectobase.dev/exclusion-confirmed"
+	// AnnotationReadmit, on a ComputeCell, is the operator's readmission of
+	// the cell from the loss it names: the CellReconciler then removes the
+	// Lease's loss marker and clears Lost, once no Machine whose current
+	// epoch is on the cell has a Fence in progress. An ID of an earlier
+	// loss does nothing.
+	AnnotationReadmit = "compute.ectobase.dev/readmit"
 
 	// AnnotationRecover on a Machine asks the lifecycle controller to recover
 	// it away from the epoch its value names, a positive integer without
