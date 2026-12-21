@@ -33,7 +33,6 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/hostlease"
-	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/computelet"
 
@@ -332,37 +331,9 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		return meta.FindStatusCondition(get(ctx, g, name).Status.Conditions, runtimev1alpha1.ConditionReady)
 	}
 	// reported is what the broker's capacity reporter computes for the
-	// pool's class class from the cell as it is (internal/broker's
-	// CapacityReporter.Reconcile: the live hosts' records): allocatable and
-	// allocated.
+	// pool's class class from the cell as it is (brokerReport).
 	reported := func(ctx context.Context, g Gomega, class string) (int64, int64) {
-		cfg := &runtimev1alpha1.CellConfiguration{}
-		g.Expect(admin.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellConfigurationName}, cfg)).To(Succeed())
-		hosts := &runtimev1alpha1.HostList{}
-		g.Expect(admin.List(ctx, hosts, client.MatchingLabels{runtimev1alpha1.LabelPool: "pool-a"})).To(Succeed())
-		leases := &coordinationv1.LeaseList{}
-		g.Expect(admin.List(ctx, leases, client.InNamespace(runtimev1alpha1.DefaultHostLeaseNamespace))).To(Succeed())
-		recs := &runtimev1alpha1.HostAllocationList{}
-		g.Expect(admin.List(ctx, recs)).To(Succeed())
-		records := map[string]*runtimev1alpha1.HostAllocation{}
-		for i := range recs.Items {
-			records[recs.Items[i].Name] = &recs.Items[i]
-		}
-		insts := &runtimev1alpha1.MachineInstanceList{}
-		g.Expect(admin.List(ctx, insts)).To(Succeed())
-		classes := map[string]corev1.ResourceList{}
-		for _, i := range insts.Items {
-			classes[i.Spec.Class.Name] = i.Spec.Class.Resources
-		}
-		live := hostscheduler.LiveRecordedHosts("pool-a", hosts.Items, leases.Items, records, nil,
-			func(*coordinationv1.Lease) bool { return true }, time.Now(), cfg.Spec)
-		roomy, _ := hostscheduler.FromRecords(live, records, "")
-		for _, c := range hostscheduler.Capacity(roomy, insts.Items, classes) {
-			if c.Name == class {
-				return c.Allocatable, c.Allocated
-			}
-		}
-		return -1, -1
+		return brokerReport(ctx, g, admin, "pool-a", class)
 	}
 	registryKey := func(ctx context.Context, suffix string) string {
 		GinkgoHelper()
