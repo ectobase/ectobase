@@ -1,0 +1,131 @@
+# The cell PoC
+
+Ectobase is a proof of concept. Milestone M1, the cell PoC, runs the
+[cell architecture](architecture.md) end to end: one central control
+plane and two compute cells, with the real charts and providers (Ceph
+for volumes, evpn for networks, Cloud Hypervisor for VMs). This page
+says what works, how to run it, and what does not work yet. The
+[roadmap](roadmap.md) says what comes next.
+
+## What works
+
+The end-to-end suite, [ectobase-e2e](https://github.com/ectobase/ectobase-e2e),
+is M1's acceptance test. Its scenarios run in order on one environment:
+
+| Scenario | What it shows |
+|---|---|
+| Environment | Every host is Ready through its cell. Each cell reaches only its own cell-apiserver and central's external endpoint: not the Kubernetes that hosts it, not central's in-cluster Services, not the other cell. |
+| GoldenPath | A Machine with a Network, a boot Volume imported from an OCI disk artifact, DHCP, host binding and ping; its data survives a power cycle. |
+| CellIsolation | A cell-apiserver accepts only its own cell's certificates. In central, each cell's principal reads and writes only its own pool's objects. |
+| DrainOffline | A Machine moves offline to another host, and a host drain moves a Machine offline. |
+| OfflineMigration | A data volume added to a running VM is staged (not hot-plugged), is present after an offline move, and is then hot-unplugged. |
+| CentralLoss | Central's apiserver and controller manager are down for three minutes. The VMs keep running, a cell's broker and a computelet restart meanwhile, reconciliation resumes afterwards, and nothing moves. |
+| HostLoss | A host loses its cell-apiserver (a partition): it is fenced, its Machine recovers elsewhere, and the VM left on it is cut off. |
+| PoolLoss | An offline move across cells, then the loss of cell-b's pool (its broker stopped) and recovery into cell-a. |
+| Cleanup | No leaked holders in central, the cells' allocation records, Ceph or the hosts. |
+
+## Running it
+
+Follow the [ectobase-e2e README](https://github.com/ectobase/ectobase-e2e#readme).
+It needs Linux with KVM, rootful Docker and Nix; no sudo. In short:
+
+```
+nix develop
+make e2e        # make the environment, run the scenarios, remove it
+make e2e-up     # make the environment and leave it running
+make e2e-down   # remove it
+```
+
+A full `make e2e` takes about half an hour (on 2026-12-21: 5 minutes to
+make the environment, 21 for the scenarios). With `make e2e-up` you can
+create a Machine of your own (a Network, a Volume imported from the
+guest artifact and a Machine; the README's *A Machine of your own* has
+the manifests), reach its serial console, move it and power it off.
+
+## Topology
+
+Both cells and central run in one kind cluster, each in its own
+namespace:
+
+- **Central** (`ectobase-system`): the ectobase apiserver (all API
+  groups, aggregated into the kube-apiserver), the controller manager and
+  etcd. The central providers run in `ectobase-providers`.
+- **cell-a** (`ectobase-cell-a`, pool-a, two hosts) and **cell-b**
+  (`ectobase-cell-b`, pool-b, one host): each has its own cell-apiserver
+  and etcd, broker, cell scheduler and cell controller manager on the
+  infra node, and a computelet, the Cloud Hypervisor runtime, the krbd
+  volume plugin and the evpn agent on each of its hosts.
+
+A cell reaches central only through central's external endpoint, and a
+NetworkPolicy keeps it away from the hosting Kubernetes: a cell needs
+nothing from the cluster that hosts it, which stands in for separate
+clusters. See [Deploying ectobase](deployment.md#a-cell) for a cell's
+processes and credentials.
+
+## Provider identities
+
+Central admits a provider's facts only from the identity an operator
+registered for it ([Provider identities](deployment.md#provider-identities)):
+a ServiceAccount in `ectobase-providers`, by name and UID, named in the
+`spec.identityRef` of the provider's VolumePool (Ceph) or NetworkPlugin
+(evpn, `evpn.ectobase.dev`). The suite creates the ServiceAccounts and
+the registrations before it installs the provider charts; neither chart
+does it yet. The Cloud Hypervisor runtime runs inside the cell, on each
+host, and has no central identity.
+
+## Moves are offline
+
+Live migration is off. Cloud Hypervisor keeps it disabled by default and
+does not advertise paused receive, and Ceph does not advertise writer
+handoff, so no provider combination is qualified ([Live migration
+capabilities](deployment.md#live-migration-capabilities)). An explicit
+`Live` request is `Blocked`; `Auto` moves offline. Every move, within a
+cell or across cells, stops the VM, fences its old epoch and starts it
+on the target. Scratch disks (`emptyDisk`) do not survive a move.
+
+## Known limitations
+
+- **Live migration is disabled and unqualified.** Cloud Hypervisor's
+  qualification is blocked by a deadlock in its device tree locking
+  (cloud-hypervisor#9463; see the provider's operations guide, *Known
+  issue: the device_tree deadlock*). Ceph's writer handoff and evpn's
+  identity transfer are not qualified either.
+- **Provider readiness is opt-in and no provider implements it.** Core
+  checks per-host provider reports only for a VolumePool or NetworkPlugin
+  with `spec.hostReadiness: Required`
+  ([Provider readiness and placement](deployment.md#provider-readiness-and-placement)).
+  No provider implements `AssessHosts`, so leave it unset; the machine
+  runtime's readiness takes no part in placement.
+- **Uncertain operations need an operator.** No provider declares
+  `eri.ectobase.dev/safe-retry`. A call whose outcome the computelet does
+  not know (for example a `CreateMachine` whose answer was lost) keeps
+  the host quarantined until it resolves on its own or an operator runs
+  `ectobase-computelet journal resolve`
+  ([Uncertain operations](operations.md#uncertain-operations-and-foreign-machines)).
+- **Ceph issues credentials at Publish, before Stage.** A host that was
+  given a volume's cephx key can still map the image after an integrity
+  incident opens, until Stage refuses it. Deferred authorization is not
+  built; host-wide fences are still enforced through the cluster-wide
+  blocklist.
+- **evpn fences the control plane, not the data plane.** A Fence
+  withdraws routes, but a lost host can still send VXLAN frames to MACs it
+  knows (there are no underlay ACLs), and a stale route can stay at the
+  reflectors for up to 30 s after a leader handover (the evpn provider's
+  operations guide, *Known gaps*).
+- **Host-scoped ERI fields are not enforced.** The computelet sends its
+  host on evpn's Attach/Promote and Ceph's Stage/Promote; the providers
+  accept and ignore it, since they do not learn the committed host binding.
+- **Lost-host readmission is manual.** A lost host's record stays
+  quarantined until `spec.lostQuarantineUntil` passes or a cell admin
+  lowers it after checking that the old incarnation is fenced
+  ([Releasing a lost-host quarantine](operations.md#releasing-a-lost-host-quarantine)).
+- **A VolumePool must be created with its `identityRef`.** Registering
+  the identity in a later update of a pool created without it leaves the
+  provider's first apply owning the field, central refuses it, and the
+  pool's status is never reported. The same holds for a NetworkPlugin.
+- **Disconnected operation is minimal.** Without central, running VMs
+  keep running, and a cell's broker and computelets restart without
+  disturbing them (the CentralLoss scenario). Everything central decides
+  waits for it: new Machines, recovery, migration and reassignment. Central
+  still owns every epoch advance; the cell has no execution authority of
+  its own yet.

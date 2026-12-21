@@ -1,0 +1,61 @@
+# Roadmap
+
+Ectobase is a proof of concept. The milestones below take the
+[cell architecture](architecture.md) from the cell PoC to an engineering
+preview. Each one ends with a demonstrated outcome, not a feature list.
+
+## M1: the cell PoC (done)
+
+One central control plane and two cells in one cluster, with the real
+Ceph, evpn and Cloud Hypervisor providers: Machines with networks and
+persistent volumes, offline moves within and across cells, host and pool
+loss with fencing and recovery, and VMs that run on through a central
+outage. [The cell PoC](poc.md) has what works, how to run it and the
+known limitations.
+
+## M2: disconnected operation
+
+A cell gets the minimal execution authority it needs while central is
+unreachable: it keeps guests running, observes and cleans up, and refuses
+what needs authority it does not have (new starts, migration promotions,
+cross-cell recovery, reassignment without confirmed exclusion). Recovery
+stays conservative. The outcome is a central outage demonstrated end to
+end, beyond the three minutes M1 shows.
+
+## M3: cell assignment
+
+Central assigns each Machine to a cell explicitly, and the boundary of
+what central delivers to a cell is clear: which objects, under which
+authority, and what the cell reports back. Today the assignment follows
+from pool placement.
+
+## M4: provider modularity
+
+The provider contracts become complete: per-host readiness
+(`AssessHosts`) in each provider, discovery and registration of plugins
+without manual steps, credentials issued only once authorized (Ceph's
+deferred authorization), safe retry declared by the providers, host scope
+enforced, and provider APIs that evolve independently of core.
+
+## M5: cell autonomy
+
+The cell runs its own lifecycle: a cell-owned lifecycle record, the
+Reserve/Commit allocation protocol, and stronger execution authority, so
+that a cell can recover and move Machines within its assignment without
+central (architecture, Sections 7.1 to 7.4).
+
+## M6: engineering preview
+
+High-availability qualification of central and the cells, operational
+tooling, benchmarks (placement throughput, failover, etcd), and failure
+testing across the matrix in the architecture's Section 7.8 and the
+required failure-injection tests of Section 10.
+
+## Live-migration qualification, in parallel
+
+Live migration stays off until a provider combination is qualified. For
+Cloud Hypervisor: the device_tree deadlock fixed upstream or patched,
+paused receive, and a migration watchdog. For Ceph: writer handoff; for
+evpn: identity transfer. Each combination is qualified on its own and
+then enabled; the end-to-end suite then gets its live-migration scenarios
+back, including a live cross-cell move.
