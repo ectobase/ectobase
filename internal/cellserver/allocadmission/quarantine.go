@@ -65,6 +65,15 @@ func (p *Plugin) quarantine(ctx context.Context, a admission.Attributes, old, cu
 			return err
 		}
 	case is == nil && was != nil:
+		// A restorePending record's quarantine ends only with the admin's
+		// restore clear (design §4.17, the restore procedure's step 5): the
+		// barrier lowered in the same write. No other clear, whoever makes
+		// it and however good its evidence, so that the restore clear
+		// always finds the quarantine it needs. Removing the last reason
+		// is this clear: a quarantine has at least one.
+		if old.Spec.RestorePending && (cur.Spec.RestorePending || !isAdmin(a.GetUserInfo())) {
+			return errors.New("the quarantine of a restorePending record ends only with a cell admin's restore clear: restorePending lowered in the same write")
+		}
 		if err := p.clearable(ctx, old, cur, was); err != nil {
 			return fmt.Errorf("the quarantine (%s) does not clear: %w", was.Reason, err)
 		}

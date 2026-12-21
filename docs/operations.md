@@ -208,8 +208,10 @@ mandatory, before anything else of the cell runs again:
 5. **Clear** `restorePending` per host as a cell admin. While a record is
    `restorePending` the scheduler keeps its quarantine standing: it drops
    each inventory reason whose evidence holds, but never the last reason,
-   and never clears the quarantine. The cell admits the clear only while
-   the record is quarantined and that quarantine is clearable: the host is
+   and never clears the quarantine. The cell refuses any clear of that
+   quarantine, the scheduler's or an admin's, that does not also lower
+   `restorePending`. The cell admits the restore clear only while the
+   record is quarantined and that quarantine is clearable: the host is
    consistent, and the inventory of its current session is complete and
    echoes the quarantine's nonce. Clear the quarantine in the same write,
    or lower `restorePending` alone and let the scheduler clear the

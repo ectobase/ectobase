@@ -165,6 +165,13 @@ var _ = Describe("the restore barrier", Ordered, func() {
 		Expect(scheduler.Update(ctx, rec)).To(Succeed(), "a reason change that leaves the barrier")
 		Expect(scheduler.Get(ctx, client.ObjectKey{Name: h}, rec)).To(Succeed())
 		Expect(rec.Spec.RestorePending).To(BeTrue())
+
+		By("the scheduler's clear of the quarantine is refused while restorePending: only the admin's restore clear ends it")
+		clear := rec.DeepCopy()
+		clear.Spec.Quarantine = nil
+		err = scheduler.Update(ctx, clear)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "the scheduler clearing a restorePending record's quarantine: %v", err)
+		Expect(err.Error()).To(ContainSubstring("restore clear"))
 	})
 })
 

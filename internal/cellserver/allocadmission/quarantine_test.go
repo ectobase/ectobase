@@ -14,6 +14,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
 // clearCell is a cell in which h1's record can be cleared: h1 reports a
@@ -211,7 +212,20 @@ func TestRestoreBarrier(t *testing.T) {
 	lowered.Spec.RestorePending = false
 	check(t, "the scheduler changes the reason and drops the barrier", clearCell(), update(scheduler, "", lowered, stored), "cell admin")
 
-	check(t, "the scheduler clears the quarantine; the barrier stays", clearCell(), update(scheduler, "", cleared(stored), stored), "")
+	// The quarantine of a restorePending record ends only with the admin's
+	// restore clear (design §4.17, step 5): no other clear, whoever makes
+	// it, though its evidence holds.
+	check(t, "the scheduler clears the quarantine; the barrier stays", clearCell(), update(scheduler, "", cleared(stored), stored), "restore clear")
+	check(t, "the controller manager clears the quarantine; the barrier stays", clearCell(), update(identity(policy.GroupCellControllerManager), "", cleared(stored), stored), "restore clear")
+	check(t, "an admin clears the quarantine; the barrier stays", clearCell(), update(admin, "", cleared(stored), stored), "restore clear")
+	last := behind(quarantined(runtimeapi.QuarantineForeignMachines))
+	last.Spec.Quarantine.Reasons = []runtimeapi.QuarantineReason{runtimeapi.QuarantineForeignMachines, runtimeapi.QuarantineMissingReservation}
+	check(t, "the scheduler removes a reason that is not the last", clearCell(),
+		update(scheduler, "", func() *runtimeapi.HostAllocation {
+			r := last.DeepCopy()
+			r.Spec.Quarantine.Reason, r.Spec.Quarantine.Reasons = runtimeapi.QuarantineMissingReservation, nil
+			return r
+		}(), last), "")
 	inst := boundInstance("2", "", "")
 	c := clearCell(func(c *cell) {
 		c.instances = append(c.instances, inst)
