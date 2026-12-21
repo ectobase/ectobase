@@ -1,3 +1,7 @@
+
+M2 changes what CellLoss shows: core no longer recovers a Lost cell's
+Machines on its own (see the known limitations); the end-to-end suite
+follows with a disconnected-cell scenario.
 # The cell PoC
 
 Ectobase is a proof of concept. Milestone M1, the cell PoC, runs the
@@ -134,9 +138,17 @@ on the target. Scratch disks (`emptyDisk`) do not survive a move.
   the identity in a later update of a pool created without it leaves the
   provider's first apply owning the field, central refuses it, and the
   pool's status is never reported. The same holds for a NetworkPlugin.
-- **Disconnected operation is minimal.** Without central, running VMs
-  keep running, and a cell's broker and computelets restart without
-  disturbing them (the CentralLoss scenario). Everything central decides
-  waits for it: new Machines, recovery, migration and reassignment. Central
-  still owns every epoch advance; the cell has no execution authority of
-  its own yet.
+- **Disconnected operation is minimal (M2).** Without central, running
+  VMs keep running, and a cell's broker and computelets restart without
+  disturbing them. A cell starts new execution only under the execution
+  authority its broker renews with the heartbeat while it is synchronized
+  with central; it runs out within the heartbeat's duration of losing
+  either ([Execution authority and a cell's
+  loss](deployment.md#execution-authority-and-a-cells-loss)). Nothing
+  recovers across a cell's loss on its own: an operator confirms the
+  cell's exclusion for that loss, and later readmits it ([A Lost
+  cell](operations.md#a-lost-cell-confirming-exclusion-and-readmitting)).
+  The confirmation is the operator's claim; the clock skew between a cell
+  and central is an assumption (`--max-clock-skew`), not measured; and a
+  readmitted cell's hosts may stay blocklisted at Ceph after a `CellLost`
+  Fence. Central still owns every epoch advance.

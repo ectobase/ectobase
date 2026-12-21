@@ -82,6 +82,7 @@ controllerManager:
     leader-elect: true
     leader-election-namespace: ""   # empty: the release namespace
     max-advance-backoff: 5m
+    max-clock-skew: 2s              # assumed; checked against cell-lease-duration-max and cell-grace at startup
     metrics-bind-address: ":8080"
     migration-prepare-timeout: 5m
     migration-timeout: 30m
@@ -139,6 +140,7 @@ cellScheduler:
     leader-elect: true
     leader-election-namespace: ectobase-election
     lease-namespace: ectobase-system
+    max-clock-skew: 2s
     metrics-bind-address: ":8080"
     progress-stall-bound: 2m
   extraArgs: []
@@ -269,6 +271,7 @@ computelet:
     journal-dir: /var/lib/ectobase/computelet/journal
     lease-duration: 40s
     lease-namespace: ectobase-system
+    max-clock-skew: 2s
     machine-runtime-endpoint: unix:///run/ectobase/machine-runtime.sock
     memory: ""
     metrics-bind-address: "0"

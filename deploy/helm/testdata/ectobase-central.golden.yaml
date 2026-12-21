@@ -562,6 +562,7 @@ spec:
             - "--health-probe-bind-address=:8081"
             - "--leader-elect=true"
             - "--max-advance-backoff=5m"
+            - "--max-clock-skew=2s"
             - "--metrics-bind-address=:8080"
             - "--migration-prepare-timeout=5m"
             - "--migration-timeout=30m"

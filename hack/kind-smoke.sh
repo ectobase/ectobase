@@ -21,7 +21,8 @@
 #   admin (the installer's step), checks that its health paths answer
 #   anonymously and nothing else does, sees the broker register the cell
 #   (its CellIdentity's UID in central), renew the cell's heartbeat Lease
-#   as that identity, turn Connected and HealthReported True; all three processes elected on
+#   as that identity, turn Connected and HealthReported True, and record
+#   the cell's execution authority on it; all three processes elected on
 #   Leases of their own with distinct holders, both progress Leases renewed
 #   by their election holders, and, with a Ready host the cell admin keeps,
 #   SchedulingReady and RecoveryControllerReady True; the principal kept
@@ -241,6 +242,13 @@ until_ok 60 "the broker does not renew cell-a's heartbeat Lease as $identity" ho
 condition_true() { [ "$(ck get computecell cell-a -o jsonpath="{.status.conditions[?(@.type==\"$1\")].status}")" = True ]; }
 until_ok 120 "cell-a is not Connected" condition_true Connected
 until_ok 120 "cell-a has not HealthReported" condition_true HealthReported
+# Execution authority (M2): the broker renews it with the heartbeat once it
+# synchronized with central; nothing declared the cell lost.
+authorized() { [ -n "$(cellk get cellidentities.runtime.ectobase.dev local -o jsonpath='{.status.authority.validUntil}')" ]; }
+until_ok 120 "cell-a's broker records no execution authority" authorized
+[ -z "$(ck --namespace ectobase-cells get lease cell-cell-a -o jsonpath='{.metadata.annotations.compute\.ectobase\.dev/lost}')" ] \
+  || fail "cell-a's heartbeat Lease carries a loss marker"
+echo "cell-a holds execution authority until $(cellk get cellidentities.runtime.ectobase.dev local -o jsonpath='{.status.authority.validUntil}')"
 ck get computecell cell-a -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
 cellk --namespace ectobase-election get lease -o name | grep -q . || fail "the broker holds no election Lease in the cell"
 

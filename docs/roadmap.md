@@ -33,6 +33,13 @@ cross-cell recovery, reassignment without confirmed exclusion). Recovery
 stays conservative. The outcome is a central outage demonstrated end to
 end, beyond the three minutes M1 shows.
 
+In core: the cell's execution authority, renewed with its heartbeat while
+its broker is synchronized with central, gates every binding and
+activation in the cell; central declares a cell's loss by a marker on its
+heartbeat Lease; a Lost cell's Machines wait for the operator's
+confirmation of that loss, and its readmission is explicit. The
+end-to-end scenarios follow.
+
 ## M3: cell assignment
 
 Central assigns each Machine to a cell explicitly, and the boundary of

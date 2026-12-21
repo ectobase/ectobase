@@ -488,8 +488,11 @@ Lease duration counts as at most `--cell-lease-duration-max`, 2m),
 `HealthReported` and `SchedulingReady` are True; among those, by the
 Machine's `cellSelector`, its grants' allowed topology, the network
 profiles and the class's capacity. A heartbeat expired for `--cell-grace`
-(5m) makes central declare the cell `Lost` (`HeartbeatLost`); only an
-operator clears it.
+(5m) makes central declare the cell lost: a loss marker on the heartbeat
+Lease, which `Lost=True/HeartbeatLost` projects, naming the loss ID. Only
+the operator's readmission clears it, and nothing placed on a Lost cell is
+recovered before the operator confirms its exclusion ([Execution
+authority and a cell's loss](#execution-authority-and-a-cells-loss)).
 
 **Lifecycle and retirement.** `spec.lifecycle` is the operator's:
 `Active ↔ Cordoned ↔ Draining → Retired`. A new cell starts `Active` or
@@ -670,7 +673,8 @@ status file. It also exports `ectobase_broker_central_token_expiry_timestamp_sec
 and `ectobase_broker_central_credential_renewal{reason}`. Alert on these.
 An expired token stops the broker's writes: the heartbeat is no longer
 renewed, `Connected` turns False, and after `--cell-grace` the cell is
-declared Lost and its Machines are fenced. The last `RenewalFailing` or
+declared Lost; its Machines wait for the operator ([Execution authority
+and a cell's loss](#execution-authority-and-a-cells-loss)). The last `RenewalFailing` or
 `CredentialExpiring` stays visible in the meantime.
 
 **Central's ectobase API down.** The broker keeps going when central's
@@ -680,7 +684,103 @@ whose identity is already confirmed keeps renewing it, also after a
 restart, while it runs its host scheduler and hostwatch. It delivers,
 reflects and reports once central serves `runtime.ectobase.dev` and
 `compute.ectobase.dev` again. A denial (401 or 403) is retried like an
-outage for 60s only (above).
+outage for 60s only (above). Its execution authority is not renewed
+meanwhile: the cell starts nothing new once it runs out, and regains it
+without an operator once the broker has synchronized with central again.
+
+## Execution authority and a cell's loss
+
+A cell starts new execution only while it holds **execution authority**
+from central (M2). New execution is a host binding (and the reservation
+before it), and the computelet's gated calls ([Activation needs an
+allocation](#activation-needs-an-allocation)): `CreateMachine`, `Attach`,
+`Stage`, a power-on, `PrepareMigration` and every `Promote`. Running
+guests, their observation, adoption after a restart and every cleanup
+(stop, `Detach`, `Unstage`, `DeleteMachine`, releases) never need it.
+
+**The authority.** The broker records it on the cell's `CellIdentity`,
+`status.authority`: `validUntil`, or `revokedLoss`, and a `message`. Every
+write is an update conditional on the identity's resourceVersion. The
+broker takes its clock's time `s` just before each heartbeat renewal, and
+after a renewal central accepted it sets `validUntil = s + W` (W the
+heartbeat Lease's duration, rounded down to the second, never moved back)
+when all of these hold:
+
+- the Lease central returned carries no loss marker;
+- the broker's central synchronization passed within the last two
+  renewal intervals (W/2, at most 20s): its
+  registration is confirmed by central's ectobase API, and a list of the
+  central instances placed on the cell, read uncached, leaves no cell copy
+  whose central original is gone that is not already being deleted (what
+  central retired while the cell was away is on its way out first).
+
+| Heartbeat | Central synchronization | Authority |
+|---|---|---|
+| renewed | recent | renewed |
+| failing | any | valid until it runs out |
+| renewed | failing (central's ectobase API unreachable, an asymmetric partition) | valid until it runs out |
+| loss marker on the Lease | any | revoked at once |
+
+The heartbeat itself keeps renewing in every case. A Lease central
+returns with the marker revokes the authority (`revokedLoss` = the loss
+ID, no `validUntil`); the revocation stays until a renewal's response
+shows that loss readmitted (`compute.ectobase.dev/readmitted` on the
+Lease). A renewal central answered before the loss never shows it, so a
+late response restores nothing.
+
+**Consumers.** The cell scheduler (before each reservation and each
+binding) and the computelet (before each gated call) read the
+`CellIdentity` uncached (the cell lets them `get` only `cellidentities/local`)
+and go on only while `validUntil` less
+`--max-clock-skew` (2s) and a margin of 1s is still ahead of their clock,
+and nothing revoked it. The computelet then reads the instance copy
+uncached too: a copy deleted before the authority was written is never
+activated. A refusal reports `Ready=False/AuthorityUnavailable` on the
+copy (`HostScheduled=False/AuthorityUnavailable` from the scheduler); the
+broker reflects it onto the central instance. Nothing is rejected or
+released, and the call is tried again every 5s. `validUntil` is an
+absolute time, so a restarted consumer or broker keeps it.
+
+**Timing.** Central declares a cell lost no earlier than W plus
+`--cell-grace` after it saw the last renewal, and it never sees a renewal
+before the broker sent it. The controller manager refuses to start unless
+
+    W(1+ρ) + maxClockSkew + 1s < (W + cellGrace)(1−ρ)
+
+with W its `--cell-lease-duration-max` (2m), `--cell-grace` (5m),
+`--max-clock-skew` (2s) and ρ = 100 ppm of clock drift. The clock skew
+between any two clocks of a cell and central is an **assumption**, not a
+measurement: keep the clocks synchronized (NTP), and set the same
+`--max-clock-skew` on the controller manager, the cell schedulers and the
+computelets. A broker's `--heartbeat-duration` must not exceed the
+controller manager's `--cell-lease-duration-max`: central counts a longer
+Lease as that long, while the broker would grant for its own. The e2e
+environment runs W 30s, cell grace 90s, skew 2s.
+
+**A Lost cell.** The CellReconciler declares a loss by writing a UUID, the
+loss ID, and the time on the cell's heartbeat Lease
+(`compute.ectobase.dev/lost`, `compute.ectobase.dev/lost-at`), by an
+update conditional on the resourceVersion at which it saw the Lease
+expired: a renewal that commits first wins. `Lost=True` is the marker's
+projection, repaired on every pass, and its message starts `loss <ID>:`.
+While a cell is Lost, nothing fences, recovers or migrates away a Machine
+placed on it, whatever its class's recovery policy and whatever the
+Machine's `compute.ectobase.dev/recover` annotation: its `Recovery` is
+`False/AwaitingExclusion`. A Fence created before the loss completes as it
+would. Host losses inside a cell that is not Lost recover as before. The
+operator's two ComputeCell annotations, which only operators may write
+(a cell's principal writes only its ComputeCell's status), go on from
+there; see [A Lost cell](operations.md#a-lost-cell-confirming-exclusion-and-readmitting):
+
+- `compute.ectobase.dev/exclusion-confirmed: <loss ID>`: nothing of the
+  cell executes any more, for that loss. Recovery then fences
+  (`CellLost`, at the hosts' storage addresses) and recovers. An ID of
+  another loss confirms nothing.
+- `compute.ectobase.dev/readmit: <loss ID>`: the CellReconciler removes
+  the marker and records the readmission on the Lease, and clears `Lost`,
+  once no Machine whose current epoch is on the cell has a Fence in
+  progress. The broker regains the authority at its next renewal after a
+  central synchronization.
 
 ## The computelet
 
@@ -798,6 +898,7 @@ A refused call is reported on the instance as `Ready=False`:
 | `AllocationMissing` | no record, a record of another incarnation, no entry, or an entry that differs | usually transient: the scheduler reserves before it binds. If it stays, see [Repairing an inconsistent host](operations.md#repairing-an-inconsistent-host) |
 | `AllocationQuarantined` | the record has an inventory quarantine, or `restorePending` | wait for the host's inventory to clear it, or resolve what it reports ([Operating a cell](operations.md)) |
 | `Overcommitted` | the record is over its capacity; nothing new starts on it | free capacity, or wait for the scheduler to move instances away |
+| `AuthorityUnavailable` | the cell holds no valid execution authority: expired, never granted, or revoked by central's loss of the cell | wait for the broker to synchronize with central; after a loss, readmit the cell ([Execution authority and a cell's loss](#execution-authority-and-a-cells-loss)) |
 
 An `Overcommitted` record, or an allocation quarantine whose entry
 matches, still lets a committed live migration complete its promotion on

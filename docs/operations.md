@@ -1,8 +1,9 @@
 # Operating a cell
 
 This page covers what a cell admin does when a cell's allocation records
-and its bindings disagree. The design is
-`cell allocation and fencing design` §4.11 and §4.17.
+and its bindings disagree (the design is `cell allocation and fencing
+design` §4.11 and §4.17), and what an operator does when central declared
+a cell lost.
 
 ## Allocation records and the sweep
 
@@ -102,6 +103,95 @@ kubectl patch hostallocation H --type=merge -p '{"spec":{"lostQuarantineUntil":n
 ```
 
 Only a cell admin may lower it, and the write must carry the annotation.
+
+## A Lost cell: confirming exclusion and readmitting
+
+Central declares a cell lost when its heartbeat stayed expired for
+`--cell-grace` ([Execution authority and a cell's
+loss](deployment.md#execution-authority-and-a-cells-loss)). Nothing
+recovers on its own across a cell's loss: an operator decides, for that
+loss, with two annotations on the `ComputeCell`. Both name the **loss
+ID**, a UUID; an annotation naming an earlier loss does nothing.
+
+What you see:
+
+- the `ComputeCell` is `Lost=True/HeartbeatLost`, its message starting
+  `loss <ID>:`;
+- each Machine placed on it reports `Recovery=False/AwaitingExclusion`
+  (or `AwaitingOperator` under the `Manual` policy);
+- once the cell reaches central again, its `CellIdentity` shows the
+  revocation, and gated operations there report
+  `Ready=False/AuthorityUnavailable`. Running guests keep running.
+
+Read the loss ID from the condition or from the Lease that decides it:
+
+```sh
+kubectl get computecell C -o jsonpath='{.status.conditions[?(@.type=="Lost")].message}'
+kubectl -n ectobase-cells get lease cell-C -o jsonpath='{.metadata.annotations.compute\.ectobase\.dev/lost}'
+# in the cell:
+kubectl get cellidentity local -o jsonpath='{.status.authority}'
+```
+
+Never remove the Lease's `compute.ectobase.dev/lost` marker by hand: the
+readmission below does it, after its checks, and records the readmission
+the broker needs to see.
+
+### The cell is healthy again: readmit it
+
+A partition healed, and the cell's Machines kept running there. Readmit
+it without recovering anything:
+
+1. Check that the cell is `Connected=True` again and that you did not
+   confirm its exclusion for this loss (no Machine of it was recovered
+   elsewhere).
+2. Readmit it:
+
+   ```sh
+   kubectl annotate computecell C compute.ectobase.dev/readmit=<ID>
+   ```
+
+3. `Lost` clears. At its next heartbeat renewal after a central
+   synchronization, the broker records `validUntil` again, and the
+   refused operations go on.
+
+The readmission waits, and `Lost`'s message says why, while a Machine
+whose current epoch is on the cell has a Fence in progress: that epoch's
+copy could otherwise run again beside its recovery.
+
+### The cell failed: confirm its exclusion, recover, then readmit
+
+1. Make sure nothing of the cell executes any more: power its hosts off,
+   or cut them off from storage and the network. The confirmation is your
+   claim; nothing checks it (evpn does not fence the data plane).
+2. Confirm the exclusion of this loss:
+
+   ```sh
+   kubectl annotate computecell C compute.ectobase.dev/exclusion-confirmed=<ID>
+   ```
+
+3. The lifecycle controller fences each Machine placed on the cell
+   (`CellLost`, at its host's storage addresses) and recovers it as its
+   class's policy says: `FenceAndRecover` moves it to another cell, `Wait`
+   fences and waits for `compute.ectobase.dev/recover=<epoch>`, `Manual`
+   waits for that annotation before fencing.
+4. When the cell comes back, its broker reconnects with its authority
+   still revoked and deletes the copies central retired. Check in the
+   cell that none of the recovered epochs remains:
+
+   ```sh
+   kubectl get machineinstances -A
+   ```
+
+5. Readmit it (`compute.ectobase.dev/readmit=<ID>`, as above). It waits
+   for the Machines whose current epoch is still on the cell with a Fence
+   in progress: recover or delete them first. Readmission never brings an
+   obsolete copy back: a recovered epoch's copy is gone before the cell
+   regains its authority.
+6. The `CellLost` Fence may leave the cell's hosts blocklisted at the
+   storage backend after the readmission. Before running new work on
+   them, release them there once you have checked that nothing of the old
+   epochs runs (for Ceph, remove the hosts' storage addresses from the
+   OSD blocklist; see the Ceph provider's operations guide).
 
 ## NIC slots of interfaces added to a running instance
 

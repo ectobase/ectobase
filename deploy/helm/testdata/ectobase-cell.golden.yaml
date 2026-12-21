@@ -569,6 +569,7 @@ spec:
             - "--leader-elect=true"
             - "--leader-election-namespace=ectobase-election"
             - "--lease-namespace=ectobase-system"
+            - "--max-clock-skew=2s"
             - "--metrics-bind-address=:8080"
             - "--progress-stall-bound=2m"
           ports:
@@ -804,6 +805,7 @@ spec:
             - "--lease-duration=40s"
             - "--lease-namespace=ectobase-system"
             - "--machine-runtime-endpoint=unix:///run/ectobase/eri/machine.sock"
+            - "--max-clock-skew=2s"
             - "--memory=8Gi"
             - "--metrics-bind-address=0"
             - "--migration-poll-interval=500ms"
@@ -956,6 +958,7 @@ spec:
             - "--lease-duration=40s"
             - "--lease-namespace=ectobase-system"
             - "--machine-runtime-endpoint=unix:///run/ectobase/eri/machine.sock"
+            - "--max-clock-skew=2s"
             - "--memory=8Gi"
             - "--metrics-bind-address=0"
             - "--migration-poll-interval=500ms"
