@@ -257,7 +257,7 @@ var _ = Describe("the cell split", Ordered, func() {
 	// current that commits after the follower took over, now paused after
 	// admission (the cellfaults pause hook).
 	Context("contended", func() {
-		contendedSpecs(func() (*testenv.Cell, client.WithWatch) { return cellEnv, admin }, failoverPool, hostNames[0])
+		contendedSpecs(func() (*testenv.Cell, client.WithWatch) { return cellEnv, admin }, failoverPool, hostNames[0], hostNames[1])
 	})
 
 	// presenting is a client of the cell scheduler's identity that presents
@@ -792,7 +792,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 	})
 })
 
-// §7 #8: the contended specs #2, #4 and #18 on a cell of two
+// §7 #8: the contended specs #2, #4, #18 and #19 on a cell of two
 // cell-apiservers on one etcd: L1 writes through the first, with the pause
 // hook on its bind or reservation, and L2 through the second; #4's two
 // reservations go one through each. #13 runs across the replicas in
@@ -806,5 +806,5 @@ var _ = Describe("the cell split on two cell-apiservers", Ordered, func() {
 		cellEnv, admin = startSplitCell(ctx, "pool-replicas", []string{"replicas-1", "replicas-2"}, testenv.WithAPIServerReplicas(2))
 		Expect(cellEnv.Replicas()).To(HaveLen(2))
 	})
-	contendedSpecs(func() (*testenv.Cell, client.WithWatch) { return cellEnv, admin }, "pool-replicas", "replicas-1", "2", "4", "18")
+	contendedSpecs(func() (*testenv.Cell, client.WithWatch) { return cellEnv, admin }, "pool-replicas", "replicas-1", "replicas-2", "2", "4", "18", "19")
 })

@@ -374,12 +374,14 @@ func (s staleClient) List(ctx context.Context, list client.ObjectList, opts ...c
 
 // contendedSpecs are §7 #2, 2b, 3, 4, 5, 18 and 19 on the cell split's cell
 // (see the Describe "the cell split"): env returns its cell and a cell
-// admin's client, pool its pool, and free the host with the pool's one
-// free slot. The first scheduler of a spec (L1) and its pauses use the
-// cell's first cell-apiserver, every other its last (§7 #8: on a cell of
-// two replicas, L1 and L2 write through different ones). only, if given,
+// admin's client, pool its pool, free the host with the pool's one free
+// slot, and filled the host its filler (failover-filler/filler) fills.
+// The first scheduler of a spec (L1) and its pauses use the cell's first
+// cell-apiserver, every other its last (§7 #8: on a cell of two
+// replicas, L1 and L2 write through different ones). only, if given,
 // names the specs to run (by their §7 number).
-func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free string, only ...string) {
+func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free, filled string, only ...string) {
+	fillerKey := client.ObjectKey{Namespace: "failover-filler", Name: "filler"}
 	it := func(number, text string, body func(SpecContext)) {
 		if len(only) == 0 || slices.Contains(only, number) {
 			It(text, body)
@@ -836,6 +838,109 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free str
 			mon.expectHeld()
 		})
 	}
+
+	// §7 #19: L1 reserves a on H and its bind is paused; L2, whose cache
+	// shows H full and the filled host G free (stale-cache injection: G's
+	// filler is deleted since, and H's record is shown with another entry
+	// in the place of a's), reserves a on G and binds it there. L1's bind
+	// is then refused, and the per-host reconcile removes a's entry on H
+	// (its revision moved, and it is not bound to H). Σ never exceeds
+	// capacity on either host.
+	it("19", "binds an instance two schedulers reserved on different hosts at most once, and releases the other reservation (§7 #19)", func(ctx SpecContext) {
+		mon := monitorAllocations(admin, free, filled)
+		l1Bind := &inFlight{match: writeTo("a")}
+		l1, holder := lead(ctx, with(short, true, l1Bind.wrap))
+		pause := cellEnv.ArmPause("machineinstances/a;holder=" + holder)
+
+		By("L1 reserves a on " + free + " and binds it: the bind is admitted and paused")
+		a := newInstance(ctx, "a")
+		Eventually(pause.Paused).WithTimeout(30 * time.Second).Should(BeTrue())
+		Expect(entriesOn(ctx, Default, free)).To(ConsistOf(And(HaveField("InstanceUID", a.UID), HaveField("State", runtimev1alpha1.AllocationReserved))))
+
+		By(filled + "'s filler is deleted, and its entry released: " + filled + " is free")
+		filler := &runtimev1alpha1.MachineInstance{}
+		Expect(admin.Get(ctx, fillerKey, filler)).To(Succeed())
+		Expect(admin.Delete(ctx, filler)).To(Succeed())
+		Eventually(admin.Get).WithArguments(ctx, fillerKey, &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(func(g Gomega) {
+			rec := &runtimev1alpha1.HostAllocation{}
+			g.Expect(admin.Get(ctx, client.ObjectKey{Name: filled}, rec)).To(Succeed())
+			rec.Spec.Entries = slices.DeleteFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool { return e.InstanceUID == filler.UID })
+			g.Expect(admin.Update(ctx, rec)).To(Succeed())
+		}).Should(Succeed())
+		DeferCleanup(func(ctx context.Context) {
+			By("a is deleted, its entry released, and the filler bound to " + filled + " again")
+			Expect(client.IgnoreNotFound(admin.Delete(ctx, a))).To(Succeed())
+			Eventually(admin.Get).WithArguments(ctx, client.ObjectKeyFromObject(a), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+			Eventually(func(g Gomega) {
+				rec := &runtimev1alpha1.HostAllocation{}
+				g.Expect(admin.Get(ctx, client.ObjectKey{Name: filled}, rec)).To(Succeed())
+				if kept := slices.DeleteFunc(slices.Clone(rec.Spec.Entries), func(e runtimev1alpha1.AllocationEntry) bool { return e.InstanceUID == a.UID }); len(kept) != len(rec.Spec.Entries) {
+					rec.Spec.Entries = kept
+					g.Expect(admin.Update(ctx, rec)).To(Succeed())
+				}
+			}).Should(Succeed())
+			refill := failoverInstance(fillerKey.Namespace, fillerKey.Name, pool)
+			refill.Spec.HostRef = &runtimev1alpha1.HostReference{Name: filled, UID: "host-uid"}
+			refill.Labels[runtimev1alpha1.LabelHost] = filled
+			Expect(testenv.CreateBound(ctx, admin, refill)).To(Succeed())
+		})
+
+		By("L2's cache: a unbound, " + free + " full with another instance's entry, " + filled + " free")
+		snap := staleClient{}
+		Expect(admin.List(ctx, &snap.instances)).To(Succeed())
+		Expect(admin.List(ctx, &snap.records)).To(Succeed())
+		for i := range snap.records.Items {
+			rec := &snap.records.Items[i]
+			for j := range rec.Spec.Entries {
+				if e := &rec.Spec.Entries[j]; e.InstanceUID == a.UID {
+					e.InstanceUID, e.MachineUID = "stale-z", "m-stale-z"
+					e.Instance = runtimev1alpha1.AllocationInstance{Namespace: ns, Name: "z"}
+				}
+			}
+		}
+
+		By("L2 leads (L1 is deposed) and reconciles a through the second cell-apiserver")
+		fenced, err := client.New(cellEnv.Fenced(ctx, second().SchedulerConfig(), policy.GroupCellScheduler), client.Options{Scheme: scheme})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(l1.Exited()).WithTimeout(30*time.Second).Should(BeClosed(), "the deposed leader stops")
+		snap.Client = fenced
+		r := &hostscheduler.Reconciler{Client: snap, APIReader: fenced, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+			Config: cellconfig.NewReader(admin).Get}
+		lease := func() string {
+			l := &coordinationv1.Lease{}
+			Expect(admin.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: filled}, l)).To(Succeed())
+			return l.Spec.RenewTime.String()
+		}
+		for pass := range 3 {
+			if hostOf(ctx, "a")(Default) != "" {
+				break
+			}
+			seen := lease()
+			_, err := r.Reconcile(ctx, reconcileRequest(a))
+			Expect(err).NotTo(HaveOccurred(), "pass %d", pass)
+			Eventually(lease).ShouldNot(Equal(seen), "a renewal of %s's Lease", filled)
+		}
+		Expect(hostOf(ctx, "a")(Default)).To(Equal(filled), "L2 binds a to "+filled)
+		Expect(entriesOn(ctx, Default, free)).To(ContainElement(HaveField("InstanceUID", a.UID)), "L1's reservation of a is still on "+free)
+
+		By("L1's paused bind goes on, and is refused for a's revision")
+		pause.Release()
+		Eventually(l1Bind.answers).WithTimeout(30 * time.Second).ShouldNot(BeEmpty())
+		Expect(l1Bind.answers()[0]).To(MatchRegexp(`^\S+ \S+ (409|403|504) `), "L2's bind moved a past the reserved revision")
+		Consistently(hostOf(ctx, "a")).WithTimeout(time.Second).Should(Equal(filled), "bound once, to "+filled)
+
+		By("the per-host reconcile removes a's entry on " + free)
+		ar := &hostscheduler.AllocationReconciler{Client: fenced, APIReader: fenced, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+			Config: cellconfig.NewReader(admin).Get}
+		Eventually(func(g Gomega) {
+			_, err := ar.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: free}})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(entriesOn(ctx, g, free)).NotTo(ContainElement(HaveField("InstanceUID", a.UID)))
+		}).WithTimeout(30 * time.Second).Should(Succeed())
+		Expect(entriesOn(ctx, Default, filled)).To(ConsistOf(And(HaveField("InstanceUID", a.UID), HaveField("State", runtimev1alpha1.AllocationBound))))
+		mon.expectHeld()
+	})
 }
 
 // reconcileRequest is the request of inst.
