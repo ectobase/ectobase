@@ -190,7 +190,7 @@ var _ = Describe("a record at its entry limit", Ordered, func() {
 		Eventually(func(g Gomega) {
 			allocatable, allocated := brokerReport(ctx, g, c, pool, "tiny")
 			g.Expect(allocatable).To(BeZero())
-			g.Expect(allocated).To(BeEquivalentTo(runtimeapi.MaxAllocationEntries + 1), "the class's copies, bound or waiting")
+			g.Expect(allocated).To(BeEquivalentTo(runtimeapi.MaxAllocationEntries+1), "the class's copies, bound or waiting")
 		}).Should(Succeed())
 
 		By("deleting one placed instance makes room: the 513th is placed")
