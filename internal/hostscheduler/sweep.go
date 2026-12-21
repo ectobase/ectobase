@@ -397,14 +397,16 @@ func (s *Sweep) Once(ctx context.Context) error {
 // instances and their grant copies, uncached) and, if the live objects
 // still show it, sets the record's quarantine under a new nonce, in an
 // update conditional on the record's revision as read. A record already
-// quarantined keeps its quarantine. A live read that disproves f sets
+// quarantined for other reasons keeps them, and gains f's under a new
+// nonce (reasons are independent); one quarantined for f's is left. A
+// live read that disproves f sets
 // nothing (design §4.11, §4.17).
 func (s *Sweep) quarantine(ctx context.Context, f Finding) error {
 	rec := &runtimev1alpha1.HostAllocation{}
 	if err := s.Reader.Get(ctx, client.ObjectKey{Name: f.Host}, rec); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if rec.Spec.Quarantine != nil {
+	if rec.Spec.Quarantine.Has(runtimev1alpha1.QuarantineReason(f.Class)) {
 		return nil
 	}
 	h := &runtimev1alpha1.Host{}
@@ -452,8 +454,16 @@ func (s *Sweep) quarantine(ctx context.Context, f Finding) error {
 	if s.Now != nil {
 		now = s.Now
 	}
-	rec.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineReason(got.Class),
-		Message: truncate(got.Why, 1024), Since: metav1.NewTime(now()), InventoryNonce: nonce}
+	reason := runtimev1alpha1.QuarantineReason(got.Class)
+	if q := rec.Spec.Quarantine; q != nil {
+		// Reasons are independent (§4.17): a quarantine for another reason
+		// keeps it, and gains this one, under a new nonce.
+		rec.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: q.Reason, Reasons: append(slices.Clone(q.All()), reason),
+			Message: truncate(q.Message+"; "+got.Why, 1024), Since: metav1.NewTime(now()), InventoryNonce: nonce}
+	} else {
+		rec.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: reason,
+			Message: truncate(got.Why, 1024), Since: metav1.NewTime(now()), InventoryNonce: nonce}
+	}
 	if err := s.Client.Update(ctx, rec, client.FieldOwner(FieldManager)); err != nil {
 		return fmt.Errorf("quarantining the record of host %s (%s): %w", f.Host, got.Class, err)
 	}
