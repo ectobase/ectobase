@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -442,5 +444,64 @@ var _ = Describe("inventory and journal", Ordered, func() {
 			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
 		}).WithTimeout(time.Minute).Should(Succeed())
 		Eventually(boundTo(ctx, b)).WithTimeout(time.Minute).Should(Equal(host))
+	})
+
+	// §7 #38 (a) and (e) end to end; (c) and (d) are "a computelet the
+	// contended specs run", (b), (f)–(i) pkg/computelet's journal units.
+	It("keeps a host quarantined JournalMissing once its journal is lost, and reads a crash after the provider's success back Uncertain, resolved by observation (§7 #38)", func(ctx SpecContext) {
+		const host = "inv-38"
+		rt := fake.NewMachineRuntime()
+		dir := testenv.NewJournalDir()
+		o := options(host, net.ParseIP("10.251.0.38"), rt, dir)
+		By("(e) a crash after the provider's success, before the outcome is recorded")
+		faults := &testenv.JournalFaults{}
+		faults.CrashAt(computelet.JournalFaultOutcome, computelet.JournalCreateMachine, "c-e38")
+		first := run(o, faults)
+		Eventually(func(g Gomega) {
+			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
+		}).WithTimeout(time.Minute).Should(Succeed())
+		e := newInstance(ctx, "e38", "c38")
+		Eventually(first.Exited()).WithTimeout(time.Minute).Should(BeClosed())
+		Expect(faults.Crashed()).To(BeTrue())
+		_, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "c-e38"})
+		Expect(err).NotTo(HaveOccurred(), "the provider created it")
+		second := run(o, nil)
+		Eventually(func(g Gomega) {
+			inv := hostOf(ctx, g, host).Status.Inventory
+			g.Expect(inv).NotTo(BeNil())
+			g.Expect(inv.UnresolvedOperations).To(BeEmpty(), "the Uncertain create resolves: the machine is listed")
+			g.Expect(inv.Machines).To(BeEquivalentTo(1))
+			g.Expect(inv.Explained).To(BeEquivalentTo(1), "e's machine is explained")
+			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
+		}).WithTimeout(time.Minute).Should(Succeed())
+		Expect(boundTo(ctx, e)(Default)).To(Equal(host))
+		Expect(second.Calls()).NotTo(ContainElement("CreateMachine c-e38"), "no second create")
+		second.Stop()
+
+		By("(a) the journal is lost; the Lease still names it; the record is quarantined anew")
+		l := &coordinationv1.Lease{}
+		Expect(c.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}, l)).To(Succeed())
+		Expect(l.Annotations).To(HaveKey(runtimev1alpha1.AnnotationJournal))
+		entries, err := os.ReadDir(dir)
+		Expect(err).NotTo(HaveOccurred())
+		for _, de := range entries {
+			Expect(os.RemoveAll(filepath.Join(dir, de.Name()))).To(Succeed())
+		}
+		Eventually(func(g Gomega) {
+			rec := record(ctx, g, host)
+			rec.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineInventoryPending,
+				Message: "the operator suspects the host", Since: metav1.Now(), InventoryNonce: string(uuid.NewUUID())}
+			g.Expect(c.Update(ctx, rec)).To(Succeed())
+		}).Should(Succeed())
+		run(o, nil)
+		Eventually(func(g Gomega) {
+			cond := meta.FindStatusCondition(hostOf(ctx, g, host).Status.Conditions, runtimev1alpha1.ConditionInventoryComplete)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(computelet.ReasonJournalMissing))
+		}).WithTimeout(time.Minute).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(reasons(ctx, g, host)).To(ContainElement(runtimev1alpha1.QuarantineInventoryPending), "the quarantine stays")
+		}).WithTimeout(5 * time.Second).Should(Succeed())
 	})
 })
