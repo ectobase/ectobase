@@ -929,6 +929,217 @@ func (x *HostIncarnation) GetUid() string {
 	return ""
 }
 
+// HostTarget is a host incarnation a provider is asked to assess, with the
+// storage-network addresses a host-wide fence is judged against.
+type HostTarget struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Host          *HostIncarnation       `protobuf:"bytes,1,opt,name=host,proto3" json:"host,omitempty"`
+	Addresses     []string               `protobuf:"bytes,2,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *HostTarget) Reset() {
+	*x = HostTarget{}
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HostTarget) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HostTarget) ProtoMessage() {}
+
+func (x *HostTarget) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HostTarget.ProtoReflect.Descriptor instead.
+func (*HostTarget) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *HostTarget) GetHost() *HostIncarnation {
+	if x != nil {
+		return x.Host
+	}
+	return nil
+}
+
+func (x *HostTarget) GetAddresses() []string {
+	if x != nil {
+		return x.Addresses
+	}
+	return nil
+}
+
+// ProviderIncident is an open integrity incident of a provider, by its
+// immutable id, with its scope: "Volume", "Host" or "Provider" (design
+// §4.26, FI2).
+type ProviderIncident struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Scope         string                 `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProviderIncident) Reset() {
+	*x = ProviderIncident{}
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProviderIncident) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProviderIncident) ProtoMessage() {}
+
+func (x *ProviderIncident) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProviderIncident.ProtoReflect.Descriptor instead.
+func (*ProviderIncident) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *ProviderIncident) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ProviderIncident) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+// HostReadiness is a provider's assessment of one host incarnation (design
+// §4.26; added for provider readiness, additive). Core writes it on the
+// host's report as given and computes none of it.
+type HostReadiness struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Host  *HostIncarnation       `protobuf:"bytes,1,opt,name=host,proto3" json:"host,omitempty"`
+	// ready: the provider can service the host now; ready_reason says why
+	// not (OutstandingHostFence, ProviderUnavailable, ...).
+	Ready       bool   `protobuf:"varint,2,opt,name=ready,proto3" json:"ready,omitempty"`
+	ReadyReason string `protobuf:"bytes,3,opt,name=ready_reason,json=readyReason,proto3" json:"ready_reason,omitempty"`
+	Message     string `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	// exclusion_guarantee: the provider gives an exclusion guarantee, so
+	// fence_integrity_healthy applies; false declares none.
+	ExclusionGuarantee bool `protobuf:"varint,5,opt,name=exclusion_guarantee,json=exclusionGuarantee,proto3" json:"exclusion_guarantee,omitempty"`
+	// fence_integrity_healthy: the provider has confidence in its exclusion
+	// guarantees for the host; incidents are its open incidents covering
+	// the host.
+	FenceIntegrityHealthy bool                `protobuf:"varint,6,opt,name=fence_integrity_healthy,json=fenceIntegrityHealthy,proto3" json:"fence_integrity_healthy,omitempty"`
+	Incidents             []*ProviderIncident `protobuf:"bytes,7,rep,name=incidents,proto3" json:"incidents,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *HostReadiness) Reset() {
+	*x = HostReadiness{}
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HostReadiness) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HostReadiness) ProtoMessage() {}
+
+func (x *HostReadiness) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HostReadiness.ProtoReflect.Descriptor instead.
+func (*HostReadiness) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *HostReadiness) GetHost() *HostIncarnation {
+	if x != nil {
+		return x.Host
+	}
+	return nil
+}
+
+func (x *HostReadiness) GetReady() bool {
+	if x != nil {
+		return x.Ready
+	}
+	return false
+}
+
+func (x *HostReadiness) GetReadyReason() string {
+	if x != nil {
+		return x.ReadyReason
+	}
+	return ""
+}
+
+func (x *HostReadiness) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *HostReadiness) GetExclusionGuarantee() bool {
+	if x != nil {
+		return x.ExclusionGuarantee
+	}
+	return false
+}
+
+func (x *HostReadiness) GetFenceIntegrityHealthy() bool {
+	if x != nil {
+		return x.FenceIntegrityHealthy
+	}
+	return false
+}
+
+func (x *HostReadiness) GetIncidents() []*ProviderIncident {
+	if x != nil {
+		return x.Incidents
+	}
+	return nil
+}
+
 var File_ectobase_eri_core_v1alpha1_core_proto protoreflect.FileDescriptor
 
 const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
@@ -993,7 +1204,22 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"size_bytes\x18\x01 \x01(\x03R\tsizeBytes\"7\n" +
 	"\x0fHostIncarnation\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
-	"\x03uid\x18\x02 \x01(\tR\x03uid*_\n" +
+	"\x03uid\x18\x02 \x01(\tR\x03uid\"k\n" +
+	"\n" +
+	"HostTarget\x12?\n" +
+	"\x04host\x18\x01 \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\x12\x1c\n" +
+	"\taddresses\x18\x02 \x03(\tR\taddresses\"8\n" +
+	"\x10ProviderIncident\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
+	"\x05scope\x18\x02 \x01(\tR\x05scope\"\xd8\x02\n" +
+	"\rHostReadiness\x12?\n" +
+	"\x04host\x18\x01 \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\x12\x14\n" +
+	"\x05ready\x18\x02 \x01(\bR\x05ready\x12!\n" +
+	"\fready_reason\x18\x03 \x01(\tR\vreadyReason\x12\x18\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage\x12/\n" +
+	"\x13exclusion_guarantee\x18\x05 \x01(\bR\x12exclusionGuarantee\x126\n" +
+	"\x17fence_integrity_healthy\x18\x06 \x01(\bR\x15fenceIntegrityHealthy\x12J\n" +
+	"\tincidents\x18\a \x03(\v2,.ectobase.eri.core.v1alpha1.ProviderIncidentR\tincidents*_\n" +
 	"\tGrantMode\x12\x1a\n" +
 	"\x16GRANT_MODE_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11GRANT_MODE_ACTIVE\x10\x01\x12\x1f\n" +
@@ -1021,7 +1247,7 @@ func file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP() []byte {
 }
 
 var file_ectobase_eri_core_v1alpha1_core_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_ectobase_eri_core_v1alpha1_core_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_ectobase_eri_core_v1alpha1_core_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_ectobase_eri_core_v1alpha1_core_proto_goTypes = []any{
 	(GrantMode)(0),           // 0: ectobase.eri.core.v1alpha1.GrantMode
 	(DeviceKind)(0),          // 1: ectobase.eri.core.v1alpha1.DeviceKind
@@ -1037,7 +1263,10 @@ var file_ectobase_eri_core_v1alpha1_core_proto_goTypes = []any{
 	(*VolumeDevice)(nil),     // 11: ectobase.eri.core.v1alpha1.VolumeDevice
 	(*EmptyDisk)(nil),        // 12: ectobase.eri.core.v1alpha1.EmptyDisk
 	(*HostIncarnation)(nil),  // 13: ectobase.eri.core.v1alpha1.HostIncarnation
-	nil,                      // 14: ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
+	(*HostTarget)(nil),       // 14: ectobase.eri.core.v1alpha1.HostTarget
+	(*ProviderIncident)(nil), // 15: ectobase.eri.core.v1alpha1.ProviderIncident
+	(*HostReadiness)(nil),    // 16: ectobase.eri.core.v1alpha1.HostReadiness
+	nil,                      // 17: ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
 }
 var file_ectobase_eri_core_v1alpha1_core_proto_depIdxs = []int32{
 	4,  // 0: ectobase.eri.core.v1alpha1.NetworkDevice.tap:type_name -> ectobase.eri.core.v1alpha1.TapDevice
@@ -1045,14 +1274,17 @@ var file_ectobase_eri_core_v1alpha1_core_proto_depIdxs = []int32{
 	6,  // 2: ectobase.eri.core.v1alpha1.NetworkDevice.vf:type_name -> ectobase.eri.core.v1alpha1.PCIDevice
 	7,  // 3: ectobase.eri.core.v1alpha1.NetworkDevice.vdpa:type_name -> ectobase.eri.core.v1alpha1.VDPADevice
 	8,  // 4: ectobase.eri.core.v1alpha1.NetworkDevice.macvtap:type_name -> ectobase.eri.core.v1alpha1.MacvtapDevice
-	14, // 5: ectobase.eri.core.v1alpha1.VolumeConnection.attributes:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
+	17, // 5: ectobase.eri.core.v1alpha1.VolumeConnection.attributes:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
 	9,  // 6: ectobase.eri.core.v1alpha1.VolumeDevice.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
 	12, // 7: ectobase.eri.core.v1alpha1.VolumeDevice.empty_disk:type_name -> ectobase.eri.core.v1alpha1.EmptyDisk
-	8,  // [8:8] is the sub-list for method output_type
-	8,  // [8:8] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	13, // 8: ectobase.eri.core.v1alpha1.HostTarget.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	13, // 9: ectobase.eri.core.v1alpha1.HostReadiness.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	15, // 10: ectobase.eri.core.v1alpha1.HostReadiness.incidents:type_name -> ectobase.eri.core.v1alpha1.ProviderIncident
+	11, // [11:11] is the sub-list for method output_type
+	11, // [11:11] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_ectobase_eri_core_v1alpha1_core_proto_init() }
@@ -1079,7 +1311,7 @@ func file_ectobase_eri_core_v1alpha1_core_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ectobase_eri_core_v1alpha1_core_proto_rawDesc), len(file_ectobase_eri_core_v1alpha1_core_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   13,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

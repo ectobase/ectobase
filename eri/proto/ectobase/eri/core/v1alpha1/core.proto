@@ -128,3 +128,38 @@ message HostIncarnation {
   string name = 1;
   string uid = 2;
 }
+
+// HostTarget is a host incarnation a provider is asked to assess, with the
+// storage-network addresses a host-wide fence is judged against.
+message HostTarget {
+  HostIncarnation host = 1;
+  repeated string addresses = 2;
+}
+
+// ProviderIncident is an open integrity incident of a provider, by its
+// immutable id, with its scope: "Volume", "Host" or "Provider" (design
+// §4.26, FI2).
+message ProviderIncident {
+  string id = 1;
+  string scope = 2;
+}
+
+// HostReadiness is a provider's assessment of one host incarnation (design
+// §4.26; added for provider readiness, additive). Core writes it on the
+// host's report as given and computes none of it.
+message HostReadiness {
+  HostIncarnation host = 1;
+  // ready: the provider can service the host now; ready_reason says why
+  // not (OutstandingHostFence, ProviderUnavailable, ...).
+  bool ready = 2;
+  string ready_reason = 3;
+  string message = 4;
+  // exclusion_guarantee: the provider gives an exclusion guarantee, so
+  // fence_integrity_healthy applies; false declares none.
+  bool exclusion_guarantee = 5;
+  // fence_integrity_healthy: the provider has confidence in its exclusion
+  // guarantees for the host; incidents are its open incidents covering
+  // the host.
+  bool fence_integrity_healthy = 6;
+  repeated ProviderIncident incidents = 7;
+}

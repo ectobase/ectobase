@@ -48,6 +48,12 @@ type VolumeRuntime struct {
 	volumeruntimev1alpha1.UnimplementedVolumeRuntimeServer
 	Identity
 
+	// Hosts is the provider's host-scoped state: its bindings, its
+	// readiness per host, its incidents and its declaration. AssessHosts
+	// reports from it, Publish and Promote refuse a volume an incident
+	// covers, and a VolumePlugin may take it as its Authority.
+	Hosts *Bindings
+
 	// ImportDelay is how long a sourced volume stays PROVISIONING after its
 	// first CreateVolume. Zero: READY from the next call on. Set it before
 	// the fake serves, or through SetImportDelay.
@@ -109,6 +115,7 @@ type volumePublication struct {
 // NewVolumeRuntime returns an empty fake VolumeRuntime.
 func NewVolumeRuntime() *VolumeRuntime {
 	return &VolumeRuntime{
+		Hosts:        NewBindings(),
 		tracker:      subject.NewTracker(subject.BackendTier),
 		volumes:      map[string]*fakeVolume{},
 		publications: map[string]*volumePublication{},
@@ -231,6 +238,9 @@ func (f *VolumeRuntime) Publish(_ context.Context, req *volumeruntimev1alpha1.Pu
 	if req.GetAttachmentId() == "" || req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Publish needs an attachment_id and a volume_id")
 	}
+	if id := f.Hosts.VolumeRestricted(req.GetVolumeId()); id != "" {
+		return nil, eristatus.New(codes.FailedPrecondition, eristatus.ReasonIntegrityIncident, "integrity incident %s covers volume %s: no new access", id, req.GetVolumeId())
+	}
 	mode, err := grantMode(req.GetMode())
 	if err != nil {
 		return nil, err
@@ -295,6 +305,9 @@ func (f *VolumeRuntime) live(id string) (string, int64, bool) {
 }
 
 func (f *VolumeRuntime) Promote(_ context.Context, req *volumeruntimev1alpha1.PromoteRequest) (*volumeruntimev1alpha1.PromoteResponse, error) {
+	if id := f.Hosts.VolumeRestricted(req.GetVolumeId()); id != "" {
+		return nil, eristatus.New(codes.FailedPrecondition, eristatus.ReasonIntegrityIncident, "integrity incident %s covers volume %s: no promotion", id, req.GetVolumeId())
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	volumeID, epoch, err := holderOf(req.GetAttachmentId(), f.live, f.released)
@@ -431,4 +444,9 @@ func (f *VolumeRuntime) importsOCI() bool {
 		}
 	}
 	return false
+}
+
+// AssessHosts reports the provider's readiness per host (Hosts).
+func (f *VolumeRuntime) AssessHosts(_ context.Context, req *volumeruntimev1alpha1.AssessHostsRequest) (*volumeruntimev1alpha1.AssessHostsResponse, error) {
+	return &volumeruntimev1alpha1.AssessHostsResponse{Hosts: f.Hosts.Assess(req.GetHosts())}, nil
 }

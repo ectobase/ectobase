@@ -540,6 +540,96 @@ func (*UnfenceResponse) Descriptor() ([]byte, []int) {
 	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{9}
 }
 
+type AssessHostsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Hosts         []*v1alpha1.HostTarget `protobuf:"bytes,1,rep,name=hosts,proto3" json:"hosts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AssessHostsRequest) Reset() {
+	*x = AssessHostsRequest{}
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AssessHostsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AssessHostsRequest) ProtoMessage() {}
+
+func (x *AssessHostsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AssessHostsRequest.ProtoReflect.Descriptor instead.
+func (*AssessHostsRequest) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *AssessHostsRequest) GetHosts() []*v1alpha1.HostTarget {
+	if x != nil {
+		return x.Hosts
+	}
+	return nil
+}
+
+type AssessHostsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// hosts holds one assessment per requested host, in any order; a host
+	// left out is not assessed (its report stays as it was).
+	Hosts         []*v1alpha1.HostReadiness `protobuf:"bytes,1,rep,name=hosts,proto3" json:"hosts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AssessHostsResponse) Reset() {
+	*x = AssessHostsResponse{}
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AssessHostsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AssessHostsResponse) ProtoMessage() {}
+
+func (x *AssessHostsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AssessHostsResponse.ProtoReflect.Descriptor instead.
+func (*AssessHostsResponse) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *AssessHostsResponse) GetHosts() []*v1alpha1.HostReadiness {
+	if x != nil {
+		return x.Hosts
+	}
+	return nil
+}
+
 var File_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto protoreflect.FileDescriptor
 
 const file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc = "" +
@@ -572,13 +662,18 @@ const file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc = "
 	"\rFenceResponse\"V\n" +
 	"\x0eUnfenceRequest\x12D\n" +
 	"\asubject\x18\x01 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\"\x11\n" +
-	"\x0fUnfenceResponse2\xe2\x04\n" +
+	"\x0fUnfenceResponse\"R\n" +
+	"\x12AssessHostsRequest\x12<\n" +
+	"\x05hosts\x18\x01 \x03(\v2&.ectobase.eri.core.v1alpha1.HostTargetR\x05hosts\"V\n" +
+	"\x13AssessHostsResponse\x12?\n" +
+	"\x05hosts\x18\x01 \x03(\v2).ectobase.eri.core.v1alpha1.HostReadinessR\x05hosts2\xe7\x05\n" +
 	"\x0eNetworkRuntime\x12s\n" +
 	"\x06Commit\x123.ectobase.eri.networkruntime.v1alpha1.CommitRequest\x1a4.ectobase.eri.networkruntime.v1alpha1.CommitResponse\x12y\n" +
 	"\bWithdraw\x125.ectobase.eri.networkruntime.v1alpha1.WithdrawRequest\x1a6.ectobase.eri.networkruntime.v1alpha1.WithdrawResponse\x12v\n" +
 	"\aPromote\x124.ectobase.eri.networkruntime.v1alpha1.PromoteRequest\x1a5.ectobase.eri.networkruntime.v1alpha1.PromoteResponse\x12p\n" +
 	"\x05Fence\x122.ectobase.eri.networkruntime.v1alpha1.FenceRequest\x1a3.ectobase.eri.networkruntime.v1alpha1.FenceResponse\x12v\n" +
-	"\aUnfence\x124.ectobase.eri.networkruntime.v1alpha1.UnfenceRequest\x1a5.ectobase.eri.networkruntime.v1alpha1.UnfenceResponseB\xd4\x02\n" +
+	"\aUnfence\x124.ectobase.eri.networkruntime.v1alpha1.UnfenceRequest\x1a5.ectobase.eri.networkruntime.v1alpha1.UnfenceResponse\x12\x82\x01\n" +
+	"\vAssessHosts\x128.ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest\x1a9.ectobase.eri.networkruntime.v1alpha1.AssessHostsResponseB\xd4\x02\n" +
 	"(com.ectobase.eri.networkruntime.v1alpha1B\x13NetworkruntimeProtoP\x01Z`github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1;networkruntimev1alpha1\xa2\x02\x03EEN\xaa\x02$Ectobase.Eri.Networkruntime.V1alpha1\xca\x02$Ectobase\\Eri\\Networkruntime\\V1alpha1\xe2\x020Ectobase\\Eri\\Networkruntime\\V1alpha1\\GPBMetadata\xea\x02'Ectobase::Eri::Networkruntime::V1alpha1b\x06proto3"
 
 var (
@@ -593,7 +688,7 @@ func file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(
 	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescData
 }
 
-var file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_goTypes = []any{
 	(*CommitRequest)(nil),           // 0: ectobase.eri.networkruntime.v1alpha1.CommitRequest
 	(*CommitResponse)(nil),          // 1: ectobase.eri.networkruntime.v1alpha1.CommitResponse
@@ -605,31 +700,39 @@ var file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_goTypes = []a
 	(*FenceResponse)(nil),           // 7: ectobase.eri.networkruntime.v1alpha1.FenceResponse
 	(*UnfenceRequest)(nil),          // 8: ectobase.eri.networkruntime.v1alpha1.UnfenceRequest
 	(*UnfenceResponse)(nil),         // 9: ectobase.eri.networkruntime.v1alpha1.UnfenceResponse
-	(*v1alpha1.NetworkSubject)(nil), // 10: ectobase.eri.core.v1alpha1.NetworkSubject
-	(v1alpha1.GrantMode)(0),         // 11: ectobase.eri.core.v1alpha1.GrantMode
+	(*AssessHostsRequest)(nil),      // 10: ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest
+	(*AssessHostsResponse)(nil),     // 11: ectobase.eri.networkruntime.v1alpha1.AssessHostsResponse
+	(*v1alpha1.NetworkSubject)(nil), // 12: ectobase.eri.core.v1alpha1.NetworkSubject
+	(v1alpha1.GrantMode)(0),         // 13: ectobase.eri.core.v1alpha1.GrantMode
+	(*v1alpha1.HostTarget)(nil),     // 14: ectobase.eri.core.v1alpha1.HostTarget
+	(*v1alpha1.HostReadiness)(nil),  // 15: ectobase.eri.core.v1alpha1.HostReadiness
 }
 var file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_depIdxs = []int32{
-	10, // 0: ectobase.eri.networkruntime.v1alpha1.CommitRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	11, // 1: ectobase.eri.networkruntime.v1alpha1.CommitRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
-	10, // 2: ectobase.eri.networkruntime.v1alpha1.WithdrawRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	10, // 3: ectobase.eri.networkruntime.v1alpha1.PromoteRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	10, // 4: ectobase.eri.networkruntime.v1alpha1.FenceRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	10, // 5: ectobase.eri.networkruntime.v1alpha1.UnfenceRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	0,  // 6: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Commit:input_type -> ectobase.eri.networkruntime.v1alpha1.CommitRequest
-	2,  // 7: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Withdraw:input_type -> ectobase.eri.networkruntime.v1alpha1.WithdrawRequest
-	4,  // 8: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Promote:input_type -> ectobase.eri.networkruntime.v1alpha1.PromoteRequest
-	6,  // 9: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Fence:input_type -> ectobase.eri.networkruntime.v1alpha1.FenceRequest
-	8,  // 10: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Unfence:input_type -> ectobase.eri.networkruntime.v1alpha1.UnfenceRequest
-	1,  // 11: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Commit:output_type -> ectobase.eri.networkruntime.v1alpha1.CommitResponse
-	3,  // 12: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Withdraw:output_type -> ectobase.eri.networkruntime.v1alpha1.WithdrawResponse
-	5,  // 13: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Promote:output_type -> ectobase.eri.networkruntime.v1alpha1.PromoteResponse
-	7,  // 14: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Fence:output_type -> ectobase.eri.networkruntime.v1alpha1.FenceResponse
-	9,  // 15: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Unfence:output_type -> ectobase.eri.networkruntime.v1alpha1.UnfenceResponse
-	11, // [11:16] is the sub-list for method output_type
-	6,  // [6:11] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	12, // 0: ectobase.eri.networkruntime.v1alpha1.CommitRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	13, // 1: ectobase.eri.networkruntime.v1alpha1.CommitRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
+	12, // 2: ectobase.eri.networkruntime.v1alpha1.WithdrawRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	12, // 3: ectobase.eri.networkruntime.v1alpha1.PromoteRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	12, // 4: ectobase.eri.networkruntime.v1alpha1.FenceRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	12, // 5: ectobase.eri.networkruntime.v1alpha1.UnfenceRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	14, // 6: ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest.hosts:type_name -> ectobase.eri.core.v1alpha1.HostTarget
+	15, // 7: ectobase.eri.networkruntime.v1alpha1.AssessHostsResponse.hosts:type_name -> ectobase.eri.core.v1alpha1.HostReadiness
+	0,  // 8: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Commit:input_type -> ectobase.eri.networkruntime.v1alpha1.CommitRequest
+	2,  // 9: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Withdraw:input_type -> ectobase.eri.networkruntime.v1alpha1.WithdrawRequest
+	4,  // 10: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Promote:input_type -> ectobase.eri.networkruntime.v1alpha1.PromoteRequest
+	6,  // 11: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Fence:input_type -> ectobase.eri.networkruntime.v1alpha1.FenceRequest
+	8,  // 12: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Unfence:input_type -> ectobase.eri.networkruntime.v1alpha1.UnfenceRequest
+	10, // 13: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.AssessHosts:input_type -> ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest
+	1,  // 14: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Commit:output_type -> ectobase.eri.networkruntime.v1alpha1.CommitResponse
+	3,  // 15: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Withdraw:output_type -> ectobase.eri.networkruntime.v1alpha1.WithdrawResponse
+	5,  // 16: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Promote:output_type -> ectobase.eri.networkruntime.v1alpha1.PromoteResponse
+	7,  // 17: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Fence:output_type -> ectobase.eri.networkruntime.v1alpha1.FenceResponse
+	9,  // 18: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Unfence:output_type -> ectobase.eri.networkruntime.v1alpha1.UnfenceResponse
+	11, // 19: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.AssessHosts:output_type -> ectobase.eri.networkruntime.v1alpha1.AssessHostsResponse
+	14, // [14:20] is the sub-list for method output_type
+	8,  // [8:14] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_init() }
@@ -643,7 +746,7 @@ func file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc), len(file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

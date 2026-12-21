@@ -5,6 +5,7 @@ package fake
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"google.golang.org/grpc/codes"
@@ -45,6 +46,8 @@ type Bindings struct {
 	bound     map[string]*corev1alpha1.HostIncarnation
 	notReady  map[string]string // host UID → reason
 	incidents map[string]incident
+	// noExclusion: the provider declares no exclusion guarantee.
+	noExclusion bool
 }
 
 type incident struct {
@@ -140,4 +143,56 @@ func ValidHost(host *corev1alpha1.HostIncarnation) error {
 		return status.Error(codes.InvalidArgument, "a host-scoped request names its host incarnation: a name and a UID")
 	}
 	return nil
+}
+
+// SetExclusion sets the provider's declaration: an exclusion guarantee
+// (the default) or none.
+func (b *Bindings) SetExclusion(provided bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.noExclusion = !provided
+}
+
+// Assess is the provider's assessment of each host (core.HostReadiness):
+// Ready unless set otherwise; its fence integrity healthy unless a host
+// incident of it or a provider-wide one is open, those listed.
+func (b *Bindings) Assess(targets []*corev1alpha1.HostTarget) []*corev1alpha1.HostReadiness {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]*corev1alpha1.HostReadiness, 0, len(targets))
+	for _, t := range targets {
+		uid := t.GetHost().GetUid()
+		r := &corev1alpha1.HostReadiness{Host: proto.CloneOf(t.GetHost()), Ready: true, ExclusionGuarantee: !b.noExclusion, FenceIntegrityHealthy: true}
+		if reason, ok := b.notReady[uid]; ok {
+			r.Ready, r.ReadyReason, r.Message = false, reason, "the provider is not Ready for the host"
+		}
+		ids := make([]string, 0, len(b.incidents))
+		for id := range b.incidents {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			in := b.incidents[id]
+			if in.scope == IncidentScopeProvider || in.scope == IncidentScopeHost && in.target == uid {
+				r.FenceIntegrityHealthy = false
+				r.Incidents = append(r.Incidents, &corev1alpha1.ProviderIncident{Id: id, Scope: in.scope})
+			}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// VolumeRestricted names an open incident that covers volumeID (its own,
+// or a provider-wide one), "" if none: the provider refuses new access to
+// the volume (design §4.26, FI3).
+func (b *Bindings) VolumeRestricted(volumeID string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id, in := range b.incidents {
+		if in.scope == IncidentScopeProvider || in.scope == IncidentScopeVolume && in.target == volumeID {
+			return id
+		}
+	}
+	return ""
 }

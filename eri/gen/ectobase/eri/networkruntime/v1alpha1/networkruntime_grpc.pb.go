@@ -22,11 +22,12 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	NetworkRuntime_Commit_FullMethodName   = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Commit"
-	NetworkRuntime_Withdraw_FullMethodName = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Withdraw"
-	NetworkRuntime_Promote_FullMethodName  = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Promote"
-	NetworkRuntime_Fence_FullMethodName    = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Fence"
-	NetworkRuntime_Unfence_FullMethodName  = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Unfence"
+	NetworkRuntime_Commit_FullMethodName      = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Commit"
+	NetworkRuntime_Withdraw_FullMethodName    = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Withdraw"
+	NetworkRuntime_Promote_FullMethodName     = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Promote"
+	NetworkRuntime_Fence_FullMethodName       = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Fence"
+	NetworkRuntime_Unfence_FullMethodName     = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Unfence"
+	NetworkRuntime_AssessHosts_FullMethodName = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/AssessHosts"
 )
 
 // NetworkRuntimeClient is the client API for NetworkRuntime service.
@@ -45,6 +46,11 @@ type NetworkRuntimeClient interface {
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
 	Unfence(ctx context.Context, in *UnfenceRequest, opts ...grpc.CallOption) (*UnfenceResponse, error)
+	// AssessHosts reports the provider's readiness and fence integrity for
+	// each host incarnation (core.HostReadiness; added for provider
+	// readiness, additive). Unimplemented leaves every report unassessed,
+	// which blocks every placement needing the provider.
+	AssessHosts(ctx context.Context, in *AssessHostsRequest, opts ...grpc.CallOption) (*AssessHostsResponse, error)
 }
 
 type networkRuntimeClient struct {
@@ -105,6 +111,16 @@ func (c *networkRuntimeClient) Unfence(ctx context.Context, in *UnfenceRequest, 
 	return out, nil
 }
 
+func (c *networkRuntimeClient) AssessHosts(ctx context.Context, in *AssessHostsRequest, opts ...grpc.CallOption) (*AssessHostsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AssessHostsResponse)
+	err := c.cc.Invoke(ctx, NetworkRuntime_AssessHosts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // NetworkRuntimeServer is the server API for NetworkRuntime service.
 // All implementations must embed UnimplementedNetworkRuntimeServer
 // for forward compatibility.
@@ -121,6 +137,11 @@ type NetworkRuntimeServer interface {
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
 	Unfence(context.Context, *UnfenceRequest) (*UnfenceResponse, error)
+	// AssessHosts reports the provider's readiness and fence integrity for
+	// each host incarnation (core.HostReadiness; added for provider
+	// readiness, additive). Unimplemented leaves every report unassessed,
+	// which blocks every placement needing the provider.
+	AssessHosts(context.Context, *AssessHostsRequest) (*AssessHostsResponse, error)
 	mustEmbedUnimplementedNetworkRuntimeServer()
 }
 
@@ -145,6 +166,9 @@ func (UnimplementedNetworkRuntimeServer) Fence(context.Context, *FenceRequest) (
 }
 func (UnimplementedNetworkRuntimeServer) Unfence(context.Context, *UnfenceRequest) (*UnfenceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Unfence not implemented")
+}
+func (UnimplementedNetworkRuntimeServer) AssessHosts(context.Context, *AssessHostsRequest) (*AssessHostsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AssessHosts not implemented")
 }
 func (UnimplementedNetworkRuntimeServer) mustEmbedUnimplementedNetworkRuntimeServer() {}
 func (UnimplementedNetworkRuntimeServer) testEmbeddedByValue()                        {}
@@ -257,6 +281,24 @@ func _NetworkRuntime_Unfence_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _NetworkRuntime_AssessHosts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AssessHostsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NetworkRuntimeServer).AssessHosts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NetworkRuntime_AssessHosts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NetworkRuntimeServer).AssessHosts(ctx, req.(*AssessHostsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // NetworkRuntime_ServiceDesc is the grpc.ServiceDesc for NetworkRuntime service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -283,6 +325,10 @@ var NetworkRuntime_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Unfence",
 			Handler:    _NetworkRuntime_Unfence_Handler,
+		},
+		{
+			MethodName: "AssessHosts",
+			Handler:    _NetworkRuntime_AssessHosts_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

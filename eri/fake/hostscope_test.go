@@ -14,6 +14,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
 
 // TestHostScopedStage (core.HostIncarnation; design §4.26 item 5, spec
@@ -95,5 +96,48 @@ func TestHostScopedAttach(t *testing.T) {
 	}
 	if err := attach(&corev1alpha1.HostIncarnation{Name: "h1", Uid: "u1"}); err != nil {
 		t.Errorf("the bound incarnation: %v", err)
+	}
+}
+
+// TestAssessHosts (design §4.26, FI2, FI3): the fake provider reports each
+// host Ready with healthy fence integrity and its declaration, unless set
+// otherwise; a host incident marks that host only, a provider-wide one
+// every host; a volume incident marks no host, and Publish of the volume
+// is refused.
+func TestAssessHosts(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
+	targets := []*corev1alpha1.HostTarget{{Host: &corev1alpha1.HostIncarnation{Name: "h1", Uid: "u1"}}, {Host: &corev1alpha1.HostIncarnation{Name: "h2", Uid: "u2"}}}
+	assess := func() map[string]*corev1alpha1.HostReadiness {
+		resp, err := c.AssessHosts(t.Context(), &volumeruntimev1alpha1.AssessHostsRequest{Hosts: targets})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]*corev1alpha1.HostReadiness{}
+		for _, h := range resp.GetHosts() {
+			out[h.GetHost().GetUid()] = h
+		}
+		return out
+	}
+	if got := assess(); !got["u1"].GetReady() || !got["u1"].GetFenceIntegrityHealthy() || !got["u2"].GetExclusionGuarantee() {
+		t.Fatalf("by default: %v", got)
+	}
+	f.Hosts.OpenIncident("i-h", fake.IncidentScopeHost, "u1")
+	f.Hosts.OpenIncident("i-v", fake.IncidentScopeVolume, "vol")
+	f.Hosts.SetReady("u2", false, "OutstandingHostFence")
+	got := assess()
+	if got["u1"].GetFenceIntegrityHealthy() || len(got["u1"].GetIncidents()) != 1 || got["u1"].GetIncidents()[0].GetId() != "i-h" {
+		t.Errorf("a host incident: %v", got["u1"])
+	}
+	if !got["u2"].GetFenceIntegrityHealthy() || got["u2"].GetReady() || got["u2"].GetReadyReason() != "OutstandingHostFence" {
+		t.Errorf("another host, not Ready: %v", got["u2"])
+	}
+	f.Hosts.OpenIncident("i-p", fake.IncidentScopeProvider, "")
+	if got := assess(); got["u2"].GetFenceIntegrityHealthy() {
+		t.Errorf("a provider-wide incident: %v", got["u2"])
+	}
+	_, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{AttachmentId: "a", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE})
+	if eristatus.Reason(err) != eristatus.ReasonIntegrityIncident {
+		t.Errorf("Publish of a restricted volume: %v", err)
 	}
 }

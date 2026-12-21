@@ -30,6 +30,7 @@ const (
 	VolumeRuntime_Promote_FullMethodName      = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Promote"
 	VolumeRuntime_Fence_FullMethodName        = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Fence"
 	VolumeRuntime_Unfence_FullMethodName      = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Unfence"
+	VolumeRuntime_AssessHosts_FullMethodName  = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/AssessHosts"
 )
 
 // VolumeRuntimeClient is the client API for VolumeRuntime service.
@@ -101,6 +102,11 @@ type VolumeRuntimeClient interface {
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
 	Unfence(ctx context.Context, in *UnfenceRequest, opts ...grpc.CallOption) (*UnfenceResponse, error)
+	// AssessHosts reports the provider's readiness and fence integrity for
+	// each host incarnation (core.HostReadiness; added for provider
+	// readiness, additive). Unimplemented leaves every report unassessed,
+	// which blocks every placement needing the provider.
+	AssessHosts(ctx context.Context, in *AssessHostsRequest, opts ...grpc.CallOption) (*AssessHostsResponse, error)
 }
 
 type volumeRuntimeClient struct {
@@ -191,6 +197,16 @@ func (c *volumeRuntimeClient) Unfence(ctx context.Context, in *UnfenceRequest, o
 	return out, nil
 }
 
+func (c *volumeRuntimeClient) AssessHosts(ctx context.Context, in *AssessHostsRequest, opts ...grpc.CallOption) (*AssessHostsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AssessHostsResponse)
+	err := c.cc.Invoke(ctx, VolumeRuntime_AssessHosts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // VolumeRuntimeServer is the server API for VolumeRuntime service.
 // All implementations must embed UnimplementedVolumeRuntimeServer
 // for forward compatibility.
@@ -260,6 +276,11 @@ type VolumeRuntimeServer interface {
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
 	Unfence(context.Context, *UnfenceRequest) (*UnfenceResponse, error)
+	// AssessHosts reports the provider's readiness and fence integrity for
+	// each host incarnation (core.HostReadiness; added for provider
+	// readiness, additive). Unimplemented leaves every report unassessed,
+	// which blocks every placement needing the provider.
+	AssessHosts(context.Context, *AssessHostsRequest) (*AssessHostsResponse, error)
 	mustEmbedUnimplementedVolumeRuntimeServer()
 }
 
@@ -293,6 +314,9 @@ func (UnimplementedVolumeRuntimeServer) Fence(context.Context, *FenceRequest) (*
 }
 func (UnimplementedVolumeRuntimeServer) Unfence(context.Context, *UnfenceRequest) (*UnfenceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Unfence not implemented")
+}
+func (UnimplementedVolumeRuntimeServer) AssessHosts(context.Context, *AssessHostsRequest) (*AssessHostsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AssessHosts not implemented")
 }
 func (UnimplementedVolumeRuntimeServer) mustEmbedUnimplementedVolumeRuntimeServer() {}
 func (UnimplementedVolumeRuntimeServer) testEmbeddedByValue()                       {}
@@ -459,6 +483,24 @@ func _VolumeRuntime_Unfence_Handler(srv interface{}, ctx context.Context, dec fu
 	return interceptor(ctx, in, info, handler)
 }
 
+func _VolumeRuntime_AssessHosts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AssessHostsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VolumeRuntimeServer).AssessHosts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VolumeRuntime_AssessHosts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VolumeRuntimeServer).AssessHosts(ctx, req.(*AssessHostsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // VolumeRuntime_ServiceDesc is the grpc.ServiceDesc for VolumeRuntime service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -497,6 +539,10 @@ var VolumeRuntime_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Unfence",
 			Handler:    _VolumeRuntime_Unfence_Handler,
+		},
+		{
+			MethodName: "AssessHosts",
+			Handler:    _VolumeRuntime_AssessHosts_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

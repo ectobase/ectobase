@@ -72,6 +72,11 @@ service VolumeRuntime {
   rpc Promote(PromoteRequest) returns (PromoteResponse);
   rpc Fence(FenceRequest) returns (FenceResponse);
   rpc Unfence(UnfenceRequest) returns (UnfenceResponse);
+  // AssessHosts reports the provider's readiness and fence integrity for
+  // each host incarnation (core.HostReadiness; added for provider
+  // readiness, additive). Unimplemented leaves every report unassessed,
+  // which blocks every placement needing the provider.
+  rpc AssessHosts(AssessHostsRequest) returns (AssessHostsResponse);
 }
 
 message VolumeInfo {
@@ -216,4 +221,13 @@ message RegistryAuth {
   string username = 1;
   string password = 2 [debug_redact = true];
   string identity_token = 3 [debug_redact = true];
+}
+
+message AssessHostsRequest {
+  repeated ectobase.eri.core.v1alpha1.HostTarget hosts = 1;
+}
+message AssessHostsResponse {
+  // hosts holds one assessment per requested host, in any order; a host
+  // left out is not assessed (its report stays as it was).
+  repeated ectobase.eri.core.v1alpha1.HostReadiness hosts = 1;
 }

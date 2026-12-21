@@ -26,6 +26,11 @@ type NetworkRuntime struct {
 	networkruntimev1alpha1.UnimplementedNetworkRuntimeServer
 	Identity
 
+	// Hosts is the provider's host-scoped state: its bindings, its
+	// readiness per host, its incidents and its declaration. AssessHosts
+	// reports from it, and a NetworkPlugin may take it as its Authority.
+	Hosts *Bindings
+
 	mu        sync.Mutex
 	tracker   *subject.Tracker
 	commits   map[string]*networkruntimev1alpha1.CommitRequest
@@ -44,6 +49,7 @@ type Route struct {
 // NewNetworkRuntime returns an empty fake NetworkRuntime.
 func NewNetworkRuntime() *NetworkRuntime {
 	return &NetworkRuntime{
+		Hosts:     NewBindings(),
 		tracker:   subject.NewTracker(subject.BackendTier),
 		commits:   map[string]*networkruntimev1alpha1.CommitRequest{},
 		released:  map[string]released{},
@@ -203,4 +209,9 @@ func (f *NetworkRuntime) Unfence(_ context.Context, req *networkruntimev1alpha1.
 	}
 	f.tracker.Unfence(subj)
 	return &networkruntimev1alpha1.UnfenceResponse{}, nil
+}
+
+// AssessHosts reports the provider's readiness per host (Hosts).
+func (f *NetworkRuntime) AssessHosts(_ context.Context, req *networkruntimev1alpha1.AssessHostsRequest) (*networkruntimev1alpha1.AssessHostsResponse, error) {
+	return &networkruntimev1alpha1.AssessHostsResponse{Hosts: f.Hosts.Assess(req.GetHosts())}, nil
 }
