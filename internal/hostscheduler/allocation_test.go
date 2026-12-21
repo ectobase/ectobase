@@ -323,8 +323,9 @@ var _ = Describe("allocation records", func() {
 			Eventually(reasons).WithArguments(h.Name).Should(Equal([]runtimev1alpha1.QuarantineReason{fm}))
 			n := stateOf(h.Name).Nonce
 			By("a clean inventory that echoes no nonce, or an older one")
-			for seq, stale := range map[int64]string{3: "", 4: "n-older"} {
-				reportWith(h, seq, stale, nil)
+			// In sequence order: the cell refuses a lower sequence.
+			for i, stale := range []string{"", "n-older"} {
+				reportWith(h, int64(3+i), stale, nil)
 				Consistently(reasons).WithArguments(h.Name).WithTimeout(time.Second).Should(Equal([]runtimev1alpha1.QuarantineReason{fm}))
 			}
 			By("a clean inventory echoing the re-quarantine's nonce")
