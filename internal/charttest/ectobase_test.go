@@ -17,8 +17,8 @@ import (
 
 const chart = "../../deploy/helm/ectobase"
 
-// cellValues is a cell with every component: ci/pool-values.yaml.
-const cellValues = chart + "/ci/pool-values.yaml"
+// cellValues is a cell with every component: ci/cell-values.yaml.
+const cellValues = chart + "/ci/cell-values.yaml"
 
 // renders are the chart's renders the tests check: its defaults (central
 // with every component) and each ci/*-values.yaml.
@@ -162,13 +162,13 @@ func automount(obj map[string]any, path ...string) bool {
 // TestCellMode: a cell (cell-apiserver spec §5, §7) is a standalone
 // cell-apiserver on a NodePort with installer-issued certificates, a
 // computelet Deployment per host with that host's certificate alone, and
-// nothing granted in the pool's Kubernetes.
+// nothing granted in the Kubernetes the cell runs in.
 func TestCellMode(t *testing.T) {
 	objs := charttest.Render(t, chart, "-f", cellValues)
 
 	api := charttest.Find(t, objs, "Deployment", charttest.Release+"-apiserver")
 	args := charttest.ContainerArgs(t, api, "apiserver")
-	for _, want := range []string{"--mode=cell", "--client-ca-file=/etc/ectobase/tls/ca.crt", "--pool=pool-a",
+	for _, want := range []string{"--mode=cell", "--client-ca-file=/etc/ectobase/tls/ca.crt",
 		"--host-lease-duration-min=20s", "--host-lease-duration-max=60s"} {
 		if !slices.Contains(args, want) {
 			t.Errorf("apiserver args %q lack %s", args, want)
@@ -215,7 +215,7 @@ func TestCellMode(t *testing.T) {
 			t.Errorf("%s: pinned to %q, want %s", host, n, node)
 		}
 		args := charttest.ContainerArgs(t, d, "computelet")
-		for _, want := range []string{"--host-name=" + host, "--pool=pool-a", "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig",
+		for _, want := range []string{"--host-name=" + host, "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig",
 			"--storage-address=" + storage[host], "--host-lock-file=/run/ectobase/computelet.lock"} {
 			if !slices.Contains(args, want) {
 				t.Errorf("%s: args %q lack %s", host, args, want)
@@ -242,7 +242,7 @@ func TestCellMode(t *testing.T) {
 	charttest.Find(t, objs, "ConfigMap", charttest.Release+"-cell-kubeconfig")
 }
 
-// A cell's pool Kubernetes grants the cell's components nothing of the
+// The Kubernetes a cell runs in grants the cell's components nothing of the
 // runtime group, Leases, Events or namespaces (cell-apiserver spec §6, §7).
 func TestCellGrantsNothing(t *testing.T) {
 	for role, rs := range rules(t, charttest.Render(t, chart, "-f", cellValues)) {
@@ -264,7 +264,6 @@ func TestCellRejects(t *testing.T) {
 		want string
 	}{
 		"no server":                    {cell("--set", "cell.server="), "cell.server is required in cell mode"},
-		"no pool":                      {cell("--set", "cell.pool="), "cell.pool is required in cell mode"},
 		"cert-manager":                 {cell("--set", "certManager.enabled=true"), "certManager.enabled needs apiserver.mode central"},
 		"a supplied serving secret":    {cell("--set", "apiserver.tls.existingSecret=mine"), "apiserver.tls.existingSecret needs apiserver.mode central"},
 		"a host name that is no label": {cell("--set-json", `cell.hosts=[{"name":"Host_1","node":"n","storageAddresses":["10.0.0.1"]}]`), `"Host_1" is not a host name`},

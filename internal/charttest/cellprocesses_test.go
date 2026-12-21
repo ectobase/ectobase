@@ -27,8 +27,7 @@ var cellProcesses = []struct{ name, secret string }{
 // reaches only the cell-apiserver, with the shared cell kubeconfig whose
 // certificate files come from its own Secret (mounted, so client-go reads
 // a renewed certificate from the files), elects in ectobase-election, and
-// is probed on /readyz. Neither takes --pool, and neither can turn
-// election off.
+// is probed on /readyz. Neither can turn election off.
 func TestCellProcesses(t *testing.T) {
 	objs := charttest.Render(t, chart, "-f", cellValues, "--set", "cellScheduler.replicas=2")
 	for _, p := range cellProcesses {
@@ -40,7 +39,7 @@ func TestCellProcesses(t *testing.T) {
 			}
 		}
 		for _, a := range args {
-			if strings.HasPrefix(a, "--pool") || a == "--leader-elect=false" {
+			if a == "--leader-elect=false" {
 				t.Errorf("%s args carry %s", p.name, a)
 			}
 		}
@@ -141,7 +140,6 @@ func TestCellProcessesRefuse(t *testing.T) {
 		"scheduler without election":          {cell("--set", "cellScheduler.flags.leader-elect=false"), "cellScheduler.flags.leader-elect must stay true"},
 		"controller manager without election": {cell("--set", "cellControllerManager.flags.leader-elect=false"), "cellControllerManager.flags.leader-elect must stay true"},
 		"another election namespace":          {cell("--set", "cellScheduler.flags.leader-election-namespace=kube-system"), "must be ectobase-election"},
-		"a pool for the scheduler":            {cell("--set", "cellScheduler.flags.pool=pool-a"), "cellScheduler.flags.pool"},
 		"the broker elsewhere":                {cell("--set", "broker.flags.leader-election-namespace=kube-system"), "must be ectobase-election"},
 		"the broker's host grace":             {cell("--set", "broker.flags.host-grace=2m"), "broker.flags.host-grace moved to CellConfiguration"},
 		"the broker's quarantine":             {cell("--set", "broker.flags.lost-host-quarantine=3h"), "broker.flags.lost-host-quarantine moved to CellConfiguration"},

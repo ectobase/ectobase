@@ -141,11 +141,8 @@ rules:
     resources: ["computecells/status"]
     verbs: ["get", "update"]
   - apiGroups: ["compute.ectobase.dev"]
-    resources: ["machinepools", "machineclasses"]
+    resources: ["machineclasses"]
     verbs: ["get", "list", "watch"]
-  - apiGroups: ["compute.ectobase.dev"]
-    resources: ["machinepools/status"]
-    verbs: ["get", "update", "patch"]
   - apiGroups: ["runtime.ectobase.dev"]
     resources: ["machineinstances", "networkattachments", "volumeattachments"]
     verbs: ["get", "list", "watch", "update", "patch"]
@@ -558,6 +555,7 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - "--advance-backoff=10s"
+            - "--cell-grace=5m"
             - "--cell-health-deadline=100s"
             - "--cell-lease-duration-max=2m"
             - "--drain-concurrency=1"
@@ -568,7 +566,6 @@ spec:
             - "--migration-prepare-timeout=5m"
             - "--migration-timeout=30m"
             - "--offline-stop-timeout=2m"
-            - "--pool-grace=5m"
             - "--provider-lease-namespace=ectobase-system"
           ports:
             - name: probes

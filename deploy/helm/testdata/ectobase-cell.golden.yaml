@@ -43,7 +43,7 @@ metadata:
     app.kubernetes.io/name: ectobase
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
-# A cell grants its components nothing in the pool's Kubernetes.
+# A cell grants its components nothing in the Kubernetes it runs in.
 automountServiceAccountToken: false
 
 ---
@@ -104,7 +104,7 @@ metadata:
     app.kubernetes.io/name: ectobase
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
-# A cell grants its components nothing in the pool's Kubernetes.
+# A cell grants its components nothing in the Kubernetes it runs in.
 automountServiceAccountToken: false
 
 ---
@@ -310,7 +310,6 @@ spec:
             - --etcd-certfile=/etc/ectobase/etcd/tls.crt
             - --etcd-keyfile=/etc/ectobase/etcd/tls.key
             - --client-ca-file=/etc/ectobase/tls/ca.crt
-            - --pool=pool-a
             - --host-lease-duration-min=20s
             - --host-lease-duration-max=60s
           ports:
@@ -448,7 +447,6 @@ spec:
             - "--leader-election-namespace=ectobase-election"
             - "--lease-namespace=ectobase-system"
             - "--metrics-bind-address=:8080"
-            - "--pool=pool-a"
           ports:
             - name: probes
               containerPort: 8081
@@ -810,7 +808,6 @@ spec:
             - "--metrics-bind-address=0"
             - "--migration-poll-interval=500ms"
             - "--network-plugin-endpoint=unix:///run/ectobase/evpn-node.sock"
-            - "--pool=pool-a"
             - "--resync-interval=10s"
             - "--storage-address=172.18.0.3"
             - "--terminated-grace=30s"
@@ -963,7 +960,6 @@ spec:
             - "--metrics-bind-address=0"
             - "--migration-poll-interval=500ms"
             - "--network-plugin-endpoint=unix:///run/ectobase/evpn-node.sock"
-            - "--pool=pool-a"
             - "--resync-interval=10s"
             - "--storage-address=172.18.0.4"
             - "--terminated-grace=30s"

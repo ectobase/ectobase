@@ -13,7 +13,6 @@ not rendered: with one replica, minAvailable 1 would block every drain.
 {{- range $p := list (dict "name" "cell-scheduler" "key" "cellScheduler" "secret" $.Values.cell.schedulerSecret) (dict "name" "cell-controller-manager" "key" "cellControllerManager" "secret" $.Values.cell.controllerManagerSecret) }}
 {{- $v := get $.Values $p.key }}
 {{- $flags := deepCopy $v.flags }}
-{{- if hasKey $flags "pool" }}{{ fail (printf "%s.flags.pool: the process serves every pool of its cell and takes no --pool" $p.key) }}{{ end }}
 {{- if ne (toString (get $flags "leader-elect")) "true" }}{{ fail (printf "%s.flags.leader-elect must stay true: the cell requires leader election" $p.key) }}{{ end }}
 {{- if ne (get $flags "leader-election-namespace") "ectobase-election" }}{{ fail (printf "%s.flags.leader-election-namespace must be ectobase-election: the cell admits the controllers' Leases only there" $p.key) }}{{ end }}
 {{- $_ := set $flags "cell-kubeconfig" "/etc/ectobase/cell-kubeconfig/kubeconfig" }}

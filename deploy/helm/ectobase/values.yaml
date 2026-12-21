@@ -86,7 +86,7 @@ controllerManager:
     migration-prepare-timeout: 5m
     migration-timeout: 30m
     offline-stop-timeout: 2m
-    pool-grace: 5m                  # a cell's heartbeat Lease expired this long: its pool is Lost
+    cell-grace: 5m                  # a cell's heartbeat Lease expired this long: it is Lost
     provider-lease-namespace: ectobase-system   # the networkproviders' provider Leases
   extraArgs: []
   resources:
@@ -99,10 +99,10 @@ controllerManager:
 broker:
   image: ectobase-broker
   # The flags of ectobase-broker, by name, with its defaults
-  # (--central-kubeconfig, --cell-kubeconfig, --cell and --pool come from the
-  # cell). The election Lease is in the cell. The host grace period and the
-  # lost-host quarantine are the cell's CellConfiguration, which its installer
-  # creates.
+  # (--central-kubeconfig, --cell-kubeconfig and --cell come from the cell).
+  # The election Lease is in the cell. The host grace period and the
+  # lost-host quarantine are the cell's CellConfiguration, which its
+  # installer creates.
   flags:
     cell-api-burst: 100
     cell-api-qps: 50
@@ -195,8 +195,6 @@ cell:
   # reaches the cell-apiserver at; its host is a SAN of the serving
   # certificate. Required in cell mode.
   server: ""
-  # pool is the cell's pool (--pool); it is also the computelets' --pool.
-  pool: ""
   # central is where the broker reaches central's kube-apiserver, as the
   # cell's principal.
   central:
@@ -212,8 +210,8 @@ cell:
     # tokenLifetime is each cell principal token's lifetime (at least 10m,
     # TokenRequest's minimum); a new one is requested after half of it.
     tokenLifetime: 10m
-  # hostLabelKeys are the labels a host may set on its Host besides the pool
-  # and migration labels (--host-label-keys); the computelets' host-labels
+  # hostLabelKeys are the labels a host may set on its Host besides the
+  # migration labels (--host-label-keys); the computelets' host-labels
   # must stay within them.
   hostLabelKeys: []
   # hostLeaseDuration bounds the duration a host gives its Lease; it must
@@ -258,7 +256,7 @@ computelet:
   # E.g. system-node-critical, so that the host's agent is not evicted
   # before the workloads it runs.
   priorityClassName: ""
-  # The flags of ectobase-computelet, by name, with its defaults. --pool,
+  # The flags of ectobase-computelet, by name, with its defaults.
   # --host-name, --storage-address and --cell-kubeconfig come from the cell
   # and its hosts; --cpu and --memory are required.
   flags:

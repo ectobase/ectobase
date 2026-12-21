@@ -17,7 +17,6 @@ alone.
 {{- $tokenDir := "/var/run/ectobase/central" }}
 {{- $flags := deepCopy .Values.broker.flags }}
 {{- $_ := set $flags "cell" $cellName }}
-{{- $_ := set $flags "pool" (required "cell.pool is required in cell mode" .Values.cell.pool) }}
 {{- $_ := set $flags "central-kubeconfig" "/etc/ectobase/central-kubeconfig/kubeconfig" }}
 {{- $_ := set $flags "cell-kubeconfig" "/etc/ectobase/cell-kubeconfig/kubeconfig" }}
 {{- $agentFlags := deepCopy .Values.credentialAgent.flags }}

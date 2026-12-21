@@ -24,7 +24,7 @@ metadata:
   labels:
     {{- include "ectobase.labels" (list . "apiserver") | nindent 4 }}
 {{- if $cell }}
-# A cell grants its components nothing in the pool's Kubernetes.
+# A cell grants its components nothing in the Kubernetes it runs in.
 automountServiceAccountToken: false
 {{- end }}
 ---
@@ -94,7 +94,6 @@ spec:
             {{- end }}
             {{- if $cell }}
             - --client-ca-file=/etc/ectobase/tls/ca.crt
-            - --pool={{ required "cell.pool is required in cell mode" .Values.cell.pool }}
             {{- with .Values.cell.hostLabelKeys }}
             - --host-label-keys={{ join "," . }}
             {{- end }}

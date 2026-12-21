@@ -220,7 +220,7 @@ func TestCellBroker(t *testing.T) {
 
 	broker := charttest.Container(t, d, "broker")
 	bargs := charttest.ContainerArgs(t, d, "broker")
-	for _, want := range []string{"--cell=cell-a", "--pool=pool-a",
+	for _, want := range []string{"--cell=cell-a",
 		"--central-kubeconfig=/etc/ectobase/central-kubeconfig/kubeconfig",
 		"--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"} {
 		if !slices.Contains(bargs, want) {

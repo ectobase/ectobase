@@ -7,7 +7,6 @@ DaemonSet cannot pick a Secret per node.
 {{- if ne (include "ectobase.mode" .) "cell" }}{{ fail "computelet.enabled needs apiserver.mode cell" }}{{ end }}
 {{- $_ := required "computelet.flags.cpu is required" (get .Values.computelet.flags "cpu") }}
 {{- $_ := required "computelet.flags.memory is required" (get .Values.computelet.flags "memory") }}
-{{- $pool := required "cell.pool is required in cell mode" .Values.cell.pool }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -15,7 +14,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "ectobase.labels" (list . "computelet") | nindent 4 }}
-# A cell grants its components nothing in the pool's Kubernetes.
+# A cell grants its components nothing in the Kubernetes it runs in.
 automountServiceAccountToken: false
 {{- $seen := list }}
 {{- range $h := .Values.cell.hosts }}
@@ -23,7 +22,6 @@ automountServiceAccountToken: false
 {{- if has $h.name $seen }}{{ fail (printf "cell.hosts: %q twice" $h.name) }}{{ end }}
 {{- $seen = append $seen $h.name }}
 {{- $flags := deepCopy $.Values.computelet.flags }}
-{{- $_ := set $flags "pool" $pool }}
 {{- $_ := set $flags "host-name" $h.name }}
 {{- $_ := set $flags "cell-kubeconfig" "/etc/ectobase/cell-kubeconfig/kubeconfig" }}
 {{- /* Exactly the addresses the host's certificate names: the cell admits

@@ -99,14 +99,14 @@ CHART := deploy/helm/ectobase
 
 .PHONY: test-chart
 test-chart: ## Lint, render and validate the chart (kubeconform, Kubernetes 1.33) and compare its golden files
-	hack/test-chart.sh $(CHART) ectobase-system central pool
+	hack/test-chart.sh $(CHART) ectobase-system central cell
 
 .PHONY: chart-golden
 chart-golden: ## Rewrite the chart's golden files (deploy/helm/testdata) from its renders
-	UPDATE_GOLDEN=1 hack/test-chart.sh $(CHART) ectobase-system central pool
+	UPDATE_GOLDEN=1 hack/test-chart.sh $(CHART) ectobase-system central cell
 
 .PHONY: kind-smoke
-kind-smoke: images ## Install the chart into new kind clusters (central and a pool cluster) and check them (deletes them again)
+kind-smoke: images ## Install the chart into new kind clusters (central and a cell) and check them (deletes them again)
 	hack/kind-smoke.sh
 
 # The sibling checkouts make dev-workspace puts into ../go.work. Add
