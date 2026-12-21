@@ -6,6 +6,7 @@ package envtest_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -120,6 +121,27 @@ func bodyHas(s func() string) func(*http.Request) bool {
 	}
 }
 
+// entryIn matches a write of an allocation record whose entries hold one of
+// instance uid (its body, read from its copy; never its managed fields,
+// which keep a removed entry's key).
+func entryIn(uid func() string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		if r.GetBody == nil {
+			return false
+		}
+		body, err := r.GetBody()
+		if err != nil {
+			return false
+		}
+		defer func() { _ = body.Close() }()
+		rec := &runtimev1alpha1.HostAllocation{}
+		if json.NewDecoder(body).Decode(rec) != nil {
+			return false
+		}
+		return slices.ContainsFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool { return string(e.InstanceUID) == uid() })
+	}
+}
+
 func both(a, b func(*http.Request) bool) func(*http.Request) bool {
 	return func(r *http.Request) bool { return a(r) && b(r) }
 }
@@ -135,7 +157,8 @@ func either(a, b func(*http.Request) bool) func(*http.Request) bool {
 // a record and the bindings it backs are compared at one revision. For
 // each record of a watched host: Σ of its entries ≤ its capacity, no
 // instance has two entries, the instances bound to its incarnation fit its
-// capacity, and each of them has an entry.
+// capacity, and, while the record is its Host's current incarnation's,
+// each of them has an entry.
 type allocationMonitor struct {
 	c     client.WithWatch
 	hosts []string
@@ -202,6 +225,7 @@ func (m *allocationMonitor) check(ctx context.Context) {
 	var (
 		instances runtimev1alpha1.MachineInstanceList
 		records   runtimev1alpha1.HostAllocationList
+		hosts     runtimev1alpha1.HostList
 	)
 	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil || attempt == 10 {
@@ -214,7 +238,14 @@ func (m *allocationMonitor) check(ctx context.Context) {
 		if err := m.c.List(ctx, &records, at); err != nil || records.ResourceVersion != instances.ResourceVersion {
 			continue
 		}
+		if err := m.c.List(ctx, &hosts, at); err != nil || hosts.ResourceVersion != instances.ResourceVersion {
+			continue
+		}
 		break
+	}
+	current := map[string]types.UID{}
+	for _, h := range hosts.Items {
+		current[h.Name] = h.UID
 	}
 	var broken []string
 	for _, rec := range records.Items {
@@ -237,7 +268,10 @@ func (m *allocationMonitor) check(ctx context.Context) {
 				continue
 			}
 			hostscheduler.AddUsage(map[string]corev1.ResourceList{"": bound}, "", inst.Spec.Class.Resources)
-			if entries[inst.UID] == 0 {
+			// A retired record (its Host gone or recreated) releases the
+			// entries of the copies bound to it once no computelet holds
+			// them (§4.6 item 5): an entry is owed only on a current one.
+			if entries[inst.UID] == 0 && current[rec.Name] == rec.Spec.HostUID {
 				broken = append(broken, fmt.Sprintf("%s: instance %s/%s is bound to it without an entry", rec.Name, inst.Namespace, inst.Name))
 			}
 		}
@@ -338,10 +372,19 @@ func (s staleClient) List(ctx context.Context, list client.ObjectList, opts ...c
 	return s.Client.List(ctx, list, opts...)
 }
 
-// contendedSpecs are §7 #2, 2b, 3, 4 and 5 on the cell split's cell (see
-// the Describe "the cell split"): env returns its cell and a cell admin's
-// client, pool its pool, and free the host with the pool's one free slot.
-func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free string) {
+// contendedSpecs are §7 #2, 2b, 3, 4, 5, 18 and 19 on the cell split's cell
+// (see the Describe "the cell split"): env returns its cell and a cell
+// admin's client, pool its pool, and free the host with the pool's one
+// free slot. The first scheduler of a spec (L1) and its pauses use the
+// cell's first cell-apiserver, every other its last (§7 #8: on a cell of
+// two replicas, L1 and L2 write through different ones). only, if given,
+// names the specs to run (by their §7 number).
+func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free string, only ...string) {
+	it := func(number, text string, body func(SpecContext)) {
+		if len(only) == 0 || slices.Contains(only, number) {
+			It(text, body)
+		}
+	}
 	short := testenv.CellProcessOptions{LeaseDuration: 2 * time.Second, RenewDeadline: time.Second, RetryPeriod: 200 * time.Millisecond}
 
 	var (
@@ -434,27 +477,38 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free str
 		Eventually(electionHolder).WithArguments(ctx, admin).WithTimeout(30*time.Second).ShouldNot(BeElementOf(holder, ""), "the follower leads")
 		Eventually(leader.Exited()).WithTimeout(30*time.Second).Should(BeClosed(), "the deposed leader stops")
 	}
-	with := func(o testenv.CellProcessOptions, keep bool, wraps ...func(http.RoundTripper) http.RoundTripper) testenv.CellProcessOptions {
+	// withOn is o for a scheduler writing through cell-apiserver c, its
+	// transport wrapped by wraps; with writes through the first, L1's.
+	withOn := func(c *testenv.Cell, o testenv.CellProcessOptions, keep bool, wraps ...func(http.RoundTripper) http.RoundTripper) testenv.CellProcessOptions {
 		o.KeepLeadOnStop = keep
-		o.Config = cellEnv.SchedulerConfig()
+		o.Config = c.SchedulerConfig()
 		for _, w := range wraps {
 			o.Config.Wrap(w)
 		}
 		return o
+	}
+	with := func(o testenv.CellProcessOptions, keep bool, wraps ...func(http.RoundTripper) http.RoundTripper) testenv.CellProcessOptions {
+		return withOn(cellEnv, o, keep, wraps...)
+	}
+	// second is the cell-apiserver every process but L1 writes through:
+	// the cell's last.
+	second := func() *testenv.Cell {
+		rs := cellEnv.Replicas()
+		return rs[len(rs)-1]
 	}
 
 	// §7 #2 ("b-first"; the PIt of B7.4a): L1's bind of a passed admission
 	// with L1's token current and waits before its commit; L1 is deposed;
 	// b is created. a's Reserved entry keeps b off H. The bind then
 	// commits (a on H, its entry confirmed once by L2) or 409s.
-	It("keeps b off the host while a deposed scheduler's admitted bind of a is paused before its commit (§7 #2)", func(ctx SpecContext) {
+	it("2", "keeps b off the host while a deposed scheduler's admitted bind of a is paused before its commit (§7 #2)", func(ctx SpecContext) {
 		mon := monitorAllocations(admin, free)
 		l1Bind := &inFlight{match: writeTo("a")}
 		l1, holder := lead(ctx, with(short, true, l1Bind.wrap))
 		pause := cellEnv.ArmPause("machineinstances/a;holder=" + holder)
 		// L2 can never write a (the gate of §7 #2 for L2, never opened):
 		// whatever it decides about a, only L1's paused bind can bind it.
-		follow(with(short, false, refuse(writeToAny("a"))))
+		follow(withOn(second(), short, false, refuse(writeToAny("a"))))
 
 		By("L1 reserves a on " + free + " and binds it: the bind is admitted and paused")
 		a := newInstance(ctx, "a")
@@ -487,7 +541,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free str
 	// commit; L1 is deposed; L2 reserves b on H and binds it. L1's
 	// reservation then fails (the record moved; a retry would re-run the
 	// token check) or commits within capacity, never both over it.
-	It("refuses a deposed scheduler's paused reservation once the new leader reserved the slot, or commits it within capacity (§7 #2b)", func(ctx SpecContext) {
+	it("2b", "refuses a deposed scheduler's paused reservation once the new leader reserved the slot, or commits it within capacity (§7 #2b)", func(ctx SpecContext) {
 		mon := monitorAllocations(admin, free)
 		l1Reserve := &inFlight{match: writeToRecord(free)}
 		l1, holder := lead(ctx, with(short, true, l1Reserve.wrap))
@@ -495,7 +549,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free str
 		// L2 never reserves or binds a: b is what it places.
 		var aUID atomic.Value
 		aUID.Store("")
-		follow(with(short, false, refuse(either(writeToAny("a"), both(writeToRecord(free), bodyHas(func() string { return aUID.Load().(string) }))))))
+		follow(withOn(second(), short, false, refuse(either(writeToAny("a"), both(writeToRecord(free), bodyHas(func() string { return aUID.Load().(string) }))))))
 
 		By("L1 reserves a on " + free + ": the record write is admitted and paused")
 		a := newInstance(ctx, "a")
@@ -522,7 +576,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free str
 	// (stale-cache injection: instance and record reads from a snapshot,
 	// the uncached reader real) reconciles b: its reservation on H is
 	// refused for capacity, and b is not placed on H.
-	It("keeps b off the host when the new leader's cache predates a's committed bind (§7 #3)", func(ctx SpecContext) {
+	it("3", "keeps b off the host when the new leader's cache predates a's committed bind (§7 #3)", func(ctx SpecContext) {
 		mon := monitorAllocations(admin, free)
 		a := newInstance(ctx, "a")
 		b := newInstance(ctx, "b")
@@ -562,7 +616,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free str
 	// §7 #4: two reservations on H sent at once, both on the record's
 	// revision r: exactly one commits, the other 409s, and its retry is
 	// refused for capacity; only the reserved instance can be bound.
-	It("admits exactly one of two reservations of the last cpu sent on one record revision (§7 #4)", func(ctx SpecContext) {
+	it("4", "admits exactly one of two reservations of the last cpu sent on one record revision (§7 #4)", func(ctx SpecContext) {
 		mon := monitorAllocations(admin, free)
 		a, b := newInstance(ctx, "a"), newInstance(ctx, "b")
 		base := &runtimev1alpha1.HostAllocation{}
@@ -577,6 +631,10 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free str
 			})
 			return rec
 		}
+		// Each through a cell-apiserver of its own when there are two (§7 #8).
+		secondAdmin, err := client.New(second().AdminConfig(), client.Options{Scheme: scheme})
+		Expect(err).NotTo(HaveOccurred())
+		through := []client.Client{admin, secondAdmin}
 		start := make(chan struct{})
 		errs := make([]error, 2)
 		var sent sync.WaitGroup
@@ -586,7 +644,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free str
 				defer GinkgoRecover()
 				defer sent.Done()
 				<-start
-				errs[i] = admin.Update(ctx, reserving(base, inst))
+				errs[i] = through[i].Update(ctx, reserving(base, inst))
 			}()
 		}
 		close(start)
@@ -600,7 +658,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free str
 
 		By("the loser's retry, on the record as it is now, is refused for capacity")
 		Expect(admin.Get(ctx, client.ObjectKey{Name: free}, base)).To(Succeed())
-		err := admin.Update(ctx, reserving(base, loser))
+		err = admin.Update(ctx, reserving(base, loser))
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
 		Expect(err.Error()).To(ContainSubstring("capacity"))
 
@@ -625,12 +683,12 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free str
 	// before binding it; the standby takes over once the kept election
 	// Lease expired. The entry is adopted (a bound to H on it) or voided
 	// and re-reserved; no entry outlives its instance's binding elsewhere.
-	It("adopts or voids the reservation of a scheduler that crashed before binding (§7 #5)", func(ctx SpecContext) {
+	it("5", "adopts or voids the reservation of a scheduler that crashed before binding (§7 #5)", func(ctx SpecContext) {
 		mon := monitorAllocations(admin, free)
 		crashing := with(short, true)
 		crashing.CrashAfter = hostscheduler.StepReserve
 		l1, holder := lead(ctx, crashing)
-		follow(with(short, false))
+		follow(withOn(second(), short, false))
 
 		a := newInstance(ctx, "a")
 		Eventually(l1.Exited()).WithTimeout(30 * time.Second).Should(BeClosed())
@@ -645,6 +703,139 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), pool, free str
 		}).WithTimeout(30 * time.Second).Should(Succeed())
 		mon.expectHeld()
 	})
+
+	// §7 #18: L2's void of a's reservation races L1's bind of a, admitted
+	// and paused before its commit. The scheduler voids a Reserved entry of
+	// a retired record (design §4.6, "the same race across a Host
+	// recreation"; §4.14): H is recreated while the bind is paused, and L2
+	// retires H's record of the old incarnation. Separate transport gates
+	// hold L2's HostScheduled=False/ReservationVoided write of a and its
+	// removal of a's entry. Order A releases the void first: it commits,
+	// the entry stays, L1's bind is refused, and only then is the entry
+	// removed. Order B releases L1's bind first: it commits, to the old
+	// incarnation; L2's void is refused for its precondition, and L2
+	// releases the entry as the bound copy's of a retired record. While L1's
+	// bind can still commit, a's entry is in the record; b is placed on H
+	// only once the old incarnation's record is gone.
+	for _, order := range []string{"A", "B"} {
+		it("18", "keeps a's entry while the bind it backs can still commit, when a void races that bind, order "+order+" (§7 #18)", func(ctx SpecContext) {
+			mon := monitorAllocations(admin, free)
+			l1Bind := &inFlight{match: writeTo("a")}
+			l1, holder := lead(ctx, with(short, true, l1Bind.wrap))
+			pause := cellEnv.ArmPause("machineinstances/a;holder=" + holder)
+			var aUID atomic.Value
+			aUID.Store("")
+			uidOfA := func() string { return aUID.Load().(string) }
+			voidOfA := both(writeToStatus("a"), bodyHas(func() string { return runtimev1alpha1.ReasonReservationVoided }))
+			void := newGate(voidOfA)
+			DeferCleanup(void.release)
+			// The removal: L2's write of H's record without a's entry, once
+			// the void is let go. Until then nothing holds it: a removal sent
+			// before the void committed would reach the record.
+			var voidReleased atomic.Bool
+			removal := newGate(func(r *http.Request) bool {
+				return voidReleased.Load() && writeToRecord(free)(r) && !entryIn(uidOfA)(r)
+			})
+			DeferCleanup(removal.release)
+			// L2 writes a only to void it: its bind, and every other write of
+			// a, is refused (the gate of §7 #2 for L2, never opened).
+			follow(withOn(second(), short, false, void.wrap, removal.wrap,
+				refuse(func(r *http.Request) bool { return writeToAny("a")(r) && !voidOfA(r) })))
+
+			By("L1 reserves a on " + free + " and binds it: the bind is admitted and paused")
+			a := newInstance(ctx, "a")
+			aUID.Store(string(a.UID))
+			Eventually(pause.Paused).WithTimeout(30 * time.Second).Should(BeTrue())
+			entryOfA := func(g Gomega) []runtimev1alpha1.AllocationEntry {
+				return slices.DeleteFunc(entriesOn(ctx, g, free), func(e runtimev1alpha1.AllocationEntry) bool { return e.InstanceUID != a.UID })
+			}
+			Expect(entryOfA(Default)).To(ConsistOf(HaveField("State", runtimev1alpha1.AllocationReserved)))
+			old := &runtimev1alpha1.HostAllocation{}
+			Expect(admin.Get(ctx, client.ObjectKey{Name: free}, old)).To(Succeed())
+
+			By("L1 is deposed; L2 leads; " + free + " is deleted and recreated, and b is created")
+			depose(ctx, l1, holder)
+			uid, err := cellEnv.RecreateHost(ctx, free)
+			Expect(err).NotTo(HaveOccurred())
+			newInstance(ctx, "b")
+			// heldOn is the record of the old incarnation, which holds a's
+			// entry as long as the bind can commit.
+			heldOn := func(g Gomega) {
+				rec := &runtimev1alpha1.HostAllocation{}
+				g.Expect(admin.Get(ctx, client.ObjectKey{Name: free}, rec)).To(Succeed())
+				g.Expect(rec.Spec.HostUID).To(Equal(old.Spec.HostUID), "the old incarnation's record")
+				g.Expect(rec.Spec.Entries).To(ContainElement(HaveField("InstanceUID", a.UID)), "a's entry")
+				g.Expect(hostOf(ctx, "b")(g)).To(BeEmpty(), "b is not placed")
+			}
+			By("L2 retires the old incarnation's record: its void of a is held")
+			Eventually(func(g Gomega) {
+				if void.holding.Load() == 0 {
+					g.Expect(entryOfA(g)).To(BeEmpty(), "the void is sent, or a's entry is gone")
+				}
+			}).WithTimeout(30 * time.Second).Should(Succeed())
+			Consistently(heldOn).WithTimeout(time.Second).Should(Succeed())
+
+			if order == "A" {
+				By("A: the void commits; the entry stays while L1's bind can commit")
+				voidReleased.Store(true)
+				void.release()
+				Eventually(func(g Gomega) {
+					c := meta.FindStatusCondition(instance(ctx, g, "a").Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+					g.Expect(c).NotTo(BeNil())
+					g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonReservationVoided))
+				}).WithTimeout(30 * time.Second).Should(Succeed())
+				Eventually(func() int64 { return removal.holding.Load() }).WithTimeout(30*time.Second).Should(BeNumerically(">", 0), "the removal is sent")
+				Consistently(heldOn).WithTimeout(time.Second).Should(Succeed())
+
+				By("A: L1's bind goes on, and is refused for a's revision")
+				pause.Release()
+				Eventually(l1Bind.answers).WithTimeout(30 * time.Second).ShouldNot(BeEmpty())
+				// 504: the bind was paused past its request timeout; it goes on
+				// in the server all the same, and its outcome is a's binding.
+				Expect(l1Bind.answers()[0]).To(MatchRegexp(`^\S+ \S+ (409|403|504) `), "the void moved a past the bind's revision")
+				Consistently(hostOf(ctx, "a")).WithTimeout(time.Second).Should(BeEmpty())
+				Consistently(heldOn).WithTimeout(time.Second).Should(Succeed())
+
+				By("A: the removal goes on; the entry is gone")
+				removal.release()
+			} else {
+				By("B: L1's bind goes on first and commits, to the old incarnation")
+				pause.Release()
+				Eventually(l1Bind.answers).WithTimeout(30 * time.Second).ShouldNot(BeEmpty())
+				Expect(l1Bind.answers()[0]).To(MatchRegexp(`^\S+ \S+ (200|201|504) `), "the bind commits")
+				Eventually(func(g Gomega) *runtimev1alpha1.HostReference { return instance(ctx, g, "a").Spec.HostRef }).
+					Should(HaveField("UID", old.Spec.HostUID), "bound to the old incarnation")
+
+				By("B: the void is refused for its precondition; L2 releases a's entry as a bound copy's")
+				voidReleased.Store(true)
+				void.release()
+				Eventually(func() []string { return void.answersTo("/machineinstances/a/status") }).WithTimeout(30 * time.Second).ShouldNot(BeEmpty())
+				Expect(void.answersTo("/machineinstances/a/status")).To(HaveEach(MatchRegexp(`^\S+ \S+ 409 `)), "conditional on the reserved revision")
+				removal.release()
+				c := meta.FindStatusCondition(instance(ctx, Default, "a").Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+				Expect(c == nil || c.Reason != runtimev1alpha1.ReasonReservationVoided).To(BeTrue(), "a bound copy is never voided: %v", c)
+			}
+			Eventually(func(g Gomega) {
+				rec := &runtimev1alpha1.HostAllocation{}
+				err := admin.Get(ctx, client.ObjectKey{Name: free}, rec)
+				g.Expect(err == nil && rec.Spec.HostUID == old.Spec.HostUID && slices.ContainsFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool {
+					return e.InstanceUID == a.UID
+				})).To(BeFalse(), "a's entry of the old incarnation is gone")
+			}).WithTimeout(30 * time.Second).Should(Succeed())
+
+			By("b is placed on " + free + " once the old incarnation's record is gone, and the new one is cleared")
+			Expect(admin.Delete(ctx, instance(ctx, Default, "a"))).To(Succeed())
+			Eventually(func(g Gomega) {
+				rec := &runtimev1alpha1.HostAllocation{}
+				g.Expect(admin.Get(ctx, client.ObjectKey{Name: free}, rec)).To(Succeed())
+				g.Expect(rec.Spec.HostUID).To(Equal(uid))
+			}).WithTimeout(time.Minute).Should(Succeed())
+			Expect(testenv.ReadyHost(ctx, admin, free)).To(Succeed())
+			Eventually(hostOf(ctx, "b")).WithTimeout(time.Minute).Should(Equal(free))
+			Expect(instance(ctx, Default, "b").Spec.HostRef.UID).To(Equal(uid))
+			mon.expectHeld()
+		})
+	}
 }
 
 // reconcileRequest is the request of inst.

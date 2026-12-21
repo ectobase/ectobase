@@ -161,6 +161,73 @@ func writeToAny(name string) func(*http.Request) bool {
 	}
 }
 
+// writeToStatus matches a write to the status of the instance copy name.
+func writeToStatus(name string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		return r.Method != http.MethodGet && strings.HasSuffix(r.URL.Path, "/machineinstances/"+name+"/status")
+	}
+}
+
+// startSplitCell starts the cell split's cell of pool failoverPool (the
+// cellfaults build, with opts): the Ready hosts hostNames of one cpu each,
+// their Leases renewed every second as computelets would until the
+// container ends, their records cleared, and a filler instance bound to
+// the second, so the pool has exactly one free slot, on the first. It
+// returns the cell and a cell admin's client.
+func startSplitCell(ctx context.Context, failoverPool string, hostNames []string, opts ...testenv.CellOption) (*testenv.Cell, client.WithWatch) {
+	GinkgoHelper()
+	c, cellEnv := testenv.StartPool(scheme, failoverPool, append([]testenv.CellOption{testenv.WithFaults()}, opts...)...)
+	testenv.SetCellConfiguration(ctx, c, cellConfiguration())
+	admin, err := client.NewWithWatch(cellEnv.AdminConfig(), client.Options{Scheme: scheme})
+	Expect(err).NotTo(HaveOccurred())
+
+	By("two Ready hosts of one cpu each, their Leases renewed every second as computelets would")
+	for _, name := range hostNames {
+		h := &runtimev1alpha1.Host{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: failoverPool}},
+			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
+			}},
+		}
+		Expect(admin.Create(ctx, h)).To(Succeed())
+		ready := metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionTrue).
+			WithReason("Test").WithMessage("test").WithLastTransitionTime(metav1.Now())
+		Expect(admin.Status().Apply(ctx, runtimeac.Host(name).WithStatus(runtimeac.HostStatus().WithConditions(ready)),
+			client.FieldOwner("test-computelet-ready"), client.ForceOwnership)).To(Succeed())
+	}
+	rctx, cancel := context.WithCancel(context.Background())
+	DeferCleanup(cancel)
+	go func() {
+		defer GinkgoRecover()
+		for {
+			for _, name := range hostNames {
+				lease := coordinationv1ac.Lease(name, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
+					WithHolderIdentity(testenv.HostLeaseHolder(rctx, admin, name)).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
+				if err := admin.Apply(rctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership); err != nil && rctx.Err() == nil {
+					GinkgoWriter.Printf("renewing %s: %v\n", name, err)
+				}
+			}
+			select {
+			case <-rctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	}()
+
+	By("their allocation records cleared, as their computelets' inventories would")
+	for _, name := range hostNames {
+		Expect(testenv.ReadyHost(ctx, admin, name)).To(Succeed())
+	}
+
+	By("a filler instance bound to " + hostNames[1] + ": the pool has exactly one free slot, on " + hostNames[0])
+	filler := failoverInstance("failover-filler", "filler", failoverPool)
+	filler.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostNames[1], UID: "host-uid"}
+	filler.Labels[runtimev1alpha1.LabelHost] = hostNames[1]
+	Expect(testenv.CreateBound(ctx, admin, filler)).To(Succeed())
+	return cellEnv, admin
+}
+
 var _ = Describe("the cell split", Ordered, func() {
 	const failoverPool = "pool-failover"
 	hostNames := []string{"failover-1", "failover-2"}
@@ -170,57 +237,7 @@ var _ = Describe("the cell split", Ordered, func() {
 	)
 
 	BeforeAll(func(ctx SpecContext) {
-		var c client.Client
-		c, cellEnv = testenv.StartPool(scheme, failoverPool, testenv.WithFaults())
-		testenv.SetCellConfiguration(ctx, c, cellConfiguration())
-		var err error
-		admin, err = client.NewWithWatch(cellEnv.AdminConfig(), client.Options{Scheme: scheme})
-		Expect(err).NotTo(HaveOccurred())
-
-		By("two Ready hosts of one cpu each, their Leases renewed every second as computelets would")
-		for _, name := range hostNames {
-			h := &runtimev1alpha1.Host{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: failoverPool}},
-				Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{
-					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
-				}},
-			}
-			Expect(admin.Create(ctx, h)).To(Succeed())
-			ready := metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionTrue).
-				WithReason("Test").WithMessage("test").WithLastTransitionTime(metav1.Now())
-			Expect(admin.Status().Apply(ctx, runtimeac.Host(name).WithStatus(runtimeac.HostStatus().WithConditions(ready)),
-				client.FieldOwner("test-computelet-ready"), client.ForceOwnership)).To(Succeed())
-		}
-		rctx, cancel := context.WithCancel(context.Background())
-		DeferCleanup(cancel)
-		go func() {
-			defer GinkgoRecover()
-			for {
-				for _, name := range hostNames {
-					lease := coordinationv1ac.Lease(name, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
-						WithHolderIdentity(testenv.HostLeaseHolder(rctx, admin, name)).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
-					if err := admin.Apply(rctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership); err != nil && rctx.Err() == nil {
-						GinkgoWriter.Printf("renewing %s: %v\n", name, err)
-					}
-				}
-				select {
-				case <-rctx.Done():
-					return
-				case <-time.After(time.Second):
-				}
-			}
-		}()
-
-		By("their allocation records cleared, as their computelets' inventories would")
-		for _, name := range hostNames {
-			Expect(testenv.ReadyHost(ctx, admin, name)).To(Succeed())
-		}
-
-		By("a filler instance bound to " + hostNames[1] + ": the pool has exactly one free slot, on " + hostNames[0])
-		filler := failoverInstance("failover-filler", "filler", failoverPool)
-		filler.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostNames[1], UID: "host-uid"}
-		filler.Labels[runtimev1alpha1.LabelHost] = hostNames[1]
-		Expect(testenv.CreateBound(ctx, admin, filler)).To(Succeed())
+		cellEnv, admin = startSplitCell(ctx, failoverPool, hostNames)
 	})
 
 	// §8: no double binding across a cell scheduler failover, and no late
@@ -773,4 +790,21 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		Expect(moved.Status.Host).NotTo(Equal(drained.name))
 		releaseMachine(m, 2, pool, hosts)
 	})
+})
+
+// §7 #8: the contended specs #2, #4 and #18 on a cell of two
+// cell-apiservers on one etcd: L1 writes through the first, with the pause
+// hook on its bind or reservation, and L2 through the second; #4's two
+// reservations go one through each. #13 runs across the replicas in
+// test/cell (capacity, demand and consistency).
+var _ = Describe("the cell split on two cell-apiservers", Ordered, func() {
+	var (
+		cellEnv *testenv.Cell
+		admin   client.WithWatch
+	)
+	BeforeAll(func(ctx SpecContext) {
+		cellEnv, admin = startSplitCell(ctx, "pool-replicas", []string{"replicas-1", "replicas-2"}, testenv.WithAPIServerReplicas(2))
+		Expect(cellEnv.Replicas()).To(HaveLen(2))
+	})
+	contendedSpecs(func() (*testenv.Cell, client.WithWatch) { return cellEnv, admin }, "pool-replicas", "replicas-1", "2", "4", "18")
 })
