@@ -35,6 +35,7 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellauthority"
 )
 
 // These tests drive the reconciler directly, against a fake client whose
@@ -124,6 +125,9 @@ type harness struct {
 	// hostView, when set, changes the Host the reconciler reads: its
 	// inventory, say.
 	hostView func(*runtimev1alpha1.Host)
+	// authority is the CellIdentity's status.authority the reconciler
+	// reads (setAuthority).
+	authority *runtimev1alpha1.CellAuthority
 }
 
 func newHarness(t *testing.T, objs ...client.Object) *harness {
@@ -192,7 +196,9 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		eps:           eps,
 		machines:      machinev1alpha1.NewMachineRuntimeClient(h.machineConn),
 		journal:       OpenJournal(""),
+		authority:     cellauthority.Gate{Reader: c},
 	}
+	h.authority = &runtimev1alpha1.CellAuthority{ValidUntil: &metav1.Time{Time: time.Now().Add(100 * 365 * 24 * time.Hour).Truncate(time.Second)}}
 	return h
 }
 
@@ -816,6 +822,15 @@ const testHostUID = "host-uid"
 // plugin, then changed by h.allocation. Every other read goes to c.
 func (h *harness) allocationView(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	switch o := obj.(type) {
+	case *runtimev1alpha1.CellIdentity:
+		// The cell's execution authority: valid for a century unless a
+		// test sets it (setAuthority).
+		h.mu.Lock()
+		a := h.authority.DeepCopy()
+		h.mu.Unlock()
+		*o = runtimev1alpha1.CellIdentity{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellIdentityName, UID: "identity"},
+			Status: runtimev1alpha1.CellIdentityStatus{Authority: a}}
+		return nil
 	case *runtimev1alpha1.Host:
 		if key.Name != testHost {
 			break
@@ -861,4 +876,12 @@ func (h *harness) allocationView(ctx context.Context, c client.WithWatch, key cl
 		return nil
 	}
 	return c.Get(ctx, key, obj, opts...)
+}
+
+// setAuthority sets the cell's execution authority the reconciler reads
+// (nil: none).
+func (h *harness) setAuthority(a *runtimev1alpha1.CellAuthority) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.authority = a
 }

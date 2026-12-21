@@ -783,7 +783,7 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 		}
 		return fmt.Errorf("%w: its host reports the machine %v, receive %v", errExecutionStateLost, observed.GetState(), observed.GetReceive().GetState())
 	}
-	a, err := r.readAllocation(ctx)
+	a, err := r.readAllocation(ctx, inst)
 	if err != nil {
 		return err
 	}
@@ -827,7 +827,7 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	}
 	// The runtime Promote lets the machine run here: the gate is evaluated
 	// again, past the cache, right before it (design §4.22.2, step 10).
-	if a, err = r.readAllocation(ctx); err != nil {
+	if a, err = r.readAllocation(ctx, inst); err != nil {
 		return err
 	}
 	if refusal := a.check(inst, opPromote, "", ""); refusal != nil {

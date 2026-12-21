@@ -23,6 +23,7 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellauthority"
 )
 
 // FieldManager is the server-side-apply field manager of every computelet.
@@ -99,6 +100,7 @@ func New(opts Options) (*Computelet, error) {
 		volumePlugin:    volumePlugin,
 		terminatedGrace: opts.TerminatedGrace,
 		journal:         journal,
+		authority:       cellauthority.Gate{Reader: mgr.GetAPIReader(), MaxClockSkew: opts.MaxClockSkew},
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the instance reconciler: %w", err)
 	}

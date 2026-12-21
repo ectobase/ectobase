@@ -109,6 +109,13 @@ const (
 	// made while the host's record is under an inventory quarantine or
 	// restorePending.
 	ReasonAllocationQuarantined = "AllocationQuarantined"
+	// ReasonAuthorityUnavailable (Ready False on an instance copy,
+	// HostScheduled False): a gated operation, or a reservation or binding,
+	// is not made because the cell holds no valid execution authority
+	// (CellIdentity status.authority: expired, never granted, or revoked
+	// by central's loss of the cell). Nothing is rejected or released; it
+	// is tried again.
+	ReasonAuthorityUnavailable = "AuthorityUnavailable"
 	// (Ready False for a gated operation that would add consumption on an
 	// Overcommitted record is ReasonOvercommitted.)
 

@@ -114,6 +114,11 @@ type Options struct {
 	// stands for a crash there (cell allocation and fencing design §7 #38).
 	// Tests only (internal/testenv); nil in production.
 	JournalFault func(point string, entry *JournalEntry) error
+	// MaxClockSkew is the clock skew assumed between this host and the
+	// cell's broker: the cell's execution authority counts as expired this
+	// long (plus cellauthority.Margin) before its validUntil. Default
+	// cellauthority.DefaultMaxClockSkew.
+	MaxClockSkew time.Duration
 }
 
 // NetworkPluginEndpoint is one NetworkPlugin socket of the host.

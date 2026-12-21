@@ -47,6 +47,10 @@ func runtimeRule(host string, a authorizer.Attributes) bool {
 		case sub == "" && (verb == "list" || verb == "watch"):
 			return fieldallow.FieldSelects(a, "metadata.name", host)
 		}
+	case "cellidentities":
+		// The cell's execution authority, read before every gated
+		// operation (M2). Never written.
+		return sub == "" && verb == "get" && name == runtimev1alpha1.CellIdentityName
 	case "hostallocations":
 		// Its own record, by name: the activation check and the inventory
 		// nonce (cell allocation and fencing design §4.3). Never written.

@@ -122,6 +122,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 	}
 	BeforeAll(func(ctx SpecContext) {
 		cc = testenv.StartCell(testenv.WithAPIServerReplicas(2), testenv.WithFaults())
+		cc.GrantAuthority(context.Background()) // no broker: the cell holds execution authority
 		var err error
 		admin, err = client.NewWithWatch(cc.AdminConfig(), client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())

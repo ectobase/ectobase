@@ -52,6 +52,7 @@ var _ = Describe("inventory and journal", Ordered, func() {
 	)
 	BeforeAll(func() {
 		cc = testenv.StartCell()
+		cc.GrantAuthority(context.Background()) // no broker: the cell holds execution authority
 		cfg := cc.AdminConfig()
 		cfg.QPS = -1
 		var err error

@@ -177,6 +177,8 @@ func writeToStatus(name string) func(*http.Request) bool {
 func startSplitCell(ctx context.Context, failoverCell string, hostNames []string, opts ...testenv.CellOption) (*testenv.Cell, client.WithWatch) {
 	GinkgoHelper()
 	c, cellEnv := testenv.StartCellClient(scheme, append([]testenv.CellOption{testenv.WithFaults()}, opts...)...)
+	// No broker runs for it: the cell holds execution authority throughout.
+	cellEnv.GrantAuthority(ctx)
 	testenv.SetCellConfiguration(ctx, c, cellConfiguration())
 	admin, err := client.NewWithWatch(cellEnv.AdminConfig(), client.Options{Scheme: scheme})
 	Expect(err).NotTo(HaveOccurred())
@@ -775,25 +777,20 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		Eventually(func(g Gomega) { migrationRequested(g, golden) }).Should(Succeed())
 		Consistently(func(g Gomega) { migrationRequested(g, golden) }).WithTimeout(5 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 
-		By("an instance copy waiting in the cell is bound, never to the drained host")
+		By("an instance copy waiting in the cell is bound nowhere: without central synchronization the cell's execution authority ran out (M2)")
 		fresh := failoverInstance(ns.Name, "fresh.e1", goldenName)
 		Expect(golden.Create(ctx, fresh)).To(Succeed())
-		other := hosts[0].name
-		if other == drained.name {
-			other = hosts[1].name
-		}
-		Eventually(func(g Gomega) string {
+		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(golden.Get(ctx, client.ObjectKeyFromObject(fresh), inst)).To(Succeed())
-			g.Expect(inst.Spec.HostRef).NotTo(BeNil())
-			return inst.Spec.HostRef.Name
-		}).Should(Equal(other), "the scheduler binds it, to the host not draining")
+			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonAuthorityUnavailable))
+		}).Should(Succeed())
 		Consistently(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(golden.Get(ctx, client.ObjectKeyFromObject(fresh), inst)).To(Succeed())
-			if inst.Spec.HostRef != nil {
-				g.Expect(inst.Spec.HostRef.Name).NotTo(Equal(drained.name))
-			}
+			g.Expect(inst.Spec.HostRef).To(BeNil())
 		}).WithTimeout(5 * time.Second).WithPolling(200 * time.Millisecond).Should(Succeed())
 		Expect(golden.Delete(ctx, fresh)).To(Succeed())
 		Eventually(golden.Get).WithArguments(ctx, client.ObjectKeyFromObject(fresh), &runtimev1alpha1.MachineInstance{}).

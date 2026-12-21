@@ -18,7 +18,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
-	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/teststorage"
 
@@ -98,12 +97,21 @@ var _ = Describe("cell loss", func() {
 				cellReturnsToService(goldenName)
 			}
 		})
+		var loss string
 		Eventually(func(g Gomega) {
 			cc := &computev1alpha1.ComputeCell{}
 			g.Expect(central.Get(ctx, client.ObjectKey{Name: goldenName}, cc)).To(Succeed())
-			g.Expect(meta.IsStatusConditionTrue(cc.Status.Conditions, computev1alpha1.ConditionLost)).To(BeTrue())
+			loss = computev1alpha1.LossID(cc)
+			g.Expect(loss).NotTo(BeEmpty())
 		}).WithTimeout(recoveryTimeout).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(central.Get(ctx, key("far.e1"), &runtimev1alpha1.Fence{})).To(Satisfy(apierrors.IsNotFound))
+		}).WithTimeout(3*time.Second).Should(Succeed(), "nothing recovers across the loss before the operator confirms its exclusion")
 
+		By("the operator confirming the exclusion of cell-a for that loss")
+		cc := &computev1alpha1.ComputeCell{}
+		Expect(central.Get(ctx, client.ObjectKey{Name: goldenName}, cc)).To(Succeed())
+		testenv.AnnotateCell(ctx, central, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).To(Equal(hostB.name))
 		expectFenced(ns.Name, "far.e1", runtimev1alpha1.FenceReasonCellLost, zombieHost.storageAddresses, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
@@ -145,7 +153,8 @@ var _ = Describe("cell loss", func() {
 
 // cellReturnsToService puts the ComputeCell name back in service as an
 // operator would, once its cell's broker renews the heartbeat Lease again:
-// it clears Lost.
+// it readmits the cell from its current loss, which clears Lost, and waits
+// until the broker holds execution authority again.
 func cellReturnsToService(name string) {
 	ctx := context.Background()
 	Eventually(func(g Gomega) {
@@ -160,10 +169,19 @@ func cellReturnsToService(name string) {
 	}
 	Eventually(func(g Gomega) {
 		if lost(g) {
-			clear := computeac.ComputeCell(name).WithStatus(computeac.ComputeCellStatus().WithConditions(returned()))
-			g.Expect(central.Status().Apply(ctx, clear, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
+			cc := &computev1alpha1.ComputeCell{}
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: name}, cc)).To(Succeed())
+			testenv.AnnotateCell(ctx, central, cc, computev1alpha1.AnnotationReadmit, computev1alpha1.LossID(cc))
 		}
 		g.Consistently(func(g Gomega) { g.Expect(lost(g)).To(BeFalse()) }).
 			WithTimeout(cellGrace + time.Second).WithPolling(200 * time.Millisecond).Should(Succeed())
 	}).WithTimeout(30 * time.Second).Should(Succeed())
+	if name == goldenName {
+		Eventually(func(g Gomega) {
+			id := &runtimev1alpha1.CellIdentity{}
+			g.Expect(golden.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)).To(Succeed())
+			g.Expect(id.Status.Authority).NotTo(BeNil())
+			g.Expect(id.Status.Authority.ValidUntil).NotTo(BeNil(), "the readmitted cell regains its authority")
+		}).WithTimeout(30 * time.Second).Should(Succeed())
+	}
 }

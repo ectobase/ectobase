@@ -79,6 +79,7 @@ var _ = Describe("a record at its entry limit", Ordered, func() {
 	)
 	BeforeAll(func(ctx SpecContext) {
 		cc = testenv.StartCell()
+		cc.GrantAuthority(context.Background()) // no broker: the cell holds execution authority
 		cfg := cc.AdminConfig()
 		cfg.QPS = -1
 		var err error

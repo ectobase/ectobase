@@ -32,6 +32,7 @@ import (
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/cellauthority"
 	"github.com/ectobase/ectobase/internal/redact"
 )
 
@@ -64,6 +65,9 @@ type instanceReconciler struct {
 	now             func() time.Time
 	// journal records the migration calls (see Journal).
 	journal *Journal
+	// authority checks the cell's execution authority before every gated
+	// operation (M2; see allocation).
+	authority cellauthority.Gate
 }
 
 // Reconcile drives one instance (see reconcile). A returned error, which

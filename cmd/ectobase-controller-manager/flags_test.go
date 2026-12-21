@@ -54,6 +54,14 @@ func TestParseFlags(t *testing.T) {
 		c.offlineStopTimeout != lifecycle.DefaultOfflineStopTimeout || c.drainConcurrency != lifecycle.DefaultDrainConcurrency {
 		t.Errorf("migration defaults: %+v", c)
 	}
+	// The e2e timing (M2): authority 30 s, cell grace 90 s, 2 s of skew.
+	c, err = parseFlags([]string{"--cell-lease-duration-max=30s", "--cell-grace=90s", "--max-clock-skew=2s"})
+	if err != nil {
+		t.Fatalf("the e2e timing: %v", err)
+	}
+	if c.maxClockSkew != 2*time.Second {
+		t.Errorf("max clock skew %v", c.maxClockSkew)
+	}
 	c, err = parseFlags([]string{"--migration-prepare-timeout=1m", "--migration-timeout=10m", "--offline-stop-timeout=30s", "--drain-concurrency=3"})
 	if err != nil {
 		t.Fatal(err)
@@ -78,6 +86,9 @@ func TestParseFlagsRejects(t *testing.T) {
 		"no drain concurrency":                   {"--drain-concurrency=0"},
 		"no cell health deadline":                {"--cell-health-deadline=0s"},
 		"no cell lease duration max":             {"--cell-lease-duration-max=0s"},
+		"unsafe execution-authority timing":      {"--cell-lease-duration-max=2m", "--cell-grace=2s"},
+		"a clock skew the grace cannot hold":     {"--cell-lease-duration-max=30s", "--cell-grace=30s", "--max-clock-skew=40s"},
+		"negative clock skew":                    {"--max-clock-skew=-1s"},
 	} {
 		if _, err := parseFlags(args); err == nil {
 			t.Errorf("%s: parseFlags accepted %v", name, args)
@@ -87,7 +98,7 @@ func TestParseFlagsRejects(t *testing.T) {
 
 func TestUsageNamesTheLifecycleFlags(t *testing.T) {
 	for _, flag := range []string{"--leader-elect", "--leader-election-namespace", "--cell-grace", "--provider-lease-namespace", "--advance-backoff", "--max-advance-backoff",
-		"--migration-prepare-timeout", "--migration-timeout", "--offline-stop-timeout", "--drain-concurrency", "--cell-health-deadline", "--cell-lease-duration-max"} {
+		"--migration-prepare-timeout", "--migration-timeout", "--offline-stop-timeout", "--drain-concurrency", "--cell-health-deadline", "--cell-lease-duration-max", "--max-clock-skew"} {
 		if !strings.Contains(usage, flag+"=") {
 			t.Errorf("the usage line does not name %s: %s", flag, usage)
 		}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,6 +46,10 @@ var pool client.Client
 // cellEnv is the suite's cell: its hosts' identities hold copies (Hold).
 var cellEnv *testenv.Cell
 
+// afterWrite, when set, is called after each reservation and binding the
+// scheduler wrote (hostscheduler.Options.AfterWrite), with its step.
+var afterWrite atomic.Pointer[func(string)]
+
 // testCell is the ComputeCell the suite's instance copies are placed on.
 // Every Host of the cell takes them, so the specs share it: each deletes
 // the instances it leaves behind (deleteInstances), so no later spec's
@@ -80,6 +85,9 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	scheme := testenv.Scheme()
 	c, cell := testenv.StartCellClient(scheme)
 	pool, cellEnv = c, cell
+	// The suite runs no broker: the cell holds execution authority
+	// throughout, but where a spec takes it away.
+	cell.GrantAuthority(ctx)
 
 	// The host scheduler runs as the cell scheduler (cell-controllers spec
 	// §5.1), assembled as cmd/ectobase-cell-scheduler assembles it: with its
@@ -104,6 +112,11 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(hostscheduler.Assemble(mgr, hostscheduler.Options{
 		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 		APIReader:      late,
+		AfterWrite: func(step string) {
+			if hook := afterWrite.Load(); hook != nil {
+				(*hook)(step)
+			}
+		},
 	})).To(Succeed())
 	testenv.RunManager(mgr)
 

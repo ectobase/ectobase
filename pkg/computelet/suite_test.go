@@ -60,6 +60,9 @@ var _ = AfterSuite(testenv.CleanupCellBinaries)
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	pool, cell = testenv.StartCellClient(testenv.Scheme())
+	// The suite runs no broker: the cell holds execution authority
+	// throughout, but where a spec takes it away.
+	cell.GrantAuthority(context.Background())
 })
 
 func resources(cpu, mem string) corev1.ResourceList {

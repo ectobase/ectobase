@@ -28,12 +28,21 @@ type allocation struct {
 	record  *runtimev1alpha1.HostAllocation
 	// host is the Host as read, its inventory with it (nil: none).
 	host *runtimev1alpha1.Host
+	// authority is why the cell's execution authority does not admit the
+	// operation ("" when it does; see readAuthority).
+	authority string
 }
 
-// readAllocation reads the host's Host and record uncached. A Host that is
-// absent has no UID: no copy is its own.
-func (r *instanceReconciler) readAllocation(ctx context.Context) (allocation, error) {
+// readAllocation reads the host's Host and record uncached, and the cell's
+// execution authority for inst (readAuthority). A Host that is absent has
+// no UID: no copy is its own.
+func (r *instanceReconciler) readAllocation(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (allocation, error) {
 	var a allocation
+	why, err := r.readAuthority(ctx, inst)
+	if err != nil {
+		return a, err
+	}
+	a.authority = why
 	host := &runtimev1alpha1.Host{}
 	switch err := r.reader.Get(ctx, client.ObjectKey{Name: r.host}, host); {
 	case apierrors.IsNotFound(err):
@@ -51,6 +60,32 @@ func (r *instanceReconciler) readAllocation(ctx context.Context) (allocation, er
 		a.record = rec
 	}
 	return a, nil
+}
+
+// readAuthority says why the cell's execution authority does not admit a
+// gated operation on inst now, "" when it does (M2): the CellIdentity's
+// authority, read past the cache, must be valid by this host's clock
+// (cellauthority.Gate), and then inst, read past the cache too, must still
+// be the copy the pass works on (its UID) and not be deleted. A copy the
+// broker deleted before it renewed the authority is thus never activated
+// under that authority, whatever the cache still shows.
+func (r *instanceReconciler) readAuthority(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (string, error) {
+	why, err := r.authority.Check(ctx)
+	if err != nil || why != "" {
+		return why, err
+	}
+	live := &runtimev1alpha1.MachineInstance{}
+	switch err := r.reader.Get(ctx, client.ObjectKeyFromObject(inst), live); {
+	case apierrors.IsNotFound(err):
+		return "the instance copy is gone", nil
+	case err != nil:
+		return "", fmt.Errorf("reading the instance copy: %w", err)
+	case live.UID != inst.UID:
+		return "the instance copy was replaced", nil
+	case !live.DeletionTimestamp.IsZero():
+		return "the instance copy is being deleted", nil
+	}
+	return "", nil
 }
 
 // entryOf returns inst's entry in the record when the record and inst are
@@ -184,6 +219,11 @@ func (a allocation) decide(inst *runtimev1alpha1.MachineInstance, op gatedOp, if
 	refuse := func(reason, format string, args ...any) *gateRefusal {
 		return &gateRefusal{Reason: reason, Message: fmt.Sprintf("%s is not made: ", op) + fmt.Sprintf(format, args...)}
 	}
+	// Nothing new executes without the cell's execution authority (M2),
+	// whatever the allocation admits: not even a repeat.
+	if a.authority != "" {
+		return false, refuse(runtimev1alpha1.ReasonAuthorityUnavailable, "%s", a.authority)
+	}
 	rec := a.record
 	if rec != nil && rec.Spec.HostUID == a.hostUID && a.hostUID != "" {
 		switch q := rec.Spec.Quarantine; {
@@ -289,11 +329,18 @@ type gate struct {
 // repeat of an unresolved operation (see allocation.decide).
 func (g *gate) check(ctx context.Context, op gatedOp, iface, plugin string) (context.Context, error) {
 	if !g.read {
-		a, err := g.r.readAllocation(ctx)
+		a, err := g.r.readAllocation(ctx, g.inst)
 		if err != nil {
 			return ctx, err
 		}
 		g.a, g.read = a, true
+	} else {
+		// The authority is read anew before every operation, not once a pass.
+		why, err := g.r.readAuthority(ctx, g.inst)
+		if err != nil {
+			return ctx, err
+		}
+		g.a.authority = why
 	}
 	retryOnly, refusal := g.a.decide(g.inst, op, iface, plugin)
 	if refusal != nil {

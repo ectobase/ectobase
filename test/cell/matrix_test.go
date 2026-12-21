@@ -234,6 +234,8 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "watch", resource: "cellconfigurations"},
 				{verb: "list", resource: "hostproviderstatuses"},
 				{verb: "get", resource: "hostproviderstatuses", name: "x"},
+				// M2: the execution authority, before each reservation and binding.
+				{verb: "get", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
 			},
 			[]request{
 				// B7.4b.15: a cell admin's alone.
@@ -253,7 +255,8 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "patch", resource: "leases", ns: el, name: policy.LeaseControllerManagerProgress},
 				{verb: "patch", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
 				{verb: "deletecollection", resource: "hostallocations"},
-				{verb: "get", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
+				{verb: "list", resource: "cellidentities"},
+				{verb: "patch", resource: "cellidentities", sub: "status", name: runtimev1alpha1.CellIdentityName},
 			}),
 		Entry("the cell controller manager", policy.GroupCellControllerManager,
 			[]request{
