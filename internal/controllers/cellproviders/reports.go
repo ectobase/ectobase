@@ -19,6 +19,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
 
 // ReportFieldManager is the field manager of the central reports' spec.
@@ -28,8 +29,10 @@ const ReportFieldManager = "ectobase-provider-reports"
 // (design §4.26, plan B PR.4): one per Host incarnation the cell lists on
 // its ComputeCell (status.hosts, its broker's) and central provider it
 // applies (status.providers, central's projection), named
-// HostProviderStatusName, labelled with the cell's pool so the cell reads
-// them, with the host's addresses. A cell's broker creates nothing in
+// HostProviderStatusName, labelled with the cell's pool, by which the cell
+// reads them, and with the provider (a pool's
+// storage.ectobase.dev/volume-pool, a plugin's runtime.ectobase.dev/provider),
+// by which the provider selects them, with the host's addresses. A cell's broker creates nothing in
 // central: central makes its reports, from its own ComputeCell only, so a
 // cell names no other cell's host or provider.
 func Reports(cc *computev1alpha1.ComputeCell) []runtimev1alpha1.HostProviderStatus {
@@ -37,10 +40,17 @@ func Reports(cc *computev1alpha1.ComputeCell) []runtimev1alpha1.HostProviderStat
 	for _, h := range cc.Status.Hosts {
 		for _, p := range cc.Status.Providers {
 			kind := runtimev1alpha1.ProviderKind(p.Kind)
+			labels := map[string]string{runtimev1alpha1.LabelPool: cc.Spec.Pool}
+			switch kind {
+			case runtimev1alpha1.ProviderVolumePool:
+				labels[storagev1alpha1.LabelVolumePool] = p.Name
+			case runtimev1alpha1.ProviderNetworkPlugin:
+				labels[runtimev1alpha1.LabelProvider] = p.Name
+			}
 			out = append(out, runtimev1alpha1.HostProviderStatus{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:   runtimev1alpha1.HostProviderStatusName(h.UID, kind, p.UID),
-					Labels: map[string]string{runtimev1alpha1.LabelPool: cc.Spec.Pool},
+					Labels: labels,
 				},
 				Spec: runtimev1alpha1.HostProviderStatusSpec{
 					HostRef:     runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID},

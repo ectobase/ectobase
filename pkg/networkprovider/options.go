@@ -161,6 +161,8 @@ func (o *Options) managerOptions(scheme *runtime.Scheme) ctrl.Options {
 		LeaderElectionReleaseOnCancel: true,
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
 			&runtimev1alpha1.NetworkAttachment{}: {Label: ofPlugin},
+			// The plugin's reports, which central labels with it (design §4.26).
+			&runtimev1alpha1.HostProviderStatus{}: {Label: ofPlugin},
 		}},
 	}
 }

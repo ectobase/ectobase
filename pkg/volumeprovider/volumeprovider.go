@@ -10,15 +10,20 @@ import (
 	"sync/atomic"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/providerreport"
 )
 
 // FieldManager is the server-side-apply field manager of every volumeprovider.
@@ -131,6 +136,28 @@ func New(opts Options) (*VolumeProvider, error) {
 		volumes:     backend,
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the fence reconciler: %w", err)
+	}
+	// The pool's readiness per host incarnation (design §4.26, plan B PR.3).
+	if err := (&providerreport.Reporter{
+		Client:   mgr.GetClient(),
+		Kind:     runtimev1alpha1.ProviderVolumePool,
+		Name:     opts.Pool,
+		Selector: labels.SelectorFromSet(labels.Set{storagev1alpha1.LabelVolumePool: opts.Pool}),
+		UID: func(ctx context.Context) (types.UID, error) {
+			p := &storagev1alpha1.VolumePool{}
+			if err := mgr.GetClient().Get(ctx, client.ObjectKey{Name: opts.Pool}, p); err != nil {
+				return "", client.IgnoreNotFound(err)
+			}
+			return p.UID, nil
+		},
+		Assess: func(ctx context.Context, hosts []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
+			resp, err := backend.AssessHosts(ctx, &volumeruntimev1alpha1.AssessHostsRequest{Hosts: hosts})
+			return resp.GetHosts(), err
+		},
+		Resync:      opts.ResyncInterval,
+		CallTimeout: opts.CallTimeout,
+	}).SetupWithManager(mgr, "volumeprovider-reports"); err != nil {
+		return nil, fmt.Errorf("setting up the host reports: %w", err)
 	}
 	return &VolumeProvider{mgr: mgr}, nil
 }

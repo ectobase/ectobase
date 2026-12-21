@@ -136,6 +136,8 @@ func (o *Options) managerOptions(scheme *runtime.Scheme) ctrl.Options {
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
 			&storagev1alpha1.Volume{}:           {Label: onPool},
 			&runtimev1alpha1.VolumeAttachment{}: {Label: onPool},
+			// The pool's reports, which central labels with it (design §4.26).
+			&runtimev1alpha1.HostProviderStatus{}: {Label: onPool},
 		}},
 	}
 }
