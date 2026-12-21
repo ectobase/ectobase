@@ -4,9 +4,9 @@
 package broker_test
 
 import (
-	"reflect"
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"

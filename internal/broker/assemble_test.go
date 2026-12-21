@@ -42,7 +42,7 @@ func TestCentralCacheOptions(t *testing.T) {
 			if by.Field == nil || by.Field.String() != fields.OneTermEqualSelector("metadata.name", "pool-a").String() || by.Label != nil {
 				t.Errorf("MachinePool by %v / %v", by.Field, by.Label)
 			}
-		case *runtimev1alpha1.MachineInstance, *runtimev1alpha1.NetworkAttachment, *runtimev1alpha1.VolumeAttachment:
+		case *runtimev1alpha1.MachineInstance, *runtimev1alpha1.NetworkAttachment, *runtimev1alpha1.VolumeAttachment, *runtimev1alpha1.HostProviderStatus:
 			if by.Label == nil || by.Label.String() != labels.SelectorFromSet(labels.Set{runtimev1alpha1.LabelPool: "pool-a"}).String() || by.Field != nil {
 				t.Errorf("%s by %v / %v", typ.Name(), by.Field, by.Label)
 			}
@@ -51,8 +51,8 @@ func TestCentralCacheOptions(t *testing.T) {
 		}
 		byName[typ] = typ.Name()
 	}
-	if len(byName) != 5 {
-		t.Errorf("selected kinds %v, want ComputeCell, MachinePool, MachineInstance, NetworkAttachment, VolumeAttachment", byName)
+	if len(byName) != 6 {
+		t.Errorf("selected kinds %v, want ComputeCell, MachinePool, MachineInstance, NetworkAttachment, VolumeAttachment, HostProviderStatus", byName)
 	}
 	if o.DefaultLabelSelector != nil || o.DefaultFieldSelector != nil || len(o.DefaultNamespaces) != 0 {
 		t.Errorf("defaults %+v: only MachineClasses are cached unscoped", o)

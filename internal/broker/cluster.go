@@ -30,11 +30,12 @@ import (
 func CentralCacheOptions(cell, pool string) cache.Options {
 	onPool := labels.SelectorFromSet(labels.Set{runtimev1alpha1.LabelPool: pool})
 	return cache.Options{ByObject: map[client.Object]cache.ByObject{
-		&computev1alpha1.ComputeCell{}:       {Field: fields.OneTermEqualSelector("metadata.name", cell)},
-		&computev1alpha1.MachinePool{}:       {Field: fields.OneTermEqualSelector("metadata.name", pool)},
-		&runtimev1alpha1.MachineInstance{}:   {Label: onPool},
-		&runtimev1alpha1.NetworkAttachment{}: {Label: onPool},
-		&runtimev1alpha1.VolumeAttachment{}:  {Label: onPool},
+		&computev1alpha1.ComputeCell{}:        {Field: fields.OneTermEqualSelector("metadata.name", cell)},
+		&computev1alpha1.MachinePool{}:        {Field: fields.OneTermEqualSelector("metadata.name", pool)},
+		&runtimev1alpha1.MachineInstance{}:    {Label: onPool},
+		&runtimev1alpha1.NetworkAttachment{}:  {Label: onPool},
+		&runtimev1alpha1.VolumeAttachment{}:   {Label: onPool},
+		&runtimev1alpha1.HostProviderStatus{}: {Label: onPool},
 	}}
 }
 

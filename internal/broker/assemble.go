@@ -159,6 +159,14 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 			if err := mgr.Add(&RefusalRecompute{Refusals: refusals, Central: cc.GetCache(), Pool: mgr.GetCache()}); err != nil {
 				return err
 			}
+			if err := (&ReportReflector{
+				Central:       cc.GetClient(),
+				CentralReader: cc.GetAPIReader(),
+				Pool:          mgr.GetClient(),
+				PoolName:      c.Pool,
+			}).SetupWithManager(mgr, cc); err != nil {
+				return fmt.Errorf("setting up the report reflector: %w", err)
+			}
 			if err := (&CapacityReporter{
 				Central:        cc.GetClient(),
 				Pool:           mgr.GetClient(),
