@@ -161,6 +161,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// host's plugins do later, as its computelet keeps its interfaces.
 		siblings := RecordSiblings(records, inst.Labels[runtimev1alpha1.LabelMachineUID], inst.UID)
 		fit, netMisfits := NetworkFit(Eligible(hosts, inst, siblings), NICs(inst, nets), PluginUsageOf(records))
+		// Every provider the placement needs that requires readiness must be
+		// eligible on the host, read uncached (design §4.26).
+		reports, err := r.providerReports(ctx)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		fit, providerMisfits := ProviderFit(fit, ProviderNeeds(nets, vols), reports)
+		netMisfits = append(netMisfits, providerMisfits...)
 		name, ok := Place(fit, inst, siblings)
 		if held := reservedOn(records, inst); held != "" && slices.ContainsFunc(fit, func(h HostInfo) bool { return h.Name == held }) {
 			// A reservation of an earlier pass is bound against, not

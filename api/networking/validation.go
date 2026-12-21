@@ -110,6 +110,9 @@ func validatePlugin(o *NetworkPlugin) field.ErrorList {
 	if o.Spec.IdentityRef.UID == "" {
 		errs = append(errs, field.Required(ref.Child("uid"), "the ServiceAccount's UID: one recreated under the name is another identity"))
 	}
+	if r := o.Spec.HostReadiness; r != "" && r != HostReadinessRequired {
+		errs = append(errs, field.NotSupported(field.NewPath("spec", "hostReadiness"), r, []HostReadinessPolicy{HostReadinessRequired}))
+	}
 	conds := field.NewPath("status", "conditions")
 	errs = append(errs, metav1validation.ValidateConditions(o.Status.Conditions, conds)...)
 	for i, c := range o.Status.Conditions {

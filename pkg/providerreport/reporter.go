@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -96,6 +98,13 @@ func (r *Reporter) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, 
 	actx, cancel := context.WithTimeout(ctx, r.CallTimeout)
 	assessed, err := r.Assess(actx, targets)
 	cancel()
+	if status.Code(err) == codes.Unimplemented {
+		// The provider does not support readiness (state 1): it writes no
+		// report. Whether a placement needs one is the registration's
+		// HostReadiness, never this answer: a required provider's reports
+		// stay unassessed, and block.
+		return result, nil
+	}
 	byUID := map[string]*corev1alpha1.HostReadiness{}
 	for _, a := range assessed {
 		byUID[a.GetHost().GetUid()] = a

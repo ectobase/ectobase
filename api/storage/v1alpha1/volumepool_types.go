@@ -20,7 +20,22 @@ type VolumePoolSpec struct {
 	// identity, and the old one is refused from then on.
 	// +optional
 	IdentityRef *ProviderIdentityReference `json:"identityRef,omitempty"`
+	// HostReadiness Required makes the pool's per-host readiness a
+	// placement requirement in every cell it applies to, from then on: a
+	// report missing, stale or unhealthy blocks a placement needing the pool,
+	// whatever the provider answers or fails to answer. Unset, its reports
+	// do not take part in placement (a provider without AssessHosts). Set by
+	// an operator, never derived from a live call.
+	// +optional
+	HostReadiness HostReadinessPolicy `json:"hostReadiness,omitempty"`
 }
+
+// HostReadinessPolicy is whether a provider's per-host readiness is a
+// placement requirement.
+type HostReadinessPolicy string
+
+// HostReadinessRequired: the provider's readiness reports gate placement.
+const HostReadinessRequired HostReadinessPolicy = "Required"
 
 // ProviderIdentityReference names a provider's identity: a ServiceAccount
 // of the providers' namespace, by name and UID, so a ServiceAccount

@@ -75,6 +75,11 @@ type HostProviderStatusSpec struct {
 	// +optional
 	// +listType=atomic
 	Addresses []string `json:"addresses,omitempty"`
+	// ReadinessRequired: central copies the provider registration's
+	// requirement; a report of a provider that requires readiness gates
+	// placement (missing, stale or unhealthy: ineligible).
+	// +optional
+	ReadinessRequired bool `json:"readinessRequired,omitempty"`
 }
 
 // ProviderReference names a provider: a VolumePool (its UID), a network

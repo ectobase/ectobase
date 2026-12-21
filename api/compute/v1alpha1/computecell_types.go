@@ -92,6 +92,9 @@ type CellProvider struct {
 	Kind string    `json:"kind"`
 	Name string    `json:"name"`
 	UID  types.UID `json:"uid"`
+	// ReadinessRequired: the provider's registration requires readiness.
+	// +optional
+	ReadinessRequired bool `json:"readinessRequired,omitempty"`
 }
 
 // CellRegistration binds the cell's CellIdentity and its principal

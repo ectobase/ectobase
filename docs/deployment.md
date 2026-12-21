@@ -928,6 +928,37 @@ the provider or a grant depends on it. kube-apiserver must let the
 providers' ServiceAccounts reach the ectobase API groups (their RBAC is
 not part of the chart yet), and must forward the user's UID to central.
 
+### Provider readiness and placement
+
+A placement checks each central provider it needs (the storage provider
+of each volume grant, the plugin of each network grant) in one of three
+states:
+
+1. **Readiness not required** (the provider's VolumePool or NetworkPlugin
+   has no `spec.hostReadiness`): placement behaves as before; the
+   provider's reports, if any, take no part.
+2. **Required, and the host's report is current and healthy**: the host is
+   eligible. Current means of the host's present incarnation, at the
+   report's generation; healthy means `Ready=True` and, when the provider
+   declares `exclusionGuarantee: Provided`, `FenceIntegrityHealthy=True`.
+3. **Required, and the report is missing, stale or unhealthy** (including
+   `Ready=Unknown` because the provider or central cannot be reached, and
+   no declaration): the host is ineligible for that placement, and
+   `HostScheduled=False` names the provider and the reason.
+
+The requirement is the operator's: set `spec.hostReadiness: Required` on
+the VolumePool or NetworkPlugin once its provider implements
+`AssessHosts`. Central copies it onto every report of the provider
+(`spec.readinessRequired`); it is never derived from a live call, so a
+provider that stops answering stays required and blocks, rather than
+falling back to state 1. A provider without `AssessHosts` writes no
+report. Running instances are never disturbed. Lost-host readmission
+stays manual wherever storage eligibility cannot be established.
+
+End-to-end provider readiness is incomplete until each provider (Ceph,
+evpn) implements `AssessHosts`, and the machine runtime's report is not
+part of placement yet.
+
 Central projects, on each ComputeCell's `status.providers`, the providers
 that apply to the cell (reachable VolumePools, its pool's network
 plugins, the providers of its grants and of the Fences of its instances);

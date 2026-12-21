@@ -5,6 +5,10 @@
 
 package v1alpha1
 
+import (
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+)
+
 // VolumePoolSpecApplyConfiguration represents a declarative configuration of the VolumePoolSpec type for use
 // with apply.
 //
@@ -18,6 +22,13 @@ type VolumePoolSpecApplyConfiguration struct {
 	// provider. Set by an operator; changing it replaces the provider's
 	// identity, and the old one is refused from then on.
 	IdentityRef *ProviderIdentityReferenceApplyConfiguration `json:"identityRef,omitempty"`
+	// HostReadiness Required makes the pool's per-host readiness a
+	// placement requirement in every cell it applies to, from then on: a
+	// report missing, stale or unhealthy blocks a placement needing the pool,
+	// whatever the provider answers or fails to answer. Unset, its reports
+	// do not take part in placement (a provider without AssessHosts). Set by
+	// an operator, never derived from a live call.
+	HostReadiness *storagev1alpha1.HostReadinessPolicy `json:"hostReadiness,omitempty"`
 }
 
 // VolumePoolSpecApplyConfiguration constructs a declarative configuration of the VolumePoolSpec type for use with
@@ -31,5 +42,13 @@ func VolumePoolSpec() *VolumePoolSpecApplyConfiguration {
 // If called multiple times, the IdentityRef field is set to the value of the last call.
 func (b *VolumePoolSpecApplyConfiguration) WithIdentityRef(value *ProviderIdentityReferenceApplyConfiguration) *VolumePoolSpecApplyConfiguration {
 	b.IdentityRef = value
+	return b
+}
+
+// WithHostReadiness sets the HostReadiness field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HostReadiness field is set to the value of the last call.
+func (b *VolumePoolSpecApplyConfiguration) WithHostReadiness(value storagev1alpha1.HostReadinessPolicy) *VolumePoolSpecApplyConfiguration {
+	b.HostReadiness = &value
 	return b
 }

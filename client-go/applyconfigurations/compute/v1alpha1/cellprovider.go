@@ -18,6 +18,8 @@ type CellProviderApplyConfiguration struct {
 	Kind *string    `json:"kind,omitempty"`
 	Name *string    `json:"name,omitempty"`
 	UID  *types.UID `json:"uid,omitempty"`
+	// ReadinessRequired: the provider's registration requires readiness.
+	ReadinessRequired *bool `json:"readinessRequired,omitempty"`
 }
 
 // CellProviderApplyConfiguration constructs a declarative configuration of the CellProvider type for use with
@@ -47,5 +49,13 @@ func (b *CellProviderApplyConfiguration) WithName(value string) *CellProviderApp
 // If called multiple times, the UID field is set to the value of the last call.
 func (b *CellProviderApplyConfiguration) WithUID(value types.UID) *CellProviderApplyConfiguration {
 	b.UID = &value
+	return b
+}
+
+// WithReadinessRequired sets the ReadinessRequired field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ReadinessRequired field is set to the value of the last call.
+func (b *CellProviderApplyConfiguration) WithReadinessRequired(value bool) *CellProviderApplyConfiguration {
+	b.ReadinessRequired = &value
 	return b
 }

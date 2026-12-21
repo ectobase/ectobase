@@ -92,6 +92,10 @@ type HostProviderStatusSpec struct {
 	// Addresses are the Host's storage-network addresses, what a host-wide
 	// fence is judged against.
 	Addresses []string
+	// ReadinessRequired: central copies the provider registration's
+	// requirement; a report of a provider that requires readiness gates
+	// placement (missing, stale or unhealthy: ineligible).
+	ReadinessRequired bool
 }
 
 // ProviderReference names a provider.

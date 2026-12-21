@@ -56,6 +56,7 @@ func Reports(cc *computev1alpha1.ComputeCell) []runtimev1alpha1.HostProviderStat
 					HostRef:     runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID},
 					ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: p.Name, UID: p.UID},
 					Addresses:   slices.Clone(h.Addresses),
+					ReadinessRequired: p.ReadinessRequired,
 				},
 			})
 		}
@@ -98,8 +99,8 @@ func (r *ReportReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			if err := r.Create(ctx, w, client.FieldOwner(ReportFieldManager)); client.IgnoreAlreadyExists(err) != nil {
 				return ctrl.Result{}, fmt.Errorf("creating report %s: %w", w.Name, err)
 			}
-		case !equality.Semantic.DeepEqual(cur.Spec.Addresses, w.Spec.Addresses):
-			cur.Spec.Addresses = w.Spec.Addresses
+		case !equality.Semantic.DeepEqual(cur.Spec.Addresses, w.Spec.Addresses) || cur.Spec.ReadinessRequired != w.Spec.ReadinessRequired:
+			cur.Spec.Addresses, cur.Spec.ReadinessRequired = w.Spec.Addresses, w.Spec.ReadinessRequired
 			if err := r.Update(ctx, cur, client.FieldOwner(ReportFieldManager)); err != nil && !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, fmt.Errorf("updating report %s: %w", w.Name, err)
 			}

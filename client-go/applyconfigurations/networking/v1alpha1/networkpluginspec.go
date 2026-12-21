@@ -5,6 +5,10 @@
 
 package v1alpha1
 
+import (
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
+)
+
 // NetworkPluginSpecApplyConfiguration represents a declarative configuration of the NetworkPluginSpec type for use
 // with apply.
 //
@@ -18,6 +22,9 @@ type NetworkPluginSpecApplyConfiguration struct {
 	// replica of the provider shares it. Changing it replaces the
 	// provider's identity, and the old one is refused from then on.
 	IdentityRef *ProviderIdentityReferenceApplyConfiguration `json:"identityRef,omitempty"`
+	// HostReadiness Required makes the plugin's per-host readiness a
+	// placement requirement, from then on (as a VolumePool's).
+	HostReadiness *networkingv1alpha1.HostReadinessPolicy `json:"hostReadiness,omitempty"`
 }
 
 // NetworkPluginSpecApplyConfiguration constructs a declarative configuration of the NetworkPluginSpec type for use with
@@ -31,5 +38,13 @@ func NetworkPluginSpec() *NetworkPluginSpecApplyConfiguration {
 // If called multiple times, the IdentityRef field is set to the value of the last call.
 func (b *NetworkPluginSpecApplyConfiguration) WithIdentityRef(value *ProviderIdentityReferenceApplyConfiguration) *NetworkPluginSpecApplyConfiguration {
 	b.IdentityRef = value
+	return b
+}
+
+// WithHostReadiness sets the HostReadiness field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HostReadiness field is set to the value of the last call.
+func (b *NetworkPluginSpecApplyConfiguration) WithHostReadiness(value networkingv1alpha1.HostReadinessPolicy) *NetworkPluginSpecApplyConfiguration {
+	b.HostReadiness = &value
 	return b
 }

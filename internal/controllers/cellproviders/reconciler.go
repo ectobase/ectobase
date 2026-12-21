@@ -57,7 +57,7 @@ type Inputs struct {
 //   - every VolumePool whose reachableFrom selects the MachinePool's labels;
 //   - every network plugin a profile of the MachinePool lists;
 //   - the storage provider of every volume grant assigned to the pool (by
-//     its spec.storageProviderRef, its pool label while it has none), and
+//     its spec.storageProviderRef; a grant without one needs none), and
 //     the plugin of every network grant assigned to it;
 //   - every enforcer of a Fence of an instance of the pool, until the Fence
 //     is gone: an obligation keeps its provider discoverable, whatever the
@@ -68,15 +68,17 @@ type Inputs struct {
 // another incarnation of its pool keeps its own UID: the cell then finds
 // no report of it, and its placement fails closed.
 func Providers(in Inputs) []computev1alpha1.CellProvider {
-	poolUID := map[string]types.UID{}
+	type key struct{ kind, name string }
+	poolUID, required := map[string]types.UID{}, map[key]bool{}
 	for _, p := range in.Pools {
 		poolUID[p.Name] = p.UID
+		required[key{KindVolumePool, p.Name}] = p.Spec.HostReadiness == storagev1alpha1.HostReadinessRequired
 	}
 	pluginUID := map[string]types.UID{}
 	for _, p := range in.Plugins {
 		pluginUID[p.Name] = p.UID
+		required[key{KindNetworkPlugin, p.Name}] = p.Spec.HostReadiness == networkingv1alpha1.HostReadinessRequired
 	}
-	type key struct{ kind, name string }
 	out := map[key]types.UID{}
 	addPool := func(name string) {
 		if uid, ok := poolUID[name]; ok && name != "" {
@@ -106,9 +108,7 @@ func Providers(in Inputs) []computev1alpha1.CellProvider {
 	for _, va := range in.Volumes {
 		if ref := va.Spec.StorageProviderRef; ref != nil {
 			out[key{KindVolumePool, ref.Name}] = ref.UID
-			continue
 		}
-		addPool(va.Labels[storagev1alpha1.LabelVolumePool])
 	}
 	for _, na := range in.Nets {
 		addPlugin(na.Spec.Plugin)
@@ -124,7 +124,7 @@ func Providers(in Inputs) []computev1alpha1.CellProvider {
 	}
 	providers := make([]computev1alpha1.CellProvider, 0, len(out))
 	for k, uid := range out {
-		providers = append(providers, computev1alpha1.CellProvider{Kind: k.kind, Name: k.name, UID: uid})
+		providers = append(providers, computev1alpha1.CellProvider{Kind: k.kind, Name: k.name, UID: uid, ReadinessRequired: required[k]})
 	}
 	slices.SortFunc(providers, func(a, b computev1alpha1.CellProvider) int {
 		if c := strings.Compare(a.Kind, b.Kind); c != 0 {
@@ -183,7 +183,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	status := computeac.ComputeCellStatus()
 	for _, p := range want {
-		status.WithProviders(computeac.CellProvider().WithKind(p.Kind).WithName(p.Name).WithUID(p.UID))
+		status.WithProviders(computeac.CellProvider().WithKind(p.Kind).WithName(p.Name).WithUID(p.UID).WithReadinessRequired(p.ReadinessRequired))
 	}
 	obj := computeac.ComputeCell(cc.Name).WithUID(cc.UID).WithStatus(status)
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
