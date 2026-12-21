@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -174,9 +175,10 @@ func PauseFromEnv() (*Pause, error) {
 	return NewPause(dir, rules, timeout), nil
 }
 
-// armed is p's rules: the environment's and those armed at run time.
+// armed is p's rules: the environment's and those armed at run time,
+// the latter in the order of their numbers (the order they were armed in).
 func (p *Pause) armed() []Rule {
-	rules := p.Rules
+	rules := slices.Clone(p.Rules)
 	files, _ := filepath.Glob(filepath.Join(p.Dir, "arm-*"))
 	for _, f := range files {
 		n, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(f), "arm-"))
@@ -192,6 +194,7 @@ func (p *Pause) armed() []Rule {
 			rules = append(rules, r)
 		}
 	}
+	slices.SortStableFunc(rules[len(p.Rules):], func(a, b Rule) int { return a.N - b.N })
 	return rules
 }
 

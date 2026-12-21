@@ -196,6 +196,31 @@ func TestPauseArmedAtRunTime(t *testing.T) {
 	}
 }
 
+// TestPauseArmedInOrder: of the matching rules armed at run time, the one
+// armed first (the lowest number, not the first file name: 9 before 10)
+// holds the request.
+func TestPauseArmedInOrder(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	chain := admission.NewChainHandler(validator{}, cellfaults.NewPause(dir, nil, time.Minute))
+	for _, n := range []int{9, 10, 11} {
+		if err := cellfaults.Arm(dir, n, "machineinstances/x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := validate(ctx, chain, attrs("machineinstances", "", "x"))
+	waitPaused(t, dir, 9)
+	if cellfaults.Paused(dir, 10) || cellfaults.Paused(dir, 11) {
+		t.Error("a later rule held the request")
+	}
+	if err := cellfaults.Release(dir, 9); err != nil {
+		t.Fatal(err)
+	}
+	if err, ok := within(done, 5*time.Second); !ok || err != nil {
+		t.Fatalf("released: %v (answered %v)", err, ok)
+	}
+}
+
 // TestPauseDisarmed: a rule disarmed before it fired holds no request,
 // and the next armed rule that matches holds it.
 func TestPauseDisarmed(t *testing.T) {
