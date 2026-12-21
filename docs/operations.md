@@ -138,6 +138,25 @@ lists what keeps its record's inventory quarantine on:
   current incarnation, with an entry, explains. The computelet never stops
   or deletes them. A paused migration target that is the host's own, and
   one whose received guest is lost, are explained like any other machine.
+- the `InventoryComplete` condition `False` with a journal reason
+  (`JournalMissing`, `JournalMismatch`, `JournalUnreadable` or
+  `JournalUnwritable`): the operation journal is not verified, so nothing
+  tells which of the host's calls are uncertain. The scheduler quarantines
+  the record `JournalMissing`, under a new nonce, even when it was
+  cleared. The reason leaves only on a complete inventory of the current
+  session that echoes that nonce, and the computelet reports one only
+  once its journal is verified again. A lost journal is never replaced
+  silently: the host Lease keeps naming it (`runtime.ectobase.dev/journal`)
+  until a cell admin removes that annotation, after which the host's
+  operator runs `ectobase-computelet journal init` and restarts the
+  computelet.
+
+A quarantine of `UnresolvedOperations` alone still lets an Active copy
+repeat an uncertain `Attach`, `Stage`, `CreateMachine` or power-on exactly,
+at an endpoint that lists it as safe to retry, while the record is not
+`restorePending` and the current, complete inventory reports no foreign
+machine. Any other inventory reason, `JournalMissing` included, blocks
+that repeat too.
 
 To resolve an entry the computelet cannot:
 

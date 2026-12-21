@@ -79,6 +79,10 @@ func TestReconciliationException(t *testing.T) {
 		// No bypass for a foreign machine, an untrusted journal or a restore.
 		{"ForeignMachines too", []func(*runtimev1alpha1.HostAllocation){reasons(fm, uo)}, inventoried(), repeats, runtimev1alpha1.ReasonAllocationQuarantined},
 		{"InventoryPending too", []func(*runtimev1alpha1.HostAllocation){reasons(ip, uo)}, inventoried(), repeats, runtimev1alpha1.ReasonAllocationQuarantined},
+		// JournalMissing too: even once the inventory is complete again, until
+		// its fresh evidence removes the reason.
+		{"JournalMissing too", []func(*runtimev1alpha1.HostAllocation){reasons(uo, runtimev1alpha1.QuarantineJournalMissing)}, inventoried(), repeats,
+			runtimev1alpha1.ReasonAllocationQuarantined},
 		{"restorePending", []func(*runtimev1alpha1.HostAllocation){reasons(uo), restorePending}, inventoried(), repeats, runtimev1alpha1.ReasonAllocationQuarantined},
 		{"a foreign machine the record does not name yet", []func(*runtimev1alpha1.HostAllocation){reasons(uo)}, inventoried(func(h *runtimev1alpha1.Host) {
 			h.Status.Inventory.ForeignMachines = []runtimev1alpha1.ForeignMachine{{ID: "x", Name: "m-x", Reason: "NoCopy"}}

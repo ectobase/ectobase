@@ -167,9 +167,10 @@ func (a allocation) check(inst *runtimev1alpha1.MachineInstance, op gatedOp, ifa
 // UnresolvedOperations quarantine (reconciliation).
 //   - the inventory quarantine admits nothing else, and that only when it
 //     is UnresolvedOperations alone (no ForeignMachines, no
-//     InventoryPending: the journal is not trusted yet), the record is not
-//     restorePending, and the host's current, complete inventory of its
-//     incarnation reports no foreign machine: none of them gains a bypass;
+//     InventoryPending or JournalMissing: the journal is not trusted yet),
+//     the record is not restorePending, and the host's current, complete
+//     inventory of its incarnation reports no foreign machine: none of
+//     them gains a bypass;
 //   - only for an Active copy's Attach, Stage, CreateMachine or power-on:
 //     a migration target's calls have their attempt's authority, and wait;
 //   - every other check (the entry, its epoch, the slot, Overcommitted)
@@ -264,7 +265,8 @@ func reasonNames(reasons []runtimev1alpha1.QuarantineReason) []string {
 // which a matching entry still is (design §4.8).
 func inventoryQuarantine(reason runtimev1alpha1.QuarantineReason) bool {
 	switch reason {
-	case runtimev1alpha1.QuarantineInventoryPending, runtimev1alpha1.QuarantineForeignMachines, runtimev1alpha1.QuarantineUnresolvedOperations:
+	case runtimev1alpha1.QuarantineInventoryPending, runtimev1alpha1.QuarantineForeignMachines, runtimev1alpha1.QuarantineUnresolvedOperations,
+		runtimev1alpha1.QuarantineJournalMissing:
 		return true
 	}
 	return false

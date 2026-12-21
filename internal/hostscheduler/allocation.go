@@ -298,14 +298,17 @@ func (r *AllocationReconciler) currentSession(ctx context.Context, h *runtimev1a
 // incarnation calls for it, continuously (design §4.17, §4.19; the user's
 // decision of 2026-12-20): a record, cleared or quarantined, is
 // quarantined ForeignMachines while the inventory reports a machine
-// nothing explains, and UnresolvedOperations while it reports an operation
-// of uncertain outcome. A reason set anew carries a new nonce, so that only
+// nothing explains, UnresolvedOperations while it reports an operation of
+// uncertain outcome, and JournalMissing while it reports its journal not
+// verified (journalUntrusted: missing, mismatched, unreadable or
+// unwritable). A reason set anew carries a new nonce, so that only
 // an inventory taken after it clears it; while the same reasons hold, q is
 // returned as it is (no nonce churn, so the next inventory can echo it).
 // An inventory reason leaves a quarantine that stays on its own evidence:
 // the current session's complete inventory echoing q's nonce, which
 // explains every machine (ForeignMachines), resolves every operation
-// (UnresolvedOperations), or is all InventoryPending waits for. The
+// (UnresolvedOperations), or is all InventoryPending and JournalMissing
+// wait for (an inventory is complete only on a verified journal). The
 // whole quarantine clears only by the clear (keep); without remove, no
 // reason leaves (the cell refused a removal). Running guests are
 // never touched.
@@ -317,6 +320,7 @@ func (r *AllocationReconciler) inventoryReasons(ctx context.Context, h *runtimev
 	foreign := len(inv.ForeignMachines) > 0 || inv.Explained != inv.Machines ||
 		meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionForeignMachines)
 	unresolved := len(inv.UnresolvedOperations) > 0
+	untrusted := journalUntrusted(h)
 	reasons := slices.Clone(q.All())
 	if remove && q != nil && inv.AllocationNonce == q.InventoryNonce &&
 		meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionInventoryComplete) {
@@ -327,7 +331,7 @@ func (r *AllocationReconciler) inventoryReasons(ctx context.Context, h *runtimev
 		if current {
 			reasons = slices.DeleteFunc(reasons, func(reason runtimev1alpha1.QuarantineReason) bool {
 				switch reason {
-				case runtimev1alpha1.QuarantineInventoryPending:
+				case runtimev1alpha1.QuarantineInventoryPending, runtimev1alpha1.QuarantineJournalMissing:
 					return true
 				case runtimev1alpha1.QuarantineForeignMachines:
 					return !foreign && meta.IsStatusConditionFalse(h.Status.Conditions, runtimev1alpha1.ConditionForeignMachines)
@@ -340,7 +344,8 @@ func (r *AllocationReconciler) inventoryReasons(ctx context.Context, h *runtimev
 	}
 	var added []runtimev1alpha1.QuarantineReason
 	for reason, holds := range map[runtimev1alpha1.QuarantineReason]bool{
-		runtimev1alpha1.QuarantineForeignMachines: foreign, runtimev1alpha1.QuarantineUnresolvedOperations: unresolved} {
+		runtimev1alpha1.QuarantineForeignMachines: foreign, runtimev1alpha1.QuarantineUnresolvedOperations: unresolved,
+		runtimev1alpha1.QuarantineJournalMissing: untrusted} {
 		if holds && !slices.Contains(reasons, reason) {
 			added = append(added, reason)
 			reasons = append(reasons, reason)
@@ -360,6 +365,9 @@ func (r *AllocationReconciler) inventoryReasons(ctx context.Context, h *runtimev
 	out := &runtimev1alpha1.AllocationQuarantine{Reason: reasons[0], Since: metav1.NewTime(r.now()),
 		Message: fmt.Sprintf("the inventory of session %s (sequence %d) reports %d machines nothing explains and %d operations of uncertain outcome",
 			inv.SessionUID, inv.Sequence, len(inv.ForeignMachines), len(inv.UnresolvedOperations))}
+	if untrusted {
+		out.Message += "; its operation journal is not verified"
+	}
 	if q != nil {
 		out.Since, out.InventoryNonce = q.Since, q.InventoryNonce
 		if slices.Contains(reasons, q.Reason) {
@@ -380,7 +388,8 @@ func (r *AllocationReconciler) inventoryReasons(ctx context.Context, h *runtimev
 
 // reasonOrder orders a quarantine's reasons: the one that admits the least
 // first.
-var reasonOrder = []runtimev1alpha1.QuarantineReason{runtimev1alpha1.QuarantineForeignMachines, runtimev1alpha1.QuarantineInventoryPending,
+var reasonOrder = []runtimev1alpha1.QuarantineReason{runtimev1alpha1.QuarantineForeignMachines, runtimev1alpha1.QuarantineJournalMissing,
+	runtimev1alpha1.QuarantineInventoryPending,
 	runtimev1alpha1.QuarantineUnresolvedOperations, runtimev1alpha1.QuarantineMissingRecord, runtimev1alpha1.QuarantineMissingReservation,
 	runtimev1alpha1.QuarantineEntryMismatch}
 
@@ -886,4 +895,12 @@ func (r *AllocationReconciler) unshrunk(ctx context.Context, inst *runtimev1alph
 		}
 	}
 	return kept, nil
+}
+
+// journalUntrusted says whether h's inventory reports its operation journal
+// not verified: InventoryComplete=False with a journal reason (design
+// §4.19). What such a journal would hold uncertain is unknown.
+func journalUntrusted(h *runtimev1alpha1.Host) bool {
+	c := meta.FindStatusCondition(h.Status.Conditions, runtimev1alpha1.ConditionInventoryComplete)
+	return c != nil && c.Status == metav1.ConditionFalse && slices.Contains(runtimev1alpha1.JournalReasons, c.Reason)
 }

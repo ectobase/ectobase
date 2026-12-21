@@ -54,6 +54,7 @@ const (
 	QuarantineInventoryPending     QuarantineReason = "InventoryPending"
 	QuarantineForeignMachines      QuarantineReason = "ForeignMachines"
 	QuarantineUnresolvedOperations QuarantineReason = "UnresolvedOperations"
+	QuarantineJournalMissing       QuarantineReason = "JournalMissing"
 	QuarantineMissingRecord        QuarantineReason = "MissingRecord"
 	QuarantineMissingReservation   QuarantineReason = "MissingReservation"
 	QuarantineEntryMismatch        QuarantineReason = "EntryMismatch"

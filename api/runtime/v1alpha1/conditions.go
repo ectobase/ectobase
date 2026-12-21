@@ -219,6 +219,19 @@ const (
 	ConditionForeignMachines = "ForeignMachines"
 )
 
+// The InventoryComplete reasons of a journal that is not verified and
+// usable (design §4.19): what it would hold uncertain is unknown, so the
+// host's record is quarantined JournalMissing while one is reported.
+const (
+	ReasonJournalUnreadable = "JournalUnreadable"
+	ReasonJournalMissing    = "JournalMissing"
+	ReasonJournalMismatch   = "JournalMismatch"
+	ReasonJournalUnwritable = "JournalUnwritable"
+)
+
+// JournalReasons are the InventoryComplete reasons a journal gives.
+var JournalReasons = []string{ReasonJournalUnreadable, ReasonJournalMissing, ReasonJournalMismatch, ReasonJournalUnwritable}
+
 // ConditionInterfacesReserved reports, on a bound instance copy, whether
 // every interface holds a NIC slot in its host's allocation record (cell
 // allocation and fencing design §4.16); the cell scheduler writes it.

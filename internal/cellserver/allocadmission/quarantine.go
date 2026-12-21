@@ -311,7 +311,8 @@ func noUnresolvedOperations(h *runtimeapi.Host) error {
 // reasonsRemoved: a quarantine q stays, and the reasons removed leave it
 // (design §4.17): each only on its own evidence, as of q (whose nonce the
 // inventory echoes). An inventory reason needs a current, complete
-// inventory taken after q, and InventoryPending nothing more,
+// inventory taken after q, and InventoryPending nothing more, nor
+// JournalMissing (an inventory is complete only on a verified journal),
 // ForeignMachines every machine explained, UnresolvedOperations nothing
 // unresolved; an allocation reason needs allocation consistency.
 func (p *Plugin) reasonsRemoved(ctx context.Context, old, cur *runtimeapi.HostAllocation, q *runtimeapi.AllocationQuarantine, removed []runtimeapi.QuarantineReason) error {

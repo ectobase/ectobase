@@ -337,4 +337,21 @@ func TestQuarantineReasons(t *testing.T) {
 		update(scheduler, "", only(alloc, runtimeapi.QuarantineForeignMachines), alloc), "no entry")
 	check(t, "MissingReservation removed once the host is consistent", clearCell(foreign),
 		update(scheduler, "", only(alloc, runtimeapi.QuarantineForeignMachines), alloc), "")
+
+	// JournalMissing is an inventory reason: it leaves only on a complete
+	// inventory taken after it (complete only on a verified journal), never
+	// on allocation consistency.
+	journal := quarantined(runtimeapi.QuarantineJournalMissing)
+	journal.Spec.Quarantine.Reasons = []runtimeapi.QuarantineReason{runtimeapi.QuarantineJournalMissing, runtimeapi.QuarantineUnresolvedOperations}
+	lost := func(c *cell) {
+		c.hosts["h1"].Status.Conditions[0] = metav1.Condition{Type: "InventoryComplete", Status: metav1.ConditionFalse, Reason: "JournalMissing"}
+	}
+	check(t, "JournalMissing removed while the journal is missing", clearCell(unresolved, lost),
+		update(scheduler, "", only(journal, runtimeapi.QuarantineUnresolvedOperations), journal), "JournalMissing is not removed")
+	check(t, "JournalMissing removed by a complete inventory of the old nonce", clearCell(unresolved, func(c *cell) {
+		c.hosts["h1"].Status.Inventory.AllocationNonce = "n0"
+	}), update(scheduler, "", only(journal, runtimeapi.QuarantineUnresolvedOperations), journal), "nonce")
+	check(t, "JournalMissing removed by a complete inventory echoing its nonce", clearCell(unresolved),
+		update(scheduler, "", only(journal, runtimeapi.QuarantineUnresolvedOperations), journal), "")
+	check(t, "the clear while the journal is missing", clearCell(lost), update(scheduler, "", cleared(journal), journal), "not complete")
 }

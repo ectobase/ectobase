@@ -478,7 +478,8 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		Expect(second.Calls()).NotTo(ContainElement("CreateMachine c-e38"), "no second create")
 		second.Stop()
 
-		By("(a) the journal is lost; the Lease still names it; the record is quarantined anew")
+		By("(a) the journal of the cleared host is lost; the Lease still names it; the scheduler quarantines the record JournalMissing")
+		Expect(record(ctx, Default, host).Spec.Quarantine).To(BeNil())
 		l := &coordinationv1.Lease{}
 		Expect(c.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}, l)).To(Succeed())
 		Expect(l.Annotations).To(HaveKey(runtimev1alpha1.AnnotationJournal))
@@ -487,21 +488,25 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		for _, de := range entries {
 			Expect(os.RemoveAll(filepath.Join(dir, de.Name()))).To(Succeed())
 		}
-		Eventually(func(g Gomega) {
-			rec := record(ctx, g, host)
-			rec.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineInventoryPending,
-				Message: "the operator suspects the host", Since: metav1.Now(), InventoryNonce: string(uuid.NewUUID())}
-			g.Expect(c.Update(ctx, rec)).To(Succeed())
-		}).Should(Succeed())
 		run(o, nil)
+		var nonce string
 		Eventually(func(g Gomega) {
-			cond := meta.FindStatusCondition(hostOf(ctx, g, host).Status.Conditions, runtimev1alpha1.ConditionInventoryComplete)
+			h := hostOf(ctx, g, host)
+			cond := meta.FindStatusCondition(h.Status.Conditions, runtimev1alpha1.ConditionInventoryComplete)
 			g.Expect(cond).NotTo(BeNil())
 			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(cond.Reason).To(Equal(computelet.ReasonJournalMissing))
+			q := record(ctx, g, host).Spec.Quarantine
+			g.Expect(q).NotTo(BeNil(), "a cleared record is quarantined again")
+			g.Expect(q.All()).To(ContainElement(runtimev1alpha1.QuarantineJournalMissing))
+			g.Expect(h.Status.Inventory.AllocationNonce).To(Equal(q.InventoryNonce), "the next inventory echoes it")
+			nonce = q.InventoryNonce
 		}).WithTimeout(time.Minute).Should(Succeed())
 		Consistently(func(g Gomega) {
-			g.Expect(reasons(ctx, g, host)).To(ContainElement(runtimev1alpha1.QuarantineInventoryPending), "the quarantine stays")
+			q := record(ctx, g, host).Spec.Quarantine
+			g.Expect(q).NotTo(BeNil(), "the quarantine stays")
+			g.Expect(q.All()).To(ContainElement(runtimev1alpha1.QuarantineJournalMissing))
+			g.Expect(q.InventoryNonce).To(Equal(nonce), "no nonce churn while the journal stays missing")
 		}).WithTimeout(5 * time.Second).Should(Succeed())
 	})
 })

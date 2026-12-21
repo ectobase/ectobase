@@ -5,6 +5,7 @@ package hostscheduler_test
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -343,6 +344,51 @@ var _ = Describe("allocation records", func() {
 			}
 			reportWith(h, 7, want.Nonce, nil)
 			Eventually(reasons).WithArguments(h.Name).Should(BeEmpty())
+		})
+
+		// journalLost reports the inventory incomplete for reason, as the
+		// computelet does for a journal that is not verified.
+		journalLost := func(reason string) func(*runtimev1alpha1.Host) {
+			return func(h *runtimev1alpha1.Host) {
+				h.Status.Inventory.Machines, h.Status.Inventory.Explained = 0, 0
+				meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionInventoryComplete,
+					Status: metav1.ConditionFalse, Reason: reason})
+			}
+		}
+		const jm = runtimev1alpha1.QuarantineJournalMissing
+
+		It("quarantines a cleared record JournalMissing while its journal is not verified, without nonce churn, and removes it only on a complete inventory taken after it", func() {
+			for i, reason := range runtimev1alpha1.JournalReasons {
+				By("the inventory reports " + reason)
+				h := newHost(fmt.Sprintf("j%d", i), "4", "8Gi")
+				cleared(h)
+				reportWith(h, 2, "", journalLost(reason))
+				Eventually(reasons).WithArguments(h.Name).Should(Equal([]runtimev1alpha1.QuarantineReason{jm}))
+				n := stateOf(h.Name).Nonce
+				Expect(n).NotTo(BeEmpty())
+				By("while it persists, echoed: no churn")
+				reportWith(h, 3, n, journalLost(reason))
+				Consistently(stateOf).WithArguments(h.Name).WithTimeout(time.Second).Should(Equal(state{Reasons: []runtimev1alpha1.QuarantineReason{jm}, Nonce: n}))
+				By("a complete inventory echoing no nonce, or an older one, removes nothing")
+				reportWith(h, 4, "n-older", nil)
+				Consistently(reasons).WithArguments(h.Name).WithTimeout(time.Second).Should(Equal([]runtimev1alpha1.QuarantineReason{jm}))
+				By("the journal verified again: a complete inventory echoing the nonce")
+				reportWith(h, 5, n, nil)
+				Eventually(reasons).WithArguments(h.Name).Should(BeEmpty())
+			}
+		})
+
+		It("adds no JournalMissing for an inventory incomplete for another reason, and keeps it apart from an unresolved operation", func() {
+			h := newHost("a", "4", "8Gi")
+			cleared(h)
+			reportWith(h, 2, "", journalLost("RuntimeUnavailable"))
+			Consistently(reasons).WithArguments(h.Name).WithTimeout(time.Second).Should(BeEmpty())
+			reportWith(h, 3, "", func(h *runtimev1alpha1.Host) { journalLost(runtimev1alpha1.ReasonJournalMissing)(h); unresolvedOp(h) })
+			Eventually(reasons).WithArguments(h.Name).Should(ConsistOf(jm, uo))
+			n := stateOf(h.Name).Nonce
+			By("the journal verified, the operation still uncertain")
+			reportWith(h, 4, n, unresolvedOp)
+			Eventually(reasons).WithArguments(h.Name).Should(Equal([]runtimev1alpha1.QuarantineReason{uo}))
 		})
 	})
 

@@ -84,6 +84,10 @@ const (
 	// QuarantineUnresolvedOperations: the inventory reports a runtime
 	// operation of uncertain outcome.
 	QuarantineUnresolvedOperations QuarantineReason = "UnresolvedOperations"
+	// QuarantineJournalMissing: the inventory reports the host's operation
+	// journal missing or not verified (InventoryComplete=False with a
+	// journal reason): what it would hold uncertain is unknown.
+	QuarantineJournalMissing QuarantineReason = "JournalMissing"
 	// QuarantineMissingRecord: no record existed while an instance was bound
 	// to the incarnation; the record was created to carry this.
 	QuarantineMissingRecord QuarantineReason = "MissingRecord"
@@ -96,13 +100,13 @@ const (
 
 // QuarantineReasons are the reasons a record is quarantined for.
 var QuarantineReasons = []QuarantineReason{QuarantineInventoryPending, QuarantineForeignMachines, QuarantineUnresolvedOperations,
-	QuarantineMissingRecord, QuarantineMissingReservation, QuarantineEntryMismatch}
+	QuarantineJournalMissing, QuarantineMissingRecord, QuarantineMissingReservation, QuarantineEntryMismatch}
 
 // InventoryQuarantine reports whether reason is an inventory quarantine
 // (no gated operation runs), not an allocation one (design §4.8).
 func InventoryQuarantine(reason QuarantineReason) bool {
 	switch reason {
-	case QuarantineInventoryPending, QuarantineForeignMachines, QuarantineUnresolvedOperations:
+	case QuarantineInventoryPending, QuarantineForeignMachines, QuarantineUnresolvedOperations, QuarantineJournalMissing:
 		return true
 	}
 	return false

@@ -304,10 +304,10 @@ type journalMarker struct {
 
 // The InventoryComplete reasons a journal gives.
 const (
-	ReasonJournalUnreadable = "JournalUnreadable"
-	ReasonJournalMissing    = "JournalMissing"
-	ReasonJournalMismatch   = "JournalMismatch"
-	ReasonJournalUnwritable = "JournalUnwritable"
+	ReasonJournalUnreadable = runtimev1alpha1.ReasonJournalUnreadable
+	ReasonJournalMissing    = runtimev1alpha1.ReasonJournalMissing
+	ReasonJournalMismatch   = runtimev1alpha1.ReasonJournalMismatch
+	ReasonJournalUnwritable = runtimev1alpha1.ReasonJournalUnwritable
 )
 
 // JournalError is why a journal is not usable, with its InventoryComplete
