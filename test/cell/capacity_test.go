@@ -74,6 +74,10 @@ func (a *answerRecorder) all() []int {
 // H's resources are what its computelet reports, so a shrink is its
 // computelet run again with less. #35 drives hosts without a computelet
 // through their capacity and inventory writes.
+// The cell has two cell-apiservers (§7 #8): the scheduler, the controller
+// manager and the pauses use the first, H's computelet the second, so a
+// capacity change and the reservation it races (#13) are admitted by
+// different replicas.
 var _ = Describe("capacity, demand and consistency", Ordered, func() {
 	const (
 		host = "cap-h"
@@ -110,7 +114,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 			HostName:         host,
 			Pool:             "pool-a",
 			Resources:        resources,
-			Config:           cc.HostConfig(host, hostIP),
+			Config:           cc.Replicas()[1].HostConfig(host, hostIP),
 			StorageAddresses: []string{hostIP.String()},
 			MachineRuntime:   rtConn,
 			NetworkPlugins:   plugins,
@@ -119,7 +123,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		}, nil)
 	}
 	BeforeAll(func(ctx SpecContext) {
-		cc = testenv.StartCell(testenv.WithFaults())
+		cc = testenv.StartCell(testenv.WithAPIServerReplicas(2), testenv.WithFaults())
 		var err error
 		admin, err = client.NewWithWatch(cc.AdminConfig(), client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())
