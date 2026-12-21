@@ -190,8 +190,13 @@ copy could otherwise run again beside its recovery.
 6. The `CellLost` Fence may leave the cell's hosts blocklisted at the
    storage backend after the readmission. Before running new work on
    them, release them there once you have checked that nothing of the old
-   epochs runs (for Ceph, remove the hosts' storage addresses from the
-   OSD blocklist; see the Ceph provider's operations guide).
+   epochs runs. Use the storage provider's own release procedure; never
+   edit the backend by hand. For Ceph, list the fence obligations with
+   `ectobase-ceph-volumeprovider fence list` and release each one with
+   `fence release` and the evidence it asks for (see the Ceph provider's
+   operations guide). Removing an address from the OSD blocklist directly
+   makes the provider re-add it, open an integrity incident and refuse new
+   storage access.
 
 ## NIC slots of interfaces added to a running instance
 
