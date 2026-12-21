@@ -752,9 +752,11 @@ with W its `--cell-lease-duration-max` (2m), `--cell-grace` (5m),
 between any two clocks of a cell and central is an **assumption**, not a
 measurement: keep the clocks synchronized (NTP), and set the same
 `--max-clock-skew` on the controller manager, the cell schedulers and the
-computelets. A broker's `--heartbeat-duration` must not exceed the
-controller manager's `--cell-lease-duration-max`: central counts a longer
-Lease as that long, while the broker would grant for its own. The e2e
+computelets. Central counts a Lease longer than `--cell-lease-duration-max`
+as only that long, so it publishes that bound on each cell's heartbeat
+Lease (`compute.ectobase.dev/lease-duration-max`, seconds), and the broker
+grants for no longer than it, whatever its `--heartbeat-duration`, and for
+nothing while it is missing. The e2e
 environment runs W 30s, cell grace 90s, skew 2s.
 
 **A Lost cell.** The CellReconciler declares a loss by writing a UUID, the

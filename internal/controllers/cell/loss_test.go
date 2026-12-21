@@ -51,6 +51,25 @@ var _ = Describe("a cell's loss marker", func() {
 		return &cell.Reconciler{Client: c, APIReader: c, CellGrace: time.Minute, Now: func() time.Time { return *now }}
 	}
 
+	It("carries the longest Lease duration central trusts, which the broker grants no longer than", func(ctx SpecContext) {
+		cc := newCell(ctx, "cell-l0")
+		register(ctx, cc, "identity-l0")
+		Eventually(func() string {
+			return leaseOf(ctx, "cell-l0").Annotations[computev1alpha1.AnnotationCellLeaseDurationMax]
+		}).Should(Equal("120"), "--cell-lease-duration-max, 2m by default, in seconds")
+
+		By("someone changing it: central puts it back")
+		Eventually(func() error {
+			l := leaseOf(ctx, "cell-l0")
+			l.Annotations[computev1alpha1.AnnotationCellLeaseDurationMax] = "3600"
+			return central.Update(ctx, l)
+		}).Should(Succeed())
+		testenv.RenewCellLease(ctx, central, "cell-l0", "identity-l0", 30, time.Now())
+		Eventually(func() string {
+			return leaseOf(ctx, "cell-l0").Annotations[computev1alpha1.AnnotationCellLeaseDurationMax]
+		}).Should(Equal("120"))
+	})
+
 	It("is written once the Lease stayed expired for the grace, and a renewal after it changes nothing", func(ctx SpecContext) {
 		cc := newCell(ctx, "cell-l1")
 		register(ctx, cc, "identity-l1")

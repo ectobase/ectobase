@@ -6,6 +6,7 @@ package broker
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -84,8 +85,9 @@ func (a *Authority) synced(at time.Time) (bool, string) {
 // DecideAuthority is the authority rule: the authority to record after a renewal
 // sent at sent, for duration, that central answered with lease, given the
 // authority recorded (cur) and whether the broker's central
-// synchronization is complete and recent (synced; why not). ok is false
-// when nothing is to be written.
+// synchronization is complete and recent (synced; why not). The authority
+// runs for duration, but never longer than central trusts the Lease
+// (TrustedLeaseDuration). ok is false when nothing is to be written.
 func DecideAuthority(cur *runtimev1alpha1.CellAuthority, lease *coordinationv1.Lease, sent time.Time, duration time.Duration, synced bool, why string) (*runtimev1alpha1.CellAuthority, bool) {
 	if loss := lease.Annotations[computev1alpha1.AnnotationCellLost]; loss != "" {
 		if cur != nil && cur.RevokedLoss == loss && cur.ValidUntil == nil {
@@ -98,6 +100,13 @@ func DecideAuthority(cur *runtimev1alpha1.CellAuthority, lease *coordinationv1.L
 	if revoked && lease.Annotations[computev1alpha1.AnnotationCellReadmitted] != cur.RevokedLoss {
 		// No answer that predates the readmission restores the authority.
 		return nil, false
+	}
+	// Never longer than central counts the Lease: the longest duration it
+	// trusts, as it publishes it on the Lease. Without it, nothing is granted.
+	if trusted, ok := TrustedLeaseDuration(lease); !ok {
+		synced, why = false, "central has not published the longest Lease duration it trusts on the heartbeat Lease"
+	} else {
+		duration = min(duration, trusted)
 	}
 	if !synced {
 		if revoked {
@@ -249,4 +258,16 @@ func (s *SyncCheck) maxAge() time.Duration {
 		return s.MaxAge
 	}
 	return 2 * s.interval()
+}
+
+// TrustedLeaseDuration is the longest Lease duration central trusts, as
+// the CellReconciler publishes it on the heartbeat Lease
+// (AnnotationCellLeaseDurationMax, whole seconds); ok is false while it is
+// missing or not a positive number.
+func TrustedLeaseDuration(lease *coordinationv1.Lease) (time.Duration, bool) {
+	s, err := strconv.ParseInt(lease.Annotations[computev1alpha1.AnnotationCellLeaseDurationMax], 10, 64)
+	if err != nil || s <= 0 {
+		return 0, false
+	}
+	return time.Duration(s) * time.Second, true
 }

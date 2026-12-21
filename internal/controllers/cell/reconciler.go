@@ -120,6 +120,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		lease = nil
 	}
+	if err := r.publishLeaseDurationMax(ctx, lease); err != nil {
+		return ctrl.Result{}, err
+	}
 	lease = CapLeaseDuration(lease, r.leaseDurationMax())
 
 	now := r.now()

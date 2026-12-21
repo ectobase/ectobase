@@ -76,6 +76,14 @@ const (
 	// epoch is on the cell has a Fence in progress. An ID of an earlier
 	// loss does nothing.
 	AnnotationReadmit = "compute.ectobase.dev/readmit"
+	// AnnotationCellLeaseDurationMax, on a cell's heartbeat Lease, is the
+	// longest Lease duration central trusts (the controller manager's
+	// --cell-lease-duration-max), in whole seconds, which the CellReconciler
+	// keeps there. The broker reads it in every renewal's response and grants
+	// execution authority for no longer than it, whatever its own
+	// --heartbeat-duration, and for nothing while it is missing: central
+	// counts a longer Lease as only this long.
+	AnnotationCellLeaseDurationMax = "compute.ectobase.dev/lease-duration-max"
 
 	// AnnotationRecover on a Machine asks the lifecycle controller to recover
 	// it away from the epoch its value names, a positive integer without

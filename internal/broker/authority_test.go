@@ -35,8 +35,14 @@ import (
 func TestDecideAuthority(t *testing.T) {
 	sent := time.Date(2026, 12, 21, 10, 0, 0, 700_000_000, time.UTC)
 	w := 30 * time.Second
+	// lease is the Lease central returned, with annotations and central's
+	// longest trusted duration, 2m.
 	lease := func(annotations map[string]string) *coordinationv1.Lease {
-		return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Annotations: annotations}}
+		all := map[string]string{computev1alpha1.AnnotationCellLeaseDurationMax: "120"}
+		for k, v := range annotations {
+			all[k] = v
+		}
+		return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Annotations: all}}
 	}
 	at := func(t time.Time) *metav1.Time { return &metav1.Time{Time: t} }
 	granted := &runtimev1alpha1.CellAuthority{ValidUntil: at(sent.Add(w).Truncate(time.Second))}
@@ -61,6 +67,10 @@ func TestDecideAuthority(t *testing.T) {
 		{"the readmission of the loss, synchronized", revoked, lease(map[string]string{computev1alpha1.AnnotationCellReadmitted: "loss-1"}), true, true, granted},
 		{"the readmission of the loss, not synchronized: unrevoked, no validUntil", revoked, lease(map[string]string{computev1alpha1.AnnotationCellReadmitted: "loss-1"}), false, true, &runtimev1alpha1.CellAuthority{}},
 		{"a new loss after a readmission", granted, lease(map[string]string{computev1alpha1.AnnotationCellLost: "loss-2", computev1alpha1.AnnotationCellReadmitted: "loss-1"}), true, true, &runtimev1alpha1.CellAuthority{RevokedLoss: "loss-2"}},
+		{"never longer than central trusts the Lease", nil, lease(map[string]string{computev1alpha1.AnnotationCellLeaseDurationMax: "10"}), true, true,
+			&runtimev1alpha1.CellAuthority{ValidUntil: at(sent.Add(10 * time.Second).Truncate(time.Second))}},
+		{"nothing while central publishes no trusted duration", nil, &coordinationv1.Lease{}, true, false, nil},
+		{"nothing for an unreadable trusted duration", nil, lease(map[string]string{computev1alpha1.AnnotationCellLeaseDurationMax: "2m"}), true, false, nil},
 	} {
 		got, write := broker.DecideAuthority(tt.cur, tt.lease, sent, w, tt.synced, "not synchronized")
 		if write != tt.write {
@@ -167,8 +177,38 @@ var _ = Describe("the cell's execution authority", Serial, func() {
 			return l
 		}
 
-		By("a renewal granting the authority from its send time")
+		publish := func(seconds string) {
+			Eventually(func() error {
+				l := leaseOf()
+				if l.Annotations == nil {
+					l.Annotations = map[string]string{}
+				}
+				l.Annotations[computev1alpha1.AnnotationCellLeaseDurationMax] = seconds
+				return central.Update(ctx, l)
+			}).Should(Succeed())
+		}
+
+		By("a renewal before central published the longest Lease duration it trusts: nothing granted")
 		renewer.Renew(ctx)
+		Expect(authorityOf()).To(BeNil())
+
+		By("central trusting Leases of 10s only: the broker's 40s grant no more than that")
+		publish("10")
+		// A renewal's write is conditional: one that lost to another writer
+		// of the CellIdentity (DeliveryHealthy) waits for the next renewal.
+		Eventually(func(g Gomega) {
+			renewer.Renew(ctx)
+			g.Expect(authorityOf()).NotTo(BeNil())
+		}).Should(Succeed())
+		Expect(authorityOf().ValidUntil.Time).To(Equal(leaseOf().Spec.RenewTime.Time.Add(10 * time.Second).Truncate(time.Second)))
+		testenv.SetCellAuthority(ctx, pool, nil)
+		publish("120")
+
+		By("a renewal granting the authority from its send time")
+		Eventually(func(g Gomega) {
+			renewer.Renew(ctx)
+			g.Expect(authorityOf()).NotTo(BeNil())
+		}).Should(Succeed())
 		a := authorityOf()
 		Expect(a).NotTo(BeNil())
 		Expect(a.ValidUntil).NotTo(BeNil())
