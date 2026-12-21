@@ -142,10 +142,13 @@ var _ = Describe("the restore barrier", Ordered, func() {
 		rec.Spec.RestorePending = true
 		Expect(scheduler.Create(ctx, rec)).To(Succeed(), "created behind the barrier")
 
-		By("the scheduler changing the quarantine's reason keeps the barrier; lowering it is refused")
+		By("the scheduler adding a quarantine reason keeps the barrier; lowering it is refused")
 		Expect(scheduler.Get(ctx, client.ObjectKey{Name: h}, rec)).To(Succeed())
-		rec.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineMissingReservation, Message: "found",
-			Since: metav1.Now(), InventoryNonce: "n-" + uuidShort()}
+		// Reasons are independent: InventoryPending stays until its own
+		// evidence removes it.
+		rec.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineMissingReservation,
+			Reasons: []runtimev1alpha1.QuarantineReason{runtimev1alpha1.QuarantineMissingReservation, runtimev1alpha1.QuarantineInventoryPending},
+			Message: "found", Since: metav1.Now(), InventoryNonce: "n-" + uuidShort()}
 		lowered := rec.DeepCopy()
 		lowered.Spec.RestorePending = false
 		err = scheduler.Update(ctx, lowered)
