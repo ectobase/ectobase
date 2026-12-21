@@ -7,17 +7,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"os/exec"
+	"path/filepath"
+	"time"
 
+	"github.com/onsi/gomega/gexec"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/pkg/computelet"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -156,5 +165,196 @@ var _ = Describe("the restore barrier", Ordered, func() {
 		Expect(scheduler.Update(ctx, rec)).To(Succeed(), "a reason change that leaves the barrier")
 		Expect(scheduler.Get(ctx, client.ObjectKey{Name: h}, rec)).To(Succeed())
 		Expect(rec.Spec.RestorePending).To(BeTrue())
+	})
+})
+
+// §7 #29 (and #39's end-to-end parts): the cell's etcd is restored to a
+// snapshot taken before instance z ran on host H, and the restore
+// procedure runs: step 1 by hack/cell-restore-quarantine.sh with only the
+// cell-apiserver up, step 2 the processes again, steps 3 to 5 as the
+// operator does them. In a cell of its own.
+var _ = Describe("an etcd restore", Ordered, func() {
+	const host = "rs-h"
+	var (
+		cc *testenv.Cell
+		c  client.Client
+		rt *fake.MachineRuntime
+	)
+	BeforeAll(func() {
+		cc = testenv.StartCell()
+		var err error
+		c, err = client.New(cc.AdminConfig(), client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		rt = fake.NewMachineRuntime()
+	})
+	dir := ""
+	runScheduler := func() *testenv.Process {
+		sc := cc.SchedulerConfig()
+		sc.QPS, sc.Burst = 100, 200
+		s := testenv.RunCellScheduler(cc, testenv.CellScheme(), testenv.CellProcessOptions{Config: sc})
+		DeferCleanup(s.Stop)
+		return s
+	}
+	runComputelet := func() *testenv.Computelet {
+		ip := net.ParseIP("10.253.0.1")
+		p := testenv.RunComputelet(computelet.Options{
+			HostName: host, Pool: "pool-a",
+			Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("4Gi")},
+			Config:    cc.HostConfig(host, ip), StorageAddresses: []string{ip.String()},
+			MachineRuntime: fake.Serve(GinkgoT(), rt.Register), JournalDir: dir,
+			ResyncInterval: time.Second, LeaseDuration: 8 * time.Second,
+		}, nil)
+		DeferCleanup(p.Stop)
+		return p
+	}
+	newInstance := func(ctx context.Context, name string, power runtimev1alpha1.Power) *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "rs", Name: name, Labels: map[string]string{
+				runtimev1alpha1.LabelPool: "pool-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
+				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: power,
+				Class: runtimev1alpha1.InstanceClass{Name: "one", Resources: corev1.ResourceList{
+					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
+				PoolRef: &runtimev1alpha1.LocalObjectReference{Name: "pool-a"},
+			},
+		}
+		Expect(c.Create(ctx, inst)).To(Succeed())
+		return inst
+	}
+	get := func(ctx context.Context, g Gomega, inst *runtimev1alpha1.MachineInstance) *runtimev1alpha1.MachineInstance {
+		cur := &runtimev1alpha1.MachineInstance{}
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(inst), cur)).To(Succeed())
+		return cur
+	}
+	record := func(ctx context.Context, g Gomega) *runtimev1alpha1.HostAllocation {
+		rec := &runtimev1alpha1.HostAllocation{}
+		g.Expect(c.Get(ctx, client.ObjectKey{Name: host}, rec)).To(Succeed())
+		return rec
+	}
+
+	It("admits no placement or gated activation from a restored record that claims consistency, until repair and the admin's restore clear (§7 #29, #39)", func(ctx SpecContext) {
+		dir = testenv.NewJournalDir()
+		sched, comp := runScheduler(), runComputelet()
+		By("y is placed on H and stays stopped; H's record is Consistent")
+		y := newInstance(ctx, "y29", runtimev1alpha1.PowerOff)
+		Eventually(func(g Gomega) {
+			g.Expect(get(ctx, g, y).Spec.HostRef).NotTo(BeNil())
+			g.Expect(comp.Called("CreateMachine c-y29")).To(BeTrue())
+			g.Expect(record(ctx, g).Spec.Quarantine).To(BeNil())
+		}).WithTimeout(time.Minute).Should(Succeed())
+		snap := cc.SnapshotEtcd(ctx)
+
+		By("after the snapshot, z is placed on H and runs")
+		z := newInstance(ctx, "z29", runtimev1alpha1.PowerOn)
+		Eventually(func(g Gomega) {
+			g.Expect(get(ctx, g, z).Spec.HostRef).NotTo(BeNil())
+			resp, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "c-z29"})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(resp.GetMachine().GetState()).To(Equal(machinev1alpha1.MachineState_MACHINE_STATE_RUNNING))
+		}).WithTimeout(time.Minute).Should(Succeed())
+		comp.Stop()
+		sched.Stop()
+
+		By("the etcd is restored: H's record claims Consistent, without z")
+		cc.RestoreEtcd(ctx, snap)
+		Expect(record(ctx, Default).Spec.Quarantine).To(BeNil())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(z), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound))
+
+		By("step 1: hack/cell-restore-quarantine.sh, with only the cell-apiserver up")
+		binary, err := gexec.Build("github.com/ectobase/ectobase/cmd/ectobase-cell-scheduler")
+		Expect(err).NotTo(HaveOccurred())
+		script := exec.Command("bash", filepath.Join("..", "..", "hack", "cell-restore-quarantine.sh"), "restored from the snapshot")
+		script.Env = append(script.Environ(), "KUBECONFIG="+testenv.WriteKubeconfig(cc.AdminConfig()), "CELL_SCHEDULER="+binary)
+		session, err := gexec.Start(script, GinkgoWriter, GinkgoWriter)
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(session).WithTimeout(time.Minute).Should(gexec.Exit(0))
+		cfg := &runtimev1alpha1.CellConfiguration{}
+		Expect(c.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellConfigurationName}, cfg)).To(Succeed())
+		Expect(cfg.Spec.Restore).NotTo(BeNil())
+		Expect(cfg.Spec.Restore.Phase).To(Equal(runtimev1alpha1.CellRestoreEstablished))
+		rec := record(ctx, Default)
+		Expect(rec.Spec.RestorePending).To(BeTrue())
+		Expect(rec.Spec.Quarantine).NotTo(BeNil())
+
+		By("step 2: the processes run again; w waits, and y is asked to run: nothing is placed or activated on H")
+		sched = runScheduler()
+		comp = runComputelet()
+		w := newInstance(ctx, "w29", runtimev1alpha1.PowerOn)
+		Eventually(func(g Gomega) {
+			cur := get(ctx, g, y)
+			cur.Spec.Power = runtimev1alpha1.PowerOn
+			g.Expect(c.Update(ctx, cur)).To(Succeed())
+		}).Should(Succeed())
+		By("step 3: H's inventory finds z's machine, which etcd lost: ForeignMachines")
+		Eventually(func(g Gomega) {
+			h := &runtimev1alpha1.Host{}
+			g.Expect(c.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
+			g.Expect(h.Status.Inventory).NotTo(BeNil())
+			g.Expect(h.Status.Inventory.ForeignMachines).To(ContainElement(HaveField("ID", "c-z29")))
+			rec := record(ctx, g)
+			g.Expect(rec.Spec.Quarantine).NotTo(BeNil())
+			g.Expect(rec.Spec.Quarantine.All()).To(ContainElement(runtimev1alpha1.QuarantineForeignMachines))
+			g.Expect(rec.Spec.RestorePending).To(BeTrue())
+		}).WithTimeout(time.Minute).Should(Succeed())
+		quiet := func() {
+			GinkgoHelper()
+			Consistently(func(g Gomega) {
+				g.Expect(get(ctx, g, w).Spec.HostRef).To(BeNil(), "no placement on H")
+				g.Expect(comp.Calls()).NotTo(ContainElement("UpdatePower c-y29"), "no gated activation of y")
+				g.Expect(comp.Calls()).NotTo(ContainElement(HaveSuffix(" c-z29")), "z's machine is preserved")
+			}).WithTimeout(3 * time.Second).Should(Succeed())
+		}
+		quiet()
+
+		By("step 4: the operator removes z's machine; the inventory quarantine clears, and the barrier stays (#39)")
+		_, err = rt.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: &machinev1alpha1.MachineRef{Id: "c-z29", MachineId: "m-z29", Epoch: 1}})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			rec := record(ctx, g)
+			g.Expect(rec.Spec.Quarantine).To(BeNil())
+			g.Expect(rec.Spec.RestorePending).To(BeTrue(), "only the admin's restore clear lowers it")
+		}).WithTimeout(time.Minute).Should(Succeed())
+		quiet()
+
+		By("step 5 is refused on a record the scheduler cleared: the barrier is lowered only under a quarantine")
+		cleared := record(ctx, Default)
+		cleared.Spec.RestorePending = false
+		err = c.Update(ctx, cleared)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
+		Expect(err.Error()).To(ContainSubstring("only under a quarantine"))
+
+		// The scheduler clears a quarantine whose evidence holds, restorePending
+		// or not, so the admin's quarantine and restore clear would race
+		// it: the admin stops it meanwhile (reported; see the B7.4c.7 notes).
+		By("step 5: with the scheduler stopped, the admin quarantines the record anew, and lowers the barrier with the clear once the inventory echoes it")
+		sched.Stop()
+		nonce := "restore-clear-" + uuidShort()
+		Eventually(func(g Gomega) {
+			rec := record(ctx, g)
+			rec.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineInventoryPending,
+				Message: "the restore clear", Since: metav1.Now(), InventoryNonce: nonce}
+			g.Expect(c.Update(ctx, rec)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			h := &runtimev1alpha1.Host{}
+			g.Expect(c.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
+			rec := record(ctx, g)
+			rec.Spec.RestorePending, rec.Spec.Quarantine = false, nil
+			rec.Spec.Capacity, rec.Spec.ForeignUsage = testenv.Capacity(h), testenv.ForeignUsage(h)
+			g.Expect(c.Update(ctx, rec)).To(Succeed())
+		}).WithTimeout(time.Minute).Should(Succeed())
+		sched = runScheduler()
+		Eventually(func(g Gomega) {
+			cfg := &runtimev1alpha1.CellConfiguration{}
+			g.Expect(c.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellConfigurationName}, cfg)).To(Succeed())
+			cfg.Spec.Restore = nil
+			g.Expect(c.Update(ctx, cfg)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(get(ctx, g, w).Spec.HostRef).NotTo(BeNil())
+			g.Expect(comp.Called("UpdatePower c-y29")).To(BeTrue())
+		}).WithTimeout(time.Minute).Should(Succeed())
 	})
 })
