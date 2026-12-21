@@ -4,6 +4,7 @@
 package broker_test
 
 import (
+	"reflect"
 	"context"
 	"errors"
 	"sync"
@@ -685,5 +686,27 @@ func TestLeaseOfAnotherIncarnation(t *testing.T) {
 		now, &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: time.Hour}}, true, allLive)
 	if r.Hosts.Schedulable != 0 || r.Hosts.Unavailable != 1 {
 		t.Fatalf("counts %+v, want the host unavailable and not schedulable", r.Hosts)
+	}
+}
+
+// TestReportNamesItsIncarnations (design §4.26): the report carries the
+// cell's Host incarnations, sorted by name, with their storage-network
+// addresses, and a changed incarnation is written at once.
+func TestReportNamesItsIncarnations(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	h2, h1 := host("h2", ready(true)), host("h1", ready(true))
+	h1.UID, h2.UID = "u1", "u2"
+	h1.Status.Addresses = []string{"192.0.2.1"}
+	live := func(*coordinationv1.Lease) bool { return true }
+	r := broker.Report([]runtimev1alpha1.Host{h2, h1}, map[string]*coordinationv1.Lease{}, live, now, nil, true, allLive)
+	want := []computev1alpha1.CellHost{{Name: "h1", UID: "u1", Addresses: []string{"192.0.2.1"}}, {Name: "h2", UID: "u2"}}
+	if !reflect.DeepEqual(r.Incarnations, want) {
+		t.Fatalf("incarnations %+v, want %+v", r.Incarnations, want)
+	}
+	replaced := r
+	replaced.Incarnations = []computev1alpha1.CellHost{{Name: "h1", UID: "u1-again"}, {Name: "h2", UID: "u2"}}
+	c := broker.Cadence{Interval: time.Hour, Cell: "cell-a"}
+	if !c.Due(r, replaced, broker.DefaultHealthMinSpacing) {
+		t.Fatal("a host replaced is a meaningful change")
 	}
 }

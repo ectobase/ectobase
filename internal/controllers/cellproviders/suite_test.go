@@ -40,5 +40,6 @@ var _ = BeforeSuite(func() {
 	mgr, err := ctrl.NewManager(centralCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&cellproviders.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())
+	Expect((&cellproviders.ReportReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 })

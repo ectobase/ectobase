@@ -45,6 +45,9 @@ const (
 	kindInstance
 	kindNetwork
 	kindVolume
+	// kindReport: a HostProviderStatus central made for the cell's hosts,
+	// labelled with its pool; read only (design §4.26).
+	kindReport
 )
 
 // kinds are the covered resources, by group. Any other resource of these
@@ -52,7 +55,8 @@ const (
 // resource not listed here.
 var kinds = map[string]map[string]kind{
 	computev1alpha1.SchemeGroupVersion.Group: {"computecells": kindCell, "machinepools": kindPool, "machineclasses": kindClass},
-	runtimev1alpha1.SchemeGroupVersion.Group: {"machineinstances": kindInstance, "networkattachments": kindNetwork, "volumeattachments": kindVolume},
+	runtimev1alpha1.SchemeGroupVersion.Group: {"machineinstances": kindInstance, "networkattachments": kindNetwork, "volumeattachments": kindVolume,
+		"hostproviderstatuses": kindReport},
 }
 
 // judged reports whether k's objects are judged by their assignment (Judge).
@@ -338,6 +342,10 @@ func (s *Store) own(scope Scope, obj runtime.Object) bool {
 		return m.GetName() == scope.Cell && m.GetUID() == scope.CellUID
 	case kindPool:
 		return m.GetName() == scope.Pool && m.GetUID() == scope.PoolUID
+	case kindReport:
+		// Central labels a report with the pool of the cell whose host it
+		// is; the label is central's (no cell writes a report).
+		return m.GetLabels()[runtimev1alpha1.LabelPool] == scope.Pool
 	}
 	return true
 }
@@ -372,7 +380,7 @@ func (s *Store) disagreement(name string) error {
 // carry credentials) is what the cell's broker reads and copies to its
 // pool, by design. Isolation keeps it to the cell of its pool.
 func (s *Store) readable() bool {
-	return s.sub == "" || (s.sub == "status" && s.kind != kindVolume && s.kind != kindClass)
+	return s.sub == "" || (s.sub == "status" && s.kind != kindVolume && s.kind != kindClass && s.kind != kindReport)
 }
 
 func (s *Store) Get(ctx context.Context, name string, opts *metav1.GetOptions) (runtime.Object, error) {

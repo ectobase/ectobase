@@ -6,6 +6,7 @@ package centralcell_test
 import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -62,5 +63,43 @@ var _ = Describe("provider discovery", func() {
 		Expect(a.C.Get(ctx, client.ObjectKey{Name: a.Name}, own)).To(Succeed())
 		own.Status.Providers = []computev1alpha1.CellProvider{{Kind: cellproviders.KindVolumePool, Name: private, UID: pool.UID}}
 		Expect(apierrors.IsForbidden(a.C.Status().Update(ctx, own))).To(BeTrue())
+	})
+})
+
+// A cell reads the reports central made for its own hosts, by its pool's
+// label, and no other cell's (design §4.26; plan B PR.4).
+var _ = Describe("central provider reports", func() {
+	It("are read by their own cell only", func(ctx SpecContext) {
+		a, b := newCell(ctx, "ra"), newCell(ctx, "rb")
+		report := func(pool, host string) *runtimev1alpha1.HostProviderStatus {
+			r := &runtimev1alpha1.HostProviderStatus{
+				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(types.UID(host), runtimev1alpha1.ProviderVolumePool, "pool-uid"),
+					Labels: map[string]string{runtimev1alpha1.LabelPool: pool}},
+				Spec: runtimev1alpha1.HostProviderStatusSpec{
+					HostRef:     runtimev1alpha1.HostReference{Name: "h", UID: types.UID(host)},
+					ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph", UID: "pool-uid"},
+				},
+			}
+			Expect(central.Create(ctx, r)).To(Succeed())
+			DeferCleanup(func(ctx SpecContext) { Expect(client.IgnoreNotFound(central.Delete(ctx, r))).To(Succeed()) })
+			return r
+		}
+		ra, rb := report(a.Pool, uniq("ha")), report(b.Pool, uniq("hb"))
+
+		own := &runtimev1alpha1.HostProviderStatusList{}
+		Expect(a.C.List(ctx, own, client.MatchingLabels{runtimev1alpha1.LabelPool: a.Pool})).To(Succeed())
+		Expect(own.Items).To(HaveLen(1))
+		Expect(own.Items[0].Name).To(Equal(ra.Name))
+		Expect(a.C.Get(ctx, client.ObjectKeyFromObject(ra), &runtimev1alpha1.HostProviderStatus{})).To(Succeed())
+		err := a.C.Get(ctx, client.ObjectKeyFromObject(rb), &runtimev1alpha1.HostProviderStatus{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "another cell's report: %v", err)
+		Expect(apierrors.IsForbidden(a.C.List(ctx, &runtimev1alpha1.HostProviderStatusList{}, client.MatchingLabels{runtimev1alpha1.LabelPool: b.Pool}))).To(BeTrue())
+
+		By("and writes none of them")
+		got := &runtimev1alpha1.HostProviderStatus{}
+		Expect(a.C.Get(ctx, client.ObjectKeyFromObject(ra), got)).To(Succeed())
+		got.Status.ObservedHostUID = got.Spec.HostRef.UID
+		Expect(apierrors.IsForbidden(a.C.Status().Update(ctx, got))).To(BeTrue())
+		Expect(apierrors.IsForbidden(a.C.Delete(ctx, got))).To(BeTrue())
 	})
 })

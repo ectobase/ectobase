@@ -29,6 +29,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.CellFailureDomainApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellHealth"):
 		return &computev1alpha1.CellHealthApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("CellHost"):
+		return &computev1alpha1.CellHostApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellHostCounts"):
 		return &computev1alpha1.CellHostCountsApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellProvider"):

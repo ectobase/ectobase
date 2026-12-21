@@ -29,6 +29,10 @@ type ComputeCellStatusApplyConfiguration struct {
 	// applicability only, never readiness: the broker reads it from its own
 	// ComputeCell, and reads no provider object (design §4.26).
 	Providers []CellProviderApplyConfiguration `json:"providers,omitempty"`
+	// Hosts are the cell's current Host incarnations with their
+	// storage-network addresses, written by its broker: central makes one
+	// HostProviderStatus per host and provider from them (design §4.26).
+	Hosts []CellHostApplyConfiguration `json:"hosts,omitempty"`
 }
 
 // ComputeCellStatusApplyConfiguration constructs a declarative configuration of the ComputeCellStatus type for use with
@@ -75,6 +79,19 @@ func (b *ComputeCellStatusApplyConfiguration) WithProviders(values ...*CellProvi
 			panic("nil value passed to WithProviders")
 		}
 		b.Providers = append(b.Providers, *values[i])
+	}
+	return b
+}
+
+// WithHosts adds the given value to the Hosts field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Hosts field.
+func (b *ComputeCellStatusApplyConfiguration) WithHosts(values ...*CellHostApplyConfiguration) *ComputeCellStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithHosts")
+		}
+		b.Hosts = append(b.Hosts, *values[i])
 	}
 	return b
 }

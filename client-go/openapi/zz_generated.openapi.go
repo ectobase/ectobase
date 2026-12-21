@@ -27,6 +27,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 	return map[string]common.OpenAPIDefinition{
 		v1alpha1.CellFailureDomain{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_CellFailureDomain(ref),
 		v1alpha1.CellHealth{}.OpenAPIModelName():                           schema_ectobase_api_compute_v1alpha1_CellHealth(ref),
+		v1alpha1.CellHost{}.OpenAPIModelName():                             schema_ectobase_api_compute_v1alpha1_CellHost(ref),
 		v1alpha1.CellHostCounts{}.OpenAPIModelName():                       schema_ectobase_api_compute_v1alpha1_CellHostCounts(ref),
 		v1alpha1.CellProvider{}.OpenAPIModelName():                         schema_ectobase_api_compute_v1alpha1_CellProvider(ref),
 		v1alpha1.CellReference{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_CellReference(ref),
@@ -527,6 +528,52 @@ func schema_ectobase_api_compute_v1alpha1_CellHealth(ref common.ReferenceCallbac
 	}
 }
 
+func schema_ectobase_api_compute_v1alpha1_CellHost(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellHost is one current Host incarnation of a cell.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"addresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"name", "uid"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_compute_v1alpha1_CellHostCounts(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -888,11 +935,29 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellStatus(ref common.Reference
 							},
 						},
 					},
+					"hosts": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Hosts are the cell's current Host incarnations with their storage-network addresses, written by its broker: central makes one HostProviderStatus per host and provider from them (design §4.26).",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.CellHost{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.CellHealth{}.OpenAPIModelName(), v1alpha1.CellProvider{}.OpenAPIModelName(), v1alpha1.CellRegistration{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			v1alpha1.CellHealth{}.OpenAPIModelName(), v1alpha1.CellHost{}.OpenAPIModelName(), v1alpha1.CellProvider{}.OpenAPIModelName(), v1alpha1.CellRegistration{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

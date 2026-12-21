@@ -53,6 +53,17 @@ type ComputeCellStatus struct {
 	// applicability only, never readiness: the broker reads it from its own
 	// ComputeCell, and reads no provider object (design §4.26).
 	Providers []CellProvider
+	// Hosts are the cell's current Host incarnations with their
+	// storage-network addresses, written by its broker: central makes one
+	// HostProviderStatus per host and provider from them (design §4.26).
+	Hosts []CellHost
+}
+
+// CellHost is one current Host incarnation of a cell.
+type CellHost struct {
+	Name      string
+	UID       types.UID
+	Addresses []string
 }
 
 // CellProvider is one provider that applies to a cell.

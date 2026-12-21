@@ -5,6 +5,7 @@ package compute
 
 import (
 	"context"
+	"net"
 	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -137,6 +138,25 @@ func validateComputeCell(c *ComputeCell) field.ErrorList {
 	}
 	if h := c.Status.Health; h != nil && h.Sequence < 0 {
 		errs = append(errs, field.Invalid(status.Child("health", "sequence"), h.Sequence, "must not be negative"))
+	}
+	hostNames := map[string]bool{}
+	for i, h := range c.Status.Hosts {
+		path := status.Child("hosts").Index(i)
+		for _, msg := range validation.IsDNS1123Subdomain(h.Name) {
+			errs = append(errs, field.Invalid(path.Child("name"), h.Name, msg))
+		}
+		if h.UID == "" {
+			errs = append(errs, field.Required(path.Child("uid"), "the Host incarnation"))
+		}
+		if hostNames[h.Name] {
+			errs = append(errs, field.Duplicate(path.Child("name"), h.Name))
+		}
+		hostNames[h.Name] = true
+		for j, a := range h.Addresses {
+			if net.ParseIP(a) == nil {
+				errs = append(errs, field.Invalid(path.Child("addresses").Index(j), a, "must be an IP address"))
+			}
+		}
 	}
 	type key struct{ kind, name string }
 	seen := map[key]bool{}

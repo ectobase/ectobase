@@ -122,6 +122,15 @@ func TestComputeCellStatus(t *testing.T) {
 		{"a condition type twice", cell, func(c *compute.ComputeCell) {
 			c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionSchedulingReady, Status: metav1.ConditionTrue})
 		}, false},
+		{"its Host incarnations", cell, func(c *compute.ComputeCell) {
+			c.Status.Hosts = []compute.CellHost{{Name: "h1", UID: "hu-1", Addresses: []string{"192.0.2.1"}}}
+		}, true},
+		{"its providers (central's)", cell, func(c *compute.ComputeCell) {
+			c.Status.Providers = []compute.CellProvider{{Kind: "VolumePool", Name: "ceph-b", UID: "pool-b"}}
+		}, false},
+		{"its Host incarnations before registration", empty, func(c *compute.ComputeCell) {
+			c.Status.Hosts = []compute.CellHost{{Name: "h1", UID: "hu-1"}}
+		}, false},
 		{"a label", cell, func(c *compute.ComputeCell) { c.Labels = map[string]string{"x": "y"} }, false},
 		{"the spec", cell, func(c *compute.ComputeCell) { c.Spec.Revoked = true }, false},
 	} {

@@ -71,6 +71,11 @@ func TestComputeCellValidation(t *testing.T) {
 	if errs := neg.Validate(context.Background()); len(errs) == 0 {
 		t.Error("a negative health sequence must be refused")
 	}
+	hosted := ok()
+	hosted.Status.Hosts = []CellHost{{Name: "h1", UID: "u1", Addresses: []string{"192.0.2.1"}}, {Name: "h1", UID: "u2"}, {Name: "h2", Addresses: []string{"192.0.2.0/24"}}}
+	if errs := hosted.Validate(context.Background()); len(errs) != 3 {
+		t.Errorf("hosts: %v, want a duplicate, a missing UID and a CIDR", errs)
+	}
 	provided := ok()
 	provided.Status.Providers = []CellProvider{{Kind: "VolumePool", Name: "ceph-a", UID: "u1"}, {Kind: "NetworkPlugin", Name: "evpn", UID: "u2"}}
 	if errs := provided.Validate(context.Background()); len(errs) > 0 {

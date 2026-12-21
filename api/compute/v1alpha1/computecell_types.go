@@ -69,6 +69,21 @@ type ComputeCellStatus struct {
 	// +optional
 	// +listType=atomic
 	Providers []CellProvider `json:"providers,omitempty"`
+	// Hosts are the cell's current Host incarnations with their
+	// storage-network addresses, written by its broker: central makes one
+	// HostProviderStatus per host and provider from them (design §4.26).
+	// +optional
+	// +listType=atomic
+	Hosts []CellHost `json:"hosts,omitempty"`
+}
+
+// CellHost is one current Host incarnation of a cell.
+type CellHost struct {
+	Name string    `json:"name"`
+	UID  types.UID `json:"uid"`
+	// +optional
+	// +listType=atomic
+	Addresses []string `json:"addresses,omitempty"`
 }
 
 // CellProvider is one provider that applies to a cell.

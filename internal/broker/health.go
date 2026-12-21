@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"hash/fnv"
 	"slices"
+	"strings"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -61,6 +63,10 @@ type HealthReport struct {
 	// the copies whose delivery the cell refuses, reflected from the
 	// broker's own report on its CellIdentity.
 	Delivery metav1.Condition
+	// Incarnations are the cell's current Host incarnations by name, with
+	// their storage-network addresses: ComputeCell status.hosts, from which
+	// central makes the cell's provider reports (design §4.26).
+	Incarnations []computev1alpha1.CellHost
 }
 
 // conditions are the report's conditions, in the order they are written.
@@ -204,6 +210,7 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 		spec = *cfg
 	}
 	inService, healthy := 0, 0
+	var incarnations []computev1alpha1.CellHost
 	for i := range hosts {
 		h := &hosts[i]
 		// A Lease is evidence only for the incarnation its holder names.
@@ -229,6 +236,7 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 		if cfg != nil && hosteligibility.Eligible(h, lease, nil, live, now, spec) {
 			c.Schedulable++
 		}
+		incarnations = append(incarnations, computev1alpha1.CellHost{Name: h.Name, UID: h.UID, Addresses: slices.Clone(h.Status.Addresses)})
 		if !h.Spec.Drain && !isLost {
 			inService++
 			if isLive && isReady {
@@ -236,8 +244,10 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 			}
 		}
 	}
+	slices.SortFunc(incarnations, func(a, b computev1alpha1.CellHost) int { return strings.Compare(a.Name, b.Name) })
 	rep := HealthReport{
 		Hosts:                   c,
+		Incarnations:            incarnations,
 		SchedulingReady:         schedulingReady(ctl, cfg != nil, c),
 		RecoveryControllerReady: recoveryControllerReady(ctl),
 		// The reporter sets it from the credential agent's status.
@@ -299,7 +309,7 @@ func (c Cadence) Due(last, cur HealthReport, sinceLast time.Duration) bool {
 	if sinceLast < c.minSpacing() {
 		return false
 	}
-	if last.Hosts != cur.Hosts {
+	if last.Hosts != cur.Hosts || !equality.Semantic.DeepEqual(last.Incarnations, cur.Incarnations) {
 		return true
 	}
 	lc, cc := last.conditions(), cur.conditions()
@@ -510,6 +520,19 @@ func (r *HealthReporter) Write(ctx context.Context, rep HealthReport) error {
 		return err
 	}
 	if err := unstructured.SetNestedField(u.Object, health, "status", "health"); err != nil {
+		return err
+	}
+	hosts := make([]any, 0, len(rep.Incarnations))
+	for _, h := range rep.Incarnations {
+		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&h)
+		if err != nil {
+			return err
+		}
+		hosts = append(hosts, m)
+	}
+	if len(hosts) == 0 {
+		unstructured.RemoveNestedField(u.Object, "status", "hosts")
+	} else if err := unstructured.SetNestedSlice(u.Object, hosts, "status", "hosts"); err != nil {
 		return err
 	}
 	conditions, _, err := unstructured.NestedSlice(u.Object, "status", "conditions")

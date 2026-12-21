@@ -123,6 +123,10 @@ func main() {
 		log.Error(err, "setting up the cell providers projection")
 		os.Exit(1)
 	}
+	if err := (&cellproviders.ReportReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		log.Error(err, "setting up the cells' provider reports")
+		os.Exit(1)
+	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		log.Error(err, "adding health check")
 		os.Exit(1)

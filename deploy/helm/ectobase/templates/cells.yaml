@@ -53,6 +53,9 @@ rules:
   - apiGroups: ["runtime.ectobase.dev"]
     resources: ["machineinstances/status", "networkattachments/status"]
     verbs: ["get", "update", "patch"]
+  - apiGroups: ["runtime.ectobase.dev"]
+    resources: ["hostproviderstatuses"]
+    verbs: ["get", "list", "watch"]
 ---
 # One binding for every cell, to the cells' group. Nothing else may carry
 # that group: no CSR signer may issue a certificate with
