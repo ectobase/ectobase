@@ -145,20 +145,7 @@ var _ = Describe("migration fields", func() {
 		Expect(gotVC.Spec.LiveMigration).To(BeTrue())
 	})
 
-	It("carries a host's drain, an instance's migration fields and a grant's live migration", func() {
-		host := &runtimev1alpha1.Host{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: "drained-"},
-			Spec: runtimev1alpha1.HostSpec{
-				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-				Drain:     true,
-			},
-		}
-		Expect(k8sClient.Create(ctx, host)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, host)
-		gotHost := &runtimev1alpha1.Host{}
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(host), gotHost)).To(Succeed())
-		Expect(gotHost.Spec.Drain).To(BeTrue())
-
+	It("carries an instance's migration fields and a grant's live migration", func() {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2"},
 			Spec: runtimev1alpha1.MachineInstanceSpec{

@@ -1088,3 +1088,16 @@ func TestStorageProviderRefIsSetOnce(t *testing.T) {
 		t.Errorf("no UID: %v", errs)
 	}
 }
+
+// TestHostName: a Host's name is a DNS label (cell-apiserver spec §4.2).
+func TestHostName(t *testing.T) {
+	h := validHost()
+	for _, name := range []string{strings.Repeat("a", 64), "host.example"} {
+		if len(h.ValidateName(name, false)) == 0 {
+			t.Errorf("name %q accepted", name)
+		}
+	}
+	if msgs := h.ValidateName("hv-01", false); len(msgs) != 0 {
+		t.Errorf("hv-01 refused: %v", msgs)
+	}
+}

@@ -12,7 +12,9 @@ var CentralOnlyKinds = []string{"Fence"}
 
 // CellOnlyKinds are the runtime.ectobase.dev kinds that only a cell serves:
 // a CellIdentity is the cell's own (cell-controllers spec §3.5), and so are
-// its CellConfiguration (§5.5) and its hosts' HostAllocations (cell
+// its CellConfiguration (§5.5), its Hosts and their HostAllocations (cell
 // allocation and fencing design §4.2), and the hypervisor credentials it
-// retired (§4.20).
-var CellOnlyKinds = []string{"CellIdentity", "CellConfiguration", "HostAllocation", "RevokedHostCredential"}
+// retired (§4.20). Central owns no Host: it learns a cell's hosts only as
+// the summaries the broker reports (ComputeCell status.hosts and health,
+// an instance's host facts).
+var CellOnlyKinds = []string{"CellIdentity", "CellConfiguration", "Host", "HostAllocation", "RevokedHostCredential"}
