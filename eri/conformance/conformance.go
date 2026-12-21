@@ -69,6 +69,11 @@
 // real provider reaches asynchronously, such as a machine's RUNNING state, is
 // checked by eventual assertions bounded by the fixture's tolerance.
 //
+// The safe-retry rows run for each operation an endpoint lists in
+// eri.ectobase.dev/safe-retry: a repeat of the same identity has the effect
+// of one call, and a delayed copy of an earlier call, sent after the call
+// that released or superseded what it sets up, never recreates it.
+//
 // Subtests use unique subject ids, so one long-lived server can serve them
 // all. Failures name the expected reason.
 //

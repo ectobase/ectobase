@@ -52,6 +52,8 @@ func NewVolumePlugin() *VolumePlugin {
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{volumepluginv1alpha1.VolumePlugin_ServiceDesc.ServiceName},
+			// An unstaged attachment id is never staged again (the tracker).
+			Capabilities: map[string]string{"eri.ectobase.dev/safe-retry": "Stage"},
 		},
 	}
 }
@@ -141,7 +143,7 @@ func (f *VolumePlugin) Unstage(_ context.Context, req *volumepluginv1alpha1.Unst
 		f.released[req.GetAttachmentId()] = released{subject: vol, epoch: epoch}
 	}
 	if volumeID != "" {
-		f.tracker.Release(volumeID, req.GetAttachmentId())
+		f.tracker.Tombstone(volumeID, req.GetAttachmentId())
 	}
 	return &volumepluginv1alpha1.UnstageResponse{}, nil
 }

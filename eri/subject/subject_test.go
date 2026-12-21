@@ -787,3 +787,18 @@ func TestTrackerConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestTrackerTombstone: Tombstone records a release that overtook its
+// acquire also on a subject never seen, which Release leaves unrecorded
+// (§7.9); a provider promising safe retry uses it.
+func TestTrackerTombstone(t *testing.T) {
+	tr := subject.NewTracker(subject.NodeTier)
+	tr.Release("fresh", "a")
+	if err := tr.Acquire("fresh", "a", 1, subject.Active); err != nil {
+		t.Fatalf("Release recorded nothing on an unknown subject, as §7.9 says: %v", err)
+	}
+	tr.Tombstone("other", "b")
+	if err := tr.Acquire("other", "b", 1, subject.Active); eristatus.Reason(err) != eristatus.ReasonConflict {
+		t.Fatalf("the acquire that a Tombstone overtook: %v, want CONFLICT", err)
+	}
+}

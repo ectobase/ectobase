@@ -6,6 +6,8 @@ package runtime
 import (
 	"encoding/json"
 	"math"
+	"slices"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -51,6 +53,24 @@ func AllocationBytes(obj any) int {
 // it carries it, and the record keeps it for audit (design §4.21).
 const AnnotationQuarantineReleaseReason = "runtime.ectobase.dev/quarantine-release-reason"
 
+// AnnotationQuarantineReleasedUntil, on a HostAllocation, is the latest
+// spec.lostQuarantineUntil a cell admin's release lowered (RFC 3339). The
+// server writes it, never a client: a write that lowers the quarantine
+// records the deadline it lowered, and every other write keeps the stored
+// value. The scheduler raises the quarantine again only from a deadline
+// later than it (a new loss), so an admin's release stays released.
+const AnnotationQuarantineReleasedUntil = "runtime.ectobase.dev/quarantine-released-until"
+
+// ReleasedUntil is the deadline a cell admin's release lowered, from a
+// record's annotations (AnnotationQuarantineReleasedUntil), if any.
+func ReleasedUntil(annotations map[string]string) *metav1.Time {
+	t, err := time.Parse(time.RFC3339, annotations[AnnotationQuarantineReleasedUntil])
+	if err != nil {
+		return nil
+	}
+	return &metav1.Time{Time: t}
+}
+
 // QuarantineReason is why a HostAllocation is quarantined (design §4.17).
 type QuarantineReason string
 
@@ -64,6 +84,10 @@ const (
 	// QuarantineUnresolvedOperations: the inventory reports a runtime
 	// operation of uncertain outcome.
 	QuarantineUnresolvedOperations QuarantineReason = "UnresolvedOperations"
+	// QuarantineJournalMissing: the inventory reports the host's operation
+	// journal missing or not verified (InventoryComplete=False with a
+	// journal reason): what it would hold uncertain is unknown.
+	QuarantineJournalMissing QuarantineReason = "JournalMissing"
 	// QuarantineMissingRecord: no record existed while an instance was bound
 	// to the incarnation; the record was created to carry this.
 	QuarantineMissingRecord QuarantineReason = "MissingRecord"
@@ -76,13 +100,13 @@ const (
 
 // QuarantineReasons are the reasons a record is quarantined for.
 var QuarantineReasons = []QuarantineReason{QuarantineInventoryPending, QuarantineForeignMachines, QuarantineUnresolvedOperations,
-	QuarantineMissingRecord, QuarantineMissingReservation, QuarantineEntryMismatch}
+	QuarantineJournalMissing, QuarantineMissingRecord, QuarantineMissingReservation, QuarantineEntryMismatch}
 
 // InventoryQuarantine reports whether reason is an inventory quarantine
 // (no gated operation runs), not an allocation one (design §4.8).
 func InventoryQuarantine(reason QuarantineReason) bool {
 	switch reason {
-	case QuarantineInventoryPending, QuarantineForeignMachines, QuarantineUnresolvedOperations:
+	case QuarantineInventoryPending, QuarantineForeignMachines, QuarantineUnresolvedOperations, QuarantineJournalMissing:
 		return true
 	}
 	return false
@@ -183,12 +207,39 @@ type AllocationCapacity struct {
 
 // AllocationQuarantine is why and since when a record is quarantined.
 type AllocationQuarantine struct {
-	Reason  QuarantineReason
+	Reason QuarantineReason
+	// Reasons are every reason the record is quarantined for, Reason first
+	// (design §4.17): each is independent, and holds until its own evidence
+	// removes it, or the whole quarantine clears. Empty is Reason alone.
+	Reasons []QuarantineReason
 	Message string
 	Since   metav1.Time
-	// InventoryNonce is new whenever the quarantine is set: a clearing
-	// inventory echoes it.
+	// InventoryNonce is new whenever the quarantine is set, and whenever a
+	// reason is added: a clearing inventory echoes it.
 	InventoryNonce string
+}
+
+// All are q's reasons (Reasons, or Reason alone), Reason first.
+func (q *AllocationQuarantine) All() []QuarantineReason {
+	if q == nil {
+		return nil
+	}
+	if len(q.Reasons) == 0 {
+		return []QuarantineReason{q.Reason}
+	}
+	return q.Reasons
+}
+
+// Has says whether q holds reason.
+func (q *AllocationQuarantine) Has(reason QuarantineReason) bool {
+	return slices.Contains(q.All(), reason)
+}
+
+// InventoryQuarantined says whether q holds an inventory reason: no gated
+// operation runs (design §4.8), but the exact repeat of an unresolved
+// operation under UnresolvedOperations alone.
+func (q *AllocationQuarantine) InventoryQuarantined() bool {
+	return slices.ContainsFunc(q.All(), InventoryQuarantine)
 }
 
 // ForeignUsage is usage the record did not allocate.

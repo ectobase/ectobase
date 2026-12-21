@@ -38,6 +38,10 @@ type Options struct {
 	// SweepGate, when set, holds each sweep until it receives (a test
 	// seam: placement waits for the first).
 	SweepGate <-chan struct{}
+	// AfterWrite, when set, is called after each reservation and each
+	// binding the cell answered 2xx, with StepReserve or StepBind: the
+	// cellfaults build's crash hook (a test seam; nil in production).
+	AfterWrite func(step string)
 }
 
 // Assemble adds to mgr, the cell scheduler's manager on the cell
@@ -83,6 +87,7 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 		Tracker:        renewer.Tracker,
 		Classified:     sweep.Classified,
 		Records:        records,
+		AfterWrite:     o.AfterWrite,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the host scheduler: %w", err)
 	}

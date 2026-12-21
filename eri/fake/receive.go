@@ -49,11 +49,13 @@ type MigrationLink struct {
 	mu sync.Mutex
 	// receives are the targets' receives, by the target's endpoint.
 	receives map[string]*receiveRecord
+	// acks are the attempts whose acknowledgement is held (HoldAck).
+	acks map[string]*ackHold
 }
 
 // NewMigrationLink returns a link no fake has joined yet.
 func NewMigrationLink() *MigrationLink {
-	return &MigrationLink{receives: map[string]*receiveRecord{}}
+	return &MigrationLink{receives: map[string]*receiveRecord{}, acks: map[string]*ackHold{}}
 }
 
 // receiveRecord is a target's receive.
@@ -371,4 +373,71 @@ func (f *MachineRuntime) Receive(id, attempt string) bool {
 	}
 	endpoint := migrationEndpoint(id)
 	return f.link.move(endpoint, attempt, receiveReceiving, receivePreparing) && f.link.move(endpoint, attempt, receivePaused, receiveReceiving)
+}
+
+// ackHold is HoldAck of one attempt.
+type ackHold struct {
+	forwarded, decided, succeeded bool
+}
+
+// HoldAck holds the acknowledgement of attempt's transfer (design §7 #34,
+// "the fake relay recorded complete-forwarded"): when the transfer
+// completes, the relay forwards its Complete to the target, which is
+// RECEIVED_PAUSED (CompleteForwarded reports it), and the source hears no
+// acknowledgement: its attempt stays RUNNING until Ack says what it
+// reports. Call it before the transfer completes. It is safe while the
+// fakes serve.
+func (l *MigrationLink) HoldAck(attempt string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.acks[attempt] = &ackHold{}
+}
+
+// CompleteForwarded reports whether the relay forwarded the Complete of
+// attempt, whose acknowledgement HoldAck holds, to its target. The source
+// notices its transfer's end when it is next asked (GetMachine,
+// ListMachines), as a polling computelet does.
+func (l *MigrationLink) CompleteForwarded(attempt string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	h := l.acks[attempt]
+	return h != nil && h.forwarded
+}
+
+// Ack ends HoldAck of attempt: the source reports SUCCEEDED, or, if not
+// succeeded, FAILED with its transfer started (the target keeps what it
+// received). It takes effect when the source is next asked.
+func (l *MigrationLink) Ack(attempt string, succeeded bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if h := l.acks[attempt]; h != nil {
+		h.decided, h.succeeded = true, succeeded
+	}
+}
+
+// heldAck reports whether a, a running attempt on l, stays RUNNING at now
+// because its acknowledgement is held: once its transfer completed, its
+// Complete is forwarded to the target first. An Ack decided ends the hold,
+// with a's outcome set to what it says. The caller holds the source fake's
+// lock.
+func (l *MigrationLink) heldAck(a *migrationAttempt, now time.Time) bool {
+	id := a.status.GetAttemptId()
+	l.mu.Lock()
+	h := l.acks[id]
+	l.mu.Unlock()
+	if h == nil || now.Before(a.settle) || a.outcome != MigrationSucceeds {
+		return false
+	}
+	l.move(a.status.GetTargetEndpoint(), id, receivePaused, receiveReceiving)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	h.forwarded = true
+	if !h.decided {
+		return true
+	}
+	if !h.succeeded {
+		a.outcome = MigrationFailsAfterTransfer
+	}
+	delete(l.acks, id)
+	return false
 }

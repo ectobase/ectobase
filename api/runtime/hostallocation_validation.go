@@ -141,6 +141,18 @@ func validateHostAllocation(o *HostAllocation) field.ErrorList {
 		if !slices.Contains(QuarantineReasons, q.Reason) {
 			errs = append(errs, field.NotSupported(spec.Child("quarantine", "reason"), q.Reason, QuarantineReasons))
 		}
+		reasons := spec.Child("quarantine", "reasons")
+		for i, r := range q.Reasons {
+			switch {
+			case !slices.Contains(QuarantineReasons, r):
+				errs = append(errs, field.NotSupported(reasons.Index(i), r, QuarantineReasons))
+			case slices.Contains(q.Reasons[:i], r):
+				errs = append(errs, field.Duplicate(reasons.Index(i), r))
+			}
+		}
+		if len(q.Reasons) > 0 && q.Reasons[0] != q.Reason {
+			errs = append(errs, field.Invalid(reasons, q.Reasons, "reasons start with the reason"))
+		}
 		if q.InventoryNonce == "" {
 			errs = append(errs, field.Required(spec.Child("quarantine", "inventoryNonce"), "a quarantine carries the nonce a clearing inventory echoes"))
 		}

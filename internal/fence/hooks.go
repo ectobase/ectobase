@@ -3,7 +3,10 @@
 
 package fence
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // Hooks inject faults for the process-level tests: only
 // cmd/ectobase-apiserver/faults.go sets them, under the cellfaults build
@@ -23,4 +26,11 @@ type Hooks struct {
 	InterruptRevocationsAfter, InterruptFor time.Duration
 	// Limits overrides the replica's bounds (zero values: the defaults).
 	Limits Limits
+	// HoldSource, when set, is called before the revocation watch applies
+	// each event of a source (its progress notifications included), with
+	// the source's resource: until it returns, that source applies
+	// nothing, and the table's progress stops at it (one replica's
+	// follower held per source: cell allocation and fencing design §7
+	// #36). It returns once ctx ends.
+	HoldSource func(ctx context.Context, resource string)
 }

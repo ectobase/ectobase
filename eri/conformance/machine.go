@@ -141,6 +141,9 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	info, err := identityv1alpha1.NewIdentityClient(connect(t, f.Target, s.tm.call)).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
 	expectOK(t, err, "GetInfo of Target")
 	s.pausedReceive = info.GetCapabilities()[capability.MigrationPausedReceive] == "true"
+	sourceInfo, err := identityv1alpha1.NewIdentityClient(connect(t, f.Source, s.tm.call)).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+	expectOK(t, err, "GetInfo of Source")
+	s.safeRetryRows(t, sourceInfo.GetCapabilities())
 
 	t.Run("CreateMachine is idempotent", func(t *testing.T) {
 		c := s.source(t)

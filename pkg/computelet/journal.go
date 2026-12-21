@@ -152,6 +152,13 @@ type JournalKey struct {
 	// Attempt and Endpoint name a migration attempt.
 	Attempt  string `json:"attempt,omitempty"`
 	Endpoint string `json:"endpoint,omitempty"`
+	// Intent is a runtime AttachInterface's or AttachVolume's device: a
+	// fingerprint of its non-secret fields (fingerprint), so that a device
+	// of the same name with other content, another attachment's, is another
+	// key; its Attachment is the device's attachment_id, when it has one.
+	// Generation is an UpdatePower's (0: none).
+	Intent     string `json:"intent,omitempty"`
+	Generation int64  `json:"generation,omitempty"`
 }
 
 // JournalEntry is one recorded call.
@@ -180,6 +187,13 @@ type JournalEntry struct {
 	// CompletionPending, not Uncertain, also when read back by a later
 	// session: the classification is the record's, never re-derived.
 	Completion bool `json:"completion,omitempty"`
+	// Promised is the provider (its Identity's) whose endpoint listed the
+	// operation in eri.ectobase.dev/safe-retry when the call was made; ""
+	// when it did not. Only a call made under the promise is resolved by a
+	// repeat or a release, and only while the same provider still promises
+	// it (EndSafe): a promise gained later says nothing of the copies an
+	// older version left in flight, one lost since keeps no tombstone.
+	Promised string `json:"promised,omitempty"`
 	// Reason is why a Failed call failed for good: ReasonExecutionStateLost
 	// for a Promote whose machine's received execution state is gone. No
 	// Promote of its key is made again (PromoteLost).
@@ -237,6 +251,15 @@ const (
 	// resolvedListed: the runtime lists what the call would have done: the
 	// machine a create made, or the attempt a Migrate started (ResolveListed).
 	resolvedListed = "listed"
+	// resolvedRetried: a repeat of the call with the same key was answered
+	// OK by an endpoint that lists the operation in
+	// eri.ectobase.dev/safe-retry: its effect is established, and a delayed
+	// copy of the call never undoes a later release (EndSafe).
+	resolvedRetried = "retried"
+	// resolvedReleased: a release of the attachment's identity was Done at
+	// an endpoint that lists the attach in eri.ectobase.dev/safe-retry: the
+	// attachment is gone, and a delayed copy of the attach is refused.
+	resolvedReleased = "released"
 )
 
 // The audit record kinds.
@@ -281,10 +304,10 @@ type journalMarker struct {
 
 // The InventoryComplete reasons a journal gives.
 const (
-	ReasonJournalUnreadable = "JournalUnreadable"
-	ReasonJournalMissing    = "JournalMissing"
-	ReasonJournalMismatch   = "JournalMismatch"
-	ReasonJournalUnwritable = "JournalUnwritable"
+	ReasonJournalUnreadable = runtimev1alpha1.ReasonJournalUnreadable
+	ReasonJournalMissing    = runtimev1alpha1.ReasonJournalMissing
+	ReasonJournalMismatch   = runtimev1alpha1.ReasonJournalMismatch
+	ReasonJournalUnwritable = runtimev1alpha1.ReasonJournalUnwritable
 )
 
 // JournalError is why a journal is not usable, with its InventoryComplete
@@ -318,7 +341,7 @@ var ErrJournalUnwritable = errors.New("the operation journal cannot be written")
 // Lease's evidence yet, or failed it; nothing is recorded.
 var ErrJournalUnverified = errors.New("the operation journal is not verified")
 
-// Fault points of a journal's writes, for tests.
+// Fault points of a journal's writes, for tests (Options.JournalFault).
 const (
 	faultAppend           = "append"
 	faultAppendTorn       = "append-torn"
@@ -327,6 +350,31 @@ const (
 	faultCompactSynced    = "compact-synced"
 	faultCompactRenamed   = "compact-renamed"
 	faultCompactDirSynced = "compact-dir-synced"
+	// faultIntentRecorded: an intent is durable, its call not made yet.
+	faultIntentRecorded = "intent-recorded"
+	// faultOutcome: a call was answered, its outcome not recorded yet.
+	faultOutcome = "outcome"
+)
+
+// The fault points Options.JournalFault is asked at (design §7 #38): an
+// error there fails the write, as a full filesystem (ENOSPC) does, or
+// stands for the computelet's crash at that point.
+const (
+	// JournalFaultAppend: before each record is appended.
+	JournalFaultAppend = faultAppend
+	// JournalFaultIntentRecorded: once an intent is durable, before its
+	// call is made.
+	JournalFaultIntentRecorded = faultIntentRecorded
+	// JournalFaultOutcome: once a call was answered, before its outcome is
+	// recorded.
+	JournalFaultOutcome = faultOutcome
+	// JournalFaultCompactWritten, JournalFaultCompactSynced,
+	// JournalFaultCompactRenamed and JournalFaultCompactDirSynced: at each
+	// step of a compaction's rewrite.
+	JournalFaultCompactWritten   = faultCompactWritten
+	JournalFaultCompactSynced    = faultCompactSynced
+	JournalFaultCompactRenamed   = faultCompactRenamed
+	JournalFaultCompactDirSynced = faultCompactDirSynced
 )
 
 // Journal is the computelet's operation journal (cell allocation and
@@ -369,8 +417,9 @@ type Journal struct {
 	// nothing is recorded until Verify reads the journal again (Broken).
 	broken error
 
-	// fault, if set, fails a write at a step (tests); now is the clock.
-	fault func(step string) error
+	// fault, if set, fails a write at a step, a call's steps with its
+	// entry (tests); now is the clock.
+	fault func(step string, e *JournalEntry) error
 	now   func() time.Time
 }
 
@@ -625,23 +674,33 @@ func (j *Journal) ID() (string, int64) {
 // ErrJournalUnwritable (or ErrJournalUnverified): the call is not made,
 // unless it releases.
 func (j *Journal) Begin(op JournalOp, key JournalKey) (uint64, error) {
+	return j.BeginPromised(op, key, "")
+}
+
+// BeginPromised is Begin, recording that provider promised safe retry of
+// the call as it is made ("" for none; see JournalEntry.Promised).
+func (j *Journal) BeginPromised(op JournalOp, key JournalKey, provider string) (uint64, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.begin(op, key)
+	id, err := j.begin(op, key, provider)
+	return id, err
 }
 
 // begin is Begin. The caller holds j.mu.
-func (j *Journal) begin(op JournalOp, key JournalKey) (uint64, error) {
+func (j *Journal) begin(op JournalOp, key JournalKey, promised string) (uint64, error) {
 	if err := j.usable(); err != nil {
 		return 0, err
 	}
 	e := &JournalEntry{ID: j.next, Session: j.session, HostUID: j.hostUID, Op: op, Key: key, State: JournalPending,
-		Open: attaches(op), BegunAt: j.now()}
+		Open: attaches(op), BegunAt: j.now(), Promised: promised}
 	if err := j.append(journalLine{Entry: e}); err != nil {
 		return 0, err
 	}
 	j.next++
 	j.entries[e.ID] = e
+	if err := j.faultFor(faultIntentRecorded, e); err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
+	}
 	return e.ID, nil
 }
 
@@ -659,29 +718,46 @@ func (j *Journal) usable() error {
 	return nil
 }
 
-// End records the outcome of entry id. A release that is Done closes every
-// open entry of its key, and resolves an uncertain one. An entry the
-// journal does not hold (its intent was not recorded) is ignored.
+// End records the outcome of entry id, as EndSafe does for an endpoint
+// that promises no safe retry.
 func (j *Journal) End(id uint64, state JournalState, message string) error {
+	return j.EndSafe(id, state, message, "")
+}
+
+// EndSafe records the outcome of entry id. An entry the journal does not
+// hold (its intent was not recorded) is ignored. provider is the provider
+// whose endpoint answered the call OK and lists its operation, or (a
+// release) the attach it releases, in eri.ectobase.dev/safe-retry now; ""
+// when it does not (safe: an uncertain entry made under the same
+// provider's promise, see promisedBy):
+//   - a release that is Done closes every open entry of its key (released);
+//     it resolves an uncertain one only when safe, and only of the
+//     attachment identity it names: otherwise a delayed copy of the attach
+//     may still set it up, and the entry stays open and unresolved;
+//   - an attach, create or power-on Completed and safe resolves every
+//     uncertain entry of the same op and key (retriable): its effect is
+//     established, and no delayed copy undoes a later release. A call that
+//     failed resolves nothing.
+func (j *Journal) EndSafe(id uint64, state JournalState, message string, provider string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	e, ok := j.entries[id]
 	if !ok {
 		return nil
 	}
+	if err := j.faultFor(faultOutcome, e); err != nil {
+		return fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
+	}
 	now := j.now()
 	upd := *e
 	upd.State, upd.Message, upd.EndedAt = state, message, &now
 	changed := []*JournalEntry{&upd}
-	if attach, ok := opens[e.Op]; ok && state == JournalCompleted {
-		for _, o := range j.entries {
-			if o.Op == attach && o.Key == e.Key && (o.Open || o.unresolved()) {
-				c := *o
-				c.Open = false
-				if c.unresolved() {
-					c.Resolved = "released"
+	if state == JournalCompleted {
+		for _, oid := range slices.Sorted(maps.Keys(j.entries)) {
+			if o := j.entries[oid]; oid != id {
+				if c := resolvedBy(o, e, provider); c != nil {
+					changed = append(changed, c)
 				}
-				changed = append(changed, &c)
 			}
 		}
 	}
@@ -711,7 +787,7 @@ func (j *Journal) BeginAttempt(op JournalOp, attempt string, ref *machinev1alpha
 			return 0, fmt.Errorf("%w: the journal binds attempt %s to machine %s (epoch %d) and endpoint %s", ErrInvalid, attempt, e.Key.Machine, e.Key.Epoch, e.Key.Endpoint)
 		}
 	}
-	return j.begin(op, key)
+	return j.begin(op, key, "")
 }
 
 // EndAttempt records the outcome of the migration call id, with the phase
@@ -726,6 +802,9 @@ func (j *Journal) EndAttempt(id uint64, state JournalState, phase machinev1alpha
 	e, ok := j.entries[id]
 	if !ok {
 		return nil
+	}
+	if err := j.faultFor(faultOutcome, e); err != nil {
+		return fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
 	}
 	now := j.now()
 	upd := *e
@@ -1108,11 +1187,15 @@ func (j *Journal) write(b []byte) error {
 	return j.f.Sync()
 }
 
-func (j *Journal) faultAt(step string) error {
+func (j *Journal) faultAt(step string) error { return j.faultFor(step, nil) }
+
+// faultFor is faultAt at a point of entry e's call (its intent recorded,
+// or its outcome about to be).
+func (j *Journal) faultFor(step string, e *JournalEntry) error {
 	if j.fault == nil {
 		return nil
 	}
-	return j.fault(step)
+	return j.fault(step, e)
 }
 
 // Close closes the journal's file.
@@ -1307,6 +1390,9 @@ func (j *Journal) BeginCompletion(op JournalOp, key JournalKey, completion bool,
 	}
 	j.next++
 	j.entries[e.ID] = e
+	if err := j.faultFor(faultIntentRecorded, e); err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrJournalUnwritable, err)
+	}
 	return e.ID, nil
 }
 
@@ -1382,4 +1468,106 @@ func (j *Journal) PromoteLost(key JournalKey) bool {
 // receive, on another machine, and bind nothing.
 func attemptCall(e *JournalEntry) bool {
 	return e.Op == JournalMigrate || e.Op == JournalCancelMigration
+}
+
+// resolvedBy is o as the Completed call e changes it (EndSafe), nil when it
+// leaves it as it is. provider: the provider that answered e OK and
+// promises safe retry of its operation now (a release: of the attach it
+// releases), "" for none.
+func resolvedBy(o, e *JournalEntry, provider string) *JournalEntry {
+	if attach, ok := opens[e.Op]; ok {
+		if o.Op != attach || !releasedBy(o.Key, e.Key) || (!o.Open && !o.unresolved()) {
+			return nil
+		}
+		c := *o
+		if c.unresolved() {
+			if !promisedBy(o, provider) || o.Key.Attachment == "" || o.Key.Attachment != e.Key.Attachment {
+				// A delayed copy of the attach may still set it up.
+				return nil
+			}
+			c.Resolved = resolvedReleased
+		}
+		c.Open = false
+		return &c
+	}
+	if !promisedBy(o, provider) || o.Op != e.Op || o.Key != e.Key || !o.unresolved() || !retriable(e.Op, e.Key) {
+		return nil
+	}
+	c := *o
+	c.Resolved = resolvedRetried
+	return &c
+}
+
+// retriable says whether an uncertain call of op on key may be resolved by
+// an OK repeat with the same key, at an endpoint that promises safe retry
+// of op (identity.proto, eri.ectobase.dev/safe-retry): the key carries the
+// identity the promise is keyed by. A runtime device without an
+// attachment_id, or an UpdatePower without a generation, has none; a
+// migration call is resolved by its attempt's own rules.
+func retriable(op JournalOp, key JournalKey) bool {
+	switch op {
+	case JournalCreateMachine, JournalAttach, JournalStage:
+		return true
+	case JournalUpdatePower:
+		return key.Generation > 0
+	case JournalAttachInterface, JournalAttachVolume:
+		return key.Attachment != ""
+	}
+	return false
+}
+
+// releasedBy says whether a release keyed r releases the attach keyed o: a
+// plugin attachment's key is its identity, and must be equal; a runtime
+// device is the machine's of its name, of the release's attachment when
+// both name one.
+func releasedBy(o, r JournalKey) bool {
+	if r.Kind != "" || o.Kind != "" {
+		return o == r
+	}
+	return o.Machine == r.Machine && o.MachineUID == r.MachineUID && o.Epoch == r.Epoch && o.Name == r.Name &&
+		(o.Attachment == "" || r.Attachment == "" || o.Attachment == r.Attachment)
+}
+
+// Resolvable says whether an OK answer to the call id of op on key at an
+// endpoint promising safe retry would resolve an uncertain entry
+// (EndSafe): the caller then asks the endpoint whether it promises it.
+func (j *Journal) Resolvable(id uint64, op JournalOp, key JournalKey) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	probe := &JournalEntry{Op: op, Key: key}
+	for oid, o := range j.entries {
+		if c := resolvedBy(o, probe, anyProvider); oid != id && c != nil && c.Resolved != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// UnresolvedRetry says whether a call of op on key repeats an uncertain
+// call exactly, so that its OK answer at an endpoint promising safe retry
+// resolves it: the one call an inventory quarantine admits, as its
+// reconciliation (design §4.17, §4.19).
+func (j *Journal) UnresolvedRetry(op JournalOp, key JournalKey, provider string) bool {
+	if !retriable(op, key) {
+		return false
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, o := range j.entries {
+		if o.Op == op && o.Key == key && o.unresolved() && promisedBy(o, provider) {
+			return true
+		}
+	}
+	return false
+}
+
+// anyProvider matches every promise (Resolvable's probe).
+const anyProvider = "*"
+
+// promisedBy says whether the call o was made under a promise of safe
+// retry, and provider (the endpoint's now; "" when it promises nothing)
+// still promises it: both at the original call and now, by the same
+// provider.
+func promisedBy(o *JournalEntry, provider string) bool {
+	return provider != "" && o.Promised != "" && (provider == anyProvider || o.Promised == provider)
 }

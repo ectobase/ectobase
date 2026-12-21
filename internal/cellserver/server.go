@@ -64,6 +64,10 @@ type Options struct {
 	HostLeaseDurationMin, HostLeaseDurationMax time.Duration
 	// Hooks inject test faults; only the cellfaults build sets them.
 	Hooks boundary.Hooks
+	// AfterAdmission, when set, is the last plugin of the admission chain:
+	// the cellfaults build's pause hook (cellfaults.Pause). nil in
+	// production.
+	AfterAdmission admission.ValidationInterface
 
 	boundary *boundary.Boundary
 	leases   *genericregistry.Store // the Lease store, for the fencing token's Lease reads
@@ -199,7 +203,7 @@ func (o *Options) admissionReading(owner func(ctx context.Context, namespace, na
 	host func(ctx context.Context, name string) (*runtimeapi.Host, error),
 	leases func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error), alloc allocadmission.Options) admission.Interface {
 	cc := cellcontrollers.Options{Host: host, Lease: leases, HostLeaseNamespace: o.HostLeaseNamespace, Progress: o.progress}
-	return admission.NewChainHandler(
+	plugins := []admission.Interface{
 		cellcontrollers.NewFencing(cc),
 		hvadmission.New(hvadmission.Options{
 			Pool: o.Pool, HostLabelKeys: o.HostLabelKeys, HostLeaseNamespace: o.HostLeaseNamespace,
@@ -208,7 +212,11 @@ func (o *Options) admissionReading(owner func(ctx context.Context, namespace, na
 		}),
 		allocadmission.New(alloc),
 		cellcontrollers.NewOwnership(cc),
-	)
+	}
+	if o.AfterAdmission != nil {
+		plugins = append(plugins, o.AfterAdmission)
+	}
+	return admission.NewChainHandler(plugins...)
 }
 
 // noGarbageCollector gives every store of the cell its storage options

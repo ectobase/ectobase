@@ -5,6 +5,8 @@ package computelet
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,7 +16,13 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/descriptorpb"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
@@ -105,7 +113,16 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	if !ok {
 		return c.inner.Invoke(ctx, method, args, reply, opts...)
 	}
-	id, err := c.s.journal.Begin(op, key)
+	if err := c.retryOnly(ctx, op, key); err != nil {
+		return err
+	}
+	// Whether the endpoint promises safe retry of the call as it is made
+	// is part of its intent: a promise gained later resolves nothing.
+	promised := ""
+	if retriable(op, key) {
+		promised = c.safeRetry(ctx, op)
+	}
+	id, err := c.s.journal.BeginPromised(op, key, promised)
 	if err != nil {
 		if !releases(op) {
 			return fmt.Errorf("%s of %s is not made: %w", op, key.describe(), err)
@@ -116,10 +133,56 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	}
 	callErr := c.inner.Invoke(ctx, method, args, reply, opts...)
 	state, message := c.outcome(ctx, op, key, callErr)
+	// An OK answer resolves an earlier uncertain call it repeats, or one of
+	// the attachment it releases, only at an endpoint that promises safe
+	// retry of the operation (EndSafe); it is asked only then.
+	provider := ""
+	if callErr == nil && c.s.journal.Resolvable(id, op, key) {
+		provider = c.safeRetry(ctx, op)
+	}
 	// An outcome that cannot be recorded leaves the intent, read back
 	// Uncertain by the next session.
-	_ = c.s.journal.End(id, state, message)
+	_ = c.s.journal.EndSafe(id, state, message, provider)
 	return callErr
+}
+
+// retryOnly refuses a call of op on key under a gate's context that admits
+// only the exact repeat of an unresolved operation (an UnresolvedOperations
+// quarantine, allocation.decide), unless it is one: an uncertain call of
+// the same op and journal key, which the endpoint promises safe retry of,
+// so that its OK answer resolves the uncertainty. Anything else, a new
+// machine or attachment, is not made.
+func (c *sessionConn) retryOnly(ctx context.Context, op JournalOp, key JournalKey) error {
+	want, ok := ctx.Value(retryOnlyKey{}).(JournalOp)
+	if !ok {
+		return nil
+	}
+	if op == want && c.s.journal.UnresolvedRetry(op, key, c.safeRetry(ctx, op)) {
+		return nil
+	}
+	return &gateRefusal{Reason: runtimev1alpha1.ReasonAllocationQuarantined, Message: fmt.Sprintf(
+		"%s of %s is not made: the host's allocation record is quarantined (%s), which admits only the exact repeat of an unresolved operation at an endpoint promising its safe retry",
+		op, key.describe(), runtimev1alpha1.QuarantineUnresolvedOperations)}
+}
+
+// safeRetry is the provider (its Identity's) whose endpoint promises safe
+// retry of op, or (a release) of the attach op releases: it lists it in
+// eri.ectobase.dev/safe-retry now; "" when it does not. An endpoint that
+// does not answer promises nothing.
+func (c *sessionConn) safeRetry(ctx context.Context, op JournalOp) string {
+	if attach, ok := opens[op]; ok {
+		op = attach
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	info := &identityv1alpha1.GetInfoResponse{}
+	if err := c.inner.Invoke(ctx, identityv1alpha1.Identity_GetInfo_FullMethodName, &identityv1alpha1.GetInfoRequest{}, info); err != nil {
+		return ""
+	}
+	if !capability.SafeRetries(info.GetCapabilities(), string(op)) || info.GetProvider() == "" {
+		return ""
+	}
+	return info.GetProvider()
 }
 
 func (c *sessionConn) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
@@ -139,24 +202,28 @@ func (c *sessionConn) journaled(method string, args any) (JournalOp, JournalKey,
 	case *machinev1alpha1.CreateMachineRequest:
 		return JournalCreateMachine, ref(a.GetRef()), true
 	case *machinev1alpha1.UpdatePowerRequest:
-		return JournalUpdatePower, ref(a.GetRef()), a.GetPower() == machinev1alpha1.Power_POWER_ON
+		k := ref(a.GetRef())
+		k.Generation = a.GetGeneration()
+		return JournalUpdatePower, k, a.GetPower() == machinev1alpha1.Power_POWER_ON
 	case *machinev1alpha1.DeleteMachineRequest:
 		return JournalDeleteMachine, ref(a.GetRef()), true
 	case *machinev1alpha1.AttachInterfaceRequest:
+		// A name may be reused by another attachment: the device's
+		// attachment_id and content are part of the key.
 		k := ref(a.GetRef())
-		k.Name = a.GetInterface().GetName()
+		k.Name, k.Attachment, k.Intent = a.GetInterface().GetName(), a.GetInterface().GetAttachmentId(), fingerprint(a.GetInterface())
 		return JournalAttachInterface, k, true
 	case *machinev1alpha1.DetachInterfaceRequest:
 		k := ref(a.GetRef())
-		k.Name = a.GetName()
+		k.Name, k.Attachment = a.GetName(), a.GetAttachmentId()
 		return JournalDetachInterface, k, true
 	case *machinev1alpha1.AttachVolumeRequest:
 		k := ref(a.GetRef())
-		k.Name = a.GetVolume().GetName()
+		k.Name, k.Attachment, k.Intent = a.GetVolume().GetName(), a.GetVolume().GetAttachmentId(), fingerprint(a.GetVolume())
 		return JournalAttachVolume, k, true
 	case *machinev1alpha1.DetachVolumeRequest:
 		k := ref(a.GetRef())
-		k.Name = a.GetName()
+		k.Name, k.Attachment = a.GetName(), a.GetAttachmentId()
 		return JournalDetachVolume, k, true
 	case *networkpluginv1alpha1.AttachRequest:
 		return JournalAttach, c.nicKey(a.GetAttachmentId(), a.GetSubject().GetMachineId(), a.GetSubject().GetInterface(), a.GetEpoch()), true
@@ -257,4 +324,50 @@ func (sessionEndedError) Error() string { return ErrSessionEnded.Error() }
 func (sessionEndedError) Unwrap() error { return ErrSessionEnded }
 func (sessionEndedError) GRPCStatus() *status.Status {
 	return status.New(codes.Unavailable, ErrSessionEnded.Error())
+}
+
+// fingerprint is a digest of m's non-secret fields: m with every field
+// marked debug_redact cleared (a volume connection's credential, which is
+// never persisted), deterministically encoded, SHA-256, its first 16 bytes
+// in hex. Two devices of one name with other content have other
+// fingerprints. The encoding is deterministic within a build only: a
+// fingerprint of another build may differ, which makes a repeat look like
+// another intent, never the reverse.
+func fingerprint(m proto.Message) string {
+	if m == nil || !m.ProtoReflect().IsValid() {
+		return ""
+	}
+	c := proto.Clone(m)
+	clearSecrets(c.ProtoReflect())
+	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(c)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:16])
+}
+
+// clearSecrets clears every field of m, at any depth, that is marked
+// debug_redact.
+func clearSecrets(m protoreflect.Message) {
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		if opts, ok := fd.Options().(*descriptorpb.FieldOptions); ok && opts.GetDebugRedact() {
+			m.Clear(fd)
+			return true
+		}
+		switch {
+		case fd.IsList() && fd.Message() != nil:
+			for i := range v.List().Len() {
+				clearSecrets(v.List().Get(i).Message())
+			}
+		case fd.IsMap() && fd.MapValue().Message() != nil:
+			v.Map().Range(func(_ protoreflect.MapKey, mv protoreflect.Value) bool {
+				clearSecrets(mv.Message())
+				return true
+			})
+		case !fd.IsList() && !fd.IsMap() && fd.Message() != nil:
+			clearSecrets(v.Message())
+		}
+		return true
+	})
 }

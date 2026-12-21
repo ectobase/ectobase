@@ -164,8 +164,8 @@ func TestJournalStates(t *testing.T) {
 // bytes for the next record to follow: they are truncated at once, or the
 // journal records nothing until it is verified again.
 func TestJournalFailedWrite(t *testing.T) {
-	torn := func(fails ...string) func(string) error {
-		return func(step string) error {
+	torn := func(fails ...string) func(string, *JournalEntry) error {
+		return func(step string, _ *JournalEntry) error {
 			if slices.Contains(fails, step) {
 				return syscall.EIO
 			}
@@ -269,7 +269,7 @@ func TestJournalDurableIntent(t *testing.T) {
 	})
 	t.Run("a full filesystem refuses the intent", func(t *testing.T) {
 		j := openVerified(t, initDir(t), "")
-		j.fault = func(step string) error {
+		j.fault = func(step string, _ *JournalEntry) error {
 			if step == faultAppend {
 				return syscall.ENOSPC
 			}
@@ -301,7 +301,7 @@ func TestJournalDurableIntent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		j.fault = func(step string) error {
+		j.fault = func(step string, _ *JournalEntry) error {
 			if step == faultAppend {
 				return errors.New("crash")
 			}
@@ -373,21 +373,28 @@ func TestJournalAttachments(t *testing.T) {
 	if len(open) != 1 || open[0].Key != nicKey("i1") {
 		t.Fatalf("open %+v, want i1's", open)
 	}
-	// An uncertain attach is resolved by its key's Done release.
-	f, _ := j.Begin(JournalAttach, nicKey("i3"))
+	// An uncertain attach is resolved by its key's Done release only at a
+	// plugin that promises safe retry of Attach: elsewhere a delayed copy of
+	// the attach may still set it up, and it stays open and unresolved.
+	f, _ := j.BeginPromised(JournalAttach, nicKey("i3"), "evpn")
 	_ = j.Abandon()
 	if len(j.Unresolved()) != 1 {
 		t.Fatal("i3's attach is uncertain")
 	}
 	g, _ := j.Begin(JournalDetach, nicKey("i3"))
 	_ = j.End(g, JournalCompleted, "")
-	if len(j.Unresolved()) != 0 {
-		t.Fatalf("unresolved %+v", j.Unresolved())
+	if len(j.Unresolved()) != 1 || len(j.OpenAttachments()) != 2 {
+		t.Fatalf("unresolved %+v, open %+v: a release at a plugin without safe retry resolves nothing", j.Unresolved(), j.OpenAttachments())
+	}
+	g, _ = j.Begin(JournalDetach, nicKey("i3"))
+	_ = j.EndSafe(g, JournalCompleted, "", "evpn")
+	if len(j.Unresolved()) != 0 || len(j.OpenAttachments()) != 1 {
+		t.Fatalf("unresolved %+v, open %+v", j.Unresolved(), j.OpenAttachments())
 	}
 	_ = f
 	// A release of a full filesystem is still possible: Begin fails, the
 	// caller makes the call without a record, the key stays open.
-	j.fault = func(step string) error { return syscall.ENOSPC }
+	j.fault = func(step string, _ *JournalEntry) error { return syscall.ENOSPC }
 	if _, err := j.Begin(JournalDetach, nicKey("i1")); !errors.Is(err, ErrJournalUnwritable) {
 		t.Fatalf("got %v", err)
 	}
@@ -430,7 +437,7 @@ func TestJournalCompaction(t *testing.T) {
 			_ = j.End(a, JournalCompleted, "")
 			_ = j.Abandon()
 			ann := j.Annotation()
-			j.fault = func(s string) error {
+			j.fault = func(s string, _ *JournalEntry) error {
 				if s == step {
 					return errors.New("crash")
 				}
@@ -748,5 +755,42 @@ func TestJournalAttemptResolution(t *testing.T) {
 				t.Fatalf("after a restart: unresolved %+v, want resolved %v", k.Unresolved(), tc.resolved)
 			}
 		})
+	}
+}
+
+// TestJournalCrashPoints: a crash once an intent is durable, or once its
+// call was answered and before its outcome is recorded (Options.JournalFault
+// at JournalFaultIntentRecorded, JournalFaultOutcome), leaves the intent,
+// which the next session reads back Uncertain (design §7 #38 (d), (e)).
+func TestJournalCrashPoints(t *testing.T) {
+	crash := errors.New("crashed")
+	for _, point := range []string{JournalFaultIntentRecorded, JournalFaultOutcome} {
+		dir := initDir(t)
+		j := openVerified(t, dir, "")
+		ann := j.Annotation()
+		j.fault = func(step string, _ *JournalEntry) error {
+			if step == point {
+				return crash
+			}
+			return nil
+		}
+		id, err := j.Begin(JournalCreateMachine, machineKey("x", 1))
+		if point == JournalFaultIntentRecorded {
+			if !errors.Is(err, ErrJournalUnwritable) || !errors.Is(err, crash) {
+				t.Fatalf("%s: Begin answered %v", point, err)
+			}
+		} else {
+			if err != nil {
+				t.Fatalf("%s: Begin: %v", point, err)
+			}
+			if err := j.End(id, JournalCompleted, ""); !errors.Is(err, crash) {
+				t.Fatalf("%s: End answered %v", point, err)
+			}
+		}
+		_ = j.Close()
+		next := openVerified(t, dir, ann)
+		if u := next.Unresolved(); len(u) != 1 || u[0].Op != JournalCreateMachine || u[0].State != JournalUncertain {
+			t.Fatalf("%s: the next session reads %+v, want the create Uncertain", point, u)
+		}
 	}
 }

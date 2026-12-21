@@ -61,9 +61,10 @@ func NewNetworkPlugin() *NetworkPlugin {
 		attachments: map[string]*networkAttachment{},
 		released:    map[string]released{},
 		Identity: Identity{
-			Provider:     provider,
-			Services:     []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName},
-			Capabilities: map[string]string{"eri.ectobase.dev/device-kinds": corev1alpha1.DeviceKind_DEVICE_KIND_TAP.String()},
+			Provider: provider,
+			Services: []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName},
+			// A detached attachment id is never attached again (the tracker).
+			Capabilities: map[string]string{"eri.ectobase.dev/device-kinds": corev1alpha1.DeviceKind_DEVICE_KIND_TAP.String(), "eri.ectobase.dev/safe-retry": "Attach"},
 		},
 	}
 }
@@ -187,7 +188,7 @@ func (f *NetworkPlugin) Detach(_ context.Context, req *networkpluginv1alpha1.Det
 		delete(f.attachments, req.GetAttachmentId())
 		f.released[req.GetAttachmentId()] = released{subject: subj, epoch: epoch}
 	} else if subj, err := networkSubject(req.GetSubject()); err == nil {
-		f.tracker.Release(subj, req.GetAttachmentId())
+		f.tracker.Tombstone(subj, req.GetAttachmentId())
 	}
 	return &networkpluginv1alpha1.DetachResponse{}, nil
 }

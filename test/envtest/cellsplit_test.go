@@ -161,6 +161,73 @@ func writeToAny(name string) func(*http.Request) bool {
 	}
 }
 
+// writeToStatus matches a write to the status of the instance copy name.
+func writeToStatus(name string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		return r.Method != http.MethodGet && strings.HasSuffix(r.URL.Path, "/machineinstances/"+name+"/status")
+	}
+}
+
+// startSplitCell starts the cell split's cell of pool failoverPool (the
+// cellfaults build, with opts): the Ready hosts hostNames of one cpu each,
+// their Leases renewed every second as computelets would until the
+// container ends, their records cleared, and a filler instance bound to
+// the second, so the pool has exactly one free slot, on the first. It
+// returns the cell and a cell admin's client.
+func startSplitCell(ctx context.Context, failoverPool string, hostNames []string, opts ...testenv.CellOption) (*testenv.Cell, client.WithWatch) {
+	GinkgoHelper()
+	c, cellEnv := testenv.StartPool(scheme, failoverPool, append([]testenv.CellOption{testenv.WithFaults()}, opts...)...)
+	testenv.SetCellConfiguration(ctx, c, cellConfiguration())
+	admin, err := client.NewWithWatch(cellEnv.AdminConfig(), client.Options{Scheme: scheme})
+	Expect(err).NotTo(HaveOccurred())
+
+	By("two Ready hosts of one cpu each, their Leases renewed every second as computelets would")
+	for _, name := range hostNames {
+		h := &runtimev1alpha1.Host{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: failoverPool}},
+			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
+			}},
+		}
+		Expect(admin.Create(ctx, h)).To(Succeed())
+		ready := metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionTrue).
+			WithReason("Test").WithMessage("test").WithLastTransitionTime(metav1.Now())
+		Expect(admin.Status().Apply(ctx, runtimeac.Host(name).WithStatus(runtimeac.HostStatus().WithConditions(ready)),
+			client.FieldOwner("test-computelet-ready"), client.ForceOwnership)).To(Succeed())
+	}
+	rctx, cancel := context.WithCancel(context.Background())
+	DeferCleanup(cancel)
+	go func() {
+		defer GinkgoRecover()
+		for {
+			for _, name := range hostNames {
+				lease := coordinationv1ac.Lease(name, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
+					WithHolderIdentity(testenv.HostLeaseHolder(rctx, admin, name)).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
+				if err := admin.Apply(rctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership); err != nil && rctx.Err() == nil {
+					GinkgoWriter.Printf("renewing %s: %v\n", name, err)
+				}
+			}
+			select {
+			case <-rctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	}()
+
+	By("their allocation records cleared, as their computelets' inventories would")
+	for _, name := range hostNames {
+		Expect(testenv.ReadyHost(ctx, admin, name)).To(Succeed())
+	}
+
+	By("a filler instance bound to " + hostNames[1] + ": the pool has exactly one free slot, on " + hostNames[0])
+	filler := failoverInstance("failover-filler", "filler", failoverPool)
+	filler.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostNames[1], UID: "host-uid"}
+	filler.Labels[runtimev1alpha1.LabelHost] = hostNames[1]
+	Expect(testenv.CreateBound(ctx, admin, filler)).To(Succeed())
+	return cellEnv, admin
+}
+
 var _ = Describe("the cell split", Ordered, func() {
 	const failoverPool = "pool-failover"
 	hostNames := []string{"failover-1", "failover-2"}
@@ -170,57 +237,7 @@ var _ = Describe("the cell split", Ordered, func() {
 	)
 
 	BeforeAll(func(ctx SpecContext) {
-		var c client.Client
-		c, cellEnv = testenv.StartPool(scheme, failoverPool)
-		testenv.SetCellConfiguration(ctx, c, cellConfiguration())
-		var err error
-		admin, err = client.NewWithWatch(cellEnv.AdminConfig(), client.Options{Scheme: scheme})
-		Expect(err).NotTo(HaveOccurred())
-
-		By("two Ready hosts of one cpu each, their Leases renewed every second as computelets would")
-		for _, name := range hostNames {
-			h := &runtimev1alpha1.Host{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelPool: failoverPool}},
-				Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{
-					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
-				}},
-			}
-			Expect(admin.Create(ctx, h)).To(Succeed())
-			ready := metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionTrue).
-				WithReason("Test").WithMessage("test").WithLastTransitionTime(metav1.Now())
-			Expect(admin.Status().Apply(ctx, runtimeac.Host(name).WithStatus(runtimeac.HostStatus().WithConditions(ready)),
-				client.FieldOwner("test-computelet-ready"), client.ForceOwnership)).To(Succeed())
-		}
-		rctx, cancel := context.WithCancel(context.Background())
-		DeferCleanup(cancel)
-		go func() {
-			defer GinkgoRecover()
-			for {
-				for _, name := range hostNames {
-					lease := coordinationv1ac.Lease(name, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
-						WithHolderIdentity(testenv.HostLeaseHolder(rctx, admin, name)).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
-					if err := admin.Apply(rctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership); err != nil && rctx.Err() == nil {
-						GinkgoWriter.Printf("renewing %s: %v\n", name, err)
-					}
-				}
-				select {
-				case <-rctx.Done():
-					return
-				case <-time.After(time.Second):
-				}
-			}
-		}()
-
-		By("their allocation records cleared, as their computelets' inventories would")
-		for _, name := range hostNames {
-			Expect(testenv.ReadyHost(ctx, admin, name)).To(Succeed())
-		}
-
-		By("a filler instance bound to " + hostNames[1] + ": the pool has exactly one free slot, on " + hostNames[0])
-		filler := failoverInstance("failover-filler", "filler", failoverPool)
-		filler.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostNames[1], UID: "host-uid"}
-		filler.Labels[runtimev1alpha1.LabelHost] = hostNames[1]
-		Expect(testenv.CreateBound(ctx, admin, filler)).To(Succeed())
+		cellEnv, admin = startSplitCell(ctx, failoverPool, hostNames)
 	})
 
 	// §8: no double binding across a cell scheduler failover, and no late
@@ -231,22 +248,16 @@ var _ = Describe("the cell split", Ordered, func() {
 	It("refuses a deposed scheduler's late bind for its fencing token after a leadership change", func(ctx SpecContext) {
 		for round := range 3 {
 			By(fmt.Sprintf("failover %d of 3", round+1))
-			failover(ctx, admin, cellEnv, failoverPool, hostNames[0], false)
+			failover(ctx, admin, cellEnv, failoverPool, hostNames[0])
 		}
 	})
 
-	// Pending until B7.4b. This transport-gate form, a late bind arriving
-	// after the leadership change, is refused by the fencing token now. The
-	// race it stands for is not: a bind admitted while its tenure was still
-	// current can commit after the follower filled the host, since the token
-	// is checked at admission time only (design §1, §3.5). Capacity needs
-	// B7.4b's HostAllocation reservations; B7.4c turns this spec into §7 #2,
-	// pausing the bind after admission, and makes it an It.
-	PIt("refuses a deposed scheduler's late bind once the follower filled the host with another instance", func(ctx SpecContext) {
-		for round := range 2 {
-			By(fmt.Sprintf("failover %d of 2", round+1))
-			failover(ctx, admin, cellEnv, failoverPool, hostNames[0], true)
-		}
+	// The contended specs (§7 #2, 2b, 3, 4, 5): #2 is B7.4a's pending
+	// transport-gate form of this race, a bind admitted while its tenure was
+	// current that commits after the follower took over, now paused after
+	// admission (the cellfaults pause hook).
+	Context("contended", func() {
+		contendedSpecs(func() (*testenv.Cell, client.WithWatch) { return cellEnv, admin }, failoverPool, hostNames[0], hostNames[1])
 	})
 
 	// presenting is a client of the cell scheduler's identity that presents
@@ -452,14 +463,12 @@ func electionHolder(ctx context.Context, c client.Client) string {
 // one free slot, on host free. A leading cell scheduler's bind of instance
 // a is held on its way (a gate in its transport); then its election Lease
 // requests are held too, so it loses the lead after its renew deadline and
-// exits; the follower takes over. Without bFirst the follower's bind of a
-// to free is held in turn; with bFirst it cannot write a at all (its writes
-// to a fail) and binds a later instance b to free instead. Then the gate
-// opens and the deposed leader's held bind arrives: it must be refused
-// (without bFirst, by its fencing token: nothing else could, a being
-// unwritten; then the follower's bind goes on), every instance bound at
-// most once and never rebound, and free hold at most one instance.
-func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell, pool, free string, bFirst bool) {
+// exits; the follower takes over, its own bind of a to free held in turn.
+// Then the gate opens and the deposed leader's held bind arrives: it must
+// be refused by its fencing token (nothing else could, a being unwritten;
+// then the follower's bind goes on), every instance bound at most once and
+// never rebound, and free hold at most one instance.
+func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell, pool, free string) {
 	ns := names.SimpleNameGenerator.GenerateName("failover-")
 	var cleanups []func()
 	defer func() {
@@ -525,18 +534,14 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 	leaderOpts.KeepLeadOnStop = true
 	leaderOpts.Config = cellEnv.SchedulerConfig()
 	leaderOpts.Config.Wrap(leaderGate.wrap)
-	// Without bFirst the follower's binds of a are held too, until the
+	// The follower's binds of a are held too, until the
 	// deposed leader's bind was answered: a is then still unwritten, its
 	// resourceVersion matches, the Host is there, and only the fencing token
 	// can refuse the late bind.
 	followerGate := newGate(writeTo("a"))
 	cleanups = append(cleanups, followerGate.release)
 	followerOpts.Config = cellEnv.SchedulerConfig()
-	if bFirst {
-		followerOpts.Config.Wrap(refuse(writeToAny("a")))
-	} else {
-		followerOpts.Config.Wrap(followerGate.wrap)
-	}
+	followerOpts.Config.Wrap(followerGate.wrap)
 	before := electionHolder(ctx, admin)
 	leader := testenv.RunCellScheduler(cellEnv, scheme, leaderOpts)
 	cleanups = append(cleanups, leader.Stop)
@@ -556,29 +561,18 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 	leaseHeld.Store(true)
 	Eventually(func() string { return electionHolder(ctx, admin) }).ShouldNot(BeElementOf(leaderHolder, ""), "the follower leads")
 	Eventually(leader.Exited()).Should(BeClosed(), "the deposed leader exits")
-	if bFirst {
-		newInstance("b")
-		Eventually(hostOf("b")).WithTimeout(30*time.Second).Should(Equal(free), "the follower binds b to the free slot")
-	} else {
-		Eventually(followerGate.holding.Load).WithTimeout(30*time.Second).Should(BeNumerically(">=", 1), "the follower binds a: its write is held")
-	}
+	Eventually(followerGate.holding.Load).WithTimeout(30*time.Second).Should(BeNumerically(">=", 1), "the follower binds a: its write is held")
 
 	By("the gate opens: the deposed leader's held bind of a arrives")
 	leaderGate.release()
 	Eventually(func() []string { return leaderGate.answersTo("/machineinstances/a") }).ShouldNot(BeEmpty())
 	for _, answer := range leaderGate.answersTo("/machineinstances/a") {
-		if bFirst {
-			Expect(answer).To(MatchRegexp(`^\S+ \S+ (409|403|422) `), "the deposed leader's late bind is refused")
-		} else {
-			Expect(answer).To(MatchRegexp(`^\S+ \S+ 403 .*stale fencing token: the election Lease is held by`),
-				"the deposed leader's late bind is refused for its fencing token")
-		}
+		Expect(answer).To(MatchRegexp(`^\S+ \S+ 403 .*stale fencing token: the election Lease is held by`),
+			"the deposed leader's late bind is refused for its fencing token")
 	}
-	if !bFirst {
-		By("the follower's held bind of a goes on")
-		followerGate.release()
-		Eventually(hostOf("a")).WithTimeout(30*time.Second).Should(Equal(free), "the follower binds a to the free slot")
-	}
+	By("the follower's held bind of a goes on")
+	followerGate.release()
+	Eventually(hostOf("a")).WithTimeout(30*time.Second).Should(Equal(free), "the follower binds a to the free slot")
 
 	Consistently(func(g Gomega) {
 		on := &runtimev1alpha1.MachineInstanceList{}
@@ -817,4 +811,21 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		Expect(moved.Status.Host).NotTo(Equal(drained.name))
 		releaseMachine(m, 2, pool, hosts)
 	})
+})
+
+// §7 #8: the contended specs #2, #4, #18 and #19 on a cell of two
+// cell-apiservers on one etcd: L1 writes through the first, with the pause
+// hook on its bind or reservation, and L2 through the second; #4's two
+// reservations go one through each. #13 runs across the replicas in
+// test/cell (capacity, demand and consistency).
+var _ = Describe("the cell split on two cell-apiservers", Ordered, func() {
+	var (
+		cellEnv *testenv.Cell
+		admin   client.WithWatch
+	)
+	BeforeAll(func(ctx SpecContext) {
+		cellEnv, admin = startSplitCell(ctx, "pool-replicas", []string{"replicas-1", "replicas-2"}, testenv.WithAPIServerReplicas(2))
+		Expect(cellEnv.Replicas()).To(HaveLen(2))
+	})
+	contendedSpecs(func() (*testenv.Cell, client.WithWatch) { return cellEnv, admin }, "pool-replicas", "replicas-1", "replicas-2", "2", "4", "18", "19")
 })

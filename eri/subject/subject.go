@@ -292,6 +292,18 @@ func (t *Tracker) Promote(subject string, epoch int64) error {
 	return eristatus.ModeConflict("subject %s has no migration target at epoch %d", subject, epoch)
 }
 
+// Tombstone is Release, except that on an unknown subject it records the
+// tombstone too: a provider that promises safe retry
+// (eri.ectobase.dev/safe-retry, identity.proto) never lets an acquire that
+// a release overtook take effect, also for a subject it never saw.
+func (t *Tracker) Tombstone(subject, id string) {
+	t.mustTier()
+	t.mu.Lock()
+	t.state(subject)
+	t.mu.Unlock()
+	t.Release(subject, id)
+}
+
 // Release removes holder id. It never fails: cleanup must succeed for
 // superseded, fenced and unknown holders alike, and an unknown subject gains
 // no state. A released holder is tombstoned, and so is the epoch of a

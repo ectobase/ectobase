@@ -14,6 +14,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
 // clearCell is a cell in which h1's record can be cleared: h1 reports a
@@ -173,7 +174,12 @@ func TestQuarantineSet(t *testing.T) {
 	reason.Spec.Quarantine.Reason = runtimeapi.QuarantineForeignMachines
 	check(t, "a new reason with the old nonce", testCell(), update(scheduler, "", reason, quarantined(runtimeapi.QuarantineInventoryPending)), "nonce")
 	reason.Spec.Quarantine.InventoryNonce = "n2"
-	check(t, "a new reason with a new nonce", testCell(), update(scheduler, "", reason, quarantined(runtimeapi.QuarantineInventoryPending)), "")
+	check(t, "a new reason replacing the old one, which has no evidence", testCell(),
+		update(scheduler, "", reason, quarantined(runtimeapi.QuarantineInventoryPending)), "InventoryPending is not removed")
+	check(t, "a new reason replacing the old one, with its evidence and a new nonce", clearCell(),
+		update(scheduler, "", reason, quarantined(runtimeapi.QuarantineInventoryPending)), "")
+	reason.Spec.Quarantine.Reasons = []runtimeapi.QuarantineReason{runtimeapi.QuarantineForeignMachines, runtimeapi.QuarantineInventoryPending}
+	check(t, "a reason added, with a new nonce", testCell(), update(scheduler, "", reason, quarantined(runtimeapi.QuarantineInventoryPending)), "")
 
 	// The new nonce is not one the Host's inventory already echoes (review
 	// I1): that inventory was taken before the quarantine was set.
@@ -206,7 +212,20 @@ func TestRestoreBarrier(t *testing.T) {
 	lowered.Spec.RestorePending = false
 	check(t, "the scheduler changes the reason and drops the barrier", clearCell(), update(scheduler, "", lowered, stored), "cell admin")
 
-	check(t, "the scheduler clears the quarantine; the barrier stays", clearCell(), update(scheduler, "", cleared(stored), stored), "")
+	// The quarantine of a restorePending record ends only with the admin's
+	// restore clear (design §4.17, step 5): no other clear, whoever makes
+	// it, though its evidence holds.
+	check(t, "the scheduler clears the quarantine; the barrier stays", clearCell(), update(scheduler, "", cleared(stored), stored), "restore clear")
+	check(t, "the controller manager clears the quarantine; the barrier stays", clearCell(), update(identity(policy.GroupCellControllerManager), "", cleared(stored), stored), "restore clear")
+	check(t, "an admin clears the quarantine; the barrier stays", clearCell(), update(admin, "", cleared(stored), stored), "restore clear")
+	last := behind(quarantined(runtimeapi.QuarantineForeignMachines))
+	last.Spec.Quarantine.Reasons = []runtimeapi.QuarantineReason{runtimeapi.QuarantineForeignMachines, runtimeapi.QuarantineMissingReservation}
+	check(t, "the scheduler removes a reason that is not the last", clearCell(),
+		update(scheduler, "", func() *runtimeapi.HostAllocation {
+			r := last.DeepCopy()
+			r.Spec.Quarantine.Reason, r.Spec.Quarantine.Reasons = runtimeapi.QuarantineMissingReservation, nil
+			return r
+		}(), last), "")
 	inst := boundInstance("2", "", "")
 	c := clearCell(func(c *cell) {
 		c.instances = append(c.instances, inst)
@@ -260,4 +279,93 @@ func TestAdopt(t *testing.T) {
 	check(t, "the scheduler adopts", cellWith(inst), update(scheduler, "", plus(stored, adopted), stored), "cell admin")
 	check(t, "an admin adopts on an unquarantined record", cellWith(inst), update(admin, "", plus(cleared(stored), adopted), cleared(stored)), "quarantined")
 	check(t, "an admin adopts an instance bound elsewhere", cellWith(boundInstance("2", "h2", "hu2")), update(admin, "", plus(stored, adopted), stored), "bound to")
+}
+
+// TestQuarantineReasons (design §4.17, the user's decision of 2026-12-20):
+// a record's quarantine reasons are independent. Adding one carries a new
+// nonce; removing one, while the quarantine stays, needs that reason's own
+// evidence, from an inventory taken after the quarantine (its nonce); the
+// clear needs every reason's.
+func TestQuarantineReasons(t *testing.T) {
+	both := func(nonce string) *runtimeapi.HostAllocation {
+		r := quarantined(runtimeapi.QuarantineForeignMachines)
+		r.Spec.Quarantine.Reasons = []runtimeapi.QuarantineReason{runtimeapi.QuarantineForeignMachines, runtimeapi.QuarantineUnresolvedOperations}
+		r.Spec.Quarantine.InventoryNonce = nonce
+		return r
+	}
+	only := func(from *runtimeapi.HostAllocation, reasons ...runtimeapi.QuarantineReason) *runtimeapi.HostAllocation {
+		r := from.DeepCopy()
+		r.Spec.Quarantine.Reason, r.Spec.Quarantine.Reasons = reasons[0], reasons
+		return r
+	}
+	foreign := func(c *cell) {
+		c.hosts["h1"].Status.Conditions[1].Status = metav1.ConditionTrue
+		c.hosts["h1"].Status.Inventory.ForeignMachines = []runtimeapi.ForeignMachine{{ID: "x", Name: "x", Reason: "NoCopy"}}
+		c.hosts["h1"].Status.Inventory.Machines = 2
+	}
+	unresolved := func(c *cell) {
+		c.hosts["h1"].Status.Inventory.UnresolvedOperations = []runtimeapi.UnresolvedOperation{{Entry: 3, Op: "AttachInterface", Target: "machine i1, name eth1"}}
+	}
+	stored := both("n1")
+	for _, tc := range []struct {
+		name string
+		c    *cell
+		cur  *runtimeapi.HostAllocation
+		want string
+	}{
+		{"ForeignMachines removed once every machine is explained", clearCell(unresolved),
+			only(stored, runtimeapi.QuarantineUnresolvedOperations), ""},
+		{"ForeignMachines removed while one runs", clearCell(foreign, unresolved),
+			only(stored, runtimeapi.QuarantineUnresolvedOperations), "ForeignMachines is not removed"},
+		{"UnresolvedOperations removed once nothing is unresolved", clearCell(foreign),
+			only(stored, runtimeapi.QuarantineForeignMachines), ""},
+		{"UnresolvedOperations removed while one is", clearCell(foreign, unresolved),
+			only(stored, runtimeapi.QuarantineForeignMachines), "UnresolvedOperations is not removed"},
+		// Resolving one never clears both.
+		{"the clear, with the operation resolved and the machine still foreign", clearCell(foreign), cleared(stored), "foreign machine"},
+		{"the clear, with the machine explained and the operation unresolved", clearCell(unresolved), cleared(stored), "unresolved"},
+		{"the clear, with both satisfied", clearCell(), cleared(stored), ""},
+		// A stale inventory, taken before the quarantine, removes nothing.
+		{"ForeignMachines removed by an inventory of the old nonce", clearCell(unresolved, func(c *cell) {
+			c.hosts["h1"].Status.Inventory.AllocationNonce = "n0"
+		}), only(stored, runtimeapi.QuarantineUnresolvedOperations), "nonce"},
+		{"ForeignMachines removed by an inventory of another session", clearCell(unresolved, func(c *cell) {
+			c.hosts["h1"].Status.Inventory.SessionUID = "s0"
+		}), only(stored, runtimeapi.QuarantineUnresolvedOperations), "session"},
+		{"a reason added with the old nonce", clearCell(foreign, unresolved),
+			only(quarantined(runtimeapi.QuarantineForeignMachines), runtimeapi.QuarantineForeignMachines, runtimeapi.QuarantineUnresolvedOperations), "nonce"},
+		{"UnresolvedOperations removed while the host is inconsistent: an inventory reason needs no consistency", clearCell(foreign, func(c *cell) {
+			c.instances = append(c.instances, boundInstance("2", "h1", "hu1"))
+		}), only(stored, runtimeapi.QuarantineForeignMachines), ""},
+	} {
+		old := stored
+		if tc.name == "a reason added with the old nonce" {
+			old = quarantined(runtimeapi.QuarantineForeignMachines)
+		}
+		check(t, tc.name, tc.c, update(scheduler, "", tc.cur, old), tc.want)
+	}
+	alloc := quarantined(runtimeapi.QuarantineForeignMachines)
+	alloc.Spec.Quarantine.Reasons = []runtimeapi.QuarantineReason{runtimeapi.QuarantineForeignMachines, runtimeapi.QuarantineMissingReservation}
+	inconsistent := func(c *cell) { c.instances = append(c.instances, boundInstance("2", "h1", "hu1")) }
+	check(t, "MissingReservation removed while an instance lacks its entry", clearCell(foreign, inconsistent),
+		update(scheduler, "", only(alloc, runtimeapi.QuarantineForeignMachines), alloc), "no entry")
+	check(t, "MissingReservation removed once the host is consistent", clearCell(foreign),
+		update(scheduler, "", only(alloc, runtimeapi.QuarantineForeignMachines), alloc), "")
+
+	// JournalMissing is an inventory reason: it leaves only on a complete
+	// inventory taken after it (complete only on a verified journal), never
+	// on allocation consistency.
+	journal := quarantined(runtimeapi.QuarantineJournalMissing)
+	journal.Spec.Quarantine.Reasons = []runtimeapi.QuarantineReason{runtimeapi.QuarantineJournalMissing, runtimeapi.QuarantineUnresolvedOperations}
+	lost := func(c *cell) {
+		c.hosts["h1"].Status.Conditions[0] = metav1.Condition{Type: "InventoryComplete", Status: metav1.ConditionFalse, Reason: "JournalMissing"}
+	}
+	check(t, "JournalMissing removed while the journal is missing", clearCell(unresolved, lost),
+		update(scheduler, "", only(journal, runtimeapi.QuarantineUnresolvedOperations), journal), "JournalMissing is not removed")
+	check(t, "JournalMissing removed by a complete inventory of the old nonce", clearCell(unresolved, func(c *cell) {
+		c.hosts["h1"].Status.Inventory.AllocationNonce = "n0"
+	}), update(scheduler, "", only(journal, runtimeapi.QuarantineUnresolvedOperations), journal), "nonce")
+	check(t, "JournalMissing removed by a complete inventory echoing its nonce", clearCell(unresolved),
+		update(scheduler, "", only(journal, runtimeapi.QuarantineUnresolvedOperations), journal), "")
+	check(t, "the clear while the journal is missing", clearCell(lost), update(scheduler, "", cleared(journal), journal), "not complete")
 }

@@ -408,12 +408,14 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		if attaches[i] == nil {
 			continue
 		}
+		actx := ctx
 		if !own || !slices.ContainsFunc(existing.GetInterfaces(), func(m *machinev1alpha1.Interface) bool { return m.GetName() == iface.Name }) {
-			if err := g.check(ctx, opAttach, iface.Name, nets[iface.AttachmentName].Spec.Plugin); err != nil {
+			var err error
+			if actx, err = g.check(ctx, opAttach, iface.Name, nets[iface.AttachmentName].Spec.Plugin); err != nil {
 				return nil, nil, err
 			}
 		}
-		attached, err := eriCall(ctx, r, via[i].eriEndpoint(), via[i].client.Attach, attaches[i])
+		attached, err := eriCall(actx, r, via[i].eriEndpoint(), via[i].client.Attach, attaches[i])
 		if err != nil {
 			return nil, nil, fmt.Errorf("attaching interface %s: %w", iface.Name, err)
 		}
@@ -421,9 +423,9 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		create.Spec.Interfaces = append(create.Spec.Interfaces, Interface(iface.Name, attached))
 	}
 	if len(stages) > 0 {
-		staged, err := r.stage(ctx, inst, ref, stages, func(name string) error {
+		staged, err := r.stage(ctx, inst, ref, stages, func(ctx context.Context, name string) (context.Context, error) {
 			if own && slices.ContainsFunc(existing.GetVolumes(), func(v *machinev1alpha1.Volume) bool { return v.GetName() == name }) {
-				return nil
+				return ctx, nil
 			}
 			return g.check(ctx, opStage, "", "")
 		})
@@ -435,13 +437,15 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 
 	machine := existing
 	if len(kept) == 0 {
+		cctx := ctx
 		if !own {
-			if err := g.check(ctx, opCreate, "", ""); err != nil {
+			var err error
+			if cctx, err = g.check(ctx, opCreate, "", ""); err != nil {
 				return nil, nil, err
 			}
 		}
 		// A repeated CreateMachine returns the machine the host has.
-		created, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.CreateMachine, create)
+		created, err := eriCall(cctx, r, endpointMachineRuntime, r.machines.CreateMachine, create)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: %w", errCreateMachine, err)
 		}
@@ -453,12 +457,16 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	// its recovery is central's (see watchTerminated).
 	if want := Power(inst.Spec.Power); inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget && !MigrationHolds(inst, machine) &&
 		machine.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED && machine.GetPower() != want {
+		pctx := ctx
 		if want == machinev1alpha1.Power_POWER_ON {
-			if err := g.check(ctx, opPowerOn, "", ""); err != nil {
+			var err error
+			if pctx, err = g.check(ctx, opPowerOn, "", ""); err != nil {
 				return nil, nil, err
 			}
 		}
-		updated, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.UpdatePower, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: want})
+		// The generation orders the requests: a delayed one never undoes a
+		// later one at a runtime promising safe retry of UpdatePower.
+		updated, err := eriCall(pctx, r, endpointMachineRuntime, r.machines.UpdatePower, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: want, Generation: inst.Generation})
 		if err != nil {
 			return nil, nil, fmt.Errorf("updating power: %w", err)
 		}
@@ -624,17 +632,18 @@ func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance
 // devices by volume name. A source whose machine migrated away stages
 // nothing (see MigratedAway), and gets none.
 func (r *instanceReconciler) stage(ctx context.Context, inst *runtimev1alpha1.MachineInstance, ref *machinev1alpha1.MachineRef, stages []volumeStage,
-	check func(name string) error) (map[string]*corev1alpha1.VolumeDevice, error) {
+	check func(ctx context.Context, name string) (context.Context, error)) (map[string]*corev1alpha1.VolumeDevice, error) {
 	away, err := r.migratedAway(ctx, inst, ref)
 	if err != nil || away {
 		return nil, err
 	}
 	staged := make(map[string]*corev1alpha1.VolumeDevice, len(stages))
 	for _, s := range stages {
-		if err := check(s.name); err != nil {
+		sctx, err := check(ctx, s.name)
+		if err != nil {
 			return nil, err
 		}
-		resp, err := eriCall(ctx, r, endpointVolumePlugin, r.volumePlugin.Stage, s.req)
+		resp, err := eriCall(sctx, r, endpointVolumePlugin, r.volumePlugin.Stage, s.req)
 		if err != nil {
 			return nil, fmt.Errorf("staging volume %s: %w", s.name, err)
 		}

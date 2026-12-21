@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/ectobase/ectobase/internal/cellfaults"
 	"github.com/ectobase/ectobase/internal/cellserver/boundary"
 	"github.com/ectobase/ectobase/internal/fence"
 )
@@ -34,9 +35,21 @@ func init() {
 				MaxRelistsPerHost: envInt("ECTOBASE_CELL_MAX_RELISTS_PER_HOST"),
 				MaxWatchesPerHost: envInt("ECTOBASE_CELL_MAX_WATCHES_PER_HOST"),
 			},
+			// One source of this replica's revocation watch held
+			// (cellfaults.ArmFollowerHold; design §7 #36).
+			HoldSource: cellfaults.HoldFollower(os.Getenv(cellfaults.EnvFaultsDir), 0),
 		},
 		FailOwnerReads:     os.Getenv("ECTOBASE_CELL_FAIL_OWNER_READS"),
 		FailAdmissionReads: os.Getenv("ECTOBASE_CELL_FAIL_ADMISSION_READS"),
+	}
+	// The admission pause hook (cell allocation and fencing design §7,
+	// Mechanisms): the last plugin of the cell's chain.
+	pause, err := cellfaults.PauseFromEnv()
+	if err != nil {
+		panic(err)
+	}
+	if pause != nil {
+		cellOptions.AfterAdmission = pause
 	}
 	// Central's cell boundary (cell-controllers spec §12; test/centralcell):
 	// a replica whose fence lags, stalls or is interrupted.

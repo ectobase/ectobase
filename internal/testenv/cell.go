@@ -4,6 +4,7 @@
 package testenv
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
@@ -31,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellfaults"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
@@ -52,6 +55,11 @@ type Cell struct {
 	port    int
 	session *gexec.Session
 	cfg     cellConfig
+	// replicas are the other cell-apiservers StartCell started
+	// (WithAPIServerReplicas).
+	replicas []*Cell
+	// pauses numbers the admission pauses armed on this replica (ArmPause).
+	pauses atomic.Int64
 }
 
 // startAttempts bounds how often a cell is started again after its process
@@ -73,6 +81,10 @@ type cellConfig struct {
 	waitReady bool
 	// bare: no CellConfiguration is created (WithoutCellConfiguration).
 	bare bool
+	// replicas is how many cell-apiservers StartCell starts on the etcd
+	// (WithAPIServerReplicas); 0 means 1.
+	replicas int
+	opts     []CellOption
 }
 
 // WithArgs adds apiserver flags after the defaults: a later value of a
@@ -108,6 +120,7 @@ func StartCell(opts ...CellOption) *Cell {
 	for _, o := range opts {
 		o(&cfg)
 	}
+	cfg.opts = opts
 
 	dir, err := os.MkdirTemp("", "ectobase-cell-")
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
@@ -139,6 +152,9 @@ func StartCell(opts ...CellOption) *Cell {
 	c.args = append(slices.Clone(c.base), cfg.args...)
 	c.launch()
 	register(c)
+	for range cfg.replicas - 1 {
+		c.replicas = append(c.replicas, c.StartReplica(opts...))
+	}
 	if !cfg.bare {
 		// The installer's step (cell-controllers plan B D-B4), as the cell
 		// admin; retried while the cell is not ready yet.
@@ -206,6 +222,10 @@ func (c *Cell) start() bool {
 	cmd := exec.Command(bin, append(c.args, fmt.Sprintf("--secure-port=%d", c.port))...)
 	cmd.Dir = c.dir // the generic apiserver writes self-signed defaults relative to it before flags are parsed
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + c.dir, "KUBERNETES_SERVICE_HOST=127.0.0.1", "KUBERNETES_SERVICE_PORT=1"}, c.cfg.env...)
+	if c.cfg.faults {
+		// The admission pause hook's markers and armed rules (ArmPause).
+		cmd.Env = append(cmd.Env, cellfaults.EnvFaultsDir+"="+c.dir)
+	}
 	probe := "/readyz"
 	if !c.cfg.waitReady {
 		probe = "/livez"
@@ -243,6 +263,12 @@ func (c *Cell) stop() {
 // port; it returns once /readyz answers 200.
 func (c *Cell) Restart() {
 	c.stop()
+	c.startAgain()
+}
+
+// startAgain starts the stopped cell-apiserver on its port again; it
+// returns once /readyz answers 200.
+func (c *Cell) startAgain() {
 	for range startAttempts {
 		if c.start() {
 			return
@@ -304,6 +330,14 @@ func HTTPStatus(cfg *rest.Config, method, path string) (int, error) {
 // HTTPDo does one request with cfg's TLS identity and returns its status and
 // body.
 func HTTPDo(cfg *rest.Config, method, path string) (int, string, error) {
+	return HTTPSend(cfg, method, path, "", nil)
+}
+
+// HTTPSend does one request with cfg's TLS identity, sending payload as
+// contentType ("" and nil: none), exactly as given: the raw client of the
+// contended specs (design §7, Mechanisms: a host's certificate sending a
+// status write with a chosen inventory). It returns the status and body.
+func HTTPSend(cfg *rest.Config, method, path, contentType string, payload []byte) (int, string, error) {
 	var rt http.RoundTripper
 	if cfg.WrapTransport != nil {
 		// A config with request headers (a central replica's
@@ -326,9 +360,16 @@ func HTTPDo(cfg *rest.Config, method, path string) (int, string, error) {
 		defer t.CloseIdleConnections()
 		rt = t
 	}
-	req, err := http.NewRequest(method, cfg.Host+path, nil)
+	var in io.Reader
+	if payload != nil {
+		in = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequest(method, cfg.Host+path, in)
 	if err != nil {
 		return 0, "", err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	resp, err := (&http.Client{Transport: rt, Timeout: 10 * time.Second}).Do(req)
 	if err != nil {

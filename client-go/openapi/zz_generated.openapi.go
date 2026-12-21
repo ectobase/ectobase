@@ -2725,6 +2725,25 @@ func schema_ectobase_api_runtime_v1alpha1_AllocationQuarantine(ref common.Refere
 							Format:  "",
 						},
 					},
+					"reasons": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Reasons are every reason the record is quarantined for, reason first: each is independent, and holds until its own evidence removes it, or the whole quarantine clears. Empty is reason alone.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
 					"message": {
 						SchemaProps: spec.SchemaProps{
 							Type:   []string{"string"},
@@ -2738,7 +2757,7 @@ func schema_ectobase_api_runtime_v1alpha1_AllocationQuarantine(ref common.Refere
 					},
 					"inventoryNonce": {
 						SchemaProps: spec.SchemaProps{
-							Description: "InventoryNonce is new whenever the quarantine is set: a clearing inventory echoes it.",
+							Description: "InventoryNonce is new whenever the quarantine is set, and whenever a reason is added: a clearing inventory echoes it.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",

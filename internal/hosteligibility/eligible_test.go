@@ -148,3 +148,24 @@ func TestQuarantineNeverShortens(t *testing.T) {
 		})
 	}
 }
+
+// TestNextRecordQuarantineEnd: a record's lost-host quarantine ends make
+// a controller look again, as a Host's do; the sooner of two waits wins.
+func TestNextRecordQuarantineEnd(t *testing.T) {
+	now := time.Now()
+	at := func(d time.Duration) *runtimev1alpha1.HostAllocation {
+		return &runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{LostQuarantineUntil: &metav1.Time{Time: now.Add(d)}}}
+	}
+	records := map[string]*runtimev1alpha1.HostAllocation{"a": at(time.Hour), "b": at(5 * time.Second), "c": at(-time.Minute), "d": {}}
+	if got := hosteligibility.NextRecordQuarantineEnd(records, now); got != 5*time.Second {
+		t.Errorf("next record quarantine end: %s, want 5s", got)
+	}
+	if got := hosteligibility.NextRecordQuarantineEnd(nil, now); got != 0 {
+		t.Errorf("no records: %s", got)
+	}
+	for _, tc := range []struct{ a, b, want time.Duration }{{0, 0, 0}, {0, 3, 3}, {3, 0, 3}, {2, 3, 2}, {3, 2, 2}} {
+		if got := hosteligibility.Sooner(tc.a, tc.b); got != tc.want {
+			t.Errorf("Sooner(%d, %d) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+}

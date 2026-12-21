@@ -121,6 +121,7 @@ func TestAllocationCheck(t *testing.T) {
 		{"an inventory quarantine", quarantined, false, testHostUID, every, runtimev1alpha1.ReasonAllocationQuarantined},
 		{"ForeignMachines", quarantine(runtimev1alpha1.QuarantineForeignMachines), false, testHostUID, every, runtimev1alpha1.ReasonAllocationQuarantined},
 		{"UnresolvedOperations", quarantine(runtimev1alpha1.QuarantineUnresolvedOperations), false, testHostUID, every, runtimev1alpha1.ReasonAllocationQuarantined},
+		{"JournalMissing", quarantine(runtimev1alpha1.QuarantineJournalMissing), false, testHostUID, every, runtimev1alpha1.ReasonAllocationQuarantined},
 		{"restorePending", restorePending, false, testHostUID, every, runtimev1alpha1.ReasonAllocationQuarantined},
 		{"an allocation quarantine with a matching entry", allocQuarantine, false, testHostUID, every, ""},
 		{"EntryMismatch with a matching entry", quarantine(runtimev1alpha1.QuarantineEntryMismatch), false, testHostUID, every, ""},

@@ -10,8 +10,10 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 )
 
@@ -117,6 +119,35 @@ func VolumePlugin(t *testing.T, f VolumePluginFixture) {
 		expectReason(t, err, eristatus.ReasonStaleEpoch, "Stage below the active epoch")
 		expectNoEcho(t, stale, err, "Stage below the active epoch")
 	})
+
+	info, err := identityv1alpha1.NewIdentityClient(connect(t, f.Dial, tm.call)).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+	expectOK(t, err, "GetInfo")
+	if capability.SafeRetries(info.GetCapabilities(), capability.SafeRetryStage) {
+		// identity.proto, eri.ectobase.dev/safe-retry: the attachment id is
+		// the identity, and an unstaged one is never staged again.
+		t.Run("safe retry: a delayed Stage after a successful Unstage is refused, and the attachment stays unstaged", func(t *testing.T) {
+			req := stageReq(t, newVolume(t), unique("att"), 1, active)
+			_, err := stage(t, req)
+			expectOK(t, err, "Stage")
+			_, err = stage(t, req)
+			expectOK(t, err, "the repeated Stage (one staging)")
+			_, err = client(t).Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch()})
+			expectOK(t, err, "Unstage")
+			if _, err := stage(t, req); err == nil {
+				t.Fatal("the delayed Stage of the unstaged attachment succeeded: it must never be staged again")
+			}
+		})
+		t.Run("safe retry: a Stage that arrives only after its Unstage, on a volume never staged, is refused", func(t *testing.T) {
+			// Stronger than ERI spec §7.9, which records nothing for an
+			// unknown subject: the original may be the volume's first.
+			req := stageReq(t, newVolume(t), unique("att"), 1, active)
+			_, err := client(t).Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch()})
+			expectOK(t, err, "Unstage before any Stage")
+			if _, err := stage(t, req); err == nil {
+				t.Fatal("the Stage that the Unstage overtook succeeded: it must never be staged")
+			}
+		})
+	}
 
 	grantRows(t, grants[*volume]{
 		tier:        nodeTier,

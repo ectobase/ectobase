@@ -15,11 +15,15 @@ import (
 //
 // AllocationQuarantine is why and since when a record is quarantined.
 type AllocationQuarantineApplyConfiguration struct {
-	Reason  *runtimev1alpha1.QuarantineReason `json:"reason,omitempty"`
-	Message *string                           `json:"message,omitempty"`
-	Since   *v1.Time                          `json:"since,omitempty"`
-	// InventoryNonce is new whenever the quarantine is set: a clearing
-	// inventory echoes it.
+	Reason *runtimev1alpha1.QuarantineReason `json:"reason,omitempty"`
+	// Reasons are every reason the record is quarantined for, reason
+	// first: each is independent, and holds until its own evidence removes
+	// it, or the whole quarantine clears. Empty is reason alone.
+	Reasons []runtimev1alpha1.QuarantineReason `json:"reasons,omitempty"`
+	Message *string                            `json:"message,omitempty"`
+	Since   *v1.Time                           `json:"since,omitempty"`
+	// InventoryNonce is new whenever the quarantine is set, and whenever a
+	// reason is added: a clearing inventory echoes it.
 	InventoryNonce *string `json:"inventoryNonce,omitempty"`
 }
 
@@ -34,6 +38,16 @@ func AllocationQuarantine() *AllocationQuarantineApplyConfiguration {
 // If called multiple times, the Reason field is set to the value of the last call.
 func (b *AllocationQuarantineApplyConfiguration) WithReason(value runtimev1alpha1.QuarantineReason) *AllocationQuarantineApplyConfiguration {
 	b.Reason = &value
+	return b
+}
+
+// WithReasons adds the given value to the Reasons field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Reasons field.
+func (b *AllocationQuarantineApplyConfiguration) WithReasons(values ...runtimev1alpha1.QuarantineReason) *AllocationQuarantineApplyConfiguration {
+	for i := range values {
+		b.Reasons = append(b.Reasons, values[i])
+	}
 	return b
 }
 

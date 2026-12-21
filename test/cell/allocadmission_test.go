@@ -36,8 +36,11 @@ func boundBody(ns, name string) []byte {
 	return raw
 }
 
+// §7 #17 (B7.4c.5): an admin, by every verb and under the host
+// scheduler's field manager too, neither creates a bound instance nor binds
+// one without an entry.
 var _ = Describe("allocation admission covers every verb", func() {
-	It("refuses a cell admin's bound create, by POST, server-side apply and a dry run alike (B-create)", func(ctx SpecContext) {
+	It("refuses a cell admin's bound create, by POST, server-side apply and a dry run alike (B-create; §7 #17)", func(ctx SpecContext) {
 		ns := "ecto-" + uuidShort()
 		rc := versioned.NewForConfigOrDie(cell.AdminConfig()).RuntimeV1alpha1().RESTClient()
 		for _, tc := range []struct {
@@ -72,7 +75,7 @@ var _ = Describe("allocation admission covers every verb", func() {
 	// patch, JSON patch or apply, is refused for every writer, a cell admin
 	// included; once reserved at the instance's revision, the bind is
 	// admitted.
-	It("refuses a cell admin's bind without a reservation, by PUT, merge patch, JSON patch and apply alike (B-bind)", func(ctx SpecContext) {
+	It("refuses a cell admin's bind without a reservation, by PUT, merge patch, JSON patch and apply alike (B-bind; §7 #17)", func(ctx SpecContext) {
 		ns, h := "ecto-"+uuidShort(), "h-"+uuidShort()
 		registerHost(ctx, h)
 		Expect(testenv.ReadyHost(ctx, admin, h)).To(Succeed())

@@ -5,6 +5,7 @@ package hostscheduler
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -270,17 +271,37 @@ func TestSweepConfirmsLive(t *testing.T) {
 			t.Errorf("quarantine %+v, want MissingReservation with a nonce", q)
 		}
 	})
-	t.Run("a record already quarantined keeps its quarantine", func(t *testing.T) {
+	// Reasons are independent (§4.17; the user's decision of 2026-12-20):
+	// an inventory quarantine keeps its reason and gains the allocation
+	// one, under a new nonce, so the gate and the clear see both.
+	t.Run("a record quarantined for another reason keeps it, and gains MissingReservation", func(t *testing.T) {
 		held := rec.DeepCopy()
-		held.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineInventoryPending, InventoryNonce: "n1"}
+		held.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineForeignMachines, InventoryNonce: "n1"}
 		snap := newClient(host.DeepCopy(), held.DeepCopy(), web.DeepCopy())
 		live := newClient(host.DeepCopy(), held.DeepCopy(), web.DeepCopy())
 		s := &Sweep{Reader: snapshotReader{snap: snap, live: live}, Client: live}
 		if err := s.Once(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if q := quarantineOf(t, live); q == nil || q.Reason != runtimev1alpha1.QuarantineInventoryPending || q.InventoryNonce != "n1" {
-			t.Errorf("quarantine %+v, want the InventoryPending one kept", q)
+		q := quarantineOf(t, live)
+		if q == nil || q.Reason != runtimev1alpha1.QuarantineForeignMachines ||
+			!slices.Equal(q.All(), []runtimev1alpha1.QuarantineReason{runtimev1alpha1.QuarantineForeignMachines, runtimev1alpha1.QuarantineMissingReservation}) ||
+			q.InventoryNonce == "n1" || q.InventoryNonce == "" {
+			t.Errorf("quarantine %+v, want ForeignMachines kept, MissingReservation added, a new nonce", q)
+		}
+	})
+	t.Run("a record quarantined for the finding's reason is left", func(t *testing.T) {
+		held := rec.DeepCopy()
+		held.Spec.Quarantine = &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineInventoryPending,
+			Reasons: []runtimev1alpha1.QuarantineReason{runtimev1alpha1.QuarantineInventoryPending, runtimev1alpha1.QuarantineMissingReservation}, InventoryNonce: "n1"}
+		snap := newClient(host.DeepCopy(), held.DeepCopy(), web.DeepCopy())
+		live := newClient(host.DeepCopy(), held.DeepCopy(), web.DeepCopy())
+		s := &Sweep{Reader: snapshotReader{snap: snap, live: live}, Client: live}
+		if err := s.Once(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if q := quarantineOf(t, live); q == nil || q.InventoryNonce != "n1" || len(q.All()) != 2 {
+			t.Errorf("quarantine %+v, want it left as it was (no nonce churn)", q)
 		}
 	})
 }

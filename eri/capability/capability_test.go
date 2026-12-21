@@ -181,3 +181,28 @@ func TestLiveMigration(t *testing.T) {
 		t.Errorf("MigrationPausedReceive = %q", MigrationPausedReceive)
 	}
 }
+
+// TestSafeRetries: an operation is safe to retry only when the endpoint
+// lists it, by its exact name; a plugin's list is no class attribute.
+func TestSafeRetries(t *testing.T) {
+	caps := map[string]string{SafeRetry: "CreateMachine, AttachInterface"}
+	for op, want := range map[string]bool{
+		SafeRetryCreateMachine: true, SafeRetryAttachInterface: true, SafeRetryAttachVolume: false,
+		"Attach": false, "": false, "createmachine": false,
+	} {
+		if got := SafeRetries(caps, op); got != want {
+			t.Errorf("SafeRetries(%q) = %v, want %v", op, got, want)
+		}
+	}
+	if SafeRetries(nil, SafeRetryAttach) {
+		t.Error("an endpoint that lists nothing retries nothing safely")
+	}
+	p, err := ParsePlugin(&identityv1alpha1.GetInfoResponse{Provider: "evpn", Capabilities: map[string]string{
+		DeviceKinds: "DEVICE_KIND_TAP", SafeRetry: "Attach"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.Attributes[SafeRetry]; ok {
+		t.Errorf("%s is an attribute: %v", SafeRetry, p.Attributes)
+	}
+}

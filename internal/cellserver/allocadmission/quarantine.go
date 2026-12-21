@@ -26,16 +26,36 @@ const (
 )
 
 // quarantine admits the quarantine changes of a record update (design
-// §4.5, §4.17): a quarantine set (always: it only blocks) carries a nonce of
-// its own; a clear (Quarantine clear) and a cell admin's lowering of the
-// restore barrier (Restore clear) need the host consistent and a current,
-// complete inventory of its incarnation, whose foreign usage the record
-// carries.
+// §4.5, §4.17): a quarantine set, or a reason added to one (always: it only
+// blocks), carries a nonce of its own; a reason removed from a quarantine
+// that stays needs its own evidence (reasonsRemoved), so independent
+// reasons each hold until each is satisfied; a clear (Quarantine clear)
+// and a cell admin's lowering of the restore barrier (Restore clear) need
+// the host consistent and a current, complete inventory of its
+// incarnation, whose foreign usage the record carries.
 func (p *Plugin) quarantine(ctx context.Context, a admission.Attributes, old, cur *runtimeapi.HostAllocation) error {
 	was, is := old.Spec.Quarantine, cur.Spec.Quarantine
+	var added, removed []runtimeapi.QuarantineReason
+	if is != nil && was != nil {
+		added, removed = reasonsDiff(was, is)
+	}
 	switch {
-	case is != nil && was != nil && is.Reason != was.Reason && is.InventoryNonce == was.InventoryNonce:
-		return errors.New("a quarantine set anew carries a new nonce (inventoryNonce): an inventory taken before it must not clear it")
+	case len(added) > 0 && is.InventoryNonce == was.InventoryNonce:
+		return fmt.Errorf("a quarantine reason set anew (%v) carries a new nonce (inventoryNonce): an inventory taken before it must not clear it", added)
+	case len(removed) > 0:
+		// Each reason is independent: it leaves only on its own evidence.
+		if err := p.reasonsRemoved(ctx, old, cur, was, removed); err != nil {
+			return err
+		}
+		if is.InventoryNonce != was.InventoryNonce {
+			h, err := p.host(ctx, cur.Name)
+			if err != nil {
+				return err
+			}
+			if err := freshNonce(h, is); err != nil {
+				return err
+			}
+		}
 	case is != nil && (was == nil || is.InventoryNonce != was.InventoryNonce):
 		h, err := p.host(ctx, cur.Name)
 		if err != nil {
@@ -45,6 +65,15 @@ func (p *Plugin) quarantine(ctx context.Context, a admission.Attributes, old, cu
 			return err
 		}
 	case is == nil && was != nil:
+		// A restorePending record's quarantine ends only with the admin's
+		// restore clear (design §4.17, the restore procedure's step 5): the
+		// barrier lowered in the same write. No other clear, whoever makes
+		// it and however good its evidence, so that the restore clear
+		// always finds the quarantine it needs. Removing the last reason
+		// is this clear: a quarantine has at least one.
+		if old.Spec.RestorePending && (cur.Spec.RestorePending || !isAdmin(a.GetUserInfo())) {
+			return errors.New("the quarantine of a restorePending record ends only with a cell admin's restore clear: restorePending lowered in the same write")
+		}
 		if err := p.clearable(ctx, old, cur, was); err != nil {
 			return fmt.Errorf("the quarantine (%s) does not clear: %w", was.Reason, err)
 		}
@@ -140,46 +169,14 @@ func (p *Plugin) consistent(ctx context.Context, rec *runtimeapi.HostAllocation)
 // inventoryClears: the inventory evidence of design §4.19 (the user's six
 // conditions and the nonce), and the foreign usage recorded from it.
 func (p *Plugin) inventoryClears(ctx context.Context, h *runtimeapi.Host, old, rec *runtimeapi.HostAllocation, q *runtimeapi.AllocationQuarantine) error {
-	inv := h.Status.Inventory
-	switch {
-	case inv == nil:
-		return fmt.Errorf("host %s reports no inventory", h.Name)
-	case inv.HostUID != h.UID:
-		return fmt.Errorf("the inventory is of incarnation %s, not the current %s", inv.HostUID, h.UID)
-	}
-	session, err := p.renewedSession(ctx, h, old)
-	if err != nil {
+	if err := p.currentInventory(ctx, h, old, q); err != nil {
 		return err
 	}
-	if inv.SessionUID != session {
-		return fmt.Errorf("the inventory is of session %q, not the current session %q of the host Lease", inv.SessionUID, session)
+	if err := noForeignMachines(h); err != nil {
+		return err
 	}
-	if inv.AllocationNonce != q.InventoryNonce {
-		return fmt.Errorf("the inventory echoes nonce %q, not the quarantine's: it was taken before the quarantine was set", inv.AllocationNonce)
-	}
-	if c := meta.FindStatusCondition(h.Status.Conditions, conditionInventoryComplete); c == nil || c.Status != metav1.ConditionTrue {
-		why := "it reports none"
-		if c != nil {
-			why = c.Reason
-		}
-		return fmt.Errorf("the inventory is not complete (%s)", why)
-	}
-	if !meta.IsStatusConditionFalse(h.Status.Conditions, conditionForeignMachines) {
-		// Only an explicit False says there is none (review minor 10).
-		return errors.New("the inventory does not report ForeignMachines=False: a foreign machine may run")
-	}
-	if len(inv.ForeignMachines) > 0 {
-		return errors.New("the inventory reports a foreign machine")
-	}
-	if inv.Explained != inv.Machines {
-		return fmt.Errorf("the inventory explained %d of %d machines", inv.Explained, inv.Machines)
-	}
-	if n := len(inv.UnresolvedOperations); n > 0 {
-		var ops []string
-		for _, o := range inv.UnresolvedOperations {
-			ops = append(ops, fmt.Sprintf("%s %s", o.Op, o.Target))
-		}
-		return fmt.Errorf("the inventory reports %d unresolved operations (%s): an operator resolves them", n, strings.Join(ops, ", "))
+	if err := noUnresolvedOperations(h); err != nil {
+		return err
 	}
 	want, got := foreignOf(h), rec.Spec.ForeignUsage
 	if !maps.Equal(nonEmpty(got.NICs), want.NICs) || got.InventorySession != want.InventorySession || got.InventorySequence != want.InventorySequence {
@@ -254,4 +251,121 @@ func freshNonce(h *runtimeapi.Host, q *runtimeapi.AllocationQuarantine) error {
 		return fmt.Errorf("the quarantine's nonce %q is one host %s's inventory already echoes: set it with a new nonce", q.InventoryNonce, h.Name)
 	}
 	return nil
+}
+
+// currentInventory: h reports a complete inventory of its current
+// incarnation, of the session its Lease names and renewed since the record
+// old was stored, taken after the quarantine q was set (it echoes q's
+// nonce): the evidence every inventory reason's removal starts from
+// (design §4.19).
+func (p *Plugin) currentInventory(ctx context.Context, h *runtimeapi.Host, old *runtimeapi.HostAllocation, q *runtimeapi.AllocationQuarantine) error {
+	inv := h.Status.Inventory
+	switch {
+	case inv == nil:
+		return fmt.Errorf("host %s reports no inventory", h.Name)
+	case inv.HostUID != h.UID:
+		return fmt.Errorf("the inventory is of incarnation %s, not the current %s", inv.HostUID, h.UID)
+	}
+	session, err := p.renewedSession(ctx, h, old)
+	if err != nil {
+		return err
+	}
+	if inv.SessionUID != session {
+		return fmt.Errorf("the inventory is of session %q, not the current session %q of the host Lease", inv.SessionUID, session)
+	}
+	if inv.AllocationNonce != q.InventoryNonce {
+		return fmt.Errorf("the inventory echoes nonce %q, not the quarantine's: it was taken before the quarantine was set", inv.AllocationNonce)
+	}
+	if c := meta.FindStatusCondition(h.Status.Conditions, conditionInventoryComplete); c == nil || c.Status != metav1.ConditionTrue {
+		why := "it reports none"
+		if c != nil {
+			why = c.Reason
+		}
+		return fmt.Errorf("the inventory is not complete (%s)", why)
+	}
+	return nil
+}
+
+// noForeignMachines: h's inventory explains every machine
+// (ForeignMachines evidence).
+func noForeignMachines(h *runtimeapi.Host) error {
+	inv := h.Status.Inventory
+	if !meta.IsStatusConditionFalse(h.Status.Conditions, conditionForeignMachines) {
+		// Only an explicit False says there is none (review minor 10).
+		return errors.New("the inventory does not report ForeignMachines=False: a foreign machine may run")
+	}
+	if len(inv.ForeignMachines) > 0 {
+		return errors.New("the inventory reports a foreign machine")
+	}
+	if inv.Explained != inv.Machines {
+		return fmt.Errorf("the inventory explained %d of %d machines", inv.Explained, inv.Machines)
+	}
+	return nil
+}
+
+// noUnresolvedOperations: h's inventory reports no operation of uncertain
+// outcome (UnresolvedOperations evidence).
+func noUnresolvedOperations(h *runtimeapi.Host) error {
+	inv := h.Status.Inventory
+	if n := len(inv.UnresolvedOperations); n > 0 {
+		var ops []string
+		for _, o := range inv.UnresolvedOperations {
+			ops = append(ops, fmt.Sprintf("%s %s", o.Op, o.Target))
+		}
+		return fmt.Errorf("the inventory reports %d unresolved operations (%s): an operator resolves them", n, strings.Join(ops, ", "))
+	}
+	return nil
+}
+
+// reasonsRemoved: a quarantine q stays, and the reasons removed leave it
+// (design §4.17): each only on its own evidence, as of q (whose nonce the
+// inventory echoes). An inventory reason needs a current, complete
+// inventory taken after q, and InventoryPending nothing more, nor
+// JournalMissing (an inventory is complete only on a verified journal),
+// ForeignMachines every machine explained, UnresolvedOperations nothing
+// unresolved; an allocation reason needs allocation consistency.
+func (p *Plugin) reasonsRemoved(ctx context.Context, old, cur *runtimeapi.HostAllocation, q *runtimeapi.AllocationQuarantine, removed []runtimeapi.QuarantineReason) error {
+	h, err := p.host(ctx, cur.Name)
+	if err != nil {
+		return err
+	}
+	if h == nil || h.UID != cur.Spec.HostUID {
+		return fmt.Errorf("the record's incarnation %s of host %s is gone", cur.Spec.HostUID, cur.Name)
+	}
+	for _, r := range removed {
+		var err error
+		switch {
+		case runtimeapi.InventoryQuarantine(r):
+			err = p.currentInventory(ctx, h, old, q)
+			switch {
+			case err != nil:
+			case r == runtimeapi.QuarantineForeignMachines:
+				err = noForeignMachines(h)
+			case r == runtimeapi.QuarantineUnresolvedOperations:
+				err = noUnresolvedOperations(h)
+			}
+		default:
+			err = p.consistent(ctx, cur)
+		}
+		if err != nil {
+			return fmt.Errorf("the quarantine reason %s is not removed: %w", r, err)
+		}
+	}
+	return nil
+}
+
+// reasonsDiff are the reasons of is that was lacks (added), and those of
+// was that is lacks (removed).
+func reasonsDiff(was, is *runtimeapi.AllocationQuarantine) (added, removed []runtimeapi.QuarantineReason) {
+	for _, r := range is.All() {
+		if !was.Has(r) {
+			added = append(added, r)
+		}
+	}
+	for _, r := range was.All() {
+		if !is.Has(r) {
+			removed = append(removed, r)
+		}
+	}
+	return added, removed
 }

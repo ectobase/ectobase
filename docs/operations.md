@@ -84,7 +84,9 @@ direct etcd write, and adopting it silently would hide that.
 
 The scheduler clears an allocation quarantine on its own when the
 inconsistency went away without a repair (for example, the unexplained
-instance was deleted), under the same checks. It never adopts.
+instance was deleted), under the same checks. It never adopts, and it
+never clears the quarantine of a `restorePending` record (see
+[Restoring a cell's etcd](#restoring-a-cells-etcd)).
 
 ## Releasing a lost-host quarantine
 
@@ -136,6 +138,25 @@ lists what keeps its record's inventory quarantine on:
   current incarnation, with an entry, explains. The computelet never stops
   or deletes them. A paused migration target that is the host's own, and
   one whose received guest is lost, are explained like any other machine.
+- the `InventoryComplete` condition `False` with a journal reason
+  (`JournalMissing`, `JournalMismatch`, `JournalUnreadable` or
+  `JournalUnwritable`): the operation journal is not verified, so nothing
+  tells which of the host's calls are uncertain. The scheduler quarantines
+  the record `JournalMissing`, under a new nonce, even when it was
+  cleared. The reason leaves only on a complete inventory of the current
+  session that echoes that nonce, and the computelet reports one only
+  once its journal is verified again. A lost journal is never replaced
+  silently: the host Lease keeps naming it (`runtime.ectobase.dev/journal`)
+  until a cell admin removes that annotation, after which the host's
+  operator runs `ectobase-computelet journal init` and restarts the
+  computelet.
+
+A quarantine of `UnresolvedOperations` alone still lets an Active copy
+repeat an uncertain `Attach`, `Stage`, `CreateMachine` or power-on exactly,
+at an endpoint that lists it as safe to retry, while the record is not
+`restorePending` and the current, complete inventory reports no foreign
+machine. Any other inventory reason, `JournalMissing` included, blocks
+that repeat too.
 
 To resolve an entry the computelet cannot:
 
@@ -184,10 +205,17 @@ mandatory, before anything else of the cell runs again:
 4. **Resolve** with the host's operator wherever the evidence is
    incomplete: an unavailable runtime, an incomplete inventory, unresolved
    operations (`ectobase-computelet journal resolve`).
-5. **Clear** `restorePending` per host as a cell admin. The cell admits it
-   only while the record is quarantined and that quarantine is clearable:
-   the host consistent and a fresh inventory of its current session. Clear
-   the quarantine in the same write, or let the scheduler clear it. When no
+5. **Clear** `restorePending` per host as a cell admin. While a record is
+   `restorePending` the scheduler keeps its quarantine standing: it drops
+   each inventory reason whose evidence holds, but never the last reason,
+   and never clears the quarantine. The cell refuses any clear of that
+   quarantine, the scheduler's or an admin's, that does not also lower
+   `restorePending`. The cell admits the restore clear only while the
+   record is quarantined and that quarantine is clearable: the host is
+   consistent, and the inventory of its current session is complete and
+   echoes the quarantine's nonce. Clear the quarantine in the same write,
+   or lower `restorePending` alone and let the scheduler clear the
+   quarantine after. The scheduler can keep running throughout. When no
    record is `restorePending`, remove `spec.restore` from the
    `CellConfiguration`.
 
