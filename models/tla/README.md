@@ -12,6 +12,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `Migration.tla` | live migration: two attempts, hand-off, cancellation, the point of no return, switch-over, paused receive and promotion, rollback, recovery, the destination's eligibility, and the approved fixes M1–M3 as switches | [af] §4.8 (T1), §4.22, the decision "paused receive mode", plan B B7.4b.13, and the code (below) |
 | `WriterHandoff.tla` | effective storage writer authority across hops A → B → C → A, separately from guest execution: the Ceph writer handoff, fence release on evidence, and the four irreversible milestones | [af] §4.24, §4.25 |
 | `HostLost.tla` | the Lost declaration of a host, serialized on its host Lease: the lost marker CAS, renewals of a marked Lease refused, Lost admitted only on the marker, completion by the next leader | [af] §4.21 "Lost serialized on the Lease", plan B B7.4b.17, spec #72 |
+| `JournalResolution.tla` | the resolution of an uncertain journal entry (safe-retry repeat or release) and the scheduler's continuous per-reason re-quarantine | [af] §4.17, §4.19, plan B B7.4c |
 
 ## Running
 
@@ -113,6 +114,8 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `WriterHandoffRenew` | quick | fences renewed while the provider is up, lapsing in an outage | fails (S1) | 277 (to the violation) | < 1 s |
 | `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, two failovers; safety and liveness (`DeadHostDeclaredLost`) | pass | 2,676 | < 1 s |
 | `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 2,676 | < 1 s |
+| `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories | pass | 141,290 | < 1 s |
+| `MCJournalResolutionNoPromise` | quick | the same at a provider promising nothing | pass | 65,666 | < 1 s |
 
 ### Model validation by mutation
 
@@ -151,6 +154,10 @@ name the property; the table names the one the configuration checks.
 | `lostWithoutMarker`: Lost admitted on the Lease resourceVersion, without the marker (the rule before B7.4b.17) | [af] §4.21 "Lost serialized on the Lease" | `HostLostSkew` | `LostSerialized` fails (a renewal commits between admission and the Host write) |
 | `renewMarked`: renewals (and a restarted session) of a marked Lease admitted | the same, step 2 | `HostLostSkew` | `LostSerialized` fails |
 | `restartRemarks`: the next leader marks a marked Lease again instead of completing it | the same, completion by the next leader | `HostLost` | liveness (`DeadHostDeclaredLost`) fails: the second marker write is refused forever |
+| `resolveWithoutGuarantee`, `releaseWithoutGuarantee`: a repeat, or a detach, resolves the entry without the provider's promise | [af] §4.19 | `MCJournalResolutionNoPromise` | `NoUnaccountedDevice` fails |
+| `noTombstone`: the provider promises safe retry and keeps no tombstone | identity.proto `safe-retry` | `MCJournalResolution` | `NoUnaccountedDevice` fails |
+| `exceptionIgnoresAllocation`, `exceptionIgnoresForeign`: the gate's exact-repeat exception skips the allocation check, or the foreign evidence | [af] §4.17 | `MCJournalResolution` | `NoActivationWithoutAllocation`, `NoBypassWithForeign` fail |
+| `dropIgnoresNonce`, `dropAll`: a reason drops on a stale snapshot, or every reason drops when one is satisfied | [af] §4.17 | `MCJournalResolution` | `ReasonsLeaveOnFreshEvidence` fails |
 | `FenceMode = "expiry"` / `"renew"` (a constant, not a mutation) | [af] §4.25 release on evidence | `WriterHandoffExpiry`, `WriterHandoffRenew` | `WriterAuthority` fails (in the quick set as fixtures) |
 
 Without the rogue writer, `bindIgnoresEntry` and `reserveIgnoresCapacity` pass

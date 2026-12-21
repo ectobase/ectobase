@@ -59,6 +59,8 @@ quick=(
   "MCAllocation MCAllocationLiveIncarnation pass"
   "MCHostLost HostLost pass"
   "MCHostLost HostLostSkew pass"
+  "JournalResolution MCJournalResolution pass"
+  "JournalResolution MCJournalResolutionNoPromise pass"
 )
 full=(
   "MCMigration MigrationFixedPaused pass"
@@ -98,6 +100,13 @@ mutations=(
   "MCHostLost HostLostSkew LostSerialized lostWithoutMarker"
   "MCHostLost HostLostSkew LostSerialized renewMarked"
   "MCHostLost HostLost DeadHostDeclaredLost restartRemarks"
+  "JournalResolution MCJournalResolutionNoPromise NoUnaccountedDevice resolveWithoutGuarantee"
+  "JournalResolution MCJournalResolutionNoPromise NoUnaccountedDevice releaseWithoutGuarantee"
+  "JournalResolution MCJournalResolution NoUnaccountedDevice noTombstone"
+  "JournalResolution MCJournalResolution NoActivationWithoutAllocation exceptionIgnoresAllocation"
+  "JournalResolution MCJournalResolution NoBypassWithForeign exceptionIgnoresForeign"
+  "JournalResolution MCJournalResolution ReasonsLeaveOnFreshEvidence dropIgnoresNonce"
+  "JournalResolution MCJournalResolution ReasonsLeaveOnFreshEvidence dropAll"
 )
 
 case $mode in
