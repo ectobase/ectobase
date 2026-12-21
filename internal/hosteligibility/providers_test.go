@@ -1,0 +1,109 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package hosteligibility_test
+
+import (
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
+)
+
+func providerReport(host types.UID, kind runtimev1alpha1.ProviderKind, name string, uid types.UID, g runtimev1alpha1.ExclusionGuarantee, conds ...metav1.Condition) *runtimev1alpha1.HostProviderStatus {
+	r := &runtimev1alpha1.HostProviderStatus{
+		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(host, kind, uid), Generation: 2},
+		Spec: runtimev1alpha1.HostProviderStatusSpec{
+			HostRef:     runtimev1alpha1.HostReference{Name: "h1", UID: host},
+			ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: name, UID: uid},
+		},
+		Status: runtimev1alpha1.HostProviderStatusStatus{ObservedHostUID: host, ObservedGeneration: 2, ExclusionGuarantee: g, Conditions: conds},
+	}
+	return r
+}
+
+func cond(t string, s metav1.ConditionStatus, reason string) metav1.Condition {
+	return metav1.Condition{Type: t, Status: s, Reason: reason}
+}
+
+// TestProvidersEligible (user decision 2026-12-20; design §4.26 items 1,
+// 2; FI1; plan B PR.5 and the B7.5 tests): Eligible = CurrentReport AND
+// Ready AND (FenceIntegrityNotApplicable OR FenceIntegrityHealthy) AND
+// WorkloadRequirementsSatisfied, each need on its own, fail-closed.
+func TestProvidersEligible(t *testing.T) {
+	host := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h1", UID: "hu1"}}
+	ready := cond(runtimev1alpha1.ConditionProviderReady, metav1.ConditionTrue, "Ready")
+	healthy := cond(runtimev1alpha1.ConditionFenceIntegrityHealthy, metav1.ConditionTrue, "Healthy")
+	runtimeNeed := hosteligibility.ProviderNeed{Kind: runtimev1alpha1.ProviderMachineRuntime, Name: "machineruntime", UID: "hu1"}
+	cephNeed := hosteligibility.ProviderNeed{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: "pool-a"}
+	netNeed := hosteligibility.ProviderNeed{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: "evpn"}
+
+	for _, tc := range []struct {
+		name    string
+		needs   []hosteligibility.ProviderNeed
+		reports []*runtimev1alpha1.HostProviderStatus
+		want    string // "" eligible, else the misfit reason
+	}{
+		{"a runtime without fencing capability: eligible with a current Ready", []hosteligibility.ProviderNeed{runtimeNeed},
+			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderMachineRuntime, "machineruntime", "hu1", runtimev1alpha1.ExclusionNotProvided, ready)}, ""},
+		{"a fencing provider Ready and healthy", []hosteligibility.ProviderNeed{cephNeed},
+			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderVolumePool, "ceph-a", "pool-a", runtimev1alpha1.ExclusionProvided, ready, healthy)}, ""},
+		{"a fencing-capable provider that omits its integrity: ineligible", []hosteligibility.ProviderNeed{cephNeed},
+			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderVolumePool, "ceph-a", "pool-a", runtimev1alpha1.ExclusionProvided, ready)}, hosteligibility.ReasonIntegrity},
+		{"its integrity False", []hosteligibility.ProviderNeed{cephNeed},
+			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderVolumePool, "ceph-a", "pool-a", runtimev1alpha1.ExclusionProvided, ready,
+				cond(runtimev1alpha1.ConditionFenceIntegrityHealthy, metav1.ConditionFalse, runtimev1alpha1.ReasonFenceIncident))}, hosteligibility.ReasonIntegrity},
+		{"no declaration: fails closed", []hosteligibility.ProviderNeed{cephNeed},
+			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderVolumePool, "ceph-a", "pool-a", "", ready, healthy)}, hosteligibility.ReasonUndeclared},
+		{"Ready False", []hosteligibility.ProviderNeed{cephNeed},
+			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderVolumePool, "ceph-a", "pool-a", runtimev1alpha1.ExclusionProvided,
+				cond(runtimev1alpha1.ConditionProviderReady, metav1.ConditionFalse, runtimev1alpha1.ReasonOutstandingHostFence), healthy)}, hosteligibility.ReasonProviderNotReady},
+		{"a reflection lost", []hosteligibility.ProviderNeed{cephNeed},
+			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderVolumePool, "ceph-a", "pool-a", runtimev1alpha1.ExclusionProvided,
+				cond(runtimev1alpha1.ConditionProviderReady, metav1.ConditionUnknown, runtimev1alpha1.ReasonReflectionLost), healthy)}, hosteligibility.ReasonProviderNotReady},
+		{"no report", []hosteligibility.ProviderNeed{cephNeed}, nil, hosteligibility.ReasonNoReport},
+		{"only a report of the provider's predecessor (recreated under its name)", []hosteligibility.ProviderNeed{cephNeed},
+			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderVolumePool, "ceph-a", "pool-a-before", runtimev1alpha1.ExclusionProvided, ready, healthy)}, hosteligibility.ReasonNoReport},
+		{"a report of an earlier incarnation of the host", []hosteligibility.ProviderNeed{runtimeNeed},
+			[]*runtimev1alpha1.HostProviderStatus{func() *runtimev1alpha1.HostProviderStatus {
+				r := providerReport("hu1", runtimev1alpha1.ProviderMachineRuntime, "machineruntime", "hu1", runtimev1alpha1.ExclusionNotProvided, ready)
+				r.Status.ObservedHostUID = "hu0"
+				return r
+			}()}, hosteligibility.ReasonStaleReport},
+		{"a generation the provider has not assessed", []hosteligibility.ProviderNeed{cephNeed},
+			[]*runtimev1alpha1.HostProviderStatus{func() *runtimev1alpha1.HostProviderStatus {
+				r := providerReport("hu1", runtimev1alpha1.ProviderVolumePool, "ceph-a", "pool-a", runtimev1alpha1.ExclusionProvided, ready, healthy)
+				r.Generation = 3
+				return r
+			}()}, hosteligibility.ReasonStaleReport},
+		{"a workload needing an exclusion guarantee on a provider without one", []hosteligibility.ProviderNeed{{Kind: runtimev1alpha1.ProviderMachineRuntime, Name: "machineruntime", UID: "hu1", RequireExclusion: true}},
+			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderMachineRuntime, "machineruntime", "hu1", runtimev1alpha1.ExclusionNotProvided, ready)}, hosteligibility.ReasonNoExclusion},
+		{"a network plugin by name, every report of it holding", []hosteligibility.ProviderNeed{netNeed},
+			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderNetworkPlugin, "evpn", "plugin-1", runtimev1alpha1.ExclusionProvided, ready, healthy)}, ""},
+		{"a network plugin with one report unhealthy", []hosteligibility.ProviderNeed{netNeed},
+			[]*runtimev1alpha1.HostProviderStatus{
+				providerReport("hu1", runtimev1alpha1.ProviderNetworkPlugin, "evpn", "plugin-1", runtimev1alpha1.ExclusionProvided, ready, healthy),
+				providerReport("hu1", runtimev1alpha1.ProviderNetworkPlugin, "evpn", "plugin-2", runtimev1alpha1.ExclusionProvided, ready),
+			}, hosteligibility.ReasonIntegrity},
+		{"an unrelated provider unhealthy: eligible", []hosteligibility.ProviderNeed{runtimeNeed},
+			[]*runtimev1alpha1.HostProviderStatus{
+				providerReport("hu1", runtimev1alpha1.ProviderMachineRuntime, "machineruntime", "hu1", runtimev1alpha1.ExclusionNotProvided, ready),
+				providerReport("hu1", runtimev1alpha1.ProviderVolumePool, "ceph-b", "pool-b", runtimev1alpha1.ExclusionProvided, ready),
+			}, ""},
+	} {
+		reports := map[string]*runtimev1alpha1.HostProviderStatus{}
+		for _, r := range tc.reports {
+			reports[r.Name] = r
+		}
+		got := hosteligibility.ProvidersEligible(host, tc.needs, reports)
+		switch {
+		case tc.want == "" && got != nil:
+			t.Errorf("%s: ineligible: %v", tc.name, got)
+		case tc.want != "" && (got == nil || got.Reason != tc.want):
+			t.Errorf("%s: %v, want %s", tc.name, got, tc.want)
+		}
+	}
+}
