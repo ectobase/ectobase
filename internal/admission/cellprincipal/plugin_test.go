@@ -241,9 +241,11 @@ func TestMachineInstance(t *testing.T) {
 		{"Scheduled", "status", func(i *runtimeapi.MachineInstance) { i.Status.Conditions[0].Status = metav1.ConditionFalse }, false},
 		{"Lost", "status", cond(runtimev1alpha1.ConditionLost), false},
 		{"a spec change through status", "status", func(i *runtimeapi.MachineInstance) { i.Spec.Epoch = 3 }, false},
+		// The broker holds grants, never an instance: the main resource is
+		// read only.
 		{"add the broker finalizer", "", func(i *runtimeapi.MachineInstance) {
 			i.Finalizers = append(i.Finalizers, runtimev1alpha1.FinalizerBroker)
-		}, true},
+		}, false},
 		{"another finalizer", "", func(i *runtimeapi.MachineInstance) { i.Finalizers = append(i.Finalizers, "x/y") }, false},
 		{"drop another's finalizer", "", func(i *runtimeapi.MachineInstance) { i.Finalizers = nil }, false},
 		{"the broker finalizer twice", "", func(i *runtimeapi.MachineInstance) {
@@ -262,11 +264,12 @@ func TestMachineInstance(t *testing.T) {
 			}
 		})
 	}
-	// Removing the broker's own finalizer.
+	// Not even the broker's own finalizer is removed: no instance write
+	// but its status.
 	old := instance()
 	old.Finalizers = append(old.Finalizers, runtimev1alpha1.FinalizerBroker)
-	if err := validate(p, attrs(cellA, "", instance(), old)); err != nil {
-		t.Fatalf("dropping the broker finalizer: %v", err)
+	if err := validate(p, attrs(cellA, "", instance(), old)); err == nil {
+		t.Fatal("dropping a finalizer from an instance was admitted")
 	}
 }
 

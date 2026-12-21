@@ -20,7 +20,9 @@
 //     them) are central's.
 //   - MachineInstance status: the reflected fields and conditions;
 //     NetworkAttachment status: status.binding; no VolumeAttachment status.
-//   - Instances and grants: the broker's finalizer, added or removed.
+//   - Grants: the broker's finalizer, added or removed (it holds a grant
+//     while the cell has its copy). An instance's main resource is read
+//     only: the cell reflects its execution status, nothing else.
 //   - Nothing else: no create, no delete, no spec, label or annotation.
 package cellprincipal
 
@@ -135,10 +137,7 @@ func (p *Plugin) update(scope centralcell.Scope, uid types.UID, sub string, cur,
 		if !ok {
 			return errors.New("the stored object is no MachineInstance")
 		}
-		switch sub {
-		case "":
-			return brokerFinalizer(o, c)
-		case "status":
+		if sub == "status" {
 			return instanceStatus(o, c)
 		}
 	case *runtimeapi.NetworkAttachment:

@@ -268,10 +268,11 @@ var _ = Describe("central isolation of cell principals", func() {
 		meta.SetStatusCondition(&i.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionScheduled, Status: metav1.ConditionFalse, Reason: "X"})
 		Expect(apierrors.IsForbidden(a.C.Status().Update(ctx, i))).To(BeTrue(), "Scheduled")
 
-		By("what it reflects")
 		i = mine()
 		i.Finalizers = append(i.Finalizers, runtimev1alpha1.FinalizerBroker)
-		Expect(a.C.Update(ctx, i)).To(Succeed(), "the broker's finalizer")
+		Expect(apierrors.IsForbidden(a.C.Update(ctx, i))).To(BeTrue(), "a finalizer: the broker holds grants, never an instance")
+
+		By("what it reflects")
 		i = mine()
 		i.Status.Host = "h1"
 		Expect(a.C.Status().Update(ctx, i)).To(Succeed(), "a reflected field")
@@ -292,12 +293,15 @@ var _ = Describe("central isolation of cell principals", func() {
 		Expect(apierrors.IsForbidden(a.C.Status().Update(ctx, cell))).To(BeTrue(), "the registration")
 
 		By("another cell's object answers NotFound, whatever the request carries")
-		stale := other.DeepCopy()
+		// An instance's main resource is no cell's to write (the authorizer
+		// refuses it whatever it names); a grant's is, its finalizer only.
+		otherGrant := volumeGrant(ctx, other, uniq("va"))
+		stale := otherGrant.DeepCopy()
 		stale.ResourceVersion = "1"
 		err = a.C.Update(ctx, stale)
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a stale resourceVersion: %v", err)
 		test := []byte(`[{"op":"test","path":"/spec/epoch","value":77},{"op":"add","path":"/metadata/finalizers","value":["x"]}]`)
-		err = a.C.Patch(ctx, other.DeepCopy(), client.RawPatch(types.JSONPatchType, test))
+		err = a.C.Patch(ctx, otherGrant.DeepCopy(), client.RawPatch(types.JSONPatchType, test))
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a failing JSON patch test: %v", err)
 		withUID := other.DeepCopy()
 		err = a.C.Delete(ctx, withUID, client.Preconditions{UID: ptr.To(types.UID("x"))})

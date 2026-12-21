@@ -92,7 +92,14 @@ func scopeRule(s Scope, a authorizer.Attributes) bool {
 			return false
 		}
 		switch a.GetResource() {
-		case "machineinstances", "networkattachments":
+		case "machineinstances": // the assigned desired state, read; the execution status, written
+			switch {
+			case sub == "" && read, sub == "status" && (read || write):
+				return true
+			case sub == "" && collection:
+				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelCell, s.Cell)
+			}
+		case "networkattachments":
 			switch {
 			case (sub == "" || sub == "status") && (read || write): // main-resource writes: the broker's finalizer only (admission)
 				return true
