@@ -152,6 +152,9 @@ rules:
   - apiGroups: ["runtime.ectobase.dev"]
     resources: ["machineinstances/status", "networkattachments/status"]
     verbs: ["get", "update", "patch"]
+  - apiGroups: ["runtime.ectobase.dev"]
+    resources: ["hostproviderstatuses"]
+    verbs: ["get", "list", "watch"]
 
 ---
 # Source: ectobase/templates/controller-manager.yaml
