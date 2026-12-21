@@ -65,6 +65,9 @@ func validateCellIdentity(c *CellIdentity) field.ErrorList {
 	errs = append(errs, validateAnchors(central.Child("trustAnchors"), c.Spec.Central.TrustAnchors)...)
 	status := field.NewPath("status")
 	errs = append(errs, validateAnchors(status.Child("trustAnchors"), c.Status.TrustAnchors)...)
+	if a := c.Status.Authority; a != nil && a.RevokedLoss != "" && a.ValidUntil != nil {
+		errs = append(errs, field.Forbidden(status.Child("authority", "validUntil"), "a revoked authority has no validUntil"))
+	}
 	switch c.Status.Registration {
 	case CellRegistrationPending:
 		if c.Status.ConfirmedAt != nil {

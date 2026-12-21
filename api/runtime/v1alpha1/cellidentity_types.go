@@ -101,9 +101,42 @@ type CellIdentityStatus struct {
 	// +optional
 	// +listType=set
 	TrustAnchors []string `json:"trustAnchors,omitempty"`
+	// Authority is the cell's execution authority, as its broker records
+	// it (see CellAuthority). Absent: the cell has none.
+	// +optional
+	Authority *CellAuthority `json:"authority,omitempty"`
 	// Conditions: IdentityConflict (the broker stopped synchronizing).
 	// +optional
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// CellAuthority is the cell's execution authority (M2): until when the cell
+// may start new execution (bind, create, power on, attach, stage, prepare,
+// promote), or the loss that revoked it. The broker writes it, each write
+// conditional on the CellIdentity's resourceVersion: validUntil only after a
+// heartbeat renewal central accepted without a loss marker, while its
+// central synchronization is recent; revokedLoss as soon as it sees
+// central's loss marker on its heartbeat Lease, and only central's
+// readmission of that loss clears it. The cell's scheduler and computelets
+// read it uncached before every gated operation and refuse the operation
+// unless validUntil, less the assumed clock skew and a margin, is still
+// ahead of their clock and nothing revoked it. Running guests, cleanup and
+// observation never need it.
+type CellAuthority struct {
+	// ValidUntil is when the authority ends, by the broker's clock: the
+	// local time taken before sending the heartbeat renewal central
+	// accepted, plus the heartbeat Lease's duration, rounded down to the
+	// second. Absent while revoked or never granted.
+	// +optional
+	ValidUntil *metav1.Time `json:"validUntil,omitempty"`
+	// RevokedLoss is the loss ID of central's loss marker that revoked the
+	// authority; it stays until the broker observes central's readmission
+	// of that loss. Set only while ValidUntil is absent.
+	// +optional
+	RevokedLoss string `json:"revokedLoss,omitempty"`
+	// Message says why the authority is what it is.
+	// +optional
+	Message string `json:"message,omitempty"`
 }

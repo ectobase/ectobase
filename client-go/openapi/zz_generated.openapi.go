@@ -73,6 +73,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.AllocationQuarantine{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_AllocationQuarantine(ref),
 		runtimev1alpha1.AllocationResources{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_AllocationResources(ref),
 		runtimev1alpha1.CELSelector{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_CELSelector(ref),
+		runtimev1alpha1.CellAuthority{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_CellAuthority(ref),
 		runtimev1alpha1.CellConfiguration{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_CellConfiguration(ref),
 		runtimev1alpha1.CellConfigurationList{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_CellConfigurationList(ref),
 		runtimev1alpha1.CellConfigurationSpec{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_CellConfigurationSpec(ref),
@@ -2639,6 +2640,41 @@ func schema_ectobase_api_runtime_v1alpha1_CELSelector(ref common.ReferenceCallba
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_CellAuthority(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellAuthority is the cell's execution authority (M2): until when the cell may start new execution (bind, create, power on, attach, stage, prepare, promote), or the loss that revoked it. The broker writes it, each write conditional on the CellIdentity's resourceVersion: validUntil only after a heartbeat renewal central accepted without a loss marker, while its central synchronization is recent; revokedLoss as soon as it sees central's loss marker on its heartbeat Lease, and only central's readmission of that loss clears it. The cell's scheduler and computelets read it uncached before every gated operation and refuse the operation unless validUntil, less the assumed clock skew and a margin, is still ahead of their clock and nothing revoked it. Running guests, cleanup and observation never need it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"validUntil": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ValidUntil is when the authority ends, by the broker's clock: the local time taken before sending the heartbeat renewal central accepted, plus the heartbeat Lease's duration, rounded down to the second. Absent while revoked or never granted.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"revokedLoss": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RevokedLoss is the loss ID of central's loss marker that revoked the authority; it stays until the broker observes central's readmission of that loss. Set only while ValidUntil is absent.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"message": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Message says why the authority is what it is.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_CellConfiguration(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -2946,6 +2982,12 @@ func schema_ectobase_api_runtime_v1alpha1_CellIdentityStatus(ref common.Referenc
 							},
 						},
 					},
+					"authority": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Authority is the cell's execution authority, as its broker records it (see CellAuthority). Absent: the cell has none.",
+							Ref:         ref(runtimev1alpha1.CellAuthority{}.OpenAPIModelName()),
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -2971,7 +3013,7 @@ func schema_ectobase_api_runtime_v1alpha1_CellIdentityStatus(ref common.Referenc
 			},
 		},
 		Dependencies: []string{
-			metav1.Condition{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
+			runtimev1alpha1.CellAuthority{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
 	}
 }
 

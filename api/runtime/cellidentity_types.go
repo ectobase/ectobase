@@ -91,6 +91,15 @@ type CellIdentityStatus struct {
 	// connection confirmed the registered ComputeCell. A configured bundle
 	// none of whose anchors is pinned is an identity conflict.
 	TrustAnchors []string
+	// Authority is the cell's execution authority (see v1alpha1).
+	Authority *CellAuthority
 	// Conditions: IdentityConflict (the broker stopped synchronizing).
 	Conditions []metav1.Condition
+}
+
+// CellAuthority is the cell's execution authority (see v1alpha1).
+type CellAuthority struct {
+	ValidUntil  *metav1.Time
+	RevokedLoss string
+	Message     string
 }
