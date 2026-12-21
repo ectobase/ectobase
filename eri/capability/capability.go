@@ -53,6 +53,12 @@ const (
 	// write authority per volume, and a previous holder never regains it.
 	// Any other value, or none, is false: its volumes never migrate live.
 	VolumeWriterHandoff = "eri.ectobase.dev/volume-writer-handoff"
+	// ExclusionGuarantee is "true" when the endpoint's provider gives an
+	// exclusion guarantee for the holders it serves (a MachineRuntime with
+	// execution fencing): its per-host report then declares Provided and
+	// needs FenceIntegrityHealthy. Any other value, or none, declares
+	// NotProvided (design §4.26; additive).
+	ExclusionGuarantee = "eri.ectobase.dev/exclusion-guarantee"
 	// MaxAttributes bounds a plugin's attributes.
 	MaxAttributes = 32
 	// MaxValueLength bounds a string or version attribute.

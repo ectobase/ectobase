@@ -79,6 +79,23 @@ var _ = Describe("host registration", func() {
 		}).Should(Succeed())
 	})
 
+	It("reports its machine runtime's readiness for its incarnation, declaring no exclusion guarantee (design §4.26)", func() {
+		h := newFakeHost()
+		h.start()
+		host := &runtimev1alpha1.Host{}
+		Eventually(pool.Get).WithArguments(ctx, client.ObjectKey{Name: h.name}, host).Should(Succeed())
+		Eventually(func(g Gomega) {
+			r := &runtimev1alpha1.HostProviderStatus{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.HostProviderStatusName(host.UID, runtimev1alpha1.ProviderMachineRuntime, host.UID)}, r)).To(Succeed())
+			g.Expect(r.Spec.HostRef).To(Equal(runtimev1alpha1.HostReference{Name: h.name, UID: host.UID}))
+			g.Expect(r.Status.ObservedHostUID).To(Equal(host.UID))
+			g.Expect(r.Status.ObservedGeneration).To(Equal(r.Generation))
+			g.Expect(r.Status.ExclusionGuarantee).To(Equal(runtimev1alpha1.ExclusionNotProvided))
+			g.Expect(meta.IsStatusConditionTrue(r.Status.Conditions, runtimev1alpha1.ConditionProviderReady)).To(BeTrue())
+			g.Expect(meta.FindStatusCondition(r.Status.Conditions, runtimev1alpha1.ConditionFenceIntegrityHealthy)).To(BeNil(), "no exclusion, no integrity to report")
+		}).Should(Succeed())
+	})
+
 	It("reports its configured storage addresses on its Host, beside Ready, and follows a change", func() {
 		h := newFakeHost()
 		stop := h.start(func(o *computelet.Options) { o.StorageAddresses = []string{"10.0.0.1", "fd00:10::1"} })

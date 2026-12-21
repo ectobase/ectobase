@@ -326,6 +326,9 @@ func (h *heartbeat) beat(ctx context.Context) error {
 		log.Error(err, "registering the host")
 		return nil
 	}
+	if err := h.applyRuntimeReport(ctx, HostReady(usableErr), caps); err != nil {
+		log.Error(err, "reporting the machine runtime's readiness")
+	}
 	// Only the check gates the instance reconciler: stalled calls do not, so
 	// it keeps calling, and the first call that returns clears the stall.
 	h.eps.set(checkErr == nil, DeviceKinds(caps), h.pluginConns(plugins))
