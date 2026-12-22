@@ -198,6 +198,20 @@ var _ = Describe("a Fence the volume backend refuses", func() {
 		annotateMigrate(m, 1, nil)
 		expectRefused(m, "mig.e1", runtimev1alpha1.FenceReasonMigration, computev1alpha1.ConditionMigration)
 
+		By("the attachment's outstanding Fence leaving the pool Ready on every host, the source's included (§7 #66)")
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(golden.Get(ctx, key("mig.e1"), inst)).To(Succeed())
+		reports := &runtimev1alpha1.HostProviderStatusList{}
+		Expect(golden.List(ctx, reports)).To(Succeed())
+		var ready []string
+		for _, r := range reports.Items {
+			if r.Spec.ProviderRef.Kind == runtimev1alpha1.ProviderVolumePool && r.Status.ObservedGeneration == r.Generation &&
+				meta.IsStatusConditionTrue(r.Status.Conditions, runtimev1alpha1.ConditionProviderReady) {
+				ready = append(ready, r.Spec.HostRef.Name)
+			}
+		}
+		Expect(ready).To(ContainElement(inst.Spec.HostRef.Name))
+
 		By("the backend fencing again: the same Fence completes and the migration ends")
 		lift()
 		Eventually(func(g Gomega) {

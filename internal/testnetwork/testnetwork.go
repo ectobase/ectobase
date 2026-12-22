@@ -44,6 +44,9 @@ type Network struct {
 
 	c     client.Client
 	hooks *hooks
+	run   func() (stop func())
+	// stop stops the running networkprovider; nil while none runs.
+	stop func()
 
 	mu sync.Mutex
 	// held are the Fences held unenforced, by name, each with the channel
@@ -71,22 +74,29 @@ func Start(c client.Client, cfg *rest.Config, plugin string) *Network {
 	providerCfg := testenv.RegisterNetworkPlugin(context.Background(), c, cfg, plugin, plugin)
 	n.Provider = testenv.ProviderClient(providerCfg, c.Scheme())
 	conn := &holdingConn{ClientConnInterface: fake.Serve(ginkgo.GinkgoT(), n.Backend.Register), n: n}
-	p, err := networkprovider.New(networkprovider.Options{
-		Plugin:                plugin,
-		Hooks:                 n.hooks,
-		Config:                providerCfg,
-		NetworkRuntime:        conn,
-		ResyncInterval:        time.Second,
-		DisableLeaderElection: true,
-	})
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	pctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer ginkgo.GinkgoRecover()
-		defer close(done)
-		gomega.Expect(p.Start(pctx)).To(gomega.Succeed())
-	}()
+	n.run = func() func() {
+		p, err := networkprovider.New(networkprovider.Options{
+			Plugin:                plugin,
+			Hooks:                 n.hooks,
+			Config:                providerCfg,
+			NetworkRuntime:        conn,
+			ResyncInterval:        time.Second,
+			DisableLeaderElection: true,
+		})
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		pctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer ginkgo.GinkgoRecover()
+			defer close(done)
+			gomega.Expect(p.Start(pctx)).To(gomega.Succeed())
+		}()
+		return func() {
+			cancel()
+			<-done
+		}
+	}
+	n.Restart()
 	ginkgo.DeferCleanup(func() {
 		n.mu.Lock()
 		for key, release := range n.held {
@@ -94,10 +104,25 @@ func Start(c client.Client, cfg *rest.Config, plugin string) *Network {
 			delete(n.held, key)
 		}
 		n.mu.Unlock()
-		cancel()
-		<-done
+		n.Stop()
 	})
 	return n
+}
+
+// Stop ends the networkprovider's process: nothing renews its Lease, and its
+// reports turn stale. The backend stays.
+func (n *Network) Stop() {
+	if n.stop != nil {
+		n.stop()
+		n.stop = nil
+	}
+}
+
+// Restart runs the networkprovider, unless it runs.
+func (n *Network) Restart() {
+	if n.stop == nil {
+		n.stop = n.run()
+	}
 }
 
 // DenyLiveMigration makes the provider constrain the grant named key as
