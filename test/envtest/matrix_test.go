@@ -168,15 +168,19 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 			backend.SetReady(string(host.UID), ready, runtimev1alpha1.ReasonProviderUnavailable)
 		}
 	}
-	// shown waits until the cell shows every report of kind Ready, or none.
+	// shown waits until the cell shows every report of kind on its hosts Ready,
+	// or none. The machine runtime's report of a replaced Host stays as its
+	// computelet last wrote it, so only a current Host's report counts.
 	shown := func(kind runtimev1alpha1.ProviderKind, ready bool) {
 		GinkgoHelper()
 		Eventually(func(g Gomega) {
+			current := &runtimev1alpha1.HostList{}
+			g.Expect(golden.List(ctx, current)).To(Succeed())
 			l := &runtimev1alpha1.HostProviderStatusList{}
 			g.Expect(golden.List(ctx, l)).To(Succeed())
 			n := 0
 			for _, r := range l.Items {
-				if r.Spec.ProviderRef.Kind != kind {
+				if r.Spec.ProviderRef.Kind != kind || !slices.ContainsFunc(current.Items, func(h runtimev1alpha1.Host) bool { return h.UID == r.Spec.HostRef.UID }) {
 					continue
 				}
 				n++
