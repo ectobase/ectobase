@@ -183,10 +183,12 @@ const (
 	// ReasonDuplicatePlugin: two sockets report one plugin name; both are
 	// left out.
 	ReasonDuplicatePlugin = "DuplicatePlugin"
-	// ConditionProviderAvailable reports, on a Pending NetworkAttachment
-	// while it is False, that no networkprovider serves its plugin.
+	// ConditionProviderAvailable reports, on a Pending NetworkAttachment or
+	// VolumeAttachment while it is False, that no provider serves its plugin
+	// or pool.
 	ConditionProviderAvailable = "ProviderAvailable"
-	// ReasonNoProvider: no live provider Lease names the grant's plugin.
+	// ReasonNoProvider: no live provider Lease names the grant's plugin or
+	// pool.
 	ReasonNoProvider = "NoProvider"
 
 	// ConditionVolumePluginsReady reports, on a Host, whether every volume

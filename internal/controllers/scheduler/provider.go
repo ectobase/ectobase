@@ -24,7 +24,7 @@ import (
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
-// ProviderFieldManager writes a network grant's ProviderAvailable condition.
+// ProviderFieldManager writes a grant's ProviderAvailable condition.
 const ProviderFieldManager = "ectobase-provider-watch"
 
 // NoProvider returns the ProviderAvailable condition a network grant gets
@@ -68,17 +68,12 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	now := r.now()
 	served, again := false, time.Duration(0)
 	if na.Spec.PluginName() != "" {
-		lease := &coordinationv1.Lease{}
-		err := r.Get(ctx, client.ObjectKey{Namespace: r.namespace(), Name: runtimev1alpha1.ProviderLeaseName(na.Spec.PluginName())}, lease)
-		switch {
-		case apierrors.IsNotFound(err):
-		case err != nil:
-			return ctrl.Result{}, fmt.Errorf("reading the provider Lease: %w", err)
-		default:
-			served = r.leases.Live(lease, now)
-			if exp, ok := r.leases.Expiry(lease, now); ok && served && na.Status.Phase == "" {
-				again = exp.Sub(now) // look again when it would lapse
-			}
+		var err error
+		if served, again, err = r.served(ctx, runtimev1alpha1.ProviderLeaseName(na.Spec.PluginName()), now); err != nil {
+			return ctrl.Result{}, err
+		}
+		if na.Status.Phase != "" {
+			again = 0
 		}
 	}
 	want := NoProvider(na, served, r.namespace())
@@ -100,6 +95,22 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, ignoreGone(fmt.Errorf("applying %s: %w", runtimev1alpha1.ConditionProviderAvailable, err))
 	}
 	return ctrl.Result{RequeueAfter: again}, nil
+}
+
+// served reports whether the provider Lease name is live at now and, when it
+// is, how long after now it would lapse.
+func (r *ProviderReconciler) served(ctx context.Context, name string, now time.Time) (bool, time.Duration, error) {
+	lease := &coordinationv1.Lease{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: r.namespace(), Name: name}, lease); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, 0, nil
+		}
+		return false, 0, fmt.Errorf("reading the provider Lease: %w", err)
+	}
+	if !r.leases.Live(lease, now) {
+		return false, 0, nil
+	}
+	return true, r.leases.Next(lease, now, 0), nil
 }
 
 func (r *ProviderReconciler) namespace() string {

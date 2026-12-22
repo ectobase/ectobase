@@ -62,7 +62,7 @@ func main() {
 		LeaderElection:          c.leaderElect,
 		LeaderElectionID:        "ectobase-controller-manager.ectobase.dev",
 		LeaderElectionNamespace: c.leaderElectionNamespace,
-		// The provider watch reads the networkproviders' provider Leases;
+		// The provider watches read the central providers' Leases;
 		// the CellReconciler the cells' heartbeat Leases, principals, agent
 		// ServiceAccounts and their RBAC objects (cell.Objects), and only
 		// those.
@@ -90,6 +90,10 @@ func main() {
 	// whose Leases the manager caches.
 	if err := (&scheduler.ProviderReconciler{Client: mgr.GetClient(), LeaseNamespace: c.providerLeaseNamespace}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up the network provider watch")
+		os.Exit(1)
+	}
+	if err := (&scheduler.VolumeProviderReconciler{ProviderReconciler: scheduler.ProviderReconciler{Client: mgr.GetClient(), LeaseNamespace: c.providerLeaseNamespace}}).SetupWithManager(mgr); err != nil {
+		log.Error(err, "setting up the volume provider watch")
 		os.Exit(1)
 	}
 	if err := (&volumescheduler.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
@@ -125,6 +129,11 @@ func main() {
 	}
 	if err := (&cellproviders.ReportReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up the cells' provider reports")
+		os.Exit(1)
+	}
+	// A provider that is not live, by its provider Lease, has no current report.
+	if err := (&cellproviders.LivenessReconciler{Client: mgr.GetClient(), LeaseNamespace: c.providerLeaseNamespace}).SetupWithManager(mgr); err != nil {
+		log.Error(err, "setting up the provider liveness")
 		os.Exit(1)
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
